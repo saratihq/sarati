@@ -115,6 +115,12 @@ so an earlier failure still stands. A test whose run someone cancels, or whose r
 Sarati refuses to start because it is shutting down, has no result at all: it is not kept, and
 neither blocks nor lifts a merge.
 
+A merge is checked as a save is. When the merged workflow is one a save would refuse — a step whose
+action is no longer in the catalog, a Code step in a language the sandbox does not run, a trigger
+type the trigger picker does not offer — the merge is refused `422` with the reason, nothing is
+written, and `orchestr_open_review` reads the review as `mergeable: false`. Fix it on the branch
+whose head holds it, save, and merge again.
+
 After a successful merge the target branch has a new version — the merge commit — and the review is
 marked merged in the feed.
 

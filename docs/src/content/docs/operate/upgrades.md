@@ -70,8 +70,8 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.26 or v0.2.25**, runs carry on as they do here: both resume a run this version started, on
-the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
+**To v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
 
@@ -164,6 +164,12 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.27** undoes what [v0.2.28 changed](#v0228): a signing secret set, read or
+cleared without `environment` is kept for no environment again, a Code step in another language runs
+as JavaScript again, and saves and merges no longer refuse it, a trigger nothing can fire or a
+document with no `edges`. A workflow v0.2.28 moved into a personal workspace stays there. Each
+v0.2.28 note ends with what going back does.
+
 **Going back to v0.2.25 or earlier** also undoes everything else
 [v0.2.26 changed](#v0226-the-service-opens-no-port-but-its-own). Above all, with durable runs on, the
 images' default, the service opens the DBOS admin API on port 3001 again, on every interface: it
@@ -198,7 +204,7 @@ before, and the other goes. Each is logged:
 ```
 
 Find them after upgrading with `cd sarati && docker compose logs sarati | grep '049 '`; on five
-containers it is `docker compose logs service`.
+containers it is `docker compose logs service`; running it by hand, `docker logs sarati`.
 
 Going back to v0.2.27 keeps each one production's, and checked there. But there a secret set, read or
 cleared without `environment` is again kept for no environment, so name `production` to reach it;
@@ -277,8 +283,9 @@ or before upgrading, before going back. Coming back moves nothing again.
 
 #### A Code step in another language, or a trigger nothing can fire, is refused
 
-A **Code** step runs JavaScript or TypeScript. A workflow that gave one any other `language`, such
-as `python` or `typescript` spelled out, was saved, and its snippet then ran as JavaScript. A
+A **Code** step runs JavaScript or TypeScript, named `js` or `ts`. A workflow that gave one any other
+`language` — `python`, `javascript` or `typescript` spelled out, `JS`, or an empty string — was
+saved, and its snippet then ran as JavaScript. A
 workflow whose trigger had a type no trigger list offers, such as `orchestr:webhok`, `form_trigger`
 or a misspelled app trigger like `gmail.new_emial`, was saved too, and that trigger never fired. So
 was a document with no `edges` array, which no run could start. The editor offers none of these,
@@ -319,9 +326,9 @@ the trigger after the dot lowercase and not empty. A type of any other shape, su
 `Acme.new_deal`, `gmail.New_Mail`, `gmail.` or `orchestr.webhook`, is refused whatever Composio
 lists, and the trigger picker no longer offers a Composio trigger whose type has another shape. A
 version saved earlier with a capital after the dot is still subscribed as it was. A listing once
-read is used while it refreshes, so a save waits on Composio
-only until a workspace's listing has been read once since the service started, and while a listing
-has not answered within 5 seconds, saves after the one that waited don't wait on it. A merge asks
+read is used while it refreshes, so a save waits on Composio only until a workspace's listing has
+been read once since the service started, and while a listing has not answered within 5 seconds,
+saves after the one that waited don't wait on it. A merge asks
 for it only when the trigger of either branch, or of the merged workflow, is an app trigger only
 Composio fires, or when you typed an app's type to resolve a conflict. When Composio can't be asked
 — the workspace has no Composio key, its listing fails with none kept from earlier, or it does not
@@ -348,7 +355,27 @@ answers `400` for a draft holding such a Code step anywhere in it. A run of a sa
 refused for its trigger's type. A version saved earlier with such a Code step no longer runs its
 snippet as JavaScript: each run of it is refused before any step runs, and **Test step** on it
 answers `400`. The editor shows that step's language as, for example, `python (not supported)`: pick
-JavaScript or TypeScript and save. A plan sent to `POST /api/runs` is held to the same rule: a Code
+JavaScript or TypeScript and save.
+
+That holds for a version promoted to an environment too, even one that ran as it should because its
+snippet was JavaScript under `"language": "javascript"`: a webhook or chat delivery to it is
+answered `422`, saying it can't run, and a run its schedule, poll or app trigger starts is refused,
+so their events are lost unless the sender tries again. Before upgrading, list such steps in every
+promoted version with:
+
+```sql
+SELECT w.name, p.environment, p.version_id, n->>'id' AS step, n->'parameters'->>'language' AS language
+FROM workflow_env_pointers p
+JOIN workflows w ON w.id = p.workflow_id
+JOIN workflow_versions v ON v.id = p.version_id
+CROSS JOIN LATERAL json_array_elements(CASE WHEN json_typeof(COALESCE(v.workflow_ir, v.workflow_json)->'nodes') = 'array'
+  THEN COALESCE(v.workflow_ir, v.workflow_json)->'nodes' ELSE '[]' END) n
+WHERE n->>'node_type' = 'orchestr:code'
+  AND json_typeof(n->'parameters'->'language') IS DISTINCT FROM 'null'
+  AND n->'parameters'->>'language' NOT IN ('js', 'ts');
+```
+
+Set each to `js` or `ts`, save, and promote it again. A plan sent to `POST /api/runs` is held to the same rule: a Code
 step naming another language, which was transpiled as TypeScript, is refused `400` `compile_failed`,
 and one naming none runs as JavaScript.
 
