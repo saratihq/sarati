@@ -208,6 +208,10 @@ curl "http://localhost:8080/api/workflows/<id>/webhook-secret?node_id=trigger&en
 
 `{"secret_present":false}` means verification is on with nothing to verify against.
 
+Since v0.2.28 a secret set without `environment` is production's, and the upgrade gave production
+each secret kept for no environment, so a trigger that took unsigned deliveries there before can
+refuse them now. See [the v0.2.28 note](/operate/upgrades/#a-signing-secret-that-names-no-environment-guards-production).
+
 ## A webhook returns 415
 
 ```json

@@ -31,6 +31,10 @@ conflict has a decision.
 
 Cancelling changes nothing. Until you complete the merge, both branches are exactly as they were.
 
+A value you pick or type is checked with the rest of the merged workflow, as a save checks it: when
+a save would refuse the result, such as a trigger type the trigger picker does not offer, the merge
+is refused with the reason and nothing merges.
+
 ## Into a protected branch
 
 A merge into a [protected branch](/version-control/branches/#protect-a-branch) never opens the
