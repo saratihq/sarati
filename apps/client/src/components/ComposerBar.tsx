@@ -32,6 +32,7 @@ export default function ComposerBar({
   const offerPending = useComposer((s) => s.offerPending);
   // A member of a shared org saves a new workflow; turning it on is an owner's or admin's call.
   const canTurnOn = useOrgs(canMoveEnvPointers);
+  const fromTemplate = useWorkflow((s) => s.templateSlug !== null);
   const accepting = useComposer((s) => s.accepting);
   const acceptOffer = useComposer((s) => s.acceptOffer);
   const connectionNeeds = useComposer((s) => s.connectionNeeds);
@@ -232,7 +233,7 @@ export default function ComposerBar({
             onClick={() => void acceptOffer("live", workflowId)}
             data-testid="offer-save-live"
           >
-            {accepting ? <SaratiLoader size={13} /> : null} {workflowId || !canTurnOn ? "Save" : "Save and turn on"}
+            {accepting ? <SaratiLoader size={13} /> : null} {offerSaveLabel(workflowId, canTurnOn, fromTemplate)}
           </Button>
           <Button
             size="sm"
@@ -575,4 +576,10 @@ export function ComposerConnectChip({
       data-testid={compact ? "node-connect" : "composer-connect"}
     />
   );
+}
+
+// A new workflow's offer turns it on only for someone who may publish, and never one from a template, which is saved as a draft.
+function offerSaveLabel(workflowId: string | undefined, canTurnOn: boolean, fromTemplate: boolean): string {
+  if (workflowId || !canTurnOn) return "Save";
+  return fromTemplate ? "Save draft" : "Save and turn on";
 }

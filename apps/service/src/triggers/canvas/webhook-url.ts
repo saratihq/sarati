@@ -1,4 +1,8 @@
-import type { EnvConfig } from '../../config/env.config';
+import { isIP } from 'node:net';
+
+import { isBlockedIp } from '@sarati/actions-sdk';
+
+import { isLoopbackHost, type EnvConfig } from '../../config/env.config';
 import { isIdShape } from '../../database/ids';
 import { canonicalEnvName } from '../../environments/env-name';
 
@@ -45,6 +49,27 @@ export function servedWebhookUrl(
   environment: string,
 ): string {
   return webhookUrlFor(env.publicBaseUrl || `http://localhost:${env.port}`, workflowId, environment);
+}
+
+/** How far this service's webhooks reach: the internet, only its own network, or only this machine. */
+export type WebhookReach = 'internet' | 'network' | 'this_machine';
+
+// Names that resolve only inside a network: a single label, or a local-use suffix.
+const NETWORK_NAME = /^[^.]+$|\.(?:local|internal|lan|home\.arpa)$/;
+
+/** How far this service's webhooks reach, by the host `PUBLIC_BASE_URL` names: unset, unparseable or this machine's own reaches no one else; a private address or a local name only its network. */
+export function webhookReach(env: Pick<EnvConfig, 'publicBaseUrl'>): WebhookReach {
+  let host: string;
+  try {
+    host = new URL(env.publicBaseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return 'this_machine';
+  }
+  if (!host || isLoopbackHost(host) || host.endsWith('.localhost') || host === '0.0.0.0' || host === '::') {
+    return 'this_machine';
+  }
+  if (isIP(host)) return isBlockedIp(host) ? 'network' : 'internet';
+  return NETWORK_NAME.test(host) ? 'network' : 'internet';
 }
 
 /** Whether two webhook URLs reach the same `(workflow, env)` intake, which routes by the hooks path alone, whatever host or prefix is before it. */

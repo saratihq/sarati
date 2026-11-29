@@ -1,0 +1,13 @@
+{
+  "title": "Webhook relay",
+  "outcome": "Receives a webhook and shapes it.",
+  "categories": [
+    "start-here"
+  ],
+  "shows": "A webhook URL per environment.",
+  "how_to_change": [
+    "Change the Shape step."
+  ],
+  "setup": [],
+  "revision": 1
+}

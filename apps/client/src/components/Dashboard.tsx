@@ -8,6 +8,7 @@ import { useWorkflow } from "@/store/useWorkflow";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import { useOrgs, activeOrgOf } from "@/store/useOrgs";
 import WorkflowCard from "@/components/WorkflowCard";
+import TemplatesSection from "@/components/TemplatesSection";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
@@ -457,6 +458,8 @@ export default function Dashboard() {
           )}
         </>
       )}
+
+      {!dashboardLoading && <TemplatesSection />}
     </div>
   );
 }

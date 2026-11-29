@@ -38,9 +38,11 @@ interface StepAccountsStore {
   /** node id of each app trigger on the canvas, whose account is its environment's, not this rule's. */
   appTriggers: Record<string, true>;
   error: string | null;
+  /** A canvas has been reported since the last surface let go, so an empty `canvas` means no step needs an account. */
+  reported: boolean;
 }
 
-const EMPTY: StepAccountsStore = { canvas: {}, answers: {}, appTriggers: {}, error: null };
+const EMPTY: StepAccountsStore = { canvas: {}, answers: {}, appTriggers: {}, error: null, reported: false };
 
 const useStore = create<StepAccountsStore>(() => EMPTY);
 
@@ -108,11 +110,14 @@ function report(nodes: CanvasNode[]): void {
   const canvas = Object.fromEntries(latest.map((step) => [step.id, factsOf(step)]));
   const { canvas: before, answers } = useStore.getState();
   const ids = Object.keys(canvas);
-  if (ids.length === Object.keys(before).length && ids.every((id) => before[id] === canvas[id])) return;
+  if (ids.length === Object.keys(before).length && ids.every((id) => before[id] === canvas[id])) {
+    if (!useStore.getState().reported) useStore.setState({ reported: true });
+    return;
+  }
   const appTriggers = Object.fromEntries(
     latest.filter((step) => isAppTriggerNode(step.node_type, step.metadata)).map((step) => [step.id, true as const]),
   );
-  useStore.setState({ canvas, appTriggers, error: null });
+  useStore.setState({ canvas, appTriggers, error: null, reported: true });
   if (answersFit(canvas, answers)) return stopTimer();
   askSoon();
 }
@@ -172,6 +177,8 @@ export interface StepAccounts {
   /** node id → whether the composer's Connect ask shows on it (see {@link useComposerConnectShows}); a step still being asked is absent. */
   connecting: Record<string, boolean>;
   error: string | null;
+  /** Some step of the canvas has no answer yet, and none failed. */
+  pending: boolean;
   reload: () => void;
 }
 
@@ -202,8 +209,10 @@ export function useStepAccounts(enabled = true): StepAccounts {
       ),
     [canvas, answers, appTriggers, error],
   );
+  const reported = useStore((s) => s.reported);
+  const pending = error === null && (!reported || Object.keys(steps).length < Object.keys(canvas).length);
   const reload = useCallback(() => reloadStepAccounts(), []);
-  return { steps, connecting, error, reload };
+  return { steps, connecting, error, pending, reload };
 }
 
 /** One step's account as its surface shows it. */

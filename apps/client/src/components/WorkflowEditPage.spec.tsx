@@ -5,10 +5,16 @@ import * as api from "@/api/client";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
 import { useWorkflow } from "@/store/useWorkflow";
 
+let search = "";
+vi.mock("./SetupChecklist", () => ({
+  default: ({ slug, onDismiss }: { slug: string; onDismiss: () => void }) => (
+    <button onClick={onDismiss}>Setup for {slug}</button>
+  ),
+}));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "wf-1" }),
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
 vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: false }) }));
@@ -73,7 +79,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   useWorkflow.getState().reset();
-  vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report" } as Awaited<ReturnType<typeof api.getWorkflow>>);
+  vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
+    ReturnType<typeof api.getWorkflow>
+  >);
   vi.mocked(api.listVersions).mockResolvedValue({
     workflow_id: "wf-1",
     versions: [{ id: "v1", version_number: 1, workflow_json: head }],
@@ -213,5 +221,44 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
     expect(await screen.findByText("Already saved as v2")).toBeInTheDocument();
     expect(api.commitVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowEditPage on a workflow never published", () => {
+  it("says it is editing a draft, not the live workflow", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: null } as Awaited<
+      ReturnType<typeof api.getWorkflow>
+    >);
+    render(<WorkflowEditPage />);
+
+    expect(
+      await screen.findByText("Editing a draft · saves commit a new version, and it runs on its own once published"),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("WorkflowEditPage opened from a saved template", () => {
+  it("shows the setup steps on main, and hiding them drops them from the address", async () => {
+    search = "setup=daily-digest";
+    const replaceState = vi.spyOn(window.history, "replaceState");
+    render(<WorkflowEditPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Setup for daily-digest" }));
+    expect(screen.queryByRole("button", { name: "Setup for daily-digest" })).toBeNull();
+    expect(replaceState).toHaveBeenCalledWith(null, "", "/workflows/wf-1/edit");
+    search = "";
+  });
+
+  it("shows no setup steps on a branch", async () => {
+    search = "setup=daily-digest&branch=lane";
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [{ id: "v1", version_number: 1, workflow_json: { nodes: [], edges: [] } }],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    render(<WorkflowEditPage />);
+
+    await screen.findByText(/Editing branch lane/);
+    expect(screen.queryByRole("button", { name: "Setup for daily-digest" })).toBeNull();
+    search = "";
   });
 });

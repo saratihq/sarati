@@ -1,0 +1,216 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as envApi from "@/api/environments";
+import type { EnvironmentReadiness } from "@/api/environments";
+import * as templatesApi from "@/api/templates";
+import type { OrgSummary, StepAccount } from "@/api/client";
+import SetupChecklist from "@/components/SetupChecklist";
+import { ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
+import { useWorkflow } from "@/store/useWorkflow";
+
+const reload = vi.fn();
+let accounts: { steps: Record<string, StepAccount | null>; error: string | null; pending: boolean } = {
+  steps: {},
+  error: null,
+  pending: false,
+};
+vi.mock("@/store/useStepAccounts", () => ({
+  useStepAccounts: () => ({ ...accounts, connecting: {}, reload }),
+}));
+vi.mock("@/components/PublishDialog", () => ({
+  default: ({ latestVersion, onPublished }: { latestVersion: number; onPublished: (v: number) => void }) => (
+    <button onClick={() => onPublished(latestVersion)}>Confirm publish v{latestVersion}</button>
+  ),
+}));
+vi.mock("@/api/templates", async (importOriginal) => ({
+  ...(await importOriginal<typeof templatesApi>()),
+  getTemplate: vi.fn(),
+}));
+vi.mock("@/api/environments", async (importOriginal) => ({
+  ...(await importOriginal<typeof envApi>()),
+  listEnvironments: vi.fn(),
+  getEnvironmentReadiness: vi.fn(),
+}));
+
+const readiness = (version: number, refusal: EnvironmentReadiness["refusal"]): EnvironmentReadiness => ({
+  environment: { id: "env-prod", name: "production" },
+  version_id: `v${version}`,
+  version_number: version,
+  refusal,
+});
+const refused = (gaps: { steps?: envApi.SlotGap[]; triggers?: envApi.SlotGap[] }): EnvironmentReadiness["refusal"] => ({
+  code: "environment_slots_empty",
+  detail: "production has no account assigned",
+  environment: "production",
+  apps: [...(gaps.triggers ?? []), ...(gaps.steps ?? [])].map((g) => g.app),
+  steps: gaps.steps ?? [],
+  ...(gaps.triggers ? { triggers: gaps.triggers } : {}),
+});
+const slackGap = { node_id: "post", node_name: "Post to Slack", app: "slack", reason: "empty_slot" };
+const step = (node_id: string, app: string, state: StepAccount["state"], message: string | null): StepAccount =>
+  ({ node_id, node_name: node_id, app, state, connection_id: null, accounts: [], managed_only: false, message }) as StepAccount;
+const asRole = (role: "owner" | "member") =>
+  useOrgs.setState({ orgs: [{ id: "o1", name: "Acme", is_personal: false, role } as OrgSummary], activeOrgId: "o1" });
+const checklist = () => render(<SetupChecklist workflowId="wf-1" slug="daily-digest" onDismiss={vi.fn()} />);
+const publish = () => screen.getByRole("button", { name: "Publish" });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  accounts = { steps: {}, error: null, pending: false };
+  asRole("owner");
+  useWorkflow.setState({
+    dirty: false,
+    editLiveVersion: null,
+    baseVersionId: "v1",
+    workflowJson: {
+      nodes: [
+        { id: "summarize", node_type: "orchestr:agent" },
+        { id: "post", node_type: "slack.send_channel_message" },
+      ],
+    },
+  });
+  vi.mocked(templatesApi.getTemplate).mockResolvedValue({ title: "Daily digest" } as templatesApi.TemplateDetail);
+  vi.mocked(envApi.listEnvironments).mockResolvedValue({
+    environments: [{ id: "env-prod", name: "production", is_prod: true } as envApi.Environment],
+  });
+});
+
+describe("SetupChecklist — Production's accounts and Publish", () => {
+  it("names the apps Production still needs, links an owner to Integrations' slots, and holds Publish", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ steps: [slackGap] })));
+    checklist();
+
+    expect(await screen.findByText(/Production needs Slack/)).toBeInTheDocument();
+    expect(envApi.getEnvironmentReadiness).toHaveBeenCalledWith("wf-1", "env-prod");
+    expect(screen.getByRole("link", { name: "Assign it under Integrations" })).toHaveAttribute(
+      "href",
+      "/integrations?picker=0",
+    );
+    expect(publish()).toBeDisabled();
+    expect(screen.getByText("Production needs its accounts first.")).toBeInTheDocument();
+  });
+
+  it("names an app trigger's missing account as it names a step's", async () => {
+    const watch = { node_id: "watch", node_name: "New customer", app: "stripe", reason: "empty_slot" };
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ triggers: [watch] })));
+    checklist();
+
+    expect(await screen.findByText(/Production needs Stripe/)).toBeInTheDocument();
+  });
+
+  it("asks again when the person comes back from assigning, and Publish then takes it live", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness)
+      .mockResolvedValueOnce(readiness(1, refused({ steps: [slackGap] })))
+      .mockResolvedValue(readiness(1, null));
+    checklist();
+    await screen.findByText(/Production needs Slack/);
+
+    fireEvent.focus(window);
+    expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
+    fireEvent.click(publish());
+    fireEvent.click(screen.getByRole("button", { name: "Confirm publish v1" }));
+    expect(await screen.findByText("It's live")).toBeInTheDocument();
+    expect(useWorkflow.getState().editLiveVersion).toBe(1);
+  });
+
+  it("judges the version the editor just saved, and publishes that one", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValueOnce(readiness(1, null));
+    checklist();
+    await screen.findByText("Production has an account for every app it runs.");
+
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(2, null));
+    act(() => useWorkflow.setState({ baseVersionId: "v2" }));
+    expect(publish()).toBeDisabled();
+    await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(publish()).toBeEnabled());
+    fireEvent.click(publish());
+    expect(screen.getByRole("button", { name: "Confirm publish v2" })).toBeInTheDocument();
+  });
+
+  it("holds Publish while there are unsaved changes", async () => {
+    useWorkflow.setState({ dirty: true });
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null));
+    checklist();
+
+    expect(await screen.findByText("Save your changes first.")).toBeInTheDocument();
+    expect(publish()).toBeDisabled();
+  });
+
+  it("tells a member, in words on screen, who assigns Production's accounts and who publishes", async () => {
+    asRole("member");
+    vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, refused({ steps: [slackGap] })));
+    checklist();
+
+    expect(await screen.findByText(/An owner or admin assigns it under Integrations/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /under Integrations/ })).toBeNull();
+    expect(publish()).toBeDisabled();
+    expect(screen.getByText(ENV_POINTER_GATE.publish)).toBeInTheDocument();
+  });
+
+  it("says a failed first check failed and retries it", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockResolvedValue(readiness(1, null));
+    checklist();
+
+    expect(await screen.findByText(/Couldn't reach the server/)).toBeInTheDocument();
+    expect(screen.getByText("Couldn't check Production's accounts.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
+  });
+
+  it("keeps the last answer when a later check fails", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness)
+      .mockResolvedValueOnce(readiness(1, null))
+      .mockRejectedValue(new Error("Couldn't reach the server"));
+    checklist();
+    await screen.findByText("Production has an account for every app it runs.");
+
+    fireEvent.focus(window);
+    await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Production has an account for every app it runs.")).toBeInTheDocument();
+    expect(publish()).toBeEnabled();
+  });
+});
+
+describe("SetupChecklist — your accounts for a test run", () => {
+  beforeEach(() => vi.mocked(envApi.getEnvironmentReadiness).mockResolvedValue(readiness(1, null)));
+
+  it("says it is checking until every step has an answer, and never shows done meanwhile", async () => {
+    accounts = { steps: {}, error: null, pending: true };
+    checklist();
+
+    expect(await screen.findByText("Checking your accounts…")).toBeInTheDocument();
+    expect(screen.getAllByLabelText("To do").length).toBeGreaterThan(0);
+  });
+
+  it("offers Retry when the check failed", async () => {
+    accounts = { steps: {}, error: "Couldn't check the accounts", pending: false };
+    checklist();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("names an app step's missing account to connect, and says what else a step needs in its own words", async () => {
+    accounts = {
+      steps: {
+        post: step("post", "slack", "none", "No Slack account"),
+        summarize: step("summarize", "claude", "several", "Pick which Claude account Summarize runs as"),
+      },
+      error: null,
+      pending: false,
+    };
+    checklist();
+
+    expect(await screen.findByText(/Connect Slack with the banner over the canvas/)).toBeInTheDocument();
+    expect(screen.getByText(/Pick which Claude account Summarize runs as/)).toBeInTheDocument();
+  });
+
+  it("is done once every step has an account", async () => {
+    accounts = { steps: { post: step("post", "slack", "only", null) }, error: null, pending: false };
+    checklist();
+
+    expect(await screen.findByText("Your accounts cover every step. Use Run to try it once.")).toBeInTheDocument();
+  });
+});

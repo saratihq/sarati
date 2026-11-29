@@ -23,6 +23,7 @@ import ComposerBar from "./ComposerBar";
 import ComposerPanelHeader from "./ComposerPanelHeader";
 import ComposerOpener from "./ComposerOpener";
 import PreviewPanel from "./PreviewPanel";
+import SetupChecklist from "./SetupChecklist";
 
 /** Standalone editor for a live workflow — loads a branch head, saves a new version, autosaves to a per-user draft. */
 export default function WorkflowEditPage() {
@@ -46,6 +47,8 @@ export default function WorkflowEditPage() {
     setSavedPastFromVersion(false);
   }
   const effectiveFromVersion = savedPastFromVersion ? undefined : fromVersion;
+  // A workflow just saved from a template opens with the steps left before it runs on its own.
+  const [setupSlug, setSetupSlug] = useState(() => searchParams.get("setup"));
   // Branch drafts get their own slot — a shared slot would cross-apply a branch
   // edit onto main.
   const draftId = id
@@ -58,6 +61,7 @@ export default function WorkflowEditPage() {
   const reset = useWorkflow((s) => s.reset);
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowName = useWorkflow((s) => s.workflowName);
+  const liveVersion = useWorkflow((s) => s.editLiveVersion);
   const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
   // Namespace drafts per user; the profile store isn't loaded on this route, so
@@ -257,6 +261,8 @@ export default function WorkflowEditPage() {
               ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
               : !onMain
               ? `Editing branch ${branch} · saves commit to this branch, the live workflow is untouched`
+              : liveVersion === null
+              ? "Editing a draft · saves commit a new version, and it runs on its own once published"
               : "Editing the live workflow · saves commit a new version on Sarati"}
           </p>
         </div>
@@ -310,6 +316,17 @@ export default function WorkflowEditPage() {
           </Button>
         </div>
       </header>
+
+      {state === "ready" && onMain && setupSlug && id && (
+        <SetupChecklist
+          workflowId={id}
+          slug={setupSlug}
+          onDismiss={() => {
+            setSetupSlug(null);
+            window.history.replaceState(null, "", `/workflows/${id}/edit`);
+          }}
+        />
+      )}
 
       {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
       {composerHere && workflowJson ? (

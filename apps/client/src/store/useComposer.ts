@@ -471,7 +471,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
           // before the create — this chip saves without the compose page's header in the loop.
           nameUnsavedWorkflow(get().suggestedName);
           await useWorkflow.getState().deploy();
-          const { workflowId: createdId, error: deployError, createdLive } = useWorkflow.getState();
+          const { workflowId: createdId, error: deployError, createdLive, templateSlug } = useWorkflow.getState();
           if (deployError || !createdId) {
             set({ failure: deployError ?? "Couldn't create the workflow." });
             return;
@@ -480,12 +480,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
           forgetSession(undefined);
           const sid = get().sessionId;
           if (sid) rememberSession(createdId, sid);
-          await get().send(
-            createdLive === false
-              ? "Saved it. It isn't on yet — an owner or admin of this organization turns it on."
-              : "Created it.",
-            createdId,
-          );
+          await get().send(createdNote(createdLive, templateSlug), createdId);
           return;
         }
         // Save ≠ Live: commit a new version, never publish.
@@ -692,4 +687,12 @@ export function pendingQuestionFor(
     if (q.nodeId === nodeId && q.answer === undefined) return q;
   }
   return null;
+}
+
+// What the composer is told after its offer created the workflow: live, a template's draft, or a member's save.
+function createdNote(createdLive: boolean | null, templateSlug: string | null): string {
+  if (templateSlug) return "Saved it as a draft. It runs on its own once it's published.";
+  return createdLive === false
+    ? "Saved it. It isn't on yet — an owner or admin of this organization turns it on."
+    : "Created it.";
 }

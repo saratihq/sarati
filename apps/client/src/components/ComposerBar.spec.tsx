@@ -75,6 +75,12 @@ describe("ComposerBar save offer", () => {
   it("offers only to save it to a member, whose new workflow an owner or admin turns on", async () => {
     expect(await offerFor("member")).toBe("Save");
   });
+
+  it("offers a draft, never to turn it on, for a new workflow started from a template", async () => {
+    useWorkflow.setState({ templateSlug: "daily-digest" });
+    expect(await offerFor("owner")).toBe("Save draft");
+    useWorkflow.setState({ templateSlug: null });
+  });
 });
 
 describe("ComposerBar on a canvas that can't be saved", () => {

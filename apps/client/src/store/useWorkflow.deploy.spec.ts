@@ -126,3 +126,21 @@ describe("deploy: a member's new workflow is saved, not live", () => {
     expect(useToasts.getState().toasts[0]).toMatchObject({ title: "Created on Sarati" });
   });
 });
+
+describe("deploy: a draft is asked for only from a template", () => {
+  it("a scratch create asks for nothing, so it goes live for someone who may publish", async () => {
+    useWorkflow.setState({ templateSlug: null });
+    deployWorkflow.mockResolvedValue(result());
+    await useWorkflow.getState().deploy();
+    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, {});
+  });
+
+  it("a create from a template asks for a draft, and says it saved one", async () => {
+    useWorkflow.setState({ templateSlug: "daily-digest" });
+    deployWorkflow.mockResolvedValue(result({ is_live: false }));
+    await useWorkflow.getState().deploy();
+    expect(deployWorkflow).toHaveBeenLastCalledWith({ nodes: [], edges: [] }, { live: false });
+    expect(useToasts.getState().toasts.at(-1)?.title).toBe("Saved as a draft");
+    useWorkflow.setState({ templateSlug: null });
+  });
+});

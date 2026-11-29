@@ -23,6 +23,7 @@ import { OrgsModule } from './orgs/orgs.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { ApiKeysModule } from './api-keys/api-keys.module';
 import { IconsModule } from './icons/icons.module';
+import { TemplatesModule } from './templates/templates.module';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
 import { GenerationModule } from './generation/generation.module';
 import { WorkflowsModule } from './workflows/workflows.module';
@@ -103,6 +104,8 @@ import { rateLimitKey } from './common/rate-limit-key';
     EnvironmentsModule,
     // AI composer: draft apply-ops + catalog search for apps/agent.
     ComposeModule,
+    // The template gallery shipped with this build.
+    TemplatesModule,
     // (feature A): the sub-workflow-as-tool runner (binds the interpreter seam).
     SubWorkflowModule,
     // The Platform MCP surface (`/mcp`).

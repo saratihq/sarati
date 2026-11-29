@@ -1,0 +1,20 @@
+{
+  "title": "Slack digest",
+  "outcome": "Posts a summary to Slack every weekday.",
+  "categories": [
+    "productivity"
+  ],
+  "shows": "A reviewed prompt.",
+  "how_to_change": [
+    "Edit the prompt."
+  ],
+  "setup": [
+    {
+      "node_id": "post",
+      "field": "channel",
+      "note": "The channel to post in.",
+      "blocks_save": true
+    }
+  ],
+  "revision": 1
+}

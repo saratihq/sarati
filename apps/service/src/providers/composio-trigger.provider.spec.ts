@@ -409,6 +409,15 @@ describe('ComposioTriggerProvider', () => {
     });
   });
 
+  describe('verifiesDeliveries', () => {
+    it('verifies deliveries only where a webhook secret is set, refusing every one otherwise', async () => {
+      await expect(makeProvider({ secret: 'whsec_set' }).provider.verifiesDeliveries(SCOPE)).resolves.toBe(
+        true,
+      );
+      await expect(makeProvider({ secret: '' }).provider.verifiesDeliveries(SCOPE)).resolves.toBe(false);
+    });
+  });
+
   describe('verifyWebhook', () => {
     it("verifies against the scope's stored project webhook secret", async () => {
       const secret = 'whsec_project_secret';

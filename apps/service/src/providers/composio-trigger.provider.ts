@@ -55,6 +55,11 @@ export class ComposioTriggerProvider {
     return this.composio.isConfigured(scope);
   }
 
+  /** Whether Composio's deliveries can be verified for this scope: a webhook secret is set, the instance's or the scope's; without one every delivery is refused. */
+  async verifiesDeliveries(scope: PlatformKeyScope): Promise<boolean> {
+    return (await this.platformKeys.composioWebhookSecret(scope)) !== '';
+  }
+
   /** The projected picker rows, lazily cached; a Composio hiccup serves the stale cache (or `[]`), never throws. */
   async catalog(scope: PlatformKeyScope): Promise<ComposioProjectedCatalogEntry[]> {
     return (await this.knownCatalog(scope)) ?? [];

@@ -1,0 +1,75 @@
+{
+  "version": "1.0",
+  "name": "Slack digest",
+  "description": "",
+  "nodes": [
+    {
+      "id": "every_morning",
+      "name": "Every weekday",
+      "node_type": "orchestr:schedule",
+      "type_version": 1,
+      "parameters": {
+        "cron": "0 8 * * 1-5",
+        "timezone": "UTC"
+      },
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "metadata": {}
+    },
+    {
+      "id": "summarize",
+      "name": "Summarize",
+      "node_type": "claude.generate_text",
+      "type_version": 1,
+      "parameters": {
+        "model": "claude-sonnet-5",
+        "prompt": "Summarize the day"
+      },
+      "position": {
+        "x": 240,
+        "y": 0
+      },
+      "metadata": {}
+    },
+    {
+      "id": "post",
+      "name": "Post to Slack",
+      "node_type": "slack.send_channel_message",
+      "type_version": 1,
+      "parameters": {
+        "channel": "",
+        "text": "{{summarize.text}}"
+      },
+      "position": {
+        "x": 480,
+        "y": 0
+      },
+      "metadata": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source_node_id": "every_morning",
+      "source_port": 0,
+      "target_node_id": "summarize",
+      "target_port": 0,
+      "port_type": "main"
+    },
+    {
+      "id": "e2",
+      "source_node_id": "summarize",
+      "source_port": 0,
+      "target_node_id": "post",
+      "target_port": 0,
+      "port_type": "main"
+    }
+  ],
+  "settings": {
+    "execution_order": "v1",
+    "extra": {}
+  },
+  "metadata": {}
+}
