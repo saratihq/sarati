@@ -39,6 +39,12 @@ export interface DraftCreateInput {
   commitMessage?: string | null;
 }
 
+/** How a `POST /api/deploy` create asks for its v1. */
+export interface DeployCreateOptions {
+  /** False: v1 is a draft, whoever creates it. */
+  live: boolean;
+}
+
 /** A created draft: its workflow, the default branch it lives on, and its v1. */
 export interface DraftCreateResult {
   workflow: WorkflowEntity;
@@ -115,11 +121,12 @@ export class WorkflowLifecycleService {
 
   /**
    * Create a workflow from an IR document. v1 goes live on create (the one exception to Save ≠ Live) — for
-   * someone who may change what runs; a member of a shared org saves it, and an owner or admin publishes it.
+   * someone who may change what runs and did not ask for a draft; anyone else's is saved, and published later.
    */
   async deployCreateOnSarati(
     principal: Principal,
     irDoc: Record<string, unknown>,
+    opts: DeployCreateOptions,
   ): Promise<Record<string, unknown>> {
     if (!Array.isArray(irDoc.nodes) || irDoc.nodes.length === 0) {
       throw new DomainError('workflow_json must be a WorkflowIR document with a non-empty nodes array');
@@ -133,7 +140,10 @@ export class WorkflowLifecycleService {
     const name = typeof irDoc.name === 'string' && irDoc.name ? irDoc.name : 'Generated Workflow';
     const author = principal.user.name;
 
-    if (await this.envPointers.promoteRightMissing(this.dataSource.manager, orgId, principal)) {
+    if (
+      !opts.live ||
+      (await this.envPointers.promoteRightMissing(this.dataSource.manager, orgId, principal))
+    ) {
       const draft = await this.createDraft(
         { principal, name, irDoc, commitMessage: 'Initial version' },
         facts,

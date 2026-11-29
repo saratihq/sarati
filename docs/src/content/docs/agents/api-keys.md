@@ -43,6 +43,13 @@ Loading a step's dropdown from a connected account, or asking an app again which
 is (`GET /api/connections/<id>/account?refresh=1`), sends requests on that account, so it takes
 `connection:write`; with only `connection:read` a key reads what was last stored.
 
+A key with `workflow:write` but not `workflow:deploy` can create a workflow (`POST /api/deploy`); it
+is saved as a draft, and goes live when someone who may publish publishes it.
+
+Asking whether an environment's accounts can run a workflow
+(`GET /api/workflows/<id>/environments/<environment id>/readiness`) reads accounts, so it takes
+`connection:read` as well as `workflow:read`.
+
 Testing a branch under an environment takes `workflow:deploy` as well as `run:execute` — the same
 as promoting there, since it runs the branch on that environment's accounts. On Default,
 `run:execute` is enough.

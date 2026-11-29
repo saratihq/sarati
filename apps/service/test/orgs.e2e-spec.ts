@@ -492,6 +492,20 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     try {
       const refused = await deployAsB().expect(403);
       expect(refused.body.detail).toBe('Not authorised to create workflows in this organisation');
+      const asDraft = await asB(
+        http()
+          .post('/api/deploy')
+          .set('X-Org-Id', orgId)
+          .send({
+            workflow_json: {
+              name: 'Read-only Flow',
+              nodes: [{ id: 'n1', node_type: 'text.concat', name: 'Step', parameters: {} }],
+              edges: [],
+            },
+            live: false,
+          }),
+      ).expect(403);
+      expect(asDraft.body.detail).toBe('Not authorised to create workflows in this organisation');
       const made = await db.query(`SELECT 1 FROM workflows WHERE org_id = $1 AND name = 'Read-only Flow'`, [
         orgId,
       ]);
@@ -533,6 +547,72 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     // In their own workspace the member is the owner, so it goes live as before.
     const personal = await create(asB).expect(201);
     expect(personal.body.is_live).toBe(true);
+  });
+
+  it('a creator who may publish still gets a draft when they ask for one: nothing goes live until Publish', async () => {
+    const pointed = async (workflowId: string): Promise<{ pointer: boolean; alias: boolean }> => {
+      const pointers = await db.query(`SELECT 1 FROM workflow_env_pointers WHERE workflow_id = $1`, [
+        workflowId,
+      ]);
+      const wf = await db.query<{ active_version_id: string | null }>(
+        `SELECT active_version_id FROM workflows WHERE id = $1`,
+        [workflowId],
+      );
+      return { pointer: (pointers.rowCount ?? 0) > 0, alias: wf.rows[0]!.active_version_id !== null };
+    };
+    const draft = (as: (r: request.Test) => request.Test, org?: string) => {
+      const req = http().post('/api/deploy');
+      return as(org ? req.set('X-Org-Id', org) : req).send({ workflow_json: concatIr(), live: false });
+    };
+
+    const byOwner = await draft(asA, orgId).expect(201);
+    expect(byOwner.body).toMatchObject({ is_live: false, activated: false, version_number: 1 });
+    expect(await pointed(byOwner.body.workflow_id as string)).toEqual({ pointer: false, alias: false });
+
+    const inPersonal = await draft(asB).expect(201);
+    expect(inPersonal.body.is_live).toBe(false);
+    expect(await pointed(inPersonal.body.workflow_id as string)).toEqual({ pointer: false, alias: false });
+
+    const byMember = await draft(asB, orgId).expect(201);
+    expect(byMember.body.is_live).toBe(false);
+
+    const published = await asA(
+      http()
+        .post(`/api/workflows/${byOwner.body.workflow_id as string}/publish`)
+        .set('X-Org-Id', orgId)
+        .send({}),
+    ).expect(201);
+    expect(published.body).toMatchObject({ status: 'published', live_version: 1 });
+    expect(await pointed(byOwner.body.workflow_id as string)).toEqual({ pointer: true, alias: true });
+
+    await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: concatIr(), live: 'no' }),
+    ).expect(400);
+  });
+
+  it('a key that may create but not publish saves a draft, asked for or not; one that may publish creates live', async () => {
+    const writer = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read', 'workflow:write'] });
+    const publisher = await insertApiKey(db, userA, orgId, {
+      scopes: ['workflow:read', 'workflow:write', 'workflow:deploy'],
+    });
+    const create = (key: string, body: Record<string, unknown>) =>
+      http()
+        .post('/api/deploy')
+        .set('Authorization', `Bearer ${key}`)
+        .send({ workflow_json: concatIr(), ...body });
+
+    const asked = await create(writer, { live: false }).expect(201);
+    expect(asked.body.is_live).toBe(false);
+    const unasked = await create(writer, {}).expect(201);
+    expect(unasked.body.is_live).toBe(false);
+    const live = await create(publisher, {}).expect(201);
+    expect(live.body.is_live).toBe(true);
+    const drafted = await create(publisher, { live: false }).expect(201);
+    expect(drafted.body.is_live).toBe(false);
+
+    const reader = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read'] });
+    const refused = await create(reader, { live: false }).expect(403);
+    expect(refused.body.detail).toMatch(/workflow:write/);
   });
 
   it('a key issued for one org reaches nothing in another — not by workflow id, not by org route, not by cluster route', async () => {
