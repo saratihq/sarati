@@ -176,15 +176,35 @@ function namesOf(steps: StepRunAs[]): string {
   );
 }
 
+/** What an environment's slots can't serve in a document: the app triggers and the steps a run there would refuse. */
+export interface EnvSlotGaps {
+  triggers: StepRunAs[];
+  steps: StepRunAs[];
+}
+
+/** The app triggers whose slot can't serve them and the steps whose slots can't run them, under `environment`. */
+export async function envSlotGaps(
+  document: unknown,
+  environment: NamedEnvironment,
+  accounts: RunAsAccounts,
+): Promise<EnvSlotGaps> {
+  const triggers = await triggersRefusedIn(document, environment, accounts);
+  const steps = await stepsRefusedIn(document, environment, accounts);
+  return { triggers, steps };
+}
+
+/** The refusal a promote into `environment` gives for these gaps, or null when there are none. */
+export function slotGapsRefusal(environment: NamedEnvironment, gaps: EnvSlotGaps): DomainError | null {
+  if (gaps.triggers.length + gaps.steps.length === 0) return null;
+  return slotRefusalError(environment, gaps.steps, ' before promoting here', gaps.triggers);
+}
+
 /** Refuse to point an environment at a version it cannot run — an app trigger its slot can't serve, or a step its slots can't run. */
 export async function assertEnvSlotsCover(
   document: unknown,
   environment: NamedEnvironment,
   accounts: RunAsAccounts,
 ): Promise<void> {
-  const triggers = await triggersRefusedIn(document, environment, accounts);
-  const steps = await stepsRefusedIn(document, environment, accounts);
-  if (triggers.length + steps.length > 0) {
-    throw slotRefusalError(environment, steps, ' before promoting here', triggers);
-  }
+  const refusal = slotGapsRefusal(environment, await envSlotGaps(document, environment, accounts));
+  if (refusal) throw refusal;
 }

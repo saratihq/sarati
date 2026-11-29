@@ -11,6 +11,7 @@ import { BranchService } from './branch.service';
 import { BranchesController } from './branches.controller';
 import { DeployController } from './deploy.controller';
 import { EnvPointersService } from './env-pointers.service';
+import { EnvReadinessService } from './env-readiness.service';
 import { DiffService } from './diff.service';
 import { MergeOrchestrationService } from './merge-orchestration.service';
 import { VersionsReadService } from './versions-read.service';
@@ -55,6 +56,7 @@ import { WorkflowsWriteController } from './workflows-write.controller';
     BranchService,
     VersionsWriteService,
     EnvPointersService,
+    EnvReadinessService,
     WorkflowInvokeService,
     WorkflowLifecycleService,
     MergeOrchestrationService,

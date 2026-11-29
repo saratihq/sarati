@@ -104,6 +104,11 @@ instead, which the slot holds only once an owner assigns it:
 A run already there stops before that step calls the app, naming the step and the environment as it
 is called now.
 
+To ask before publishing, `GET /api/workflows/<id>/environments/<environment id>/readiness` judges
+the version Publish would release — the default branch's head — against that environment's
+accounts and changes nothing. Its `refusal` is the body Publish's `428` would carry, or `null` when
+every step and app trigger has an account to run as there.
+
 ### Triggers listen as the environment's account
 
 An app trigger — a GitHub or Stripe webhook, a polled Slack or Gmail feed, a one-click (Composio)

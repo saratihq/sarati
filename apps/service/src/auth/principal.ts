@@ -1,5 +1,8 @@
+import { ForbiddenException } from '@nestjs/common';
+
 import type { OrgRole } from '../database/entities/organization.entity';
 import type { UserEntity } from '../database/entities/user.entity';
+import { scopeSatisfied, type ApiScope } from './scopes';
 
 /** The authenticated caller; `activeOrgId` is the request's tenancy context (guard-validated X-Org-Id → personal org). */
 type PrincipalBase = {
@@ -37,6 +40,13 @@ export function isOrgPinned(principal: Principal): boolean {
 /** The scopes to hold this principal to; a session is not scope-limited, so it holds them all. */
 export function principalScopes(principal: Principal): string[] | null {
   return principal.kind === 'api_key' ? principal.scopes : null;
+}
+
+/** Refuse a key that lacks `scope` on top of its route's own, naming it; a session holds every scope. */
+export function requireScopeToo(principal: Principal, scope: ApiScope): void {
+  if (!scopeSatisfied(principalScopes(principal), scope)) {
+    throw new ForbiddenException({ detail: `This API key is missing the "${scope}" scope.` });
+  }
 }
 
 export const REQUEST_PRINCIPAL = Symbol('REQUEST_PRINCIPAL');

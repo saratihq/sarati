@@ -361,6 +361,18 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
       refusal: HAS_WORKFLOW,
     },
     {
+      name: "an owner's workflow draft",
+      event: 'workflow.created',
+      send: (t) =>
+        asOwner(http().post('/api/deploy'), t.org).send({
+          workflow_json: webhookDoc('Owner draft'),
+          live: false,
+        }),
+      status: 201,
+      heldAt: 'org lock',
+      refusal: HAS_WORKFLOW,
+    },
+    {
       name: "a member's workflow draft",
       event: 'workflow.created',
       send: (t) => asMember(http().post('/api/deploy'), t.org).send({ workflow_json: webhookDoc('Drafted') }),

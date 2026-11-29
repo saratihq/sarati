@@ -15,7 +15,7 @@ import { WorkflowEnvPointerEntity } from '../database/entities/workflow-env-poin
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { environmentByName } from '../environments/env-lookup';
 import { canonicalEnvName, ENV_NAME_SHAPE, PROD_ENV } from '../environments/env-name';
-import { assertEnvSlotsCover } from '../environments/env-slot-preflight';
+import { assertEnvSlotsCover, envSlotGaps, type EnvSlotGaps } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import { EventsService } from '../events/events.service';
 import { OrgsService } from '../orgs/orgs.service';
@@ -337,6 +337,16 @@ export class EnvPointersService {
       env,
       this.connections.accountsOn(em),
     );
+  }
+
+  /** What `env`'s slots can't serve in `version`, the gaps `assertEnvCanRun` refuses; an org-less workflow's environment has no slots to ask. */
+  async slotGapsFor(
+    em: EntityManager,
+    env: PointerEnvironment,
+    version: WorkflowVersionEntity,
+  ): Promise<EnvSlotGaps> {
+    if (typeof env === 'string') return { triggers: [], steps: [] };
+    return envSlotGaps(version.workflowIr ?? version.workflowJson, env, this.connections.accountsOn(em));
   }
 
   /** The ONE gate on what an environment runs: every pointer move, and a branch test under it, which runs unreviewed content on its accounts. */

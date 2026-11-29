@@ -23,6 +23,9 @@ could not run until you found a second button would be a worse product.
 Except for a [member](/operate/users/#roles) of a shared organization: their new workflow is
 saved, not live, and an owner or admin publishes it — the same as any other change to what runs.
 
+A new workflow created over the API with `live: false` (`POST /api/deploy`) is saved as a draft
+whoever creates it, and goes live only when it is published.
+
 Every version after that one waits for you.
 
 ## Reading the state

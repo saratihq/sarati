@@ -2,7 +2,7 @@ import { Controller, Get, Param, ParseIntPipe, Query, Req, UseGuards } from '@ne
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
-import { requirePrincipal } from '../auth/principal';
+import { requirePrincipal, requireScopeToo } from '../auth/principal';
 import { ConfigService } from '@nestjs/config';
 import { DomainError } from '../common/domain-error';
 import { EncryptionService } from '../common/crypto/encryption.service';
@@ -10,6 +10,7 @@ import type { EnvConfig } from '../config/env.config';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { CallableWorkflowsService } from './callable-workflows.service';
 import { DiffService } from './diff.service';
+import { EnvReadinessService } from './env-readiness.service';
 import { VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { Scope } from '../auth/scope.decorator';
@@ -27,6 +28,7 @@ export class WorkflowsController {
     private readonly callableWorkflows: CallableWorkflowsService,
     private readonly envConfig: ConfigService<{ env: EnvConfig }, true>,
     private readonly encryption: EncryptionService,
+    private readonly envReadiness: EnvReadinessService,
   ) {}
 
   @Scope('workflow:read')
@@ -121,6 +123,19 @@ export class WorkflowsController {
       versionRef(fromVersionId, fromVersion, fromBranch ?? branch),
       versionRef(toVersionId, toVersion, toBranch ?? branch),
     );
+  }
+
+  /** Whether an environment's slots can run what Publish would release there; it reads accounts, so a key needs `connection:read` too. */
+  @Scope('workflow:read')
+  @Get(':workflowId/environments/:environmentId/readiness')
+  async readiness(
+    @Req() req: Request,
+    @Param('workflowId') workflowId: string,
+    @Param('environmentId') environmentId: string,
+  ): Promise<Record<string, unknown>> {
+    requireScopeToo(requirePrincipal(req), 'connection:read');
+    const wf = await this.authorizeRead(req, workflowId);
+    return { ...(await this.envReadiness.readiness(wf, environmentId)) };
   }
 
   /** 404 unknown, 403 not-yours; a NULL owner AND NULL org denies. */

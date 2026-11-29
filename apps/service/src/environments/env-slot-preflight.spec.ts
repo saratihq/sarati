@@ -1,6 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import type { RunAsAccounts } from '../connections/run-as-account';
-import { assertEnvSlotsCover, stepsRefusedIn } from './env-slot-preflight';
+import { assertEnvSlotsCover, envSlotGaps, slotGapsRefusal, stepsRefusedIn } from './env-slot-preflight';
 
 const staging = { id: 'env-staging', name: 'staging' };
 
@@ -233,6 +233,24 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       await expect(
         assertEnvSlotsCover(watching({}, 'orchestr:schedule'), staging, slots(covered)),
       ).resolves.toBeUndefined();
+    });
+
+    it('names as gaps the trigger and steps a promote refuses, and its refusal is the one thrown', async () => {
+      const accounts = slots({ slack: 's' });
+      const gaps = await envSlotGaps(watching({}), staging, accounts);
+      expect(gaps.triggers.map((t) => t.node_id)).toEqual(['watch']);
+      expect(gaps.steps.map((s) => s.node_id)).toEqual(['think', 'mail']);
+      const thrown = await refusal(watching({}), accounts);
+      const answered = slotGapsRefusal(staging, gaps);
+      expect(answered?.message).toBe(thrown.message);
+      expect(answered?.status).toBe(428);
+      expect(answered?.details).toEqual(thrown.details);
+    });
+
+    it('finds no gaps, and so no refusal, once every slot serves the trigger and steps', async () => {
+      const gaps = await envSlotGaps(watching({}), staging, slots({ ...covered, asana: 'a' }));
+      expect(gaps).toEqual({ triggers: [], steps: [] });
+      expect(slotGapsRefusal(staging, gaps)).toBeNull();
     });
 
     it('never holds a branch test to a trigger, which the test does not stand up', async () => {

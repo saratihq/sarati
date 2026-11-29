@@ -1,21 +1,10 @@
-import {
-  Body,
-  Controller,
-  ForbiddenException,
-  Get,
-  Param,
-  Post,
-  Query,
-  Req,
-  UseGuards,
-} from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { IsArray, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
-import { principalScopes, requirePrincipal } from '../auth/principal';
-import { scopeSatisfied } from '../auth/scopes';
+import { requirePrincipal, requireScopeToo } from '../auth/principal';
 import type { ApprovalDecision } from '../database/entities/review.entity';
 import type { PolicyAction } from '../policy/policy.service';
 import { MergeResolutionDto } from '../workflows/merge-resolution.dto';
@@ -257,9 +246,7 @@ export class ReviewsController {
     @Query('environment_id') environmentId?: string,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
-    if (!scopeSatisfied(principalScopes(principal), 'connection:read')) {
-      throw new ForbiddenException({ detail: 'This API key is missing the "connection:read" scope.' });
-    }
+    requireScopeToo(principal, 'connection:read');
     await this.authorize(req, workflowId, 'read');
     const readiness = await this.reviewTest.readiness(workflowId, reviewId, {
       principal,
