@@ -3,11 +3,21 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
+import * as templatesApi from "@/api/templates";
 import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import { useComposer } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+const replace = vi.fn();
+let search = "";
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ push: vi.fn(), replace }),
+  useSearchParams: () => new URLSearchParams(search),
+}));
+vi.mock("@/api/templates", async (importOriginal) => ({
+  ...(await importOriginal<typeof templatesApi>()),
+  getTemplate: vi.fn(),
+}));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
 vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: true }) }));
 vi.mock("@/components/ComposerBar", () => ({ default: () => null }));
@@ -56,6 +66,7 @@ const pastAutosave = () => act(() => new Promise((resolve) => setTimeout(resolve
 
 beforeEach(() => {
   vi.clearAllMocks();
+  search = "";
   localStorage.clear();
   useComposer.getState().reset();
   useWorkflow.getState().reset();
@@ -155,5 +166,83 @@ describe("the composer's offer to save, on the compose page", () => {
     expect(lastNote()).toBe(
       "(canvas note) Nothing was created — required fields are empty on the canvas: Email me the report (subject).",
     );
+  });
+});
+
+describe("the compose page opened from a template", () => {
+  const templateDoc = docOf([trigger, step("summarize", "Summarize")]);
+  const templateName = () => (useWorkflow.getState().workflowJson as { name: string }).name;
+  const found = { workflow: { ...templateDoc, name: "Daily digest" } } as unknown as templatesApi.TemplateDetail;
+
+  beforeEach(() => {
+    search = "template=daily-digest";
+  });
+
+  it("loads the template as the canvas, and keeps nothing as a draft until it is edited", async () => {
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+    expect(templatesApi.getTemplate).toHaveBeenCalledWith("daily-digest");
+    expect(templateName()).toBe("Daily digest");
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
+    await pastAutosave();
+    expect(storedDraft()).toBeNull();
+
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")])));
+    await pastAutosave();
+    await waitFor(() => expect(storedDraft()).toMatchObject({ ir: docOf([trigger, step("send", "Send it")]) }));
+  });
+
+  it("saves a draft whoever saves it, and opens the editor's setup", async () => {
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    vi.mocked(api.deployWorkflow).mockResolvedValue({
+      workflow_id: "wf-1",
+      workflow_url: "",
+      name: "Daily digest",
+      version_number: 1,
+      is_live: false,
+      activated: false,
+      activation_error: null,
+      ref_warnings: [],
+      warnings: [],
+    } as unknown as api.DeployResult);
+    render(<ComposeNewWorkflowPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Save draft" }));
+    expect(api.deployWorkflow).toHaveBeenCalledWith(expect.objectContaining({ name: "Daily digest" }), { live: false });
+    expect(replace).toHaveBeenCalledWith("/workflows/wf-1/edit?setup=daily-digest");
+  });
+
+  it("asks before replacing a stored draft: keeping it forgets the template", async () => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Keep your draft" }));
+    expect(ids()).toEqual(["trigger", "build_digest"]);
+    expect(useWorkflow.getState().templateSlug).toBeNull();
+    expect(storedDraft()).toEqual(unsaved);
+  });
+
+  it("asks before replacing a stored draft: using the template clears it", async () => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Use the template" }));
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+    expect(storedDraft()).toBeNull();
+  });
+
+  it("says a template that failed to load failed, and retries or starts blank", async () => {
+    vi.mocked(templatesApi.getTemplate)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockResolvedValueOnce(found);
+    render(<ComposeNewWorkflowPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
+    await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
   });
 });

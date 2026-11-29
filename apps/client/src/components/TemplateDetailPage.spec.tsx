@@ -1,0 +1,102 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "@/api/client";
+import * as templatesApi from "@/api/templates";
+import type { TemplateDetail } from "@/api/templates";
+import TemplateDetailPage from "@/components/TemplateDetailPage";
+
+const push = vi.fn();
+vi.mock("next/navigation", () => ({
+  useParams: () => ({ slug: "digest" }),
+  useRouter: () => ({ push }),
+}));
+vi.mock("@/components/FlowCanvas", () => ({ default: () => <div data-testid="canvas" /> }));
+vi.mock("@/api/templates", async (importOriginal) => ({
+  ...(await importOriginal<typeof templatesApi>()),
+  getTemplate: vi.fn(),
+}));
+
+const getTemplate = vi.mocked(templatesApi.getTemplate);
+
+const detail = (over: Partial<TemplateDetail> = {}): TemplateDetail => ({
+  slug: "digest",
+  title: "Daily digest",
+  outcome: "Posts a summary every weekday.",
+  categories: ["productivity"],
+  shows: "A prompt change reviewed like code.",
+  revision: 2,
+  verified_at: "2026-11-29",
+  trigger: { type: "orchestr:schedule", kind: "schedule" },
+  apps: [
+    { app: "slack", account: "either", node_ids: ["post"] },
+    { app: "claude", account: "either", node_ids: ["summarize"] },
+  ],
+  ai_providers: ["claude"],
+  needs_public_url: false,
+  needs_one_click: false,
+  needs_webhook_secret: false,
+  available: true,
+  blocked_by: [],
+  node_types: ["orchestr:schedule", "claude.generate_text", "slack.send_channel_message"],
+  workflow: { nodes: [{ id: "post", name: "Post to Slack", node_type: "slack.send_channel_message" }] },
+  setup: [{ node_id: "post", field: "channel", note: "The channel to post in.", blocks_save: true }],
+  how_to_change: ["Edit the prompt."],
+  checks: [{ check: "ran", observed: "posted" }],
+  verified_commit: "abc1234",
+  ...over,
+});
+
+beforeEach(() => {
+  getTemplate.mockReset();
+  push.mockReset();
+});
+
+describe("TemplateDetailPage", () => {
+  it("shows the template, its flow, what it connects and what to fill in", async () => {
+    getTemplate.mockResolvedValue(detail());
+    render(<TemplateDetailPage />);
+
+    expect(await screen.findByRole("heading", { name: "Daily digest" })).toHaveFocus();
+    expect(screen.getByTestId("canvas")).toBeInTheDocument();
+    expect(screen.getByText("Claude")).toBeInTheDocument();
+    expect(screen.getByText("Slack")).toBeInTheDocument();
+    expect(screen.getByText("Post to Slack")).toBeInTheDocument();
+    expect(screen.getByText(/The channel to post in/)).toBeInTheDocument();
+    expect(screen.getByText(/revision 2/)).toBeInTheDocument();
+  });
+
+  it("Use template opens the editor with the template", async () => {
+    getTemplate.mockResolvedValue(detail());
+    render(<TemplateDetailPage />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Use template" }));
+    expect(push).toHaveBeenCalledWith("/workflows/compose?template=digest");
+  });
+
+  it("says why an instance can't run it, and won't start it", async () => {
+    getTemplate.mockResolvedValue(
+      detail({ available: false, blocked_by: ["needs_public_url"], needs_public_url: true }),
+    );
+    render(<TemplateDetailPage />);
+
+    expect(await screen.findByText("This instance can't run it yet.")).toBeInTheDocument();
+    expect(screen.getByText(templatesApi.BLOCKER_COPY.needs_public_url)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use template" })).toBeDisabled();
+  });
+
+  it("says when the release has no such template", async () => {
+    getTemplate.mockRejectedValue(new ApiError("Template 'digest' not found", 404));
+    render(<TemplateDetailPage />);
+
+    expect(await screen.findByRole("heading", { name: "Template not found" })).toBeInTheDocument();
+  });
+
+  it("says a failed load failed and retries it", async () => {
+    getTemplate.mockRejectedValueOnce(new Error("Couldn't reach the server")).mockResolvedValue(detail());
+    render(<TemplateDetailPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: "Daily digest" })).toBeInTheDocument();
+  });
+});

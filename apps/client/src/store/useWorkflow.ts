@@ -88,6 +88,8 @@ interface WorkflowState {
   dirty: boolean;
   /** Snapshot backing "Revert edits" — the baseline the working doc is dirty against. */
   lastGeneratedJson: Record<string, unknown> | null;
+  /** The template the new workflow started from; its Save makes a draft, whoever saves it. */
+  templateSlug: string | null;
 
   // Dashboard state
   workflows: WorkflowSummary[];
@@ -120,6 +122,8 @@ interface WorkflowState {
   updateNodePosition: (name: string, x: number, y: number) => void;
   /** Seed a fresh built-in document (trigger only) for from-scratch authoring. */
   startScratch: () => void;
+  /** Start a new workflow from a template's document, which is the undo floor. */
+  startFromTemplate: (ir: Record<string, unknown>, slug: string) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */
   addIrNodeFromCatalog: (entry: import("@/api/client").NodeTypeEntry) => void;
   /** Patch an IR node's display name, parameters, and/or node_type (inspector). */
@@ -497,6 +501,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   branchMoved: null,
   dirty: false,
   lastGeneratedJson: null,
+  templateSlug: null,
   history: emptyHistory(),
   // Resume a refresh-interrupted draft — must stay LAST so it overrides the defaults above.
   ...(loadDraft() ?? {}),
@@ -515,15 +520,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // ─── Pipeline Actions ───
 
   deploy: async () => {
-    const { workflowJson, workflowId } = get();
+    const { workflowJson, templateSlug } = get();
     if (!workflowJson) return;
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
-      const deployResult = await api.deployWorkflow(
-        workflowJson,
-        workflowId ?? undefined,
-      );
+      const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false } : {});
       set({
         workflowId: deployResult.workflow_id,
         workflowUrl: deployResult.workflow_url,
@@ -536,7 +538,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       warnBrokenRefs(deployResult.ref_warnings);
       warnSaved("Saved, with a warning", deployResult.warnings);
       if (deployResult.is_live === false) {
-        toast.success("Saved on Sarati", `"${deployResult.name}" v1 is saved on main — an owner or admin turns it on`);
+        toast.success(
+          templateSlug ? "Saved as a draft" : "Saved on Sarati",
+          templateSlug
+            ? `"${deployResult.name}" is saved and off — set it up, then publish it`
+            : `"${deployResult.name}" v1 is saved on main — an owner or admin turns it on`,
+        );
         return;
       }
       toast.success(
@@ -589,6 +596,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       branchMoved: null,
       dirty: false,
       lastGeneratedJson: null,
+      templateSlug: null,
       history: emptyHistory(),
     });
   },
@@ -674,6 +682,22 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     });
     // The seeded doc is the undo floor — the first authored edit reverts to it.
     primeHistoryBaseline(doc);
+  },
+
+  startFromTemplate: (ir, slug) => {
+    get().reset();
+    set({
+      workflowJson: ir,
+      workflowIr: ir,
+      editorMode: "deployed",
+      step: "preview",
+      nodeCount: irGraph.getIrNodes(ir).length,
+      connectionsCount: irGraph.getIrEdges(ir).length,
+      dirty: false,
+      history: emptyHistory(),
+      templateSlug: slug,
+    });
+    primeHistoryBaseline(ir);
   },
 
   addIrNodeFromCatalog: (entry) => {

@@ -677,13 +677,14 @@ export interface ConfigurationResponse {
 
 // ─── API Functions ───
 
+/** Create a workflow; `live: false` saves v1 as a draft whoever saves it. */
 export async function deployWorkflow(
   workflow_json: Record<string, unknown>,
-  workflow_id?: string,
+  opts: { live?: boolean } = {},
 ): Promise<DeployResult> {
   return request("/deploy", {
     method: "POST",
-    body: JSON.stringify({ workflow_json, workflow_id }),
+    body: JSON.stringify({ workflow_json, ...(opts.live === false ? { live: false } : {}) }),
   });
 }
 

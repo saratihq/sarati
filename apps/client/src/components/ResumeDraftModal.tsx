@@ -14,10 +14,19 @@ interface ResumeDraftModalProps {
   onContinue: () => void;
   /** Secondary path — discard the draft and start from the clean canvas. */
   onStartFresh: () => void;
+  continueLabel?: string;
+  startFreshLabel?: string;
 }
 
 /** Blocking resume decision over a frozen editor — Escape and backdrop clicks do nothing; the two buttons are the only exits. */
-export function ResumeDraftModal({ title, message, onContinue, onStartFresh }: ResumeDraftModalProps) {
+export function ResumeDraftModal({
+  title,
+  message,
+  onContinue,
+  onStartFresh,
+  continueLabel = "Continue draft",
+  startFreshLabel = "Start fresh",
+}: ResumeDraftModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const continueRef = useRef<HTMLButtonElement>(null);
 
@@ -86,10 +95,10 @@ export function ResumeDraftModal({ title, message, onContinue, onStartFresh }: R
         </p>
         <div className="flex justify-end gap-2 mt-5">
           <Button variant="secondary" size="sm" onClick={onStartFresh}>
-            Start fresh
+            {startFreshLabel}
           </Button>
           <Button ref={continueRef} size="sm" onClick={onContinue}>
-            Continue draft
+            {continueLabel}
           </Button>
         </div>
       </motion.div>
