@@ -45,6 +45,7 @@ export default defineConfig({
           items: [
             { label: 'Install', slug: 'start/install' },
             { label: 'Your first workflow', slug: 'start/first-workflow' },
+            { label: 'Start from a template', slug: 'start/templates' },
             { label: 'How Sarati works', slug: 'start/how-it-works' },
           ],
         },
