@@ -72,10 +72,9 @@ function nodesOf(template: LoadedTemplate): Array<Record<string, unknown>> {
 
 const isBlank = (value: unknown): boolean => value === undefined || value === null || value === '';
 
-// A catalog row's fields: an action's flat map of field schemas, or a control's JSON schema properties.
+// A catalog row's fields: every rail lists them as one flat map of field name to its schema.
 function fieldsOf(parameters: unknown): Record<string, unknown> {
-  if (!isRecord(parameters)) return {};
-  return isRecord(parameters.properties) ? parameters.properties : parameters;
+  return isRecord(parameters) ? parameters : {};
 }
 
 const isTrigger = (node: Record<string, unknown>): boolean =>

@@ -29,6 +29,20 @@ function nodeNameOf(workflow: Record<string, unknown>, nodeId: string): string {
   return typeof node?.name === "string" && node.name ? node.name : nodeId;
 }
 
+function SetupNotes({ template, notes }: { template: TemplateDetail; notes: TemplateDetail["setup"] }) {
+  return (
+    <ul className="m-0 pl-4 flex flex-col gap-1.5 text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+      {notes.map((note) => (
+        <li key={`${note.node_id}.${note.field}`}>
+          <span style={{ color: "var(--orchestr-ink)" }}>{nodeNameOf(template.workflow, note.node_id)}</span>
+          {": "}
+          {note.note}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="mb-6">
@@ -129,6 +143,7 @@ export default function TemplateDetailPage() {
   const isModel = (app: string): boolean => template.ai_providers.includes(app);
   const apps = [...template.apps.filter((a) => isModel(a.app)), ...template.apps.filter((a) => !isModel(a.app))];
   const blanks = template.setup.filter((note) => note.blocks_save);
+  const optional = template.setup.filter((note) => !note.blocks_save);
 
   return (
     <div className="max-w-[880px] mx-auto py-8 px-6">
@@ -217,22 +232,18 @@ export default function TemplateDetailPage() {
         )}
       </Section>
 
-      {template.setup.length > 0 && (
+      {blanks.length > 0 && (
         <Section title="What you'll fill in">
-          <ul className="m-0 pl-4 flex flex-col gap-1.5 text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {template.setup.map((note) => (
-              <li key={`${note.node_id}.${note.field}`}>
-                <span style={{ color: "var(--orchestr-ink)" }}>{nodeNameOf(template.workflow, note.node_id)}</span>
-                {": "}
-                {note.note}
-              </li>
-            ))}
-          </ul>
-          {blanks.length > 0 && (
-            <p className="text-[12px] mt-2 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              It saves once {blanks.length === 1 ? "that is" : "those are"} filled in.
-            </p>
-          )}
+          <SetupNotes template={template} notes={blanks} />
+          <p className="text-[12px] mt-2 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            It saves once {blanks.length === 1 ? "that is" : "those are"} filled in.
+          </p>
+        </Section>
+      )}
+
+      {optional.length > 0 && (
+        <Section title="What you may want to change">
+          <SetupNotes template={template} notes={optional} />
         </Section>
       )}
 

@@ -65,6 +65,24 @@ describe("TemplateDetailPage", () => {
     expect(screen.getByText(/revision 2/)).toBeInTheDocument();
   });
 
+  it("separates what must be filled in before it saves from what may be changed", async () => {
+    getTemplate.mockResolvedValue(
+      detail({
+        setup: [
+          { node_id: "post", field: "channel", note: "The channel to post in.", blocks_save: true },
+          { node_id: "post", field: "text", note: "The message, if you want another.", blocks_save: false },
+        ],
+      }),
+    );
+    render(<TemplateDetailPage />);
+
+    const required = await screen.findByRole("heading", { name: "What you'll fill in" });
+    const optional = screen.getByRole("heading", { name: "What you may want to change" });
+    expect(required.parentElement).toHaveTextContent("The channel to post in.");
+    expect(required.parentElement).not.toHaveTextContent("The message, if you want another.");
+    expect(optional.parentElement).toHaveTextContent("The message, if you want another.");
+  });
+
   it("Use template opens the editor with the template", async () => {
     getTemplate.mockResolvedValue(detail());
     render(<TemplateDetailPage />);
