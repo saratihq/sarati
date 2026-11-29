@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  deployWorkflow,
   ApiError,
   absoluteApiUrl,
   asBranchMoved,
@@ -13,6 +14,8 @@ import {
   startOidcSignIn,
 } from "@/api/client";
 import { LOCAL_SESSION_COOKIE } from "@/lib/localSession";
+import { getEnvironmentReadiness } from "@/api/environments";
+import { getTemplate, listTemplates } from "@/api/templates";
 
 // The base the module resolved at load: no NEXT_PUBLIC_API_URL under test ⇒ the dev fallback.
 const API = "http://localhost:8001/api";
@@ -390,5 +393,34 @@ describe("asBranchMoved", () => {
     { label: "a body with a non-numeric head number", err: new ApiError("moved", 409, "branch_moved", { ...body, current_head_version_number: "9" }) },
   ])("returns null for $label", ({ err }) => {
     expect(asBranchMoved(err)).toBeNull();
+  });
+});
+
+describe("the template and draft requests", () => {
+  const doc = { nodes: [{ id: "t", node_type: "orchestr:trigger" }], edges: [] };
+
+  it("asks for a draft only when told to", async () => {
+    const asked = mockFetch(jsonResponse(201, {}));
+    await deployWorkflow(doc, { live: false });
+    expect(requestedUrl(asked)).toBe(`${API}/deploy`);
+    expect(JSON.parse(asked.mock.calls[0][1]!.body as string)).toEqual({ workflow_json: doc, live: false });
+
+    const plain = mockFetch(jsonResponse(201, {}));
+    await deployWorkflow(doc);
+    expect(JSON.parse(plain.mock.calls[0][1]!.body as string)).toEqual({ workflow_json: doc });
+  });
+
+  it("reads the gallery, a template by its slug, and an environment's readiness at their routes", async () => {
+    const list = mockFetch(jsonResponse(200, { templates: [] }));
+    await listTemplates();
+    expect(requestedUrl(list)).toBe(`${API}/templates`);
+
+    const one = mockFetch(jsonResponse(200, {}));
+    await getTemplate("a b");
+    expect(requestedUrl(one)).toBe(`${API}/templates/a%20b`);
+
+    const ready = mockFetch(jsonResponse(200, {}));
+    await getEnvironmentReadiness("wf-1", "env-1");
+    expect(requestedUrl(ready)).toBe(`${API}/workflows/wf-1/environments/env-1/readiness`);
   });
 });

@@ -235,6 +235,71 @@ describe("the compose page opened from a template", () => {
     expect(storedDraft()).toBeNull();
   });
 
+  it("asks nothing about a stored draft until the template has loaded, and a failed one leaves the draft alone", async () => {
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    vi.mocked(templatesApi.getTemplate).mockRejectedValue(new Error("Couldn't reach the server"));
+    render(<ComposeNewWorkflowPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
+    expect(screen.queryByText("Keep your draft?")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Start blank instead" }));
+    expect(await screen.findByText("Resume your draft?")).toBeInTheDocument();
+    expect(storedDraft()).toEqual(unsaved);
+  });
+
+  it("says a template the release lacks isn't there, with nothing to retry", async () => {
+    vi.mocked(templatesApi.getTemplate).mockRejectedValue(new api.ApiError("Template 'daily-digest' not found", 404));
+    render(<ComposeNewWorkflowPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("This instance's release doesn't include that template.");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Start blank instead" }));
+    expect(ids()).toEqual(["trigger"]);
+    expect(useWorkflow.getState().templateSlug).toBeNull();
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  });
+
+  it("continues the person's own draft of this template without asking, still as a template", async () => {
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, template: "daily-digest" }));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+
+    await waitFor(() => expect(ids()).toEqual(["trigger", "build_digest"]));
+    expect(screen.queryByText("Keep your draft?")).toBeNull();
+    expect(useWorkflow.getState().templateSlug).toBe("daily-digest");
+    expect(screen.getByRole("button", { name: "Save draft" })).toBeInTheDocument();
+  });
+
+  it("keeps a template's origin in its autosaved draft", async () => {
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")])));
+    await pastAutosave();
+    await waitFor(() => expect(storedDraft()).toMatchObject({ template: "daily-digest" }));
+  });
+
+  it("a stored draft started from another template keeps that template when kept", async () => {
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, template: "other-template" }));
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Keep your draft" }));
+    expect(ids()).toEqual(["trigger", "build_digest"]);
+    expect(useWorkflow.getState().templateSlug).toBe("other-template");
+    expect(useWorkflow.getState().editorMode).toBe("deployed");
+  });
+
+  it("a save the composer made from a template opens the editor's setup", async () => {
+    vi.mocked(templatesApi.getTemplate).mockResolvedValue(found);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+
+    act(() => useWorkflow.setState({ workflowId: "wf-9" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/workflows/wf-9/edit?setup=daily-digest"));
+  });
+
   it("says a template that failed to load failed, and retries or starts blank", async () => {
     vi.mocked(templatesApi.getTemplate)
       .mockRejectedValueOnce(new Error("Couldn't reach the server"))

@@ -582,3 +582,20 @@ describe("the Connect chip", () => {
     expect(useComposer.getState().connectionNeeds).toEqual({});
   });
 });
+
+describe("the composer's save of a new workflow started from a template", () => {
+  it("saves a draft and tells the composer so, never that an owner or admin turns it on", async () => {
+    useWorkflow.getState().startFromTemplate(
+      { version: "1", name: "Daily digest", nodes: [{ id: "trigger", name: "Trigger", node_type: "orchestr:trigger", type_version: 1, parameters: {}, position: { x: 0, y: 0 }, metadata: {} }], edges: [] },
+      "daily-digest",
+    );
+    composerStream.mockImplementationOnce(buildTurn());
+    await useComposer.getState().send("Email me a daily digest");
+    useWorkflow.getState().deleteWorkflowNode("send_report");
+    deployWorkflow.mockResolvedValue({ workflow_id: "wf-1", workflow_url: "", name: "Daily digest", is_live: false });
+    await useComposer.getState().acceptOffer("live");
+
+    expect(deployWorkflow.mock.calls[0]![1]).toEqual({ live: false });
+    expect(lastSent()).toMatchObject({ message: "Saved it as a draft. It runs on its own once it's published." });
+  });
+});

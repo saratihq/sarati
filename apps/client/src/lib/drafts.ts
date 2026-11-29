@@ -7,6 +7,8 @@ export interface WorkflowDraft {
   ir: Record<string, unknown>;
   name: string;
   savedAt: string;
+  /** The template a new workflow's draft started from, so resuming it still saves a draft. */
+  template?: string;
 }
 
 /** null workflowId ⇒ the per-user build-from-scratch ("scratch") draft. */
@@ -60,7 +62,12 @@ export function loadDraft(
       return null;
     }
     const d = parsed as WorkflowDraft;
-    return { ir: d.ir, name: typeof d.name === "string" ? d.name : "", savedAt: d.savedAt };
+    return {
+      ir: d.ir,
+      name: typeof d.name === "string" ? d.name : "",
+      savedAt: d.savedAt,
+      ...(typeof d.template === "string" && d.template ? { template: d.template } : {}),
+    };
   } catch {
     return null;
   }

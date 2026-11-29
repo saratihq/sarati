@@ -124,6 +124,8 @@ interface WorkflowState {
   startScratch: () => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
   startFromTemplate: (ir: Record<string, unknown>, slug: string) => void;
+  /** Mark the new workflow on the canvas as started from a template (a resumed draft of one), or as not. */
+  setTemplateSlug: (slug: string | null) => void;
   /** Add a catalog action / control node to the IR document, wired from the current leaf. */
   addIrNodeFromCatalog: (entry: import("@/api/client").NodeTypeEntry) => void;
   /** Patch an IR node's display name, parameters, and/or node_type (inspector). */
@@ -687,6 +689,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     // The seeded doc is the undo floor — the first authored edit reverts to it.
     primeHistoryBaseline(doc);
   },
+
+  setTemplateSlug: (slug) => set({ templateSlug: slug }),
 
   startFromTemplate: (ir, slug) => {
     get().reset();
