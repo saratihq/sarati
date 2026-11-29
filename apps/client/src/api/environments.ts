@@ -138,6 +138,35 @@ export async function deleteEnvironment(id: string): Promise<{ removed_pointers:
   return request(`/environments/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+/** A step or app trigger an environment's slots can't serve, as Publish's refusal names it. */
+export interface SlotGap {
+  node_id: string;
+  node_name: string;
+  app: string;
+  reason: string | null;
+}
+
+/** Whether an environment's accounts can run what Publish would release there; `refusal` is Publish's 428 body, or null. */
+export interface EnvironmentReadiness {
+  environment: { id: string; name: string };
+  version_id: string;
+  version_number: number;
+  refusal: {
+    code: string;
+    detail: string;
+    environment: string;
+    apps: string[];
+    steps: SlotGap[];
+    triggers?: SlotGap[];
+  } | null;
+}
+
+export async function getEnvironmentReadiness(workflowId: string, environmentId: string): Promise<EnvironmentReadiness> {
+  return request(
+    `/workflows/${encodeURIComponent(workflowId)}/environments/${encodeURIComponent(environmentId)}/readiness`,
+  );
+}
+
 /** Assign a pool connection into the (env, app) slot — replaces any current holder. */
 export async function assignSlot(
   environmentId: string,

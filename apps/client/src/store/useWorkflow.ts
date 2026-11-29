@@ -178,6 +178,8 @@ interface WorkflowState {
   editBranchProtected: boolean;
   /** Opened FROM an old version (continue-from-vN): Save still appends a NEW head — vN stays immutable. */
   editFromVersion: number | null;
+  /** The version production runs for the workflow open in the editor; null until it is published. */
+  editLiveVersion: number | null;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -497,6 +499,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranch: "main",
   editBranchProtected: false,
   editFromVersion: null,
+  editLiveVersion: null,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -592,6 +595,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editorMode: "draft",
       editBranch: "main",
       editBranchProtected: false,
+      editLiveVersion: null,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -1209,6 +1213,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editorMode: "deployed",
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
+        editLiveVersion: detail.live_version ?? null,
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId:
           versions.reduce((a, b) =>

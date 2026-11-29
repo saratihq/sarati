@@ -73,7 +73,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   useWorkflow.getState().reset();
-  vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report" } as Awaited<ReturnType<typeof api.getWorkflow>>);
+  vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
+    ReturnType<typeof api.getWorkflow>
+  >);
   vi.mocked(api.listVersions).mockResolvedValue({
     workflow_id: "wf-1",
     versions: [{ id: "v1", version_number: 1, workflow_json: head }],
@@ -213,5 +215,18 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
     expect(await screen.findByText("Already saved as v2")).toBeInTheDocument();
     expect(api.commitVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowEditPage on a workflow never published", () => {
+  it("says it is editing a draft, not the live workflow", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: null } as Awaited<
+      ReturnType<typeof api.getWorkflow>
+    >);
+    render(<WorkflowEditPage />);
+
+    expect(
+      await screen.findByText("Editing a draft · saves commit a new version, and it runs on its own once published"),
+    ).toBeInTheDocument();
   });
 });
