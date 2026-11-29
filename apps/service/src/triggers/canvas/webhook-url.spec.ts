@@ -1,4 +1,10 @@
-import { parseWebhookPath, sameWebhookIntake, webhookPathFor, webhookUrlFor } from './webhook-url';
+import {
+  parseWebhookPath,
+  sameWebhookIntake,
+  webhookPathFor,
+  webhookReach,
+  webhookUrlFor,
+} from './webhook-url';
 
 const WF = '11111111-1111-1111-1111-111111111111';
 
@@ -52,5 +58,46 @@ describe('sameWebhookIntake (what the intake routes by)', () => {
     ).toBe(false);
     expect(sameWebhookIntake(`https://acme.com/api/other/${WF}/production`, served)).toBe(false);
     expect(sameWebhookIntake(null, served)).toBe(false);
+  });
+});
+
+describe("webhookReach (how far this service's webhooks reach, by PUBLIC_BASE_URL)", () => {
+  const reach = (publicBaseUrl: string) => webhookReach({ publicBaseUrl });
+
+  it('reaches only this machine with no PUBLIC_BASE_URL, an unparseable one, or one naming this machine', () => {
+    for (const url of [
+      '',
+      'not a url',
+      'http://localhost:8080',
+      'http://127.0.0.1:8001',
+      'http://[::1]:8001',
+      'http://sarati.localhost',
+      'http://0.0.0.0:8080',
+      'http://[::]:8080',
+    ]) {
+      expect({ url, reach: reach(url) }).toEqual({ url, reach: 'this_machine' });
+    }
+  });
+
+  it('reaches only its network at a private address or a local name', () => {
+    for (const url of [
+      'http://192.168.1.20:8080',
+      'http://10.0.0.5',
+      'http://172.16.4.2',
+      'http://100.64.1.1',
+      'http://169.254.10.10',
+      'http://[fd00::1]',
+      'http://sarati.local',
+      'http://sarati.internal',
+      'http://nas',
+    ]) {
+      expect({ url, reach: reach(url) }).toEqual({ url, reach: 'network' });
+    }
+  });
+
+  it('reaches the internet at a public name or address', () => {
+    for (const url of ['https://sarati.example.com', 'https://abc.trycloudflare.com', 'http://8.8.8.8']) {
+      expect({ url, reach: reach(url) }).toEqual({ url, reach: 'internet' });
+    }
   });
 });

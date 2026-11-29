@@ -1,0 +1,54 @@
+{
+  "version": "1.0",
+  "name": "GitHub review",
+  "description": "",
+  "nodes": [
+    {
+      "id": "pr",
+      "name": "Pull request opened",
+      "node_type": "github.github_pull_request_event",
+      "type_version": 1,
+      "parameters": {},
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "metadata": {
+        "trigger": true
+      }
+    },
+    {
+      "id": "review",
+      "name": "Post review",
+      "node_type": "github.create_a_review_for_a_pull_request",
+      "type_version": 1,
+      "parameters": {
+        "owner": "",
+        "repo": "",
+        "pull_number": "{{trigger.number}}",
+        "event": "COMMENT",
+        "body": "Looks good"
+      },
+      "position": {
+        "x": 240,
+        "y": 0
+      },
+      "metadata": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source_node_id": "pr",
+      "source_port": 0,
+      "target_node_id": "review",
+      "target_port": 0,
+      "port_type": "main"
+    }
+  ],
+  "settings": {
+    "execution_order": "v1",
+    "extra": {}
+  },
+  "metadata": {}
+}

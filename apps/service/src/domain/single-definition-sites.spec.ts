@@ -43,7 +43,9 @@ const SINGLE_DEFINITION = [
   { symbol: 'heldBackBySlot', definedIn: 'triggers/canvas/trigger-kind.ts' },
   { symbol: 'firesWhileHeld', definedIn: 'triggers/canvas/trigger-kind.ts' },
   { symbol: 'holdsTrigger', definedIn: 'triggers/canvas/activation-row.ts' },
+  { symbol: 'triggerNeedsOf', definedIn: 'triggers/canvas/trigger-kind.ts' },
   { symbol: 'servedWebhookUrl', definedIn: 'triggers/canvas/webhook-url.ts' },
+  { symbol: 'webhookReach', definedIn: 'triggers/canvas/webhook-url.ts' },
   { symbol: 'sameWebhookIntake', definedIn: 'triggers/canvas/webhook-url.ts' },
   // Constitution #24 — which orgs a principal reaches: a key only the one it is issued for.
   { symbol: 'reachesOrg', definedIn: 'auth/principal.ts' },
@@ -531,6 +533,7 @@ describe('vault: one definition site per load-bearing question', () => {
 
     expect(asking(/\bdecideTriggerSlots\s*\(/, kindSite)).toEqual(listeners);
     expect(asking(/\btriggerSlotOf\s*\(/, kindSite)).toEqual([]);
+    expect(asking(/\btriggerNeedsOf\s*\(/, kindSite)).toEqual(['templates/template-requirements.ts']);
     expect(asking(/\bdecideBySlot\s*\(/, 'connections/run-as-account.ts')).toEqual([kindSite]);
     expect(asking(/\bheldBackBySlot\s*\(/, kindSite)).toEqual(runtime);
     expect(asking(/\bfiresWhileHeld\s*\(/, kindSite)).toEqual(runtime);
@@ -623,6 +626,7 @@ describe('vault: one definition site per load-bearing question', () => {
       'triggers/triggers.service.ts',
     ]);
     expect(callers('sameWebhookIntake')).toEqual(['triggers/canvas/activation-row.ts']);
+    expect(callers('webhookReach')).toEqual(['templates/templates.service.ts']);
     expect(readers).toEqual(['config/env.config.ts', 'triggers/canvas/webhook-url.ts']);
   });
 

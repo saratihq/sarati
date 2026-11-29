@@ -1,0 +1,52 @@
+{
+  "version": "1.0",
+  "name": "Webhook relay",
+  "description": "",
+  "nodes": [
+    {
+      "id": "hook",
+      "name": "Incoming webhook",
+      "node_type": "orchestr:webhook",
+      "type_version": 1,
+      "parameters": {},
+      "position": {
+        "x": 0,
+        "y": 0
+      },
+      "metadata": {}
+    },
+    {
+      "id": "shape",
+      "name": "Shape",
+      "node_type": "text.concat",
+      "type_version": 1,
+      "parameters": {
+        "texts": [
+          "got ",
+          "{{trigger.body}}"
+        ],
+        "separator": ""
+      },
+      "position": {
+        "x": 240,
+        "y": 0
+      },
+      "metadata": {}
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "source_node_id": "hook",
+      "source_port": 0,
+      "target_node_id": "shape",
+      "target_port": 0,
+      "port_type": "main"
+    }
+  ],
+  "settings": {
+    "execution_order": "v1",
+    "extra": {}
+  },
+  "metadata": {}
+}

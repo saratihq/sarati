@@ -1,0 +1,26 @@
+{
+  "title": "GitHub review",
+  "outcome": "Comments on every new pull request.",
+  "categories": [
+    "engineering"
+  ],
+  "shows": "A Composio subscription.",
+  "how_to_change": [
+    "Change the review body."
+  ],
+  "setup": [
+    {
+      "node_id": "review",
+      "field": "owner",
+      "note": "The account or organization that owns the repository.",
+      "blocks_save": true
+    },
+    {
+      "node_id": "review",
+      "field": "repo",
+      "note": "The repository to review.",
+      "blocks_save": true
+    }
+  ],
+  "revision": 1
+}

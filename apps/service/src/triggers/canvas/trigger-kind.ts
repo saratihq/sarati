@@ -51,6 +51,24 @@ function slotOf(kind: ActivationKind, triggerType: string): TriggerSlot | null {
   return { app, managedOnly, ownCredentialsOnly: !managedOnly };
 }
 
+/** What a trigger needs to fire: how it is stood up, whether its deliveries come from outside, and the slot it listens as. */
+export interface TriggerNeeds {
+  kind: ActivationKind | null;
+  /** Its deliveries are pushed from outside, so they reach this service only at a public URL. */
+  pushed: boolean;
+  slot: TriggerSlot | null;
+}
+
+/** What a trigger of `nodeType` needs to fire, by the predicates that stand it up. */
+export function triggerNeedsOf(nodeType: string): TriggerNeeds {
+  const kind = activationKindOf(nodeType);
+  return {
+    kind,
+    pushed: kind === 'webhook' || kind === 'registered_webhook' || kind === 'composio_subscription',
+    slot: kind === null ? null : slotOf(kind, nodeType),
+  };
+}
+
 // THE slot a trigger node listens as, or null when it listens as none.
 function triggerSlotOf(
   node: Pick<IRNode, 'node_type'> & { metadata?: Record<string, unknown> },
