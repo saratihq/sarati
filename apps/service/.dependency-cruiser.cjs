@@ -49,6 +49,15 @@ module.exports = {
       to: { path: '(^|/)pg-boss/' },
     },
     {
+      name: 'moat-sandbox-confined',
+      severity: 'error',
+      comment:
+        'Only the sandbox thread loads QuickJS, so a Code step never runs on the service thread and stays ' +
+        'inside its time and memory limits (src/domain/README.md).',
+      from: { path: '^src', pathNot: '^src/runtime/code-sandbox\\.worker\\.ts$' },
+      to: { path: '(quickjs-emscripten|@jitl/quickjs)' },
+    },
+    {
       name: 'moat-mcp-answers-nothing-itself',
       severity: 'error',
       comment:

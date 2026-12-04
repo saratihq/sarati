@@ -3,6 +3,7 @@ import { DBOS } from '@dbos-inc/dbos-sdk';
 
 import type { EnvConfig } from '../config/env.config';
 import type { JobsLifecycle } from '../jobs/jobs.module';
+import type { CodeRunner } from '../runtime/code-runner';
 import { DbosLifecycle } from './dbos.lifecycle';
 import type { DbosRuntime } from './dbos-runtime';
 import { DBOS_APP_VERSION_DEFAULT } from './recovery-identity';
@@ -29,6 +30,8 @@ const runtime = (): DbosRuntime =>
 const jobs = (stop = jest.fn(() => Promise.resolve())): JobsLifecycle =>
   ({ stop }) as unknown as JobsLifecycle;
 
+const code = (stop = jest.fn(() => Promise.resolve())): CodeRunner => ({ stop }) as unknown as CodeRunner;
+
 const enabled = (over: Partial<EnvConfig> = {}): Partial<EnvConfig> => ({
   dbosEnabled: true,
   databaseUrl: 'postgresql://orchestr:orchestr@localhost:5432/orchestr_svc',
@@ -42,13 +45,18 @@ describe('DbosLifecycle (B9 — pinned recovery identity)', () => {
   beforeEach(() => jest.clearAllMocks());
 
   it('is inert when DBOS is disabled', async () => {
-    await new DbosLifecycle(configWith({ dbosEnabled: false }), runtime(), jobs()).onApplicationBootstrap();
+    await new DbosLifecycle(
+      configWith({ dbosEnabled: false }),
+      runtime(),
+      jobs(),
+      code(),
+    ).onApplicationBootstrap();
     expect(setConfig).not.toHaveBeenCalled();
     expect(launch).not.toHaveBeenCalled();
   });
 
   it('pins a STABLE applicationVersion (not DBOS code-hash) so a deploy recovers in-flight runs', async () => {
-    await new DbosLifecycle(configWith(enabled()), runtime(), jobs()).onApplicationBootstrap();
+    await new DbosLifecycle(configWith(enabled()), runtime(), jobs(), code()).onApplicationBootstrap();
     expect(setConfig).toHaveBeenCalledWith(
       expect.objectContaining({
         name: 'orchestr',
@@ -64,6 +72,7 @@ describe('DbosLifecycle (B9 — pinned recovery identity)', () => {
       configWith(enabled({ dbosAppVersion: 'v42', dbosExecutorId: 'replica-a' })),
       runtime(),
       jobs(),
+      code(),
     ).onApplicationBootstrap();
     expect(setConfig).toHaveBeenCalledWith(
       expect.objectContaining({ applicationVersion: 'v42', executorID: 'replica-a' }),
@@ -71,13 +80,13 @@ describe('DbosLifecycle (B9 — pinned recovery identity)', () => {
   });
 
   it('launches DBOS without its admin server', async () => {
-    await new DbosLifecycle(configWith(enabled()), runtime(), jobs()).onApplicationBootstrap();
+    await new DbosLifecycle(configWith(enabled()), runtime(), jobs(), code()).onApplicationBootstrap();
     expect(setConfig).toHaveBeenCalledWith(expect.objectContaining({ runAdminServer: false }));
   });
 
   it('does not shut down DBOS when it was never launched, and still stops pg-boss', async () => {
     const stopJobs = jest.fn(() => Promise.resolve());
-    const lc = new DbosLifecycle(configWith({ dbosEnabled: false }), runtime(), jobs(stopJobs));
+    const lc = new DbosLifecycle(configWith({ dbosEnabled: false }), runtime(), jobs(stopJobs), code());
     await lc.onApplicationBootstrap();
     await lc.onApplicationShutdown();
     expect(shutdown).not.toHaveBeenCalled();
@@ -94,9 +103,49 @@ describe('DbosLifecycle (B9 — pinned recovery identity)', () => {
       order.push('pg-boss');
       return Promise.resolve();
     });
-    const lc = new DbosLifecycle(configWith(enabled()), runtime(), jobs(stopJobs));
+    const lc = new DbosLifecycle(configWith(enabled()), runtime(), jobs(stopJobs), code());
     await lc.onApplicationBootstrap();
     await lc.onApplicationShutdown();
     expect(order).toEqual(['pg-boss', 'DBOS']);
+  });
+
+  it('stops the Code sandboxes only once DBOS has stopped, with DBOS on or off', async () => {
+    const order: string[] = [];
+    const record = (name: string) => jest.fn(() => (order.push(name), Promise.resolve()));
+    shutdown.mockImplementation(record('DBOS'));
+
+    const on = new DbosLifecycle(
+      configWith(enabled()),
+      runtime(),
+      jobs(record('pg-boss')),
+      code(record('code')),
+    );
+    await on.onApplicationBootstrap();
+    await on.onApplicationShutdown();
+    expect(order).toEqual(['pg-boss', 'DBOS', 'code']);
+
+    order.length = 0;
+    const off = new DbosLifecycle(
+      configWith({ dbosEnabled: false }),
+      runtime(),
+      jobs(record('pg-boss')),
+      code(record('code')),
+    );
+    await off.onApplicationBootstrap();
+    await off.onApplicationShutdown();
+    expect(order).toEqual(['pg-boss', 'code']);
+
+    order.length = 0;
+    shutdown.mockImplementation(() => Promise.reject(new Error('DBOS would not stop')));
+    const failing = new DbosLifecycle(
+      configWith(enabled()),
+      runtime(),
+      jobs(record('pg-boss')),
+      code(record('code')),
+    );
+    await failing.onApplicationBootstrap();
+    await expect(failing.onApplicationShutdown()).rejects.toThrow('DBOS would not stop');
+    expect(order).toEqual(['pg-boss', 'code']);
+    shutdown.mockResolvedValue(undefined);
   });
 });

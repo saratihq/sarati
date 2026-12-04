@@ -7,6 +7,7 @@ import { errorMessage } from '../common/error-message';
 import { ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import { JobsLifecycle } from '../jobs/jobs.module';
+import { CodeRunner } from '../runtime/code-runner';
 import { launchDbos } from './dbos-config';
 import { DbosRuntime } from './dbos-runtime';
 import { RecoveryGuard } from './recovery-guard';
@@ -23,6 +24,7 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly runtime: DbosRuntime,
     private readonly jobs: JobsLifecycle,
+    private readonly code: CodeRunner,
     @Optional() private readonly guard?: RecoveryGuard,
   ) {}
 
@@ -73,9 +75,15 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
 
   // pg-boss stops first: DBOS's own stop waits, with no limit, for every workflow still running or parked.
   async onApplicationShutdown(): Promise<void> {
-    await this.jobs.stop();
-    if (!this.launched) return;
-    await DBOS.shutdown();
-    this.launched = false;
+    try {
+      await this.jobs.stop();
+      if (this.launched) {
+        await DBOS.shutdown();
+        this.launched = false;
+      }
+    } finally {
+      // Last: DBOS's stop waits for every workflow, whose Code steps need the sandboxes.
+      await this.code.stop();
+    }
   }
 }

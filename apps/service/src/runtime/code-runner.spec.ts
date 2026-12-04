@@ -1,5 +1,25 @@
+import { spawnSync } from 'node:child_process';
+import { join } from 'node:path';
+
 import { DomainError } from '../common/domain-error';
-import { CodeRunner, type CodeInput } from './code-runner';
+import {
+  CODE_ERROR_TEXT_LIMIT_CHARS,
+  CODE_INPUT_LIMIT_BYTES,
+  CodeRunner,
+  type CodeInput,
+} from './code-runner';
+
+const MiB = 1024 * 1024;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The largest process RSS seen while `work` runs, sampled every 10 ms. */
+async function peakRss<T>(work: Promise<T>): Promise<{ peak: number; settled: PromiseSettledResult<T> }> {
+  let peak = process.memoryUsage.rss();
+  const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage.rss())), 10);
+  const [settled] = await Promise.allSettled([work]);
+  clearInterval(sampler);
+  return { peak: Math.max(peak, process.memoryUsage.rss()), settled };
+}
 
 /**
  * The sandbox proof: every guarantee making it safe to run user code is a NAMED test —
@@ -8,14 +28,10 @@ import { CodeRunner, type CodeInput } from './code-runner';
  */
 describe('CodeRunner (WASM sandbox)', () => {
   const runner = new CodeRunner();
+  afterAll(() => runner.stop());
   const emptyInput: CodeInput = { steps: {}, trigger: undefined };
-  const run = (
-    code: string,
-    input: CodeInput = emptyInput,
-    timeoutMs?: number,
-    memoryLimitBytes?: number,
-    outputLimitBytes?: number,
-  ) => runner.run({ code, input, timeoutMs, memoryLimitBytes, outputLimitBytes });
+  const run = (code: string, input: CodeInput = emptyInput, timeoutMs?: number, outputLimitBytes?: number) =>
+    runner.run({ code, input, timeoutMs, outputLimitBytes });
 
   describe('I/O contract', () => {
     it('maps input → output: reads steps.<id>.field and returns a transformed object', async () => {
@@ -97,10 +113,17 @@ describe('CodeRunner (WASM sandbox)', () => {
       expect(Date.now() - started).toBeLessThan(2000);
     });
 
-    it('kills a memory bomb at the memory limit', async () => {
-      await expect(
-        run('const a = []; for (;;) a.push(new Array(100000).fill(1));', emptyInput, 5000, 24 * 1024 * 1024),
-      ).rejects.toMatchObject({ constructor: DomainError, message: expect.stringContaining('memory') });
+    it('a memory bomb ends as out of memory at the 128 MB cap, and the next step runs', async () => {
+      const before = process.memoryUsage.rss();
+      const { peak, settled } = await peakRss(
+        run('const a = []; for (;;) a.push(new Array(100000).fill(1));'),
+      );
+      expect(settled).toMatchObject({
+        status: 'rejected',
+        reason: { constructor: DomainError, message: expect.stringContaining('memory') },
+      });
+      expect(peak - before).toBeLessThan(512 * MiB);
+      expect(await run('return 42;')).toBe(42);
     }, 15000);
 
     it('a runaway recursion overflows the guest stack, not the host', async () => {
@@ -109,16 +132,14 @@ describe('CodeRunner (WASM sandbox)', () => {
 
     it('rejects an output over the size cap — before the giant payload lands in the run record (B10)', async () => {
       // ~2KB return against a 1KB cap → a clean node failure, not a huge value passed through.
-      await expect(
-        run(`return 'x'.repeat(2000);`, emptyInput, undefined, undefined, 1024),
-      ).rejects.toMatchObject({
+      await expect(run(`return 'x'.repeat(2000);`, emptyInput, undefined, 1024)).rejects.toMatchObject({
         constructor: DomainError,
         message: expect.stringMatching(/too much data|output limit/i),
       });
     });
 
     it('allows an output under the cap unchanged', async () => {
-      const out = await run(`return 'x'.repeat(100);`, emptyInput, undefined, undefined, 1024);
+      const out = await run(`return 'x'.repeat(100);`, emptyInput, undefined, 1024);
       expect(out).toBe('x'.repeat(100));
     });
   });
@@ -150,6 +171,153 @@ describe('CodeRunner (WASM sandbox)', () => {
 
     it('the injected input global is cleaned up — the snippet sees only steps/trigger', async () => {
       expect(await run('return typeof globalThis.__ORCHESTR_CODE_INPUT__;')).toBe('undefined');
+    });
+  });
+
+  describe('on threads of their own', () => {
+    it("a snippet that never stops leaves the caller's event loop free", async () => {
+      let last = Date.now();
+      let widest = 0;
+      const ticker = setInterval(() => {
+        const now = Date.now();
+        widest = Math.max(widest, now - last);
+        last = now;
+      }, 10);
+      try {
+        await expect(run('while (true) {}', emptyInput, 1000)).rejects.toMatchObject({
+          constructor: DomainError,
+          message: expect.stringContaining('timed out after 1000ms'),
+        });
+      } finally {
+        clearInterval(ticker);
+      }
+      expect(Math.max(widest, Date.now() - last)).toBeLessThan(200);
+    });
+
+    it('Code steps past CODE_SANDBOXES wait their turn, and none of the wait counts toward their time limit', async () => {
+      const started = Date.now();
+      const loops = [run('while (true) {}', emptyInput, 400), run('while (true) {}', emptyInput, 400)];
+      const last = run('return 1;', emptyInput, 100).then((value) => ({
+        value,
+        after: Date.now() - started,
+      }));
+      await Promise.all(loops.map((loop) => expect(loop).rejects.toThrow('timed out after 400ms')));
+      const { value, after } = await last;
+      expect(value).toBe(1);
+      expect(after).toBeGreaterThanOrEqual(350);
+    });
+
+    it("a sandbox's start-up does not count toward the first step's time limit", async () => {
+      const cold = new CodeRunner();
+      try {
+        expect(await cold.run({ code: 'return 1;', input: emptyInput, timeoutMs: 40 })).toBe(1);
+      } finally {
+        await cold.stop();
+      }
+    });
+
+    it('a sandbox that grew past half its memory gives it back once its step ends', async () => {
+      const own = new CodeRunner();
+      try {
+        await own.run({ code: 'return 1;', input: emptyInput });
+        const before = process.memoryUsage.rss();
+        expect(
+          await own.run({
+            code: "const a = []; for (let i = 0; i < 90; i++) a.push('x'.repeat(1024 * 1024) + i); return a.length;",
+            input: emptyInput,
+          }),
+        ).toBe(90);
+        let rss = process.memoryUsage.rss();
+        for (let waited = 0; rss - before >= 80 * MiB && waited < 3000; waited += 50) {
+          await sleep(50);
+          rss = process.memoryUsage.rss();
+        }
+        expect(rss - before).toBeLessThan(80 * MiB);
+      } finally {
+        await own.stop();
+      }
+    }, 15000);
+
+    it('an input over a quarter of the sandbox memory is refused before it is copied', async () => {
+      const input: CodeInput = { steps: { big: 'x'.repeat(CODE_INPUT_LIMIT_BYTES) }, trigger: undefined };
+      await expect(run('return 1;', input)).rejects.toMatchObject({
+        constructor: DomainError,
+        message: expect.stringMatching(/input is too large/),
+      });
+    }, 15000);
+
+    it('a starting or working sandbox keeps its process alive, and an idle one does not', () => {
+      const child = spawnSync(
+        process.execPath,
+        [
+          '-r',
+          require.resolve('ts-node/register/transpile-only'),
+          '-e',
+          "new (require('./src/runtime/code-runner').CodeRunner)().run({ code: 'return 6 * 7;', input: { steps: {} } }).then((v) => console.log(v));",
+        ],
+        { cwd: join(__dirname, '..', '..'), timeout: 15_000, encoding: 'utf8' },
+      );
+      expect({ stdout: child.stdout.trim(), status: child.status, signal: child.signal }).toEqual({
+        stdout: '42',
+        status: 0,
+        signal: null,
+      });
+    }, 20_000);
+
+    it('a stopped runner drops its jobs unsettled and leaves no snippet running', async () => {
+      const own = new CodeRunner();
+      await Promise.all([
+        own.run({ code: 'return 1;', input: emptyInput }),
+        own.run({ code: 'return 1;', input: emptyInput }),
+      ]);
+      const jobs = [
+        own.run({ code: 'while (true) {}', input: emptyInput, timeoutMs: 10_000 }),
+        own.run({ code: 'while (true) {}', input: emptyInput, timeoutMs: 10_000 }),
+        own.run({ code: 'return 1;', input: emptyInput }),
+      ];
+      await sleep(200);
+      await own.stop();
+      const timer = sleep(300).then(() => 'timer');
+      expect(
+        await Promise.race([
+          ...jobs.map((job) =>
+            job.then(
+              () => 'settled',
+              () => 'settled',
+            ),
+          ),
+          timer,
+        ]),
+      ).toBe('timer');
+      const cpu = process.cpuUsage();
+      await sleep(500);
+      const { user, system } = process.cpuUsage(cpu);
+      expect((user + system) / 1000).toBeLessThan(250);
+    });
+
+    it("a snippet's thrown text is cut to CODE_ERROR_TEXT_LIMIT_CHARS, and the next step runs", async () => {
+      const thrown = await run("throw new Error('x'.repeat(5e6));").catch((err: unknown) => err);
+      expect(thrown).toBeInstanceOf(DomainError);
+      const { message } = thrown as DomainError;
+      expect(message.startsWith('Code node threw: ')).toBe(true);
+      expect(message.length).toBeLessThanOrEqual(
+        'Code node threw: '.length + CODE_ERROR_TEXT_LIMIT_CHARS + 1,
+      );
+      expect(message.endsWith('x…')).toBe(true);
+      expect(await run('return 42;')).toBe(42);
+    }, 15000);
+
+    it('a sandbox that is not ready by the start deadline fails its step, and the next step runs', async () => {
+      const hurried = new CodeRunner(1);
+      try {
+        await expect(hurried.run({ code: 'return 1;', input: emptyInput })).rejects.toMatchObject({
+          constructor: DomainError,
+          message: expect.stringMatching(/did not start/),
+        });
+      } finally {
+        await hurried.stop();
+      }
+      expect(await run('return 1;')).toBe(1);
     });
   });
 

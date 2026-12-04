@@ -263,6 +263,28 @@ Going back to v0.2.28 refuses a key with only `workflow:write` there again and h
 It ignores `live`, so a workflow created there goes live for a creator who may publish. A workflow
 saved as a draft stays a draft.
 
+#### A Code step runs on a thread of its own, within a real 128 MB
+
+A Code step runs in a sandbox on a thread of its own, so a snippet that loops never stalls the API,
+webhooks or health checks: the rest of the service keeps answering while it runs, and its 5 seconds
+end it as before, with `Code node timed out after 5000ms`.
+
+- **The 128 MB limit holds, and it includes the run data the step is given.** A snippet that grows
+  past it ends with `Code node threw: out of memory`, and its memory goes back once the step ends.
+  A step handed about 20 to 30 MB of records can now run out of memory where it used to run, slowly,
+  while the service froze. Have earlier steps return less data, or only the fields the snippet uses.
+- **Run data over 32 MB is refused** before the snippet starts, with
+  `Code node input is too large — <n>KB exceeds the 32768KB a Code step can take in. Have earlier steps return less data.`
+- **A snippet's error text is kept to its first 2,000 characters**, followed by `…`.
+- **Two Code steps run at once.** Others wait their turn, first come first served, and each one's
+  5 seconds start when it starts, never while it waits. Waiting still counts toward a run's time in
+  flight, one of its [run limits](/operate/configuration/#run-limits). On one CPU, the two share the
+  core.
+- **`for (;;) await 0` now ends as a timeout**, `Code node timed out after 5000ms`.
+
+This change needs no migration: runs in flight resume, and a Code step they already ran is not run
+again. Going back to v0.2.28 restores the old behaviour.
+
 ### v0.2.28
 
 #### A signing secret that names no environment guards production

@@ -3,6 +3,7 @@ import { DBOS } from '@dbos-inc/dbos-sdk';
 
 import type { EnvConfig } from '../config/env.config';
 import type { JobsLifecycle } from '../jobs/jobs.module';
+import type { CodeRunner } from '../runtime/code-runner';
 import type { DagInterpreter } from '../runtime/dag-interpreter';
 import { DbosLifecycle } from './dbos.lifecycle';
 import { DbosRuntime } from './dbos-runtime';
@@ -64,6 +65,7 @@ const config = (env: Partial<EnvConfig>): ConfigService<{ env: EnvConfig }, true
   }) as unknown as ConfigService<{ env: EnvConfig }, true>;
 
 const jobs = { stop: () => Promise.resolve() } as unknown as JobsLifecycle;
+const code = { stop: () => Promise.resolve() } as unknown as CodeRunner;
 
 // Every method the runtime offers, so one added later is held to the launch as well.
 const METHODS = Object.getOwnPropertyNames(DbosRuntime.prototype).filter(
@@ -112,7 +114,7 @@ describe('DbosRuntime, held to the launch', () => {
     let launch!: () => void;
     (DBOS.launch as jest.Mock).mockReturnValue(new Promise<void>((resolve) => (launch = resolve)));
     const runtime = new DbosRuntime({} as DagInterpreter);
-    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs);
+    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs, code);
     const booting = lifecycle.onApplicationBootstrap();
 
     const calls = callEach(runtime);
@@ -131,14 +133,14 @@ describe('DbosRuntime, held to the launch', () => {
     (DBOS.launch as jest.Mock).mockRejectedValue(new Error('no system database'));
     const failed = runtime();
     await expect(
-      new DbosLifecycle(config({ dbosEnabled: true }), failed, jobs).onApplicationBootstrap(),
+      new DbosLifecycle(config({ dbosEnabled: true }), failed, jobs, code).onApplicationBootstrap(),
     ).rejects.toThrow('no system database');
 
     const off = runtime();
-    await new DbosLifecycle(config({ dbosEnabled: false }), off, jobs).onApplicationBootstrap();
+    await new DbosLifecycle(config({ dbosEnabled: false }), off, jobs, code).onApplicationBootstrap();
 
     const stopped = runtime();
-    new DbosLifecycle(config({ dbosEnabled: true }), stopped, jobs).onModuleDestroy();
+    new DbosLifecycle(config({ dbosEnabled: true }), stopped, jobs, code).onModuleDestroy();
 
     for (const [runtimeOf, reason] of [
       [failed, 'DBOS failed to launch: no system database'],
@@ -153,7 +155,7 @@ describe('DbosRuntime, held to the launch', () => {
   it('keeps every call going through once DBOS has launched, whatever a later stop says', async () => {
     (DBOS.launch as jest.Mock).mockResolvedValue(undefined);
     const runtime = new DbosRuntime({} as DagInterpreter);
-    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs);
+    const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs, code);
     await lifecycle.onApplicationBootstrap();
     lifecycle.onModuleDestroy();
 
