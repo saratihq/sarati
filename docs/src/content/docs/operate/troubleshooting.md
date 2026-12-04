@@ -366,8 +366,8 @@ or set it to `0` and restart; a step that already failed this way stays failed w
 
 ## Disk still full after old runs were deleted
 
-Postgres reuses the space deleted runs leave rather than returning it to the disk, so the disk stops
-growing but does not shrink. `VACUUM FULL` gives the space back, in a maintenance window: it locks the
+Postgres keeps most of the space deleted runs leave and reuses it rather than returning it to the
+disk, so the disk stops growing but rarely shrinks much. `VACUUM FULL` gives the space back, in a maintenance window: it locks the
 table while it rewrites it and needs free space about the size of the table, so it can fail on a
 nearly full volume. The tables are `runtime_runs` and `runtime_run_steps` in the app's database, and
 `dbos.workflow_status` and `dbos.operation_outputs` in the `<database>_dbos` one (on one container,

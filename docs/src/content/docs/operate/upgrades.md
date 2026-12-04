@@ -204,7 +204,7 @@ unless you set it — with its steps and its durable record in DBOS. See
   ```
 
   A run counted under `ended_without_finish_time` is never deleted.
-- **The disk stops growing but does not shrink:** Postgres reuses the space. See
+- **The disk stops growing but rarely shrinks much:** Postgres reuses most of the space. See
   [Disk still full after old runs were deleted](/operate/troubleshooting/#disk-still-full-after-old-runs-were-deleted).
 - **The first start builds two indexes on the runs table before the service answers;**
   `db:migrate` runs it, and it takes longer the more runs there are. Where a new container starts
