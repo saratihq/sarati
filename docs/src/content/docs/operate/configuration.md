@@ -121,6 +121,19 @@ WORKSPACE_MAX_UNFINISHED_RUNS=20
 RUN_MAX_DURATION_SECONDS=900
 ```
 
+## Run history and step output
+
+Finished runs are deleted a while after they finish, and one step may return only so much data, so a
+disk does not fill with old runs or one step's oversized answer.
+
+| Variable | Default | Open to strangers | What it sets |
+|---|---|---|---|
+| `RUN_HISTORY_MAX_AGE_HOURS` | `336` | `24` | Hours a finished run is kept, counted from when it finished, with its steps and its durable record. `0` keeps every run. A run still running or waiting is never deleted, and each person's latest completed run of a workflow and the runs an open review's test shows keep their history. See [How long runs are kept](/run/runs/#how-long-runs-are-kept). |
+| `STEP_OUTPUT_MAX_BYTES` | `4194304` | `1048576` | The most one step may return, measured as the JSON it is stored as. A step returning more fails with an error an error output or *Continue* can catch. `0` is no limit. Files are stored apart and do not count. |
+
+Old runs are deleted when the service starts and every 15 minutes; with `PGBOSS_ENABLED=false`,
+only when it starts.
+
 ## Behind another proxy
 
 Rate limits count per visitor address — an IPv6 visitor per `/64`, which one subscriber is handed

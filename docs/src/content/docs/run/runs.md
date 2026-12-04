@@ -143,6 +143,25 @@ with the code `run_limit_reached`, the `limit` it reached and its `max`. A run t
 room for is never recorded: its caller gets `429` with the code `workspace_run_limit` and a
 `Retry-After` header.
 
+A step may return at most 4 MB of data, measured as the JSON it is stored as
+(`STEP_OUTPUT_MAX_BYTES`). A step returning more fails with
+*Step returned too much data: more than 4 MB…*, which an error output or *Continue* catches, and an AI
+Agent's tool hands back to the model. Return less: pick the fields you need, filter, or fetch a page
+at a time.
+
+## How long runs are kept
+
+A finished run is deleted 14 days after it finishes, with its steps and its durable record
+(`RUN_HISTORY_MAX_AGE_HOURS`, in hours; `0` keeps every run).
+
+- A run still running or waiting — on an approval, a **Wait**, or a workflow it calls — is never
+  deleted, however old.
+- Each person's latest completed run of a workflow, which the editor shows as sample data and
+  **Test this branch** sends as its trigger, keeps its history, and so do the two runs an open
+  review's last test shows.
+- A review's test verdicts are kept, so the merge gate reads them whatever was deleted.
+- A deleted run's link opens nothing.
+
 ## When a worker dies
 
 Durable resume covers a worker that comes back. A worker that does not come back would otherwise

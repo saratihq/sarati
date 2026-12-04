@@ -107,6 +107,8 @@ export const chain = (ids: string[]) => ids.slice(1).map((id, i) => edgeOn(ids[i
 /** A service booted in this process on a database of its own, with `env` set as its operator would. */
 export interface LimitsApp {
   app: INestApplication;
+  /** Its database's URL. */
+  url: string;
   db: Client;
   close(): Promise<void>;
 }
@@ -138,6 +140,7 @@ export async function bootLimitsApp(
   await listenOnLoopback(app);
   return {
     app,
+    url: databaseUrl,
     db,
     close: async () => {
       await db.end();

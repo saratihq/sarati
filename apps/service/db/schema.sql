@@ -1199,6 +1199,20 @@ CREATE INDEX ix_runtime_runs_workspace_unfinished ON public.runtime_runs USING b
 
 
 --
+-- Name: ix_runtime_runs_ended_roots; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_ended_roots ON public.runtime_runs USING btree (finished_at, id) WHERE parent_run_id IS NULL AND status IN ('completed', 'error', 'cancelled');
+
+
+--
+-- Name: ix_runtime_runs_samples; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_samples ON public.runtime_runs USING btree (workflow_id, user_id, finished_at DESC NULLS LAST, id DESC) WHERE workflow_id IS NOT NULL AND status = 'completed' AND outputs IS NOT NULL;
+
+
+--
 -- Name: ix_users_clerk_user_id; Type: INDEX; Schema: public; Owner: orchestr
 --
 

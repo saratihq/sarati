@@ -527,6 +527,52 @@ describe('DagInterpreter (gating scheduler)', () => {
     expect(await keysOf(false)).toEqual(['dag:handler', 'dag:handler']);
   });
 
+  it("an oversized step output takes its node's error lane; with continue-on-fail the run carries on with the error in scope; with neither the run fails", async () => {
+    const capped = new DagInterpreter(
+      echoProvider(),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      512,
+    );
+    const big = { blob: 'x'.repeat(1_000) };
+    const tooLarge = 'Step returned too much data: more than 512 bytes';
+
+    const laned = await capped.run(
+      plan([
+        action('big', big, [], {
+          onErrorBranch: {
+            id: 'dag#big:error',
+            nodes: [action('handler', { msg: '{{big.error.message}}' })],
+          },
+        }),
+        action('after', {}, [guard('big')]),
+      ]),
+      { externalUserId: 'u' },
+    );
+    expect((laned.outputs.handler as { props: { msg: string } }).props.msg).toContain(tooLarge);
+    expect(laned.outputs.after).toBeUndefined();
+
+    const continued = await capped.run(
+      plan([
+        action('big', big, [], { onError: 'continue' }),
+        action('after', { msg: '{{big.error.message}}' }, [guard('big')]),
+      ]),
+      { externalUserId: 'u' },
+    );
+    expect((continued.outputs.big as { __errored: boolean }).__errored).toBe(true);
+    expect((continued.outputs.after as { props: { msg: string } }).props.msg).toContain(tooLarge);
+
+    await expect(capped.run(plan([action('big', big)]), { externalUserId: 'u' })).rejects.toMatchObject({
+      status: 422,
+      details: { code: 'step_output_too_large' },
+    });
+    await expect(capped.run(plan([action('small')]), { externalUserId: 'u' })).resolves.toBeDefined();
+  });
+
   it('continue-on-fail: a tolerated throw captures the error and lets the run go on', async () => {
     const failing = new DagInterpreter(echoProvider((id) => id === 'act.boom'));
     const result = await failing.run(

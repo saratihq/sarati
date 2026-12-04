@@ -229,6 +229,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       'SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM workflows w JOIN organizations o ON o.personal_owner_id = w.user_id WHERE w.org_id IS NULL)',
   },
+  {
+    migration: '051_run_history_retention.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE indexname='ix_runtime_runs_ended_roots' AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='ix_runtime_runs_samples')",
+  },
 ];
 
 /**

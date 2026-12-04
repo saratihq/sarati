@@ -1,4 +1,10 @@
-import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown, untilStopping } from './shutdown-deadline';
+import {
+  SHUTDOWN_WAIT_MS,
+  ShutdownDeadline,
+  ShuttingDown,
+  settlesWithin,
+  untilStopping,
+} from './shutdown-deadline';
 
 describe('ShutdownDeadline', () => {
   afterEach(() => jest.useRealTimers());
@@ -49,5 +55,18 @@ describe('untilStopping', () => {
     await expect(untilStopping(new Promise(() => undefined), AbortSignal.abort())).rejects.toBeInstanceOf(
       ShuttingDown,
     );
+  });
+});
+
+describe('settlesWithin', () => {
+  it("settlesWithin answers false once its time is up, the work's failure still handled", async () => {
+    await expect(settlesWithin(Promise.resolve('done'), 1_000)).resolves.toBe(true);
+    await expect(settlesWithin(Promise.reject(new Error('failed')), 1_000)).resolves.toBe(true);
+
+    let fail!: (err: Error) => void;
+    const work = new Promise<string>((_, reject) => (fail = reject));
+    await expect(settlesWithin(work, 10)).resolves.toBe(false);
+    fail(new Error('failed after the time was up'));
+    await new Promise((r) => setImmediate(r));
   });
 });

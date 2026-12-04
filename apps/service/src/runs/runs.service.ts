@@ -12,7 +12,11 @@ import { nodeIdProblem, validateAuthoredIr } from '../compose/author-validation'
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import type { EnvConfig } from '../config/env.config';
 import { isIdShape } from '../database/ids';
-import { RuntimeRunEntity, RuntimeRunStepEntity } from '../database/entities/runtime-run.entity';
+import {
+  ENDED_RUN_STATUSES,
+  RuntimeRunEntity,
+  RuntimeRunStepEntity,
+} from '../database/entities/runtime-run.entity';
 import type { RunSource } from '../database/entities/runtime-run.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import {
@@ -60,6 +64,7 @@ import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runt
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { reachesRun, runReachSql, type RunAccess } from './run-access';
+import { SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import {
   claimKey,
@@ -200,8 +205,8 @@ type WaitTaken =
   | { refused: DomainError; decided: RuntimeRunStepEntity | undefined }
   | { waits: RuntimeRunStepEntity[]; claimedAt: Date };
 
-function isTerminal(status: string): status is 'completed' | 'error' | 'cancelled' {
-  return status === 'completed' || status === 'error' || status === 'cancelled';
+function isTerminal(status: string): status is (typeof ENDED_RUN_STATUSES)[number] {
+  return (ENDED_RUN_STATUSES as readonly string[]).includes(status);
 }
 
 function runLink(row: SubWorkflowRunRow): SubWorkflowRunLink {
@@ -536,8 +541,10 @@ export class RunsService implements OnApplicationShutdown {
       const [row] = await rawQuery<{ status: string }>(tx, `SELECT status FROM runtime_runs WHERE id = $1`, [
         scoped,
       ]);
+      // Admitted before and deleted since by retention (row 27): never started again.
+      if (!row) return 'ended';
       if (await this.dbos.holdsWorkflow(scoped)) return 'held';
-      if (!['running', 'waiting', 'completed', 'error'].includes(row?.status ?? '')) return 'held';
+      if (!['running', 'waiting', 'completed', 'error'].includes(row.status)) return 'held';
       // One left running or waiting and refused is an in-process run or another workflow's, which no durable start may run beside.
       return (await rearmUnstarted(tx, scoped, plan, meta, limits?.run)) ? 'rearmed' : 'ended';
     });
@@ -1170,8 +1177,8 @@ export class RunsService implements OnApplicationShutdown {
       await this.dataSource.query(
         `SELECT run_id, outputs, finished_at
            FROM runtime_runs
-          WHERE user_id = $1 AND workflow_id = $2 AND status = 'completed' AND outputs IS NOT NULL
-          ORDER BY finished_at DESC NULLS LAST
+          WHERE user_id = $1 AND workflow_id = $2 AND ${sampleSource('runtime_runs')}
+          ORDER BY ${SAMPLE_ORDER}
           LIMIT 1`,
         [externalUserId, workflowId],
       );

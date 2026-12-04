@@ -38,6 +38,7 @@ import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import type { RunRecorder } from './run-recorder.service';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import type { RunResult, TraceEntry } from './run-plan';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES, OutputCappedDurableStep } from './step-output-cap';
 import type { SubWorkflowCall, SubWorkflowRunner } from './sub-workflow-runner';
 
 export interface RunOptions {
@@ -280,6 +281,7 @@ export abstract class BasePlanInterpreter {
     agentModel?: AgentModelPort,
     agentToolCatalog?: AgentToolCatalog,
     agentStepSink?: AgentStepSink,
+    private readonly stepOutputMaxBytes: number = DEFAULT_STEP_OUTPUT_MAX_BYTES,
   ) {
     this.provider = provider;
     this.codeRunner = codeRunner ?? new CodeRunner();
@@ -310,9 +312,13 @@ export abstract class BasePlanInterpreter {
     const limits = opts.limits ?? null;
     const meter = limits ? (opts.meter ?? this.meterFor(record, subWorkflowRoot, limits)) : null;
     const substrate = opts.durable ?? new PassThroughDurableStep();
+    const capped =
+      this.stepOutputMaxBytes > 0
+        ? new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes)
+        : substrate;
     const runId = opts.runId ?? plan.id;
     const ctx: RunContext = {
-      durable: meter ? new MeteredDurableStep(substrate, meter, subWorkflowRoot !== runId) : substrate,
+      durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
       externalUserId: opts.externalUserId,
       environment: opts.environment ?? null,
       environmentId: opts.environmentId ?? null,

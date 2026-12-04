@@ -9,13 +9,22 @@ import { ClaimResender } from './claim-resender';
 import { RunsController } from './runs.controller';
 import { RunReaperJob } from './run-reaper.job';
 import { RunReaperService } from './run-reaper.service';
+import { RunRetentionJob } from './run-retention.job';
+import { RunRetentionService } from './run-retention.service';
 import { RunsService } from './runs.service';
 
-/** The orchestration runtime's HTTP surface, the reaper that sweeps crashed runs to a terminal state, and the resender of claimed decisions. */
+/** The orchestration runtime's HTTP surface, the reaper that sweeps crashed runs to a terminal state, run retention, and the resender of claimed decisions. */
 @Module({
   imports: [AuthModule, RuntimeModule, DbosModule, JobsModule, ComposeModule],
   controllers: [RunsController],
-  providers: [RunsService, RunReaperService, RunReaperJob, ClaimResender],
-  exports: [RunsService, RunReaperService],
+  providers: [
+    RunsService,
+    RunReaperService,
+    RunReaperJob,
+    RunRetentionService,
+    RunRetentionJob,
+    ClaimResender,
+  ],
+  exports: [RunsService, RunReaperService, RunRetentionService],
 })
 export class RunsModule {}

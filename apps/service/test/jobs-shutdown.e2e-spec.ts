@@ -767,7 +767,9 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
 
     expect(order[0]).toBe('DBOS launched');
     expect(order.slice(1).sort()).toEqual(
-      ['run-reap', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map((q) => `worker ${q}`),
+      ['run-reap', 'run-retention', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map(
+        (q) => `worker ${q}`,
+      ),
     );
     const [run] = await eventually(
       'the run complete',
@@ -919,7 +921,9 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       'schema guard passed',
     ]);
     expect(order.slice(firstWorker).sort()).toEqual(
-      ['run-reap', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map((q) => `worker ${q}`),
+      ['run-reap', 'run-retention', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map(
+        (q) => `worker ${q}`,
+      ),
     );
     await eventually(
       'the left job run',

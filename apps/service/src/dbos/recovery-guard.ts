@@ -8,7 +8,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { errorMessage } from '../common/error-message';
 import type { EnvConfig } from '../config/env.config';
 import { rawMutateReturning } from '../database/raw-query';
-import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
+import { ENDED_RUN_STATUSES, type RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { NOT_RESUMED_STEP_ERROR } from '../runs/run-failure';
 import { claimLeads, latestClaim, parkedSteps } from '../runs/run-waits';
 import type { DagPlan } from '../runtime/dag-plan';
@@ -50,7 +50,7 @@ export type Sql = (text: string, params: unknown[]) => Promise<Array<Record<stri
 /** Runs `read` over the app database, in a transaction where the caller keeps one. */
 export type AppReads = <T>(read: (app: Sql) => Promise<T>) => Promise<T>;
 
-const ENDED: ReadonlySet<unknown> = new Set(['completed', 'error', 'cancelled']);
+const ENDED: ReadonlySet<unknown> = new Set(ENDED_RUN_STATUSES);
 
 /** Every op a run recorded, in order, each output decoded by DBOS itself, as its replay decodes it. */
 export async function recordedOps(client: DBOSClient, scopedRunId: string): Promise<RecordedOp[]> {

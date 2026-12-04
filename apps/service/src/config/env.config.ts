@@ -2,14 +2,18 @@ import { BlockList, isIP } from 'node:net';
 
 import { Logger } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
-import { IsBoolean, IsIn, IsInt, IsString, Min, validateSync } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsString, Max, Min, validateSync } from 'class-validator';
 
 import { RUN_LIMIT_MAX, RUN_LIMITS, type RunLimitMetric } from '../entitlements/run-limits';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { DEFAULT_DATABASE_URL } from './default-database-url';
 
 const INSECURE_SECRET_KEY = 'change-me-in-production';
 
 const DEFAULT_MONTHLY_ACTIONS_PER_PERSON = 500;
+// 14 days; past 100 years `now() - interval` would underflow.
+const DEFAULT_RUN_HISTORY_MAX_AGE_HOURS = 336;
+const MAX_RUN_HISTORY_AGE_HOURS = 876_000;
 const MAX_INT4 = 2_147_483_647;
 
 /** Where the client runs in development — the one default behind CORS, azp and the OAuth redirect. */
@@ -157,6 +161,17 @@ export class EnvConfig {
   @IsInt()
   @Min(0)
   runMaxDurationSeconds = 3600;
+
+  /** Hours a finished run is kept from when it finished, its steps and its durable record with it; 0 keeps every run. */
+  @IsInt()
+  @Min(0)
+  @Max(MAX_RUN_HISTORY_AGE_HOURS)
+  runHistoryMaxAgeHours = DEFAULT_RUN_HISTORY_MAX_AGE_HOURS;
+
+  /** The most one step may return, as the JSON it is stored as; 0 is no cap. */
+  @IsInt()
+  @Min(0)
+  stepOutputMaxBytes = DEFAULT_STEP_OUTPUT_MAX_BYTES;
 
   /** This service's public base URL — webhook endpoint URLs are minted from it. Empty → localhost. */
   @IsString()
@@ -496,6 +511,16 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
         60,
       ),
       runMaxDurationSeconds: asInt('RUN_MAX_DURATION_SECONDS', raw.RUN_MAX_DURATION_SECONDS, 3600),
+      runHistoryMaxAgeHours: asInt(
+        'RUN_HISTORY_MAX_AGE_HOURS',
+        raw.RUN_HISTORY_MAX_AGE_HOURS?.trim(),
+        DEFAULT_RUN_HISTORY_MAX_AGE_HOURS,
+      ),
+      stepOutputMaxBytes: asInt(
+        'STEP_OUTPUT_MAX_BYTES',
+        raw.STEP_OUTPUT_MAX_BYTES?.trim(),
+        DEFAULT_STEP_OUTPUT_MAX_BYTES,
+      ),
       publicBaseUrl: raw.PUBLIC_BASE_URL ?? '',
       clerkIssuer: raw.CLERK_ISSUER ?? '',
       clerkSecretKey: raw.CLERK_SECRET_KEY ?? '',

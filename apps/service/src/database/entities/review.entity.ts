@@ -4,6 +4,8 @@ import type { ReviewTestSummary } from '../../reviews/review-test.types';
 
 /** Live enum reviewstatus (native PG enum). */
 export type ReviewStatus = 'open' | 'approved' | 'rejected' | 'merged' | 'closed';
+/** The statuses a review has ended in: no merge goes through it, and its last test is no longer read. */
+export const ENDED_REVIEW_STATUSES = ['merged', 'closed'] as const satisfies readonly ReviewStatus[];
 /** Live enum approvaldecision. */
 export type ApprovalDecision = 'approved' | 'rejected' | 'commented';
 

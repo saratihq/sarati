@@ -357,6 +357,29 @@ reaper ends it once the wait is past its window by `RUN_MAX_DURATION_SECONDS`, w
 who decided; run the workflow again. A run nothing can resume after a restart is ended as the service
 starts again instead, still naming who decided.
 
+## A step reads "Step returned too much data: …"
+
+The step returned more than one step may (`STEP_OUTPUT_MAX_BYTES`, 4 MB unless set), so it failed
+instead of storing it. Make it return less: pick the fields you need, filter, or fetch a page at a
+time. An error output or *Continue* on the step catches it. On an instance you run, raise the variable
+or set it to `0` and restart; a step that already failed this way stays failed when its run resumes.
+
+## Disk still full after old runs were deleted
+
+Postgres reuses the space deleted runs leave rather than returning it to the disk, so the disk stops
+growing but does not shrink. `VACUUM FULL` gives the space back, in a maintenance window: it locks the
+table while it rewrites it and needs free space about the size of the table, so it can fail on a
+nearly full volume. The tables are `runtime_runs` and `runtime_run_steps` in the app's database, and
+`dbos.workflow_status` and `dbos.operation_outputs` in the `<database>_dbos` one (on one container,
+`exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "VACUUM FULL runtime_run_steps"
+```
+
+A disk already full can't delete runs either, since a delete needs room for the database's write-ahead
+log: free some space first.
+
 ## The composer is not there
 
 Without an Anthropic key the composer is absent, not broken: **New workflow** opens a bare canvas and

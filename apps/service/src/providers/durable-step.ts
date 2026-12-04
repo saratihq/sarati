@@ -78,6 +78,59 @@ export interface DurableStep {
   isFatal(err: unknown): boolean;
 }
 
+/** A substrate over another one, passing every member through: a subclass overrides only what it changes. */
+export abstract class ForwardingDurableStep implements DurableStep {
+  constructor(protected readonly inner: DurableStep) {}
+
+  run<T>(name: string, fn: () => Promise<T>): Promise<T> {
+    return this.inner.run(name, fn);
+  }
+
+  root<T>(fn: () => Promise<T>): Promise<T> {
+    return this.inner.root(fn);
+  }
+
+  spawn(fn: () => Promise<unknown>): Lane {
+    return this.inner.spawn(fn);
+  }
+
+  joinAny(lanes: readonly Lane[]): Promise<{ lane: Lane; outcome: Outcome }> {
+    return this.inner.joinAny(lanes);
+  }
+
+  joinAll(lanes: readonly Lane[]): Promise<Outcome[]> {
+    return this.inner.joinAll(lanes);
+  }
+
+  delay(pause: Pause, hooks: ParkHooks): Promise<Date | null> {
+    return this.inner.delay(pause, hooks);
+  }
+
+  waitForEvent<T = unknown>(wait: EventWait, hooks: ParkHooks): Promise<T | null> {
+    return this.inner.waitForEvent<T>(wait, hooks);
+  }
+
+  waitInStep(ms: number): Promise<void> {
+    return this.inner.waitInStep(ms);
+  }
+
+  throwIfCancelled(): void {
+    this.inner.throwIfCancelled();
+  }
+
+  cancelSeenOnRow(): Error {
+    return this.inner.cancelSeenOnRow();
+  }
+
+  isCancellation(err: unknown): boolean {
+    return this.inner.isCancellation(err);
+  }
+
+  isFatal(err: unknown): boolean {
+    return this.inner.isFatal(err);
+  }
+}
+
 /** Thrown at the next step boundary of an in-process run that was cancelled. */
 export class RunCancelledError extends Error {
   constructor() {
