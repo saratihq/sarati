@@ -92,7 +92,7 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
   /** One pass, after any pass under way; it stops at `signal` or its budget, counted from this call, leaving every tree whole. */
   prune(signal: AbortSignal): Promise<RetentionResult> {
     const budget = new AbortController();
-    // Cleared as the pass ends: an AbortSignal.timeout here kept every pass in memory until its budget ran out.
+    // Cleared as the pass ends: an AbortSignal.timeout would hold every pass in memory until its budget ran out.
     const timer = setTimeout(() => budget.abort(), BUDGET_MS);
     const stop = AbortSignal.any([signal, budget.signal]);
     const pass = this.passes.then(() => this.pass(stop)).finally(() => clearTimeout(timer));
