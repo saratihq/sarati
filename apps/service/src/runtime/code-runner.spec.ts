@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import workerThreads from 'node:worker_threads';
+
+import { Logger } from '@nestjs/common';
 
 import { DomainError } from '../common/domain-error';
 import {
   CODE_ERROR_TEXT_LIMIT_CHARS,
   CODE_INPUT_LIMIT_BYTES,
+  CODE_SANDBOXES,
   CodeRunner,
   type CodeInput,
 } from './code-runner';
@@ -305,6 +309,88 @@ describe('CodeRunner (WASM sandbox)', () => {
       );
       expect(message.endsWith('x…')).toBe(true);
       expect(await run('return 42;')).toBe(42);
+    }, 15000);
+
+    it('an output the host cannot parse fails its step as `Code node failed`', async () => {
+      await expect(run("JSON.stringify = () => '{'; return 1;")).rejects.toMatchObject({
+        constructor: DomainError,
+        message: expect.stringMatching(/^Code node failed: /),
+      });
+    });
+
+    it('a sandbox thread that cannot be created fails its step and gives its turn back', async () => {
+      const own = new CodeRunner();
+      const spawn = jest.spyOn(workerThreads, 'Worker');
+      for (let i = 0; i < CODE_SANDBOXES; i++) {
+        spawn.mockImplementationOnce(() => {
+          throw Object.assign(new Error('uv_thread_create EAGAIN'), { code: 'ERR_WORKER_INIT_FAILED' });
+        });
+      }
+      try {
+        const failed = await Promise.allSettled(
+          Array.from({ length: CODE_SANDBOXES }, () => own.run({ code: 'return 1;', input: emptyInput })),
+        );
+        for (const settled of failed) {
+          expect(settled).toMatchObject({
+            status: 'rejected',
+            reason: { constructor: DomainError, message: 'Code node failed: uv_thread_create EAGAIN' },
+          });
+        }
+        spawn.mockRestore();
+        const next = Promise.all(
+          Array.from({ length: CODE_SANDBOXES + 1 }, () => own.run({ code: 'return 1;', input: emptyInput })),
+        );
+        expect(await Promise.race([next, sleep(3000).then(() => 'parked')])).toEqual(
+          Array.from({ length: CODE_SANDBOXES + 1 }, () => 1),
+        );
+      } finally {
+        spawn.mockRestore();
+        await own.stop();
+      }
+    });
+
+    it('a step given a few MiB of run data keeps its sandbox warm for the next', async () => {
+      const own = new CodeRunner();
+      const RealWorker = workerThreads.Worker;
+      const spawn = jest
+        .spyOn(workerThreads, 'Worker')
+        .mockImplementation((...args: ConstructorParameters<typeof RealWorker>) => new RealWorker(...args));
+      try {
+        const input: CodeInput = { steps: { big: 'x'.repeat(5 * MiB) }, trigger: undefined };
+        for (let i = 0; i < 5; i++) {
+          expect(await own.run({ code: 'return steps.big.length;', input })).toBe(5 * MiB);
+        }
+        expect(spawn).toHaveBeenCalledTimes(1);
+      } finally {
+        spawn.mockRestore();
+        await own.stop();
+      }
+    }, 15000);
+
+    it("an engine fault is logged, and never replaces the step's decided outcome", async () => {
+      const own = new CodeRunner();
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+      const RealWorker = workerThreads.Worker;
+      const spawn = jest
+        .spyOn(workerThreads, 'Worker')
+        .mockImplementation((...args: ConstructorParameters<typeof RealWorker>) => new RealWorker(...args));
+      try {
+        expect(
+          await own.run({
+            code: 'Promise.resolve().then(() => { const a = []; for (;;) a.push(new Array(100000).fill(1)); }); return 1;',
+            input: emptyInput,
+          }),
+        ).toBe(1);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringMatching(/^Code sandbox retired after an engine fault: /),
+        );
+        expect(await own.run({ code: 'return 2;', input: emptyInput })).toBe(2);
+        expect(spawn).toHaveBeenCalledTimes(2);
+      } finally {
+        spawn.mockRestore();
+        warn.mockRestore();
+        await own.stop();
+      }
     }, 15000);
 
     it('a sandbox that is not ready by the start deadline fails its step, and the next step runs', async () => {

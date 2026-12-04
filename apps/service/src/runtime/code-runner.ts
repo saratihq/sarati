@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 
-import { Injectable, Optional, type OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -66,10 +66,13 @@ export interface SandboxJob {
   outputLimitBytes: number;
 }
 
-/** A sandbox thread's answer: the output's JSON or the step's error, its memory size, and any engine fault. */
-export type SandboxReply = ({ json: string } | { error: string }) & { wasmBytes: number; fault?: string };
+/** How a snippet ended: its output's JSON, or the step's error. */
+export type SandboxOutcome = { json: string } | { error: string };
 
-type Outcome = { json: string } | { error: string };
+/** A sandbox thread's answer: the outcome, its memory size, and any engine fault. */
+export type SandboxReply = SandboxOutcome & { wasmBytes: number; fault?: string };
+
+const logger = new Logger('CodeRunner');
 
 // Left unfinished for the next boot, as a crash leaves it.
 const unfinished = (): Promise<never> => new Promise<never>(() => undefined);
@@ -123,7 +126,7 @@ class Slots {
 interface Pending {
   job: SandboxJob;
   timeoutMs: number;
-  settle: (outcome: Outcome) => void;
+  settle: (outcome: SandboxOutcome) => void;
   timer?: NodeJS.Timeout;
 }
 
@@ -157,7 +160,7 @@ class Sandbox {
     return this.reusable;
   }
 
-  run(job: SandboxJob, timeoutMs: number): Promise<Outcome> {
+  run(job: SandboxJob, timeoutMs: number): Promise<SandboxOutcome> {
     return new Promise((settle) => {
       this.pending = { job, timeoutMs, settle };
       if (this.ready) this.post();
@@ -202,7 +205,11 @@ class Sandbox {
       this.post();
       return;
     }
-    if (message.fault !== undefined || message.wasmBytes > RETIRE_ABOVE_BYTES) this.reusable = false;
+    if (message.fault !== undefined) {
+      logger.warn(`Code sandbox retired after an engine fault: ${message.fault}`);
+      this.reusable = false;
+    }
+    if (message.wasmBytes > RETIRE_ABOVE_BYTES) this.reusable = false;
     this.settle('json' in message ? { json: message.json } : { error: message.error });
   }
 
@@ -211,7 +218,7 @@ class Sandbox {
     this.settle({ error });
   }
 
-  private settle(outcome: Outcome): void {
+  private settle(outcome: SandboxOutcome): void {
     const pending = this.pending;
     if (!pending) return;
     this.drop();
@@ -245,14 +252,16 @@ export class CodeRunner implements OnModuleInit {
     const inputJson = serializeInput(opts.input);
     await this.slots.take();
     if (this.stopped) return unfinished();
-    const sandbox = this.sandboxFor();
-    const outcome = await sandbox.run(
+    const outcome = await this.outcomeOf(
       { code: opts.code, inputJson, outputLimitBytes: opts.outputLimitBytes ?? CODE_OUTPUT_LIMIT_BYTES },
       opts.timeoutMs ?? CODE_TIME_LIMIT_MS,
     );
-    await this.release(sandbox);
     if ('error' in outcome) throw new DomainError(outcome.error);
-    return JSON.parse(outcome.json) as unknown;
+    try {
+      return JSON.parse(outcome.json) as unknown;
+    } catch (err) {
+      throw new DomainError(`Code node failed: ${errorMessage(err)}`);
+    }
   }
 
   /** Terminate every sandbox; a step still in one, or waiting for one, is dropped and never settles. */
@@ -264,6 +273,22 @@ export class CodeRunner implements OnModuleInit {
     this.sandboxes.clear();
     for (const sandbox of sandboxes) sandbox.drop();
     await Promise.all(sandboxes.map((sandbox) => sandbox.terminate()));
+  }
+
+  // Holds the slot taken for it, and gives it back however the job ends.
+  private async outcomeOf(job: SandboxJob, timeoutMs: number): Promise<SandboxOutcome> {
+    let sandbox: Sandbox;
+    try {
+      sandbox = this.sandboxFor();
+    } catch (err) {
+      this.slots.give();
+      return { error: `Code node failed: ${errorMessage(err)}` };
+    }
+    try {
+      return await sandbox.run(job, timeoutMs);
+    } finally {
+      await this.release(sandbox);
+    }
   }
 
   private sandboxFor(): Sandbox {
@@ -284,14 +309,17 @@ export class CodeRunner implements OnModuleInit {
 
   // A retired sandbox frees its slot only once its thread has exited, so no more than CODE_SANDBOXES engines live.
   private async release(sandbox: Sandbox): Promise<void> {
-    if (sandbox.usable && !this.stopped) {
-      sandbox.toIdle();
-      this.idle.push(sandbox);
-    } else {
-      await sandbox.terminate();
-      this.sandboxes.delete(sandbox);
+    try {
+      if (sandbox.usable && !this.stopped) {
+        sandbox.toIdle();
+        this.idle.push(sandbox);
+      } else {
+        await sandbox.terminate();
+        this.sandboxes.delete(sandbox);
+      }
+    } finally {
+      this.slots.give();
     }
-    this.slots.give();
   }
 }
 

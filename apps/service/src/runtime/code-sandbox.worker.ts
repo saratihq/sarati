@@ -10,7 +10,7 @@ import {
 } from 'quickjs-emscripten';
 
 import { errorMessage } from '../common/error-message';
-import type { SandboxData, SandboxJob, SandboxReply } from './code-runner';
+import type { SandboxData, SandboxJob, SandboxOutcome, SandboxReply } from './code-runner';
 
 const WASM_PAGE_BYTES = 64 * 1024;
 // The 16 MiB this QuickJS build declares; a smaller initial memory fails to link.
@@ -18,8 +18,6 @@ const INITIAL_PAGES = 256;
 // Below the host V8 stack, so deep recursion ends in the guest's own `stack overflow`.
 const STACK_LIMIT_BYTES = 256 * 1024;
 const INPUT_GLOBAL = '__ORCHESTR_CODE_INPUT__';
-
-type Outcome = { json: string } | { error: string };
 
 interface WasmMemory {
   readonly buffer: ArrayBuffer;
@@ -41,7 +39,7 @@ ${code}
 })()`;
 }
 
-function outputOf(json: unknown, limitBytes: number): Outcome {
+function outputOf(json: unknown, limitBytes: number): SandboxOutcome {
   if (typeof json !== 'string') return { json: 'null' };
   const bytes = Buffer.byteLength(json, 'utf8');
   if (bytes > limitBytes) {
@@ -66,7 +64,7 @@ class Sandbox {
     const runtime = this.engine.newRuntime();
     runtime.setMaxStackSize(STACK_LIMIT_BYTES);
     const context = runtime.newContext();
-    let outcome: Outcome | undefined;
+    let outcome: SandboxOutcome | undefined;
     let fault: string | undefined;
     try {
       ({ outcome, fault } = await this.evaluate(context, runtime, job));
@@ -93,7 +91,7 @@ class Sandbox {
     context: QuickJSAsyncContext,
     runtime: QuickJSAsyncRuntime,
     job: SandboxJob,
-  ): Promise<{ outcome?: Outcome; fault?: string }> {
+  ): Promise<{ outcome?: SandboxOutcome; fault?: string }> {
     const inputHandle = context.newString(job.inputJson);
     context.setProp(context.global, INPUT_GLOBAL, inputHandle);
     inputHandle.dispose();
