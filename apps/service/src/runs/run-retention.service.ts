@@ -138,13 +138,14 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
         dbosOn && batch.length > 0 && !stop.aborted
           ? await this.dbos.workflowStates(batch.map((t) => t.id))
           : null;
+      const before = result.deleted + result.forgotten;
       for (const tree of batch) {
         if (stop.aborted) return result;
         this.count(await this.visit(tree, states?.get(tree.id), hours, dbosOn, stop), result);
         after = { at: tree.finished_at, id: tree.id };
       }
       if (batch.length < BATCH) break;
-      await pause(PAUSE_MS, stop);
+      if (result.deleted + result.forgotten > before) await pause(PAUSE_MS, stop);
     }
     return result;
   }
