@@ -311,6 +311,12 @@ describe('CodeRunner (WASM sandbox)', () => {
       expect(await run('return 42;')).toBe(42);
     }, 15000);
 
+    it('an error message too large to copy out of the sandbox still keeps its first characters', async () => {
+      await expect(run("throw new Error('y'.repeat(40 * 1024 * 1024));")).rejects.toThrow(
+        new DomainError(`Code node threw: ${'y'.repeat(CODE_ERROR_TEXT_LIMIT_CHARS)}…`),
+      );
+    }, 15000);
+
     it('an output the host cannot parse fails its step as `Code node failed`', async () => {
       await expect(run("JSON.stringify = () => '{'; return 1;")).rejects.toMatchObject({
         constructor: DomainError,

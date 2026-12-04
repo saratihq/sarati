@@ -7,6 +7,7 @@ import {
   type QuickJSAsyncContext,
   type QuickJSAsyncRuntime,
   type QuickJSAsyncWASMModule,
+  type QuickJSHandle,
 } from 'quickjs-emscripten';
 
 import { errorMessage } from '../common/error-message';
@@ -18,6 +19,12 @@ const INITIAL_PAGES = 256;
 // Below the host V8 stack, so deep recursion ends in the guest's own `stack overflow`.
 const STACK_LIMIT_BYTES = 256 * 1024;
 const INPUT_GLOBAL = '__ORCHESTR_CODE_INPUT__';
+// Cut inside the guest: a text too long to copy out of the sandbox's memory would come back empty.
+const SHORTEN_THROWN = `(e, n) => {
+  if (typeof e === 'string') return e.length > n ? e.slice(0, n + 1) : e;
+  const m = e !== null && typeof e === 'object' ? e.message : undefined;
+  return typeof m === 'string' && m.length > n ? { message: m.slice(0, n + 1) } : e;
+}`;
 
 interface WasmMemory {
   readonly buffer: ArrayBuffer;
@@ -98,7 +105,7 @@ class Sandbox {
 
     const evalResult = await context.evalCodeAsync(wrap(job.code));
     if (evalResult.error) {
-      const message = this.messageFrom(context.dump(evalResult.error));
+      const message = this.messageOf(context, evalResult.error);
       evalResult.error.dispose();
       return { outcome: { error: `Code node failed to compile: ${message}` } };
     }
@@ -106,7 +113,7 @@ class Sandbox {
     try {
       const drained = runtime.executePendingJobs();
       if (drained.error) {
-        const message = this.messageFrom(context.dump(drained.error));
+        const message = this.messageOf(context, drained.error);
         drained.error.dispose();
         return { outcome: { error: `Code node threw: ${message}` }, fault: message };
       }
@@ -117,7 +124,7 @@ class Sandbox {
         return { outcome: outputOf(json, job.outputLimitBytes) };
       }
       if (state.type === 'rejected') {
-        const message = this.messageFrom(context.dump(state.error));
+        const message = this.messageOf(context, state.error);
         state.error.dispose();
         return { outcome: { error: `Code node threw: ${message}` } };
       }
@@ -125,6 +132,32 @@ class Sandbox {
     } finally {
       promise.dispose();
     }
+  }
+
+  private messageOf(context: QuickJSAsyncContext, thrown: QuickJSHandle): string {
+    const shortened = this.shortened(context, thrown);
+    try {
+      return this.messageFrom(context.dump(shortened ?? thrown));
+    } finally {
+      shortened?.dispose();
+    }
+  }
+
+  private shortened(context: QuickJSAsyncContext, thrown: QuickJSHandle): QuickJSHandle | undefined {
+    const shorten = context.evalCode(SHORTEN_THROWN);
+    if (shorten.error) {
+      shorten.error.dispose();
+      return undefined;
+    }
+    const limit = context.newNumber(this.errorTextLimitChars);
+    const result = context.callFunction(shorten.value, context.undefined, thrown, limit);
+    limit.dispose();
+    shorten.value.dispose();
+    if (result.error) {
+      result.error.dispose();
+      return undefined;
+    }
+    return result.value;
   }
 
   private messageFrom(dumped: unknown): string {
