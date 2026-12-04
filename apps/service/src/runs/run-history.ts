@@ -14,9 +14,10 @@ export function sampleSource(alias: string): string {
   return `${alias}.workflow_id IS NOT NULL AND ${alias}.status = 'completed' AND ${alias}.outputs IS NOT NULL`;
 }
 
-function treeOf(alias: string): string {
+/** The CTE `tree`: the run `root` names and every run it called, through `parent_run_id`. */
+export function treeOf(root: string): string {
   return `WITH RECURSIVE tree AS (
-      SELECT ${alias}.id AS id
+      SELECT ${root} AS id
       UNION ALL
       SELECT c.id FROM runtime_runs c JOIN tree t ON c.parent_run_id = t.id
     )`;
@@ -27,7 +28,7 @@ export function endedPastAge(alias: string, hoursParam: string): string {
   const cutoff = `now() - make_interval(hours => ${hoursParam}::int)`;
   return `${alias}.parent_run_id IS NULL AND ${alias}.status IN ${ENDED_RUNS_SQL} AND ${alias}.finished_at < ${cutoff}
     AND NOT EXISTS (
-      ${treeOf(alias)}
+      ${treeOf(`${alias}.id`)}
       SELECT 1 FROM tree JOIN runtime_runs d ON d.id = tree.id
        WHERE d.status NOT IN ${ENDED_RUNS_SQL} OR d.finished_at IS NULL OR d.finished_at >= ${cutoff})`;
 }
@@ -47,7 +48,7 @@ export function keptRun(alias: string): string {
 /** SQL test that a run of the tree rooted at `alias` is {@link keptRun}. */
 export function treeKept(alias: string): string {
   return `EXISTS (
-      ${treeOf(alias)}
+      ${treeOf(`${alias}.id`)}
       SELECT 1 FROM tree JOIN runtime_runs k ON k.id = tree.id WHERE ${keptRun('k')})`;
 }
 

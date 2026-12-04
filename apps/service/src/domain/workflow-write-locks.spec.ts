@@ -153,7 +153,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   'service:runs/runs.service.ts#rearmIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#refuseIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:dbos/recovery-guard.ts#admit#runtime_runs': { in: 'transaction', why: RUN_LOCK },
-  'service:runs/run-retention.service.ts#deleteTree#runtime_runs': { in: 'transaction', why: RUN_RETENTION },
+  'service:runs/run-retention.service.ts#settleTree#runtime_runs': { in: 'transaction', why: RUN_RETENTION },
   'service:runtime/run-recorder.service.ts#chargeSubWorkflowCall#runtime_runs': {
     in: 'transaction',
     why: RUN_LOCK,

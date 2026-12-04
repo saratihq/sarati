@@ -1185,8 +1185,9 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     const holder = new Client({ connectionString: process.env.DATABASE_URL });
     await holder.connect();
     try {
+      // The tree is locked and DBOS let go of before its blobs wait out the lock_timeout, so its rows stay.
       await holder.query('BEGIN');
-      await holder.query(`SELECT 1 FROM runtime_runs WHERE id = $1 FOR NO KEY UPDATE`, [scoped]);
+      await holder.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
       expect(await prune()).toMatchObject({ deleted: 0, skipped: 1 });
     } finally {
       await holder.query('COMMIT');

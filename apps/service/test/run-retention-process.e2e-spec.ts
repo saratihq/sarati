@@ -5,7 +5,8 @@ import { chain, MOCK_USER_ID, until } from './support/limits-fixture';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
-const AGED = ['aged-1', 'aged-2', 'aged-3'];
+// Enough trees that a pass ignoring its stop, each held 2 s by its lock_timeout, could not end inside the grace.
+const AGED = Array.from({ length: 10 }, (_, i) => `aged-${i}`);
 
 /** Run retention in a service of its own: its boot pass, its schedule, and a stop that lands mid-pass (child processes, DBOS on). */
 describe('run retention in the service (e2e, DBOS on)', () => {
@@ -132,7 +133,9 @@ describe('run retention in the service (e2e, DBOS on)', () => {
     }
 
     expect(took).toBeLessThan(8_500);
-    expect((await remaining(AGED)).length).toBeGreaterThanOrEqual(1);
+    const ended = /run retention: deleted 0 run\(s\)[^\n]*skipped (\d+) busy/.exec(service!.log());
+    expect(Number(ended?.[1])).toBeLessThanOrEqual(2);
+    expect(await remaining(AGED)).toHaveLength(AGED.length);
     const orphans = await db.query(
       `SELECT count(*)::int AS n FROM runtime_run_steps s WHERE NOT EXISTS (SELECT 1 FROM runtime_runs r WHERE r.id = s.run_id)`,
     );

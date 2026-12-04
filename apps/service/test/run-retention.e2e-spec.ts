@@ -467,10 +467,10 @@ describe('run retention (e2e, DBOS on)', () => {
     for (const id of ids) await run(id, ir([say('a')], [])).expect(201);
     await age(ids);
     const stop = new AbortController();
-    const service = retention() as unknown as { deleteTree: (...args: unknown[]) => Promise<string> };
-    const deleteTree = service.deleteTree.bind(service);
-    jest.spyOn(service, 'deleteTree').mockImplementation(async (...args) => {
-      const outcome = await deleteTree(...args);
+    const service = retention() as unknown as { settleTree: (...args: unknown[]) => Promise<string> };
+    const settleTree = service.settleTree.bind(service);
+    jest.spyOn(service, 'settleTree').mockImplementation(async (...args) => {
+      const outcome = await settleTree(...args);
       stop.abort();
       return outcome;
     });
@@ -480,6 +480,44 @@ describe('run retention (e2e, DBOS on)', () => {
     for (const id of ['t10-b', 't10-c']) {
       expect([id, await statusOf(id), await workflowStatus(id)]).toEqual([id, 'completed', 'SUCCESS']);
     }
+  }, 60_000);
+
+  it('a pass asked for while another runs has only what is left of its budget, counted from when it was asked for', async () => {
+    await run('t16', ir([say('a')], [])).expect(201);
+    await age(['t16']);
+    const realSetTimeout = global.setTimeout;
+    jest
+      .spyOn(global, 'setTimeout')
+      .mockImplementation((fn: () => void, ms?: number) => realSetTimeout(fn, ms === 600_000 ? 300 : ms));
+    const locker = new Client({ connectionString: limits.url });
+    await locker.connect();
+    let first: Promise<RetentionResult> | undefined;
+    let queued: Promise<RetentionResult> | undefined;
+    try {
+      await locker.query('BEGIN');
+      await locker.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
+      first = prune();
+      await until(
+        async () =>
+          (
+            await db().query(
+              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM runtime_blobs%'`,
+            )
+          ).rowCount === 1,
+        'the first pass held inside the tree',
+      );
+      queued = prune();
+      await new Promise((r) => setTimeout(r, 600));
+    } finally {
+      await locker.query('COMMIT');
+      await locker.end();
+    }
+
+    expect(await first).toMatchObject({ deleted: 0 });
+    expect(await queued).toEqual({ deleted: 0, forgotten: 0, heldByDbos: 0, skipped: 0 });
+    expect(await statusOf('t16')).toBe('completed');
+    jest.restoreAllMocks();
+    expect(await prune()).toMatchObject({ deleted: 1 });
   }, 60_000);
 
   it("a stop while a large tree's steps are being deleted rolls that tree back whole", async () => {
@@ -552,5 +590,79 @@ describe('run retention (e2e, DBOS on)', () => {
     expect(fixture.count('/t12')).toBe(1);
     expect(await workflowStatus('t12')).toBeNull();
     expect(await statusOf('t12')).toBeUndefined();
+  }, 60_000);
+
+  it("each tree is judged by DBOS's answer under its own locks, not the batch's: a workflow ended since is deleted with its rows, and one live since keeps both", async () => {
+    await run('t15-ended', ir([say('a')], [])).expect(201);
+    await start('t15-live', parked('t15'));
+    await untilStatus('t15-live', 'waiting');
+    await db().query(
+      `UPDATE runtime_runs SET status = 'error', error = 'reaped', finished_at = now() WHERE id = $1`,
+      [scoped('t15-live')],
+    );
+    await age(['t15-ended', 't15-live']);
+    const engine = limits.app.get(DbosRuntime);
+    jest
+      .spyOn(engine, 'workflowStates')
+      .mockResolvedValueOnce(new Map([[scoped('t15-live'), 'ended' as const]]));
+
+    const pass = await prune();
+
+    expect(pass).toMatchObject({ deleted: 1, heldByDbos: 1 });
+    expect([await statusOf('t15-ended'), await workflowStatus('t15-ended')]).toEqual([undefined, null]);
+    expect([await statusOf('t15-live'), await workflowStatus('t15-live')]).toEqual(['error', 'PENDING']);
+    const [wait] = (
+      await db().query<{ topic: string }>(
+        `SELECT COALESCE(delivery_topic, waiting_topic) AS topic FROM runtime_run_steps WHERE run_id = $1 AND waiting_topic IS NOT NULL`,
+        [scoped('t15-live')],
+      )
+    ).rows;
+    await engine.sendEvent(scoped('t15-live'), wait!.topic, {});
+    await until(async () => (await workflowStatus('t15-live')) === 'SUCCESS', 't15-live ending in DBOS');
+  }, 60_000);
+
+  it('a resend of an ended run starts under its run lock, so a pass meanwhile leaves that tree and the run never runs again', async () => {
+    const workflow = ir([callStep(fixture.base, 't13')], []);
+    const first = await run('t13', workflow).expect(201);
+    await age(['t13']);
+    const engine = limits.app.get(DbosRuntime);
+    const startDurably = engine.startDurably.bind(engine);
+    let pruned: RetentionResult | undefined;
+    jest.spyOn(engine, 'startDurably').mockImplementationOnce(async (...args) => {
+      pruned = await prune();
+      return startDurably(...args);
+    });
+
+    const resend = await run('t13', workflow).timeout(15_000);
+
+    expect(pruned).toMatchObject({ deleted: 0, skipped: 1 });
+    expect([resend.status, resend.body.outputs]).toEqual([201, first.body.outputs]);
+    expect(fixture.count('/t13')).toBe(1);
+    expect(await prune()).toMatchObject({ deleted: 1 });
+    expect([await statusOf('t13'), await workflowStatus('t13')]).toEqual([undefined, null]);
+  }, 60_000);
+
+  it("a resend of an ended run takes DBOS's answer while its run is locked, so a pass right after cannot leave it waiting on a deleted workflow", async () => {
+    const workflow = ir([callStep(fixture.base, 't14')], []);
+    const first = await run('t14', workflow).expect(201);
+    await age(['t14']);
+    const engine = limits.app.get(DbosRuntime);
+    const startDurably = engine.startDurably.bind(engine);
+    let pruned: RetentionResult | undefined;
+    jest.spyOn(engine, 'startDurably').mockImplementationOnce(async (...args) => {
+      const started = await startDurably(...args);
+      return {
+        result: async () => {
+          pruned = await prune();
+          return started.result();
+        },
+      };
+    });
+
+    const resend = await run('t14', workflow).timeout(15_000);
+
+    expect(pruned).toMatchObject({ deleted: 0, skipped: 1 });
+    expect([resend.status, resend.body.outputs]).toEqual([201, first.body.outputs]);
+    expect(fixture.count('/t14')).toBe(1);
   }, 60_000);
 });

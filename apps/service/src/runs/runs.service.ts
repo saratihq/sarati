@@ -209,6 +209,13 @@ function isTerminal(status: string): status is (typeof ENDED_RUN_STATUSES)[numbe
   return (ENDED_RUN_STATUSES as readonly string[]).includes(status);
 }
 
+// An ended workflow's result read now, while its run is locked: once the lock goes, retention may delete the workflow.
+async function endedResult(run: DurableRun): Promise<DurableRun> {
+  const result = run.result();
+  await result.catch(() => undefined);
+  return { result: () => result };
+}
+
 function runLink(row: SubWorkflowRunRow): SubWorkflowRunLink {
   return {
     run_id: row.run_id,
@@ -517,9 +524,9 @@ export class RunsService implements OnApplicationShutdown {
     const em = this.dataSource?.manager;
     if (!em) return start();
     if (unrecorded) {
-      const run = await this.rearmIfNeverStarted(em, scoped, unrecorded);
+      const run = await this.rearmIfNeverStarted(em, scoped, unrecorded, start);
       if (run === 'ended') throw alreadyRan(unrecorded.runId);
-      if (run === 'held') return start();
+      if (run !== 'rearmed') return run;
     }
     try {
       return await start();
@@ -530,12 +537,13 @@ export class RunsService implements OnApplicationShutdown {
     }
   }
 
-  // Under the run's lock, and committed before its start, so the workflow's gate reads the run running.
+  // Under the run's lock, and committed before its start, so the workflow's gate reads the run running; a run held otherwise starts under the lock, which retention takes before it lets DBOS go (row 27).
   private rearmIfNeverStarted(
     em: EntityManager,
     scoped: string,
     { plan, meta, limits }: PlanAdmission,
-  ): Promise<'rearmed' | 'ended' | 'held'> {
+    start: () => Promise<DurableRun>,
+  ): Promise<'rearmed' | 'ended' | DurableRun> {
     return em.transaction(async (tx) => {
       await lockRunRow(tx, scoped);
       const [row] = await rawQuery<{ status: string }>(tx, `SELECT status FROM runtime_runs WHERE id = $1`, [
@@ -543,8 +551,10 @@ export class RunsService implements OnApplicationShutdown {
       ]);
       // Admitted before and deleted since by retention (row 27): never started again.
       if (!row) return 'ended';
-      if (await this.dbos.holdsWorkflow(scoped)) return 'held';
-      if (!['running', 'waiting', 'completed', 'error'].includes(row.status)) return 'held';
+      const held = (await this.dbos.workflowStates([scoped])).get(scoped);
+      if (held || !['running', 'waiting', 'completed', 'error'].includes(row.status)) {
+        return held === 'ended' ? endedResult(await start()) : start();
+      }
       // One left running or waiting and refused is an in-process run or another workflow's, which no durable start may run beside.
       return (await rearmUnstarted(tx, scoped, plan, meta, limits?.run)) ? 'rearmed' : 'ended';
     });

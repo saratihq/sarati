@@ -9,7 +9,7 @@ import type { EnvConfig } from '../config/env.config';
 import { isLockNotAvailable } from '../database/pg-errors';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { DbosRuntime, type WorkflowState } from '../dbos/dbos-runtime';
-import { endedPastAge, expiredRunTree, treeKept } from './run-history';
+import { endedPastAge, expiredRunTree, treeKept, treeOf } from './run-history';
 
 const BATCH = 100;
 const CHUNK = 1_000;
@@ -35,6 +35,8 @@ interface Candidate {
   finished_at: string;
   deletable: boolean;
 }
+
+type TreeOutcome = 'deleted' | 'forgotten' | 'held' | 'busy' | 'kept' | 'stopped';
 
 class RetentionStopped extends Error {
   constructor() {
@@ -87,9 +89,13 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
     return this.booting;
   }
 
-  /** One pass, after any pass under way; it stops at `signal` or its budget, leaving every tree whole. */
+  /** One pass, after any pass under way; it stops at `signal` or its budget, counted from this call, leaving every tree whole. */
   prune(signal: AbortSignal): Promise<RetentionResult> {
-    const pass = this.passes.then(() => this.pass(signal));
+    const budget = new AbortController();
+    // Cleared as the pass ends: an AbortSignal.timeout here kept every pass in memory until its budget ran out.
+    const timer = setTimeout(() => budget.abort(), BUDGET_MS);
+    const stop = AbortSignal.any([signal, budget.signal]);
+    const pass = this.passes.then(() => this.pass(stop)).finally(() => clearTimeout(timer));
     this.passes = pass.catch(() => undefined);
     return pass;
   }
@@ -112,11 +118,11 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
     }
   }
 
-  private async pass(signal: AbortSignal): Promise<RetentionResult> {
+  private async pass(stop: AbortSignal): Promise<RetentionResult> {
     const result: RetentionResult = { deleted: 0, forgotten: 0, heldByDbos: 0, skipped: 0 };
     const hours = this.maxAgeHours;
     if (hours <= 0) return result;
-    const stop = AbortSignal.any([signal, AbortSignal.timeout(BUDGET_MS)]);
+    const dbosOn = this.config.get('env', { infer: true }).dbosEnabled;
     let after = { at: '-infinity', id: '' };
     while (!stop.aborted) {
       const batch = await rawQuery<Candidate>(
@@ -128,10 +134,13 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
           LIMIT ${BATCH}`,
         [hours, after.at, after.id],
       );
-      const states = await this.statesOf(batch, stop);
+      const states =
+        dbosOn && batch.length > 0 && !stop.aborted
+          ? await this.dbos.workflowStates(batch.map((t) => t.id))
+          : null;
       for (const tree of batch) {
         if (stop.aborted) return result;
-        await this.settleTree(tree, states, hours, stop, result);
+        this.count(await this.visit(tree, states?.get(tree.id), hours, dbosOn, stop), result);
         after = { at: tree.finished_at, id: tree.id };
       }
       if (batch.length < BATCH) break;
@@ -140,61 +149,52 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
     return result;
   }
 
-  // Null with DBOS off: it holds nothing, so no row waits on it.
-  private async statesOf(batch: Candidate[], stop: AbortSignal): Promise<Map<string, WorkflowState> | null> {
-    if (batch.length === 0 || stop.aborted || !this.config.get('env', { infer: true }).dbosEnabled) {
-      return null;
-    }
-    return this.dbos.workflowStates(batch.map((tree) => tree.id));
+  private visit(
+    tree: Candidate,
+    state: WorkflowState | undefined,
+    hours: number,
+    dbosOn: boolean,
+    stop: AbortSignal,
+  ): Promise<TreeOutcome> {
+    if (state === 'live') return Promise.resolve('held');
+    if (!state && !tree.deletable) return Promise.resolve('kept');
+    return this.settleTree(tree.id, hours, dbosOn, stop);
   }
 
-  private async settleTree(
-    tree: Candidate,
-    states: Map<string, WorkflowState> | null,
-    hours: number,
-    stop: AbortSignal,
-    result: RetentionResult,
-  ): Promise<void> {
-    const state = states?.get(tree.id);
-    if (state === 'live') {
-      result.heldByDbos++;
-      return;
-    }
-    if (state === 'ended') {
-      await this.dbos.forgetWorkflow(tree.id);
-      if (!tree.deletable) result.forgotten++;
-    }
-    if (!tree.deletable) return;
-    const outcome = await this.deleteTree(tree.id, hours, stop);
+  private count(outcome: TreeOutcome, result: RetentionResult): void {
     if (outcome === 'deleted') result.deleted++;
+    if (outcome === 'forgotten') result.forgotten++;
+    if (outcome === 'held') result.heldByDbos++;
     if (outcome === 'busy') result.skipped++;
   }
 
-  // One tree, whole or not at all: its rows locked without waiting, the predicate asked again under the locks, then deleted in chunks.
-  private async deleteTree(
+  // Under the tree's row locks, which a resend's re-arm holds across its start, DBOS is asked again and let go of before the rows.
+  private async settleTree(
     root: string,
     hours: number,
+    dbosOn: boolean,
     stop: AbortSignal,
-  ): Promise<'deleted' | 'busy' | 'kept' | 'stopped'> {
+  ): Promise<TreeOutcome> {
     try {
       return await this.dataSource.transaction(async (tx) => {
         await tx.query(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
         const runs = await rawQuery<{ id: string }>(
           tx,
-          `WITH RECURSIVE tree AS (
-             SELECT $1::varchar AS id
-             UNION ALL
-             SELECT c.id FROM runtime_runs c JOIN tree t ON c.parent_run_id = t.id
-           )
+          `${treeOf('$1::varchar')}
            SELECT r.id FROM runtime_runs r WHERE r.id IN (SELECT id FROM tree) ORDER BY r.id FOR UPDATE OF r NOWAIT`,
           [root],
         );
-        const [expired] = await rawQuery<{ id: string }>(
+        const [row] = await rawQuery<{ expired: boolean }>(
           tx,
-          `SELECT r.id FROM runtime_runs r WHERE r.id = $1 AND ${expiredRunTree('r', '$2')}`,
+          `SELECT ${expiredRunTree('r', '$2')} AS expired FROM runtime_runs r WHERE r.id = $1 AND ${endedPastAge('r', '$2')}`,
           [root, hours],
         );
-        if (!expired) return 'kept';
+        if (!row) return 'kept';
+        if (stop.aborted) throw new RetentionStopped();
+        const state = dbosOn ? (await this.dbos.workflowStates([root])).get(root) : undefined;
+        if (state === 'live') return 'held';
+        if (state === 'ended') await this.dbos.forgetWorkflow(root);
+        if (!row.expired) return state ? 'forgotten' : 'kept';
         const ids = runs.map((run) => run.id);
         const inChunks = async (sql: string): Promise<void> => {
           for (;;) {

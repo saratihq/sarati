@@ -78,6 +78,36 @@ describe('jsonBytesExceed', () => {
       byteLength.mockRestore();
     }
   });
+
+  it('walks a Map or Set as the array of entries it is stored as, reading only the entries before the limit, and judges a key longer than the limit by its length', () => {
+    let read = 0;
+    const counted = function* (n: number): Generator<[string, number]> {
+      for (let i = 0; i < n; i++, read++) yield [`k${i}`, i];
+    };
+    class CountingMap extends Map<string, number> {
+      override [Symbol.iterator](): MapIterator<[string, number]> {
+        return counted(this.size);
+      }
+    }
+    const map = new CountingMap(Array.from({ length: 10_000 }, (_, i): [string, number] => [`k${i}`, i]));
+    const set = new Set(['a', 'b']);
+
+    expect(jsonBytesExceed(map, 100)).toBe(true);
+    expect(read).toBeLessThan(20);
+    expect(jsonBytesExceed(new Map([['a', 1]]), bytes([['a', 1]]))).toBe(false);
+    expect(jsonBytesExceed(new Map([['a', 1]]), bytes([['a', 1]]) - 1)).toBe(true);
+    expect(jsonBytesExceed(set, bytes(['a', 'b']))).toBe(false);
+    expect(jsonBytesExceed(set, bytes(['a', 'b']) - 1)).toBe(true);
+    const byteLength = jest.spyOn(Buffer, 'byteLength');
+    try {
+      expect(jsonBytesExceed({ ['é'.repeat(1_000)]: 1 }, 100)).toBe(true);
+      expect(byteLength.mock.calls.filter(([text]) => typeof text === 'string' && text.length > 100)).toEqual(
+        [],
+      );
+    } finally {
+      byteLength.mockRestore();
+    }
+  });
 });
 
 describe('OutputCappedDurableStep', () => {

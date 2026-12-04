@@ -5,6 +5,7 @@ import ts from 'typescript';
 
 import { CANARIES } from '../database/schema-guard';
 import { RUN_LIMITS } from '../entitlements/run-limits';
+import { ENDED_RUNS_SQL, SAMPLE_ORDER, sampleSource } from '../runs/run-history';
 import { ENV_NAME_SHAPE } from '../environments/env-name';
 
 /**
@@ -56,6 +57,10 @@ const SINGLE_DEFINITION = [
   { symbol: 'treeKept', definedIn: 'runs/run-history.ts' },
   { symbol: 'sampleSource', definedIn: 'runs/run-history.ts' },
   { symbol: 'SAMPLE_ORDER', definedIn: 'runs/run-history.ts' },
+  { symbol: 'treeOf', definedIn: 'runs/run-history.ts' },
+  { symbol: 'ENDED_RUN_STATUSES', definedIn: 'database/entities/runtime-run.entity.ts' },
+  { symbol: 'ENDED_REVIEW_STATUSES', definedIn: 'database/entities/review.entity.ts' },
+  { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
 ] as const;
@@ -388,16 +393,21 @@ function codeLanguageLiterals(text: string): string[] {
   return found;
 }
 
-// Where a source builds `new OutputCappedDurableStep(…)` or sets a run's `durable`: a `RunContext` literal, a `.durable =`, or a spread of a context.
+// Where a source builds `new OutputCappedDurableStep(…)` or sets a run's `durable`: a `RunContext` literal, a `.durable =`, or, where a context is in reach, a spread under a new `durable`.
 function substrateBuilders(text: string): string[] {
   const found: string[] = [];
+  const namesContext = /\bRunContext\b/.test(text);
   const visit = (node: ts.Node): void => {
     const at = (): string => functionLabel(enclosingFunction(node));
     if (ts.isNewExpression(node) && node.expression.getText() === 'OutputCappedDurableStep') {
       found.push(`caps in ${at()}`);
     }
-    if (ts.isVariableDeclaration(node) && node.type?.getText() === 'RunContext')
+    if (
+      (ts.isVariableDeclaration(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) &&
+      node.type?.getText() === 'RunContext'
+    ) {
       found.push(`builds in ${at()}`);
+    }
     if (
       ts.isBinaryExpression(node) &&
       node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
@@ -408,7 +418,8 @@ function substrateBuilders(text: string): string[] {
     }
     if (
       ts.isObjectLiteralExpression(node) &&
-      node.properties.some((p) => ts.isSpreadAssignment(p) && p.expression.getText() === 'ctx') &&
+      namesContext &&
+      node.properties.some((p) => ts.isSpreadAssignment(p)) &&
       node.properties.some((p) => p.name?.getText() === 'durable')
     ) {
       found.push(`spreads in ${at()}`);
@@ -967,6 +978,17 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(latest).toMatch(/ORDER BY \$\{SAMPLE_ORDER\}/);
   });
 
+  /** Constitution #27: the two indexes a pass reads through are spelled as run-history spells its scan and its sample, in migration 051 and the schema alike. */
+  it("051's partial indexes match the ended statuses, the sample and its order run-history defines", () => {
+    const ended = `WHERE parent_run_id IS NULL AND status IN ${ENDED_RUNS_SQL}`;
+    const sample = `(workflow_id, user_id, ${SAMPLE_ORDER}) WHERE ${sampleSource('s').replaceAll('s.', '')}`;
+    for (const file of ['db/migrations/051_run_history_retention.sql', 'db/schema.sql']) {
+      const text = readFileSync(join(SRC, '..', file), 'utf8').replace(/\s+/g, ' ');
+
+      expect([file, text.includes(ended), text.includes(sample)]).toEqual([file, true, true]);
+    }
+  });
+
   /** Constitution #27: DBOS forgets a workflow only through retention, and nothing takes an ended workflow up again, so the gap between asking DBOS and deleting is safe. */
   it('only dbos-runtime deletes DBOS workflows, and nothing resumes, forks or garbage-collects one', () => {
     // Only a file importing the SDK reaches DBOS (moat-dbos-confined); a Sarati workflow's delete shares the name.
@@ -997,18 +1019,22 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
-  /** Constitution #28: the guard above sees the cap built, a context built, its substrate assigned or a context spread with another one. */
-  it('finds the cap built, a run context built, its durable assigned or spread over, and not a read of it', () => {
+  /** Constitution #28: the guard above sees the cap built, a context built or cast, its substrate assigned or any spread under a new one. */
+  it('finds the cap built, a run context built or cast, its durable assigned or spread over, and not a read of it', () => {
     const named = [
       'class A { f() { return new OutputCappedDurableStep(s, 1); } }',
       'class A { f() { const ctx: RunContext = { durable: s }; } }',
       'class A { f(ctx) { ctx.durable = other; } }',
-      'class A { f(ctx) { return { ...ctx, durable: other }; } }',
+      'class A { f(ctx: RunContext) { return { ...ctx, durable: other }; } }',
+      'class A { f(parent: RunContext) { return { ...parent, durable: other }; } }',
+      'class A { f() { return { durable: s, depth: 0 } satisfies RunContext; } }',
+      'class A { f() { return { durable: s } as RunContext; } }',
     ];
     const unnamed = [
       'class A { f(ctx) { return ctx.durable.run(n, fn); } }',
       'class A { f(ctx) { return { ...ctx, depth: 1 }; } }',
       'class A { f() { return { durable: s }; } }',
+      'class A { f(opts: RunOptions) { return interpreter.run(plan, { ...opts, durable: s }); } }',
     ];
 
     expect(named.filter((source) => substrateBuilders(source).length !== 1)).toEqual([]);

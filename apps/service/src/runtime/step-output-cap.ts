@@ -16,6 +16,7 @@ const BYTE_ARRAY_BYTES_PER_BYTE = 4;
 type Frame =
   | { kind: 'value'; value: unknown }
   | { kind: 'array'; items: ArrayLike<unknown>; next: number }
+  | { kind: 'entries'; entries: Iterator<unknown>; started: boolean }
   | { kind: 'object'; object: Record<string, unknown>; keys: string[]; next: number; written: number };
 
 const omitted = (value: unknown): boolean =>
@@ -44,13 +45,14 @@ function open(value: object): { bytes: number; frame: Frame } {
   if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
     return { bytes: 1, frame: { kind: 'array', items: value as unknown as ArrayLike<number>, next: 0 } };
   }
-  if (value instanceof Map) return { bytes: 1, frame: { kind: 'array', items: [...value], next: 0 } };
-  if (value instanceof Set) return { bytes: 1, frame: { kind: 'array', items: [...value], next: 0 } };
+  if (value instanceof Map || value instanceof Set) {
+    return { bytes: 1, frame: { kind: 'entries', entries: value[Symbol.iterator](), started: false } };
+  }
   const object = value as Record<string, unknown>;
   return { bytes: 1, frame: { kind: 'object', object, keys: Object.keys(object), next: 0, written: 0 } };
 }
 
-/** Whether `value`, stored as JSON, takes more than `max` bytes; it stops once past `max`, so it costs no more than `max`. */
+/** Whether `value`, stored as JSON, takes more than `max` bytes; it stops once past `max`, so its cost is bounded by `max` but for listing an object's keys. */
 export function jsonBytesExceed(value: unknown, max: number): boolean {
   if (value === undefined) return false;
   let total = 0;
@@ -77,6 +79,16 @@ export function jsonBytesExceed(value: unknown, max: number): boolean {
         if (frame.next > 0) total += 1;
         stack.push({ kind: 'value', value: frame.items[frame.next++] });
       }
+    } else if (frame.kind === 'entries') {
+      const entry = frame.entries.next();
+      if (entry.done) {
+        total += 1;
+        stack.pop();
+      } else {
+        if (frame.started) total += 1;
+        frame.started = true;
+        stack.push({ kind: 'value', value: entry.value });
+      }
     } else {
       const key = frame.keys[frame.next++];
       if (key === undefined) {
@@ -85,7 +97,7 @@ export function jsonBytesExceed(value: unknown, max: number): boolean {
       } else {
         const child = frame.object[key];
         if (!omitted(child)) {
-          total += (frame.written++ > 0 ? 1 : 0) + Buffer.byteLength(JSON.stringify(key)) + 1;
+          total += (frame.written++ > 0 ? 1 : 0) + (leafBytes(key, max - total) ?? 0) + 1;
           stack.push({ kind: 'value', value: child });
         }
       }

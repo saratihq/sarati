@@ -11,7 +11,6 @@ import { DEFAULT_DATABASE_URL } from './default-database-url';
 const INSECURE_SECRET_KEY = 'change-me-in-production';
 
 const DEFAULT_MONTHLY_ACTIONS_PER_PERSON = 500;
-// 14 days; past 100 years `now() - interval` would underflow.
 const DEFAULT_RUN_HISTORY_MAX_AGE_HOURS = 336;
 const MAX_RUN_HISTORY_AGE_HOURS = 876_000;
 const MAX_INT4 = 2_147_483_647;
