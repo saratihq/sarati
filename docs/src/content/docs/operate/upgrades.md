@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+**To v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
 started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
@@ -164,6 +164,11 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.28** undoes what [v0.2.29 changed](#v0229): the two indexes the upgrade built
+stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
+stays refused, and run history grows again until you come back, which deletes what has passed
+`RUN_HISTORY_MAX_AGE_HOURS` by then. A key with only `workflow:write` can't create a workflow there.
+
 **Going back to v0.2.27** undoes what [v0.2.28 changed](#v0228): a signing secret set, read or
 cleared without `environment` is kept for no environment again, a Code step in another language runs
 as JavaScript again, and saves and merges no longer refuse it, a trigger nothing can fire or a
@@ -186,24 +191,29 @@ describes, and the installer warns when it starts such a version.
 #### Run history older than 14 days is deleted
 
 A finished run is now deleted `RUN_HISTORY_MAX_AGE_HOURS` after it finishes — 336 hours, 14 days,
-unless you set it — with its steps and its durable record in DBOS. See
+unless you set it — with its steps, the files they stored and its durable record in DBOS. See
 [How long runs are kept](/run/runs/#how-long-runs-are-kept).
 
-- **The first start after upgrading deletes every run that finished more than 14 days ago,** with its
-  DBOS record, then again every 15 minutes (only at each start with `PGBOSS_ENABLED=false`). A long
-  history goes in the background, 100 runs at a time, and a stop leaves no run half deleted. A run
-  still running or waiting is never deleted. Each person's latest completed run of a workflow and the
-  runs an open review's last test shows keep their history, and lose only their DBOS record. Review
-  verdicts, which the merge gate reads, are kept.
+- **The first start after upgrading starts deleting the runs that finished more than 14 days ago,**
+  with their DBOS records, then again every 15 minutes (only at each start with
+  `PGBOSS_ENABLED=false`). A long history goes in the background, 100 runs at a time, and a stop
+  leaves no run half deleted. A pass stops after 10 minutes, so a long history can take more than one:
+  the next 15-minute tick, or the next start with `PGBOSS_ENABLED=false`. A run still running or
+  waiting is never deleted, nor is one whose called workflow's run is. Each person's latest completed
+  run of a workflow and the runs an open review's last test shows keep their history, and lose only
+  their DBOS record. Review verdicts, which the merge gate reads, are kept.
 - **Deleted runs can't be brought back.** To keep everything, set `RUN_HISTORY_MAX_AGE_HOURS=0` in
-  `.env` before you upgrade. To see first how many would go (on one container,
-  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+  `.env` before you upgrade. Running it by hand, pass `-e RUN_HISTORY_MAX_AGE_HOURS=0` on the new
+  `docker run`, and on every later one. To see first at most how many would go (on one container,
+  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
 
   ```bash
   cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT count(*) FILTER (WHERE finished_at < now() - interval '14 days') AS older_than_14_days, count(*) FILTER (WHERE finished_at IS NULL) AS ended_without_finish_time FROM runtime_runs WHERE parent_run_id IS NULL AND status IN ('completed', 'error', 'cancelled')"
   ```
 
-  A run counted under `ended_without_finish_time` is never deleted.
+  The runs kept above are counted too, so fewer may go. A run counted under
+  `ended_without_finish_time` is never deleted.
 - **The disk stops growing but rarely shrinks much:** Postgres reuses most of the space. See
   [Disk still full after old runs were deleted](/operate/troubleshooting/#disk-still-full-after-old-runs-were-deleted).
 - **The first start builds two indexes on the runs table before the service answers;**
@@ -211,6 +221,8 @@ unless you set it — with its steps and its durable record in DBOS. See
   while the old one still runs, the old one's runs wait for it to finish.
 - **A provider sending again an event whose run was deleted** runs it again, unless something else
   remembers the event: Composio's deliveries are remembered for 7 days.
+- **Going back to v0.2.28** keeps the two indexes, which it ignores. Deleted runs stay deleted, and
+  run history grows again until you come back.
 
 #### A step returning more than 4 MB fails
 
@@ -220,8 +232,36 @@ error output or *Continue* catches. If a workflow passes more than that through 
 `STEP_OUTPUT_MAX_BYTES`, or set it to `0` for no limit. A run in flight across the upgrade replays
 what its steps already returned; the limit applies to steps that run after.
 
-- **Going back to v0.2.28** keeps the two indexes, which it ignores. Deleted runs stay deleted, a step
-  refused for its size stays refused, and run history grows again until you come back.
+- **Before you upgrade, list the steps that have returned more,** while the runs older than 14 days
+  are still there. It only reads, and names each workflow, the step's node id, the largest output it
+  recorded and in how many runs (on one container, `exec sarati psql -h 127.0.0.1`
+  in place of `exec db psql`; running it by hand,
+  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, s.node_id AS step, max((s.output->>'size_chars')::numeric) AS largest_chars, count(DISTINCT s.run_id) AS runs FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id LEFT JOIN workflows w ON w.id = r.workflow_id WHERE s.output->>'truncated' = 'true' AND CASE WHEN json_typeof(s.output->'size_chars') = 'number' THEN (s.output->>'size_chars')::numeric > 4194304 END GROUP BY 1, 2 ORDER BY 3 DESC"
+  ```
+
+  It counts characters, which is how run history records a large output's size, and the limit counts
+  bytes: text in a non-Latin script can take up to three times as many bytes as characters, so a step
+  returning such text can pass 4 MB from about 1.4 million characters.
+- **Going back to v0.2.28**, a step refused for its size stays refused, and no step is refused for its
+  size there.
+
+#### A key that may save can create a workflow over the API
+
+`POST /api/deploy` now also takes a key with `workflow:write`, where it used to need
+`workflow:deploy`: the workflow such a key creates is saved as a draft, and goes live when someone who
+may publish publishes it. Sending `live: false` saves the new workflow as a draft whoever creates it;
+left out, it goes live for a creator who may publish, as before. And
+`GET /api/workflows/<id>/environments/<environment id>/readiness` answers what Publish there would
+refuse, changing nothing; a key needs `connection:read` for it as well as `workflow:read`. See
+[API keys](/agents/api-keys/#scopes), [the one exception](/version-control/save-version-publish/#the-one-exception)
+and [connections belong to the environment](/run/environments/#connections-belong-to-the-environment).
+
+Going back to v0.2.28 refuses a key with only `workflow:write` there again and has no readiness route.
+It ignores `live`, so a workflow created there goes live for a creator who may publish. A workflow
+saved as a draft stays a draft.
 
 ### v0.2.28
 

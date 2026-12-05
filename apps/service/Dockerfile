@@ -1,7 +1,7 @@
 # Build context is the WORKSPACE ROOT, not this directory — a workspace package cannot be built in
 # isolation because the lockfile lives at the root. From the repo root:
 #   docker build -f apps/service/Dockerfile -t sarati/service .
-FROM node:24-alpine AS base
+FROM node:24-alpine3.24 AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
 WORKDIR /repo
@@ -22,7 +22,7 @@ RUN rm -rf /out/src /out/test && cp -r apps/service/dist /out/dist
 
 # Deliberately NOT the pnpm base: corepack would re-resolve and download pnpm on first use, making an
 # offline container unable to run its own recovery command. Everything here runs on plain node.
-FROM node:24-alpine AS runtime
+FROM node:24-alpine3.24 AS runtime
 ENV NODE_ENV=production ENVIRONMENT=production PORT=8001
 RUN apk add --no-cache tini
 WORKDIR /app
