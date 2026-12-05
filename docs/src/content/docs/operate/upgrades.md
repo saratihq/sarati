@@ -181,6 +181,48 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.29
+
+#### Run history older than 14 days is deleted
+
+A finished run is now deleted `RUN_HISTORY_MAX_AGE_HOURS` after it finishes — 336 hours, 14 days,
+unless you set it — with its steps and its durable record in DBOS. See
+[How long runs are kept](/run/runs/#how-long-runs-are-kept).
+
+- **The first start after upgrading deletes every run that finished more than 14 days ago,** with its
+  DBOS record, then again every 15 minutes (only at each start with `PGBOSS_ENABLED=false`). A long
+  history goes in the background, 100 runs at a time, and a stop leaves no run half deleted. A run
+  still running or waiting is never deleted. Each person's latest completed run of a workflow and the
+  runs an open review's last test shows keep their history, and lose only their DBOS record. Review
+  verdicts, which the merge gate reads, are kept.
+- **Deleted runs can't be brought back.** To keep everything, set `RUN_HISTORY_MAX_AGE_HOURS=0` in
+  `.env` before you upgrade. To see first how many would go (on one container,
+  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT count(*) FILTER (WHERE finished_at < now() - interval '14 days') AS older_than_14_days, count(*) FILTER (WHERE finished_at IS NULL) AS ended_without_finish_time FROM runtime_runs WHERE parent_run_id IS NULL AND status IN ('completed', 'error', 'cancelled')"
+  ```
+
+  A run counted under `ended_without_finish_time` is never deleted.
+- **The disk stops growing but rarely shrinks much:** Postgres reuses most of the space. See
+  [Disk still full after old runs were deleted](/operate/troubleshooting/#disk-still-full-after-old-runs-were-deleted).
+- **The first start builds two indexes on the runs table before the service answers;**
+  `db:migrate` runs it, and it takes longer the more runs there are. Where a new container starts
+  while the old one still runs, the old one's runs wait for it to finish.
+- **A provider sending again an event whose run was deleted** runs it again, unless something else
+  remembers the event: Composio's deliveries are remembered for 7 days.
+
+#### A step returning more than 4 MB fails
+
+A step may now return at most 4 MB of data, measured as the JSON it is stored as
+(`STEP_OUTPUT_MAX_BYTES`). A step returning more fails with *Step returned too much data: …*, which an
+error output or *Continue* catches. If a workflow passes more than that through one step, raise
+`STEP_OUTPUT_MAX_BYTES`, or set it to `0` for no limit. A run in flight across the upgrade replays
+what its steps already returned; the limit applies to steps that run after.
+
+- **Going back to v0.2.28** keeps the two indexes, which it ignores. Deleted runs stay deleted, a step
+  refused for its size stays refused, and run history grows again until you come back.
+
 ### v0.2.28
 
 #### A signing secret that names no environment guards production
@@ -1180,8 +1222,8 @@ stack's own addresses in `NO_PROXY`, as
 
 ## What survives
 
-Everything in the volumes: workflows, versions, branches, reviews, runs, users, and stored
-credentials. Removing a container removes nothing you care about. An upgrade keeps the same workflow
+Everything in the volumes: workflows, versions, branches, reviews, users, stored credentials, and
+runs for `RUN_HISTORY_MAX_AGE_HOURS` after they finish (14 days unless you set it). Removing a container removes nothing you care about. An upgrade keeps the same workflow
 count and leaves connected accounts `active`, because the `FERNET_KEY` it already had still decrypts
 them.
 

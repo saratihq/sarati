@@ -32,6 +32,8 @@ const RUN_ADMISSION =
   "runs admitted together: their inserts' foreign-key checks take their workflow and environment rows KEY SHARE, then only the workspace's admission lock, whose every holder only reads before it commits, so a workflow delete waits for it to commit, never a cycle";
 const RUN_LOCK =
   "a run's own rows under that run's row lock, taken first, updating the run's row at most once; nothing in it reaches the workflow row, so a workflow delete waiting on the run's row only waits for it to commit, never a cycle";
+const RUN_RETENTION =
+  "a finished run tree's rows, each taken FOR UPDATE NOWAIT in id order before anything else, the tree deleted whole; it never waits on a run row, so a workflow delete's SET NULL only waits for its commit";
 const THREAD =
   'one autocommit statement on a thread row: it holds no other lock while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
 
@@ -151,6 +153,7 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   'service:runs/runs.service.ts#rearmIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:runs/runs.service.ts#refuseIfNeverStarted#runtime_runs': { in: 'transaction', why: RUN_LOCK },
   'service:dbos/recovery-guard.ts#admit#runtime_runs': { in: 'transaction', why: RUN_LOCK },
+  'service:runs/run-retention.service.ts#settleTree#runtime_runs': { in: 'transaction', why: RUN_RETENTION },
   'service:runtime/run-recorder.service.ts#chargeSubWorkflowCall#runtime_runs': {
     in: 'transaction',
     why: RUN_LOCK,

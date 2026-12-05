@@ -1,5 +1,12 @@
 import { WAKE_POLL_MS } from '../runtime/timer-wait';
-import { PassThroughDurableStep, type EventWait, type Park, type ParkHooks } from './durable-step';
+import {
+  ForwardingDurableStep,
+  PassThroughDurableStep,
+  type DurableStep,
+  type EventWait,
+  type Park,
+  type ParkHooks,
+} from './durable-step';
 
 const wait = (topic: string): EventWait => ({
   name: topic,
@@ -306,5 +313,52 @@ describe('PassThroughDurableStep.delay, parked', () => {
     durable.cancel();
     await expect(run).rejects.toThrow('Run was cancelled');
     expect(jest.getTimerCount()).toBe(0);
+  });
+});
+
+describe('ForwardingDurableStep', () => {
+  // Every member of the contract: a member added to DurableStep and missed here fails to compile.
+  const MEMBERS = {
+    run: ['op', () => Promise.resolve(1)],
+    root: [() => Promise.resolve(2)],
+    spawn: [() => Promise.resolve(3)],
+    joinAny: [[{ id: 1 }]],
+    joinAll: [[{ id: 2 }]],
+    delay: [{ name: 'd', stepKey: 'd', ms: 5 }, recorded],
+    waitForEvent: [wait('t'), recorded],
+    waitInStep: [7],
+    throwIfCancelled: [],
+    cancelSeenOnRow: [],
+    isCancellation: [new Error('c')],
+    isFatal: [new Error('f')],
+  } satisfies Record<keyof DurableStep, unknown[]>;
+
+  it('ForwardingDurableStep passes every member through', () => {
+    const calls: Array<[string, unknown[]]> = [];
+    const inner = Object.fromEntries(
+      Object.keys(MEMBERS).map((member) => [
+        member,
+        (...args: unknown[]) => {
+          calls.push([member, args]);
+          return `${member} answered`;
+        },
+      ]),
+    ) as unknown as DurableStep;
+    const forwarding = new (class extends ForwardingDurableStep {})(inner);
+    const forwarded = Object.getOwnPropertyNames(ForwardingDurableStep.prototype).filter(
+      (name) => name !== 'constructor',
+    );
+
+    expect(forwarded.sort()).toEqual(Object.keys(MEMBERS).sort());
+    for (const [member, args] of Object.entries(MEMBERS)) {
+      const answer = (forwarding as unknown as Record<string, (...a: unknown[]) => unknown>)[member]!(
+        ...args,
+      );
+      expect([member, answer]).toEqual([
+        member,
+        member === 'throwIfCancelled' ? undefined : `${member} answered`,
+      ]);
+      expect(calls.pop()).toEqual([member, args]);
+    }
   });
 });

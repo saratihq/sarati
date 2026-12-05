@@ -276,6 +276,28 @@ describe('env config', () => {
     );
   });
 
+  it('reads RUN_HISTORY_MAX_AGE_HOURS and STEP_OUTPUT_MAX_BYTES; 0 allowed; a negative, a fraction or hours past 876000 refused', () => {
+    expect(validateEnv({})).toMatchObject({ runHistoryMaxAgeHours: 336, stepOutputMaxBytes: 4_194_304 });
+    expect(
+      validateEnv({ RUN_HISTORY_MAX_AGE_HOURS: ' 24 ', STEP_OUTPUT_MAX_BYTES: '1048576' }),
+    ).toMatchObject({ runHistoryMaxAgeHours: 24, stepOutputMaxBytes: 1_048_576 });
+    expect(validateEnv({ RUN_HISTORY_MAX_AGE_HOURS: '0', STEP_OUTPUT_MAX_BYTES: '0' })).toMatchObject({
+      runHistoryMaxAgeHours: 0,
+      stepOutputMaxBytes: 0,
+    });
+    expect(validateEnv({ RUN_HISTORY_MAX_AGE_HOURS: '876000' }).runHistoryMaxAgeHours).toBe(876_000);
+    for (const [name, value] of [
+      ['RUN_HISTORY_MAX_AGE_HOURS', '-1'],
+      ['RUN_HISTORY_MAX_AGE_HOURS', '876001'],
+      ['STEP_OUTPUT_MAX_BYTES', '-1'],
+    ]) {
+      expect(() => validateEnv({ [name!]: value })).toThrow('Invalid environment configuration');
+    }
+    for (const name of ['RUN_HISTORY_MAX_AGE_HOURS', 'STEP_OUTPUT_MAX_BYTES']) {
+      expect(() => validateEnv({ [name]: '1.5' })).toThrow(`${name} must be a whole number, got "1.5"`);
+    }
+  });
+
   it('.env.example lists every variable validateEnv reads', () => {
     const read = new Set<string>();
     validateEnv(

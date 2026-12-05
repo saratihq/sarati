@@ -5,6 +5,7 @@ import ts from 'typescript';
 
 import { CANARIES } from '../database/schema-guard';
 import { RUN_LIMITS } from '../entitlements/run-limits';
+import { ENDED_RUNS_SQL, SAMPLE_ORDER, sampleSource } from '../runs/run-history';
 import { ENV_NAME_SHAPE } from '../environments/env-name';
 
 /**
@@ -49,6 +50,19 @@ const SINGLE_DEFINITION = [
   { symbol: 'sameWebhookIntake', definedIn: 'triggers/canvas/webhook-url.ts' },
   // Constitution #24 — which orgs a principal reaches: a key only the one it is issued for.
   { symbol: 'reachesOrg', definedIn: 'auth/principal.ts' },
+  // Constitution #27 — which runs retention deletes, and which it keeps, the editor's sample among them.
+  { symbol: 'endedPastAge', definedIn: 'runs/run-history.ts' },
+  { symbol: 'expiredRunTree', definedIn: 'runs/run-history.ts' },
+  { symbol: 'keptRun', definedIn: 'runs/run-history.ts' },
+  { symbol: 'treeKept', definedIn: 'runs/run-history.ts' },
+  { symbol: 'sampleSource', definedIn: 'runs/run-history.ts' },
+  { symbol: 'SAMPLE_ORDER', definedIn: 'runs/run-history.ts' },
+  { symbol: 'treeOf', definedIn: 'runs/run-history.ts' },
+  { symbol: 'ENDED_RUN_STATUSES', definedIn: 'database/entities/runtime-run.entity.ts' },
+  { symbol: 'ENDED_REVIEW_STATUSES', definedIn: 'database/entities/review.entity.ts' },
+  { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
+  // Constitution #28 — how big a step's output is.
+  { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -378,6 +392,46 @@ function codeLanguageLiterals(text: string): string[] {
   ts.forEachChild(parsed(text), (child) => visit(child, TOP_LEVEL));
   return found;
 }
+
+// Where a source builds `new OutputCappedDurableStep(…)` or sets a run's `durable`: a `RunContext` literal, a `.durable =`, or, where a context is in reach, a spread under a new `durable`.
+function substrateBuilders(text: string): string[] {
+  const found: string[] = [];
+  const namesContext = /\bRunContext\b/.test(text);
+  const visit = (node: ts.Node): void => {
+    const at = (): string => functionLabel(enclosingFunction(node));
+    if (ts.isNewExpression(node) && node.expression.getText() === 'OutputCappedDurableStep') {
+      found.push(`caps in ${at()}`);
+    }
+    if (
+      (ts.isVariableDeclaration(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) &&
+      node.type?.getText() === 'RunContext'
+    ) {
+      found.push(`builds in ${at()}`);
+    }
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isPropertyAccessExpression(node.left) &&
+      node.left.name.text === 'durable'
+    ) {
+      found.push(`assigns in ${at()}`);
+    }
+    if (
+      ts.isObjectLiteralExpression(node) &&
+      namesContext &&
+      node.properties.some((p) => ts.isSpreadAssignment(p)) &&
+      node.properties.some((p) => p.name?.getText() === 'durable')
+    ) {
+      found.push(`spreads in ${at()}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(parsed(text), visit);
+  return found;
+}
+
+const RUN_HISTORY_DELETE =
+  /\b(?:delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?public"?\.)?"?runtime_run(?:s|_steps)\b|\.(?:delete|remove|clear)\(\s*RuntimeRun(?:Step)?Entity\b|getRepository\(\s*RuntimeRun(?:Step)?Entity\b[^;]*\.(?:delete|remove|clear)\(/i;
 
 function tsFilesUnder(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -868,6 +922,123 @@ describe('vault: one definition site per load-bearing question', () => {
       ),
     ).toBe(true);
     expect(namers).toEqual(['entitlements/run-limits.ts']);
+  });
+
+  /** Constitution #27: run history is deleted in one place, which deletes a tree whole after DBOS has let it go. */
+  it('only run-retention deletes run history', () => {
+    const deleters = sources()
+      .filter((f) => RUN_HISTORY_DELETE.test(f.text))
+      .map((f) => f.rel);
+
+    expect(deleters).toEqual(['runs/run-retention.service.ts']);
+  });
+
+  /** Constitution #27: the guard above sees a delete of run history in SQL or through the ORM, and not a read or a mention. */
+  it('finds a delete of runs or their steps in SQL or through the ORM, and not a read of them', () => {
+    const named = [
+      'em.query(`DELETE FROM runtime_runs WHERE id = $1`, [id]);',
+      "rawMutate(em, 'delete from public.runtime_run_steps where run_id = $1', [id]);",
+      'em.query(`TRUNCATE runtime_runs`);',
+      'em.delete(RuntimeRunEntity, { id });',
+      'em.remove(RuntimeRunStepEntity, steps);',
+      'this.dataSource.getRepository(RuntimeRunEntity).delete({ id });',
+    ];
+    const unnamed = [
+      'em.query(`SELECT id FROM runtime_runs WHERE id = $1`, [id]);',
+      'em.query(`DELETE FROM runtime_blobs WHERE run_id = $1`, [id]);',
+      'em.query(`DELETE FROM runtime_run_charges WHERE id = $1`, [id]);',
+      'em.find(RuntimeRunEntity, { where: { id } });',
+    ];
+
+    expect(named.filter((source) => !RUN_HISTORY_DELETE.test(source))).toEqual([]);
+    expect(unnamed.filter((source) => RUN_HISTORY_DELETE.test(source))).toEqual([]);
+  });
+
+  /** Constitution #27: which runs are deleted or kept is run-history's alone, and the sample the editor reads is the one retention keeps. */
+  it("only run-history decides which runs are deleted or kept, and the editor's sample reads the same definition", () => {
+    const asking = (symbol: string): string[] =>
+      sources()
+        .filter((f) => f.rel !== 'runs/run-history.ts' && new RegExp(`\\b${symbol}\\s*\\(`).test(f.text))
+        .map((f) => f.rel)
+        .sort();
+    const spelling = sources()
+      .filter((f) => f.rel !== 'runs/run-history.ts')
+      .filter((f) => /status\s*=\s*'completed'\s+AND\s+(?:\w+\.)?outputs\s+IS\s+NOT\s+NULL/i.test(f.text))
+      .map((f) => f.rel);
+    const service = readFileSync(join(SRC, 'runs/runs.service.ts'), 'utf8');
+    const latest = /async latestRunOutputs\([\s\S]*?\n {2}\}\n/.exec(service)?.[0] ?? '';
+
+    expect(asking('endedPastAge')).toEqual(['runs/run-retention.service.ts']);
+    expect(asking('expiredRunTree')).toEqual(['runs/run-retention.service.ts']);
+    expect(asking('treeKept')).toEqual(['runs/run-retention.service.ts']);
+    expect(asking('keptRun')).toEqual([]);
+    expect(asking('sampleSource')).toEqual(['runs/runs.service.ts']);
+    expect(spelling).toEqual([]);
+    expect(latest).toMatch(/\$\{sampleSource\('runtime_runs'\)\}/);
+    expect(latest).toMatch(/ORDER BY \$\{SAMPLE_ORDER\}/);
+  });
+
+  /** Constitution #27: the two indexes a pass reads through are spelled as run-history spells its scan and its sample, in migration 051 and the schema alike. */
+  it("051's partial indexes match the ended statuses, the sample and its order run-history defines", () => {
+    const ended = `WHERE parent_run_id IS NULL AND status IN ${ENDED_RUNS_SQL}`;
+    const sample = `(workflow_id, user_id, ${SAMPLE_ORDER}) WHERE ${sampleSource('s').replaceAll('s.', '')}`;
+    for (const file of ['db/migrations/051_run_history_retention.sql', 'db/schema.sql']) {
+      const text = readFileSync(join(SRC, '..', file), 'utf8').replace(/\s+/g, ' ');
+
+      expect([file, text.includes(ended), text.includes(sample)]).toEqual([file, true, true]);
+    }
+  });
+
+  /** Constitution #27: DBOS forgets a workflow only through retention, and nothing takes an ended workflow up again, so the gap between asking DBOS and deleting is safe. */
+  it('only dbos-runtime deletes DBOS workflows, and nothing resumes, forks or garbage-collects one', () => {
+    // Only a file importing the SDK reaches DBOS (moat-dbos-confined); a Sarati workflow's delete shares the name.
+    const callers = (
+      name: string,
+      of = (f: { text: string }) => f.text.includes('@dbos-inc/dbos-sdk'),
+    ): string[] =>
+      sources()
+        .filter((f) => !f.rel.endsWith('.testkit.ts') && of(f) && callsTo(f.text, name) > 0)
+        .map((f) => f.rel)
+        .sort();
+
+    expect(callers('deleteWorkflows')).toEqual(['dbos/dbos-runtime.ts']);
+    expect(callers('deleteWorkflow')).toEqual([]);
+    expect(callers('forgetWorkflow', () => true)).toEqual(['runs/run-retention.service.ts']);
+    for (const name of ['resumeWorkflow', 'resumeWorkflows', 'forkWorkflow', 'garbageCollect']) {
+      expect([name, callers(name)]).toEqual([name, []]);
+    }
+  });
+
+  /** Constitution #28: a run's ops go through one substrate, built and capped in runProgram alone, so no path issues an op uncapped. */
+  it("only runProgram builds the run's substrate and caps its outputs", () => {
+    const builders = sources().flatMap((f) => substrateBuilders(f.text).map((at) => `${f.rel} ${at}`));
+
+    expect(builders).toEqual([
+      'runtime/base-plan-interpreter.ts caps in BasePlanInterpreter.runProgram',
+      'runtime/base-plan-interpreter.ts builds in BasePlanInterpreter.runProgram',
+    ]);
+  });
+
+  /** Constitution #28: the guard above sees the cap built, a context built or cast, its substrate assigned or any spread under a new one. */
+  it('finds the cap built, a run context built or cast, its durable assigned or spread over, and not a read of it', () => {
+    const named = [
+      'class A { f() { return new OutputCappedDurableStep(s, 1); } }',
+      'class A { f() { const ctx: RunContext = { durable: s }; } }',
+      'class A { f(ctx) { ctx.durable = other; } }',
+      'class A { f(ctx: RunContext) { return { ...ctx, durable: other }; } }',
+      'class A { f(parent: RunContext) { return { ...parent, durable: other }; } }',
+      'class A { f() { return { durable: s, depth: 0 } satisfies RunContext; } }',
+      'class A { f() { return { durable: s } as RunContext; } }',
+    ];
+    const unnamed = [
+      'class A { f(ctx) { return ctx.durable.run(n, fn); } }',
+      'class A { f(ctx) { return { ...ctx, depth: 1 }; } }',
+      'class A { f() { return { durable: s }; } }',
+      'class A { f(opts: RunOptions) { return interpreter.run(plan, { ...opts, durable: s }); } }',
+    ];
+
+    expect(named.filter((source) => substrateBuilders(source).length !== 1)).toEqual([]);
+    expect(unnamed.filter((source) => substrateBuilders(source).length !== 0)).toEqual([]);
   });
 
   /** Constitution #19: a recorded history is replayed as it ran, never patched into another one. */

@@ -12,7 +12,7 @@ import { Pool, type QueryResult } from 'pg';
 import PgBoss from 'pg-boss';
 
 import { errorMessage } from '../common/error-message';
-import { SHUTDOWN_WAIT_MS, ShutdownDeadline } from '../common/shutdown-deadline';
+import { SHUTDOWN_WAIT_MS, ShutdownDeadline, settlesWithin } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 
 /** pg-boss itself, private to this module: outside it a job is sent through {@link JobSender} and worked through {@link JobRegistry}. */
@@ -60,16 +60,6 @@ export interface JobQueues {
   updateQueue(name: string, options: PgBoss.Queue): Promise<void>;
   schedule(name: string, cron: string): Promise<void>;
   work<T extends object = object>(name: string, handler: JobHandler<T>): Promise<void>;
-}
-
-async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeUp = new Promise<false>((resolve) => (timer = setTimeout(resolve, ms, false)));
-  try {
-    return await Promise.race([work.then(() => true), timeUp]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 // pg-boss counts a retry at every fetch of a job after its first, so a copy keeps only the retries the job had left.

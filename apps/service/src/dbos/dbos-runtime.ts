@@ -138,6 +138,9 @@ function outsideWorkflow(): void {
   if (DBOS.isWithinWorkflow()) throw new Error('DbosRuntime is called only from outside a durable workflow');
 }
 
+/** Whether DBOS holds a run's workflow ended, or still live: pending, enqueued, or anything else not ended. */
+export type WorkflowState = 'ended' | 'live';
+
 /** A durable run once its workflow is persisted; `result` settles as the run ends. */
 export interface DurableRun {
   result: () => Promise<RunResult>;
@@ -224,6 +227,24 @@ export class DbosRuntime {
     await this.outsideWorkflowOnceLaunched();
     const held = await DBOS.listWorkflows({ workflowIDs: [runId], loadInput: false, loadOutput: false });
     return held.length > 0;
+  }
+
+  /** How DBOS holds each of exactly `runIds`; an id it holds no workflow for is left out. */
+  async workflowStates(runIds: readonly string[]): Promise<Map<string, WorkflowState>> {
+    await this.outsideWorkflowOnceLaunched();
+    const held = await DBOS.listWorkflows({ workflowIDs: [...runIds], loadInput: false, loadOutput: false });
+    return new Map(
+      held.map((status): [string, WorkflowState] => [
+        status.workflowID,
+        ENDED.has(status.status) ? 'ended' : 'live',
+      ]),
+    );
+  }
+
+  /** Delete one run's workflow from DBOS, with its ops, events and messages; only for one {@link workflowStates} answered ended. */
+  async forgetWorkflow(runId: string): Promise<void> {
+    await this.outsideWorkflowOnceLaunched();
+    await DBOS.deleteWorkflows([runId], false);
   }
 
   /** Whether this instance can still take a durable run on to its end: pending, a workflow it knows, and its own to recover. */

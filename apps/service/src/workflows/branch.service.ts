@@ -13,7 +13,7 @@ import { In, type DataSource, type EntityManager } from 'typeorm';
 import { DomainError } from '../common/domain-error';
 import { newId, now } from '../database/ids';
 import { UserEntity } from '../database/entities/user.entity';
-import { WorkflowReviewEntity } from '../database/entities/review.entity';
+import { ENDED_REVIEW_STATUSES, WorkflowReviewEntity } from '../database/entities/review.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
@@ -564,7 +564,7 @@ export class BranchService {
       .where('r.workflow_id = :workflowId', { workflowId })
       .andWhere('r.source_branch_id = :sourceId', { sourceId: source.id })
       .andWhere('r.target_branch_id = :targetId', { targetId: target.id })
-      .andWhere('r.status NOT IN (:...terminal)', { terminal: ['merged', 'closed'] })
+      .andWhere('r.status NOT IN (:...terminal)', { terminal: [...ENDED_REVIEW_STATUSES] })
       .orderBy('r.id', 'ASC')
       .getMany();
 

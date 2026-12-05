@@ -32,10 +32,12 @@ import type { DagAgentNode } from '../src/runtime/dag-plan';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { composioToolFor } from '../src/providers/sdk-actions.registry';
+import { RunRetentionService } from '../src/runs/run-retention.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
-import { webhookDoc } from './support/golden-docs';
+import { ir, irNode, webhookDoc } from './support/golden-docs';
+import { bootLimitsApp, edgeOn, type LimitsApp, MOCK_USER_ID, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -1632,4 +1634,136 @@ describe('invariant 25: one answer for whose Composio key a call uses, and each 
     );
     expect(used.rows).toEqual([{ actions: 1 }]);
   });
+});
+
+describe('invariants 27 and 28: run history ends with its age, and a step returns at most what one step may (DBOS on)', () => {
+  let limits: LimitsApp;
+  let dbos: Client;
+  const http = () => request(limits.app.getHttpServer());
+  const scoped = (runId: string): string => `${MOCK_USER_ID}:${runId}`;
+  const say = (id: string) => irNode(id, 'text.concat', { texts: [id], separator: '' });
+  const named = (marker: string) => ({
+    ...ir([irNode('trigger', 'orchestr:trigger', {}), say('say')], [edgeOn('trigger', 'say')]),
+    name: marker,
+  });
+  const rowOf = async (runId: string): Promise<string | undefined> =>
+    (
+      await limits.db.query<{ status: string }>(`SELECT status FROM runtime_runs WHERE id = $1`, [
+        scoped(runId),
+      ])
+    ).rows[0]?.status;
+  const workflowOf = async (runId: string): Promise<string | null> =>
+    (
+      await dbos.query<{ status: string }>(
+        `SELECT status FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+        [scoped(runId)],
+      )
+    ).rows[0]?.status ?? null;
+  const age = (runIds: string[]) =>
+    limits.db.query(
+      `UPDATE runtime_runs SET finished_at = COALESCE(finished_at, now()) - interval '2 hours' WHERE id = ANY($1)`,
+      [runIds.map(scoped)],
+    );
+
+  beforeAll(async () => {
+    limits = await bootLimitsApp({ RUN_HISTORY_MAX_AGE_HOURS: '1', STEP_OUTPUT_MAX_BYTES: '65536' });
+    const system = new URL(limits.url);
+    system.pathname = `${system.pathname}_dbos`;
+    dbos = new Client({ connectionString: system.toString() });
+    await dbos.connect();
+    await limits.app.get(RunRetentionService).booted();
+  }, 60_000);
+
+  afterAll(async () => {
+    await dbos.end();
+    await limits.close();
+  }, 60_000);
+
+  it("invariant 27: retention deletes a finished run past its age with its DBOS workflow, never an unfinished run, one DBOS still runs, or the rows of the editor's sample", async () => {
+    const wf = (
+      await http()
+        .post('/api/deploy')
+        .send({ workflow_json: named('inv27') })
+        .expect(201)
+    ).body.workflow_id as string;
+    const run = (runId: string, body: Record<string, unknown> = {}) =>
+      http()
+        .post('/api/runs/from-ir')
+        .send({ run_id: runId, workflow_ir: named('inv27'), ...body })
+        .expect(201);
+    const parked = (runId: string) =>
+      http()
+        .post('/api/runs/async')
+        .send({
+          run_id: runId,
+          workflow_ir: ir(
+            [irNode('approval', 'orchestr:wait_for_event', { topic: runId, timeout_ms: 600_000 })],
+            [],
+          ),
+        })
+        .expect(201);
+    await run('inv27-old');
+    await run('inv27-sample', { workflow_id: wf });
+    await parked('inv27-waiting');
+    await parked('inv27-held');
+    for (const id of ['inv27-waiting', 'inv27-held']) {
+      await until(async () => (await rowOf(id)) === 'waiting', `${id} parked`);
+    }
+    await limits.db.query(`UPDATE runtime_runs SET status = 'error' WHERE id = $1`, [scoped('inv27-held')]);
+    await age(['inv27-old', 'inv27-sample', 'inv27-waiting', 'inv27-held']);
+
+    const pass = await limits.app.get(RunRetentionService).prune(new AbortController().signal);
+
+    expect(pass).toMatchObject({ deleted: 1, forgotten: 1, heldByDbos: 1 });
+    expect([await rowOf('inv27-old'), await workflowOf('inv27-old')]).toEqual([undefined, null]);
+    expect([await rowOf('inv27-sample'), await workflowOf('inv27-sample')]).toEqual(['completed', null]);
+    expect([await rowOf('inv27-waiting'), await workflowOf('inv27-waiting')]).toEqual(['waiting', 'PENDING']);
+    expect([await rowOf('inv27-held'), await workflowOf('inv27-held')]).toEqual(['error', 'PENDING']);
+    await http()
+      .post('/api/runs/inv27-waiting/events')
+      .send({ topic: 'inv27-waiting', payload: {} })
+      .expect(200);
+    await limits.db.query(`UPDATE runtime_runs SET status = 'waiting' WHERE id = $1`, [scoped('inv27-held')]);
+    await http().post('/api/runs/inv27-held/events').send({ topic: 'inv27-held', payload: {} }).expect(200);
+    for (const id of ['inv27-waiting', 'inv27-held']) {
+      await until(async () => (await workflowOf(id)) === 'SUCCESS', `${id} answered`);
+    }
+  }, 60_000);
+
+  it('invariant 28: a step over STEP_OUTPUT_MAX_BYTES fails as a catchable step error and DBOS holds the refusal, not the payload', async () => {
+    const res = await http()
+      .post('/api/runs/from-ir')
+      .send({
+        run_id: 'inv28',
+        workflow_ir: ir(
+          [
+            irNode('big', 'orchestr:code', { language: 'js', code: "return 'x'.repeat(100000);" }),
+            say('caught'),
+          ],
+          [edgeOn('big', 'caught', 0, 'error')],
+        ),
+      });
+
+    expect(res.status).toBe(201);
+    const steps = await limits.db.query<{ node_id: string; status: string; error: string | null }>(
+      `SELECT node_id, status, error FROM runtime_run_steps WHERE run_id = $1 ORDER BY node_id`,
+      [scoped('inv28')],
+    );
+    expect(steps.rows).toEqual([
+      {
+        node_id: 'big',
+        status: 'error',
+        error: expect.stringContaining('Step returned too much data: more than 64 KB'),
+      },
+      { node_id: 'caught', status: 'completed', error: null },
+    ]);
+    const op = await dbos.query<{ output: string | null; error: string | null }>(
+      `SELECT output, error FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name LIKE 'step|%:big'`,
+      [scoped('inv28')],
+    );
+    expect(op.rows).toHaveLength(1);
+    expect(op.rows[0]!.output).toBeNull();
+    expect(op.rows[0]!.error).toContain('step_output_too_large');
+    expect(op.rows[0]!.error!.length).toBeLessThan(8_000);
+  }, 60_000);
 });

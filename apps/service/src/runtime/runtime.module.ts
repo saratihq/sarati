@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 
+import type { EnvConfig } from '../config/env.config';
 import { ProvidersModule } from '../providers/providers.module';
 import { AGENT_STEP_SINK } from './agent';
 import { AgentStepBus } from './agent-step-bus';
@@ -8,6 +10,7 @@ import { CodeRunner } from './code-runner';
 import { DagInterpreter } from './dag-interpreter';
 import { RunRecorderService } from './run-recorder.service';
 import { RuntimeCompiler } from './runtime-compiler';
+import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 
 /**
  * The orchestration runtime — ONE engine (slice 4): the gating-scheduler `DagInterpreter`
@@ -25,6 +28,12 @@ import { RuntimeCompiler } from './runtime-compiler';
     // the subscribe surface, and the interpreter's publish sink behind AGENT_STEP_SINK.
     AgentStepBus,
     { provide: AGENT_STEP_SINK, useExisting: AgentStepBus },
+    {
+      provide: STEP_OUTPUT_MAX_BYTES,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<{ env: EnvConfig }, true>): number =>
+        config.get('env', { infer: true }).stepOutputMaxBytes,
+    },
   ],
   exports: [DagInterpreter, RunRecorderService, RuntimeCompiler, CodeRunner, AgentStepBus],
 })

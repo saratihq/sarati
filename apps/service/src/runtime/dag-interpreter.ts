@@ -20,6 +20,7 @@ import { routedPort } from './conditions';
 import type { DagIfNode, DagNode, DagPlan, DagSwitchNode, Guard } from './dag-plan';
 import { everyWait, waitsRoutedByStep } from './event-wait';
 import type { RunResult } from './run-plan';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES, STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 
 /** Default bound on how many READY-and-live nodes run at once (slice 5); no user-facing knob. */
 export const DAG_MAX_CONCURRENCY = 8;
@@ -51,8 +52,9 @@ export class DagInterpreter extends BasePlanInterpreter {
     @Optional() @Inject(AGENT_MODEL_CALL) agentModel?: AgentModelPort,
     @Optional() @Inject(AGENT_TOOL_CATALOG) agentToolCatalog?: AgentToolCatalog,
     @Optional() @Inject(AGENT_STEP_SINK) agentStepSink?: AgentStepSink,
+    @Optional() @Inject(STEP_OUTPUT_MAX_BYTES) stepOutputMaxBytes: number = DEFAULT_STEP_OUTPUT_MAX_BYTES,
   ) {
-    super(provider, blobStore, codeRunner, agentModel, agentToolCatalog, agentStepSink);
+    super(provider, blobStore, codeRunner, agentModel, agentToolCatalog, agentStepSink, stepOutputMaxBytes);
     this.concurrency = Math.max(1, concurrency);
   }
 

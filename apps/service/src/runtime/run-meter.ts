@@ -6,7 +6,13 @@ import {
   stepLimitReached,
   type RunLimits,
 } from '../entitlements/run-limits';
-import type { DurableStep, EventWait, Lane, Outcome, ParkHooks, Pause } from '../providers/durable-step';
+import {
+  ForwardingDurableStep,
+  type DurableStep,
+  type EventWait,
+  type ParkHooks,
+  type Pause,
+} from '../providers/durable-step';
 import type { RunRecorder } from './run-recorder.service';
 
 /** A run tree's one budget: each op takes a step from it, or is refused by the limit it reached, worded for a run another one `called` or a top-level one. */
@@ -58,41 +64,27 @@ export class InMemoryRunMeter implements RunMeter {
 }
 
 /** A run's substrate with every step charged inside its own body, and a limit's refusal fatal by its recorded code. */
-export class MeteredDurableStep implements DurableStep {
+export class MeteredDurableStep extends ForwardingDurableStep {
   constructor(
-    private readonly inner: DurableStep,
+    inner: DurableStep,
     private readonly meter: RunMeter,
     private readonly called: boolean,
-  ) {}
+  ) {
+    super(inner);
+  }
 
-  run<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  override run<T>(name: string, fn: () => Promise<T>): Promise<T> {
     return this.inner.run(name, async () => {
       await this.meter.charge(this.called);
       return fn();
     });
   }
 
-  root<T>(fn: () => Promise<T>): Promise<T> {
-    return this.inner.root(fn);
-  }
-
-  spawn(fn: () => Promise<unknown>): Lane {
-    return this.inner.spawn(fn);
-  }
-
-  joinAny(lanes: readonly Lane[]): Promise<{ lane: Lane; outcome: Outcome }> {
-    return this.inner.joinAny(lanes);
-  }
-
-  joinAll(lanes: readonly Lane[]): Promise<Outcome[]> {
-    return this.inner.joinAll(lanes);
-  }
-
-  delay(pause: Pause, hooks: ParkHooks): Promise<Date | null> {
+  override delay(pause: Pause, hooks: ParkHooks): Promise<Date | null> {
     return this.inner.delay(pause, this.metered(hooks));
   }
 
-  waitForEvent<T = unknown>(wait: EventWait, hooks: ParkHooks): Promise<T | null> {
+  override waitForEvent<T = unknown>(wait: EventWait, hooks: ParkHooks): Promise<T | null> {
     return this.inner.waitForEvent<T>(wait, this.metered(hooks));
   }
 
@@ -107,23 +99,7 @@ export class MeteredDurableStep implements DurableStep {
     };
   }
 
-  waitInStep(ms: number): Promise<void> {
-    return this.inner.waitInStep(ms);
-  }
-
-  throwIfCancelled(): void {
-    this.inner.throwIfCancelled();
-  }
-
-  cancelSeenOnRow(): Error {
-    return this.inner.cancelSeenOnRow();
-  }
-
-  isCancellation(err: unknown): boolean {
-    return this.inner.isCancellation(err);
-  }
-
-  isFatal(err: unknown): boolean {
+  override isFatal(err: unknown): boolean {
     return isRunLimitReached(err) || this.inner.isFatal(err);
   }
 }

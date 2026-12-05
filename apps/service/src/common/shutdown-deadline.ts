@@ -22,6 +22,23 @@ export function untilStopping<T>(work: Promise<T>, signal: AbortSignal | undefin
   });
 }
 
+/** Whether `work` settles within `ms`; once the time is up it answers false, and `work` goes on, its settling still handled. */
+export async function settlesWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeUp = new Promise<false>((resolve) => (timer = setTimeout(resolve, ms, false)));
+  try {
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true,
+      ),
+      timeUp,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The one deadline every wait of a stop shares, {@link SHUTDOWN_WAIT_MS} after the stop began, and the signal that it has begun. */
 @Injectable()
 export class ShutdownDeadline {

@@ -1,6 +1,12 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
 export type RuntimeRunStatus = 'running' | 'waiting' | 'completed' | 'error' | 'cancelled';
+/** The statuses a run has ended in, from which it never moves on. */
+export const ENDED_RUN_STATUSES = [
+  'completed',
+  'error',
+  'cancelled',
+] as const satisfies readonly RuntimeRunStatus[];
 export type RuntimeStepStatus = 'running' | 'completed' | 'error';
 export type RuntimeStepKind =
   'action' | 'code' | 'delay' | 'waitForEvent' | 'agent' | 'callWorkflow' | 'if' | 'switch';

@@ -13,6 +13,7 @@ import { nameBasedId } from '../src/database/ids';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
 import { type ReapResult, RunReaperService } from '../src/runs/run-reaper.service';
+import { RunRetentionService } from '../src/runs/run-retention.service';
 import { ADMISSION_EPOCH_KEY } from '../src/triggers/activation-store';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
@@ -1140,6 +1141,69 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
       expect(await wholeRow(scoped)).toEqual(before);
     },
   );
+
+  /** Runs `key`'s Composio delivery to its end, then a newer one, so the first is not its workflow's sample, and forgets its claim as the ledger does after 7 days. */
+  const retainedDelivery = async (key: string): Promise<string> => {
+    const scoped = await composioRunId(composioWf, key);
+    for (const sent of [key, `${key}_newer`]) {
+      await composioDelivery(sent, INSTANCE).expect(202);
+      await workflowSucceeded(await composioRunId(composioWf, sent));
+    }
+    await db.query(`DELETE FROM composio_webhook_deliveries WHERE webhook_id = $1`, [key]);
+    return scoped;
+  };
+  const ageRun = (scoped: string) =>
+    db.query(`UPDATE runtime_runs SET finished_at = finished_at - interval '400 hours' WHERE id = $1`, [
+      scoped,
+    ]);
+  const prune = () => app.get(RunRetentionService).prune(new AbortController().signal);
+
+  it('a keyed webhook event resent after its run was deleted is admitted as a new run', async () => {
+    const scoped = await retainedDelivery('wh_retained');
+    await ageRun(scoped);
+
+    expect(await prune()).toMatchObject({ deleted: 1 });
+    expect(await runRow(scoped)).toBeUndefined();
+    expect(await workflowStatus(scoped)).toBeNull();
+
+    expect((await composioDelivery('wh_retained', INSTANCE).expect(202)).body).toEqual({
+      status: 'accepted',
+      fired: 1,
+    });
+    await workflowSucceeded(scoped);
+    expect(await runRow(scoped)).toMatchObject({ status: 'completed' });
+    expect(await stepsOf(scoped)).toEqual(['say']);
+  });
+
+  it('a no-step error run whose DBOS record was dropped while a held lock kept its rows is re-armed by a resend, and runs once', async () => {
+    const scoped = await retainedDelivery('wh_rearmed');
+    await db.query(`DELETE FROM runtime_run_steps WHERE run_id = $1`, [scoped]);
+    await db.query(`UPDATE runtime_runs SET status = 'error', error = 'lost', outputs = NULL WHERE id = $1`, [
+      scoped,
+    ]);
+    await ageRun(scoped);
+    const holder = new Client({ connectionString: process.env.DATABASE_URL });
+    await holder.connect();
+    try {
+      // The tree is locked and DBOS let go of before its blobs wait out the lock_timeout, so its rows stay.
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
+      expect(await prune()).toMatchObject({ deleted: 0, skipped: 1 });
+    } finally {
+      await holder.query('COMMIT');
+      await holder.end();
+    }
+    expect(await runRow(scoped)).toMatchObject({ status: 'error' });
+    expect(await workflowStatus(scoped)).toBeNull();
+
+    expect((await composioDelivery('wh_rearmed', INSTANCE).expect(202)).body).toEqual({
+      status: 'accepted',
+      fired: 1,
+    });
+    await workflowSucceeded(scoped);
+    expect(await runRow(scoped)).toMatchObject({ status: 'completed' });
+    expect(await stepsOf(scoped)).toEqual(['say']);
+  });
 
   it('every run an intake admitted has completed once the service has closed', async () => {
     await app.close();

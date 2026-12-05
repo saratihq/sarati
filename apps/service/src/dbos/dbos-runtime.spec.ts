@@ -18,6 +18,7 @@ jest.mock('@dbos-inc/dbos-sdk', () => {
       shutdown: jest.fn(done),
       send: jest.fn(done),
       cancelWorkflow: jest.fn(done),
+      deleteWorkflows: jest.fn(done),
       startWorkflow: jest.fn(() => () => Promise.resolve({ getResult: done })),
       listWorkflows: jest.fn(() => Promise.resolve([])),
       getWorkflowStatus: jest.fn(done),
@@ -41,6 +42,7 @@ jest.mock('@dbos-inc/dbos-sdk', () => {
 const DBOS_CALLS = [
   'send',
   'cancelWorkflow',
+  'deleteWorkflows',
   'startWorkflow',
   'listWorkflows',
   'getWorkflowStatus',
@@ -95,11 +97,13 @@ describe('DbosRuntime, held to the launch', () => {
       [
         'canResume',
         'cancelWorkflow',
+        'forgetWorkflow',
         'getRunStatus',
         'holdsWorkflow',
         'sendEvent',
         'startDurably',
         'wontResume',
+        'workflowStates',
       ].sort(),
     );
   });
@@ -155,5 +159,54 @@ describe('DbosRuntime, held to the launch', () => {
 
     for (const { call } of callEach(runtime)) await call;
     expect(dbosCalled()).toBeGreaterThanOrEqual(METHODS.length);
+  });
+});
+
+describe('DbosRuntime, for retention', () => {
+  const launched = (): DbosRuntime => {
+    const runtime = new DbosRuntime({} as DagInterpreter);
+    runtime.launched();
+    return runtime;
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('workflowStates answers ended for SUCCESS, ERROR, CANCELLED and MAX_RECOVERY_ATTEMPTS_EXCEEDED, live for any other status, and nothing for an id DBOS does not hold, asking by exactly the ids given', async () => {
+    const held = [
+      ['done', 'SUCCESS'],
+      ['failed', 'ERROR'],
+      ['cancelled', 'CANCELLED'],
+      ['exhausted', 'MAX_RECOVERY_ATTEMPTS_EXCEEDED'],
+      ['pending', 'PENDING'],
+      ['enqueued', 'ENQUEUED'],
+    ];
+    (DBOS.listWorkflows as jest.Mock).mockResolvedValueOnce(
+      held.map(([workflowID, status]) => ({ workflowID, status })),
+    );
+    const ids = [...held.map(([id]) => id!), 'unknown'];
+
+    const states = await launched().workflowStates(ids);
+
+    expect(DBOS.listWorkflows).toHaveBeenCalledTimes(1);
+    expect(DBOS.listWorkflows).toHaveBeenCalledWith({
+      workflowIDs: ids,
+      loadInput: false,
+      loadOutput: false,
+    });
+    expect(Object.fromEntries(states)).toEqual({
+      done: 'ended',
+      failed: 'ended',
+      cancelled: 'ended',
+      exhausted: 'ended',
+      pending: 'live',
+      enqueued: 'live',
+    });
+  });
+
+  it('forgetWorkflow deletes exactly that one workflow, without children', async () => {
+    await launched().forgetWorkflow('owner:run-1');
+
+    expect(DBOS.deleteWorkflows).toHaveBeenCalledTimes(1);
+    expect(DBOS.deleteWorkflows).toHaveBeenCalledWith(['owner:run-1'], false);
   });
 });
