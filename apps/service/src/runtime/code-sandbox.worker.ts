@@ -18,6 +18,8 @@ const WASM_PAGE_BYTES = 64 * 1024;
 const INITIAL_PAGES = 256;
 // Below the host V8 stack, so deep recursion ends in the guest's own `stack overflow`.
 const STACK_LIMIT_BYTES = 256 * 1024;
+// Emscripten's last resize try grows the heap 5%: once that is refused, no allocation fits.
+const SMALLEST_GROWTH = 1.05;
 const INPUT_GLOBAL = '__ORCHESTR_CODE_INPUT__';
 // Cut inside the guest: a text too long to copy out of the sandbox's memory would come back empty.
 const SHORTEN_THROWN = `(e, n) => {
@@ -28,6 +30,7 @@ const SHORTEN_THROWN = `(e, n) => {
 
 interface WasmMemory {
   readonly buffer: ArrayBuffer;
+  grow(pages: number): number;
 }
 
 // The Node typings declare no WebAssembly values; this is the one the sandbox uses.
@@ -59,15 +62,43 @@ function outputOf(json: unknown, limitBytes: number): SandboxOutcome {
   return { json };
 }
 
+class SandboxMemory {
+  readonly memory: WasmMemory;
+  full = false;
+
+  constructor(private readonly limitBytes: number) {
+    this.memory = new WebAssembly.Memory({ initial: INITIAL_PAGES, maximum: limitBytes / WASM_PAGE_BYTES });
+    const grow = this.memory.grow.bind(this.memory);
+    // Emscripten swallows a refused grow, and QuickJS then throws null when it cannot build its out-of-memory error.
+    this.memory.grow = (pages) => {
+      try {
+        return grow(pages);
+      } catch (err) {
+        this.full ||= this.bytes * SMALLEST_GROWTH > this.limitBytes;
+        throw err;
+      }
+    };
+  }
+
+  watch(): void {
+    this.full = false;
+  }
+
+  get bytes(): number {
+    return this.memory.buffer.byteLength;
+  }
+}
+
 class Sandbox {
   constructor(
     private readonly engine: QuickJSAsyncWASMModule,
-    private readonly memory: WasmMemory,
+    private readonly memory: SandboxMemory,
     private readonly errorTextLimitChars: number,
   ) {}
 
   // No reply while the guest's promise is still pending once its jobs drain: it can never settle.
   async execute(job: SandboxJob): Promise<SandboxReply | undefined> {
+    this.memory.watch();
     const runtime = this.engine.newRuntime();
     runtime.setMaxStackSize(STACK_LIMIT_BYTES);
     const context = runtime.newContext();
@@ -89,7 +120,7 @@ class Sandbox {
     if (!outcome) return undefined;
     return {
       ...outcome,
-      wasmBytes: this.memory.buffer.byteLength,
+      wasmBytes: this.memory.bytes,
       ...(fault === undefined ? {} : { fault }),
     };
   }
@@ -161,6 +192,7 @@ class Sandbox {
   }
 
   private messageFrom(dumped: unknown): string {
+    if (dumped == null && this.memory.full) return 'out of memory';
     if (dumped && typeof dumped === 'object' && 'message' in dumped) {
       const message = (dumped as { message?: unknown }).message;
       if (typeof message === 'string' && message.length > 0) return this.capped(message);
@@ -177,12 +209,9 @@ async function serve(
   port: MessagePort,
   { memoryLimitBytes, errorTextLimitChars }: SandboxData,
 ): Promise<void> {
-  const memory = new WebAssembly.Memory({
-    initial: INITIAL_PAGES,
-    maximum: memoryLimitBytes / WASM_PAGE_BYTES,
-  });
+  const memory = new SandboxMemory(memoryLimitBytes);
   const engine = await newQuickJSAsyncWASMModuleFromVariant(
-    newVariant(releaseAsyncVariant, { wasmMemory: memory }),
+    newVariant(releaseAsyncVariant, { wasmMemory: memory.memory }),
   );
   const sandbox = new Sandbox(engine, memory, errorTextLimitChars);
   await sandbox.execute({ code: 'return 1', inputJson: '{}', outputLimitBytes: 64 });

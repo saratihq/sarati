@@ -16,7 +16,7 @@ export const CODE_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
 /** Max serialized size of a Code step's return value, capped before it is parsed into the host. */
 export const CODE_OUTPUT_LIMIT_BYTES = 1024 * 1024;
 
-/** Max serialized input: the engine holds it about three times before it parses, so this always fits the sandbox. */
+/** Max serialized input, so its unchecked copy into the sandbox always fits; parsing it can still run the sandbox out of memory. */
 export const CODE_INPUT_LIMIT_BYTES = CODE_MEMORY_LIMIT_BYTES / 4;
 
 /** Max characters of guest-derived text (a thrown message, a compile error) in a Code step's error. */

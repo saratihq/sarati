@@ -96,6 +96,16 @@ describe('CodeRunner (WASM sandbox)', () => {
     it('a return value with a circular reference fails cleanly (not a host crash)', async () => {
       await expect(run('const o = {}; o.self = o; return o;')).rejects.toBeInstanceOf(DomainError);
     });
+
+    it('a snippet that throws null reads `Code node threw: null`', async () => {
+      await expect(run('throw null;')).rejects.toThrow(new DomainError('Code node threw: null'));
+    });
+
+    it('a snippet that throws null after catching an allocation too large for the sandbox still reads `Code node threw: null`', async () => {
+      await expect(run('try { new ArrayBuffer(200 * 1024 * 1024); } catch {} throw null;')).rejects.toThrow(
+        new DomainError('Code node threw: null'),
+      );
+    });
   });
 
   describe('resource bounds', () => {
@@ -129,6 +139,17 @@ describe('CodeRunner (WASM sandbox)', () => {
       expect(peak - before).toBeLessThan(512 * MiB);
       expect(await run('return 42;')).toBe(42);
     }, 15000);
+
+    it('run data that fills the sandbox while it is parsed ends as out of memory, never as threw: null', async () => {
+      const big = Array.from({ length: 660_000 }, (_, i) => ({ id: i, name: `item-${i}`, ok: i % 2 === 0 }));
+      const input: CodeInput = { steps: { big }, trigger: undefined };
+      expect(JSON.stringify(input).length).toBeGreaterThan(29_000_000);
+      expect(JSON.stringify(input).length).toBeLessThan(CODE_INPUT_LIMIT_BYTES);
+      await expect(run('return steps.big.length;', input)).rejects.toThrow(
+        new DomainError('Code node threw: out of memory'),
+      );
+      expect(await run('return 42;')).toBe(42);
+    }, 30000);
 
     it('a runaway recursion overflows the guest stack, not the host', async () => {
       await expect(run('function f() { return 1 + f(); } return f();')).rejects.toBeInstanceOf(DomainError);
