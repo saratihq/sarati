@@ -1,7 +1,7 @@
 # Build context is the WORKSPACE ROOT, not this directory — a workspace package cannot be built in
 # isolation because the lockfile lives at the root. From the repo root:
 #   docker build -f apps/client/Dockerfile -t sarati/client .
-FROM node:24-alpine AS base
+FROM node:24-alpine3.24 AS base
 ENV PNPM_HOME=/pnpm PATH=/pnpm:$PATH
 RUN corepack enable && corepack prepare pnpm@10.28.2 --activate
 WORKDIR /repo
@@ -23,7 +23,7 @@ ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_TELEMETRY_DISABLED=1
 RUN pnpm --filter @sarati/client build
 
-FROM node:24-alpine AS runtime
+FROM node:24-alpine3.24 AS runtime
 ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 NEXT_TELEMETRY_DISABLED=1
 RUN apk add --no-cache tini
 WORKDIR /app

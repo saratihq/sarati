@@ -9,7 +9,8 @@ FROM ${REGISTRY}/sarati-service:${VERSION} AS service
 FROM ${REGISTRY}/sarati-agent:${VERSION} AS agent
 FROM ${REGISTRY}/sarati-client:${VERSION} AS client
 
-FROM node:24-alpine
+# The minor is pinned: installs hold a PostgreSQL 16 cluster in /data, and Alpine 3.25 ships no postgresql16.
+FROM node:24-alpine3.24
 # No global PORT: each service sets its own in supervisord, exactly as its own image does.
 # Setting one here leaked 8001 into the agent and the two fought over the port.
 # ENV does not carry over from the images above, so production mode is switched on here again.

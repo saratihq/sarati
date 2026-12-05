@@ -369,8 +369,9 @@ or set it to `0` and restart; a step that already failed this way stays failed w
 Postgres keeps most of the space deleted runs leave and reuses it rather than returning it to the
 disk, so the disk stops growing but rarely shrinks much. `VACUUM FULL` gives the space back, in a maintenance window: it locks the
 table while it rewrites it and needs free space about the size of the table, so it can fail on a
-nearly full volume. The tables are `runtime_runs` and `runtime_run_steps` in the app's database, and
-`dbos.workflow_status` and `dbos.operation_outputs` in the `<database>_dbos` one (on one container,
+nearly full volume. The tables are `runtime_runs`, `runtime_run_steps` and `runtime_blobs`, where
+runs keep their files, in the app's database, and `dbos.workflow_status` and `dbos.operation_outputs`
+in the `<database>_dbos` one (on one container,
 `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
 
 ```bash

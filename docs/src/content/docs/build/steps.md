@@ -25,10 +25,11 @@ Each entry is badged:
 | AI Agent | A durable tool-calling agent. |
 | Call workflow | Calls another workflow, and can be bound as an agent's tool. |
 
-Each step may return at most 4 MB of data. Files a step makes are stored separately, up to 25 MB
-each, and do not count. A step returning more fails, and an error output or *Continue* catches it like
-any other failure. Return less by selecting the fields you need, filtering, or fetching a page at a
-time — see [Limits](/run/runs/#limits).
+Each step may return at most 4 MB of data, and a Code step at most 1 MB. Files a step makes are
+stored separately, up to 25 MB each, and do not count; they are deleted with their run, see
+[How long runs are kept](/run/runs/#how-long-runs-are-kept). A step returning more fails, and an
+error output or *Continue* catches it like any other failure. Return less by selecting the fields you
+need, filtering, or fetching a page at a time — see [Limits](/run/runs/#limits).
 
 ## App actions
 

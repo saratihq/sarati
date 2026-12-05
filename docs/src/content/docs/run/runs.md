@@ -151,8 +151,8 @@ at a time.
 
 ## How long runs are kept
 
-A finished run is deleted 14 days after it finishes, with its steps and its durable record
-(`RUN_HISTORY_MAX_AGE_HOURS`, in hours; `0` keeps every run).
+A finished run is deleted 14 days after it finishes, with its steps, the files they stored and its
+durable record (`RUN_HISTORY_MAX_AGE_HOURS`, in hours; `0` keeps every run).
 
 - A run still running or waiting — on an approval, a **Wait**, or a workflow it calls — is never
   deleted, however old.
