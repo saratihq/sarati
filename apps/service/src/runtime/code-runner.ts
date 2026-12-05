@@ -1,30 +1,33 @@
-import releaseAsyncVariant from '@jitl/quickjs-singlefile-cjs-release-asyncify';
-import { Injectable, Logger } from '@nestjs/common';
-import {
-  newQuickJSAsyncWASMModuleFromVariant,
-  type QuickJSAsyncContext,
-  type QuickJSAsyncRuntime,
-  type QuickJSAsyncWASMModule,
-  type QuickJSHandle,
-} from 'quickjs-emscripten';
+import { existsSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+
+import { Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 
-/** Wall-clock ceiling per snippet — enforced by BOTH the interrupt handler (CPU-bound
- *  loops) and the host poll loop (a suspended `await`, which queues no job to interrupt). */
+/** Wall-clock ceiling per snippet, counted from when a ready sandbox is handed it. */
 export const CODE_TIME_LIMIT_MS = 5_000;
 
-/** Per-execution heap ceiling; an allocation past it throws `out of memory` in the guest. */
+/** A sandbox's whole memory — the snippet, the run data it is given and its output; past it the guest runs `out of memory`. */
 export const CODE_MEMORY_LIMIT_BYTES = 128 * 1024 * 1024;
 
-/** Max serialized size of a code node's return value — it lands in the run record AND every
- *  downstream scope, so it is capped before the guest string is parsed into the host. */
-export const CODE_OUTPUT_LIMIT_BYTES = 1024 * 1024; // 1 MiB
+/** Max serialized size of a Code step's return value, capped before it is parsed into the host. */
+export const CODE_OUTPUT_LIMIT_BYTES = 1024 * 1024;
 
-/** Guest call-stack ceiling — must stay BELOW the host V8 stack, else the host overflows first and
- *  raises a raw `RangeError` instead of QuickJS's clean guest `stack overflow`. */
-const CODE_STACK_LIMIT_BYTES = 256 * 1024;
+/** Max serialized input, so its unchecked copy into the sandbox always fits; parsing it can still run the sandbox out of memory. */
+export const CODE_INPUT_LIMIT_BYTES = CODE_MEMORY_LIMIT_BYTES / 4;
+
+/** Max characters of guest-derived text (a thrown message, a compile error) in a Code step's error. */
+export const CODE_ERROR_TEXT_LIMIT_CHARS = 2_000;
+
+/** How many Code steps run at once; the rest wait their turn, first come first served. */
+export const CODE_SANDBOXES = 2;
+
+const RETIRE_ABOVE_BYTES = CODE_MEMORY_LIMIT_BYTES / 2;
+const SANDBOX_START_LIMIT_MS = 30_000;
+const WORKER_FILE = join(__dirname, `code-sandbox.worker${extname(__filename)}`);
 
 /** The one input a snippet receives — the run scope plus a `trigger` convenience alias. */
 export interface CodeInput {
@@ -41,197 +44,296 @@ export interface CodeRunOptions {
   input: CodeInput;
   /** Wall-clock ceiling; defaults to {@link CODE_TIME_LIMIT_MS}. */
   timeoutMs?: number;
-  /** Heap ceiling in bytes; defaults to {@link CODE_MEMORY_LIMIT_BYTES}. */
-  memoryLimitBytes?: number;
   /** Max serialized output size in bytes; defaults to {@link CODE_OUTPUT_LIMIT_BYTES}. */
   outputLimitBytes?: number;
 }
 
-/** Global the input is injected under; deleted after parse so the snippet sees only `steps`/`trigger`. */
-const INPUT_GLOBAL = '__ORCHESTR_CODE_INPUT__';
-
-/**
- * Wrap the user snippet as an async function body. The output marshals OUT via a guest-side
- * `JSON.stringify`, not a live-handle copy: circular-safe, JSON-shaped, and no QuickJS handle
- * can escape. `undefined` (no `return`) marshals to `null`.
- */
-function wrap(code: string): string {
-  return `(async () => {
-  "use strict";
-  const { steps, trigger } = JSON.parse(globalThis.${INPUT_GLOBAL});
-  delete globalThis.${INPUT_GLOBAL};
-  const __orchestr_run = async () => {
-${code}
-  };
-  const __orchestr_result = await __orchestr_run();
-  return JSON.stringify(__orchestr_result === undefined ? null : __orchestr_result);
-})()`;
+/** What a sandbox thread starts with. */
+export interface SandboxData {
+  /** The maximum of the thread's WebAssembly memory. */
+  memoryLimitBytes: number;
+  /** Where guest-derived error text is cut. */
+  errorTextLimitChars: number;
 }
 
-/** Yield to the host event loop so a resolving guest promise's job can settle before the next poll. */
-const yieldToHost = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+/** One snippet handed to a sandbox thread. */
+export interface SandboxJob {
+  /** Runnable JavaScript. */
+  code: string;
+  /** The serialized {@link CodeInput}. */
+  inputJson: string;
+  /** Max serialized output size in bytes. */
+  outputLimitBytes: number;
+}
 
-/**
- * Process-wide lazy singleton WASM module — each execution still gets its OWN runtime + context
- * (own heap, limit, deadline), so runs share no state while the WASM arena is paid once. The
- * `singlefile-cjs` variant embeds the WASM, so it loads under CommonJS/Jest and survives
- * `nest build` → `node dist` with no runtime asset-path resolution.
- */
-let modulePromise: Promise<QuickJSAsyncWASMModule> | null = null;
-function quickJsModule(): Promise<QuickJSAsyncWASMModule> {
-  modulePromise ??= newQuickJSAsyncWASMModuleFromVariant(releaseAsyncVariant);
-  return modulePromise;
+/** How a snippet ended: its output's JSON, or the step's error. */
+export type SandboxOutcome = { json: string } | { error: string };
+
+/** A sandbox thread's answer: the outcome, its memory size, and any engine fault. */
+export type SandboxReply = SandboxOutcome & { wasmBytes: number; fault?: string };
+
+const logger = new Logger('CodeRunner');
+
+// Left unfinished for the next boot, as a crash leaves it.
+const unfinished = (): Promise<never> => new Promise<never>(() => undefined);
+
+function workerExecArgv(): string[] {
+  return extname(__filename) === '.ts' ? ['-r', require.resolve('ts-node/register/transpile-only')] : [];
+}
+
+function serializeInput(input: CodeInput): string {
+  let json: string;
+  try {
+    json = JSON.stringify({ steps: input.steps, trigger: input.trigger });
+  } catch (err) {
+    throw new DomainError(`Code node input is not serializable: ${errorMessage(err)}`);
+  }
+  const bytes = Buffer.byteLength(json, 'utf8');
+  if (bytes > CODE_INPUT_LIMIT_BYTES) {
+    throw new DomainError(
+      `Code node input is too large — ${Math.ceil(bytes / 1024)}KB exceeds the ${
+        CODE_INPUT_LIMIT_BYTES / 1024
+      }KB a Code step can take in. Have earlier steps return less data.`,
+    );
+  }
+  return json;
+}
+
+class Slots {
+  private readonly waiting: (() => void)[] = [];
+
+  constructor(private free: number) {}
+
+  take(): Promise<void> {
+    if (this.free > 0) {
+      this.free -= 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => this.waiting.push(resolve));
+  }
+
+  give(): void {
+    const next = this.waiting.shift();
+    if (next) next();
+    else this.free += 1;
+  }
+
+  drop(): void {
+    this.waiting.length = 0;
+  }
+}
+
+interface Pending {
+  job: SandboxJob;
+  timeoutMs: number;
+  settle: (outcome: SandboxOutcome) => void;
+  timer?: NodeJS.Timeout;
+}
+
+class Sandbox {
+  private readonly worker: Worker;
+  private readonly exited: Promise<void>;
+  private readonly startTimer: NodeJS.Timeout;
+  private ready = false;
+  private reusable = true;
+  private pending: Pending | undefined;
+
+  // Only the thread holds the process: referenced until it goes idle, timers unref'd, every listener attached here (adding one re-refs it).
+  constructor(data: SandboxData, startLimitMs: number) {
+    this.worker = new Worker(WORKER_FILE, { workerData: data, env: {}, execArgv: workerExecArgv() });
+    let markExited!: () => void;
+    this.exited = new Promise((resolve) => (markExited = resolve));
+    this.worker.on('message', (message: 'ready' | SandboxReply) => this.onMessage(message));
+    this.worker.on('messageerror', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
+    this.worker.on('error', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
+    this.worker.on('exit', (code) => {
+      markExited();
+      this.fail(`Code node failed: the sandbox stopped (exit code ${code})`);
+    });
+    this.startTimer = setTimeout(
+      () => this.fail(`Code node failed: the sandbox did not start within ${startLimitMs / 1000}s`),
+      startLimitMs,
+    ).unref();
+  }
+
+  get usable(): boolean {
+    return this.reusable;
+  }
+
+  run(job: SandboxJob, timeoutMs: number): Promise<SandboxOutcome> {
+    return new Promise((settle) => {
+      this.pending = { job, timeoutMs, settle };
+      if (this.ready) this.post();
+    });
+  }
+
+  toIdle(): void {
+    this.worker.unref();
+  }
+
+  fromIdle(): void {
+    this.worker.ref();
+  }
+
+  drop(): void {
+    clearTimeout(this.startTimer);
+    clearTimeout(this.pending?.timer);
+    this.pending = undefined;
+  }
+
+  async terminate(): Promise<void> {
+    this.reusable = false;
+    await this.worker.terminate();
+    await this.exited;
+  }
+
+  // The clock starts only once a ready sandbox has the snippet, so a busy pool never records a false timeout.
+  private post(): void {
+    const pending = this.pending;
+    if (!pending) return;
+    pending.timer = setTimeout(
+      () => this.fail(`Code node timed out after ${pending.timeoutMs}ms`),
+      pending.timeoutMs,
+    ).unref();
+    this.worker.postMessage(pending.job);
+  }
+
+  private onMessage(message: 'ready' | SandboxReply): void {
+    if (message === 'ready') {
+      this.ready = true;
+      clearTimeout(this.startTimer);
+      this.post();
+      return;
+    }
+    if (message.fault !== undefined) {
+      logger.warn(`Code sandbox retired after an engine fault: ${message.fault}`);
+      this.reusable = false;
+    }
+    if (message.wasmBytes > RETIRE_ABOVE_BYTES) this.reusable = false;
+    this.settle('json' in message ? { json: message.json } : { error: message.error });
+  }
+
+  private fail(error: string): void {
+    this.reusable = false;
+    this.settle({ error });
+  }
+
+  private settle(outcome: SandboxOutcome): void {
+    const pending = this.pending;
+    if (!pending) return;
+    this.drop();
+    pending.settle(outcome);
+  }
 }
 
 /**
- * Runs a user snippet in a REAL sandbox: the JS engine itself runs inside WebAssembly (QuickJS via
- * `quickjs-emscripten`), so Node, V8, `require`, `process`, `fetch`, the filesystem and the network
- * are simply absent (— never swap this for `node:vm`). Only the injected input and the
- * JSON-marshalled return value cross the boundary. Every execution is bounded by a wall-clock
- * deadline, a heap limit and a stack limit; every failure becomes a clean {@link DomainError}.
+ * Runs a user snippet in a REAL sandbox: QuickJS compiled to WebAssembly, on a thread of its own
+ * (`code-sandbox.worker.ts`), never `node:vm`. Each snippet gets a fresh runtime, and its thread is
+ * bounded by {@link CODE_TIME_LIMIT_MS} (the thread is terminated) and {@link CODE_MEMORY_LIMIT_BYTES}
+ * (the WebAssembly maximum). Every failure is a {@link DomainError}.
  */
 @Injectable()
-export class CodeRunner {
-  private readonly logger = new Logger(CodeRunner.name);
+export class CodeRunner implements OnModuleInit {
+  private readonly slots = new Slots(CODE_SANDBOXES);
+  private readonly idle: Sandbox[] = [];
+  private readonly sandboxes = new Set<Sandbox>();
+  private stopped = false;
+
+  constructor(@Optional() private readonly startLimitMs: number = SANDBOX_START_LIMIT_MS) {}
+
+  /** Fails the boot when the sandbox's worker file was not built beside this one. */
+  onModuleInit(): void {
+    if (!existsSync(WORKER_FILE)) throw new Error(`The Code sandbox's worker is missing: ${WORKER_FILE}`);
+  }
 
   /** Run one snippet and return its JSON-shaped output; every guest failure mode is a {@link DomainError}. */
   async run(opts: CodeRunOptions): Promise<unknown> {
-    const timeoutMs = opts.timeoutMs ?? CODE_TIME_LIMIT_MS;
-    const memoryLimitBytes = opts.memoryLimitBytes ?? CODE_MEMORY_LIMIT_BYTES;
-    const outputLimitBytes = opts.outputLimitBytes ?? CODE_OUTPUT_LIMIT_BYTES;
-    const inputJson = this.serializeInput(opts.input);
-
-    const mod = await quickJsModule();
-    const runtime = mod.newRuntime();
-    runtime.setMemoryLimit(memoryLimitBytes);
-    runtime.setMaxStackSize(CODE_STACK_LIMIT_BYTES);
-    const deadline = Date.now() + timeoutMs;
-    runtime.setInterruptHandler(() => Date.now() > deadline);
-    const context = runtime.newContext();
+    if (this.stopped) return unfinished();
+    const inputJson = serializeInput(opts.input);
+    await this.slots.take();
+    if (this.stopped) return unfinished();
+    const outcome = await this.outcomeOf(
+      { code: opts.code, inputJson, outputLimitBytes: opts.outputLimitBytes ?? CODE_OUTPUT_LIMIT_BYTES },
+      opts.timeoutMs ?? CODE_TIME_LIMIT_MS,
+    );
+    if ('error' in outcome) throw new DomainError(outcome.error);
     try {
-      return await this.evaluate(
-        context,
-        runtime,
-        opts.code,
-        inputJson,
-        deadline,
-        timeoutMs,
-        outputLimitBytes,
-      );
+      return JSON.parse(outcome.json) as unknown;
     } catch (err) {
-      // A raw host error must never escape the sandbox boundary.
-      if (err instanceof DomainError) throw err;
       throw new DomainError(`Code node failed: ${errorMessage(err)}`);
-    } finally {
-      // Disposal order is load-bearing: context BEFORE runtime, else a live context at
-      // runtime-free trips a QuickJS GC assert. A cleanup warning never masks the outcome.
-      try {
-        context.dispose();
-        runtime.dispose();
-      } catch (err) {
-        this.logger.warn(`code sandbox disposal warning: ${errorMessage(err)}`);
-      }
     }
   }
 
-  /** Inject the input, run the wrapped snippet, and return its settled output. */
-  private async evaluate(
-    context: QuickJSAsyncContext,
-    runtime: QuickJSAsyncRuntime,
-    code: string,
-    inputJson: string,
-    deadline: number,
-    timeoutMs: number,
-    outputLimitBytes: number,
-  ): Promise<unknown> {
-    const inputHandle = context.newString(inputJson);
-    context.setProp(context.global, INPUT_GLOBAL, inputHandle);
-    inputHandle.dispose();
-
-    const evalResult = await context.evalCodeAsync(wrap(code));
-    if (evalResult.error) {
-      const message = this.messageFrom(context.dump(evalResult.error));
-      evalResult.error.dispose();
-      throw new DomainError(`Code node failed to compile: ${message}`);
-    }
-    // The wrapper is an async IIFE, so its value is a guest Promise. Pump the job queue
-    // and poll the promise's state until it settles or the deadline passes.
-    const promiseHandle = evalResult.value;
-    try {
-      return await this.settle(context, runtime, promiseHandle, deadline, timeoutMs, outputLimitBytes);
-    } finally {
-      promiseHandle.dispose();
-    }
+  /** Terminate every sandbox; a step still in one, or waiting for one, is dropped and never settles. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    this.slots.drop();
+    this.idle.length = 0;
+    const sandboxes = [...this.sandboxes];
+    this.sandboxes.clear();
+    for (const sandbox of sandboxes) sandbox.drop();
+    await Promise.all(sandboxes.map((sandbox) => sandbox.terminate()));
   }
 
-  /** JSON-encode the injected input; a non-serializable scope is the caller's bug, surfaced cleanly. */
-  private serializeInput(input: CodeInput): string {
+  // Holds the slot taken for it, and gives it back however the job ends.
+  private async outcomeOf(job: SandboxJob, timeoutMs: number): Promise<SandboxOutcome> {
+    let sandbox: Sandbox;
     try {
-      return JSON.stringify({ steps: input.steps, trigger: input.trigger });
+      sandbox = this.sandboxFor();
     } catch (err) {
-      throw new DomainError(`Code node input is not serializable: ${errorMessage(err)}`);
+      this.slots.give();
+      return { error: `Code node failed: ${errorMessage(err)}` };
+    }
+    try {
+      return await sandbox.run(job, timeoutMs);
+    } finally {
+      await this.release(sandbox);
     }
   }
 
-  /**
-   * Drive the guest promise to settlement: run pending jobs, then read the state. Still pending past
-   * the deadline is the async-hang guard — a suspended `await` queues no job for the interrupt handler.
-   */
-  private async settle(
-    context: QuickJSAsyncContext,
-    runtime: QuickJSAsyncRuntime,
-    promiseHandle: QuickJSHandle,
-    deadline: number,
-    timeoutMs: number,
-    outputLimitBytes: number,
-  ): Promise<unknown> {
-    for (;;) {
-      runtime.executePendingJobs();
-      const state = context.getPromiseState(promiseHandle);
-      if (state.type === 'fulfilled') {
-        // `dump` is typed `any` at the WASM boundary — pin it to `unknown` so none leaks past here.
-        const json: unknown = context.dump(state.value);
-        state.value.dispose();
-        return this.parseOutput(json, outputLimitBytes);
+  private sandboxFor(): Sandbox {
+    for (let warm = this.idle.pop(); warm; warm = this.idle.pop()) {
+      if (warm.usable) {
+        warm.fromIdle();
+        return warm;
       }
-      if (state.type === 'rejected') {
-        const message = this.messageFrom(context.dump(state.error));
-        state.error.dispose();
-        // The interrupt handler only trips past the deadline, so an `interrupted` rejection IS
-        // a timeout — report it as one, unifying the CPU-loop and async-hang paths.
-        if (message === 'interrupted' && Date.now() > deadline) {
-          throw new DomainError(`Code node timed out after ${timeoutMs}ms`);
-        }
-        throw new DomainError(`Code node threw: ${message}`);
-      }
-      if (Date.now() > deadline) {
-        throw new DomainError(`Code node timed out after ${timeoutMs}ms`);
-      }
-      await yieldToHost();
+      this.sandboxes.delete(warm);
     }
+    const fresh = new Sandbox(
+      { memoryLimitBytes: CODE_MEMORY_LIMIT_BYTES, errorTextLimitChars: CODE_ERROR_TEXT_LIMIT_CHARS },
+      this.startLimitMs,
+    );
+    this.sandboxes.add(fresh);
+    return fresh;
   }
 
-  /** Parse the guest's JSON output string back into a plain host value, capping its size. */
-  private parseOutput(json: unknown, limitBytes: number): unknown {
-    if (typeof json !== 'string') return null; // defensive; the wrapper always returns a string
-    // Cap BEFORE parse — bytes, not chars, since the run scope is UTF-8 JSON.
-    const bytes = Buffer.byteLength(json, 'utf8');
-    if (bytes > limitBytes) {
-      throw new DomainError(
-        `Code node returned too much data — ${Math.ceil(bytes / 1024)}KB exceeds the ${Math.round(
-          limitBytes / 1024,
-        )}KB output limit. Return a summary or a reference instead of the full payload.`,
-      );
+  // A retired sandbox frees its slot only once its thread has exited, so no more than CODE_SANDBOXES engines live.
+  private async release(sandbox: Sandbox): Promise<void> {
+    try {
+      if (sandbox.usable && !this.stopped) {
+        sandbox.toIdle();
+        this.idle.push(sandbox);
+      } else {
+        await sandbox.terminate();
+        this.sandboxes.delete(sandbox);
+      }
+    } finally {
+      this.slots.give();
     }
-    return JSON.parse(json);
   }
+}
 
-  /** Pull a readable message out of a dumped guest error (an Error-shaped object, or anything). */
-  private messageFrom(dumped: unknown): string {
-    if (dumped && typeof dumped === 'object' && 'message' in dumped) {
-      const message = (dumped as { message?: unknown }).message;
-      if (typeof message === 'string' && message.length > 0) return message;
-    }
-    return typeof dumped === 'string' ? dumped : JSON.stringify(dumped);
-  }
+let fallback: CodeRunner | undefined;
+
+/** The runner an interpreter built without one shares, one per module registry. */
+export function defaultCodeRunner(): CodeRunner {
+  fallback ??= new CodeRunner();
+  return fallback;
+}
+
+/** Stop the shared fallback runner, if one was made. */
+export async function stopDefaultCodeRunner(): Promise<void> {
+  const runner = fallback;
+  fallback = undefined;
+  await runner?.stop();
 }

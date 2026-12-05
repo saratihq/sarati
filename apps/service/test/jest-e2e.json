@@ -10,6 +10,7 @@
   "globalTeardown": "<rootDir>/test/support/global-teardown.ts",
   "maxWorkers": 1,
   "setupFiles": ["<rootDir>/test/support/test-env.ts"],
+  "setupFilesAfterEnv": ["<rootDir>/test/support/code-sandboxes.ts"],
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "^.+\\.ts$": [

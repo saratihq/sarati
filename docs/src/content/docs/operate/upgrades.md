@@ -168,6 +168,8 @@ duplicate if Composio sends it again.
 stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
 stays refused, and run history grows again until you come back, which deletes what has passed
 `RUN_HISTORY_MAX_AGE_HOURS` by then. A key with only `workflow:write` can't create a workflow there.
+A Code step runs on the service's own thread again, so a looping snippet stalls the service for its 5
+seconds, as it did before.
 
 **Going back to v0.2.27** undoes what [v0.2.28 changed](#v0228): a signing secret set, read or
 cleared without `environment` is kept for no environment again, a Code step in another language runs
@@ -262,6 +264,28 @@ and [connections belong to the environment](/run/environments/#connections-belon
 Going back to v0.2.28 refuses a key with only `workflow:write` there again and has no readiness route.
 It ignores `live`, so a workflow created there goes live for a creator who may publish. A workflow
 saved as a draft stays a draft.
+
+#### A Code step runs on a thread of its own, within a real 128 MB
+
+A Code step runs in a sandbox on a thread of its own, so a snippet that loops never stalls the API,
+webhooks or health checks: the rest of the service keeps answering while it runs, and its 5 seconds
+end it as before, with `Code node timed out after 5000ms`.
+
+- **The 128 MB limit holds, and it includes the run data the step is given.** A snippet that grows
+  past it ends with `Code node threw: out of memory`, and its memory goes back once the step ends.
+  A step handed about 20 to 30 MB of records can now run out of memory where it used to run, slowly,
+  while the service froze. Have earlier steps return less data, or only the fields the snippet uses.
+- **Run data over 32 MB is refused** before the snippet starts, with
+  `Code node input is too large — <n>KB exceeds the 32768KB a Code step can take in. Have earlier steps return less data.`
+- **A snippet's error text is kept to its first 2,000 characters**, followed by `…`.
+- **Two Code steps run at once.** Others wait their turn, first come first served, and each one's
+  5 seconds start when it starts, never while it waits. Waiting still counts toward a run's time in
+  flight, one of its [run limits](/operate/configuration/#run-limits). On one CPU, the two share the
+  core.
+- **`for (;;) await 0` now ends as a timeout**, `Code node timed out after 5000ms`.
+
+This change needs no migration: runs in flight resume, and a Code step they already ran is not run
+again. Going back to v0.2.28 restores the old behaviour.
 
 ### v0.2.28
 
