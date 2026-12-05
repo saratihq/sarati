@@ -168,6 +168,8 @@ duplicate if Composio sends it again.
 stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
 stays refused, and run history grows again until you come back, which deletes what has passed
 `RUN_HISTORY_MAX_AGE_HOURS` by then. A key with only `workflow:write` can't create a workflow there.
+A Code step runs on the service's own thread again, so a looping snippet stalls the service for its 5
+seconds, as it did before.
 
 **Going back to v0.2.27** undoes what [v0.2.28 changed](#v0228): a signing secret set, read or
 cleared without `environment` is kept for no environment again, a Code step in another language runs
