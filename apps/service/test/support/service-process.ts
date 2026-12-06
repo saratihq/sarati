@@ -51,6 +51,8 @@ export function pinoLines<T>(log: string): T[] {
 export interface ServiceProcess {
   /** Where it answers, `http://127.0.0.1:<port>`. */
   base: string;
+  /** Its process id. */
+  pid: number;
   /** Everything it has written so far. */
   log(): string;
   /** Every TCP port the process listens on, on any interface. */
@@ -68,6 +70,8 @@ interface ServiceOptions {
   /** Boots through `test/golden/r0-boot.ts` with this model behind the agent node: one that calls a tool every turn. */
   model?: 'tool-every-turn';
   env?: Record<string, string>;
+  /** On Linux, pins it to one CPU (`taskset -c 0`, which execs it, keeping its pid); elsewhere ignored. */
+  oneCpu?: boolean;
 }
 
 /**
@@ -87,7 +91,10 @@ export async function startService(
   const port = await freePort();
   const entry = opts.earlier || opts.model ? join(__dirname, '..', 'golden', 'r0-boot.ts') : 'src/main.ts';
   let log = '';
-  const child = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', entry], {
+  const node = [process.execPath, '-r', 'ts-node/register/transpile-only', entry];
+  const [command, ...args] =
+    opts.oneCpu && process.platform === 'linux' ? ['taskset', '-c', '0', ...node] : node;
+  const child = spawn(command!, args, {
     cwd: opts.service,
     env: {
       ...process.env,
@@ -110,6 +117,7 @@ export async function startService(
   const exited = new Promise((r) => child.once('exit', r));
   const service: ServiceProcess = {
     base: `http://127.0.0.1:${port}`,
+    pid: child.pid!,
     log: () => log,
     listeningPorts: () => tcpPortsListenedOnBy(child.pid),
     crash: async () => {

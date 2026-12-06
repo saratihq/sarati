@@ -108,6 +108,9 @@
     "setupFiles": [
       "<rootDir>/../test/support/test-env.ts"
     ],
+    "setupFilesAfterEnv": [
+      "<rootDir>/../test/support/code-sandboxes.ts"
+    ],
     "testEnvironment": "node"
   }
 }

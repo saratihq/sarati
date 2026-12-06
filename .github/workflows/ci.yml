@@ -105,6 +105,8 @@ jobs:
           curl -fsS http://localhost:8080/api/composer/status | grep -q '"status"'
           curl -fsS -o /dev/null http://localhost:8080/login
           echo "stack up: service, agent and client all reachable through the proxy"
+          docker compose exec -T service node -e "process.exitCode = 1; const { CodeRunner } = require('./dist/runtime/code-runner.js'); const r = new CodeRunner(); (async () => { const v = await r.run({ code: 'return steps.n * 2', input: { steps: { n: 21 }, trigger: null } }); const t = await r.run({ code: 'while (true) {}', input: { steps: {}, trigger: null }, timeoutMs: 300 }).then(() => '', (e) => e.message); if (v === 42 && /timed out after 300ms/.test(t)) process.exitCode = 0; else console.error('code sandbox probe:', v, t); })().finally(() => r.stop())" \
+            || { echo "::error::a Code step does not run on its sandbox thread in the service image"; exit 1; }
       - name: Rate limits count per visitor through the real proxy, and a visitor cannot name their own address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh compose
       - name: The proxy logs a request as its time, status and visitor, never its address
@@ -135,6 +137,8 @@ jobs:
           docker run -d --name one-bundled -p 8093:8080 sarati-one:ci
           ready 8093 'the one-container install does not come up on its bundled database' one-bundled
           test "$(docker exec one-bundled printenv ENVIRONMENT)" = 'production'
+          docker exec -w /opt/sarati/service one-bundled node -e "process.exitCode = 1; const { CodeRunner } = require('./dist/runtime/code-runner.js'); const r = new CodeRunner(); (async () => { const v = await r.run({ code: 'return steps.n * 2', input: { steps: { n: 21 }, trigger: null } }); const t = await r.run({ code: 'while (true) {}', input: { steps: {}, trigger: null }, timeoutMs: 300 }).then(() => '', (e) => e.message); if (v === 42 && /timed out after 300ms/.test(t)) process.exitCode = 0; else console.error('code sandbox probe:', v, t); })().finally(() => r.stop())" \
+            || { echo "::error::a Code step does not run on its sandbox thread in the one-container image"; exit 1; }
           pw=$(openssl rand -hex 12)
           docker network create byo
           docker run -d --name byo-db --network byo --network-alias pg-elsewhere \

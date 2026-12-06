@@ -29,7 +29,7 @@ import {
   type Usage,
 } from './agent';
 import type { BlobStore } from './blob-store';
-import { CodeRunner, type CodeInput } from './code-runner';
+import { defaultCodeRunner, type CodeInput, type CodeRunner } from './code-runner';
 import { evaluateCondition, type Condition } from './conditions';
 import { resolveReference, resolveReferences } from './reference-resolver';
 import { eventTopicFor } from './event-wait';
@@ -284,7 +284,7 @@ export abstract class BasePlanInterpreter {
     private readonly stepOutputMaxBytes: number = DEFAULT_STEP_OUTPUT_MAX_BYTES,
   ) {
     this.provider = provider;
-    this.codeRunner = codeRunner ?? new CodeRunner();
+    this.codeRunner = codeRunner ?? defaultCodeRunner();
     this.agentModel = agentModel;
     this.agentToolCatalog = agentToolCatalog;
     this.agentStepSink = agentStepSink;

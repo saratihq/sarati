@@ -20,7 +20,7 @@ Each entry is badged:
 | If | Branches the flow. The first output runs when the condition holds. |
 | Switch | Routes by condition. N outputs, first match wins. |
 | Loop | Repeats a body sub-flow. |
-| Code | Runs a code snippet in a sandbox to transform data. |
+| Code | Runs a JavaScript or TypeScript snippet in a sandbox to transform data — up to 5 seconds and 128 MB, the run data it is given included. |
 | Wait for event | Pauses the run until an event arrives — including a human decision. |
 | AI Agent | A durable tool-calling agent. |
 | Call workflow | Calls another workflow, and can be bound as an agent's tool. |
