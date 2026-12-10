@@ -34,7 +34,7 @@ async function tcpPortsListenedOnBy(pid: number | undefined): Promise<number[]> 
 }
 
 const answering = (base: string): Promise<boolean> =>
-  fetch(`${base}/api/health`).then(
+  fetch(`${base}/api/health`, { signal: AbortSignal.timeout(5_000) }).then(
     (res) => res.ok,
     () => false,
   );
@@ -84,60 +84,79 @@ export async function bootService(opts: ServiceOptions): Promise<ServiceProcess>
   return service;
 }
 
-/** {@link bootService} without waiting: `answered` settles once it answers, or rejects if it never does. */
+/** How many ports a boot tries: one another process took between the probe and the bind is replaced. */
+const BIND_ATTEMPTS = 5;
+
+/**
+ * {@link bootService} without waiting: `answered` settles once it answers, or rejects if it never does. A boot that
+ * dies on EADDRINUSE starts again on the next port `nextPort` gives.
+ */
 export async function startService(
   opts: ServiceOptions,
+  nextPort: () => Promise<number> = freePort,
 ): Promise<ServiceProcess & { answered: Promise<void> }> {
-  const port = await freePort();
   const entry = opts.earlier || opts.model ? join(__dirname, '..', 'golden', 'r0-boot.ts') : 'src/main.ts';
-  let log = '';
   const node = [process.execPath, '-r', 'ts-node/register/transpile-only', entry];
   const [command, ...args] =
     opts.oneCpu && process.platform === 'linux' ? ['taskset', '-c', '0', ...node] : node;
-  const child = spawn(command!, args, {
-    cwd: opts.service,
-    env: {
-      ...process.env,
-      GOLDEN_R0: opts.service,
-      DATABASE_URL: opts.databaseUrl,
-      DBOS_SYSTEM_DATABASE_URL: '',
-      PORT: String(port),
-      MOCK_AUTH: 'true',
-      PGBOSS_ENABLED: 'false',
-      DBOS_ENABLED: 'true',
-      THROTTLE_LIMIT: '10000',
-      ORCHESTR_HTTP_ALLOWED_HOSTS: '127.0.0.1',
-      ...(opts.model ? { GOLDEN_MODEL: opts.model } : {}),
-      ...opts.env,
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  child.stdout.on('data', (chunk: Buffer) => (log += chunk.toString()));
-  child.stderr.on('data', (chunk: Buffer) => (log += chunk.toString()));
-  const exited = new Promise((r) => child.once('exit', r));
+  const launch = (port: number) => {
+    const child = spawn(command!, args, {
+      cwd: opts.service,
+      env: {
+        ...process.env,
+        GOLDEN_R0: opts.service,
+        DATABASE_URL: opts.databaseUrl,
+        DBOS_SYSTEM_DATABASE_URL: '',
+        PORT: String(port),
+        MOCK_AUTH: 'true',
+        PGBOSS_ENABLED: 'false',
+        DBOS_ENABLED: 'true',
+        THROTTLE_LIMIT: '10000',
+        ORCHESTR_HTTP_ALLOWED_HOSTS: '127.0.0.1',
+        ...(opts.model ? { GOLDEN_MODEL: opts.model } : {}),
+        ...opts.env,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const run = { port, child, log: '', exited: new Promise((r) => child.once('close', r)) };
+    child.stdout.on('data', (chunk: Buffer) => (run.log += chunk.toString()));
+    child.stderr.on('data', (chunk: Buffer) => (run.log += chunk.toString()));
+    return run;
+  };
+  let run = launch(await nextPort());
   const service: ServiceProcess = {
-    base: `http://127.0.0.1:${port}`,
-    pid: child.pid!,
-    log: () => log,
-    listeningPorts: () => tcpPortsListenedOnBy(child.pid),
+    base: `http://127.0.0.1:${run.port}`,
+    pid: run.child.pid!,
+    log: () => run.log,
+    listeningPorts: () => tcpPortsListenedOnBy(run.child.pid),
     crash: async () => {
-      if (child.exitCode === null) child.kill('SIGKILL');
-      await exited;
+      if (run.child.exitCode === null) run.child.kill('SIGKILL');
+      await run.exited;
     },
     terminate: async () => {
-      if (child.exitCode === null) child.kill('SIGTERM');
-      await exited;
+      if (run.child.exitCode === null) run.child.kill('SIGTERM');
+      await run.exited;
     },
   };
   const answered = (async () => {
+    let attempts = 1;
     for (let i = 0; i < 900; i++) {
-      if (child.exitCode !== null) throw new Error(`the service exited as it booted\n${log.slice(-4_000)}`);
+      if (run.child.exitCode !== null) {
+        await run.exited;
+        if (!run.log.includes('EADDRINUSE') || attempts === BIND_ATTEMPTS) {
+          throw new Error(`the service exited as it booted\n${run.log.slice(-4_000)}`);
+        }
+        attempts++;
+        run = launch(await nextPort());
+        Object.assign(service, { base: `http://127.0.0.1:${run.port}`, pid: run.child.pid! });
+        continue;
+      }
       if (await answering(service.base)) return;
       await new Promise((r) => setTimeout(r, 100));
     }
     await service.crash();
-    throw new Error(`the service never answered\n${log.slice(-4_000)}`);
+    throw new Error(`the service never answered\n${run.log.slice(-4_000)}`);
   })();
   answered.catch(() => undefined);
-  return { ...service, answered };
+  return Object.assign(service, { answered });
 }

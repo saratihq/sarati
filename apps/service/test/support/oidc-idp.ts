@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-import { freePort } from './service-process';
 
 /** One account the provider can sign in, keyed by its `sub`. */
 export interface IdpAccount {
@@ -26,7 +25,6 @@ export async function startRealIdp(opts: {
   redirectUri: string;
   accounts: Record<string, IdpAccount>;
 }): Promise<RealIdp> {
-  const port = await freePort();
   const dir = mkdtempSync(join(tmpdir(), 'sarati-oidc-idp-'));
   const accountsFile = join(dir, 'accounts.json');
   const setAccounts = (accounts: Record<string, IdpAccount>): void =>
@@ -34,12 +32,11 @@ export async function startRealIdp(opts: {
   setAccounts(opts.accounts);
 
   const clientId = 'sarati-e2e';
-  const clientSecret = `secret-${port}-with spaces+and:colons`;
+  const clientSecret = `secret-${randomBytes(4).toString('hex')}-with spaces+and:colons`;
   const child = spawn(process.execPath, [join(__dirname, 'oidc-idp', 'provider.mjs')], {
     env: {
       PATH: process.env.PATH,
       OIDC_IDP_CONFIG: JSON.stringify({
-        port,
         clientId,
         clientSecret,
         redirectUri: opts.redirectUri,
