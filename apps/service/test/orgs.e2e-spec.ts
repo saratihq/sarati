@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import type { FetchLike } from '@sarati/actions-sdk';
@@ -12,6 +12,7 @@ import { mintSession } from '../src/auth/local/local-session';
 import { configureApp } from '../src/bootstrap';
 import { ComposioProvider } from '../src/connections/composio.provider';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { EMAIL_ADAPTER, type EmailAdapter, type OrgInviteEmail } from '../src/orgs/email.adapter';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
@@ -162,6 +163,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
   let betaId = ''; // second org of A, for cross-org invisibility
   let inviteToken = '';
 
+  const sendOrgInvite = jest.fn<Promise<void>, [OrgInviteEmail]>(() => Promise.resolve());
+
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionA}`);
   const asB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionB}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
@@ -198,6 +201,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_ACTIONS_FETCH)
       .useValue(gmailFetch)
+      .overrideProvider(EMAIL_ADAPTER)
+      .useValue({ sendOrgInvite } satisfies EmailAdapter)
       .overrideProvider(ThrottlerStorage)
       .useValue({
         increment: () =>
@@ -271,6 +276,21 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(pending.body.invites[0].token).toBe(inviteToken);
     const msUntilExpiry = new Date(pending.body.invites[0].expires_at).getTime() - Date.now();
     expect(msUntilExpiry).toBeGreaterThan(13 * 24 * 60 * 60 * 1000);
+  });
+
+  it('an invite whose email fails is still created, and the failure is logged by its id, never its address', async () => {
+    sendOrgInvite.mockRejectedValueOnce(new Error('mail provider unreachable'));
+    const logged = [jest.spyOn(Logger.prototype, 'warn'), jest.spyOn(Logger.prototype, 'log')];
+    const res = await asA(
+      http().post(`/api/orgs/${orgId}/invites`).send({ email: 'Unmailed@e2e.local', role: 'member' }),
+    ).expect(201);
+    const lines = logged.flatMap((spy) => spy.mock.calls.map((call) => String(call[0])));
+    for (const spy of logged) spy.mockRestore();
+    await asA(http().delete(`/api/orgs/${orgId}/invites/${res.body.id as string}`)).expect(200);
+
+    expect(sendOrgInvite).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'unmailed@e2e.local' }));
+    expect(lines).toContain(`Invite ${res.body.id as string} email failed: Error: mail provider unreachable`);
+    expect(lines.join('\n')).not.toMatch(/unmailed@e2e\.local/i);
   });
 
   it('accept: only the account at the invited address joins, and only while it can vouch for that address', async () => {

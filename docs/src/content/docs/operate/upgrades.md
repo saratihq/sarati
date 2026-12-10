@@ -188,6 +188,34 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.30
+
+#### The request logs keep no secret header, and accounts and invites are logged by id
+
+The service's and the agent's request logs now print only a request's `Host`, `User-Agent`,
+`Accept`, `Content-Type`, `Content-Length` and `X-Org-Id` headers, and its `Origin` and `Referer` as
+an origin alone. Every other header is left out, so a webhook's secret header, an app's signature,
+an API key header and `X-Forwarded-For` no longer reach the logs, and `Authorization` and `Cookie`
+are no longer there as `[REDACTED]`. A response is printed with only its `Content-Type`,
+`Content-Length`, `X-Request-ID` and `Retry-After` headers. The agent now prints every query value,
+and a request addressed by anything but a path, as `[REDACTED]` too. `remoteAddress` is now the
+visitor's address, the one `TRUST_PROXY_HOPS` counts back to, where it was the address of the proxy
+in front, and `remotePort` is no longer printed.
+
+A new account is logged by its id: `local account <id> created` and
+`single sign-on account <id> created`, where the line named its email. An invite whose email could
+not be sent is logged as `Invite <id> email failed`, where the line named its address. To find an
+account's email (on one container, `exec sarati psql -h 127.0.0.1` in place of `exec db psql`;
+running it by hand, `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT email FROM users WHERE id = '<id>'"
+```
+
+Lines written before go with the container they came from, unless Docker sends its logs somewhere
+else, where they still hold those headers and addresses. See
+[Reading the logs](/operate/troubleshooting/#reading-the-logs).
+
 ### v0.2.29
 
 #### Run history older than 14 days is deleted

@@ -225,7 +225,7 @@ export class OrgsController {
         inviteLink: `${env.frontendUrl.replace(/\/$/, '')}/join/${invite.token}`,
       });
     } catch (err) {
-      this.logger.warn(`Invite email for ${invite.email} failed: ${String(err)}`);
+      this.logger.warn(`Invite ${invite.id} email failed: ${String(err)}`);
     }
 
     return { id: invite.id, email: invite.email, role: invite.role, token: invite.token };

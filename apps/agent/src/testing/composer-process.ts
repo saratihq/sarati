@@ -1,7 +1,10 @@
+import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 
 import { AppModule } from '../app.module';
+import { trustProxies } from '../common/trust-proxies';
+import type { EnvConfig } from '../config/env.config';
 import { QUERY_FN } from '../composer/composer.service';
 import { SCRIPT_ROUTE, TURN_SCRIPT } from './turn-script';
 
@@ -81,6 +84,8 @@ async function boot(): Promise<void> {
     .useValue(scriptedQuery)
     .compile();
   const app = moduleRef.createNestApplication();
+  const env = app.get(ConfigService<{ env: EnvConfig }, true>).get('env', { infer: true });
+  trustProxies(app, env.trustProxyHops);
   await app.listen(0, '127.0.0.1');
   process.send?.({ url: await app.getUrl() });
 }

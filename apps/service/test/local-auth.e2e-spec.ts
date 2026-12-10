@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
@@ -51,12 +51,17 @@ describe('local email + password auth (e2e, isolated DB)', () => {
   });
 
   it('creates the first account and returns a session that works immediately', async () => {
+    const log = jest.spyOn(Logger.prototype, 'log');
     const res = await http()
       .post('/api/auth/local/register')
       .send({ email: 'Owner@Example.com', password: PASSWORD, name: 'Owner' })
       .expect(201);
+    const logged = log.mock.calls.map((call) => String(call[0]));
+    log.mockRestore();
 
     expect(res.body.user.email).toBe('owner@example.com'); // normalised
+    expect(logged).toContain(`local account ${res.body.user.id as string} created`);
+    expect(logged.join('\n')).not.toMatch(/owner@example\.com/i);
     expect(typeof res.body.token).toBe('string');
 
     const me = await http()
