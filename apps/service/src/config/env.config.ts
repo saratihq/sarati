@@ -88,6 +88,25 @@ export function parseApiBaseUrl(name: string, raw: string): string {
   return value.replace(/\/+$/, '');
 }
 
+function parseSignInLink(name: string, raw: string | undefined): string {
+  const value = raw?.trim() ?? '';
+  if (!value) return '';
+  const parsed = httpUrl(value);
+  if (!parsed) {
+    throw new Error(
+      `Invalid ${name} ${JSON.stringify(value)} — it must be an https URL, like https://example.com/terms`,
+    );
+  }
+  const shown = `${parsed.origin}${parsed.pathname}`;
+  if (parsed.username || parsed.password) {
+    throw new Error(`${name} (${shown}) must not carry a username or password`);
+  }
+  if (parsed.protocol === 'http:' && !isLoopbackHost(parsed.hostname)) {
+    throw new Error(`${name} (${shown}) must be https — plain http only reaches this machine`);
+  }
+  return parsed.href;
+}
+
 function assertSecretStaysOffPlaintext(name: string, url: string): void {
   const { protocol, hostname } = new URL(url);
   if (protocol === 'http:' && !isLoopbackHost(hostname)) {
@@ -213,6 +232,14 @@ export class EnvConfig {
   /** Comma-separated email domains every single sign-on must come from, returning accounts included; empty admits any. */
   @IsString()
   oidcAllowedDomains = '';
+
+  /** The terms of use the sign-in screen links to; empty links none. */
+  @IsString()
+  termsUrl = '';
+
+  /** The privacy policy the sign-in screen links to; empty links none. */
+  @IsString()
+  privacyPolicyUrl = '';
 
   /** Dev/test only: bypass auth with a fixed test user. */
   @IsBoolean()
@@ -530,6 +557,8 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       oidcClientId: raw.OIDC_CLIENT_ID?.trim() ?? '',
       oidcClientSecret: raw.OIDC_CLIENT_SECRET?.trim() ?? '',
       oidcAllowedDomains: raw.OIDC_ALLOWED_DOMAINS ?? '',
+      termsUrl: parseSignInLink('TERMS_URL', raw.TERMS_URL),
+      privacyPolicyUrl: parseSignInLink('PRIVACY_POLICY_URL', raw.PRIVACY_POLICY_URL),
       mockAuth: asBool(raw.MOCK_AUTH, false),
       composioBaseUrl: raw.COMPOSIO_BASE_URL
         ? parseApiBaseUrl('COMPOSIO_BASE_URL', raw.COMPOSIO_BASE_URL)

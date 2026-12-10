@@ -8,6 +8,7 @@ import type { OrgRole } from "@/api/client";
 import { useOrgs } from "@/store/useOrgs";
 import { Button } from "@/components/ui/button";
 import { LocalAuthForm } from "@/components/LocalAuthForm";
+import { SignInTerms } from "@/components/SignInTerms";
 import { SsoButton } from "@/components/SsoButton";
 import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
@@ -162,6 +163,7 @@ export default function JoinPage() {
           ) : (
             <SsoButton returnTo={`/join/${encodeURIComponent(token)}`} inviteToken={token} />
           )}
+          <SignInTerms status={status} />
           {password && sso && (
             <Button
               type="button"

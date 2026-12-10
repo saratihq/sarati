@@ -1,0 +1,29 @@
+import type { ConfigService } from '@nestjs/config';
+import type { DataSource } from 'typeorm';
+
+import { validateEnv, type EnvConfig } from '../../config/env.config';
+import type { OrgManagementService } from '../../orgs/org-management.service';
+import type { AdmissionService } from './admission.service';
+import { LocalAuthService } from './local-auth.service';
+
+const TERMS = 'https://example.com/legal/terms';
+const PRIVACY = 'https://example.com/legal/privacy';
+
+function linksFor(raw: Record<string, string>) {
+  const env = validateEnv(raw);
+  const config = { get: () => env } as unknown as ConfigService<{ env: EnvConfig }, true>;
+  return new LocalAuthService({} as DataSource, config, {} as OrgManagementService, {} as AdmissionService)
+    .signInLinks;
+}
+
+describe('LocalAuthService.signInLinks', () => {
+  it('carries a key only for each link the instance sets', () => {
+    expect(linksFor({})).toEqual({});
+    expect(linksFor({ TERMS_URL: TERMS })).toEqual({ terms_url: TERMS });
+    expect(linksFor({ PRIVACY_POLICY_URL: PRIVACY })).toEqual({ privacy_policy_url: PRIVACY });
+    expect(linksFor({ TERMS_URL: TERMS, PRIVACY_POLICY_URL: PRIVACY })).toEqual({
+      terms_url: TERMS,
+      privacy_policy_url: PRIVACY,
+    });
+  });
+});

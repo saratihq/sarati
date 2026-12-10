@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+**To v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
 started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
@@ -164,6 +164,9 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230): the sign-in screen links no terms
+or privacy policy, and `TERMS_URL` and `PRIVACY_POLICY_URL` are ignored.
+
 **Going back to v0.2.28** undoes what [v0.2.29 changed](#v0229): the two indexes the upgrade built
 stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
 stays refused, and run history grows again until you come back, which deletes what has passed
@@ -215,6 +218,14 @@ cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT email FR
 Lines written before go with the container they came from, unless Docker sends its logs somewhere
 else, where they still hold those headers and addresses. See
 [Reading the logs](/operate/troubleshooting/#reading-the-logs).
+
+#### The sign-in screen can link your terms and privacy policy
+
+Set `TERMS_URL`, `PRIVACY_POLICY_URL` or both in `.env`, and every sign-in screen links them under
+its button. Nothing changes until you set one. See
+[Terms and privacy policy](/operate/configuration/#terms-and-privacy-policy). A value that is not an
+`https://` URL, or `http://` to this machine, stops the service at boot. Going back to v0.2.29 ignores
+both.
 
 ### v0.2.29
 

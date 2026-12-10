@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import JoinPage from "@/app/join/[token]/page";
+import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import * as flow from "@/lib/oidcFlow";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
@@ -29,8 +30,8 @@ vi.mock("@/lib/oidcFlow", async (importOriginal) => ({
 const statusHook = vi.mocked(useLocalAuthStatus);
 const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
 
-function offer(enabled: boolean, oidc: boolean) {
-  statusHook.mockReturnValue({ status: { enabled, awaiting_bootstrap: false, oidc }, error: null });
+function offer(enabled: boolean, oidc: boolean, links: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> = {}) {
+  statusHook.mockReturnValue({ status: { enabled, awaiting_bootstrap: false, oidc, ...links }, error: null });
 }
 
 beforeEach(() => {
@@ -66,6 +67,31 @@ describe("JoinPage: an invitee with no session", () => {
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue with single sign-on" })).not.toBeInTheDocument();
   });
+});
+
+describe("JoinPage: the instance's terms and privacy policy", () => {
+  const links = { terms_url: "https://example.com/terms", privacy_policy_url: "https://example.com/privacy" };
+
+  for (const [enabled, oidc] of [
+    [true, false],
+    [false, true],
+  ]) {
+    it(`an invitee making an account ${oidc ? "through single sign-on" : "with a password"} sees both links, and none when unset`, async () => {
+      offer(enabled, oidc, links);
+      const { unmount } = render(<JoinPage />);
+      await screen.findByRole("heading", { name: "Join Acme" });
+      expect(visibleText(termsLine())).toBe(
+        "By continuing, you agree to the Terms of use and the Privacy policy.",
+      );
+      expect(screen.getByRole("link", { name: "Terms of use, opens in a new tab" })).toHaveAttribute("href", links.terms_url);
+      unmount();
+
+      offer(enabled, oidc);
+      render(<JoinPage />);
+      await screen.findByRole("heading", { name: "Join Acme" });
+      expect(termsLine()).toBeNull();
+    });
+  }
 });
 
 describe("JoinPage: a signed-in account", () => {

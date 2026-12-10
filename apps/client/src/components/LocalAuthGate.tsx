@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { LocalAuthForm } from "@/components/LocalAuthForm";
 import { SaratiLoader, SaratiSquircle } from "@/components/SaratiLogo";
+import { SignInTerms } from "@/components/SignInTerms";
 import { SsoButton } from "@/components/SsoButton";
 import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
@@ -178,6 +179,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
         ) : (
           <SsoButton returnTo={safeReturnTo()} />
         )}
+        <SignInTerms status={status} />
         {switcher}
         <FinePrint>
           {sso
@@ -205,6 +207,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
           subtitle="Sign in through your identity provider — your account is made the first time."
         />
         <SsoButton returnTo={safeReturnTo()} />
+        <SignInTerms status={status} />
         <FinePrint>Joining an organization takes an invite from one of its owners or admins.</FinePrint>
       </AuthShell>
     );
@@ -218,6 +221,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       ) : (
         <SsoButton returnTo={safeReturnTo()} />
       )}
+      <SignInTerms status={status} />
       {switcher}
       {sso && signedOut && (
         <FinePrint>Signed out of Sarati — your identity provider may still be signed in.</FinePrint>

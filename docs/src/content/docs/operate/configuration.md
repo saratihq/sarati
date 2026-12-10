@@ -347,6 +347,24 @@ On a five-container install the service is `service` instead of `sarati`. Then a
 `NODE_EXTRA_CA_CERTS=/etc/sarati/ca.pem` to `.env` and run `docker compose up -d`. Until then, the
 service log says `unable to verify the first certificate`.
 
+### Terms and privacy policy
+
+Link your own terms of use and privacy policy from the sign-in screen: put either or both in `.env`
+and run `docker compose up -d`.
+
+```bash
+# Each empty → not linked.
+TERMS_URL=https://example.com/terms
+PRIVACY_POLICY_URL=https://example.com/privacy
+```
+
+Every sign-in screen — email and password, single sign-on and an invite's — then shows one line
+under its button, *By continuing, you agree to the Terms of use and the Privacy policy.*, linking
+only the ones set, each opening in a new tab. With neither set, the screens are unchanged.
+
+- **`https://` only:** `http://` is accepted only to this machine, for trying it out. Anything else,
+  or a link carrying a username or password, stops the service at boot naming the variable.
+
 ### Private addresses
 
 ```bash

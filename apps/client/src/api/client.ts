@@ -255,6 +255,10 @@ export interface LocalAuthStatus {
   awaiting_bootstrap: boolean;
   /** This instance offers single sign-on through its own identity provider. */
   oidc: boolean;
+  /** The instance's terms of use, present only when it links one. */
+  terms_url?: string;
+  /** The instance's privacy policy, present only when it links one. */
+  privacy_policy_url?: string;
 }
 
 export interface LocalSessionGrant {

@@ -30,6 +30,14 @@ export function signupClosed(): DomainError {
   });
 }
 
+/** The pages the sign-in screen links to; a key is present only when its setting is. */
+export interface SignInLinks {
+  /** TERMS_URL. */
+  terms_url?: string;
+  /** PRIVACY_POLICY_URL. */
+  privacy_policy_url?: string;
+}
+
 /** Email + password for self-host: bootstrap-or-invite registration, then signed sessions. */
 @Injectable()
 export class LocalAuthService {
@@ -50,6 +58,14 @@ export class LocalAuthService {
   /** Whether browser single sign-on is configured. */
   get ssoEnabled(): boolean {
     return this.config.get('env', { infer: true }).oidcSignInEnabled;
+  }
+
+  get signInLinks(): SignInLinks {
+    const { termsUrl, privacyPolicyUrl } = this.config.get('env', { infer: true });
+    return {
+      ...(termsUrl ? { terms_url: termsUrl } : {}),
+      ...(privacyPolicyUrl ? { privacy_policy_url: privacyPolicyUrl } : {}),
+    };
   }
 
   /** True while the instance has no users and a first-party sign-in can make its first account. */
