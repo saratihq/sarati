@@ -1,0 +1,10 @@
+#!/bin/sh
+# Delete an account from inside the container, after verifying who asked for it:
+#   docker exec -it sarati sarati-delete-account person@example.com
+# `docker exec` starts from the IMAGE environment, not the boot process's, so the one-container
+# image leaves what it computed in /data/runtime.env; under compose it is already in the environment.
+if [ -z "$DATABASE_URL" ] && [ -f /data/runtime.env ]; then
+  . /data/runtime.env
+  export DATABASE_URL
+fi
+exec node "${SARATI_SERVICE_DIR:-/app}/dist/scripts/delete-account.cli.js" "$@"

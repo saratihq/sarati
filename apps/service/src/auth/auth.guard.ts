@@ -37,7 +37,7 @@ export class AuthGuard implements CanActivate {
     const req = context.switchToHttp().getRequest<Request>();
 
     if (env.mockAuth) {
-      await this.attach(req, await this.provisioning.getOrCreateMockUser());
+      await this.attach(req, await this.provisioning.getOrCreateMockUser(), undefined, new Date());
       return true;
     }
 
@@ -59,7 +59,7 @@ export class AuthGuard implements CanActivate {
             ? await this.provisioning.getOrProvision(identity.clerkUserId)
             : null;
         if (!user) throw new InvalidTokenError('Token identity did not resolve to a user');
-        const principal = await this.attach(req, user, identity.apiKey);
+        const principal = await this.attach(req, user, identity.apiKey, identity.signedInAt ?? null);
         // Here, not a global guard: Nest runs those before any principal exists.
         this.scopes.enforce(principal, context);
         return true;
@@ -85,6 +85,7 @@ export class AuthGuard implements CanActivate {
     req: Request,
     user: UserEntity,
     apiKey?: { scopes: string[] | null; orgId: string },
+    signedInAt: Date | null = null,
   ): Promise<Principal> {
     const raw = req.headers['x-org-id'];
     const requested = (Array.isArray(raw) ? raw[0] : raw)?.trim();
@@ -99,7 +100,7 @@ export class AuthGuard implements CanActivate {
           scopes: apiKey.scopes,
           keyOrgId: apiKey.orgId,
         }
-      : { kind: 'user', user, activeOrgId: active.orgId, activeOrgRole: active.role };
+      : { kind: 'user', user, activeOrgId: active.orgId, activeOrgRole: active.role, signedInAt };
     if (requested && !reachesOrg(principal, requested)) throw new DomainError(KEY_SCOPED_TO_OTHER_ORG, 403);
     attachPrincipal(req, principal);
     return principal;

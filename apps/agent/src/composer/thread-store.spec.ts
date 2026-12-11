@@ -1,7 +1,19 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import type { Pool, PoolClient } from 'pg';
 
+import { NO_SDK_HOME } from '../testing/transcripts';
+import { transcriptsIn } from './sdk-home';
 import { ThreadStore } from './thread-store';
 import type { SequencedComposerEvent } from './protocol';
+
+let mockUserHome = '';
+jest.mock('node:os', () => ({
+  ...jest.requireActual<typeof import('node:os')>('node:os'),
+  homedir: () => mockUserHome,
+}));
 
 /**
  * The store's risky parts against a scripted pg Pool: find-or-create keying
@@ -42,7 +54,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [THREAD_ROW], rowCount: 1 })
         : Promise.reject(new Error('unexpected insert')),
     );
-    const store = new ThreadStore(pool);
+    const store = new ThreadStore(pool, NO_SDK_HOME);
     const thread = await store.resolve('user_1', 'wf-1');
     expect(thread).toEqual({
       id: 'thread-1',
@@ -61,7 +73,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [{ ...THREAD_ROW, workflow_id: null, last_seq: 0 }], rowCount: 1 })
         : Promise.resolve({ rows: [], rowCount: 0 }),
     );
-    const store = new ThreadStore(pool);
+    const store = new ThreadStore(pool, NO_SDK_HOME);
     const thread = await store.resolve('user_1', null);
     expect(thread.workflowId).toBeNull();
     expect(thread.lastSeq).toBe(0);
@@ -78,7 +90,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [], rowCount: 0 })
         : Promise.resolve({ rows: [THREAD_ROW], rowCount: 1 });
     });
-    const store = new ThreadStore(pool);
+    const store = new ThreadStore(pool, NO_SDK_HOME);
     const thread = await store.resolve('user_1', 'wf-1');
     expect(thread.id).toBe('thread-1');
     expect(selects).toBe(2);
@@ -106,7 +118,7 @@ describe('ThreadStore.append (async write-through)', () => {
       settled.push(mine);
       return Promise.resolve({ rows: [], rowCount: 0 });
     });
-    const store = new ThreadStore(pool);
+    const store = new ThreadStore(pool, NO_SDK_HOME);
     store.append('thread-1', evt(1));
     store.append('thread-1', evt(2));
     await new Promise((r) => setImmediate(r));
@@ -130,7 +142,7 @@ describe('ThreadStore.append (async write-through)', () => {
         ? Promise.reject(new Error('connection refused'))
         : Promise.resolve({ rows: [], rowCount: 0 });
     });
-    const store = new ThreadStore(pool);
+    const store = new ThreadStore(pool, NO_SDK_HOME);
     store.append('thread-1', evt(1));
     store.append('thread-1', evt(2));
     await store.flush();
@@ -140,7 +152,7 @@ describe('ThreadStore.append (async write-through)', () => {
   });
 
   it('is a silent no-op when persistence is disabled', () => {
-    const store = new ThreadStore(null);
+    const store = new ThreadStore(null, NO_SDK_HOME);
     expect(store.enabled).toBe(false);
     expect(() => store.append('thread-1', evt(1))).not.toThrow();
   });
@@ -164,19 +176,21 @@ describe('ThreadStore.rekey (scratch → created workflow)', () => {
 
   it('drops the standing (user, workflow) thread and takes the key — scratch history wins', async () => {
     const { pool, statements } = clientPool();
-    await expect(new ThreadStore(pool).rekey('thread-scratch', 'wf-new')).resolves.toBe(true);
+    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-new')).resolves.toBe(true);
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'UPDATE', 'COMMIT']);
   });
 
   it('drops the scratch thread when the workflow is already gone, as the delete would have', async () => {
     const { pool, statements } = clientPool(undefined, true);
-    await expect(new ThreadStore(pool).rekey('thread-scratch', 'wf-gone')).resolves.toBe(false);
+    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-gone')).resolves.toBe(false);
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'COMMIT']);
   });
 
   it('rolls back on failure and rethrows (the caller logs, the stream continues)', async () => {
     const { pool, statements } = clientPool('UPDATE');
-    await expect(new ThreadStore(pool).rekey('thread-scratch', 'wf-new')).rejects.toThrow('boom');
+    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-new')).rejects.toThrow(
+      'boom',
+    );
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'UPDATE', 'ROLLBACK']);
   });
 });
@@ -192,7 +206,7 @@ describe('ThreadStore.loadEvents / transcriptExists', () => {
         rowCount: 2,
       }),
     );
-    const events = await new ThreadStore(pool).loadEvents('thread-1', 1);
+    const events = await new ThreadStore(pool, NO_SDK_HOME).loadEvents('thread-1', 1);
     expect(events).toEqual([
       { event: 'user_message', data: { text: 'hi' }, seq: 2 },
       { event: 'done', data: { session_id: 's', duration_ms: 1 }, seq: 3 },
@@ -201,8 +215,28 @@ describe('ThreadStore.loadEvents / transcriptExists', () => {
   });
 
   it('transcriptExists rejects non-uuid ids and missing files', () => {
-    const store = new ThreadStore(null);
+    const store = new ThreadStore(null, NO_SDK_HOME);
     expect(store.transcriptExists('../../etc/passwd')).toBe(false);
     expect(store.transcriptExists('00000000-0000-4000-8000-000000000000')).toBe(false);
+  });
+
+  it('transcriptExists finds a transcript in its own SDK home and never one in the ~/.claude of the user it runs as', () => {
+    mockUserHome = mkdtempSync(join(tmpdir(), 'agent-home-'));
+    const home = join(mockUserHome, '.sarati', 'composer', 'install');
+    const ours = '00000000-0000-4000-8000-00000000000a';
+    const theirs = '00000000-0000-4000-8000-00000000000b';
+    const plant = (dir: string, id: string): void => {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, `${id}.jsonl`), '{}\n');
+    };
+    plant(join(transcriptsIn(home), '-app'), ours);
+    plant(join(mockUserHome, '.claude', 'projects', '-app'), theirs);
+    try {
+      const store = new ThreadStore(null, home);
+      expect(store.transcriptExists(ours)).toBe(true);
+      expect(store.transcriptExists(theirs)).toBe(false);
+    } finally {
+      rmSync(mockUserHome, { recursive: true, force: true });
+    }
   });
 });

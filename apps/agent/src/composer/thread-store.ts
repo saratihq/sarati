@@ -1,11 +1,11 @@
 import { existsSync, readdirSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 import { Inject, Injectable, Logger, Optional, type OnApplicationShutdown } from '@nestjs/common';
 import { Pool } from 'pg';
 
 import type { SequencedComposerEvent } from './protocol';
+import { SDK_HOME, transcriptsIn } from './sdk-home';
 
 /**
  * Durable composer threads (Postgres). A thread is the ONE conversation a
@@ -56,8 +56,14 @@ export class ThreadStore implements OnApplicationShutdown {
   /** Per-thread write chain: events arrive in the database in emit order. */
   private readonly chains = new Map<string, Promise<void>>();
 
-  constructor(@Optional() @Inject(THREAD_PG_POOL) pool?: Pool | null) {
+  private readonly transcripts: string;
+
+  constructor(
+    @Optional() @Inject(THREAD_PG_POOL) pool: Pool | null | undefined,
+    @Inject(SDK_HOME) sdkHome: string,
+  ) {
     this.pool = pool ?? null;
+    this.transcripts = transcriptsIn(sdkHome);
     if (!this.pool) {
       this.logger.warn(
         'DATABASE_URL is not set — composer threads are memory-only (no durable transcripts).',
@@ -211,12 +217,35 @@ export class ThreadStore implements OnApplicationShutdown {
    */
   transcriptExists(sdkSessionId: string): boolean {
     if (!/^[0-9a-f-]{36}$/i.test(sdkSessionId)) return false;
-    const root = join(homedir(), '.claude', 'projects');
+    const root = this.transcripts;
     try {
       return readdirSync(root).some((dir) => existsSync(join(root, dir, `${sdkSessionId}.jsonl`)));
-    } catch {
-      return false; // no SDK state directory at all — nothing to resume
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.logger.warn(`cannot look for composer transcripts in ${root}: ${String(err)}`);
+      }
+      return false;
     }
+  }
+
+  /** Which of `ids` are still threads. */
+  async existingThreads(ids: readonly string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const res = await this.mustPool().query<{ id: string }>(
+      `SELECT id FROM composer_threads WHERE id = ANY($1::uuid[])`,
+      [ids],
+    );
+    return new Set(res.rows.map((r) => r.id));
+  }
+
+  /** Which of the SDK session ids `ids` a thread still holds, to resume. */
+  async heldSdkSessions(ids: readonly string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const res = await this.mustPool().query<{ sdk_session_id: string }>(
+      `SELECT sdk_session_id FROM composer_threads WHERE sdk_session_id = ANY($1::text[])`,
+      [ids],
+    );
+    return new Set(res.rows.map((r) => r.sdk_session_id));
   }
 
   /** Test/shutdown helper: wait for every in-flight write chain to settle. */

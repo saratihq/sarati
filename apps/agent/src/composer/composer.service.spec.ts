@@ -32,11 +32,13 @@ import {
   type TokenVerifyFn,
 } from './composer-auth.guard';
 import { PlatformKeysClient } from '../config/platform-keys.client';
+import { NO_SDK_HOME } from '../testing/transcripts';
 import { ComposerService, QUERY_FN, type QueryFn } from './composer.service';
 import { EventChannel } from './event-channel';
 import { PendingAnswers } from './pending-answers';
 import type { AttachEvent, ComposeOp, ComposerEvent, SequencedComposerEvent, WorkflowIr } from './protocol';
 import { emitToSession, SessionStore, type ComposerSession } from './sessions';
+import { SDK_HOME } from './sdk-home';
 import { ThreadStore, type ThreadRecord } from './thread-store';
 import { WorkflowServiceClient } from './workflow-client';
 
@@ -85,7 +87,7 @@ async function collect(events: AsyncGenerator<AttachEvent>): Promise<AttachEvent
 async function makeService(
   queryFn: QueryFn,
   client: Partial<WorkflowServiceClient> = {},
-  threads: ThreadStore = new ThreadStore(null), // default: persistence off — the memory-only baseline
+  threads: ThreadStore = new ThreadStore(null, NO_SDK_HOME), // default: persistence off — the memory-only baseline
 ): Promise<{ service: ComposerService; sessions: SessionStore; answers: PendingAnswers }> {
   const moduleRef = await Test.createTestingModule({
     providers: [
@@ -96,6 +98,7 @@ async function makeService(
       { provide: WorkflowServiceClient, useValue: client },
       { provide: ThreadStore, useValue: threads },
       { provide: QUERY_FN, useValue: queryFn },
+      { provide: SDK_HOME, useValue: '/the-agents-own/composer' },
       // The key comes from workflow-service's store now, not this process's env.
       {
         provide: PlatformKeysClient,
@@ -310,6 +313,7 @@ describe('ComposerService.stream', () => {
     expect(Object.keys(subprocessEnv).sort()).toEqual([
       'ANTHROPIC_API_KEY',
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
+      'CLAUDE_CONFIG_DIR',
       'HOME',
       'MCP_TIMEOUT',
       'MCP_TOOL_TIMEOUT',
@@ -317,6 +321,8 @@ describe('ComposerService.stream', () => {
       'TMPDIR',
     ]);
     expect(subprocessEnv.ANTHROPIC_API_KEY).toBe('sk-test');
+    expect(subprocessEnv.CLAUDE_CONFIG_DIR).toBe('/the-agents-own/composer');
+    expect(seenOptions[0]!.settingSources).toEqual([]);
   });
 
   it('runs the SDK with its usage and error reporting off, so the composer sends Anthropic nothing but the turn', async () => {

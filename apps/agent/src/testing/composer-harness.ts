@@ -1,6 +1,8 @@
 import { fork } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { decodeJwt } from 'jose';
@@ -25,6 +27,8 @@ export function answerKey(res: ServerResponse, key: string | null): void {
 export class ServiceStub {
   /** How many scripted turns have started. */
   started = 0;
+  /** Subs whose accounts are deleted: the service answers them 401. */
+  readonly deleted = new Set<string>();
   url = '';
   private readonly reads = new Map<string, number>();
   private readonly held: ServerResponse[] = [];
@@ -58,6 +62,10 @@ export class ServiceStub {
     if (req.url === SCRIPT_ROUTE.release) {
       this.held.push(res);
       this.onHold();
+    } else if (req.url === '/api/auth/me') {
+      const sub = decodeJwt((req.headers.authorization ?? '').slice('Bearer '.length)).sub ?? '';
+      if (this.deleted.has(sub)) res.writeHead(401).end();
+      else res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
     } else if (req.url === SCRIPT_ROUTE.started) {
       this.started += 1;
       res.writeHead(204).end();
@@ -81,14 +89,24 @@ export class AgentProcess {
     private readonly kill: () => void,
     private readonly exited: Promise<number | null>,
     readonly log: () => string,
+    private readonly ownHome: string | null,
   ) {}
 
+  /** Boots the agent with `env` alone: a home of its own unless `env` names one, and no database unless it names one, whatever the developer's .env says. */
   static async start(env: Record<string, string>): Promise<AgentProcess> {
     let log = '';
+    const ownHome = env.HOME ? null : mkdtempSync(join(tmpdir(), 'agent-home-'));
     const child = fork(join(__dirname, 'composer-process.ts'), [], {
       cwd: join(__dirname, '..', '..'),
       execArgv: ['-r', 'ts-node/register/transpile-only'],
-      env: { PATH: process.env.PATH, ENVIRONMENT: 'development', LOG_LEVEL: 'warn', ...env },
+      env: {
+        PATH: process.env.PATH,
+        HOME: ownHome ?? env.HOME,
+        DATABASE_URL: '',
+        ENVIRONMENT: 'development',
+        LOG_LEVEL: 'warn',
+        ...env,
+      },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
     child.stdout?.on('data', (chunk: Buffer) => (log += chunk.toString()));
@@ -98,15 +116,17 @@ export class AgentProcess {
       new Promise<string>((resolve) =>
         child.once('message', (message) => resolve((message as { url: string }).url)),
       ),
-      exited.then((code) =>
-        Promise.reject(new Error(`the agent exited as it booted (code ${code})\n${log}`)),
-      ),
+      exited.then((code) => {
+        if (ownHome) rmSync(ownHome, { recursive: true, force: true });
+        return Promise.reject(new Error(`the agent exited as it booted (code ${code})\n${log}`));
+      }),
     ]);
     return new AgentProcess(
       base,
       () => child.kill(),
       exited,
       () => log,
+      ownHome,
     );
   }
 
@@ -123,6 +143,7 @@ export class AgentProcess {
     const alive = await this.answering();
     this.kill();
     const code = await this.exited;
+    if (this.ownHome) rmSync(this.ownHome, { recursive: true, force: true });
     if (!alive) throw new Error(`the agent exited (code ${code})\n${this.log().slice(-4_000)}`);
   }
 

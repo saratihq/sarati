@@ -1,28 +1,21 @@
 import { randomUUID } from 'node:crypto';
 
-import { Client } from 'pg';
+import type { Client } from 'pg';
 
 import {
   isClerkUserId,
   UNCONNECTED_ACCOUNTS_SQL,
   type UnconnectedAccount,
 } from '../auth/oidc/unconnected-accounts';
-import { errorMessage } from '../common/error-message';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
+import { sqlOverClient } from '../database/sql-port';
+import { accountOf, connectDatabase, fail, runCli, type NamedAccount } from './operator-cli';
 
 const USAGE = `Usage:
   pnpm auth:link-sso --list                      accounts not connected to OIDC_ISSUER that signed in some other way
   pnpm auth:link-sso <email|account id> [<sub>]  connect one — to <sub>, or to the subject the retired token sign-in stored
   pnpm auth:link-sso --all                       connect every account the retired token sign-in made to the subject it stored
 Add --move to take <sub> off an account a first sign-in made by mistake.`;
-
-const ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-interface Account {
-  id: string;
-  email: string;
-  clerk_user_id: string | null;
-}
 
 // `pnpm auth:link-sso …`: shell access to the box is the proof that an account is that subject at OIDC_ISSUER.
 async function main(): Promise<void> {
@@ -32,20 +25,20 @@ async function main(): Promise<void> {
   const listing = who === '--list' || who === '--all';
   if (!who || extra.length > 0 || (listing && (subject !== undefined || move))) fail(USAGE);
 
-  const url = process.env.DATABASE_URL;
-  if (!url) fail('DATABASE_URL is not set — run this where the service runs.');
   const issuer = process.env.OIDC_ISSUER?.trim();
   if (!issuer)
     fail('OIDC_ISSUER is not set — run this where the service runs, with single sign-on configured.');
 
-  const db = new Client({ connectionString: url });
-  await db.connect();
+  const db = await connectDatabase();
   try {
     if (who === '--list') return await list(db, issuer);
     await db.query('BEGIN');
     await db.query('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
     if (who === '--all') await linkAll(db, issuer);
-    else await linkOne(db, issuer, await accountOf(db, who.trim()), subject?.trim(), move);
+    else {
+      const account = await accountOf(sqlOverClient(db), who.trim(), { deleted: 'refuse', lock: true });
+      await linkOne(db, issuer, account, subject?.trim(), move);
+    }
     await db.query('COMMIT');
   } finally {
     await db.end();
@@ -109,28 +102,7 @@ async function heldElsewhere(
     : null;
 }
 
-async function accountOf(db: Client, who: string): Promise<Account> {
-  if (ID_SHAPE.test(who)) {
-    const { rows } = await db.query<Account>(
-      'SELECT id, email, clerk_user_id FROM users WHERE id = $1 FOR NO KEY UPDATE',
-      [who],
-    );
-    return rows[0] ?? fail(`No account with the id ${who}.`);
-  }
-  const email = who.toLowerCase();
-  const { rows } = await db.query<Account & { email_verified: boolean }>(
-    'SELECT id, email, clerk_user_id, email_verified FROM users WHERE lower(email) = $1 ORDER BY id FOR NO KEY UPDATE',
-    [email],
-  );
-  const holder = rows.find((row) => row.email_verified);
-  if (holder) return holder;
-  if (rows.length === 0) fail(`No account with the email ${email}.`);
-  fail(
-    `No account holds ${email} confirmed; the ones using it unconfirmed are ${rows.map((row) => row.id).join(', ')} — pass one's id instead.`,
-  );
-}
-
-function subjectFor(account: Account, given: string | undefined): string {
+function subjectFor(account: NamedAccount, given: string | undefined): string {
   if (given !== undefined) return given;
   const stored = account.clerk_user_id;
   if (!stored) {
@@ -149,7 +121,7 @@ function subjectFor(account: Account, given: string | undefined): string {
 async function linkOne(
   db: Client,
   issuer: string,
-  account: Account,
+  account: NamedAccount,
   given: string | undefined,
   move: boolean,
 ): Promise<void> {
@@ -207,11 +179,4 @@ async function insertIdentity(db: Client, issuer: string, userId: string, subjec
   );
 }
 
-function fail(message: string): never {
-  process.stderr.write(`${message}\n`);
-  process.exit(1);
-}
-
-main().catch((err: unknown) => {
-  fail(errorMessage(err));
-});
+runCli(main);

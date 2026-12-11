@@ -22,6 +22,7 @@ import { INCOMING_CHAT_PUBLIC, INCOMING_WEBHOOK_PUBLIC } from '../triggers/trigg
 import type { WorkflowIR } from '../ir/models';
 import { findEnvironmentByName } from './env-lookup';
 import { admitEnvName, PROD_ENV, UAT_ENV } from './env-name';
+import { shownEmailSql } from '../accounts/deleted-user';
 
 /** One slot as the environments surface renders it. */
 export interface SlotView {
@@ -134,7 +135,7 @@ export class EnvironmentsService {
     }>(
       em,
       `SELECT ec.environment_id, ec.app, ec.connection_id, c.display_name, c.provider, c.account,
-              c.user_id AS owner_user_id, u.email AS owner_email, c.status
+              c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status
          FROM environment_connections ec
          JOIN environments e ON e.id = ec.environment_id
          JOIN connections c ON c.id = ec.connection_id

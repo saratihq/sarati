@@ -34,6 +34,6 @@ export class LocalSessionVerifier implements TokenVerifier {
     if (!session) return null;
     const refusal = sessionRefusal(session.via, doors);
     if (refusal) throw new InvalidTokenError(`Session refused: ${refusal}`);
-    return { userId: session.userId };
+    return { userId: session.userId, signedInAt: session.signedInAt };
   }
 }

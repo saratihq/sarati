@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 
+import { AccountsService } from '../accounts/accounts.service';
 import { ApiKeysService } from '../api-keys/api-keys.service';
 import { ApiKeyVerifier } from '../api-keys/api-key.verifier';
 import { AuthController } from './auth.controller';
@@ -13,6 +14,7 @@ import { UserProvisioningService } from './user-provisioning.service';
 @Module({
   controllers: [AuthController],
   providers: [
+    AccountsService,
     ClerkVerifier,
     LocalSessionVerifier,
     ApiKeysService,
@@ -33,6 +35,13 @@ import { UserProvisioningService } from './user-provisioning.service';
     },
   ],
   // ScopeEnforcer must stay exported — AuthGuard depends on it in every module that guards a controller.
-  exports: [AuthGuard, ScopeEnforcer, UserProvisioningService, ApiKeysService, TOKEN_VERIFIERS],
+  exports: [
+    AuthGuard,
+    ScopeEnforcer,
+    UserProvisioningService,
+    ApiKeysService,
+    AccountsService,
+    TOKEN_VERIFIERS,
+  ],
 })
 export class AuthModule {}

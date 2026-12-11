@@ -49,26 +49,42 @@ describe('local session — an expired one reports as expired', () => {
   it('accepts a live session', async () => {
     const verifier = makeVerifier({ localAuthEnabled: true });
     const live = await mintSession('user_1', SECRET);
-    await expect(verifier.verify(live.token)).resolves.toEqual({ userId: 'user_1' });
+    await expect(verifier.verify(live.token)).resolves.toEqual({
+      userId: 'user_1',
+      signedInAt: expect.any(Date),
+    });
   });
 });
 
 describe('local session — the method it was signed in with', () => {
   it('names the method in the token, and the issuer only for single sign-on', async () => {
     const password = await readSession((await mintSession('user_1', SECRET)).token, SECRET);
-    expect(password).toEqual({ userId: 'user_1', via: { method: 'password' } });
+    expect(password).toEqual({ userId: 'user_1', via: { method: 'password' }, signedInAt: expect.any(Date) });
     const sso = await readSession(
       (await mintSession('user_1', SECRET, { method: 'oidc', idp: IDP })).token,
       SECRET,
     );
-    expect(sso).toEqual({ userId: 'user_1', via: { method: 'oidc', idp: IDP } });
+    expect(sso).toEqual({
+      userId: 'user_1',
+      via: { method: 'oidc', idp: IDP },
+      signedInAt: expect.any(Date),
+    });
   });
 
   it('reads a token minted before methods were named as a password session', async () => {
     expect(await readSession(await signed({}), SECRET)).toEqual({
       userId: 'user_1',
       via: { method: 'password' },
+      signedInAt: expect.any(Date),
     });
+  });
+
+  it('dates the sign-in by when the token was minted, the age an account deletion judges', async () => {
+    const before = Math.floor(Date.now() / 1000) - 60;
+    const session = await readSession(await signed({}), SECRET);
+    const at = (session?.signedInAt?.getTime() ?? 0) / 1000;
+    expect(at - before).toBeGreaterThanOrEqual(0);
+    expect(at - before).toBeLessThanOrEqual(1);
   });
 
   it('declines a method it does not know, and single sign-on without its issuer', async () => {
@@ -92,7 +108,10 @@ describe('local session — the method it was signed in with', () => {
     const password = await mintSession('user_1', SECRET);
     await expect(ssoOnly.verify(password.token)).rejects.toBeInstanceOf(InvalidTokenError);
     const sso = await mintSession('user_1', SECRET, { method: 'oidc', idp: IDP });
-    await expect(ssoOnly.verify(sso.token)).resolves.toEqual({ userId: 'user_1' });
+    await expect(ssoOnly.verify(sso.token)).resolves.toEqual({
+      userId: 'user_1',
+      signedInAt: expect.any(Date),
+    });
 
     const passwordsOnly = makeVerifier({ localAuthEnabled: true });
     await expect(passwordsOnly.verify(sso.token)).rejects.toBeInstanceOf(InvalidTokenError);

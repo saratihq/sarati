@@ -186,6 +186,7 @@ export class WorkflowLifecycleService {
         workflowIr: irDoc,
         commitMessage: 'Initial version',
         author: author ?? null,
+        authorId: author ? userId : null,
         branchId: branch.id,
         createdAt: now(),
       });

@@ -16,6 +16,7 @@ import { EMAIL_ADAPTER, type EmailAdapter, type OrgInviteEmail } from '../src/or
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { bounded, lockProbes } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -1379,6 +1380,77 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(expired.body.detail).toBe('Invite not found or expired');
     const pending = await asA(http().get(`/api/orgs/${orgId}/invites`)).expect(200);
     expect(pending.body.invites).toHaveLength(0);
+  });
+
+  it('two owners leaving at once: the second waits on the first and is refused as the last owner', async () => {
+    const probes = lockProbes(
+      () => app,
+      () => db,
+    );
+    const twin = (await asA(http().post('/api/orgs').send({ name: 'Twin owners' })).expect(201)).body
+      .id as string;
+    await db.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
+      [twin, userB],
+    );
+    const hold = bounded(probes.holdQuery(/SELECT user_id, role FROM org_members/, 'after'), "B's leave");
+    try {
+      const leavingB = asB(http().delete(`/api/orgs/${twin}/members/${userB}`)).then((res) => res);
+      await hold.arrived;
+      const leavingA = asA(http().delete(`/api/orgs/${twin}/members/${userA}`)).then((res) => res);
+      await probes.lockWaiters(1);
+      hold.release();
+      expect((await leavingB).status).toBe(200);
+      const refused = await leavingA;
+      expect(refused.status).toBe(400);
+      expect(refused.body.detail).toBe('The last owner cannot leave the organization');
+    } finally {
+      hold.restore();
+    }
+    const { rows } = await db.query(`SELECT user_id, role FROM org_members WHERE org_id = $1`, [twin]);
+    expect(rows).toEqual([{ user_id: userA, role: 'owner' }]);
+  });
+
+  it('an owner leaving while a co-owner hands ownership to a third member waits for the hand-off and leaves, counting the new owner', async () => {
+    const probes = lockProbes(
+      () => app,
+      () => db,
+    );
+    const userR = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'promoted-r@e2e.local', 'Promoted R', now(), now())`,
+      [userR],
+    );
+    await insertPersonalOrgs(db, { id: randomUUID(), userId: userR, name: 'Promoted R' });
+    const handed = (await asA(http().post('/api/orgs').send({ name: 'Handed over' })).expect(201)).body
+      .id as string;
+    await db.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
+       VALUES (gen_random_uuid(), $1, $2, 'owner', now()), (gen_random_uuid(), $1, $3, 'member', now())`,
+      [handed, userB, userR],
+    );
+    const gate = probes.gateEmits('org.ownership_transferred', 'after');
+    try {
+      const transferring = asA(http().post(`/api/orgs/${handed}/transfer-ownership`))
+        .send({ user_id: userR })
+        .then((res) => res);
+      await gate.arrived(0);
+      const leaving = asB(http().delete(`/api/orgs/${handed}/members/${userB}`)).then((res) => res);
+      await probes.lockWaiters(1);
+      gate.release(0);
+      expect((await transferring).status).toBe(201);
+      expect((await leaving).status).toBe(200);
+    } finally {
+      gate.restore();
+    }
+    const { rows } = await db.query(
+      `SELECT user_id, role FROM org_members WHERE org_id = $1 ORDER BY role, user_id`,
+      [handed],
+    );
+    expect(rows).toEqual([
+      { user_id: userA, role: 'admin' },
+      { user_id: userR, role: 'owner' },
+    ]);
   });
 
   it('domain events carry the org lifecycle', async () => {

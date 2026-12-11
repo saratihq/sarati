@@ -2,12 +2,12 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { ActionError } from '@sarati/actions-sdk';
-import type { DataSource } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import type { EnvConfig } from '../config/env.config';
-import { rawQuery } from '../database/raw-query';
+import { rawMutate, rawQuery } from '../database/raw-query';
 import { PlatformKeysService } from './platform-keys.service';
 
 /** The first day of the UTC calendar month `at` (an SQL timestamptz expression) falls in, whatever the session's time zone. */
@@ -143,5 +143,10 @@ export class ComposioUsageService {
       trigger_events: row?.trigger_events ?? 0,
       resets_at: `${row?.resets_on ?? ''}T00:00:00.000Z`,
     };
+  }
+
+  /** Deletes a deleted account's use, in the caller's transaction. */
+  async forget(em: EntityManager, personId: string): Promise<void> {
+    await rawMutate(em, 'DELETE FROM composio_usage WHERE user_id = $1', [personId]);
   }
 }

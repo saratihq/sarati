@@ -234,6 +234,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM pg_indexes WHERE indexname='ix_runtime_runs_ended_roots' AND EXISTS (SELECT 1 FROM pg_indexes WHERE indexname='ix_runtime_runs_samples')",
   },
+  {
+    migration: '052_account_tombstone.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='deleted_at' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='former_emails') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='workflow_versions' AND column_name='author_id')",
+  },
 ];
 
 /**

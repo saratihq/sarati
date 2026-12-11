@@ -193,6 +193,44 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.30
 
+#### People can delete their own accounts
+
+**Settings → Delete account** deletes an account, and `sarati-delete-account` does it from the
+server. See [Deleting an account](/operate/users/#deleting-an-account).
+
+- **The first start adds three columns** — when an account was deleted, the addresses its single
+  sign-on was linked at until its deletion finishes, and which account saved each version — and
+  fills in the last for the versions saved so far, matching each version's author
+  name to the one member of its workspace with that name. A version whose name matches no member, or
+  more than one, is left unmatched, and keeps its author name when that person's account is deleted.
+- **Going back to v0.2.29 needs no deletion in progress, and none in the last 12 hours.** v0.2.29
+  doesn't finish a deletion, and accepts a deleted account's session for up to 12 hours after it
+  was signed. Before going back, this has to answer 0 (on one container,
+  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT count(*) FROM users WHERE deleted_at IS NOT NULL AND (deleted_at > now() - interval '12 hours' OR email <> 'deleted-' || id || '@deleted.invalid')"
+  ```
+
+  There, a deleted account's work in shared workspaces still shows as Deleted user, and it can't
+  sign in. A version saved while you are on v0.2.29 records no account, so it keeps its author's
+  name if that person deletes their account after you come back.
+
+#### The composer keeps its working files in a folder of its own
+
+The agent gives the composer a folder of its own under `~/.sarati/composer` of the user it runs as,
+never that user's own `~/.claude`, and the composer no longer reads your user, project or local
+Claude Code settings or `CLAUDE.md` files. A machine-wide Claude Code policy an administrator
+installed still applies to it, as it does to every Claude Code process on that machine. In a
+container nothing changes for you.
+
+Run from source, the composer no longer writes into your Claude Code history. Its files from before
+the upgrade stay in the `~/.claude/projects` folder named after the agent's directory, where
+deleting an account doesn't reach them. A conversation started before the upgrade carries on, its
+next answer starting from the canvas rather than its earlier working copy. Each checkout and
+database gets a folder of its own. The next agent to start, from any checkout, removes a folder no
+agent has used for 30 days; a conversation it held carries on from the canvas.
+
 #### The request logs keep no secret header, and accounts and invites are logged by id
 
 The service's and the agent's request logs now print only a request's `Host`, `User-Agent`,

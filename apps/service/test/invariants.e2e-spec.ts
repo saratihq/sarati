@@ -8,6 +8,8 @@ import { Client } from 'pg';
 import request from 'supertest';
 import type { FetchLike, FetchLikeResponse } from '@sarati/actions-sdk';
 
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
+import { deletionFinished } from '../src/accounts/account-deletion.sql';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
 import { KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
@@ -22,6 +24,7 @@ import {
   type EntitlementsProvider,
 } from '../src/entitlements/entitlements';
 import { computeDiff } from '../src/ir/diff';
+import { sqlOverClient } from '../src/database/sql-port';
 import { utcMonthOf } from '../src/platform/composio-usage.service';
 import { PlatformKeysService } from '../src/platform/platform-keys.service';
 import type { WorkflowIR } from '../src/ir/models';
@@ -34,11 +37,13 @@ import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { composioToolFor } from '../src/providers/sdk-actions.registry';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { insertAccount } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
 import { ir, irNode, webhookDoc } from './support/golden-docs';
 import { bootLimitsApp, edgeOn, type LimitsApp, MOCK_USER_ID, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
+import { bootDeletionApp } from './support/deletion-harness';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -1766,4 +1771,66 @@ describe('invariants 27 and 28: run history ends with its age, and a step return
     expect(op.rows[0]!.error).toContain('step_output_too_large');
     expect(op.rows[0]!.error!.length).toBeLessThan(8_000);
   }, 60_000);
+});
+
+describe('invariant 29: an account is deleted by turning it into a tombstone', () => {
+  const secret = 'invariants-tombstone-e2e-secret-key-for-hs256';
+  let app: INestApplication;
+  let db: Client;
+  const http = () => request(app.getHttpServer());
+
+  beforeAll(async () => {
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    process.env.DATABASE_URL = e2eUrl;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'false';
+    process.env.CLERK_ISSUER = '';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = secret;
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    app = await bootDeletionApp([]);
+  }, 30_000);
+
+  afterAll(async () => {
+    await db.end();
+    await app.close();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 29: refused everywhere from its mark, it ends holding no name, email, credential or own row', async () => {
+    await insertAccount(db, 'stays', secret);
+    const gone = await insertAccount(db, 'tombstone', secret);
+    const key = await insertApiKey(db, gone.id, gone.personalOrg);
+
+    await http()
+      .post('/api/account/deletion')
+      .set('Authorization', `Bearer ${gone.session}`)
+      .send({ confirm_email: gone.email })
+      .expect(202);
+    await http().get('/api/auth/me').set('Authorization', `Bearer ${gone.session}`).expect(401);
+    await http().get('/api/auth/me').set('Authorization', `Bearer ${key}`).expect(401);
+    await http()
+      .post('/api/auth/local/login')
+      .send({ email: gone.email, password: gone.password })
+      .expect(401);
+
+    await expect(app.get(AccountDeletionService).finish(gone.id)).resolves.toBe(true);
+    const { rows } = await db.query(
+      `SELECT name, email, hashed_password, email_verified, deleted_at IS NOT NULL AS deleted FROM users WHERE id = $1`,
+      [gone.id],
+    );
+    expect(rows).toEqual([
+      {
+        name: 'Deleted user',
+        email: `deleted-${gone.id}@deleted.invalid`,
+        hashed_password: null,
+        email_verified: false,
+        deleted: true,
+      },
+    ]);
+    expect(await deletionFinished(sqlOverClient(db), gone.id)).toBe(true);
+  });
 });

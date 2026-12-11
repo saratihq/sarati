@@ -13,6 +13,8 @@ export type SessionMethod = { method: 'password' } | { method: 'oidc'; idp: stri
 export interface LocalSession {
   userId: string;
   via: SessionMethod;
+  /** When it was minted, which is when its holder signed in; null for a token that carries no `iat`. */
+  signedInAt: Date | null;
 }
 
 /** Which sign-in methods this instance accepts sessions from. */
@@ -61,7 +63,10 @@ export async function readSession(token: string, secret: string): Promise<LocalS
       algorithms: ['HS256'],
     });
     const via = methodOf(payload);
-    return typeof payload.sub === 'string' && payload.sub && via ? { userId: payload.sub, via } : null;
+    const signedInAt = typeof payload.iat === 'number' ? new Date(payload.iat * 1000) : null;
+    return typeof payload.sub === 'string' && payload.sub && via
+      ? { userId: payload.sub, via, signedInAt }
+      : null;
   } catch (err) {
     if (err instanceof joseErrors.JWTExpired) throw err;
     return null;

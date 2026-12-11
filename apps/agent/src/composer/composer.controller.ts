@@ -17,6 +17,7 @@ import { ComposerEnabledGuard } from './composer-enabled.guard';
 import { ComposerService } from './composer.service';
 import type { AttachEvent, WorkflowIr } from './protocol';
 import { verifiedCaller } from './caller-context';
+import { LiveAccountGuard } from './live-account.guard';
 
 class StreamDto {
   @IsString()
@@ -98,7 +99,7 @@ class AttachDto {
  * composer's credentials must 503 "not configured" before auth can 401 it.
  */
 @Controller('api/composer')
-@UseGuards(ComposerEnabledGuard, ComposerAuthGuard)
+@UseGuards(ComposerEnabledGuard, ComposerAuthGuard, LiveAccountGuard)
 export class ComposerController {
   constructor(private readonly composer: ComposerService) {}
 

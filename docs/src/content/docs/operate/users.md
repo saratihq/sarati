@@ -248,3 +248,56 @@ instead. Running it by hand without the installer, it is `docker exec -it sarati
 
 With single sign-on on and passwords off, this is also the way in while the provider is down: set
 `LOCAL_AUTH_ENABLED=true`, run `docker compose up -d`, and sign in with the password you set.
+
+## Deleting an account
+
+Anyone can delete their own account from **Settings → Delete account**. Before anything happens it
+shows what goes: their personal workspace's workflows and connections, each workspace where they are
+the only member, and each workspace they will leave, with who its workflows pass to. If their last
+sign-in was more than 10 minutes ago, they sign in again first. They then type their email to
+confirm. An API key cannot delete its account.
+
+Deleting is refused, naming each reason and changing nothing, while the account:
+
+- is the last owner of a workspace that has other members — they make another member an owner
+  first;
+- owns connections a workspace's environments use — they remove them, or an owner or admin
+  reconnects or reassigns those slots;
+- signs in through Clerk;
+- is the only account on the instance.
+
+From the moment they confirm, the account is refused everywhere: its sessions, its API keys (MCP
+included), its password and single sign-on. Its email is free for a new account at once. In the minute
+after, the service:
+
+- deletes its workflows, runs and run history, connections (revoking their accounts at Composio),
+  API keys, platform keys and composer conversations. The composer's working copies of those
+  conversations, files on its disk, go within the hour, or when it next starts. Run from source, a
+  copy in the folder of another checkout or another spelling of the database address goes the next
+  time a composer runs with that checkout and address, or when any composer starts once that
+  folder has gone 30 days unused;
+- deletes each workspace where it was the only member, and empties its personal workspace;
+- removes it from every other workspace. A workflow it created there passes to that workspace's
+  earliest-joined owner and keeps running on its triggers;
+- keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
+  shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
+  match to one member, or saved while the instance ran an earlier release, keeps its author's name
+  (see [v0.2.30](/operate/upgrades/#v0230)).
+
+It can't be undone. Your backups and logs are your own: a deleted account stays in a backup until
+that backup expires.
+
+### Deleting an account from the server
+
+When someone asks you to delete their account and can't do it themselves, check the request came
+from them, then:
+
+```bash
+cd sarati && docker compose exec sarati sarati-delete-account someone@example.com
+```
+
+It lists what it would delete, or why it can't, asks you to type the account's email, and then waits
+up to 5 minutes for the service to finish — the service has to be running. Pass the account's id
+instead of an email for an account whose address is not confirmed. Run it again for an account
+already being deleted to wait for it. On a five-container install it is `docker compose exec service`
+instead; running it by hand, `docker exec -it sarati`.

@@ -269,7 +269,7 @@ describe('run durability reaper (B8, e2e, isolated DB)', () => {
     ]);
   });
 
-  it('ends a run holding a decision nothing can resume once past its window by the max, keeping who decided', async () => {
+  it('ends a run holding a decision nothing can resume once past its window by the max, keeping who decided on the run and no name in its error', async () => {
     const stranded = await insertRun({
       status: 'waiting',
       startedAgo: '3 hours',
@@ -290,7 +290,7 @@ describe('run durability reaper (B8, e2e, isolated DB)', () => {
     );
     expect(row.rows[0]).toEqual({
       status: 'error',
-      error: 'Decided by Reaper, but the run could not resume to take the decision — run it again',
+      error: 'Decided, but the run could not resume to take the decision — run it again',
       slot: userId,
       decided_by: userId,
     });
@@ -354,7 +354,7 @@ describe('run durability reaper (B8, e2e, isolated DB)', () => {
           [id],
         )
       ).rows;
-    const error = 'Decided by someone, but the run could not resume to take the decision — run it again';
+    const error = 'Decided, but the run could not resume to take the decision — run it again';
     expect(await runRow(latest)).toEqual({ error, decided_by: other });
     expect(await runRow(kept)).toEqual({ error, decided_by: userId });
     expect(await stepRows(latest)).toEqual([

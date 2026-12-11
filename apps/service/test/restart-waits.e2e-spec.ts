@@ -1062,8 +1062,8 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       );
       expect(stranded.rows[0].decided_by).toBe(MOCK_USER_ID);
       expect(stranded.rows[0].slot).toBe(MOCK_USER_ID);
-      expect(stranded.rows[0].error).toMatch(
-        /^Decided by .+, but the run could not resume to take the decision — run it again$/,
+      expect(stranded.rows[0].error).toBe(
+        'Decided, but the run could not resume to take the decision — run it again',
       );
       const resumable = await db.query(`SELECT status FROM runtime_runs WHERE run_id = 'resumable'`);
       expect(resumable.rows[0].status).toBe('waiting');

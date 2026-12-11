@@ -33,6 +33,10 @@ export class UserEntity {
   @Column({ name: 'updated_at', type: 'timestamptz', nullable: true })
   updatedAt!: Date | null;
 
+  /** When the account was deleted: from then on it is a tombstone every door refuses (constitution row 29). */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt!: Date | null;
+
   @OneToOne(() => UserSettingsEntity, (s) => s.user)
   settings?: UserSettingsEntity | null;
 }

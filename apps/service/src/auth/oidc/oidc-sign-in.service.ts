@@ -3,8 +3,9 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { DataSource, EntityManager } from 'typeorm';
+import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
+import { ACCOUNT_DELETED } from '../../accounts/deleted-user';
 import { DomainError } from '../../common/domain-error';
 import { randomToken } from '../../common/pkce';
 import type { EnvConfig } from '../../config/env.config';
@@ -180,6 +181,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
     const email = this.admitted(claims);
     const issuer = this.env.oidcIssuer;
     await this.admission.admitting(async (em) => {
+      await this.liveAccount(em, user.id);
       const holder = await em.findOne(UserIdentityEntity, { where: { issuer, subject: claims.subject } });
       if (holder) throw holder.userId === user.id ? this.alreadyLinked() : this.identityInUse();
       if (await this.identityOf(em, user.id)) throw this.alreadyLinked();
@@ -422,13 +424,20 @@ export class OidcSignInService implements OnApplicationBootstrap {
     claims: IdpClaims,
     email: string | null,
   ): Promise<UserEntity> {
-    const user = await em.findOneOrFail(UserEntity, { where: { id: userId } });
+    const user = await this.liveAccount(em, userId);
     const address = addressToTake(user, claims, email);
     if (!address || (await this.admission.addressHeld(em, address, user.id))) return user;
     const moved = address !== user.email;
     await em.update(UserEntity, { id: user.id }, { email: address, emailVerified: true, updatedAt: now() });
     if (moved) await this.emitFor(em, user.id, 'user.email_changed', { issuer: this.env.oidcIssuer });
     return Object.assign(user, { email: address, emailVerified: true });
+  }
+
+  /** The account `userId`, refused once a deletion has marked it — asked under the admission lock the mark takes first, so the two take turns. */
+  private async liveAccount(em: EntityManager, userId: string): Promise<UserEntity> {
+    const user = await em.findOne(UserEntity, { where: { id: userId, deletedAt: IsNull() } });
+    if (!user) throw refusal(401, 'account_deleted', ACCOUNT_DELETED);
+    return user;
   }
 
   private identityOf(em: EntityManager, userId: string): Promise<UserIdentityEntity | null> {

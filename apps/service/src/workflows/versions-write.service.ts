@@ -600,6 +600,7 @@ export class VersionsWriteService {
       // Precedence: the user's words > a summary of the diff > nothing. Never numbered boilerplate.
       commitMessage: args.commitMessage ?? summarizeIrDiff(irDiffData, args.workflowIr) ?? null,
       author: args.author,
+      authorId: args.author === null ? null : args.actorId,
       branchId: branch.id,
       parentId: args.parentOverride !== undefined ? args.parentOverride : branch.headVersionId,
       createdAt: now(),
