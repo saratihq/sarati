@@ -756,9 +756,21 @@ callbacks carry secrets. A request it cannot pass on gets a second line with the
 way. With one container those lines are in `cd sarati && docker compose logs sarati`, beside the
 service's own; with five, they are in `cd sarati && docker compose logs proxy`.
 
-The service's own request log prints each path with every query value, and the secret part of an
-invite, webhook, catch or chat address, as `[REDACTED]`; it shows a referring page as its origin alone,
-and the `Authorization` and `Cookie` headers as `[REDACTED]`.
+The service's and the agent's request logs print each path with every query value as `[REDACTED]`,
+and a request addressed by anything but a path as `[REDACTED]` alone. The service also prints the
+token of an invite or catch address, and the workflow and environment of a webhook or chat address,
+as `[REDACTED]`. A workflow's id is in other lines, so anyone who reads the logs can still work out
+its webhook address: [verify signatures](/build/triggers/#verify-signatures) on a webhook that must
+not start runs for whoever has it.
+
+Of a request's headers the request logs print only `Host`, `User-Agent`, `Accept`, `Content-Type`,
+`Content-Length` and `X-Org-Id`, and `Origin` and `Referer` as an origin alone. Every other header
+is left out: `Authorization`, `Cookie`, a webhook's secret header and an app's signature among them.
+Of a response's headers they print only `Content-Type`, `Content-Length`, `X-Request-ID` and
+`Retry-After`. The visitor's address, `remoteAddress`, is the one
+[`TRUST_PROXY_HOPS`](/operate/configuration/) counts back to, never `X-Forwarded-For` as written. A
+new account, and an invite whose email could not be sent, are logged by their id, never an email
+address.
 
 Docker checks Sarati's health every 10 seconds. The service and the agent log a check that passes only
 at `LOG_LEVEL=debug`, and one that fails at the default level, with its status. On one container, the

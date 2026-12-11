@@ -1,6 +1,6 @@
-import { createServer } from 'node:http';
 import { Writable } from 'node:stream';
 
+import express from 'express';
 import { pinoHttp } from 'pino-http';
 import request from 'supertest';
 
@@ -10,17 +10,32 @@ import '../triggers/catch.controller';
 import '../triggers/chat.controller';
 import '../triggers/hooks.controller';
 import { INTERNAL_TOKEN_HEADER } from '../platform/internal-token';
-import { CREDENTIAL_HEADERS, loggedUrl, REQUEST_LOG_SERIALIZERS } from './request-log-redaction';
+import {
+  LOGGED_HEADERS,
+  LOGGED_RESPONSE_HEADERS,
+  loggedUrl,
+  REQUEST_LOG_SERIALIZERS,
+} from './request-log-redaction';
 
 interface LoggedRequest {
   url: string;
   headers: Record<string, string>;
+  remoteAddress?: string;
   query?: unknown;
   params?: unknown;
 }
 
-/** One real request through the request logger, returning the request it logged. */
-async function loggedRequest(path: string, headers: Record<string, string> = {}): Promise<LoggedRequest> {
+interface LoggedResponse {
+  statusCode: number;
+  headers: Record<string, unknown>;
+}
+
+/** One real request through the request logger, behind one trusted proxy, answered with `answer` as its headers. */
+async function loggedLine(
+  path: string,
+  headers: Record<string, string> = {},
+  answer: Record<string, string> = {},
+): Promise<{ req: LoggedRequest; res: LoggedResponse }> {
   const lines: string[] = [];
   const sink = new Writable({
     write(chunk: Buffer, _encoding, done) {
@@ -29,35 +44,90 @@ async function loggedRequest(path: string, headers: Record<string, string> = {})
     },
   });
   const logger = pinoHttp({ serializers: REQUEST_LOG_SERIALIZERS }, sink);
-  const server = createServer((req, res) => {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use((req, res) => {
     logger(req, res);
-    res.end('ok');
+    res.set(answer).send('ok');
   });
-  await request(server).get(path).set(headers);
-  return (JSON.parse(lines.join('')) as { req: LoggedRequest }).req;
+  await request(app).get(path).set(headers);
+  return JSON.parse(lines.join('')) as { req: LoggedRequest; res: LoggedResponse };
 }
 
+const loggedRequest = async (path: string, headers: Record<string, string> = {}): Promise<LoggedRequest> =>
+  (await loggedLine(path, headers)).req;
+
 describe('the request log', () => {
-  it('never prints a credential header, whichever one carries it', async () => {
-    const logged = await loggedRequest('/api/internal/platform-keys/anthropic', {
+  it('prints only the allowed headers, never a credential, a webhook secret or a signature', async () => {
+    const logged = await loggedRequest('/api/hooks/wf/production', {
       Authorization: 'Bearer user-session-credential',
       Cookie: 'orchestr_local_session=cookie-credential',
       [INTERNAL_TOKEN_HEADER]: 'process-credential',
+      'X-Webhook-Secret': 'byo-header-credential',
+      'X-Api-Key': 'api-key-credential',
+      'X-Hub-Signature-256': 'sha256=hmac-credential',
+      'Webhook-Signature': 'v1,composio-credential',
+      'Webhook-Id': 'msg_composio-delivery',
+      'User-Agent': 'GitHub-Hookshot/1',
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-Org-Id': 'org-1',
     });
 
-    expect(JSON.stringify(logged)).not.toMatch(
-      /user-session-credential|cookie-credential|process-credential/,
-    );
-    for (const header of CREDENTIAL_HEADERS) expect(logged.headers[header]).toBe('[REDACTED]');
+    expect(JSON.stringify(logged)).not.toMatch(/credential|composio-delivery/);
+    expect(
+      Object.keys(logged.headers).every((name) => (LOGGED_HEADERS as readonly string[]).includes(name)),
+    ).toBe(true);
+    expect(logged.headers).toMatchObject({
+      'user-agent': 'GitHub-Hookshot/1',
+      accept: 'application/json',
+      'content-type': 'application/json',
+      'x-org-id': 'org-1',
+    });
+    expect(logged.headers.host).toMatch(/^127\.0\.0\.1:\d+$/);
   });
 
-  it('still prints the headers that are not credentials, and a referer as its origin', async () => {
+  it('prints a referer and an origin as an origin alone', async () => {
     const logged = await loggedRequest('/api/orgs', {
-      'X-Org-Id': 'org-1',
-      Referer: 'https://app.example/join/invite-credential?from=mail',
+      Referer: 'https://app.example/join/invite-credential?from=mail#credential',
+      Origin: 'https://app.example',
     });
-    expect(logged.headers['x-org-id']).toBe('org-1');
     expect(logged.headers.referer).toBe('https://app.example');
+    expect(logged.headers.origin).toBe('https://app.example');
+    expect(JSON.stringify(logged)).not.toMatch(/credential/);
+    expect((await loggedRequest('/api/orgs', { Referer: 'not a url' })).headers.referer).toBe('[REDACTED]');
+  });
+
+  it('prints the client address the trusted proxy names, never the X-Forwarded-For header itself', async () => {
+    const logged = await loggedRequest('/api/orgs', { 'X-Forwarded-For': '198.51.100.9, 203.0.113.7' });
+    expect(logged.remoteAddress).toBe('203.0.113.7');
+    expect(logged).not.toHaveProperty('remotePort');
+    expect(JSON.stringify(logged)).not.toContain('198.51.100.9');
+  });
+
+  it('prints a response with only the allowed headers', async () => {
+    const { res } = await loggedLine(
+      '/api/orgs',
+      {},
+      {
+        'Content-Type': 'text/plain',
+        'Retry-After': '30',
+        'X-Request-ID': 'req-1',
+        'Set-Cookie': 'orchestr_local_session=cookie-credential',
+        'X-Session-Token': 'token-credential',
+        Location: '/join/invite-credential',
+      },
+    );
+    expect(res).toEqual({
+      statusCode: 200,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'content-length': '2',
+        'x-request-id': 'req-1',
+        'retry-after': '30',
+      },
+    });
+    expect(Object.keys(res.headers)).toEqual([...LOGGED_RESPONSE_HEADERS]);
   });
 
   it('prints a capability URL with its credential replaced, and no query or params copy of it', async () => {

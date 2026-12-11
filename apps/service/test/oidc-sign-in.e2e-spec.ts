@@ -233,10 +233,17 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     });
 
     it('creates the first account on the first sign-in — the owner of its own workspace — with a session that works at once', async () => {
-      const res = await signIn('sub-ada');
+      const log = jest.spyOn(Logger.prototype, 'log');
+      let logged: string[] = [];
+      const res = await signIn('sub-ada').finally(() => {
+        logged = log.mock.calls.map((call) => String(call[0]));
+        log.mockRestore();
+      });
       expect(res.status).toBe(200);
       ownerToken = res.body.token as string;
       ownerId = res.body.user.id as string;
+      expect(logged).toContain(`single sign-on account ${ownerId} created — the first on this instance`);
+      expect(logged.join('\n')).not.toMatch(/ada@example\.com/i);
       expect(decodeJwt(ownerToken)).toMatchObject({
         iss: LOCAL_ISSUER,
         sub: ownerId,

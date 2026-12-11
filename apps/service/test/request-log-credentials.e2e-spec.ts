@@ -10,7 +10,14 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 interface LogLine {
   msg?: string;
   responseTime?: number;
-  req?: { id?: string; method?: string; url?: string; headers?: Record<string, string> };
+  req?: {
+    id?: string;
+    method?: string;
+    url?: string;
+    headers?: Record<string, string>;
+    remoteAddress?: string;
+  };
+  res?: { statusCode?: number; headers?: Record<string, unknown> };
 }
 
 interface Sent {
@@ -24,7 +31,7 @@ const SECRET_KEY = 'an-e2e-secret-key-for-request-log-sessions';
 
 const hash = (key: string): string => createHash('sha256').update(key, 'utf8').digest('hex');
 
-describe('the service log never prints a credential a request carried in its URL (e2e, own process)', () => {
+describe('the service log never prints a credential a request carried in its URL or its headers (e2e, own process)', () => {
   const owner = randomUUID();
   const joiner = randomUUID();
   const ownerKey = `ork_e2e_owner_${randomBytes(12).toString('hex')}`;
@@ -33,6 +40,19 @@ describe('the service log never prints a credential a request carried in its URL
   const hookWorkflow = randomUUID();
   const chatWorkflow = randomUUID();
   const chatSession = `session-${randomBytes(12).toString('hex')}`;
+  const hookCredentials = ['byo', 'hmac', 'composio', 'cookie', 'path', 'query'].map(
+    (label) => `${label}-${randomBytes(12).toString('hex')}`,
+  );
+  const [byo, hmac, composio, cookie, path, query] = hookCredentials;
+  const hookHeaders = {
+    'x-webhook-secret': byo!,
+    'x-hub-signature-256': `sha256=${hmac}`,
+    'webhook-signature': `v1,${composio}`,
+    cookie: `orchestr_local_session=${cookie}`,
+    referer: `https://sender.example/hooks/${path}?token=${query}`,
+    'user-agent': 'GitHub-Hookshot/e2e',
+    'x-forwarded-for': '203.0.113.7',
+  };
   const sent: Sent[] = [];
   let db: Client;
   let service: ServiceProcess | undefined;
@@ -40,6 +60,7 @@ describe('the service log never prints a credential a request carried in its URL
   let catchId = '';
   let previewId = '';
   let unhandledId = '';
+  let hookId = '';
 
   async function send(
     method: string,
@@ -107,6 +128,7 @@ describe('the service log never prints a credential a request carried in its URL
         LOG_LEVEL: 'info',
         LOCAL_AUTH_ENABLED: 'true',
         SECRET_KEY,
+        TRUST_PROXY_HOPS: '1',
       },
     });
   }, 90_000);
@@ -179,8 +201,12 @@ describe('the service log never prints a credential a request carried in its URL
       'POST',
       `/api/hooks/${hookWorkflow}/production`,
       `/api/hooks/${REDACTED}/${REDACTED}`,
-      { body: { event: 'push' } },
+      {
+        body: { event: 'push' },
+        headers: hookHeaders,
+      },
     );
+    hookId = sent.at(-1)!.id;
     expect(hook.status).toBe(404);
     expect(await hook.json()).toEqual({ detail: 'Webhook not found' });
 
@@ -216,6 +242,7 @@ describe('the service log never prints a credential a request carried in its URL
       hookWorkflow,
       chatWorkflow,
       chatSession,
+      ...hookCredentials,
       ownerKey,
       ownerSession,
       joinerSession,
@@ -245,5 +272,28 @@ describe('the service log never prints a credential a request carried in its URL
     expect(unhandled?.msg).toContain(
       `on GET /api/orgs/invites/${REDACTED}: relation "org_invites" does not exist`,
     );
+  });
+
+  it('a webhook delivery is logged with only the allowed headers and the client address its proxy names', async () => {
+    const line = (await endedLines()).get(hookId);
+    const hook = line?.req;
+    expect(hook?.headers).toEqual({
+      host: new URL(service!.base).host,
+      referer: 'https://sender.example',
+      'user-agent': 'GitHub-Hookshot/e2e',
+      accept: '*/*',
+      'content-type': 'application/json',
+      'content-length': String(JSON.stringify({ event: 'push' }).length),
+    });
+    expect(hook?.remoteAddress).toBe('203.0.113.7');
+    expect(hook).not.toHaveProperty('remotePort');
+    expect(line?.res).toEqual({
+      statusCode: 404,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'content-length': String(JSON.stringify({ detail: 'Webhook not found' }).length),
+        'x-request-id': hookId,
+      },
+    });
   });
 });

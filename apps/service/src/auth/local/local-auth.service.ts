@@ -86,7 +86,7 @@ export class LocalAuthService {
         identity: null,
       });
       const joined = invite ? await this.orgManagement.redeemInvite(em, user.id, invite) : null;
-      this.logger.log(`local account created for ${email}`);
+      this.logger.log(`local account ${user.id} created`);
       return grantSession(
         user,
         this.config.get('env', { infer: true }).secretKey,

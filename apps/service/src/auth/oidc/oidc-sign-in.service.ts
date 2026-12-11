@@ -399,7 +399,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
       });
       const joined = inviteToken ? await this.orgManagement.acceptInviteWith(em, user.id, inviteToken) : null;
       this.logger.log(
-        `single sign-on account created for ${email}${first ? ' — the first on this instance' : ''}`,
+        `single sign-on account ${user.id} created${first ? ' — the first on this instance' : ''}`,
       );
       return { user, joined };
     });

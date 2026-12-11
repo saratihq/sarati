@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 
 import { genRequestId } from './common/request-id';
+import { REQUEST_LOG_SERIALIZERS } from './common/request-log';
 import { validateEnv } from './config/env.config';
 import { ComposerModule } from './composer/composer.module';
 import { HealthController } from './health/health.controller';
@@ -22,10 +23,7 @@ import { requestLogLevel } from './health/request-log-level';
         },
         autoLogging: true,
         customLogLevel: requestLogLevel,
-        redact: {
-          paths: ['req.headers.authorization', 'req.headers.cookie'],
-          censor: '[REDACTED]',
-        },
+        serializers: REQUEST_LOG_SERIALIZERS,
         level: process.env.LOG_LEVEL ?? 'info',
       },
     }),

@@ -179,7 +179,7 @@ bundled one, set the same two values on both:
   default, `0`, uses the connecting address. Counting too few only makes visitors share a limit;
   counting too many lets any visitor write the address their limits count against, so sign-in attempts
   become unlimited. The agent sends the address it reads on to the service with every call, so the two
-  must agree.
+  must agree. It is also the address each request log prints.
 - **`LISTEN_HOST`:** the interface each listens on, on its `PORT`, the only port either opens. A trusted
   hop is believed whoever connects, so bind them where only your proxy can reach — `127.0.0.1` when it
   runs on the same machine. Unset, they listen on every interface.
