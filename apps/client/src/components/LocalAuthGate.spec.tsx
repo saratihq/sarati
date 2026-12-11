@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as api from "@/api/client";
 import LocalAuthGate, { type LocalAuthVariant } from "@/components/LocalAuthGate";
+import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 const router = { replace: vi.fn(), push: vi.fn() };
@@ -115,5 +116,72 @@ describe("LocalAuthGate: single sign-on", () => {
     offer({ oidc: true });
     render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
     expect(screen.getByRole("heading", { name: "Reset it at your identity provider" })).toBeInTheDocument();
+  });
+});
+
+describe("LocalAuthGate: the instance's terms and privacy policy", () => {
+  const TERMS = "https://example.com/legal/terms";
+  const PRIVACY = "https://example.com/legal/privacy";
+  const surfaces: Array<{ label: string; variant: LocalAuthVariant; status: Partial<api.LocalAuthStatus> }> = [
+    { label: "password sign-in", variant: "signin", status: { enabled: true } },
+    { label: "single sign-on", variant: "signin", status: { oidc: true } },
+    { label: "first-run password account", variant: "signin", status: { enabled: true, awaiting_bootstrap: true } },
+    { label: "first-run single sign-on", variant: "signin", status: { oidc: true, awaiting_bootstrap: true } },
+    { label: "single sign-on sign-up", variant: "signup", status: { oidc: true } },
+  ];
+
+  for (const { label, variant, status } of surfaces) {
+    it(`${label}: one line under the primary action, each link opening in a new tab`, () => {
+      offer({ ...status, terms_url: TERMS, privacy_policy_url: PRIVACY });
+      render(<LocalAuthGate variant={variant}>clerk</LocalAuthGate>);
+
+      const p = termsLine();
+      expect(visibleText(p)).toBe(
+        "By continuing, you agree to the Terms of use and the Privacy policy.",
+      );
+      expect(primaries()[0]!.compareDocumentPosition(p!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      for (const [name, href] of [
+        ["Terms of use", TERMS],
+        ["Privacy policy", PRIVACY],
+      ]) {
+        const link = screen.getByRole("link", { name: `${name}, opens in a new tab` });
+        expect(link).toHaveAttribute("href", href);
+        expect(link).toHaveAttribute("target", "_blank");
+        expect(link).toHaveAttribute("rel", "noreferrer noopener");
+      }
+    });
+
+    it(`${label}: nothing when the instance links neither`, () => {
+      offer(status);
+      render(<LocalAuthGate variant={variant}>clerk</LocalAuthGate>);
+      expect(termsLine()).toBeNull();
+      expect(screen.queryAllByRole("link")).toHaveLength(0);
+    });
+  }
+
+  it("links only the terms when only the terms are set", () => {
+    offer({ enabled: true, terms_url: TERMS });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(visibleText(termsLine())).toBe("By continuing, you agree to the Terms of use.");
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+  });
+
+  it("links only the privacy policy when only it is set", () => {
+    offer({ oidc: true, privacy_policy_url: PRIVACY });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(visibleText(termsLine())).toBe("By continuing, you agree to the Privacy policy.");
+    expect(screen.getByRole("link", { name: "Privacy policy, opens in a new tab" })).toHaveAttribute("href", PRIVACY);
+    expect(screen.getAllByRole("link")).toHaveLength(1);
+  });
+
+  it("is reachable from the keyboard, after the primary action", async () => {
+    offer({ oidc: true, terms_url: TERMS, privacy_policy_url: PRIVACY });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("link", { name: "Terms of use, opens in a new tab" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("link", { name: "Privacy policy, opens in a new tab" })).toHaveFocus();
   });
 });

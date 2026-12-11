@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsOptional, IsString, MaxLength } from 'class-validator';
 
-import { LocalAuthService, type SessionGrant } from './local-auth.service';
+import { LocalAuthService, type SessionGrant, type SignInLinks } from './local-auth.service';
 
 class RegisterDto {
   @IsEmail()
@@ -44,13 +44,14 @@ class LoginDto {
 export class LocalAuthController {
   constructor(private readonly local: LocalAuthService) {}
 
-  /** What sign-in this instance offers, so the client knows whether to draw a form, a single sign-on button, or both. */
+  /** What sign-in this instance offers, so the client knows whether to draw a form, a single sign-on button, or both, and which terms to link. */
   @Get('status')
-  async status(): Promise<{ enabled: boolean; awaiting_bootstrap: boolean; oidc: boolean }> {
+  async status(): Promise<{ enabled: boolean; awaiting_bootstrap: boolean; oidc: boolean } & SignInLinks> {
     return {
       enabled: this.local.enabled,
       awaiting_bootstrap: await this.local.awaitingBootstrap(),
       oidc: this.local.ssoEnabled,
+      ...this.local.signInLinks,
     };
   }
 

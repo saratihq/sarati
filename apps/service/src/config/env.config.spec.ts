@@ -152,6 +152,49 @@ describe('env config', () => {
     expect(() => validateEnv({ ...PROD, CLERK_API_URL: 'http://clerk-mock:8080' })).not.toThrow();
   });
 
+  it('reads TERMS_URL and PRIVACY_POLICY_URL as https, or http only to this machine; empty links none', () => {
+    expect(validateEnv({})).toMatchObject({ termsUrl: '', privacyPolicyUrl: '' });
+    expect(validateEnv({ TERMS_URL: ' ', PRIVACY_POLICY_URL: '' })).toMatchObject({
+      termsUrl: '',
+      privacyPolicyUrl: '',
+    });
+    expect(
+      validateEnv({
+        ...PROD,
+        TERMS_URL: ' https://example.com/legal/terms?lang=en#use ',
+        PRIVACY_POLICY_URL: 'https://example.com',
+      }),
+    ).toMatchObject({
+      termsUrl: 'https://example.com/legal/terms?lang=en#use',
+      privacyPolicyUrl: 'https://example.com/',
+    });
+    for (const local of [
+      'http://localhost:3000/terms',
+      'http://127.0.0.1:3000/terms',
+      'http://[::1]:3000/terms',
+    ]) {
+      expect(validateEnv({ TERMS_URL: local }).termsUrl).toBe(local);
+    }
+    for (const name of ['TERMS_URL', 'PRIVACY_POLICY_URL']) {
+      for (const bad of [
+        'example.com/terms',
+        '/terms',
+        'javascript:alert(1)',
+        'data:text/html,<script>alert(1)</script>',
+        'ftp://example.com/terms',
+      ]) {
+        expect(() => validateEnv({ [name]: bad })).toThrow(`Invalid ${name} ${JSON.stringify(bad)}`);
+      }
+      expect(() => validateEnv({ [name]: 'http://example.com/terms' })).toThrow(
+        `${name} (http://example.com/terms) must be https — plain http only reaches this machine`,
+      );
+      expect(() => validateEnv({ [name]: 'https://u:SEKRET@example.com/terms' })).toThrow(
+        `${name} (https://example.com/terms) must not carry a username or password`,
+      );
+      expect(() => validateEnv({ [name]: 'https://u:SEKRET@example.com/terms' })).not.toThrow(/SEKRET/);
+    }
+  });
+
   describe("the instance's own Composio account", () => {
     const KEY = 'ak_instance_sekret_value';
     const SECRET = 'whsec_instance_sekret_value';
