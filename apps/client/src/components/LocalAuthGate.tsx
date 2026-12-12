@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { AuthScreen } from "@/components/AuthScreen";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
+import { PasswordReset } from "@/components/PasswordReset";
 import { Button } from "@/components/ui/button";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { clerkEnabled } from "@/lib/config";
@@ -47,6 +48,10 @@ function FinePrint({ children }: { children: ReactNode }) {
   );
 }
 
+/** The sign-in screen, coming back to `returnTo` once it signs in. */
+const signInHrefFor = (returnTo: string): string =>
+  returnTo === "/" ? "/login" : `/login?redirect_url=${encodeURIComponent(returnTo)}`;
+
 const queryParam = (name: string) =>
   typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(name);
 
@@ -63,10 +68,10 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
   const bootstrapping = local && status?.awaiting_bootstrap === true;
   const signedOut = queryParam("signed_out") !== null;
 
-  // A live local session has no business on the sign-in screens.
+  // A live local session has no business on the sign-in screens; a reset stays open to it, for an address that is paused.
   useEffect(() => {
-    if (local && readLocalSession()) router.replace(safeReturnTo());
-  }, [local, router]);
+    if (variant !== "reset" && local && readLocalSession()) router.replace(safeReturnTo());
+  }, [local, router, variant]);
 
   // Not local: a Clerk build shows its own screens for all three cases, including while the answer is
   // still in flight — waiting would put a loader in front of a flow that has none today.
@@ -101,12 +106,17 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
     );
   }
 
+  const done = () => router.replace(safeReturnTo());
+
   if (variant === "reset") {
+    if (password && status.password_reset) {
+      return <PasswordReset signInHref={signInHrefFor(safeReturnTo())} onSignedIn={done} />;
+    }
     return password ? (
       <AuthNotice
         title="Password reset isn't available"
-        subtitle="This instance signs in with email and password"
-        body="Sarati can't email you a reset link yet, so an owner of this instance has to set a new password for you."
+        subtitle="This instance doesn't send email"
+        body="Sarati can't email you a code here, so ask an owner of this Sarati to set a new password for you."
       />
     ) : (
       <AuthNotice
@@ -117,7 +127,6 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
     );
   }
 
-  const done = () => router.replace(safeReturnTo());
   const screen = {
     status,
     returnTo: safeReturnTo(),

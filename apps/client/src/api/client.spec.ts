@@ -6,6 +6,7 @@ import {
   asBranchMoved,
   completeOidcSignIn,
   currentSender,
+  forgetDeletedSession,
   getActiveOrgId,
   request,
   sendRunEvent,
@@ -14,6 +15,7 @@ import {
   startOidcSignIn,
 } from "@/api/client";
 import { LOCAL_SESSION_COOKIE, readLocalSession } from "@/lib/localSession";
+import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
 import { getEnvironmentReadiness } from "@/api/environments";
 import { getTemplate, listTemplates } from "@/api/templates";
 
@@ -374,6 +376,24 @@ describe("signOut", () => {
     await signOut();
     expect(document.cookie).not.toContain(LOCAL_SESSION_COOKIE);
     expect(navigatedTo).toEqual(["/login"]);
+  });
+
+  it("forgets the address this tab offered a reset and the reset it is waiting on, so the next account here sees neither", async () => {
+    const leftBehind = () => {
+      offerResetEmail("me@example.com");
+      window.sessionStorage.setItem("sarati.password-reset", JSON.stringify({ challengeId: "ch-1", email: "me@example.com" }));
+    };
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() })}; Path=/`;
+    leftBehind();
+    await signOut();
+    expect(offeredResetEmail()).toBe("");
+    expect(window.sessionStorage.getItem("sarati.password-reset")).toBeNull();
+
+    leftBehind();
+    forgetDeletedSession();
+    expect(offeredResetEmail()).toBe("");
+    expect(window.sessionStorage.getItem("sarati.password-reset")).toBeNull();
   });
 
   it("keeps the session, and says so, when the service did not confirm it ended", async () => {

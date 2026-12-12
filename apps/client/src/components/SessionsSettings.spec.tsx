@@ -50,7 +50,7 @@ beforeEach(() => {
   listSessions.mockResolvedValue([HERE, PHONE]);
   endSession.mockResolvedValue();
   endOtherSessions.mockResolvedValue({ revoked: 1 });
-  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false, email_delivery: false });
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false, email_delivery: false, password_reset: false });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     sign_in: { password: true, sso: null },

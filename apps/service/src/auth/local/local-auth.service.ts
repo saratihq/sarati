@@ -13,16 +13,22 @@ import { deliverableAddress, heldAddress } from '../../mail/recipient';
 import { accountExistsMail, type WaysIn } from '../../mail/templates/account-exists';
 import { signUpCodeMail } from '../../mail/templates/sign-up-code';
 import { OrgManagementService } from '../../orgs/org-management.service';
-import { type ChallengeSend, EmailChallenges, tooManyCodes } from '../email-challenges';
-import { RESEND_AFTER_MS } from '../limits';
+import { breachRecheckDue } from '../credentials';
+import {
+  type ChallengeSend,
+  EmailChallenges,
+  type PendingCode,
+  pendingOf,
+  tooManyCodes,
+} from '../email-challenges';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
 import { type Admission, AdmissionService } from './admission.service';
-import { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password';
-
-/** A password never verified against a real hash still costs time, so login cannot be an account oracle. */
-const DUMMY_HASH =
-  'scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+import { BreachedPasswords } from './breached-passwords';
+import { assertNewPassword } from './new-password';
+import { hashPassword } from './password';
+import { ResetCodes } from './reset-codes';
+import { SignInFailures } from './sign-in-failures';
 
 /** A sign-in's answer: a new session's access token, and its refresh cookie the response sets. */
 export type SessionGrant = IssuedSession & {
@@ -30,18 +36,6 @@ export type SessionGrant = IssuedSession & {
   /** The org an invite carried through sign-in just joined, so the client can open it. */
   joined_org_id?: string;
 };
-
-/** A sign-up waiting for the code emailed to its address — the same answer whether or not that address already has an account. */
-export interface PendingSignUp {
-  /** The challenge its code answers. */
-  challenge_id: string;
-  /** Seconds until it may be sent again. */
-  resend_after: number;
-  /** Seconds the code just sent works for. */
-  expires_in: number;
-  /** How many more times it may be sent. */
-  resends_left: number;
-}
 
 /** The pages the sign-in screen links to; a key is present only when its setting is. */
 export interface SignInLinks {
@@ -64,15 +58,6 @@ function emailTaken(): DomainError {
   });
 }
 
-function pendingOf(send: ChallengeSend): PendingSignUp {
-  return {
-    challenge_id: send.id,
-    resend_after: RESEND_AFTER_MS / 1000,
-    expires_in: send.expiresInS,
-    resends_left: send.sendsLeft,
-  };
-}
-
 /** Email + password for self-host: a bootstrap-or-invite sign-up, its address proven by an emailed code when the instance sends mail, then signed sessions. */
 @Injectable()
 export class LocalAuthService {
@@ -85,6 +70,9 @@ export class LocalAuthService {
     private readonly admission: AdmissionService,
     private readonly sessions: SessionStore,
     private readonly challenges: EmailChallenges,
+    private readonly breached: BreachedPasswords,
+    private readonly failures: SignInFailures,
+    private readonly resetCodes: ResetCodes,
     private readonly mailer: Mailer,
     private readonly dispatcher: MailDispatcher,
   ) {}
@@ -126,10 +114,10 @@ export class LocalAuthService {
     name?: string;
     inviteToken?: string;
     meta: SessionMeta;
-  }): Promise<SessionGrant | PendingSignUp> {
+  }): Promise<SessionGrant | PendingCode> {
     this.assertEnabled();
     const email = deliverableAddress(input.email);
-    this.assertPasswordUsable(input.password);
+    assertNewPassword(input.password, this.breached);
     const hashedPassword = await hashPassword(input.password);
     const name = cleanName(input.name ?? '') || null;
     const inviteToken = input.inviteToken?.trim() || null;
@@ -146,7 +134,9 @@ export class LocalAuthService {
         const send = await this.challenges.issue(em, {
           purpose: 'sign_up',
           email,
-          held: await this.admission.addressHeld(em, email),
+          network: input.meta.network,
+          userId: null,
+          withCode: !(await this.admission.addressHeld(em, email)),
           inviteToken,
           signUp: { name: name ?? '', hashedPassword },
         });
@@ -178,7 +168,7 @@ export class LocalAuthService {
   }
 
   /** Email a sign-up's code again, the one before it dead, while the one admission rule still admits it. */
-  async resend(challengeId: string): Promise<PendingSignUp> {
+  async resend(challengeId: string): Promise<PendingCode> {
     this.assertEnabled();
     const challenge = await this.challenges.waiting(challengeId, 'sign_up');
     const send = await this.admission.admitting(async (em) => {
@@ -193,22 +183,27 @@ export class LocalAuthService {
     return pendingOf(send);
   }
 
+  /** Sign in with a password, unless its address's password sign-in is paused, or the password turns out breached, which opens no session. */
   async login(email: string, password: string, meta: SessionMeta): Promise<SessionGrant> {
     this.assertEnabled();
     const user = await this.dataSource.manager
       .createQueryBuilder(UserEntity, 'u')
       .where('lower(u.email) = :email AND u.email_verified', { email: heldAddress(email) })
       .getOne();
-    // Hash even when the account is unknown, so the response time reveals nothing.
-    const ok = await verifyPassword(password, user?.hashedPassword ?? DUMMY_HASH);
+    const proven = await this.failures.check(email, password, user);
+    if (proven && user && breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
     const opened =
-      user && ok
+      proven && user
         ? await this.sessions.open(user.id, { method: 'password' }, meta, user.hashedPassword)
         : null;
     if (!user || !opened) {
-      throw new DomainError('That email and password do not match an account.', 401, {
-        code: 'invalid_credentials',
-      });
+      throw new DomainError(
+        'That email and password do not match an account, or password sign-in is paused after too many tries.',
+        401,
+        {
+          code: 'invalid_credentials',
+        },
+      );
     }
     return grantSession(opened, user, null);
   }
@@ -276,16 +271,6 @@ export class LocalAuthService {
       throw new DomainError('This instance signs in through its identity provider.', 404, {
         code: 'local_auth_disabled',
       });
-    }
-  }
-
-  private assertPasswordUsable(password: string): void {
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      throw new DomainError(
-        `Use at least ${MIN_PASSWORD_LENGTH} characters — length matters more than symbols.`,
-        400,
-        { code: 'password_too_short' },
-      );
     }
   }
 }

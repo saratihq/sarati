@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as api from "@/api/client";
 import LocalAuthGate, { type LocalAuthVariant } from "@/components/LocalAuthGate";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 const router = { replace: vi.fn(), push: vi.fn() };
@@ -18,7 +19,7 @@ const statusHook = vi.mocked(useLocalAuthStatus);
 
 function offer(status: Partial<api.LocalAuthStatus>) {
   statusHook.mockReturnValue({
-    status: { enabled: false, awaiting_bootstrap: false, oidc: false, email_delivery: false, ...status },
+    status: { enabled: false, awaiting_bootstrap: false, oidc: false, email_delivery: false, password_reset: false, ...status },
     error: null,
     retry: vi.fn(),
   });
@@ -111,14 +112,61 @@ describe("LocalAuthGate: single sign-on", () => {
     expect(screen.getByRole("heading", { name: "Reset it at your identity provider" })).toBeInTheDocument();
   });
 
-  it("tells a password account that an owner resets it, since no reset link is emailed yet", () => {
+  it("tells a password account on an instance that sends no mail that an owner resets it", () => {
     offer({ enabled: true });
     render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
     expect(
-      screen.getByText(
-        "Sarati can't email you a reset link yet, so an owner of this instance has to set a new password for you.",
-      ),
+      screen.getByText("Sarati can't email you a code here, so ask an owner of this Sarati to set a new password for you."),
     ).toBeInTheDocument();
+  });
+
+  it("asks for the address to email a reset code to where one can be sent, as the one primary action", () => {
+    offer({ enabled: true, password_reset: true });
+    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Send code");
+    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/login");
+  });
+
+  it("keeps the reset open to a browser still signed in, as for an address whose sign-in is paused, and sends it on from sign-in", () => {
+    writeLocalSession("token", new Date(Date.now() + 3_600_000).toISOString());
+    try {
+      offer({ enabled: true, password_reset: true });
+      const { unmount } = render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+      expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
+      expect(router.replace).not.toHaveBeenCalled();
+      unmount();
+
+      render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+      expect(router.replace).toHaveBeenCalledWith("/");
+    } finally {
+      clearLocalSession();
+    }
+  });
+
+  it("offers Forgot password? beside the password only where a reset can be emailed", () => {
+    offer({ enabled: true });
+    const { unmount } = render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
+    unmount();
+    offer({ enabled: true, password_reset: true });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(screen.getByRole("link", { name: "Forgot password?" })).toHaveAttribute("href", "/forgot-password");
+  });
+
+  it("tabs from the email straight to the password, with Forgot password? after it", async () => {
+    offer({ enabled: true, password_reset: true });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    const user = userEvent.setup();
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    await user.tab();
+    expect(screen.getByLabelText("Password")).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Show password" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("link", { name: "Forgot password?" })).toHaveFocus();
   });
 });
 

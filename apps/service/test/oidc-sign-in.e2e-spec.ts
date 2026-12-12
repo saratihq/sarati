@@ -235,6 +235,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         awaiting_bootstrap: true,
         oidc: true,
         email_delivery: false,
+        password_reset: false,
       });
     });
 

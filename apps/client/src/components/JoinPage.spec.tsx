@@ -32,7 +32,7 @@ const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
 
 function offer(enabled: boolean, oidc: boolean, links: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> = {}) {
   statusHook.mockReturnValue({
-    status: { enabled, awaiting_bootstrap: false, oidc, email_delivery: false, ...links },
+    status: { enabled, awaiting_bootstrap: false, oidc, email_delivery: false, password_reset: false, ...links },
     error: null,
     retry: vi.fn(),
   });

@@ -6,6 +6,9 @@ import { AUTH_ERROR_CODES } from './auth-error-codes';
 const DOOR = [
   'auth/local/local-auth.service.ts',
   'auth/local/admission.service.ts',
+  'auth/local/new-password.ts',
+  'auth/local/passwords.service.ts',
+  'auth/local/reset-codes.ts',
   'auth/email-challenges.ts',
   'mail/recipient.ts',
 ];

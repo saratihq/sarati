@@ -7,6 +7,7 @@ import { Client } from 'pg';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const M055 = readFileSync(join(__dirname, '..', 'db', 'migrations', '055_email_challenges.sql'), 'utf8');
+const M056 = readFileSync(join(__dirname, '..', 'db', 'migrations', '056_password_protection.sql'), 'utf8');
 
 const COLUMNS = `SELECT column_name, data_type, character_maximum_length, is_nullable, column_default, generation_expression
                    FROM information_schema.columns WHERE table_name = 'email_challenges' ORDER BY column_name`;
@@ -36,12 +37,15 @@ describe('migration 055: a table of emailed-code challenges (scratch DB)', () =>
     await Promise.all([upgraded.end(), fresh.end(), earlier.end()]);
   });
 
-  it('builds what a fresh database has, and run again changes nothing', async () => {
+  it('builds what a fresh database has once 056 adds its column, and run again changes nothing', async () => {
     await upgraded.query(M055);
     await upgraded.query(M055);
+    expect((await upgraded.query(COLUMNS)).rows).toHaveLength(17);
+    await upgraded.query(M056);
+    await upgraded.query(M056);
 
     expect((await upgraded.query(COLUMNS)).rows).toEqual((await fresh.query(COLUMNS)).rows);
-    expect((await upgraded.query(COLUMNS)).rows).toHaveLength(17);
+    expect((await upgraded.query(COLUMNS)).rows).toHaveLength(18);
     expect((await upgraded.query(CONSTRAINTS)).rows).toEqual((await fresh.query(CONSTRAINTS)).rows);
     expect((await upgraded.query(INDEXES)).rows).toEqual((await fresh.query(INDEXES)).rows);
   });

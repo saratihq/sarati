@@ -71,7 +71,7 @@ beforeEach(() => {
   completeOidcSignIn.mockResolvedValue(GRANT);
   completeOidcLink.mockResolvedValue({ connected: true, email: "a@idp.example" });
   completeOidcReverify.mockResolvedValue();
-  getLocalAuthStatus.mockResolvedValue({ enabled: false, awaiting_bootstrap: false, oidc: true, email_delivery: false });
+  getLocalAuthStatus.mockResolvedValue({ enabled: false, awaiting_bootstrap: false, oidc: true, email_delivery: false, password_reset: false });
   beginOidcFlow.mockResolvedValue();
   api.setActiveOrgId(null);
 });
@@ -276,7 +276,7 @@ describe("OidcCallback: the service refused", () => {
   });
 
   it("sends an existing account to its password when this instance has passwords on", async () => {
-    getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false });
+    getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false, password_reset: false });
     completeOidcSignIn.mockRejectedValue(new api.ApiError("x", 409, "oidc_account_exists"));
     arrive("?code=c-1&state=st-1", signIn());
     render(<OidcCallback />);
@@ -287,7 +287,7 @@ describe("OidcCallback: the service refused", () => {
   });
 
   it("brings an invitee who signs in with their password back to the invite", async () => {
-    getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false });
+    getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false, password_reset: false });
     completeOidcSignIn.mockRejectedValue(new api.ApiError("x", 409, "oidc_account_exists"));
     arrive("?code=c-1&state=st-1", signIn({ return_to: "/join/inv-1", invite_token: "inv-1" }));
     render(<OidcCallback />);

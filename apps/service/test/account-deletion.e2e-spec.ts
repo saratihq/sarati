@@ -399,6 +399,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
 
   it('6: refuses a session, an API key, an MCP call, a password sign-in, set-password and link-sso from the moment the mark commits', async () => {
     const p = await person('doors');
+    await db.query(`UPDATE users SET password_checked_at = now() WHERE id = $1`, [p.id]);
     const key = await insertApiKey(db, p.id, p.personalOrg);
     await as(p, http().get('/api/auth/me')).expect(200);
     await as(key, http().get('/api/auth/me')).expect(200);
@@ -421,8 +422,10 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     });
     expect(linkSso.code).not.toBe(0);
     expect(linkSso.out).toMatch(/deleted/i);
-    const { rows } = await db.query(`SELECT hashed_password FROM users WHERE id = $1`, [p.id]);
-    expect(rows).toEqual([{ hashed_password: null }]);
+    const { rows } = await db.query(`SELECT hashed_password, password_checked_at FROM users WHERE id = $1`, [
+      p.id,
+    ]);
+    expect(rows).toEqual([{ hashed_password: null, password_checked_at: null }]);
     await deletion().finish(p.id);
   });
 

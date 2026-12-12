@@ -41,7 +41,9 @@ describe('the account-exists email', () => {
     expect(mail.text).toContain(
       'Sign in and open the invite: https://sarati.example.com/login?redirect_url=%2Fjoin%2Fa1b2c3',
     );
-    expect(mail.text).toContain('ask an owner of this Sarati to set a new one for you');
+    expect(mail.text).toContain(
+      'If you have forgotten your password, reset it with a code sent here: https://sarati.example.com/forgot-password',
+    );
     expect(mail.text).not.toMatch(/\d{6}/);
   });
 

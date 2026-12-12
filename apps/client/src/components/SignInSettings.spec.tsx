@@ -29,6 +29,7 @@ function account(signIn: api.SignInMethods, passwordsOn = true) {
     awaiting_bootstrap: false,
     oidc: signIn.sso !== null,
     email_delivery: false,
+    password_reset: false,
   });
 }
 
@@ -45,6 +46,17 @@ describe("SignInSettings", () => {
     await waitFor(() => expect(getLocalAuthStatus).toHaveBeenCalled());
     await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(authMe).not.toHaveBeenCalled();
+  });
+
+  it("reads how the account signs in again at a new version, without blanking the row", async () => {
+    account({ password: false, sso: { connected: true, email: "a@example.com" } });
+    const { rerender } = render(<SignInSettings version={0} />);
+    expect(await screen.findByText("It's the only way into your account.")).toBeInTheDocument();
+
+    account({ password: true, sso: { connected: true, email: "a@example.com" } });
+    rerender(<SignInSettings version={1} />);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText("It's the only way into your account.")).not.toBeInTheDocument());
   });
 
   it("holds the row's place while it loads on an instance with single sign-on", async () => {
@@ -116,12 +128,14 @@ describe("SignInSettings", () => {
     expect(screen.getByRole("button", { name: "Disconnect" })).toBeDisabled();
   });
 
-  it("shows a load failure with a retry instead of hiding the row", async () => {
+  it("says in its own row that it couldn't load, with a retry, instead of hiding the row", async () => {
     account({ password: true, sso: { connected: false, email: null } });
-    authMe.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    authMe.mockRejectedValueOnce(new api.ApiError("Service Unavailable", 503));
     render(<SignInSettings />);
 
-    expect(await screen.findByText("Can't reach the Sarati server.")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your single sign-on settings");
+    expect(screen.getByText("Single sign-on")).toBeInTheDocument();
+    expect(screen.queryByText("Service Unavailable")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Connect" })).toBeInTheDocument();
   });

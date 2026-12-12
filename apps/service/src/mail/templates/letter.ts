@@ -32,6 +32,13 @@ export function supplied(text: string): string {
     .slice(0, MAX_SUPPLIED_LENGTH);
 }
 
+/** How long a code works for, in words, rounded down so it never promises more time than the code has. */
+export function lifetime(seconds: number): string {
+  const minutes = Math.floor(seconds / 60);
+  if (minutes > 1) return `${minutes} minutes`;
+  return minutes === 1 ? '1 minute' : 'less than a minute';
+}
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, '&amp;')

@@ -5,26 +5,19 @@ import type * as api from "@/api/client";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { LocalAuthForm, NO_FIELDS, type AuthFields } from "@/components/LocalAuthForm";
 import { SignInTerms } from "@/components/SignInTerms";
-import { SignUpCodeStep, pendingFrom, type EndedSignUp, type PendingCode } from "@/components/SignUpCodeStep";
+import { pendingFrom, restoredPending, type PendingCode } from "@/components/EmailedCode";
+import { keepReset, ResetCodeStep, resumableReset, SentTo } from "@/components/PasswordReset";
+import { SignUpCodeStep } from "@/components/SignUpCodeStep";
 import { SsoButton } from "@/components/SsoButton";
 
 const PENDING_KEY = "sarati.sign-up-code";
+const BREACHED_KEY = "sarati.breached-reset";
 
 /** A sign-up waiting for its code as the tab keeps it, with the name it was made under. */
 interface StoredSignUp {
   pending: PendingCode;
   name: string;
 }
-
-const isEnded = (value: unknown): value is EndedSignUp => {
-  const ended = value as Partial<EndedSignUp> | null;
-  return (
-    typeof ended?.title === "string" &&
-    typeof ended.body === "string" &&
-    typeof ended.action === "string" &&
-    (ended.startAt === null || typeof ended.startAt === "number")
-  );
-};
 
 /** The sign-up this tab is confirming, kept across a reload — never the password — when it carries the same invite, ended or not. */
 function storedSignUp(inviteToken: string | undefined): StoredSignUp | null {
@@ -34,13 +27,8 @@ function storedSignUp(inviteToken: string | undefined): StoredSignUp | null {
       | (Partial<PendingCode> & { inviteToken?: string | null; name?: string })
       | null;
     if (!stored || stored.inviteToken !== (inviteToken ?? null)) return null;
-    const { challengeId, email, resendAt, resendsLeft, expiresAt, ended } = stored;
-    if (typeof challengeId !== "string" || typeof email !== "string") return null;
-    if (typeof resendAt !== "number" || typeof resendsLeft !== "number" || typeof expiresAt !== "number") return null;
-    return {
-      pending: { challengeId, email, resendAt, resendsLeft, expiresAt, ...(isEnded(ended) ? { ended } : {}) },
-      name: typeof stored.name === "string" ? stored.name : "",
-    };
+    const pending = restoredPending(stored);
+    return pending && { pending, name: typeof stored.name === "string" ? stored.name : "" };
   } catch {
     return null;
   }
@@ -56,6 +44,10 @@ function keepSignUp(kept: StoredSignUp | null, inviteToken: string | undefined):
     window.sessionStorage.removeItem(PENDING_KEY);
   }
 }
+
+/** `/forgot-password`, coming back to `returnTo` once the reset signs in. */
+const resetHrefFor = (returnTo: string): string =>
+  returnTo === "/" ? "/forgot-password" : `/forgot-password?redirect_url=${encodeURIComponent(returnTo)}`;
 
 function OrDivider() {
   return (
@@ -80,7 +72,7 @@ export interface AuthScreenProps {
   title: string;
   subtitle: ReactNode;
   submitLabel: string;
-  status: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url">;
+  status: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> & Partial<Pick<api.LocalAuthStatus, "password_reset">>;
   /** The invite every door carries, if any. */
   inviteToken?: string;
   /** Where single sign-on comes back to. */
@@ -99,6 +91,11 @@ export function AuthScreen(props: AuthScreenProps) {
     restored ? { name: restored.name, email: restored.pending.email, password: "" } : NO_FIELDS,
   );
   const [pending, setPending] = useState<PendingCode | null>(restored?.pending ?? null);
+  const [breached, setBreached] = useState<PendingCode | null>(() => (kind === "signin" ? resumableReset(BREACHED_KEY) : null));
+  const breachedNow = (next: PendingCode | null) => {
+    keepReset(next, BREACHED_KEY);
+    setBreached(next);
+  };
 
   const pendingNow = (next: PendingCode | null) => {
     keepSignUp(next && { pending: next, name: fields.name }, inviteToken);
@@ -108,6 +105,31 @@ export function AuthScreen(props: AuthScreenProps) {
     keepSignUp(null, inviteToken);
     await props.onSignedIn(grant);
   };
+
+  if (breached) {
+    return (
+      <AuthShell title="Choose a new password">
+        <ResetCodeStep
+          pending={breached}
+          onPendingChange={breachedNow}
+          onSignedIn={async (grant) => {
+            keepReset(null, BREACHED_KEY);
+            await props.onSignedIn(grant);
+          }}
+          onBack={() => breachedNow(null)}
+          backLabel="Back to sign in"
+          title="Choose a new password"
+          subtitle={
+            <SentTo
+              lead="That password appears in known data breaches, so it can't sign in any more. We sent a code to"
+              email={breached.email}
+              tail="Enter it with a new password."
+            />
+          }
+        />
+      </AuthShell>
+    );
+  }
 
   if (pending) {
     return (
@@ -140,6 +162,11 @@ export function AuthScreen(props: AuthScreenProps) {
           onPending={(answer, email) => {
             setFields({ ...fields, password: "" });
             pendingNow(pendingFrom(answer, email));
+          }}
+          resetHref={props.status.password_reset ? resetHrefFor(props.returnTo) : undefined}
+          onBreached={(answer, email) => {
+            setFields({ ...fields, password: "" });
+            breachedNow(pendingFrom(answer, email));
           }}
         />
       )}

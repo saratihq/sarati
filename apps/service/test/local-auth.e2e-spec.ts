@@ -47,7 +47,13 @@ describe('local email + password auth (e2e, isolated DB)', () => {
 
   it('reports that a fresh instance is waiting for its first account', async () => {
     const res = await http().get('/api/auth/local/status').expect(200);
-    expect(res.body).toEqual({ enabled: true, awaiting_bootstrap: true, oidc: false, email_delivery: false });
+    expect(res.body).toEqual({
+      enabled: true,
+      awaiting_bootstrap: true,
+      oidc: false,
+      email_delivery: false,
+      password_reset: false,
+    });
   });
 
   it('creates the first account and returns a session that works immediately', async () => {
@@ -118,6 +124,20 @@ describe('local email + password auth (e2e, isolated DB)', () => {
       .send({ email: 'short@example.com', password: 'short' })
       .expect(400);
     expect(res.body.code).toBe('password_too_short');
+  });
+
+  it('marks a throttled answer no-store, as every answer of a password route is', async () => {
+    const answers = [];
+    for (let i = 0; i < 6; i++) {
+      answers.push(await http().post('/api/auth/local/password-reset').send({ email: 'nobody@example.com' }));
+    }
+    const throttled = answers.at(-1)!;
+    expect({
+      status: throttled.status,
+      cache: throttled.headers['cache-control'],
+      wait: Number(throttled.headers['retry-after']),
+    }).toEqual({ status: 429, cache: 'no-store', wait: expect.any(Number) });
+    expect(answers.slice(0, 5).map((res) => res.headers['cache-control'])).toEqual(Array(5).fill('no-store'));
   });
 
   it('lets an invited teammate register, and lands them in the inviting org', async () => {

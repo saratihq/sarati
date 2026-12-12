@@ -2,11 +2,22 @@ import type { Sql } from '../../database/sql-port';
 
 /** Why a session ended, as its row records it (persisted). */
 export type RevokeReason =
-  'signed_out' | 'revoked' | 'others_revoked' | 'password_changed' | 'refresh_reuse' | 'operator';
+  | 'signed_out'
+  | 'revoked'
+  | 'others_revoked'
+  | 'password_changed'
+  | 'password_reset'
+  | 'refresh_reuse'
+  | 'operator';
 
 /** SQL true while the session row `alias` can still be used. */
 export function liveSessionSql(alias: string): string {
   return `${alias}.revoked_at IS NULL AND ${alias}.expires_at > now()`;
+}
+
+/** SQL true while `sessionSql` names a live session of the account `userSql`. */
+export function liveSessionOfSql(userSql: string, sessionSql: string): string {
+  return `EXISTS (SELECT 1 FROM auth_sessions ls WHERE ls.id = ${sessionSql} AND ls.user_id = ${userSql} AND ${liveSessionSql('ls')})`;
 }
 
 /** End every live session of `userId` but `exceptSessionId`, in the caller's transaction; how many it ended. */

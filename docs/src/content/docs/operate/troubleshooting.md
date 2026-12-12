@@ -775,6 +775,40 @@ hours: the log says `A sign-up through invite <id> was not emailed: …`, with t
 [An invite says it couldn't be emailed](#an-invite-says-it-couldnt-be-emailed). Without
 [email](/operate/configuration/#email) no code is asked for at all.
 
+## A reset code never arrives
+
+The screen asks for the code either way, so it never says whether the address has an account. The
+service log names the reset by its challenge id, never the address:
+
+- **`Emailed password_reset_code <id>`**: the code was sent. Nothing in the inbox means spam, or the
+  provider is holding it; its logs show it by the `Message-ID` or Resend id.
+- **`Emailed reset_use_provider <id>`**: the account signs in only through your identity provider,
+  so it was told to sign in there instead of sent a code.
+- **`Could not email password_reset_code <id>: …`** or **`Gave up emailing … after 3 tries`**: the
+  same reasons as a sign-up code — [A sign-up code never arrives](#a-sign-up-code-never-arrives).
+- **No line at all**: no account has that address, or its address was never confirmed. Nothing is
+  sent to either. Check the spelling, or set a password from the server
+  ([how](/operate/users/#setting-a-password-from-the-server)).
+
+The limits are a sign-up's: past 3 codes in an hour or 10 in a day for one address from one network,
+or 10 in an hour or 30 in a day from every network together, the screen says when to try again. So
+are 30 wrong tries a day from every network together: someone on three networks can spend them, and
+then no code is sent to the address for up to a day — set a password from the server meanwhile.
+On an instance without [email](/operate/configuration/#email),
+**Forgot password?** isn't offered and an owner sets the password from the server.
+
+## Sign-in says the email and password don't match, but they do
+
+Ten wrong passwords for one address within an hour, under any spelling of its domain, pause password
+sign-in there for an hour, and the screen then reads the same as a wrong password, so a pause can't be told from a missing
+account. An account with a password is emailed when it happens — the log says
+`Emailed sign_in_paused <user id>`.
+A [reset](/operate/users/#resetting-a-password) or `sarati-set-password` lifts the pause at once;
+devices already signed in and single sign-on keep working meanwhile.
+
+A password found in a data breach is refused with its own message instead: the person is emailed a
+code to choose a new one, or, without email, an owner sets one from the server.
+
 ## A setting is not taking effect
 
 ```bash

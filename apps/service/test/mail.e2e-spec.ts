@@ -272,9 +272,9 @@ describe('invite mail (e2e)', () => {
       unsetBootVars();
     });
 
-    it('tells the client the instance sends mail', async () => {
+    it('tells the client the instance sends mail, so a forgotten password can be reset', async () => {
       const res = await request(app.getHttpServer()).get('/api/auth/local/status').expect(200);
-      expect(res.body.email_delivery).toBe(true);
+      expect(res.body).toMatchObject({ email_delivery: true, password_reset: true });
     });
 
     it('emails an invite to its address, signed in to the mail server, and the invitee joins through its link', async () => {

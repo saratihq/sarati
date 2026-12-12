@@ -3,12 +3,15 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
+import { offeredResetEmail } from "@/lib/resetEmail";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   localRegister: vi.fn(),
   verifySignUp: vi.fn(),
   resendSignUpCode: vi.fn(),
+  localLogin: vi.fn(),
+  completePasswordReset: vi.fn(),
 }));
 
 const register = vi.mocked(api.localRegister);
@@ -399,6 +402,24 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(screen.getByLabelText("Name")).toHaveAttribute("maxlength", "80");
   });
 
+  it("marks a refused new password on its field, and stops calling it long enough", async () => {
+    register.mockRejectedValueOnce(new api.ApiError("breached", 400, "password_breached", { code: "password_breached" }));
+    renderJoin();
+    expect(screen.getByLabelText("Password")).not.toHaveAttribute("maxlength");
+    await signUp();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Choose a different password");
+    expect(screen.getByLabelText("Password")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.queryByText("Long enough.")).not.toBeInTheDocument();
+
+    register.mockRejectedValueOnce(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" }));
+    await user.click(screen.getByRole("button", { name: "Create account & join" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This sign-up isn't open");
+    expect(screen.getByLabelText("Password")).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByText("Long enough.")).toBeInTheDocument();
+  });
+
   it("names the throttler's wait when it gives one, and sends an existing address to sign in", async () => {
     register.mockRejectedValueOnce(new api.ApiError("Rate limit exceeded.", 429, undefined, {}, 42));
     renderJoin();
@@ -412,5 +433,165 @@ describe("AuthScreen: confirming a sign-up's address", () => {
       "href",
       "/login?redirect_url=%2Fjoin%2Finv-1",
     );
+  });
+});
+
+describe("AuthScreen: a sign-in whose password turned out breached", () => {
+  const login = vi.mocked(api.localLogin);
+  const completeReset = vi.mocked(api.completePasswordReset);
+
+  function renderSignIn(status: AuthScreenProps["status"] = { password_reset: true }, returnTo = "/") {
+    const onSignedIn = vi.fn();
+    const view = render(
+      <AuthScreen
+        password
+        sso={false}
+        kind="signin"
+        documentTitle="Sign in"
+        title="Welcome back"
+        subtitle="Sign in."
+        submitLabel="Sign in"
+        status={status}
+        returnTo={returnTo}
+        signInHref="/login"
+        onSignedIn={onSignedIn}
+      />,
+    );
+    return { onSignedIn, view };
+  }
+
+  async function signIn() {
+    await user.type(screen.getByLabelText("Email"), "pat@example.com");
+    await user.type(screen.getByLabelText("Password"), "password1234");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  it("goes straight to choosing a new password with the code it emailed, and signs in with it", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }),
+    );
+    completeReset.mockResolvedValue(GRANT);
+    const { onSignedIn } = renderSignIn();
+    await signIn();
+
+    const heading = await screen.findByRole("heading", { name: "Choose a new password" });
+    expect(heading).toHaveFocus();
+    expect(heading.parentElement).toHaveTextContent(
+      "That password appears in known data breaches, so it can't sign in any more. We sent a code topat@example.comEnter it with a new password.",
+    );
+    expect(primaries()).toHaveLength(1);
+    await user.click(screen.getByLabelText("Verification code"));
+    await user.keyboard("123456");
+    await user.type(screen.getByLabelText("New password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Reset password" }));
+
+    expect(completeReset).toHaveBeenCalledWith("ch-1", "123456", PASSWORD);
+    expect(onSignedIn).toHaveBeenCalledWith(GRANT);
+  });
+
+  it("goes back to sign in, the password cleared", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }),
+    );
+    renderSignIn();
+    await signIn();
+    await user.click(await screen.findByRole("button", { name: "Back to sign in" }));
+    expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+  });
+
+  it("keeps the step across a reload until it goes back to sign in", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }),
+    );
+    const { unmount } = renderSignIn().view;
+    await signIn();
+    await screen.findByRole("heading", { name: "Choose a new password" });
+    unmount();
+
+    const again = renderSignIn().view;
+    expect(screen.getByRole("heading", { name: "Choose a new password" })).toBeInTheDocument();
+    expect(screen.getByText("pat@example.com")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to sign in" }));
+    again.unmount();
+
+    renderSignIn();
+    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  });
+
+  it("still says the password is breached once no more codes can be sent, naming the wait", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", retry_after_s: 2588 }),
+    );
+    renderSignIn();
+    await signIn();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This password can't sign in any more");
+    expect(alert).toHaveTextContent(
+      "It appears in known data breaches. No more codes can be emailed to you for now, so try again in 44 minutes to choose a new one.",
+    );
+  });
+
+  it("says an owner sets a new password where no code could be emailed", async () => {
+    login.mockRejectedValue(new api.ApiError("breached", 403, "password_breached", { code: "password_breached" }));
+    renderSignIn({});
+    await signIn();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This password can't sign in any more");
+    expect(alert).toHaveTextContent("Ask an owner of this Sarati to set a new password for you.");
+  });
+
+  it("links Forgot password? back to where the sign-in was going, carrying the address typed in this tab only", async () => {
+    renderSignIn({ password_reset: true }, "/join/inv-1");
+    const forgot = screen.getByRole("link", { name: "Forgot password?" });
+    expect(forgot).toHaveAttribute("href", "/forgot-password?redirect_url=%2Fjoin%2Finv-1");
+    await user.type(screen.getByLabelText("Email"), " pat@example.com ");
+    forgot.addEventListener("click", (e) => e.preventDefault());
+    await user.click(forgot);
+    expect(offeredResetEmail()).toBe("pat@example.com");
+    expect(forgot.getAttribute("href")).not.toContain("pat");
+  });
+
+  it("offers only the way back to sign in once this instance can't email a reset any more", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }),
+    );
+    completeReset.mockRejectedValue(
+      new api.ApiError("off", 404, "password_reset_unavailable", { code: "password_reset_unavailable" }),
+    );
+    renderSignIn();
+    await signIn();
+    await user.click(await screen.findByLabelText("Verification code"));
+    await user.keyboard("123456");
+    await user.type(screen.getByLabelText("New password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Reset password" }));
+
+    expect(await screen.findByRole("heading", { name: "Password reset isn't available" })).toHaveFocus();
+    expect(primaries()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /Start again|Use a different email/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to sign in" }));
+    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  });
+
+  it("signs in afresh after a reload once its reset ended because none could be emailed, forgetting that reset", async () => {
+    login.mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }),
+    );
+    completeReset.mockRejectedValue(
+      new api.ApiError("off", 404, "password_reset_unavailable", { code: "password_reset_unavailable" }),
+    );
+    const { unmount } = renderSignIn().view;
+    await signIn();
+    await user.click(await screen.findByLabelText("Verification code"));
+    await user.keyboard("123456");
+    await user.type(screen.getByLabelText("New password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Reset password" }));
+    await screen.findByRole("heading", { name: "Password reset isn't available" });
+    unmount();
+
+    renderSignIn();
+    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveValue("");
+    expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
   });
 });

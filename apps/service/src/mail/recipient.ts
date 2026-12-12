@@ -57,6 +57,12 @@ export function heldAddress(raw: string): string {
   return parsed ? held(parsed) : raw.trim().toLowerCase();
 }
 
+/** The mailbox of the address an account holds `raw` under, as a sign-in finds it by {@link heldAddress}, so every spelling that finds one account names one mailbox: {@link mailboxOf} that held spelling, or the spelling itself when mail cannot be delivered to it. */
+export function heldMailboxOf(raw: string): string {
+  const address = heldAddress(raw);
+  return mailboxOf(address) ?? address;
+}
+
 /** {@link heldAddress} of `raw` once mail can be delivered to it and its domain is written as its mailbox's ASCII or Unicode form, letter case apart, so no hidden or look-alike character names the mailbox; else null. */
 export function acceptedAddress(raw: string): string | null {
   const parsed = parse(raw);

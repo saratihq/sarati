@@ -6,7 +6,15 @@ import { parseRecipient } from './recipient';
 import type { MailContent } from './templates/letter';
 
 /** What a message is for, which every log line about it names beside its row id. */
-export type MailPurpose = 'invite' | 'test' | 'sign_up_code' | 'account_exists';
+export type MailPurpose =
+  | 'invite'
+  | 'test'
+  | 'sign_up_code'
+  | 'account_exists'
+  | 'password_reset_code'
+  | 'reset_use_provider'
+  | 'password_changed'
+  | 'sign_in_paused';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

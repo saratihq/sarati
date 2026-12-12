@@ -1,6 +1,7 @@
 import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
 import { apiBaseUrl, clerkEnabled } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { forgetResets } from "@/lib/resetEmail";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
 const API_BASE = apiBaseUrl + "/api";
@@ -114,8 +115,7 @@ export async function signOut(): Promise<void> {
   if (local) {
     const viaSso = localSessionMethod() === "oidc";
     await endThisSession(local);
-    clearLocalSession();
-    setActiveOrgId(null); // the next account on this browser must not inherit an org it can't read
+    forgetThisAccount();
     window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
     return;
   }
@@ -329,10 +329,16 @@ export function deleteAccount(confirmEmail: string): Promise<void> {
   return request("/account/deletion", { method: "POST", body: JSON.stringify({ confirm_email: confirmEmail }) });
 }
 
-/** Ends this browser's session after its account is deleted, without the sign-in redirect. */
-export function forgetDeletedSession(): void {
+// The next account on this browser must inherit neither an org it can't read nor an address this one began a reset for.
+function forgetThisAccount(): void {
   clearLocalSession();
   setActiveOrgId(null);
+  forgetResets();
+}
+
+/** Ends this browser's session after its account is deleted, without the sign-in redirect. */
+export function forgetDeletedSession(): void {
+  forgetThisAccount();
 }
 
 // ─── Local email + password auth ───
@@ -340,6 +346,9 @@ export function forgetDeletedSession(): void {
 
 /** Mirrors the service's minimum, so the form can refuse a short password before submitting. */
 export const MIN_PASSWORD_LENGTH = 12;
+
+/** Mirrors the service's maximum, so the form can refuse a long password before submitting. */
+export const MAX_PASSWORD_LENGTH = 200;
 
 export interface LocalAuthStatus {
   /** This instance offers email + password sign-in at all. */
@@ -350,6 +359,8 @@ export interface LocalAuthStatus {
   oidc: boolean;
   /** This instance sends email, so an invite is emailed to the person it names and a sign-up through one confirms its address with an emailed code. */
   email_delivery: boolean;
+  /** A forgotten password can be reset by a code emailed to the account: passwords are on and the instance sends mail. */
+  password_reset: boolean;
   /** The instance's terms of use, present only when it links one. */
   terms_url?: string;
   /** The instance's privacy policy, present only when it links one. */
@@ -385,7 +396,7 @@ export async function localLogin(email: string, password: string): Promise<Local
   );
 }
 
-/** A sign-up waiting for the 6-digit code emailed to its address — the same answer whether or not the address has an account. */
+/** A sign-up or reset waiting for the 6-digit code emailed to its address — the same answer whether or not the address has an account. */
 export interface PendingSignUp {
   challenge_id: string;
   /** Seconds until the code may be sent again. */
@@ -432,6 +443,44 @@ export async function resendSignUpCode(challengeId: string): Promise<PendingSign
     { method: "POST", body: JSON.stringify({ challenge_id: challengeId }) },
     { redirectOn401: false },
   );
+}
+
+/** Email a reset code to `email`'s account; every address gets the same answer. */
+export async function requestPasswordReset(email: string): Promise<PendingSignUp> {
+  return request(
+    "/auth/local/password-reset",
+    { method: "POST", body: JSON.stringify({ email }) },
+    { redirectOn401: false },
+  );
+}
+
+/** Email a reset's code again; the one before it stops working. */
+export async function resendPasswordReset(challengeId: string): Promise<PendingSignUp> {
+  return request(
+    "/auth/local/password-reset/resend",
+    { method: "POST", body: JSON.stringify({ challenge_id: challengeId }) },
+    { redirectOn401: false },
+  );
+}
+
+/** Set the new password a reset's emailed code allows, signing out every other device. Persists the session it opens. */
+export async function completePasswordReset(
+  challengeId: string,
+  code: string,
+  newPassword: string,
+): Promise<LocalSessionGrant> {
+  return persistGrant(
+    await request<LocalSessionGrant>(
+      "/auth/local/password-reset/complete",
+      { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code, new_password: newPassword }) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+/** Change the signed-in account's password with its current one, or add a first one; without a current password the session must have proved who it is recently. */
+export async function changePassword(body: { current_password?: string; new_password: string }): Promise<void> {
+  await request("/account/password", { method: "POST", body: JSON.stringify(body) });
 }
 
 function persistGrant<G extends SessionGrant>(grant: G): G {

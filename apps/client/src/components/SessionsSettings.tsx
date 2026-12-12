@@ -39,8 +39,8 @@ function SkeletonRow() {
   );
 }
 
-/** Settings → Where you're signed in: each device signed in to this account; sign one out, or every other. Hidden for a session this instance did not issue. */
-export default function SessionsSettings() {
+/** Settings → Where you're signed in: each device signed in to this account, read again at each new `version`; sign one out, or every other. Hidden for a session this instance did not issue. */
+export default function SessionsSettings({ version = 0 }: { version?: number }) {
   const [sessions, setSessions] = useState<api.DeviceSession[] | null>(null);
   const [hidden, setHidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,10 +58,10 @@ export default function SessionsSettings() {
   }, []);
 
   useEffect(() => {
-    // Mount data-fetch: load() setStates only after its await, so it is a real effect.
+    // Mount data-fetch, again at each new `version`: load() setStates only after its await, so it is a real effect.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-  }, [load]);
+  }, [load, version]);
 
   const end = async (ending: Ending) => {
     setBusy(ending.kind === "one" ? ending.session.id : "others");

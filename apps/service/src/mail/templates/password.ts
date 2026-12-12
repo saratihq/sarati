@@ -1,0 +1,93 @@
+import { lifetime, render, type MailContent } from './letter';
+
+/** How a password came to change, as its notice explains it. */
+export type PasswordChange = 'reset' | 'change' | 'set';
+
+const base = (frontendUrl: string): string => frontendUrl.replace(/\/+$/, '');
+
+const resetAction = (frontendUrl: string) => ({
+  label: 'Reset your password',
+  url: `${base(frontendUrl)}/forgot-password`,
+});
+
+const CHANGED: Record<PasswordChange, { heading: string; what: string }> = {
+  reset: {
+    heading: 'Your password was reset',
+    what: 'The password for your Sarati account was just reset with a code sent to this address.',
+  },
+  change: {
+    heading: 'Your password was changed',
+    what: "The password for your Sarati account was just changed from the account's settings.",
+  },
+  set: {
+    heading: 'Your account now has a password',
+    what: "A password was just added to your Sarati account from the account's settings, so it can now also sign in with this address and that password.",
+  },
+};
+
+/** The email carrying the code that lets an address choose a new password; the code is never in the subject. */
+export function passwordResetCodeMail(mail: {
+  code: string;
+  validForS: number;
+  frontendUrl: string;
+}): MailContent {
+  return render(
+    {
+      subject: 'Your Sarati code',
+      heading: 'Reset your password',
+      paragraphs: ['Enter this code to choose a new password for your Sarati account.'],
+      code: mail.code,
+      note: `The code works for ${lifetime(mail.validForS)}. If you didn't ask to reset your password, you can ignore this email: your password stays as it is.`,
+    },
+    mail.frontendUrl,
+  );
+}
+
+/** The email answering a reset asked for an account that signs in only through this instance's identity provider, which keeps that the only way in. */
+export function resetUseProviderMail(frontendUrl: string): MailContent {
+  return render(
+    {
+      subject: 'How to sign in to Sarati',
+      heading: 'Sign in with single sign-on',
+      paragraphs: [
+        'Someone, perhaps you, asked to reset the password for the Sarati account with this email address.',
+        "That account signs in through your organization's identity provider and has no password here, so there is nothing to reset. Sign in with single sign-on instead.",
+      ],
+      action: { label: 'Sign in', url: `${base(frontendUrl)}/login` },
+      note: "If you can't sign in there, ask whoever runs your organization's sign-in. If this wasn't you, you can ignore this email: nothing changed.",
+    },
+    frontendUrl,
+  );
+}
+
+/** The email telling an account its password changed, and that every other device it was signed in on was signed out. */
+export function passwordChangedMail(mail: { how: PasswordChange; frontendUrl: string }): MailContent {
+  const { heading, what } = CHANGED[mail.how];
+  return render(
+    {
+      subject: 'Your Sarati password changed',
+      heading,
+      paragraphs: [what, 'Every other device signed in to the account was signed out.'],
+      action: resetAction(mail.frontendUrl),
+      note: "If this was you, there's nothing more to do. If it wasn't, reset your password now: that signs out whoever changed it.",
+    },
+    mail.frontendUrl,
+  );
+}
+
+/** The email telling an account that signing in with its password is paused after too many wrong ones, and how to get in now. */
+export function signInPausedMail(mail: { pausedForS: number; frontendUrl: string }): MailContent {
+  return render(
+    {
+      subject: 'Sign-in to your Sarati account is paused',
+      heading: 'Password sign-in is paused',
+      paragraphs: [
+        `Too many wrong passwords were tried for your Sarati account, so signing in with its password is paused for ${lifetime(mail.pausedForS)}. Devices already signed in stay signed in.`,
+        'To get in now, reset your password with a code sent to this address.',
+      ],
+      action: resetAction(mail.frontendUrl),
+      note: "If this wasn't you, someone may be guessing your password. The pause stops them; resetting your password to a new, long one keeps them out.",
+    },
+    mail.frontendUrl,
+  );
+}

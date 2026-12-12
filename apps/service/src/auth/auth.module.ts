@@ -3,10 +3,13 @@ import { Module } from '@nestjs/common';
 import { AccountsService } from '../accounts/accounts.service';
 import { ApiKeysService } from '../api-keys/api-keys.service';
 import { ApiKeyVerifier } from '../api-keys/api-key.verifier';
+import { MailModule } from '../mail/mail.module';
 import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
 import { ClerkVerifier } from './clerk.verifier';
+import { BreachedPasswords } from './local/breached-passwords';
+import { SignInFailures } from './local/sign-in-failures';
 import { AccountSessionsController } from './sessions/account-sessions.controller';
 import { AuthSweeper } from './sessions/auth-sweeper';
 import { SessionRefreshController } from './sessions/session-refresh.controller';
@@ -17,8 +20,12 @@ import { TOKEN_VERIFIERS } from './token-verifier';
 import { UserProvisioningService } from './user-provisioning.service';
 
 @Module({
+  imports: [MailModule],
   controllers: [AuthController, SessionRefreshController, SessionsController, AccountSessionsController],
   providers: [
+    // Read once at boot: a missing or damaged list stops the service rather than let a password go unchecked.
+    { provide: BreachedPasswords, useFactory: () => BreachedPasswords.load() },
+    SignInFailures,
     AccountsService,
     ClerkVerifier,
     LocalSessionVerifier,
@@ -46,6 +53,8 @@ import { UserProvisioningService } from './user-provisioning.service';
     AuthGuard,
     ScopeEnforcer,
     SessionStore,
+    BreachedPasswords,
+    SignInFailures,
     UserProvisioningService,
     ApiKeysService,
     AccountsService,

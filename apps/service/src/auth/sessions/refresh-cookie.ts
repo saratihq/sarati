@@ -6,6 +6,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request, Response } from 'express';
 import { map, type Observable } from 'rxjs';
 
+import { rateLimitKey } from '../../common/rate-limit-key';
 import type { EnvConfig } from '../../config/env.config';
 import { isIdShape } from '../../database/ids';
 
@@ -155,10 +156,12 @@ export class SessionCookieInterceptor implements NestInterceptor {
   }
 }
 
-/** What a session row records about the browser that holds it. */
+/** What a session row records about the browser that holds it, and the network its request counts against. */
 export interface SessionMeta {
   userAgent: string | null;
   ip: string | null;
+  /** The request's `rateLimitKey`, which an address's emailed-code budget counts it against; never stored. */
+  network: string;
 }
 
 const USER_AGENT_LIMIT = 256;
@@ -171,8 +174,12 @@ export function storedAddressOf(ip: string | undefined): string | null {
   return isIP(bare) ? bare : null;
 }
 
-/** The user agent and address of the request, as a session row keeps them. */
+/** The user agent and address of the request, as a session row keeps them, and its network. */
 export function sessionMetaOf(req: Request): SessionMeta {
   const agent = req.headers['user-agent'];
-  return { userAgent: agent ? agent.slice(0, USER_AGENT_LIMIT) : null, ip: storedAddressOf(req.ip) };
+  return {
+    userAgent: agent ? agent.slice(0, USER_AGENT_LIMIT) : null,
+    ip: storedAddressOf(req.ip),
+    network: rateLimitKey(req.ip),
+  };
 }

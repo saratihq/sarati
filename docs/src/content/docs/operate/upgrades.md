@@ -181,7 +181,12 @@ link again makes the account at once. The `email_challenges` table stays, unread
 sent before going back still works on coming back, within its 10 minutes. There, an address's two
 spellings, like `pat@bücher.example` and `pat@xn--bcher-kva.example`, are two addresses again, so a
 browser that sends the other one can't sign in, join or be invited under it; coming back, any
-address it kept another way is rewritten again, as at the upgrade.
+address it kept another way is rewritten again, as at the upgrade. There, nothing checks a
+password against the breached list or pauses an address after wrong passwords, and a reset waiting
+for its code can't be finished, so ask an owner to run `sarati-set-password`. A pause still under
+way comes back with you for the rest of its hour, which v0.2.30's `sarati-set-password` doesn't
+lift — this version's does. A password set there is checked at its first sign-in here. The
+`sign_in_failures` table and the `password_checked_at` column stay, unread.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -306,6 +311,45 @@ that lasts 7 days and can be ended at any time.
 - **The AI composer no longer reads `OIDC_ISSUER`, `OIDC_CLIENT_ID` or `LOCAL_AUTH_ENABLED`.** It
   asks the service about each session instead, with `SECRET_KEY` alone, so a hand-rolled deployment
   can drop them from the agent.
+
+#### Forgot password by emailed code, changing a password, and breached passwords refused
+
+With email set up, **Forgot password?** emails a 6-digit code that sets a new password and signs the
+account out everywhere else — see [Resetting a password](/operate/users/#resetting-a-password).
+**Settings → Password** changes the password, or adds a first one to an account that has none.
+
+- **New routes:** `POST /api/auth/local/password-reset` (`202`, the same for every address),
+  `…/password-reset/resend` and `…/password-reset/complete`, which signs in like a password
+  sign-in; and `POST /api/account/password` (`204`), which takes a session, never an API key, and
+  the current password whenever the account has one (`400` `current_password_required`). A new
+  password over 200 characters is refused as `password_too_long`.
+  `GET /api/auth/local/status` adds `password_reset`.
+- **Breached passwords are refused** at sign-up, reset, change and by `sarati-set-password`, as
+  `password_breached`. A password set before is checked at its next sign-in; a breached one answers
+  `403` `password_breached` there, with a reset code emailed when email is set up — the one still
+  working if there is one — or, once no more codes can be sent, `retry_after_s`. The list ships in
+  the image (`data/breached-passwords.txt`), and the service won't start without it.
+- **Ten wrong passwords for one address in an hour pause password sign-in there for an hour,**
+  under every spelling of its domain, counted at sign-in, re-verification, a password change and
+  connecting single sign-on, answered the same as a wrong password, and an account with a password
+  is emailed. Existing sessions and single sign-on keep working; a reset or `sarati-set-password`
+  lifts the pause.
+- **Code budgets count per network.** An address gets 3 codes an hour, 10 a day and 10 wrong tries
+  a day from one network, and 10, 30 and 30 from all of them. A stranger on one or two networks
+  spending an address's codes leaves its owner a reset; on three — three IPv6 /64s, say — they can
+  spend its 30 tries, and on four its 10 codes of an hour, and until those run out no code reaches
+  the address or is checked, its owner's included, for up to a day. Behind a proxy of your own, set
+  [`TRUST_PROXY_HOPS`](/operate/configuration/#the-service-and-agent-images-without-saratis-proxy)
+  or every visitor shares one network.
+- **Error answers in the service's `{ detail }` shape are `Cache-Control: no-store`,** a rate
+  limit's `429` and a missing session's `401` included.
+- **`sarati-set-password` needs `SECRET_KEY`** in production to find an address's pause. In the
+  images it reads the one the service uses, from its environment or the generated
+  `/data/secrets.env`; run from a source checkout, pass it as the service has it.
+- **The first start adds the `sign_in_failures` table**, a `password_checked_at` column on
+  users and a `requester` column on emailed codes, a keyed hash of the network a code was asked
+  from. A pause's row is deleted a day after it was last touched, and it holds a keyed hash of
+  the address's mailbox, never the address.
 
 ### v0.2.30
 

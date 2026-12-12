@@ -19,6 +19,9 @@ const MAX_MEM = 128 * 1024 * 1024;
 /** Below this a password is guessable; length beats composition rules (NIST SP 800-63B). */
 export const MIN_PASSWORD_LENGTH = 12;
 
+/** The longest password taken, so hashing one costs a bounded time. */
+export const MAX_PASSWORD_LENGTH = 200;
+
 /** `scrypt$N$r$p$salt$hash` — self-describing, so raising the cost never invalidates stored hashes. */
 export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(SALT_BYTES);
