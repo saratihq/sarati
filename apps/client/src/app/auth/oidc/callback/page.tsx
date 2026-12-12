@@ -1,8 +1,8 @@
 "use client";
 
-import OidcCallback from "@/components/OidcCallback";
+import ProviderCallback from "@/components/ProviderCallback";
 
 // Registered in every operator's identity provider as the redirect URI: renaming this route breaks sign-in.
 export default function Page() {
-  return <OidcCallback />;
+  return <ProviderCallback provider="oidc" />;
 }

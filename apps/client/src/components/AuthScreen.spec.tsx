@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
+import * as flow from "@/lib/providerFlow";
 import { offeredResetEmail } from "@/lib/resetEmail";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -14,6 +15,12 @@ vi.mock("@/api/client", async (importOriginal) => ({
   completePasswordReset: vi.fn(),
 }));
 
+vi.mock("@/lib/providerFlow", async (importOriginal) => ({
+  ...(await importOriginal<typeof flow>()),
+  beginProviderFlow: vi.fn(),
+}));
+
+const beginFlow = vi.mocked(flow.beginProviderFlow);
 const register = vi.mocked(api.localRegister);
 const verify = vi.mocked(api.verifySignUp);
 const resend = vi.mocked(api.resendSignUpCode);
@@ -29,7 +36,7 @@ function renderJoin(overrides: Partial<AuthScreenProps> = {}) {
   render(
     <AuthScreen
       password
-      sso={false}
+      providers={[]}
       kind="register"
       documentTitle="Join organization"
       title="Join Acme"
@@ -69,6 +76,43 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("AuthScreen: the ways in", () => {
+  it("stacks Google, GitHub and single sign-on above the form under an or, the form's button the one primary", () => {
+    renderJoin({ providers: ["google", "github", "oidc"] });
+    const doors = screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent);
+    expect(doors).toEqual(["Continue with Google", "Continue with GitHub", "Continue with single sign-on"]);
+    expect(screen.getByRole("separator")).toHaveTextContent("or");
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Create account & join");
+  });
+
+  it("carries the invite through the provider the person picks", async () => {
+    beginFlow.mockResolvedValue();
+    renderJoin({ providers: ["google", "github"] });
+    await user.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
+  it("makes a lone provider the primary action, except Google, whose G stays off the brand fill", () => {
+    renderJoin({ password: false, providers: ["github"] });
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Continue with GitHub");
+    cleanup();
+    renderJoin({ password: false, providers: ["google"] });
+    expect(primaries()).toHaveLength(0);
+    expect(screen.queryByRole("separator")).toBeNull();
+  });
+
+  it("says why a provider couldn't start, and lets the person try again", async () => {
+    beginFlow.mockRejectedValueOnce(new Error("Can't reach Google."));
+    renderJoin({ providers: ["google"] });
+    const google = screen.getByRole("button", { name: "Continue with Google" });
+    await user.click(google);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach Google.");
+    expect(google).toBeEnabled();
+  });
 });
 
 describe("AuthScreen: confirming a sign-up's address", () => {
@@ -445,7 +489,7 @@ describe("AuthScreen: a sign-in whose password turned out breached", () => {
     const view = render(
       <AuthScreen
         password
-        sso={false}
+        providers={[]}
         kind="signin"
         documentTitle="Sign in"
         title="Welcome back"

@@ -1,33 +1,29 @@
 import { timingSafeEqual } from 'node:crypto';
 
-import { Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { redactSecrets } from '@sarati/actions-sdk';
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWTPayload } from 'jose';
 
-import { BoundedRequestError, boundedRequest, where, type BoundedAnswer } from '../../common/bounded-request';
+import { where } from '../../common/bounded-request';
 import { errorMessage } from '../../common/error-message';
 import { isRecord } from '../../common/json-util';
 import { pkceChallenge } from '../../common/pkce';
-import { isLoopbackHost, type EnvConfig } from '../../config/env.config';
-
-/** Where the identity provider sends the browser back; every operator registers it at their IdP, so renaming it breaks sign-in everywhere. */
-export const OIDC_CALLBACK_PATH = '/auth/oidc/callback';
+import { isLoopbackHost } from '../../config/env.config';
+import { isGoogleIssuer, type SignInProviderConfig } from '../../config/sign-in-providers';
+import {
+  type ConnectorFlow,
+  type IdentityConnector,
+  type IdpClaims,
+  OidcRejectedError,
+  OidcStaleSignInError,
+  OidcUnavailableError,
+  providerCall,
+} from './identity-connector';
 
 const DISCOVERY_TTL_MS = 60 * 60_000;
 const ID_TOKEN_ALGORITHMS = ['RS256', 'PS256', 'ES256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 const MAX_ID_TOKEN_AGE = '10m';
 const SCOPE = 'openid email profile';
-
-/** The provider could not be reached or answered with something unusable — the operator log names which. */
-export class OidcUnavailableError extends Error {}
-
-/** The provider refused the grant, or its answer failed verification — the operator log names which check. */
-export class OidcRejectedError extends Error {}
-
-/** The provider did not show that it signed the person in after the flow began, though asked to. */
-export class OidcStaleSignInError extends OidcRejectedError {}
 
 /** What the provider's discovery document says, checked. */
 export interface OidcDiscovery {
@@ -46,14 +42,10 @@ export interface OidcDiscovery {
 /** A discovery document with the provider's keys behind its jwks_uri. */
 export type LoadedDiscovery = OidcDiscovery & { keys: Jwks };
 
-/** Who the provider vouched for, from a verified ID token and, when it held back the email, the UserInfo endpoint. */
-export interface IdpClaims {
-  subject: string;
-  email: string | null;
-  emailVerified: boolean;
-  name: string | null;
-  preferredUsername: string | null;
-}
+/** How a provider shows a sign-in was made for one flow: a directory signs the person in again and says when, Google only lets them pick the account. */
+type Freshness = 'max_age' | 'select_account';
+
+type Profile = Omit<IdpClaims, 'subject' | 'verifiedEmails'>;
 
 type Jwks = ReturnType<typeof createRemoteJWKSet>;
 
@@ -65,19 +57,6 @@ function sameText(a: string, b: string): boolean {
   const left = Buffer.from(a);
   const right = Buffer.from(b);
   return left.length === right.length && timingSafeEqual(left, right);
-}
-
-/** One back-channel call, every failure to get an answer an {@link OidcUnavailableError}. */
-async function call(
-  url: string,
-  init: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string },
-): Promise<BoundedAnswer> {
-  try {
-    return await boundedRequest(url, init);
-  } catch (err) {
-    if (err instanceof BoundedRequestError) throw new OidcUnavailableError(err.message);
-    throw err;
-  }
 }
 
 /** Check a discovery document against the configured issuer; refuses rather than downgrading any of it. */
@@ -145,7 +124,7 @@ export function parseDiscovery(doc: unknown, issuer: string, production: boolean
   };
 }
 
-function profileOf(claims: Record<string, unknown>): Omit<IdpClaims, 'subject'> {
+function profileOf(claims: Record<string, unknown>): Profile {
   return {
     email: typeof claims.email === 'string' ? claims.email : null,
     emailVerified: claims.email_verified === true,
@@ -187,33 +166,34 @@ function assertSignedInSince(payload: JWTPayload, since: Date): void {
   }
 }
 
-/** The confidential relying party for ONE issuer; its calls reach operator configuration, so they bypass the step SSRF guard as CLERK_API_URL does. */
-@Injectable()
-export class OidcRelyingParty {
+/** The confidential relying party for ONE OpenID provider, the `oidc` door's or Google; its calls reach operator configuration, so they bypass the step SSRF guard as CLERK_API_URL does. */
+export class OidcRelyingParty implements IdentityConnector {
   private cached: { discovery: LoadedDiscovery; fetchedAt: number } | null = null;
+  /** The `iss` values its ID tokens and authorization responses may carry: Google's come in two forms. */
+  private readonly acceptIssuers: readonly string[];
+  private readonly freshness: Freshness;
 
-  constructor(private readonly config: ConfigService<{ env: EnvConfig }, true>) {}
-
-  private get env(): EnvConfig {
-    return this.config.get('env', { infer: true });
-  }
-
-  /** The redirect URI the provider must have registered, derived from FRONTEND_URL. */
-  get redirectUri(): string {
-    return `${new URL(this.env.frontendUrl).origin}${OIDC_CALLBACK_PATH}`;
+  constructor(
+    readonly provider: SignInProviderConfig,
+    private readonly redirectUri: string,
+    private readonly production: boolean,
+  ) {
+    const google = provider.id === 'google' || isGoogleIssuer(provider.endpoint);
+    this.acceptIssuers = google ? [provider.endpoint, new URL(provider.endpoint).host] : [provider.endpoint];
+    this.freshness = google ? 'select_account' : 'max_age';
   }
 
   /** The checked discovery document, cached for an hour; a failure is never cached. */
   async discovery(): Promise<LoadedDiscovery> {
     if (this.cached && Date.now() - this.cached.fetchedAt < DISCOVERY_TTL_MS) return this.cached.discovery;
     this.cached = null;
-    const issuer = this.env.oidcIssuer;
+    const issuer = this.provider.endpoint;
     const url = `${issuer.replace(/\/+$/, '')}/.well-known/openid-configuration`;
-    const answer = await call(url, { method: 'GET', headers: { accept: 'application/json' } });
+    const answer = await providerCall(url, { method: 'GET', headers: { accept: 'application/json' } });
     if (answer.status !== 200) {
       throw new OidcUnavailableError(`${where(url)} answered ${answer.status}, not the discovery document`);
     }
-    const parsed = parseDiscovery(answer.json, issuer, this.env.environment === 'production');
+    const parsed = parseDiscovery(answer.json, issuer, this.production);
     const discovery = {
       ...parsed,
       keys: createRemoteJWKSet(new URL(parsed.jwksUri), { timeoutDuration: 5_000 }),
@@ -227,49 +207,51 @@ export class OidcRelyingParty {
     this.cached = null;
   }
 
-  /** The authorization request; `reauthenticate` asks the provider to sign the person in again even when it holds a session. */
-  authorizeUrl(
-    discovery: OidcDiscovery,
-    flow: { state: string; nonce: string; codeVerifier: string; reauthenticate: boolean },
-  ): string {
+  /** The authorization request; a flow that must reauthenticate asks a directory to sign the person in again, and Google to let them pick the account. */
+  async authorizeUrl(flow: ConnectorFlow): Promise<string> {
+    const discovery = await this.discovery();
     const url = new URL(discovery.authorizationEndpoint);
     const params: Record<string, string> = {
       response_type: 'code',
-      client_id: this.env.oidcClientId,
+      client_id: this.provider.clientId,
       redirect_uri: this.redirectUri,
       scope: SCOPE,
       state: flow.state,
       nonce: flow.nonce,
       code_challenge: pkceChallenge(flow.codeVerifier),
       code_challenge_method: 'S256',
-      ...(flow.reauthenticate ? { max_age: '0' } : {}),
-      ...(flow.reauthenticate && discovery.promptLogin ? { prompt: 'login' } : {}),
+      ...this.freshnessParams(discovery, flow),
     };
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     return url.toString();
   }
 
-  /** Redeem an authorization code for a verified identity: the token exchange, the ID token's every check, and UserInfo when the email was held back; with `signedInSince`, the ID token must show a sign-in no earlier. */
-  async redeem(
-    discovery: LoadedDiscovery,
-    flow: { code: string; codeVerifier: string; nonce: string; signedInSince?: Date },
-  ): Promise<IdpClaims> {
+  private freshnessParams(discovery: OidcDiscovery, flow: ConnectorFlow): Record<string, string> {
+    if (this.freshness === 'select_account') {
+      return flow.reauthenticate || flow.chooseAccount ? { prompt: 'select_account' } : {};
+    }
+    if (!flow.reauthenticate) return {};
+    return discovery.promptLogin ? { max_age: '0', prompt: 'login' } : { max_age: '0' };
+  }
+
+  /** Redeem the provider's answer for a verified identity: its RFC 9207 issuer, the token exchange, the ID token's every check, and UserInfo when the email was held back; a directory's ID token for a flow that must reauthenticate must show a sign-in no earlier than the flow. */
+  async redeem(answer: { code: string; iss?: string }, flow: ConnectorFlow): Promise<IdpClaims> {
     try {
-      const tokens = await this.exchange(discovery, flow);
+      const discovery = await this.discovery();
+      this.assertIssuer(discovery, answer.iss);
+      const tokens = await this.exchange(discovery, { code: answer.code, codeVerifier: flow.codeVerifier });
       const payload = await this.verifyIdToken(discovery, tokens.idToken, flow.nonce);
-      if (flow.signedInSince) assertSignedInSince(payload, flow.signedInSince);
+      if (flow.reauthenticate && this.freshness === 'max_age') assertSignedInSince(payload, flow.startedAt);
       const subject = payload.sub as string;
       const fromToken = profileOf(payload);
-      if (fromToken.email !== null || !discovery.userinfoEndpoint || !tokens.accessToken) {
-        return { subject, ...fromToken };
-      }
-      const fromUserinfo = await this.userinfo(discovery.userinfoEndpoint, tokens.accessToken, subject);
+      const profile =
+        fromToken.email !== null || !discovery.userinfoEndpoint || !tokens.accessToken
+          ? fromToken
+          : await this.fromUserinfo(discovery.userinfoEndpoint, tokens.accessToken, subject, fromToken);
       return {
         subject,
-        email: fromUserinfo.email,
-        emailVerified: fromUserinfo.emailVerified,
-        name: fromToken.name ?? fromUserinfo.name,
-        preferredUsername: fromToken.preferredUsername ?? fromUserinfo.preferredUsername,
+        ...profile,
+        verifiedEmails: profile.emailVerified && profile.email ? [profile.email] : [],
       };
     } catch (err) {
       if (err instanceof OidcUnavailableError) this.forget();
@@ -277,11 +259,42 @@ export class OidcRelyingParty {
     }
   }
 
+  private assertIssuer(discovery: OidcDiscovery, iss: string | undefined): void {
+    if (iss === undefined) {
+      if (discovery.issParameter) {
+        throw new OidcRejectedError(
+          'the authorization response carries no iss, though the provider advertises it (RFC 9207)',
+        );
+      }
+      return;
+    }
+    if (!this.acceptIssuers.includes(iss)) {
+      throw new OidcRejectedError(
+        `the authorization response names issuer ${JSON.stringify(iss)}, not ${this.provider.id === 'oidc' ? 'OIDC_ISSUER' : this.provider.endpoint} — a mix-up`,
+      );
+    }
+  }
+
+  private async fromUserinfo(
+    endpoint: string,
+    accessToken: string,
+    subject: string,
+    fromToken: Profile,
+  ): Promise<Profile> {
+    const fromUserinfo = await this.userinfo(endpoint, accessToken, subject);
+    return {
+      email: fromUserinfo.email,
+      emailVerified: fromUserinfo.emailVerified,
+      name: fromToken.name ?? fromUserinfo.name,
+      preferredUsername: fromToken.preferredUsername ?? fromUserinfo.preferredUsername,
+    };
+  }
+
   private async exchange(
     discovery: OidcDiscovery,
     flow: { code: string; codeVerifier: string },
   ): Promise<{ idToken: string; accessToken: string | null }> {
-    const { oidcClientId: id, oidcClientSecret: secret } = this.env;
+    const { clientId: id, clientSecret: secret } = this.provider;
     const form = new URLSearchParams({
       grant_type: 'authorization_code',
       code: flow.code,
@@ -298,7 +311,11 @@ export class OidcRelyingParty {
     } else {
       headers.authorization = `Basic ${Buffer.from(`${formEncode(id)}:${formEncode(secret)}`).toString('base64')}`;
     }
-    const answer = await call(discovery.tokenEndpoint, { method: 'POST', headers, body: form.toString() });
+    const answer = await providerCall(discovery.tokenEndpoint, {
+      method: 'POST',
+      headers,
+      body: form.toString(),
+    });
     if (answer.status === 400 || answer.status === 401) {
       const said =
         isRecord(answer.json) && typeof answer.json.error === 'string'
@@ -328,12 +345,12 @@ export class OidcRelyingParty {
     idToken: string,
     nonce: string,
   ): Promise<JWTPayload> {
-    const env = this.env;
+    const clientId = this.provider.clientId;
     let verified: Awaited<ReturnType<typeof jwtVerify>>;
     try {
       verified = await jwtVerify(idToken, discovery.keys, {
-        issuer: env.oidcIssuer,
-        audience: env.oidcClientId,
+        issuer: [...this.acceptIssuers],
+        audience: clientId,
         algorithms: discovery.algorithms,
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
         maxTokenAge: MAX_ID_TOKEN_AGE,
@@ -354,7 +371,7 @@ export class OidcRelyingParty {
     if (audiences.length > 1 && payload.azp === undefined) {
       throw new OidcRejectedError('the ID token names several audiences and no authorized party (azp)');
     }
-    if (payload.azp !== undefined && payload.azp !== env.oidcClientId) {
+    if (payload.azp !== undefined && payload.azp !== clientId) {
       throw new OidcRejectedError('the ID token was issued to another client (azp)');
     }
     if (typeof payload.nonce !== 'string' || !sameText(payload.nonce, nonce)) {
@@ -372,12 +389,8 @@ export class OidcRelyingParty {
     return payload;
   }
 
-  private async userinfo(
-    endpoint: string,
-    accessToken: string,
-    subject: string,
-  ): Promise<Omit<IdpClaims, 'subject'>> {
-    const answer = await call(endpoint, {
+  private async userinfo(endpoint: string, accessToken: string, subject: string): Promise<Profile> {
+    const answer = await providerCall(endpoint, {
       method: 'GET',
       headers: { accept: 'application/json', authorization: `Bearer ${accessToken}` },
     });

@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button";
 import { InlineError } from "@/components/ui/inline-error";
 import { describeDevice, isMobileDevice } from "@/lib/device";
 import { formatDate, timeAgo } from "@/lib/format";
+import { issuerTitle } from "@/lib/signInProviders";
+import { useSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
 
@@ -17,7 +19,7 @@ const SUBTLE = { color: "var(--orchestr-ink-subtle)" } as const;
 type Ending = { kind: "one"; session: api.DeviceSession } | { kind: "others" };
 
 function detailLine(s: api.DeviceSession): string {
-  const how = s.method === "oidc" ? "Single sign-on" : "Password";
+  const how = s.method === "oidc" ? issuerTitle(s.idp) : "Password";
   const active = s.current ? "Active now" : `Active ${timeAgo(s.last_seen_at)}`;
   return [how, s.ip, `Signed in ${formatDate(s.created_at)}`, active].filter(Boolean).join(" · ");
 }
@@ -62,6 +64,7 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
   }, [load, version]);
+  useSessionsChanged(load);
 
   const end = async (ending: Ending) => {
     setBusy(ending.kind === "one" ? ending.session.id : "others");

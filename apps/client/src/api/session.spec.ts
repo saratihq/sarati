@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { dueForRefresh, refreshSession } from "@/api/session";
+import { dueForRefresh, refreshSession, resumeSession } from "@/api/session";
 import { LOCAL_SESSION_COOKIE, readLocalSession, writeLocalSession } from "@/lib/localSession";
 
 const REFRESH = "http://localhost:8001/api/auth/session/refresh";
@@ -110,5 +110,35 @@ describe("refreshSession", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(refreshSession(token(30))).resolves.toEqual({ kind: "ended" });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("resumeSession", () => {
+  it("takes up the session the refresh cookie names though nothing here holds its token", async () => {
+    const fresh = token(600, "u-resumed");
+    const fetchMock = vi.fn(() => Promise.resolve(grant(fresh)));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(resumeSession()).resolves.toBe("held");
+    expect(fetchMock.mock.calls).toEqual([[REFRESH, { method: "POST", credentials: "include" }]]);
+    expect(readLocalSession()).toBe(fresh);
+  });
+
+  it("holds none only when the service says the cookie names no live session", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response(JSON.stringify({ code: "session_ended" }), { status: 401 }))));
+    await expect(resumeSession()).resolves.toBe("none");
+    expect(readLocalSession()).toBeNull();
+  });
+
+  it("can't tell with no answer, another status, or a grant it couldn't read, and takes nothing up", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("offline"))));
+    await expect(resumeSession()).resolves.toBe("unknown");
+    for (const status of [429, 502, 503]) {
+      vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(new Response("Service Unavailable", { status }))));
+      await expect(resumeSession()).resolves.toBe("unknown");
+    }
+    const cut = { ok: true, status: 200, json: () => Promise.reject(new TypeError("Failed to fetch")) } as unknown as Response;
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(cut)));
+    await expect(resumeSession()).resolves.toBe("unknown");
+    expect(readLocalSession()).toBeNull();
   });
 });

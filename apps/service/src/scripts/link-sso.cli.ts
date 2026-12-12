@@ -6,7 +6,7 @@ import {
   isClerkUserId,
   UNCONNECTED_ACCOUNTS_SQL,
   type UnconnectedAccount,
-} from '../auth/oidc/unconnected-accounts';
+} from '../auth/sign-in/unconnected-accounts';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { sqlOverClient } from '../database/sql-port';
 import { accountOf, connectDatabase, fail, runCli, type NamedAccount } from './operator-cli';

@@ -27,7 +27,7 @@ describe("useAuth.loadMe", () => {
 
   it("an older load that fails after a newer one loaded the profile keeps that profile", async () => {
     const older = Promise.withResolvers<api.MeResponse>();
-    authMe.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ user: ME, sign_in: { password: true, sso: null } });
+    authMe.mockReturnValueOnce(older.promise).mockResolvedValueOnce({ user: ME, sign_in: { password: true, providers: {} } });
 
     const first = useAuth.getState().loadMe();
     await useAuth.getState().loadMe();

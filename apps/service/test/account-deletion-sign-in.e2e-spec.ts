@@ -142,14 +142,12 @@ describe('a deleted account at the single sign-on and Clerk doors (e2e, isolated
   });
 
   describe('single sign-on', () => {
-    async function start(path = '/api/auth/oidc/start', token?: string, password?: string): Promise<Flow> {
+    async function start(path = '/api/auth/oidc/start', token?: string): Promise<Flow> {
       const address = clientAddress();
       const { binding, bindingHash } = newBinding();
       const req = from(app, address).post(path);
       if (token) void req.set('Authorization', `Bearer ${token}`);
-      const res = await req
-        .send({ binding_hash: bindingHash, ...(password ? { current_password: password } : {}) })
-        .expect(200);
+      const res = await req.send({ binding_hash: bindingHash }).expect(200);
       return {
         binding,
         state: res.body.state as string,
@@ -227,7 +225,7 @@ describe('a deleted account at the single sign-on and Clerk doors (e2e, isolated
 
     it('connects nothing to an account a deletion marks while its single sign-on link completes', async () => {
       const p = await person('linking');
-      const flow = await start('/api/auth/oidc/link/start', p.session, p.password);
+      const flow = await start('/api/auth/oidc/link/start', p.session);
       const hold = bounded(probes.holdQuery(/pg_advisory_xact_lock/, 'before'), 'the link');
       try {
         const linking = complete(flow, 'sub-linking', '/api/auth/oidc/link/complete', p.session).then(

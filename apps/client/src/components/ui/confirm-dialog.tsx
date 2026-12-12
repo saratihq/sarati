@@ -21,6 +21,8 @@ interface ConfirmDialogProps {
   /** Whether what was typed matches nameEcho; defaults to the exact string. */
   echoMatches?: (typed: string) => boolean;
   confirmLabel?: string;
+  /** A mark shown before the confirm label, e.g. the provider it continues with. */
+  confirmIcon?: ReactNode;
   /** Label for the cancel CTA (e.g. "Keep editing"). Defaults to "Cancel". */
   cancelLabel?: string;
   /** Solid-danger confirm CTA. Implied when nameEcho is set. */
@@ -50,6 +52,7 @@ function ConfirmDialogBody({
   nameEcho,
   echoMatches = (typed) => typed === nameEcho,
   confirmLabel = "Confirm",
+  confirmIcon,
   cancelLabel = "Cancel",
   destructive = false,
   confirmDisabled = false,
@@ -76,7 +79,7 @@ function ConfirmDialogBody({
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       const active = document.activeElement;
-      if (e.shiftKey && active === first) {
+      if (e.shiftKey && (active === first || active === dialogRef.current)) {
         e.preventDefault();
         last.focus();
       } else if (!e.shiftKey && active === last) {
@@ -91,14 +94,20 @@ function ConfirmDialogBody({
   // Read as it first renders, before a field inside autofocuses itself.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
 
+  const isDestructive = destructive || Boolean(nameEcho);
+  const confirmBlocked = confirmDisabled || (Boolean(nameEcho) && !echoMatches(echo));
+
   useEffect(() => {
-    // A field inside (the name echo, or one passed as children) may have taken focus already.
-    if (!dialogRef.current?.contains(document.activeElement)) confirmRef.current?.focus();
+    // A field inside (the name echo, or one passed as children) may have taken focus already; a held-off confirm can't.
+    if (!dialogRef.current?.contains(document.activeElement)) {
+      (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current)?.focus();
+    }
     return () => (returnFocusTo?.() ?? opener)?.focus?.();
   }, [opener, returnFocusTo]);
 
-  const isDestructive = destructive || Boolean(nameEcho);
-  const confirmBlocked = confirmDisabled || (Boolean(nameEcho) && !echoMatches(echo));
+  useEffect(() => {
+    if (!confirmBlocked && document.activeElement === dialogRef.current) confirmRef.current?.focus();
+  }, [confirmBlocked]);
   const confirm = () => {
     if (!confirmBlocked) onConfirm(echo);
   };
@@ -114,10 +123,11 @@ function ConfirmDialogBody({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
-        className="rounded-2xl p-6 max-w-[400px] w-full mx-4"
+        className="rounded-2xl p-6 max-w-[400px] w-full mx-4 outline-none"
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",
@@ -181,6 +191,7 @@ function ConfirmDialogBody({
             disabled={confirmBlocked}
             onClick={confirm}
           >
+            {confirmIcon}
             {confirmLabel}
           </Button>
         </div>

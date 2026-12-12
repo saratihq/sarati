@@ -40,8 +40,12 @@ async function signed(claims: Record<string, unknown>, lifetime = 600): Promise<
     .sign(new TextEncoder().encode(SECRET));
 }
 
-function verifierFor(env: { localAuthEnabled: boolean; oidcSignInEnabled?: boolean; oidcIssuer?: string }) {
-  const full = { oidcSignInEnabled: false, oidcIssuer: '', ...env, secretKey: SECRET };
+function verifierFor(env: { localAuthEnabled: boolean; issuers?: string[] }) {
+  const full = {
+    localAuthEnabled: env.localAuthEnabled,
+    signInProviders: (env.issuers ?? []).map((issuerKey) => ({ issuerKey })),
+    secretKey: SECRET,
+  };
   return new LocalSessionVerifier({ get: () => full } as unknown as ConstructorParameters<
     typeof LocalSessionVerifier
   >[0]);
@@ -94,7 +98,7 @@ describe('the local session verifier', () => {
       sessionId: SID,
       authenticatedAt,
     });
-    const ssoOnly = verifierFor({ localAuthEnabled: false, oidcSignInEnabled: true, oidcIssuer: IDP });
+    const ssoOnly = verifierFor({ localAuthEnabled: false, issuers: [IDP] });
     await expect(ssoOnly.verify(password)).rejects.toBeInstanceOf(InvalidTokenError);
     await expect(ssoOnly.verify(sso)).resolves.toEqual({
       userId: 'user_1',
@@ -110,11 +114,16 @@ describe('the local session verifier', () => {
     await expect(verifierFor({ localAuthEnabled: false }).verify((await access()).token)).resolves.toBeNull();
   });
 
-  it('accepts single sign-on only from the configured issuer, exactly', () => {
-    const open = { passwords: true, ssoIssuer: IDP };
+  it('accepts a provider session only from a configured provider issuer, exactly', () => {
+    const open = { passwords: true, issuers: new Set([IDP, 'https://github.com']) };
     expect(sessionRefusal({ method: 'oidc', idp: IDP }, open)).toBeNull();
-    expect(sessionRefusal({ method: 'oidc', idp: 'https://idp.example.com' }, open)).toMatch(/other/);
-    expect(sessionRefusal({ method: 'oidc', idp: IDP }, { passwords: true, ssoIssuer: null })).toMatch(/off/);
+    expect(sessionRefusal({ method: 'oidc', idp: 'https://github.com' }, open)).toBeNull();
+    expect(sessionRefusal({ method: 'oidc', idp: 'https://idp.example.com' }, open)).toMatch(
+      /no configured provider/,
+    );
+    expect(
+      sessionRefusal({ method: 'oidc', idp: IDP }, { passwords: true, issuers: new Set<string>() }),
+    ).toMatch(/no sign-in provider is configured/);
   });
 });
 

@@ -354,13 +354,16 @@ An invite email names the organization, the person who invited them and the role
 `<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up or reset code email holds
 the 6-digit code and how long it works. An address that already has an account is sent, instead of
 a sign-up code, an email saying so, with the ways that account signs in and a link to sign in; one
-that signs in only through your identity provider is sent, instead of a reset code, how to sign in
-there. A password reset or change, and a pause after too many wrong passwords, are each emailed to
-the account, with a link to reset the password. None of them loads a remote image or tracks
-anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`, `sign_up_code:<challenge
-id>:<send>`, `account_exists:<challenge id>:<send>`, `password_reset_code:<challenge id>:<send>`,
-`reset_use_provider:<challenge id>:<send>`, `password_changed:<random id>` or
-`sign_in_paused:<user id>:<paused until>`, so a request it sees twice is sent once.
+with no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a
+reset code, how to sign in there. A password reset or change, and a pause after too many wrong
+passwords, are each emailed to the account, with a link to reset the password, and so is connecting
+or disconnecting Google, GitHub or single sign-on, at an address the account confirmed. None of them
+loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
+`sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
+`password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,
+`password_changed:<random id>`, `sign_in_paused:<user id>:<paused until>`,
+`method_connected:<identity id>` or `method_disconnected:<identity id>`, so a request it sees twice
+is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
 the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,
@@ -385,9 +388,72 @@ On a five-container install the service is `service` instead of `sarati`.
 
 ## Integrations and auth
 
-Sign-in (`OIDC_*` for your own identity provider, `CLERK_*` for Clerk) and operator OAuth apps
-(`OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET`) are set here too. With every auth variable empty,
-email and password is the way in.
+Sign-in (`AUTH_GOOGLE_*` and `AUTH_GITHUB_*` beside email and password, `OIDC_*` for your own
+identity provider, `CLERK_*` for Clerk) and operator OAuth apps (`OAUTH_<PROVIDER>_CLIENT_ID` /
+`_CLIENT_SECRET`) are set here too. With every auth variable empty, email and password is the way in.
+
+### Sign in with Google and GitHub
+
+A **Continue with Google** and a **Continue with GitHub** button join email and password on the
+sign-in screen, each once its two values are set. Neither turns passwords off, and neither lets
+strangers in: after the first account, only people with an invite get one —
+[Users](/operate/users/#google-and-github) says who. Put what Google and GitHub give you in `.env` and
+run `docker compose up -d`:
+
+```bash
+# Google: an OAuth client of type "Web application".
+AUTH_GOOGLE_CLIENT_ID=
+AUTH_GOOGLE_CLIENT_SECRET=
+# GitHub: an OAuth App.
+AUTH_GITHUB_CLIENT_ID=
+AUTH_GITHUB_CLIENT_SECRET=
+```
+
+**At Google** ([Google's guide](https://support.google.com/cloud/answer/15549257)):
+
+1. Open the [Google Auth Platform Clients page](https://console.developers.google.com/auth/clients)
+   and pick or create a project. A project not yet set up for Google Auth Platform asks you to do
+   that first: choose **External** as the audience to let any Google account reach the sign-in, or
+   **Internal** for only your Google Workspace organization's.
+2. Click **Create client**, choose **Web application** as the application type, and name it.
+3. Under **Authorized redirect URIs**, add `<SARATI_URL>/auth/google/callback`. Sarati needs no
+   JavaScript origin. Google takes only an `https://` address on a domain name here — not a raw IP
+   address — except `http://localhost` or `http://127.0.0.1` for trying it on this machine.
+4. Click **Create**, and copy the client ID and secret into `.env` — Google shows the secret only
+   now.
+5. Nothing to publish: an External app starts out **Testing**, which limits sign-in to the test users
+   on its **Audience** page — except for an app that asks only for `openid`, `email` and `profile`,
+   as Sarati does. Any Google account can sign in to it, with no warning and no 7-day expiry. Publish
+   it only if you want your app's name and logo, once Google verifies them, shown on its consent
+   screen.
+
+**At GitHub** ([GitHub's guide](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app)):
+
+1. Open your profile picture → **Settings** → **Developer settings** → **OAuth apps**, or an
+   organization's settings to have the organization own it, and click **New OAuth App**
+   (**Register a new application** the first time).
+2. Give it a name, your `SARATI_URL` as the **Homepage URL**, and
+   `<SARATI_URL>/auth/github/callback` as the **Authorization callback URL**. Leave **Enable Device
+   Flow** off.
+3. Click **Register application**, generate a client secret on the app's page, and copy the client
+   ID and secret into `.env`.
+
+Whether GitHub's user access tokens expire makes no difference: Sarati reads the account and its
+verified addresses once, then revokes the token.
+
+- **Each pair goes together:** setting one of `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET`
+  without the other stops the service at boot and names the missing one — never its value. The same
+  goes for GitHub's pair.
+- **`AUTH_`, not `OAUTH_`:** `OAUTH_GOOGLE_CLIENT_ID` and `OAUTH_GITHUB_CLIENT_ID`, with their
+  secrets, register Google and GitHub app connections for steps, and sign-in never reads them; the
+  boot log warns while one is set without its `AUTH_` pair.
+- **Google once:** with `OIDC_ISSUER` set to Google and `AUTH_GOOGLE_CLIENT_ID` set too, the service
+  stops at boot — keep `AUTH_GOOGLE_*`, which admits only the first account and invited people.
+- **`SARATI_URL` is the address people use:** both redirect URIs are built from it, so a sign-in
+  started at any other address cannot finish. In production it must be `https://`, or `http://` to
+  this machine.
+- **Clerk or Sarati's own sign-in, not both:** `CLERK_ISSUER` with either pair stops the service at
+  boot.
 
 ### Single sign-on
 
@@ -431,7 +497,9 @@ people already on the instance move over, is in [Users](/operate/users/#single-s
   HTTP Basic, or in the request body when that is all the provider accepts. A new account needs an
   email address, from the ID token or from the provider's UserInfo endpoint. Invites and
   `OIDC_ALLOWED_DOMAINS` need the `email_verified` claim, which Microsoft Entra ID does not send.
-  Connecting an existing account needs `max_age`, answered with `auth_time` in the ID token.
+  Connecting an existing account needs `max_age`, answered with `auth_time` in the ID token — except
+  with Google as `OIDC_ISSUER`, which shows its account picker and is not asked for, or checked for, a
+  fresh sign-in.
 - **Changing `OIDC_ISSUER` later** connects nobody: accounts are connected per issuer —
   [Users](/operate/users/#changing-oidc_issuer) says how to carry them over.
 - **`SARATI_URL` is the address people use:** the redirect URI is built from it, and a sign-in

@@ -291,24 +291,29 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       await me(hal.session).expect(200);
     });
 
-    it('counts wrong passwords at connecting single sign-on toward the pause, which then refuses the right one there', async () => {
+    it('asks a connect of single sign-on for no password but a recent confirmation, whose wrong passwords count toward the pause, which then keeps the connect refused', async () => {
       const kit = await person('link-paused');
+      const stale = await sessionFor(db, kit.id, SECRET_KEY, { verifiedAgoMs: ELEVEN_MINUTES_MS });
       const linkStart = (password: string) =>
         http()
           .post('/api/auth/oidc/link/start')
-          .set('Authorization', `Bearer ${kit.session}`)
+          .set('Authorization', `Bearer ${stale}`)
           .send({ binding_hash: 'b'.repeat(43), current_password: password });
+      const failures = async () =>
+        (await db.query(`SELECT failures, paused_until > now() AS paused FROM sign_in_failures`)).rows;
       for (let i = 0; i < 10; i++) {
-        expect((await linkStart('not-the-password')).body.code).toBe('invalid_credentials');
+        expect((await linkStart('not-the-password')).body.code).toBe('reauth_required');
       }
-      const { rows } = await db.query(
-        `SELECT failures, paused_until > now() AS paused FROM sign_in_failures`,
-      );
-      expect(rows).toEqual([{ failures: 10, paused: true }]);
+      expect(await failures()).toEqual([]);
+      for (let i = 0; i < 10; i++) {
+        expect((await reverify(stale, 'not-the-password')).body.code).toBe('invalid_credentials');
+      }
+      expect(await failures()).toEqual([{ failures: 10, paused: true }]);
+      expect((await reverify(stale, kit.password)).body.code).toBe('invalid_credentials');
       const right = await linkStart(kit.password);
       expect({ status: right.status, code: right.body.code }).toEqual({
-        status: 401,
-        code: 'invalid_credentials',
+        status: 403,
+        code: 'reauth_required',
       });
       await login(kit.email, kit.password).expect(401);
     });

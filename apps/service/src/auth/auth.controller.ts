@@ -5,9 +5,9 @@ import type { Request } from 'express';
 import type { DataSource } from 'typeorm';
 
 import type { EnvConfig } from '../config/env.config';
-import { UserIdentityEntity } from '../database/entities/user-identity.entity';
 import { AuthGuard } from './auth.guard';
 import { requirePrincipal } from './principal';
+import { providerLinksOf } from './ways-in';
 import { Scope } from '../auth/scope.decorator';
 
 /** Returns the caller's profile, provisioning the local row on first call. */
@@ -24,20 +24,12 @@ export class AuthController {
   async me(@Req() req: Request): Promise<Record<string, unknown>> {
     const user = requirePrincipal(req).user;
     const env = this.config.get('env', { infer: true });
-    const identity = env.oidcSignInEnabled
-      ? await this.dataSource.manager.findOne(UserIdentityEntity, {
-          where: { userId: user.id, issuer: env.oidcIssuer },
-        })
-      : null;
-
     return {
       user: { id: user.id, email: user.email, name: user.name },
       settings: {},
       sign_in: {
         password: Boolean(user.hashedPassword),
-        sso: env.oidcSignInEnabled
-          ? { connected: identity !== null, email: identity?.emailAtLink ?? null }
-          : null,
+        providers: await providerLinksOf(this.dataSource.manager, env, user.id),
       },
     };
   }

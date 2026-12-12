@@ -1917,7 +1917,7 @@ CREATE TABLE public.auth_sessions (
     CONSTRAINT auth_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
     CONSTRAINT auth_sessions_method_check CHECK (method IN ('password', 'oidc')),
     CONSTRAINT auth_sessions_idp_check CHECK ((method = 'oidc') = (idp IS NOT NULL)),
-    CONSTRAINT auth_sessions_revoked_reason_check CHECK (revoked_reason IN ('signed_out', 'revoked', 'others_revoked', 'password_changed', 'password_reset', 'refresh_reuse', 'operator')),
+    CONSTRAINT auth_sessions_revoked_reason_check CHECK (revoked_reason IN ('signed_out', 'revoked', 'others_revoked', 'password_changed', 'password_reset', 'refresh_reuse', 'operator', 'provider_disconnected')),
     CONSTRAINT auth_sessions_revoked_check CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL)),
     CONSTRAINT auth_sessions_previous_check CHECK ((previous_refresh_hash IS NULL) = (previous_authenticated_at IS NULL))
 );
@@ -1941,8 +1941,12 @@ CREATE TABLE public.oidc_login_states (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     session_id uuid,
+    provider character varying(16) DEFAULT 'oidc' NOT NULL,
+    spent_at timestamp with time zone,
+    opened_session_id uuid,
     CONSTRAINT oidc_login_states_pkey PRIMARY KEY (state_hash),
     CONSTRAINT oidc_login_states_purpose_check CHECK (purpose IN ('sign_in', 'link', 'reverify')),
+    CONSTRAINT oidc_login_states_provider_check CHECK (provider IN ('oidc', 'google', 'github')),
     CONSTRAINT oidc_login_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
     CONSTRAINT oidc_login_states_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.auth_sessions(id) ON DELETE CASCADE,
     CONSTRAINT oidc_login_states_session_check CHECK ((purpose = 'reverify') = (session_id IS NOT NULL))

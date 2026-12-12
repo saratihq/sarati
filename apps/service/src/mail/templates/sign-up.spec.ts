@@ -32,7 +32,7 @@ describe('the sign-up code email', () => {
 describe('the account-exists email', () => {
   it('names how the account signs in, and links to sign-in coming back to the invite the sign-up carried', () => {
     const mail = accountExistsMail({
-      ways: { password: true, singleSignOn: true },
+      ways: ['password', 'oidc'],
       inviteToken: 'a1b2c3',
       frontendUrl: FRONTEND_URL,
     });
@@ -49,7 +49,7 @@ describe('the account-exists email', () => {
 
   it('links to sign-in without an invite, and asks after no password the account does not have', () => {
     const sso = accountExistsMail({
-      ways: { password: false, singleSignOn: true },
+      ways: ['oidc'],
       inviteToken: null,
       frontendUrl: FRONTEND_URL,
     });
@@ -57,16 +57,22 @@ describe('the account-exists email', () => {
     expect(sso.text).toContain('Sign in: https://sarati.example.com/login');
     expect(sso.text).not.toContain('password');
     const unknown = accountExistsMail({
-      ways: { password: false, singleSignOn: false },
+      ways: [],
       inviteToken: null,
       frontendUrl: FRONTEND_URL,
     });
     expect(unknown.text).toContain('Sign in the way you did before.');
+    const providers = accountExistsMail({
+      ways: ['google', 'github'],
+      inviteToken: null,
+      frontendUrl: FRONTEND_URL,
+    });
+    expect(providers.text).toContain('Sign in with Google or with GitHub.');
   });
 
   it('loads nothing remote and carries no link off FRONTEND_URL', () => {
     const mail = accountExistsMail({
-      ways: { password: true, singleSignOn: false },
+      ways: ['password'],
       inviteToken: 'a1b2c3',
       frontendUrl: FRONTEND_URL,
     });

@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import type { Request, Response } from 'express';
 
+import type { SignInProviderId } from '../../config/sign-in-providers';
 import type { PendingCode } from '../email-challenges';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { LocalAuthService, type SessionGrant, type SignInLinks } from './local-auth.service';
@@ -80,21 +81,24 @@ export class LocalAuthController {
     private readonly resetCodes: ResetCodes,
   ) {}
 
-  /** What sign-in this instance offers, so the client knows whether to draw a form, a single sign-on button, or both, which terms to link, whether it sends mail and whether a forgotten password can be reset. */
+  /** What sign-in this instance offers, so the client knows whether to draw a form, which provider buttons, which terms to link, whether it sends mail and whether a forgotten password can be reset; `oidc` repeats whether `providers` holds it, for one release. */
   @Get('status')
   async status(): Promise<
     {
       enabled: boolean;
       awaiting_bootstrap: boolean;
       oidc: boolean;
+      providers: SignInProviderId[];
       email_delivery: boolean;
       password_reset: boolean;
     } & SignInLinks
   > {
+    const providers = this.local.providers;
     return {
       enabled: this.local.enabled,
       awaiting_bootstrap: await this.local.awaitingBootstrap(),
-      oidc: this.local.ssoEnabled,
+      oidc: providers.includes('oidc'),
+      providers,
       email_delivery: this.local.emailDelivery,
       password_reset: this.resetCodes.available,
       ...this.local.signInLinks,

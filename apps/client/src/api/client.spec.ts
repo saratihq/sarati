@@ -4,7 +4,7 @@ import {
   ApiError,
   absoluteApiUrl,
   asBranchMoved,
-  completeOidcSignIn,
+  completeProviderSignIn,
   currentSender,
   forgetDeletedSession,
   getActiveOrgId,
@@ -12,7 +12,9 @@ import {
   sendRunEvent,
   setActiveOrgId,
   signOut,
-  startOidcSignIn,
+  startProviderSignIn,
+  unlinkProvider,
+  abandonProviderSignIn,
 } from "@/api/client";
 import { LOCAL_SESSION_COOKIE, readLocalSession } from "@/lib/localSession";
 import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
@@ -396,6 +398,41 @@ describe("signOut", () => {
     expect(window.sessionStorage.getItem("sarati.password-reset")).toBeNull();
   });
 
+  it("forgets the reset a sign-in refused for a breached password was sent, so the next account here never resumes it", async () => {
+    const leftBehind = () =>
+      window.sessionStorage.setItem("sarati.breached-reset", JSON.stringify({ challengeId: "ch-2", email: "me@example.com" }));
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() })}; Path=/`;
+    leftBehind();
+    await signOut();
+    expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
+
+    leftBehind();
+    forgetDeletedSession();
+    expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
+  });
+
+  it("forgets the provider flow this tab's callback took up and the offer to connect a provider, so the next account here sees neither", async () => {
+    const leftBehind = () => {
+      window.sessionStorage.setItem(
+        "sarati:provider-callback",
+        JSON.stringify({ flow: { provider: "github", purpose: "link", return_to: "/settings" }, failure: null }),
+      );
+      window.sessionStorage.setItem("sarati:connect-offer", "google");
+    };
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() })}; Path=/`;
+    leftBehind();
+    await signOut();
+    expect(window.sessionStorage.getItem("sarati:provider-callback")).toBeNull();
+    expect(window.sessionStorage.getItem("sarati:connect-offer")).toBeNull();
+
+    leftBehind();
+    forgetDeletedSession();
+    expect(window.sessionStorage.getItem("sarati:provider-callback")).toBeNull();
+    expect(window.sessionStorage.getItem("sarati:connect-offer")).toBeNull();
+  });
+
   it("keeps the session, and says so, when the service did not confirm it ended", async () => {
     const token = sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() });
     const cases: Array<[Response | TypeError, number | null]> = [
@@ -511,11 +548,11 @@ describe("request: a lapsed access token", () => {
   });
 });
 
-describe("single sign-on calls", () => {
+describe("sign-in provider calls", () => {
   it("never bounce on a 401 — the refusal IS the answer the callback shows", async () => {
     document.cookie = `${LOCAL_SESSION_COOKIE}=live; Path=/`;
     mockFetch(jsonResponse(401, { detail: "not verified", code: "oidc_token_rejected" }));
-    await expect(completeOidcSignIn({ code: "c", state: "s", binding: "b" })).rejects.toMatchObject({
+    await expect(completeProviderSignIn("oidc", { code: "c", state: "s", binding: "b" })).rejects.toMatchObject({
       status: 401,
       code: "oidc_token_rejected",
     });
@@ -532,15 +569,51 @@ describe("single sign-on calls", () => {
         user: {},
       }),
     );
-    await completeOidcSignIn({ code: "c", state: "s", binding: "b" });
+    await completeProviderSignIn("google", { code: "c", state: "s", binding: "b" });
     expect(document.cookie).toContain(`${LOCAL_SESSION_COOKIE}=tok-1`);
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/google/complete`);
     expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
   });
 
-  it("carries the invite token to /start only when there is one", async () => {
+  it("tells every list of sessions once a disconnect ended the ones it opened, and only then", async () => {
+    const heard = vi.fn();
+    window.addEventListener("sarati:sessions-changed", heard);
+    try {
+      mockFetch(jsonResponse(409, { code: "oidc_last_sign_in_method", detail: "only way in" }));
+      await expect(unlinkProvider("github")).rejects.toMatchObject({ status: 409 });
+      expect(heard).not.toHaveBeenCalled();
+      const fetchMock = mockFetch(new Response(null, { status: 204 }));
+      await unlinkProvider("github");
+      expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/github/link`);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("sarati:sessions-changed", heard);
+    }
+  });
+
+  it("gives up a sign-in at its provider's route by its state and binding, naming the session to keep only when there is one", async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 204 }));
+    await abandonProviderSignIn("github", { state: "st", binding: "b", keepSessionId: null });
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/github/abandon`);
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ state: "st", binding: "b" });
+    const again = mockFetch(new Response(null, { status: 204 }));
+    await abandonProviderSignIn("google", { state: "st", binding: "b", keepSessionId: "s-1" });
+    expect(again.mock.calls[0][0]).toBe(`${API}/auth/google/abandon`);
+    expect(JSON.parse(again.mock.calls[0][1]?.body as string)).toEqual({ state: "st", binding: "b", keep_session_id: "s-1" });
+  });
+
+  it("starts at the provider's own route, carrying an invite and an account choice only when there is one", async () => {
     const fetchMock = mockFetch(jsonResponse(200, { authorize_url: "https://idp/a", state: "s" }));
-    await startOidcSignIn("h".repeat(43));
+    await startProviderSignIn("github", "h".repeat(43));
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/github/start`);
     expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ binding_hash: "h".repeat(43) });
+    const again = mockFetch(jsonResponse(200, { authorize_url: "https://idp/a", state: "s" }));
+    await startProviderSignIn("google", "h".repeat(43), { inviteToken: "inv", chooseAccount: true });
+    expect(JSON.parse(again.mock.calls[0][1]?.body as string)).toEqual({
+      binding_hash: "h".repeat(43),
+      invite_token: "inv",
+      choose_account: true,
+    });
   });
 });
 

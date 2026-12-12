@@ -13,6 +13,8 @@ Who can make an account after that depends on how the instance signs people in:
    "detail":"This instance is not open for signup — ask an owner for an invite link."}
   ```
 
+- **[Google and GitHub](#google-and-github):** the same as a password — the first account, then
+  only people signing in through an invite.
 - **[Single sign-on](#single-sign-on):** anyone your identity provider signs in gets an account of
   their own the first time — only from your email domains, if you set them.
 
@@ -98,8 +100,8 @@ is right:
 - An address is one mailbox however its domain is written: `pat@bücher.example` and
   `pat@xn--bcher-kva.example` share one account, one pending invite and one set of limits, and the
   person signs in and joins under either. An address written with invisible or look-alike
-  characters is refused, at a sign-up, at an invite and from single sign-on, so it can't open a
-  second account for the same mailbox.
+  characters is refused, at a sign-up, at an invite and from single sign-on, Google or GitHub, so it
+  can't open a second account for the same mailbox.
 - A sign-up through an invite that wasn't emailed is that invite's email: its first code counts
   against its organization's and its inviter's
   [50 invite emails a day](/operate/configuration/#email). Past either, nothing is sent and the
@@ -115,6 +117,38 @@ needs a code.
 
 <img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
 <img class="shot shot-light" src="/shots/org-members-light.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
+
+## Google and GitHub
+
+Once sign-in with Google or GitHub is [configured](/operate/configuration/#sign-in-with-google-and-github),
+its button sits beside email and password on the sign-in, sign-up and invite pages.
+
+- **Who gets an account:** exactly who a password admits — the instance's first account, then only
+  someone signing in through an invite sent to an address Google or GitHub confirms. Anyone else is
+  refused with the answer a password sign-up gets, `signup_closed`. Google has to confirm the address
+  (`email_verified`); GitHub has to list it as verified. Through an invite, any of the GitHub account's
+  verified addresses counts, so the invite can go to a work address that isn't its primary one.
+  Either spelling of a domain is the same address, as for a password: an invite to
+  `pat@bücher.example` admits a GitHub account that lists `pat@xn--bcher-kva.example`. A Google
+  address, or GitHub primary address, that mail can't be delivered to — its domain written with
+  invisible or look-alike characters — makes no account.
+- **An account follows the Google or GitHub account, not its address:** Sarati keys it by Google's
+  subject and by GitHub's numeric user id, so a changed address or a renamed GitHub login still lands
+  in the same account. An address never connects anyone to an account that already exists: a Google or
+  GitHub account whose address another account holds is refused with "You already have an account",
+  naming how that account signs in. Sign in that way, and Settings offers to connect it.
+- **Connecting and disconnecting:** **Settings → Profile** has a row for each provider the instance
+  offers. **Connect** sends you to Google or GitHub to pick the account; if you last signed in more
+  than 10 minutes ago, it first asks you to confirm it's you, with your password or a provider the
+  account already uses. **Disconnect** asks the same, and is unavailable while that provider is the
+  account's only way in — a password [added under **Settings → Password**](#changing-a-password) is
+  another. Disconnecting signs out every other device that signed in with that provider.
+  Either change is emailed to the account's address, when it is confirmed and the instance sends mail.
+- **What Sarati keeps:** the account's id at Google or GitHub and the address confirmed when it was
+  connected. It asks Google for `openid`, `email` and `profile`, and GitHub for `user:email` only;
+  GitHub's access token reads the account and its addresses once and is then revoked, never stored.
+- **Signing out** of Sarati leaves Google or GitHub signed in — on a shared computer, sign out there
+  too.
 
 ## Single sign-on
 
@@ -143,14 +177,16 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   connects anyone to an account that already exists: signing in with a confirmed address another
   account holds is refused with "You already have an account".
 - **Connecting an existing account:** sign in with its password, then **Settings → Profile → Single
-  sign-on → Connect**. It asks for the password again and sends you to the provider, which signs you
-  in again even if it already has you signed in (`max_age=0`, with `prompt=login` where the provider
+  sign-on → Connect**. If you signed in more than 10 minutes ago it asks you to confirm it's you, then
+  sends you to the provider, which signs you in again even if it already has you signed in (`max_age=0`, with `prompt=login` where the provider
   lists it), so the identity connected is the one that just signed in — never one someone left signed
   in on that browser. Sarati checks the ID token's `auth_time` to be sure; a provider that does not
   send it cannot connect accounts this way, and an operator connects them with `sarati-link-sso`
-  instead. After that, either way leads into the same account. **Disconnect** works only while the
-  account has a password and the instance still allows passwords; otherwise it says why it is
-  unavailable.
+  instead. When `OIDC_ISSUER` is Google, Google shows its account picker instead: it is not asked to
+  sign you in again and nothing checks that it did, so a browser still signed in to Google connects
+  with one click. After that, either way leads into the same account. **Disconnect** asks you to confirm
+  it's you, and works only while the account has another way in — its password while the instance
+  allows passwords, or Google or GitHub; otherwise it says why it is unavailable.
 - **Moving an instance over:** set the three `OIDC_*` values with `LOCAL_AUTH_ENABLED=true`, have
   everyone connect, then remove `LOCAL_AUTH_ENABLED`. Passwords then stop working, so every sign-in
   goes through the provider and its MFA.
@@ -277,7 +313,7 @@ merge.
 
 ## Sessions
 
-Each sign-in, by password or single sign-on, is a session on that device. It lasts 7 days from the
+Each sign-in, by password, Google, GitHub or single sign-on, is a session on that device. It lasts 7 days from the
 sign-in and ends early when it is signed out; using Sarati keeps it going without signing in again,
 but never past the 7 days.
 
@@ -289,11 +325,16 @@ included.
 
 ### Confirming it's you
 
-Signing another device out, deleting the account, adding a first password and creating an
-[API key](/agents/api-keys/) ask the person to confirm it's them when their last sign-in was more
-than 10 minutes ago: by their password, or by signing in again at their identity provider when the
-account uses single sign-on. It happens in place, and the 10 minutes start again from there. An API
-key can't do any of these.
+Signing another device out, deleting the account, adding a first password, connecting or
+disconnecting Google, GitHub or single sign-on, and creating an [API key](/agents/api-keys/) ask the
+person to confirm it's them when their last sign-in was more than 10 minutes ago: by their password,
+by signing in again at their identity provider (Google's account picker when it is Google), or by
+choosing the connected account at Google or GitHub — whichever the account is connected to. It
+happens in place, and the 10 minutes start again from there. An API key can't do any of these.
+
+Google and GitHub are not asked to sign the person in again: a browser still signed in there confirms
+with one click on their account picker. On a shared computer, sign out of Google or GitHub as well as
+Sarati.
 
 ### Signing someone out from the server
 
@@ -328,10 +369,12 @@ on that device and signs the account out everywhere else. The code works for 10 
 tries, and can be sent again after 30 seconds, as a sign-up's can.
 
 Every address gets the same answer, so the screen never tells anyone whether an account exists. An
-address with no account here, or one not yet confirmed, is emailed nothing. An account that signs in
-only through your identity provider is emailed how to sign in instead of a code, since it has no
-password here. An account made by Clerk, or by a single sign-on this instance no longer uses, sets
-its first password this way.
+address with no account here, or one not yet confirmed, is emailed nothing. An account with no
+password and your identity provider (single sign-on) connected follows that provider, even with
+Google or GitHub connected too: it is emailed how to sign in instead of a code until single sign-on
+is disconnected. An account that signs in only with Google or GitHub, or that was made by Clerk or
+by a single sign-on this instance no longer uses, is emailed a code and sets its first password this
+way — for a Google or GitHub account, a way in beside them.
 
 Each reset and password change is emailed to the account, with a link to reset the password if it
 wasn't them.
@@ -339,24 +382,29 @@ wasn't them.
 ### Changing a password
 
 **Settings → Password** changes the password given the current one, however recently you signed
-in. An account without one — connected only to a single sign-on this instance no longer uses, say —
-adds one there within 10 minutes of signing in or [confirming it's you](#confirming-its-you). Where
+in. An account without one — one that signs in only with Google or GitHub, or connected only to a
+single sign-on this instance no longer uses — adds one there within 10 minutes of signing in or
+[confirming it's you](#confirming-its-you), and can then disconnect Google or GitHub, since the
+password is a way in. Where
 this sign-in can't confirm it's you in place, Settings offers the reset instead on an instance that
 sends [email](/operate/configuration/#email), which sets a first password the same way; without
 email, an owner sets one with [`sarati-set-password`](#setting-a-password-from-the-server). An
-account that signs in only through your identity provider can't have a password here. Either way
+account with no password and single sign-on connected follows your identity provider, even with
+Google or GitHub connected too: it can't have a password here, and Settings says there is none to
+set, until single sign-on is disconnected. Either way
 every other device is signed out, and this one stays signed in. With email set up, **Forgot
 password?** beside the current password opens the reset with your address filled in, and works
 from a device that is still signed in.
 
 ### Too many wrong passwords
 
-Ten wrong passwords for one address within an hour — signing in, confirming it's you, changing a
-password or connecting single sign-on, under any spelling of its domain — pause password sign-in
+Ten wrong passwords for one address within an hour — signing in, confirming it's you or changing a
+password, under any spelling of its domain — pause password sign-in
 there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
 past ten. An account with a password is emailed that it happened. While it lasts even the right
 password is refused, and the screen says it might be the pause. Devices already signed in stay
-signed in, single sign-on still works, and a reset or `sarati-set-password` lifts the pause at once.
+signed in, Google, GitHub and single sign-on still work, and a reset or `sarati-set-password` lifts
+the pause at once.
 Renewing the pause every hour and spending an address's [code limits](#confirming-the-address),
 someone on three networks can keep an account with a password out of both password sign-in and a
 reset for a day; then `sarati-set-password` is the way back in.
@@ -397,7 +445,7 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
-its API keys (MCP included), its password and single sign-on. Its email is free for a new account at once. In the minute
+its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for a new account at once. In the minute
 after, the service:
 
 - deletes its workflows, runs and run history, connections (revoking their accounts at Composio),

@@ -1,19 +1,36 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { KeyRound } from "lucide-react";
 import * as api from "@/api/client";
+import { ProviderMark } from "@/components/ProviderMarks";
+import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
-import { beginOidcFlow, useLeavingState } from "@/lib/oidcFlow";
+import { beginProviderFlow, useLeavingState } from "@/lib/providerFlow";
+import { dropConnectOffer, PROVIDER_NAME, PROVIDER_TITLE, readConnectOffer } from "@/lib/signInProviders";
 import { toast } from "@/lib/toast";
 
 const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 
+type Provider = api.SignInProvider;
+
 interface Loaded {
+  providers: Provider[];
   signIn: api.SignInMethods;
   passwordsOn: boolean;
+}
+
+const isConnected = (loaded: Loaded, provider: Provider) => loaded.signIn.providers[provider]?.connected === true;
+
+/** Why disconnecting `provider` would leave the account without a way in, or null when another remains. */
+function lastWayIn(loaded: Loaded, provider: Provider): string | null {
+  if (loaded.providers.some((other) => other !== provider && isConnected(loaded, other))) return null;
+  if (loaded.signIn.password && loaded.passwordsOn) return null;
+  return loaded.signIn.password
+    ? "Password sign-in is off on this instance, so it's your only way in."
+    : "It's your only way in, so connect another one before disconnecting it.";
 }
 
 function SkeletonRow() {
@@ -28,28 +45,21 @@ function SkeletonRow() {
   );
 }
 
-/** Profile → single sign-on: connect the account to the identity provider, or disconnect it. Hidden without single sign-on. */
-export default function SignInSettings({ version = 0 }: { version?: number }) {
-  // null until the instance says whether it offers single sign-on at all.
-  const [offered, setOffered] = useState<boolean | null>(null);
+/** Profile → Sign-in methods: connect each provider the instance offers, or disconnect it — never the last way in — read again at each new `version`; `onChanged` hears of each connect or disconnect. */
+export default function SignInSettings({ version = 0, onChanged }: { version?: number; onChanged?: () => void }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [offered, setOffered] = useState<boolean | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [leaving, setLeaving] = useLeavingState();
-  const [confirming, setConfirming] = useState(false);
-  const connectButton = useRef<HTMLButtonElement>(null);
-  const refocusConnect = useRef(false);
+  const [offer, setOffer] = useState<Provider | null>(() => readConnectOffer());
 
   const load = useCallback(async () => {
     setLoadFailed(false);
     try {
       const status = await api.getLocalAuthStatus();
-      setOffered(status.oidc);
-      if (!status.oidc) return;
+      setOffered(status.providers.length > 0);
+      if (status.providers.length === 0) return;
       const me = await api.authMe();
-      setLoaded({ signIn: me.sign_in, passwordsOn: status.enabled });
+      setLoaded({ providers: status.providers, signIn: me.sign_in, passwordsOn: status.enabled });
     } catch {
       setLoadFailed(true);
     }
@@ -61,17 +71,16 @@ export default function SignInSettings({ version = 0 }: { version?: number }) {
     void load();
   }, [load, version]);
 
-  useEffect(() => {
-    if (asking || !refocusConnect.current) return;
-    refocusConnect.current = false;
-    connectButton.current?.focus();
-  }, [asking]);
+  const dismissOffer = () => {
+    dropConnectOffer();
+    setOffer(null);
+  };
 
   if (offered === false) return null;
   if (loadFailed) {
     return (
       <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
-        <SettingsRowHeader icon={<KeyRound size={16} />} label="Single sign-on" detail="Couldn't load your single sign-on settings" failed>
+        <SettingsRowHeader icon={<KeyRound size={16} />} label="Sign-in methods" detail="Couldn't load your sign-in methods" failed>
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             Retry
           </Button>
@@ -79,127 +88,141 @@ export default function SignInSettings({ version = 0 }: { version?: number }) {
       </div>
     );
   }
-  const sso = loaded?.signIn.sso;
   if (!loaded) return <SkeletonRow />;
-  if (!sso) return null;
-  const hasPassword = loaded.signIn.password;
+  const offering = offer && loaded.providers.includes(offer) && !isConnected(loaded, offer) ? offer : null;
 
-  const connect = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (hasPassword && !password) return;
+  return (
+    <div className="mt-2 flex flex-col gap-2">
+      {offering && <ConnectBanner provider={offering} onDismiss={dismissOffer} />}
+      {loaded.providers.map((provider) => (
+        <MethodRow
+          key={provider}
+          provider={provider}
+          link={loaded.signIn.providers[provider] ?? { connected: false, email: null }}
+          lastWayIn={lastWayIn(loaded, provider)}
+          onChanged={() => {
+            if (provider === offer) dismissOffer();
+            void load();
+            onChanged?.();
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
+/** After a sign-in a provider couldn't make an account for: the offer to connect that provider to this one. */
+function ConnectBanner({ provider, onDismiss }: { provider: Provider; onDismiss: () => void }) {
+  return (
+    <div
+      role="region"
+      aria-label={`Connect ${PROVIDER_TITLE[provider]}`}
+      className="rounded-lg p-4 flex items-center gap-3"
+      style={{ background: "var(--orchestr-ai-tint)", border: "1px solid var(--orchestr-line)" }}
+    >
+      <ProviderMark provider={provider} />
+      <p className="flex-1 text-xs m-0" style={{ color: "var(--orchestr-ink)" }}>
+        Connect {PROVIDER_TITLE[provider]} below to sign in with it next time.
+      </p>
+      <Button variant="ghost" size="sm" onClick={onDismiss}>
+        Not now
+      </Button>
+    </div>
+  );
+}
+
+interface MethodRowProps {
+  provider: Provider;
+  link: api.ProviderLink;
+  lastWayIn: string | null;
+  onChanged: () => void;
+}
+
+/** One provider: connected as which address, with Connect or Disconnect. */
+function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRowProps) {
+  const [error, setError] = useState<string | null>(null);
+  const [leaving, setLeaving] = useLeavingState();
+  const [confirming, setConfirming] = useState(false);
+  const [reverifying, setReverifying] = useState<"connect" | "disconnect" | null>(null);
+  const title = PROVIDER_TITLE[provider];
+  const whyKept = useId();
+
+  const connect = async () => {
     setError(null);
     setLeaving(true);
     try {
-      await beginOidcFlow({ purpose: "link", returnTo: "/settings", currentPassword: hasPassword ? password : undefined });
+      await beginProviderFlow(provider, { purpose: "link", returnTo: "/settings" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Single sign-on couldn't start. Try again.");
       setLeaving(false);
+      if (err instanceof api.ApiError && err.code === "reauth_required") return setReverifying("connect");
+      setError(err instanceof Error ? err.message : `${title} couldn't be connected. Try again.`);
     }
   };
 
   const disconnect = async () => {
     setConfirming(false);
     try {
-      await api.unlinkOidc();
-      toast.success("Single sign-on disconnected", "You sign in with your email and password.");
-      await load();
+      await api.unlinkProvider(provider);
+      toast.success(`${title} disconnected`, `You no longer sign in with ${PROVIDER_NAME[provider]}.`);
+      onChanged();
     } catch (err) {
+      if (err instanceof api.ApiError && err.code === "reauth_required") return setReverifying("disconnect");
       toast.error("Couldn't disconnect", err instanceof Error ? err.message : undefined);
+      onChanged();
     }
   };
 
-  const onlyWayIn = !hasPassword
-    ? "It's the only way into your account."
-    : !loaded.passwordsOn
-      ? "Password sign-in is off on this instance, so it's your only way in."
-      : null;
+  const afterReverify = () => {
+    const waiting = reverifying;
+    setReverifying(null);
+    void (waiting === "connect" ? connect() : disconnect());
+  };
 
   return (
-    <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
+    <div className="rounded-lg p-5" style={ROW_STYLE}>
       <SettingsRowHeader
-        icon={<KeyRound size={16} />}
-        label="Single sign-on"
+        icon={<ProviderMark provider={provider} className="size-5 text-[var(--orchestr-ink)]" />}
+        label={title}
         detail={
-          sso.connected
-            ? sso.email
-              ? `Connected as ${sso.email}`
+          link.connected
+            ? link.email
+              ? `Connected as ${link.email}`
               : "Connected"
-            : "Not connected — connect it to sign in through your identity provider"
+            : `Not connected — connect it to sign in with ${PROVIDER_NAME[provider]}`
         }
       >
-        {sso.connected ? (
-          <Button variant="secondary" size="sm" disabled={Boolean(onlyWayIn)} onClick={() => setConfirming(true)}>
+        {link.connected ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={`Disconnect ${title}`}
+            aria-disabled={onlyWayIn ? true : undefined}
+            aria-describedby={onlyWayIn ? whyKept : undefined}
+            className="aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+            onClick={() => !onlyWayIn && setConfirming(true)}
+          >
             Disconnect
           </Button>
         ) : (
-          !asking && (
-            <Button
-              ref={connectButton}
-              variant="secondary"
-              size="sm"
-              disabled={leaving}
-              onClick={() => (hasPassword ? setAsking(true) : void connect())}
-            >
-              {leaving ? "Redirecting..." : "Connect"}
-            </Button>
-          )
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={leaving ? `Redirecting to ${title}` : `Connect ${title}`}
+            disabled={leaving}
+            onClick={() => void connect()}
+          >
+            {leaving ? "Redirecting..." : "Connect"}
+          </Button>
         )}
       </SettingsRowHeader>
 
-      {sso.connected && onlyWayIn && (
-        <p className="text-[11px] mt-3 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      {link.connected && onlyWayIn && (
+        <p id={whyKept} className="text-[11px] mt-3 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {onlyWayIn}
         </p>
       )}
 
-      {!sso.connected && asking && (
-        <form onSubmit={connect} className="mt-4 flex flex-col gap-3">
-          <div>
-            <label htmlFor="sso-current-password" className="block text-xs mb-1.5 font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
-              Current password
-            </label>
-            <input
-              id="sso-current-password"
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              autoFocus
-              className="w-full py-2 px-3 rounded-lg text-sm outline-none"
-              style={{ background: "var(--orchestr-accent-tint)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
-            />
-            <p className="text-[11px] mt-1.5 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              Confirm it&apos;s you, then sign in at your identity provider to connect it.
-            </p>
-          </div>
-          {error && (
-            <p className="text-xs m-0" role="alert" style={{ color: "var(--orchestr-danger)" }}>
-              {error}
-            </p>
-          )}
-          <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={leaving}
-              onClick={() => {
-                refocusConnect.current = true;
-                setAsking(false);
-                setPassword("");
-                setError(null);
-              }}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" variant="secondary" size="sm" disabled={leaving || !password}>
-              {leaving ? "Redirecting..." : "Continue"}
-            </Button>
-          </div>
-        </form>
-      )}
-
-      {!sso.connected && !asking && error && (
+      {!link.connected && error && (
         <p className="text-xs mt-3 m-0" role="alert" style={{ color: "var(--orchestr-danger)" }}>
           {error}
         </p>
@@ -207,11 +230,18 @@ export default function SignInSettings({ version = 0 }: { version?: number }) {
 
       <ConfirmDialog
         open={confirming}
-        title="Disconnect single sign-on?"
-        message="You'll sign in with your email and password only. You can connect it again here."
+        title={`Disconnect ${title}?`}
+        message={`You won't be able to sign in with ${PROVIDER_NAME[provider]} until you connect it again here, and any other device signed in with it will be signed out.`}
         confirmLabel="Disconnect"
         onConfirm={() => void disconnect()}
         onCancel={() => setConfirming(false)}
+      />
+      <ReverifyDialog
+        open={reverifying !== null}
+        why={reverifying === "connect" ? `Connecting ${title} needs you to confirm it's you.` : `Disconnecting ${title} needs you to confirm it's you.`}
+        returnTo="/settings"
+        onConfirmed={afterReverify}
+        onCancel={() => setReverifying(null)}
       />
     </div>
   );

@@ -6,7 +6,7 @@ import type { EnvConfig } from '../../config/env.config';
 import { InvalidTokenError, TokenExpiredError } from '../auth.errors';
 import type { TokenVerifier, VerifiedIdentity } from '../token-verifier';
 import { readAccess } from './access-token';
-import { sessionDoorsOf, sessionRefusal } from './session-method';
+import { anyDoorOpen, sessionDoorsOf, sessionRefusal } from './session-method';
 
 /** Verifies the access tokens Sarati itself issues — password and single sign-on — each only while its method is on; the guard then asks its session row. */
 @Injectable()
@@ -18,7 +18,7 @@ export class LocalSessionVerifier implements TokenVerifier {
   async verify(token: string): Promise<VerifiedIdentity | null> {
     const env = this.config.get('env', { infer: true });
     const doors = sessionDoorsOf(env);
-    if (!doors.passwords && doors.ssoIssuer === null) return null;
+    if (!anyDoorOpen(doors)) return null;
     const claims = await readAccess(token, env.secretKey).catch((err: unknown) => {
       // An expired session IS ours: say so, rather than let it fall through as unrecognised.
       if (err instanceof joseErrors.JWTExpired) throw new TokenExpiredError();

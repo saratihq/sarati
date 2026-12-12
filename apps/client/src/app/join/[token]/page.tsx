@@ -13,6 +13,7 @@ import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import { SaratiLoader } from "@/components/SaratiLogo";
 
@@ -28,8 +29,8 @@ const CARD_STYLE = {
  *
  * On a self-hosted instance the invitee may have no account at all, in which case the page registers
  * them against the invite instead — confirming their address with an emailed code when the instance
- * sends mail — or signs them in through single sign-on carrying it; either way the service accepts it
- * as part of the sign-in.
+ * sends mail — or signs them in through Google, GitHub or single sign-on carrying it; either way the
+ * service accepts it as part of the sign-in.
  */
 export default function JoinPage() {
   useDocumentTitle("Join organization");
@@ -54,8 +55,8 @@ export default function JoinPage() {
   // status lands we cannot tell "accept" from "register", so neither card may render yet.
   const resolving = !clerkEnabled && !status && !statusError;
   const password = status?.enabled === true;
-  const sso = status?.oidc === true;
-  const needsAccount = !clerkEnabled && (password || sso) && !signedIn;
+  const providers = status?.providers ?? [];
+  const needsAccount = !clerkEnabled && (password || providers.length > 0) && !signedIn;
 
   // Unauthenticated by design, so this runs even for an invitee with no account yet.
   useEffect(() => {
@@ -97,7 +98,7 @@ export default function JoinPage() {
     return (
       <AuthScreen
         password={password}
-        sso={sso}
+        providers={providers}
         kind="register"
         documentTitle="Join organization"
         title={preview ? `Join ${preview.org_name}` : "You've been invited"}
@@ -114,7 +115,7 @@ export default function JoinPage() {
             )}
             {password
               ? "Create your account with the email address the invite was sent to."
-              : "Continue with single sign-on. The invite is for the account at the email address it was sent to."}
+              : `Continue with ${providerList(providers)}. The invite is for the account at the email address it was sent to.`}
           </>
         }
         submitLabel="Create account & join"

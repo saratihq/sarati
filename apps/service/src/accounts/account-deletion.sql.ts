@@ -1,4 +1,4 @@
-import { isClerkUserId } from '../auth/oidc/unconnected-accounts';
+import { isClerkUserId } from '../auth/sign-in/unconnected-accounts';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import type { Sql } from '../database/sql-port';

@@ -1,7 +1,8 @@
-/** Every code the password door's sign-up, sign-in, reset and change answer with; the client explains each one (`lib/authErrors.ts`). */
+/** Every code the password door's sign-up, sign-in, reset and change, and the admission rule every door shares, answer with; the client explains each one (`lib/authErrors.ts`). */
 export const AUTH_ERROR_CODES = [
   'local_auth_disabled',
   'signup_closed',
+  'invite_email_mismatch',
   'email_invalid',
   'password_too_short',
   'password_too_long',

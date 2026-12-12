@@ -103,8 +103,8 @@ export default function SettingsPage() {
               Open
             </Button>
           </div>
-          <PasswordSettings onChanged={() => setAccountVersion((v) => v + 1)} />
-          <SignInSettings version={accountVersion} />
+          <PasswordSettings version={accountVersion} onChanged={() => setAccountVersion((v) => v + 1)} />
+          <SignInSettings version={accountVersion} onChanged={() => setAccountVersion((v) => v + 1)} />
         </section>
 
         <SessionsSettings version={accountVersion} />

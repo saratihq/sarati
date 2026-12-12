@@ -1,3 +1,5 @@
+import { dropConnectOffer } from "@/lib/signInProviders";
+
 // The local session's access token (password or single sign-on), a cookie so the middleware can gate routes; it lives as long as the session, the token inside renewing itself.
 export const LOCAL_SESSION_COOKIE = "orchestr_local_session";
 
@@ -17,12 +19,14 @@ export function writeLocalSession(token: string, sessionExpiresAt: string): void
   document.cookie = `${LOCAL_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; SameSite=Lax${age}${secure}`;
 }
 
+/** Forget this browser's session, and the offer a sign-in left for whoever held it. */
 export function clearLocalSession(): void {
   if (typeof document === "undefined") return;
   document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
+  dropConnectOffer();
 }
 
-function sessionClaim(name: "sub" | "method" | "exp"): unknown {
+function sessionClaim(name: "sub" | "sid" | "method" | "exp"): unknown {
   const token = readLocalSession();
   if (!token) return null;
   try {
@@ -39,6 +43,11 @@ const asString = (value: unknown): string | null => (typeof value === "string" ?
 /** The signed-in user id, read (not trusted) off the session token — the service verifies every call. */
 export function localSessionUserId(): string | null {
   return asString(sessionClaim("sub"));
+}
+
+/** The session the stored token names, read (not trusted) off it. */
+export function localSessionId(): string | null {
+  return asString(sessionClaim("sid"));
 }
 
 /** How the session was signed in — `oidc` for single sign-on — read for display only. */

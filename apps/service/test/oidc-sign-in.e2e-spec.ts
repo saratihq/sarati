@@ -234,6 +234,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         enabled: false,
         awaiting_bootstrap: true,
         oidc: true,
+        providers: ['oidc'],
         email_delivery: false,
         password_reset: false,
       });
@@ -264,7 +265,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(me.body.user).toEqual({ id: ownerId, email: 'ada@example.com', name: 'Ada Lovelace' });
       expect(me.body.sign_in).toEqual({
         password: false,
-        sso: { connected: true, email: 'ada@example.com' },
+        providers: { oidc: { connected: true, email: 'ada@example.com' } },
       });
 
       const user = await db.query(`SELECT hashed_password, clerk_user_id FROM users WHERE id = $1`, [
@@ -605,27 +606,22 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       carolSession = login.body.token as string;
     }, 30_000);
 
-    async function linkStart(token: string, password?: string) {
+    async function linkStart(token: string) {
       const flow = { ...newBinding(), address: clientAddress() };
       const res = await from(app, flow.address)
         .post('/api/auth/oidc/link/start')
         .set('Authorization', `Bearer ${token}`)
-        .send({
-          binding_hash: flow.bindingHash,
-          ...(password === undefined ? {} : { current_password: password }),
-        });
+        .send({ binding_hash: flow.bindingHash });
       return {
         res,
         flow: { ...flow, state: res.body.state as string, authorizeUrl: res.body.authorize_url as string },
       };
     }
 
-    it('asks for the password first, and a wrong one is refused', async () => {
-      const wrong = await linkStart(carolSession, 'not-the-password');
-      expect(wrong.res.status).toBe(401);
-      expect(wrong.res.body.code).toBe('invalid_credentials');
-      const none = await linkStart(carolSession);
-      expect(none.res.status).toBe(401);
+    it('asks a session that last proved who it is over 10 minutes ago to confirm it is them first', async () => {
+      const stale = await sessionFor(db, carol, SSO_SECRET_KEY, { verifiedAgoMs: 11 * 60_000 });
+      const refused = await linkStart(stale);
+      expect([refused.res.status, refused.res.body.code]).toEqual([403, 'reauth_required']);
     });
 
     it('is a signed-in person’s act, never an API key’s', async () => {
@@ -634,13 +630,13 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .set('Authorization', `Bearer ${carolSession}`)
         .send({ name: 'ci', scopes: ['workflow:read'] })
         .expect(201);
-      const res = await linkStart(key.body.key as string, PASSWORD);
+      const res = await linkStart(key.body.key as string);
       expect(res.res.status).toBe(403);
       expect(res.res.body.detail).toContain('Use a signed-in session');
     });
 
     it('connects the identity, and the next single sign-on lands in the same account', async () => {
-      const { res, flow } = await linkStart(carolSession, PASSWORD);
+      const { res, flow } = await linkStart(carolSession);
       expect(res.status).toBe(200);
       const answer = await authorize({ ...flow, binding: flow.binding }, 'sub-carol');
       const linked = await complete(
@@ -666,7 +662,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .expect(200);
       expect(me.body.sign_in).toEqual({
         password: true,
-        sso: { connected: true, email: 'carol.sso@example.com' },
+        providers: { oidc: { connected: true, email: 'carol.sso@example.com' } },
       });
     });
 
@@ -681,7 +677,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       );
       expect(leftOpen.code).toEqual(expect.any(String));
 
-      const { res, flow } = await linkStart(kimSession, PASSWORD);
+      const { res, flow } = await linkStart(kimSession);
       expect(res.status).toBe(200);
       const answer = await authorize({ ...flow, binding: flow.binding }, 'sub-kim', browser);
       const linked = await complete(
@@ -697,13 +693,13 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     });
 
     it('refuses a second identity for the same account, and an identity another account holds', async () => {
-      const again = await linkStart(carolSession, PASSWORD);
+      const again = await linkStart(carolSession);
       expect(again.res.status).toBe(409);
       expect(again.res.body.code).toBe('oidc_already_linked');
 
       const other = await passwordAccount('other@example.com');
       const otherSession = await sessionFor(db, other, SSO_SECRET_KEY);
-      const { flow } = await linkStart(otherSession, PASSWORD);
+      const { flow } = await linkStart(otherSession);
       const answer = await authorize({ ...flow, binding: flow.binding }, 'sub-carol');
       const taken = await complete(
         { ...flow, binding: flow.binding },
@@ -730,7 +726,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .get('/api/auth/me')
         .set('Authorization', `Bearer ${carolSession}`)
         .expect(200);
-      expect(me.body.sign_in.sso).toEqual({ connected: false, email: null });
+      expect(me.body.sign_in.providers.oidc).toEqual({ connected: false, email: null });
 
       const ssoOnly = await from(app)
         .delete('/api/auth/oidc/link')

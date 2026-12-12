@@ -5,12 +5,12 @@ import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
+import type { SignInProviderId } from '../../config/sign-in-providers';
 import { UserEntity } from '../../database/entities/user.entity';
-import { rawQuery } from '../../database/raw-query';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { Mailer } from '../../mail/mailer';
 import { deliverableAddress, heldAddress } from '../../mail/recipient';
-import { accountExistsMail, type WaysIn } from '../../mail/templates/account-exists';
+import { accountExistsMail } from '../../mail/templates/account-exists';
 import { signUpCodeMail } from '../../mail/templates/sign-up-code';
 import { OrgManagementService } from '../../orgs/org-management.service';
 import { breachRecheckDue } from '../credentials';
@@ -23,6 +23,7 @@ import {
 } from '../email-challenges';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
+import { waysInAt } from '../ways-in';
 import { type Admission, AdmissionService } from './admission.service';
 import { BreachedPasswords } from './breached-passwords';
 import { assertNewPassword } from './new-password';
@@ -82,9 +83,9 @@ export class LocalAuthService {
     return this.config.get('env', { infer: true }).localAuthEnabled;
   }
 
-  /** Whether browser single sign-on is configured. */
-  get ssoEnabled(): boolean {
-    return this.config.get('env', { infer: true }).oidcSignInEnabled;
+  /** The providers this instance signs in through, in the order the sign-in screen shows them. */
+  get providers(): SignInProviderId[] {
+    return this.config.get('env', { infer: true }).signInProviders.map((provider) => provider.id);
   }
 
   /** Whether this instance sends mail, so a sign-up through an invite confirms its address with an emailed code. */
@@ -103,7 +104,7 @@ export class LocalAuthService {
   /** True while the instance has no users and a first-party sign-in can make its first account. */
   async awaitingBootstrap(): Promise<boolean> {
     const env = this.config.get('env', { infer: true });
-    if (!env.localAuthEnabled && !env.oidcSignInEnabled) return false;
+    if (!env.localAuthEnabled && env.signInProviders.length === 0) return false;
     return (await this.dataSource.manager.count(UserEntity)) === 0;
   }
 
@@ -194,9 +195,9 @@ export class LocalAuthService {
     if (proven && user && breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
     const opened =
       proven && user
-        ? await this.sessions.open(user.id, { method: 'password' }, meta, user.hashedPassword)
-        : null;
-    if (!user || !opened) {
+        ? await this.sessions.open(user.id, { method: 'password', checkedHash: user.hashedPassword }, meta)
+        : 'judged_lapsed';
+    if (!user || typeof opened === 'string') {
       throw new DomainError(
         'That email and password do not match an account, or password sign-in is paused after too many tries.',
         401,
@@ -251,19 +252,12 @@ export class LocalAuthService {
       return;
     }
     this.dispatcher.dispatch(envelope('account_exists'), async () =>
-      accountExistsMail({ ways: await this.waysIn(send.email), inviteToken: send.inviteToken, frontendUrl }),
+      accountExistsMail({
+        ways: await waysInAt(this.dataSource.manager, this.config.get('env', { infer: true }), send.email),
+        inviteToken: send.inviteToken,
+        frontendUrl,
+      }),
     );
-  }
-
-  private async waysIn(email: string): Promise<WaysIn> {
-    const [row] = await rawQuery<WaysIn>(
-      this.dataSource.manager,
-      `SELECT u.hashed_password IS NOT NULL AS password,
-              EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = u.id) AS "singleSignOn"
-         FROM users u WHERE lower(u.email) = $1 AND u.email_verified`,
-      [email],
-    );
-    return row ?? { password: false, singleSignOn: false };
   }
 
   private assertEnabled(): void {

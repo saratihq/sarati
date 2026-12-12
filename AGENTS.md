@@ -52,8 +52,16 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The `orchestr:local` session issuer — in every issued local-session token — and its `method`
   (`password` | `oidc`) and `idp` claims, which decide whether a session still works after the
   sign-in configuration changes.
-- The single sign-on callback path `/auth/oidc/callback` — registered as the redirect URI in every
-  operator's identity provider; renaming it breaks sign-in on every install.
+- The sign-in callback paths `/auth/oidc/callback`, `/auth/google/callback` and `/auth/github/callback`
+  — registered as the redirect URI at every operator's identity provider, Google client and GitHub
+  OAuth App; renaming one breaks sign-in on every install.
+- The issuers Google and GitHub identities and sessions are stored under (`https://accounts.google.com`,
+  `https://github.com`) and a GitHub identity's subject, its numeric user id — in `user_identities` and
+  every session's `idp` claim; changing either orphans every account connected there.
+- The `oidc_login_states.provider` values (`oidc`, `google`, `github`) — in the database and its check
+  constraint — and the browser keys `sarati:oidc-pending`, `sarati:provider-callback` and
+  `sarati:connect-offer`, which a sign-in under way reads back on its callback, on a reload of it and
+  in Settings.
 - The `orchestr_local_session` cookie and the `orchestr-oauth` `postMessage` type — renaming either
   signs users out or breaks the connect popup mid-flight.
 - The `--orchestr-*` CSS custom properties — the client's token names.
@@ -63,6 +71,8 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in
   the database and its check constraints.
+- The `method` a `user.provisioned` event records (`password`, `oidc`, `google`, `github`) — in
+  `domain_events.payload` of every account's first event.
 - The `email_challenges.purpose` values (`sign_up`, `password_reset`, `email_change`) — in the
   database and its check constraint — and the HKDF info `sarati:email-code`, which keys every code
   stored there; renaming it fails every code already sent.

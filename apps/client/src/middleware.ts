@@ -12,6 +12,8 @@ const PUBLIC_ROUTES = [
   "/forgot-password",
   "/sso-callback",
   "/auth/oidc/callback",
+  "/auth/google/callback",
+  "/auth/github/callback",
   "/integrations/callback",
   "/account-deleted",
   "/api/health", // platform liveness probe — must not redirect to /login

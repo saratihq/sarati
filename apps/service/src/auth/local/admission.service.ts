@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../../common/domain-error';
+import type { SignInProviderId } from '../../config/sign-in-providers';
 import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import { newId, now } from '../../database/ids';
 import { UserEntity } from '../../database/entities/user.entity';
@@ -25,15 +26,24 @@ export type Admission = {
   readonly [admitted]: true;
 };
 
-/** Who asks to be admitted: a password sign-up for its typed address and the invite it carries, or single sign-on, whose provider vouches for it. */
+/** Who asks to be admitted: a password, Google or GitHub sign-up for the address it will hold and the invite it carries, or the `OIDC_*` door, whose provider vouches for it. */
 export type AdmissionRequest =
-  { door: 'password'; email: string; inviteToken: string | null } | { door: 'oidc' };
+  { door: 'password' | 'google' | 'github'; email: string; inviteToken: string | null } | { door: 'oidc' };
 
 /** The refusal for a sign-up the instance does not admit — one answer, whatever the reason. */
 function signupClosed(): DomainError {
   return new DomainError('This instance is not open for signup — ask an owner for an invite link.', 403, {
     code: 'signup_closed',
   });
+}
+
+// Only an address the asker proved may hear that an invite went elsewhere; a typed one learns nothing.
+function inviteEmailMismatch(email: string): DomainError {
+  return new DomainError(
+    `This invite was sent to a different email address than ${email}. Ask whoever invited you to invite that address, or sign in with the account the invite was sent to.`,
+    403,
+    { code: 'invite_email_mismatch' },
+  );
 }
 
 /** An account about to be created; `email` is already normalized. */
@@ -44,8 +54,13 @@ export interface NewAccount {
   hashedPassword: string | null;
   /** Whether the account holds `email`, so an invite may be matched to it: false for an address single sign-on's provider did not confirm. */
   emailVerified: boolean;
-  /** The single sign-on identity it signs in with, or null for a password account. */
-  identity: { issuer: string; subject: string; emailAtLink: string | null } | null;
+  /** The provider identity it signs in with, or null for a password account. */
+  identity: {
+    provider: SignInProviderId;
+    issuer: string;
+    subject: string;
+    emailAtLink: string | null;
+  } | null;
   admission: Admission;
 }
 
@@ -64,7 +79,7 @@ export class AdmissionService implements OnApplicationBootstrap {
     private readonly events: EventsService,
   ) {}
 
-  /** The one admission rule, asked inside {@link admitting}: a password sign-up is the instance's first account, or carries a redeemable invite to its own address, held under the invite's locks; single sign-on is admitted as its provider vouches. Anything else is `signup_closed`. */
+  /** The one admission rule, asked inside {@link admitting}: a password, Google or GitHub sign-up is the instance's first account, or carries a redeemable invite to the address it will hold, held under the invite's locks; the `OIDC_*` door is admitted as its provider vouches. Anything else is `signup_closed`, but a provider-proven address the invite was not sent to is `invite_email_mismatch`. */
   async decide(em: EntityManager, request: AdmissionRequest): Promise<Admission> {
     if (request.door === 'oidc') return { invite: null, root: null } as Admission;
     if (!request.inviteToken) {
@@ -72,10 +87,21 @@ export class AdmissionService implements OnApplicationBootstrap {
       return { invite: null, root: null } as Admission;
     }
     const claimed = await this.orgManagement.claimInvite(em, request.inviteToken, signupClosed());
-    if (!claimed.redeemable || (claimed.invite.email ?? '').trim().toLowerCase() !== request.email) {
-      throw signupClosed();
+    if (!claimed.redeemable) throw signupClosed();
+    if (heldAddress(claimed.invite.email ?? '') !== request.email) {
+      throw request.door === 'password' ? signupClosed() : inviteEmailMismatch(request.email);
     }
     return { invite: claimed, root: await this.orgManagement.inviteChainRoot(em, claimed) } as Admission;
+  }
+
+  /** The address the invite `token` was sent to, spelled as {@link heldAddress} spells it, or null for no such invite; read to pick which proven address a sign-up takes, never to admit it. */
+  async invitedAddress(em: EntityManager, token: string): Promise<string | null> {
+    const [row] = await rawQuery<{ email: string | null }>(
+      em,
+      'SELECT email FROM org_invites WHERE token = $1',
+      [token],
+    );
+    return row?.email ? heldAddress(row.email) : null;
   }
 
   /** Run `work` in one transaction as the only admission in flight; its lock is taken before any other. */
@@ -173,7 +199,7 @@ export class AdmissionService implements OnApplicationBootstrap {
       subjectType: 'user',
       subjectId: user.id,
       payload: {
-        method: account.identity ? 'oidc' : 'password',
+        method: account.identity?.provider ?? 'password',
         ...(account.admission.root ? { admission_root: account.admission.root } : {}),
       },
     });

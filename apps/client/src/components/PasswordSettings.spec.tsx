@@ -34,13 +34,13 @@ function account({
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: passwordsOn,
     awaiting_bootstrap: false,
-    oidc: true,
+    providers: ["oidc"],
     email_delivery: resettable,
     password_reset: resettable,
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
-    sign_in: { password, sso: { connected, email: null } },
+    sign_in: { password, providers: { oidc: { connected, email: null } } },
   });
 }
 
@@ -148,7 +148,7 @@ describe("PasswordSettings: Settings → Password", () => {
       vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
         enabled: true,
         awaiting_bootstrap: false,
-        oidc: false,
+        providers: [],
         email_delivery: resettable,
         password_reset: resettable,
       });

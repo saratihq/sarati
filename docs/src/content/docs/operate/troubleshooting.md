@@ -654,6 +654,19 @@ else stops here without sending anything. If it happens to everyone, Sarati is b
 address other than `SARATI_URL`: the provider sends people back to `SARATI_URL`, a different origin
 to the tab they started in. Open Sarati at `SARATI_URL`, or set it to the address people use.
 
+## Signing in: "This sign-in was interrupted"
+
+The page coming back from Google, GitHub or the identity provider was reloaded before Sarati
+answered. The provider's answer works only once, so it is not sent again: sign in again. The reloaded
+page gives that sign-in up, so a session it opened that never reached the browser is ended, and one
+still being opened is not opened; if the browser did get the session, the page carries on signed in
+instead. A sign-in whose answer is lost without a reload, or replaced by a bare error from a proxy in
+front of Sarati such as `504 Gateway Timeout`, shows **Sign-in didn't finish** and is given up the
+same way at once. When Sarati can't be reached for that, or can't say whether this browser holds a
+session, the page keeps the sign-in and gives it up before **Try again**. Connecting a provider or
+confirming it's you says the same of itself when interrupted, and Settings shows whether the
+provider is connected. Reloading after Sarati refused shows that refusal again.
+
 ## Single sign-on: "The identity provider could not be reached — try again."
 
 Or **Can't reach your identity provider** after signing in there. The service log says why, on a
@@ -714,13 +727,60 @@ no `email_verified` at all, so it cannot be used for invites yet.
 
 **Connect**, and [confirming it's you](/operate/users/#confirming-its-you) through single sign-on, ask
 the provider to sign you in afresh (`max_age=0`) and check the ID token's `auth_time` to be sure it
-did, so the identity connected or confirmed is the one that just signed in. The service log says
+did, so the identity connected or confirmed is the one that just signed in. When `OIDC_ISSUER` is
+Google, neither is asked for or checked: Google shows its account picker, so this message never
+appears there. The service log says
 which check failed, on a line starting `Single sign-on refused connecting an account:` or
 `Single sign-on refused confirming it's you:`. One that says the provider signed the person in before
 Sarati asked it to means it reused an earlier sign-in: sign out at the provider and try again. One
 that says the ID token carries no `auth_time` means the provider does not support `max_age`, so
 neither can work there: an operator connects the account with `sarati-link-sso` instead, and to
 confirm it's you, sign out of Sarati, sign in again, and do what asked for it within 10 minutes.
+
+## Google or GitHub: `redirect_uri_mismatch`
+
+The redirect URI Sarati sent is not one registered for the client. Google stops on its own page with
+`Error 400: redirect_uri_mismatch`; GitHub sends the browser to the callback URL it has registered,
+with `error=redirect_uri_mismatch`, which Sarati's callback page shows as GitHub not having this
+address registered. Sarati sends `<SARATI_URL>/auth/google/callback` or
+`<SARATI_URL>/auth/github/callback`, exactly — add it at Google under the client's **Authorized
+redirect URIs**, or at GitHub as the OAuth App's **Authorization callback URL**, scheme and port
+included. Google takes only an `https://` address on a domain name, not a raw IP address — `http://`
+only for `localhost` or `127.0.0.1` — and a change there can take from 5 minutes to a few hours to
+take effect, so wait before trying another address. If it is registered and that time has passed,
+`SARATI_URL` is not the address people open Sarati at.
+
+## Google or GitHub: "This instance is invite-only"
+
+The instance already has its first account, and the sign-in carried no invite to an address Google or
+GitHub confirms — the answer a password sign-up gets, `signup_closed`. Open the invite link and
+continue with Google or GitHub from there. "This invite is for someone else" means the invite went to
+an address the Google or GitHub account doesn't have verified: choose another account, or ask for an
+invite to an address it has.
+
+## Google or GitHub: "You already have an account"
+
+Another account holds the address Google or GitHub confirmed, and an address never connects anyone
+to it. The page names how that account signs in: sign in that way, and **Settings → Profile** offers
+to connect Google or GitHub. With no way in left — its only provider since removed from `.env` —
+**Forgot password?** emails it a code to set a password, or, without email, an operator sets one
+with `sarati-set-password`.
+
+## Google or GitHub: "Mail can't be delivered to" the address
+
+The address Google gave, or the GitHub account's primary address, isn't one mail can be delivered to
+— its domain is written with invisible or look-alike characters, for one — so it can't hold an
+account, the answer `oidc_email_missing`. Choose another Google account, or make another verified
+address primary at [github.com/settings/emails](https://github.com/settings/emails), then try again.
+
+## GitHub: "GitHub didn't share your email addresses" or "GitHub hasn't verified your email"
+
+Sarati reads the GitHub account's addresses, and makes an account only at one GitHub has verified.
+The first means the scope `user:email` was not granted: try again and allow it. The second means the
+account's primary address is unverified: verify it at
+[github.com/settings/emails](https://github.com/settings/emails), then try again. The service log
+says what GitHub answered, on a line starting `GitHub refused:`; one starting `GitHub unavailable:`
+means it could not be reached, or that `AUTH_GITHUB_CLIENT_SECRET` is not the OAuth App's.
 
 ## An invite says it couldn't be emailed
 
@@ -782,8 +842,11 @@ service log names the reset by its challenge id, never the address:
 
 - **`Emailed password_reset_code <id>`**: the code was sent. Nothing in the inbox means spam, or the
   provider is holding it; its logs show it by the `Message-ID` or Resend id.
-- **`Emailed reset_use_provider <id>`**: the account signs in only through your identity provider,
-  so it was told to sign in there instead of sent a code.
+- **`Emailed reset_use_provider <id>`**: the account has no password and single sign-on connected,
+  so it follows your identity provider even with Google or GitHub connected too, and was told to
+  sign in there instead of sent a code. Once it disconnects single sign-on in Settings, keeping
+  Google or GitHub, it is sent a code. One that signs in only with Google or GitHub is sent a code,
+  and its password becomes a way in beside them.
 - **`Could not email password_reset_code <id>: …`** or **`Gave up emailing … after 3 tries`**: the
   same reasons as a sign-up code — [A sign-up code never arrives](#a-sign-up-code-never-arrives).
 - **No line at all**: no account has that address, or its address was never confirmed. Nothing is
@@ -804,7 +867,7 @@ sign-in there for an hour, and the screen then reads the same as a wrong passwor
 account. An account with a password is emailed when it happens — the log says
 `Emailed sign_in_paused <user id>`.
 A [reset](/operate/users/#resetting-a-password) or `sarati-set-password` lifts the pause at once;
-devices already signed in and single sign-on keep working meanwhile.
+devices already signed in, Google, GitHub and single sign-on keep working meanwhile.
 
 A password found in a data breach is refused with its own message instead: the person is emailed a
 code to choose a new one, or, without email, an owner sets one from the server.
