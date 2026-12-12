@@ -12,10 +12,10 @@ import { mintSession } from '../src/auth/local/local-session';
 import { configureApp } from '../src/bootstrap';
 import { ComposioProvider } from '../src/connections/composio.provider';
 import { ConnectionsService } from '../src/connections/connections.service';
-import { EMAIL_ADAPTER, type EmailAdapter, type OrgInviteEmail } from '../src/orgs/email.adapter';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { bounded, lockProbes } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -164,7 +164,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
   let betaId = ''; // second org of A, for cross-org invisibility
   let inviteToken = '';
 
-  const sendOrgInvite = jest.fn<Promise<void>, [OrgInviteEmail]>(() => Promise.resolve());
+  let catcher: MailCatcher;
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionA}`);
   const asB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionB}`);
@@ -197,13 +197,20 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     process.env.LOCAL_AUTH_ENABLED = 'true';
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    catcher = await startMailCatcher({
+      refuseRecipient: (address) =>
+        address === 'unmailed@e2e.local'
+          ? { code: 550, message: `5.1.1 <${address}>: Recipient address rejected: User unknown` }
+          : null,
+    });
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = String(catcher.port);
+    process.env.EMAIL_FROM = 'Sarati <no-reply@e2e.local>';
 
     // Per-route throttles (/api/deploy: 10 a minute) are not what this suite tests.
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_ACTIONS_FETCH)
       .useValue(gmailFetch)
-      .overrideProvider(EMAIL_ADAPTER)
-      .useValue({ sendOrgInvite } satisfies EmailAdapter)
       .overrideProvider(ThrottlerStorage)
       .useValue({
         increment: () =>
@@ -218,8 +225,10 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
 
   afterAll(async () => {
     await app.close();
+    await catcher.close();
     await db.end();
     process.env.DATABASE_URL = ADMIN_URL;
+    for (const name of ['SMTP_HOST', 'SMTP_PORT', 'EMAIL_FROM']) delete process.env[name];
   });
 
   it('GET /api/orgs — the personal org, role owner', async () => {
@@ -262,6 +271,10 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(res.body.role).toBe('member');
     expect(String(res.body.token)).toMatch(/^[0-9a-f]{40,}$/);
     inviteToken = res.body.token as string;
+    expect(res.body.emailed).toBe(true);
+    const mail = await catcher.next();
+    expect(mail.to).toEqual(['member-b@e2e.local']);
+    expect(mail.text).toContain(`/join/${inviteToken}`);
 
     const dup = await asA(
       http().post(`/api/orgs/${orgId}/invites`).send({ email: 'Member-B@e2e.local', role: 'admin' }),
@@ -273,14 +286,13 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     const pending = await asA(http().get(`/api/orgs/${orgId}/invites`)).expect(200);
     expect(pending.body.invites).toHaveLength(1);
     expect(pending.body.invites[0].email).toBe('member-b@e2e.local');
-    // The token IS the delivery mechanism in OSS (no mailer) — owners/admins must be able to re-copy it.
+    // Emailed or not, owners and admins can copy the link again.
     expect(pending.body.invites[0].token).toBe(inviteToken);
     const msUntilExpiry = new Date(pending.body.invites[0].expires_at).getTime() - Date.now();
     expect(msUntilExpiry).toBeGreaterThan(13 * 24 * 60 * 60 * 1000);
   });
 
   it('an invite whose email fails is still created, and the failure is logged by its id, never its address', async () => {
-    sendOrgInvite.mockRejectedValueOnce(new Error('mail provider unreachable'));
     const logged = [jest.spyOn(Logger.prototype, 'warn'), jest.spyOn(Logger.prototype, 'log')];
     const res = await asA(
       http().post(`/api/orgs/${orgId}/invites`).send({ email: 'Unmailed@e2e.local', role: 'member' }),
@@ -289,9 +301,12 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     for (const spy of logged) spy.mockRestore();
     await asA(http().delete(`/api/orgs/${orgId}/invites/${res.body.id as string}`)).expect(200);
 
-    expect(sendOrgInvite).toHaveBeenLastCalledWith(expect.objectContaining({ to: 'unmailed@e2e.local' }));
-    expect(lines).toContain(`Invite ${res.body.id as string} email failed: Error: mail provider unreachable`);
+    expect(res.body.emailed).toBe(false);
+    expect(lines).toContain(
+      `Could not email invite ${res.body.id as string}: MailRecipientRefused: Email could not be sent: the mail server refused the recipient (550 5.1.1)`,
+    );
     expect(lines.join('\n')).not.toMatch(/unmailed@e2e\.local/i);
+    expect(catcher.messages.flatMap((mail) => mail.to)).not.toContain('unmailed@e2e.local');
   });
 
   it('accept: only the account at the invited address joins, and only while it can vouch for that address', async () => {

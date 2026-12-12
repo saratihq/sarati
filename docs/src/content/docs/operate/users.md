@@ -39,8 +39,11 @@ curl -X POST http://localhost:8080/api/orgs/<org-id>/invites \
   -d '{"email":"sam@example.com","role":"member"}'
 ```
 
-That returns an invite token. The link built from it is what the new person opens — they set a
-password, or continue with single sign-on, and land in the organization.
+That returns the invite with its token and `emailed`. With [email](/operate/configuration/#email)
+set up, the invite is emailed to that address and `emailed` is `true`. Without it, or when the mail
+server refused it, `emailed` is `false`, and you send the link yourself: `<SARATI_URL>/join/<token>`,
+also under **Settings → Organization**. The new person opens it, sets a password or continues with
+single sign-on, and lands in the organization.
 
 An invite admits only the account at the address it was sent to. A new password account is created
 with that address; someone who continues with single sign-on, or opens the link already signed in,
@@ -282,7 +285,10 @@ after, the service:
 - keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
   shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
-  (see [v0.2.30](/operate/upgrades/#v0230)).
+  (see [v0.2.30](/operate/upgrades/#v0230));
+- keeps a record of each invite it emailed, naming no address, so the
+  [daily invite emails](/operate/configuration/#email) it shared with the accounts its invites signed
+  up are not given back.
 
 It can't be undone. Your backups and logs are your own: a deleted account stays in a backup until
 that backup expires.

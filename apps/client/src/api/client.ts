@@ -289,6 +289,8 @@ export interface LocalAuthStatus {
   awaiting_bootstrap: boolean;
   /** This instance offers single sign-on through its own identity provider. */
   oidc: boolean;
+  /** This instance sends email, so an invite is emailed to the person it names. */
+  email_delivery: boolean;
   /** The instance's terms of use, present only when it links one. */
   terms_url?: string;
   /** The instance's privacy policy, present only when it links one. */
@@ -406,7 +408,7 @@ export async function unlinkOidc(): Promise<void> {
 }
 
 // ─── Organizations (tenancy) ───
-// OSS ships no mailer, so invites are LINKS: create returns the raw token for a {origin}/join/{token} URL.
+// An invite is a {origin}/join/{token} link: emailed when the instance sends mail, and always returned to share.
 
 export type OrgRole = "owner" | "admin" | "member";
 
@@ -432,6 +434,8 @@ export interface OrgInvite {
   role: OrgRole;
   /** Raw invite token — present at least on the create response (link UI). */
   token?: string | null;
+  /** Whether the invite was emailed to its address — only on the create response. */
+  emailed?: boolean;
   expires_at?: string | null;
   created_at?: string | null;
 }

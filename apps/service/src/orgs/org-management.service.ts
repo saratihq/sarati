@@ -5,6 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { INVITE_LOCK_SPACE, INVITE_ROOT_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { isIdShape, newId, now } from '../database/ids';
 import { OrgInviteEntity } from '../database/entities/org-invite.entity';
 import { UserEntity } from '../database/entities/user.entity';
@@ -21,12 +22,14 @@ import { EventsService } from '../events/events.service';
 import { isUniqueViolation } from '../database/pg-errors';
 import { sqlOver } from '../database/sql-port';
 import { insertOrg } from './insert-org';
+import { admissionRootOf, INVITE_EMAILED_EVENT, mailCapReached, rootOfInvite } from './invite-mail-budget';
 import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from './leave-rules';
 import { lockInvite, lockOrgForDelete, lockOrgForWrite } from './org-row-lock';
 import { OrgsService } from './orgs.service';
 import { shownEmailSql } from '../accounts/deleted-user';
 
 const INVITE_TTL_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 const noOtherMembers = (): DomainError => new DomainError('The personal organization has no other members');
 const memberNotFound = (): DomainError => new DomainError('Member not found', 404);
@@ -48,6 +51,12 @@ export type ClaimedInvite = {
 
 /** A claimed invite judged redeemable: the only kind `redeemInvite` spends. */
 export type RedeemableInvite = Extract<ClaimedInvite, { redeemable: true }>;
+
+/** A new invite, and why a daily cap keeps it from being emailed, or null. */
+export interface CreatedInvite {
+  invite: OrgInviteEntity;
+  capped: string | null;
+}
 
 export interface OrgSummary {
   id: string;
@@ -299,7 +308,7 @@ export class OrgManagementService {
       .getMany();
     return invites.map((i) => ({
       id: i.id,
-      // The token IS the delivery mechanism in OSS (no mailer), so it stays re-copyable — except an owner's to an admin.
+      // The link stays re-copyable whether or not it was emailed — except an owner invite's, to an admin.
       token: i.role === 'owner' && viewerRole !== 'owner' ? null : i.token,
       email: i.email,
       role: i.role,
@@ -308,16 +317,21 @@ export class OrgManagementService {
     }));
   }
 
+  /** Makes an invite and, when the instance sends mail, decides under its org's and its admission root's locks whether it may be emailed, recording each email it grants. */
   async createInvite(
     org: OrganizationEntity,
     actorId: string,
     emailRaw: string,
     role: AssignableOrgRole,
-  ): Promise<OrgInviteEntity> {
+    mailable: boolean,
+  ): Promise<CreatedInvite> {
     if (org.isPersonal) throw noOtherMembers();
     const email = emailRaw.trim().toLowerCase();
     return this.dataSource.transaction(async (em) => {
+      const root = await admissionRootOf(em, actorId);
       await lockOrgForWrite(em, org.id);
+      await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [INVITE_LOCK_SPACE, org.id]);
+      await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [INVITE_ROOT_LOCK_SPACE, root]);
       const pending = await em
         .createQueryBuilder(OrgInviteEntity, 'i')
         .where('i.org_id = :orgId', { orgId: org.id })
@@ -326,6 +340,7 @@ export class OrgManagementService {
         .andWhere('i.expires_at > now()')
         .getOne();
       if (pending) throw new DomainError('An invite for this email is already pending', 409);
+      const capped = mailable ? await mailCapReached(em, org.id, root) : null;
 
       const invite = em.create(OrgInviteEntity, {
         id: newId(),
@@ -336,7 +351,7 @@ export class OrgManagementService {
         token: randomBytes(24).toString('hex'),
         createdBy: actorId,
         createdAt: now(),
-        expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * DAY_MS),
         acceptedBy: null,
         acceptedAt: null,
       });
@@ -347,10 +362,25 @@ export class OrgManagementService {
         type: 'org.member_invited',
         subjectType: 'org_invite',
         subjectId: invite.id,
-        payload: { email, role },
+        payload: { email, role, admission_root: root },
       });
-      return invite;
+      if (mailable && !capped) {
+        await this.events.emit(em, {
+          orgId: null,
+          actorUserId: actorId,
+          type: INVITE_EMAILED_EVENT,
+          subjectType: 'org_invite',
+          subjectId: invite.id,
+          payload: { org_id: org.id, admission_root: root },
+        });
+      }
+      return { invite, capped };
     });
+  }
+
+  /** The admission root an account signed up by `claimed` shares its daily invite emails with. */
+  inviteChainRoot(em: EntityManager, claimed: RedeemableInvite): Promise<string | null> {
+    return rootOfInvite(em, claimed.invite);
   }
 
   async revokeInvite(orgId: string, actorId: string, inviteId: string): Promise<void> {

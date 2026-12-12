@@ -4,7 +4,6 @@ import {
   Delete,
   Get,
   HttpCode,
-  Inject,
   Logger,
   Param,
   Patch,
@@ -33,8 +32,11 @@ import {
   type OrganizationEntity,
   type OrgRole,
 } from '../database/entities/organization.entity';
-import { EMAIL_ADAPTER, type EmailAdapter } from './email.adapter';
-import { OrgManagementService, type OrgSummary } from './org-management.service';
+import type { UserEntity } from '../database/entities/user.entity';
+import { MailError } from '../mail/mail-errors';
+import { Mailer } from '../mail/mailer';
+import { inviteMail } from '../mail/templates/invite';
+import { OrgManagementService, type CreatedInvite, type OrgSummary } from './org-management.service';
 import { Scope } from '../auth/scope.decorator';
 
 class CreateOrgDto {
@@ -80,7 +82,7 @@ export class OrgsController {
   constructor(
     private readonly mgmt: OrgManagementService,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
-    @Inject(EMAIL_ADAPTER) private readonly email: EmailAdapter,
+    private readonly mailer: Mailer,
   ) {}
 
   @Scope('workflow:read')
@@ -213,22 +215,16 @@ export class OrgsController {
     const inviteRole = body.role ?? 'member';
     if (inviteRole === 'owner' && role !== 'owner')
       throw new DomainError('Only owners can invite an owner', 403);
-    const invite = await this.mgmt.createInvite(org, principal.user.id, body.email, inviteRole);
-
-    // The token is in the response either way, so a failing mail provider must not fail the invite.
-    const env = this.config.get('env', { infer: true });
-    try {
-      await this.email.sendOrgInvite({
-        to: invite.email,
-        orgName: org.name,
-        role: invite.role,
-        inviteLink: `${env.frontendUrl.replace(/\/$/, '')}/join/${invite.token}`,
-      });
-    } catch (err) {
-      this.logger.warn(`Invite ${invite.id} email failed: ${String(err)}`);
-    }
-
-    return { id: invite.id, email: invite.email, role: invite.role, token: invite.token };
+    const created = await this.mgmt.createInvite(
+      org,
+      principal.user.id,
+      body.email,
+      inviteRole,
+      this.mailer.delivers,
+    );
+    const { invite } = created;
+    const emailed = await this.emailInvite(created, org, principal.user);
+    return { id: invite.id, email: invite.email, role: invite.role, token: invite.token, emailed };
   }
 
   @Scope('org:manage')
@@ -242,6 +238,36 @@ export class OrgsController {
     const { org } = await this.requireManager(orgId, principal);
     await this.mgmt.revokeInvite(org.id, principal.user.id, inviteId);
     return { status: 'revoked' };
+  }
+
+  // The token is in the response either way, so a failing mail provider never fails the invite.
+  private async emailInvite(
+    { invite, capped }: CreatedInvite,
+    org: OrganizationEntity,
+    inviter: UserEntity,
+  ): Promise<boolean> {
+    if (capped) {
+      this.logger.warn(`Invite ${invite.id} was not emailed: ${capped}`);
+      return false;
+    }
+    try {
+      const receipt = await this.mailer.send(
+        { purpose: 'invite', ref: invite.id, to: invite.email, idempotencyKey: `invite:${invite.id}` },
+        () =>
+          inviteMail({
+            orgName: org.name,
+            inviterName: inviter.name,
+            role: invite.role,
+            token: invite.token,
+            expiresAt: invite.expiresAt,
+            frontendUrl: this.config.get('env', { infer: true }).frontendUrl,
+          }),
+      );
+      return receipt.sent;
+    } catch (err) {
+      if (err instanceof MailError) return false;
+      throw err;
+    }
   }
 
   /** 404 unknown org; 403 non-member (an org's existence is not probeable). */

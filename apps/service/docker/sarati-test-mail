@@ -1,0 +1,7 @@
+#!/bin/sh
+# docker exec sarati sarati-test-mail you@example.com — docker exec misses the FRONTEND_URL boot computed, so read it from /data/runtime.env.
+if [ -z "$FRONTEND_URL" ] && [ -f /data/runtime.env ]; then
+  . /data/runtime.env
+  export FRONTEND_URL
+fi
+exec node "${SARATI_SERVICE_DIR:-/app}/dist/scripts/test-mail.cli.js" "$@"

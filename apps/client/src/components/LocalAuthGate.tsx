@@ -135,7 +135,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       <AuthNotice
         title="Password reset isn't available"
         subtitle="This instance signs in with email and password"
-        body="There's no mailer on a self-hosted instance, so an owner has to set a new password for you."
+        body="Sarati can't email you a reset link yet, so an owner of this instance has to set a new password for you."
       />
     ) : (
       <AuthNotice

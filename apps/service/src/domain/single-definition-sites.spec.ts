@@ -48,6 +48,9 @@ const SINGLE_DEFINITION = [
   { symbol: 'servedWebhookUrl', definedIn: 'triggers/canvas/webhook-url.ts' },
   { symbol: 'webhookReach', definedIn: 'triggers/canvas/webhook-url.ts' },
   { symbol: 'sameWebhookIntake', definedIn: 'triggers/canvas/webhook-url.ts' },
+  // Constitution #20 — whose daily invite emails an account shares, and whether an invite may be emailed.
+  { symbol: 'admissionRootOf', definedIn: 'orgs/invite-mail-budget.ts' },
+  { symbol: 'mailCapReached', definedIn: 'orgs/invite-mail-budget.ts' },
   // Constitution #24 — which orgs a principal reaches: a key only the one it is issued for.
   { symbol: 'reachesOrg', definedIn: 'auth/principal.ts' },
   // Constitution #27 — which runs retention deletes, and which it keeps, the editor's sample among them.

@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+**To v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
 started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
@@ -164,6 +164,11 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.30** undoes what [v0.2.31 changed](#v0231): invites are no longer emailed,
+and the email settings are ignored. A `FRONTEND_URL` that is not an http(s) URL no longer stops the
+service. On one container, `/data/runtime.env` is written again with `DATABASE_URL` alone. The
+record of each invite emailed stays, unread, and counts again when you come back.
+
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
 you go. The request logs print every header again, `Authorization`, `Cookie` and `X-Internal-Token`
@@ -197,6 +202,33 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.31
+
+#### Invites can be emailed
+
+Set `SMTP_HOST`, or `RESEND_API_KEY`, with `EMAIL_FROM`, and an invite is emailed to the address it
+names — see [Email](/operate/configuration/#email). With neither set, nothing changes: the link under
+**Settings → Organization** is how an invite arrives. Either way:
+
+- **The invite's answer carries `emailed`,** `true` once its email was handed to the provider.
+- **Invites are emailed 50 a day per organization, and 50 a day per person** across every
+  organization, shared with the accounts their invites signed up. An account made before this
+  version shares its 50 with no one, whoever invited it.
+- **An invite's log lines name it by id.** `Invite <id> email failed: …` becomes
+  `Could not email invite <id>: <reason>`, carrying only the server's reply codes, and with no mail
+  set up a new invite logs `No email transport is configured, so invite <id> was not emailed`, no
+  longer naming its role or organization.
+- **On one container, `/data/runtime.env` also holds `FRONTEND_URL`,** so the message
+  `sarati-test-mail` sends names the address the instance is reached at, and the command refuses a
+  `FRONTEND_URL` that is not a bare origin, as the service does with a transport set.
+- **A `FRONTEND_URL` that is not an http(s) URL stops the service at start,** naming the variable
+  and what is wrong with it, never its value, whether or not mail is set up. The installer sets it
+  from `SARATI_URL`, which `CORS_ORIGINS` already required to be one, so only a hand-set value can
+  be refused.
+
+Going back to v0.2.30 ignores the email settings: invites are made as before, and their links are
+the way to send them.
 
 ### v0.2.30
 
