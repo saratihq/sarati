@@ -3,17 +3,36 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import DeleteAccountSettings from "@/components/DeleteAccountSettings";
+import * as flow from "@/lib/oidcFlow";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   previewAccountDeletion: vi.fn(),
   deleteAccount: vi.fn(),
   forgetDeletedSession: vi.fn(),
+  getLocalAuthStatus: vi.fn(),
+  authMe: vi.fn(),
+  reverifyPassword: vi.fn(),
+}));
+vi.mock("@/lib/oidcFlow", async (importOriginal) => ({
+  ...(await importOriginal<typeof flow>()),
+  beginOidcFlow: vi.fn(),
 }));
 
 const previewAccountDeletion = vi.mocked(api.previewAccountDeletion);
 const deleteAccount = vi.mocked(api.deleteAccount);
 const forgetDeletedSession = vi.mocked(api.forgetDeletedSession);
+const reverifyPassword = vi.mocked(api.reverifyPassword);
+const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
+
+/** How this account signs in, as the confirm-it's-you dialog reads it. */
+function signsInWith({ password, sso }: { password: boolean; sso: boolean }) {
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: sso });
+  vi.mocked(api.authMe).mockResolvedValue({
+    user: { id: "u1", email: "me@example.com", name: "Me" },
+    sign_in: { password, sso: sso ? { connected: true, email: "me@example.com" } : null },
+  });
+}
 
 const realLocation = window.location;
 let navigatedTo: string[];
@@ -121,16 +140,58 @@ describe("DeleteAccountSettings", () => {
     expect(deleteAccount).not.toHaveBeenCalled();
   });
 
-  it("asks a stale session to sign in again, returning to Settings", async () => {
+  it("has a stale session confirm it's you by password in place, then opens the deletion, never signing out", async () => {
+    signsInWith({ password: true, sso: false });
+    previewAccountDeletion.mockResolvedValueOnce(preview({ reauth_required: true }));
+    previewAccountDeletion.mockResolvedValueOnce(preview());
+    reverifyPassword.mockRejectedValueOnce(new api.ApiError("That password does not match this account.", 401, "invalid_credentials"));
+    reverifyPassword.mockResolvedValueOnce();
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    expect(within(confirm).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    await user.type(await within(confirm).findByLabelText("Password"), "wrong{Enter}");
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent("That password isn't right.");
+    await user.clear(within(confirm).getByLabelText("Password"));
+    await user.type(within(confirm).getByLabelText("Password"), "right");
+    await user.click(within(confirm).getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByRole("dialog", { name: "Delete your account?" })).toBeInTheDocument();
+    expect(reverifyPassword.mock.calls).toEqual([["wrong"], ["right"]]);
+    expect(forgetDeletedSession).not.toHaveBeenCalled();
+    expect(navigatedTo).toEqual([]);
+  });
+
+  it("confirms it's you through single sign-on when the account has no password, coming back to the deletion", async () => {
+    signsInWith({ password: false, sso: true });
     previewAccountDeletion.mockResolvedValue(preview({ reauth_required: true }));
     const user = userEvent.setup();
     render(<DeleteAccountSettings />);
 
     await user.click(screen.getByRole("button", { name: "Delete account" }));
-    await user.click(await screen.findByRole("button", { name: "Sign in again" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.click(await within(confirm).findByRole("button", { name: "Continue with single sign-on" }));
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(navigatedTo).toEqual(["/login?redirect_url=%2Fsettings%3Fdelete%3D1"]);
+    expect(beginOidcFlow).toHaveBeenCalledWith({ purpose: "reverify", returnTo: "/settings?delete=1" });
+    expect(within(confirm).queryByLabelText("Password")).not.toBeInTheDocument();
+  });
+
+  it("asks again in place when the confirmation lapsed before the delete was sent", async () => {
+    signsInWith({ password: true, sso: true });
+    previewAccountDeletion.mockResolvedValue(preview());
+    deleteAccount.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    const dialog = await screen.findByRole("dialog", { name: "Delete your account?" });
+    await user.type(within(dialog).getByPlaceholderText("me@example.com"), "me@example.com{Enter}");
+
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    expect(await within(confirm).findByRole("button", { name: "Use single sign-on" })).toBeInTheDocument();
+    expect(forgetDeletedSession).not.toHaveBeenCalled();
   });
 
   it("opens the deletion again on the return from signing in, once", async () => {

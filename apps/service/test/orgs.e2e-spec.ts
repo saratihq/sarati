@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { ComposioProvider } from '../src/connections/composio.provider';
 import { ConnectionsService } from '../src/connections/connections.service';
@@ -186,8 +186,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       { id: personalA, userId: userA, name: 'Owner A' },
       { id: personalB, userId: userB, name: 'Member B' },
     );
-    sessionA = (await mintSession(userA, SECRET_KEY)).token;
-    sessionB = (await mintSession(userB, SECRET_KEY)).token;
+    sessionA = await sessionFor(db, userA, SECRET_KEY);
+    sessionB = await sessionFor(db, userB, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -926,7 +926,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'joiner-d@e2e.local', 'Joiner D', now(), now())`,
       [userD],
     );
-    const sessionD = (await mintSession(userD, SECRET_KEY)).token;
+    const sessionD = await sessionFor(db, userD, SECRET_KEY);
     const asD = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${sessionD}`);
     const seedOwnerInvite = async (createdBy: string, email = 'joiner-d@e2e.local'): Promise<string> => {
       const token = `tok_${randomUUID().replace(/-/g, '')}`;

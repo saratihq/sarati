@@ -4,7 +4,7 @@ import { type INestApplication, Logger } from '@nestjs/common';
 import { generateKeyPair, UnsecuredJWT } from 'jose';
 import { Client } from 'pg';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { OidcRelyingParty } from '../src/auth/oidc/oidc-relying-party';
 import { HostileIdp } from './support/hostile-idp';
 import { bootService, freePort, THIS_SERVICE } from './support/service-process';
@@ -143,7 +143,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
     );
     return {
       id,
-      session: (await mintSession(id, SSO_SECRET_KEY, { method: 'oidc', idp: idp.issuer })).token,
+      session: await sessionFor(db, id, SSO_SECRET_KEY, { via: { method: 'oidc', idp: idp.issuer } }),
     };
   }
 

@@ -11,7 +11,7 @@ import type { Response } from 'supertest';
 import type { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { RunReaperService } from '../src/runs/run-reaper.service';
@@ -178,8 +178,8 @@ describe.each([
     process.env.SECRET_KEY = SECRET;
     process.env.DBOS_ENABLED = String(dbos);
     delete process.env.DBOS_SYSTEM_DATABASE_URL;
-    sessionA = (await mintSession(userA, SECRET)).token;
-    sessionB = (await mintSession(userB, SECRET)).token;
+    sessionA = await sessionFor(db, userA, SECRET);
+    sessionB = await sessionFor(db, userB, SECRET);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });

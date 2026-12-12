@@ -44,19 +44,9 @@ export interface EnvConfig {
   /** Comma-separated azp allow-list (browser origins); empty = azp not checked. */
   readonly clerkAuthorizedParties: string;
   /**
-   * workflow-service's SECRET_KEY, non-null exactly when it issues sessions this process must verify:
-   * a self-host signs in with a password or single sign-on there and carries an HS256 session JWT.
-   * Folded into one nullable field so "enabled" and "has a key" cannot disagree.
-   */
-  readonly localSessionSecret: string | null;
-  /** Whether password sessions are accepted — workflow-service's LOCAL_AUTH_ENABLED, under the same default. */
-  readonly passwordSessions: boolean;
-  /** OIDC_ISSUER while single sign-on is configured: a session it minted is accepted only from this issuer. */
-  readonly oidcSessionIssuer: string | null;
-  /**
-   * workflow-service's SECRET_KEY as held, independent of whether local sessions
-   * are accepted here: it also authenticates this process when it reads the
-   * stored Anthropic key. Clerk deployments have it too (compose passes it).
+   * workflow-service's SECRET_KEY: it verifies the signature of the sessions workflow-service issues,
+   * whose liveness workflow-service itself then answers, and authenticates this process when it reads
+   * the stored Anthropic key. Clerk deployments have it too (compose passes it).
    */
   readonly serviceSharedSecret: string | null;
   /** Whether ANY caller-auth path is configured — a boot fact, unlike the Anthropic key. */
@@ -86,11 +76,6 @@ function proxyHops(raw: string | undefined, errors: string[]): number {
   return 0;
 }
 
-function asBool(value: string | undefined, fallback: boolean): boolean {
-  if (value === undefined || value === '') return fallback;
-  return ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
-}
-
 export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
   const errors: string[] = [];
 
@@ -112,12 +97,7 @@ export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
     errors.push('MOCK_AUTH=true needs WORKFLOW_SERVICE_API_KEY — mock callers have no token to forward');
   }
 
-  // Mirrors workflow-service: password sign-in is on by default and off when Clerk or single sign-on is
-  // configured, so neither door silently grows a second one beside it.
-  const oidcIssuer = raw.OIDC_ISSUER?.trim() || null;
-  const oidcSessionIssuer = oidcIssuer && raw.OIDC_CLIENT_ID?.trim() ? oidcIssuer : null;
-  const passwordSessions = asBool(raw.LOCAL_AUTH_ENABLED, !clerkIssuer && !oidcSessionIssuer);
-  const localSessionSecret = passwordSessions || oidcSessionIssuer ? raw.SECRET_KEY?.trim() || null : null;
+  const serviceSharedSecret = raw.SECRET_KEY?.trim() || null;
   const trustProxyHops = proxyHops(raw.TRUST_PROXY_HOPS, errors);
 
   if (errors.length > 0) {
@@ -139,11 +119,8 @@ export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
     mockAuth,
     clerkIssuer,
     clerkAuthorizedParties: raw.CLERK_AUTHORIZED_PARTIES ?? '',
-    localSessionSecret,
-    passwordSessions,
-    oidcSessionIssuer,
-    serviceSharedSecret: raw.SECRET_KEY?.trim() || null,
-    callerAuthConfigured: mockAuth || Boolean(clerkIssuer) || Boolean(localSessionSecret),
+    serviceSharedSecret,
+    callerAuthConfigured: mockAuth || Boolean(clerkIssuer) || Boolean(serviceSharedSecret),
     trustProxyHops,
     listenHost: raw.LISTEN_HOST?.trim() || null,
   };

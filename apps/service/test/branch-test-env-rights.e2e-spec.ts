@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { listenOnLoopback } from './support/listen';
@@ -158,9 +158,9 @@ describe('a branch test under an environment takes the right to promote there (e
     process.env.MOCK_AUTH = 'false';
     process.env.CLERK_ISSUER = '';
     process.env.SECRET_KEY = SECRET;
-    asOwner = (await mintSession(owner, SECRET)).token;
-    asMember = (await mintSession(member, SECRET)).token;
-    asAdmin = (await mintSession(admin, SECRET)).token;
+    asOwner = await sessionFor(db, owner, SECRET);
+    asMember = await sessionFor(db, member, SECRET);
+    asAdmin = await sessionFor(db, admin, SECRET);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });

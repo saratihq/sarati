@@ -1,7 +1,9 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post, Req, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsOptional, IsString, MaxLength } from 'class-validator';
+import type { Request } from 'express';
 
+import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { LocalAuthService, type SessionGrant, type SignInLinks } from './local-auth.service';
 
 class RegisterDto {
@@ -57,21 +59,24 @@ export class LocalAuthController {
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(201)
+  @UseInterceptors(SessionCookieInterceptor)
   @Post('register')
-  register(@Body() body: RegisterDto): Promise<SessionGrant> {
+  register(@Req() req: Request, @Body() body: RegisterDto): Promise<SessionGrant> {
     return this.local.register({
       email: body.email,
       password: body.password,
       name: body.name,
       inviteToken: body.invite_token,
+      meta: sessionMetaOf(req),
     });
   }
 
   // Guessing only pays if you can guess often.
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(200)
+  @UseInterceptors(SessionCookieInterceptor)
   @Post('login')
-  login(@Body() body: LoginDto): Promise<SessionGrant> {
-    return this.local.login(body.email, body.password);
+  login(@Req() req: Request, @Body() body: LoginDto): Promise<SessionGrant> {
+    return this.local.login(body.email, body.password, sessionMetaOf(req));
   }
 }

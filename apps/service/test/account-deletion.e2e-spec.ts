@@ -4,19 +4,17 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import type { INestApplication } from '@nestjs/common';
-import { SignJWT } from 'jose';
 import { Client } from 'pg';
 import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { deletionFinished, OWN_ROWS } from '../src/accounts/account-deletion.sql';
-import { LOCAL_ISSUER } from '../src/auth/local/local-session';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { sqlOverClient } from '../src/database/sql-port';
 import { DbosRuntime } from '../src/dbos/dbos-runtime';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunRetentionService } from '../src/runs/run-retention.service';
-import { addMember, insertAccount, type Account } from './support/accounts';
+import { addMember, insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { bootDeletionApp, deployAs } from './support/deletion-harness';
 import { THIS_SERVICE } from './support/service-process';
@@ -458,16 +456,9 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect(fresh.rows).toEqual([{ memberships: 2, workflows: 0 }]);
   });
 
-  it("10: requires a sign-in within 10 minutes, refuses an API key, and refuses a confirmation that is not the account's email", async () => {
+  it("10: requires a session signed in or re-verified within 10 minutes, re-verified in place by its password, refuses an API key, and refuses a confirmation that is not the account's email", async () => {
     const p = await person('reauth');
-    const now = Math.floor(Date.now() / 1000);
-    const stale = await new SignJWT({ method: 'password' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setIssuer(LOCAL_ISSUER)
-      .setSubject(p.id)
-      .setIssuedAt(now - 11 * 60)
-      .setExpirationTime(now + 3600)
-      .sign(new TextEncoder().encode(SECRET_KEY));
+    const stale = await sessionFor(db, p.id, SECRET_KEY, { verifiedAgoMs: 11 * 60_000 });
     const key = await insertApiKey(db, p.id, p.personalOrg);
 
     const preview = await as(stale, http().get('/api/account/deletion')).expect(200);
@@ -476,6 +467,16 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
       .send({ confirm_email: p.email })
       .expect(403);
     expect(old.body.code).toBe('reauth_required');
+    const wrongPassword = await as(stale, http().post('/api/auth/session/reverify'))
+      .send({ password: `${p.password}-not` })
+      .expect(401);
+    expect(wrongPassword.body.code).toBe('invalid_credentials');
+    const confirmed = await as(stale, http().post('/api/auth/session/reverify'))
+      .send({ password: p.password })
+      .expect(200);
+    expect(
+      (await as(confirmed.body.token, http().get('/api/account/deletion')).expect(200)).body.reauth_required,
+    ).toBe(false);
     await as(key, http().post('/api/account/deletion')).send({ confirm_email: p.email }).expect(403);
     const wrong = await as(p, http().post('/api/account/deletion'))
       .send({ confirm_email: witness.email })

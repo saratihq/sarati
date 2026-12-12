@@ -2,9 +2,37 @@ import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { Client } from 'pg';
 
-import { mintSession } from '../../src/auth/local/local-session';
 import { hashPassword } from '../../src/auth/local/password';
+import { SESSION_LIFETIME_MS } from '../../src/auth/limits';
+import { mintAccess } from '../../src/auth/sessions/access-token';
+import { newRefreshSecret } from '../../src/auth/sessions/refresh-cookie';
+import type { SessionMethod } from '../../src/auth/sessions/session-method';
 import { insertPersonalOrgs } from './personal-org';
+
+/** Opens a session row for `userId`, its holder verified `verifiedAgoMs` ago, and returns an access token for it, as a sign-in would. */
+export async function sessionFor(
+  db: Pick<Client, 'query'>,
+  userId: string,
+  secret: string,
+  { via = { method: 'password' }, verifiedAgoMs = 0 }: { via?: SessionMethod; verifiedAgoMs?: number } = {},
+): Promise<string> {
+  const sessionId = randomUUID();
+  const authenticatedAt = new Date(Date.now() - verifiedAgoMs);
+  await db.query(
+    `INSERT INTO auth_sessions (id, user_id, method, idp, refresh_hash, authenticated_at, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $6::timestamptz + make_interval(secs => $7))`,
+    [
+      sessionId,
+      userId,
+      via.method,
+      via.method === 'oidc' ? via.idp : null,
+      newRefreshSecret().hash,
+      authenticatedAt,
+      SESSION_LIFETIME_MS / 1000,
+    ],
+  );
+  return (await mintAccess({ sessionId, userId, via, authenticatedAt }, secret)).token;
+}
 
 /** A seeded account: its id, address, personal org, password and a fresh session. */
 export interface Account {
@@ -16,7 +44,7 @@ export interface Account {
   session: string;
 }
 
-/** Inserts a confirmed local account with a password and its personal org, and mints it a session signed now; ids carry random bytes so a re-run never repeats one. */
+/** Inserts a confirmed local account with a password and its personal org, and opens it a session signed in now; ids carry random bytes so a re-run never repeats one. */
 export async function insertAccount(
   db: Pick<Client, 'query'>,
   label: string,
@@ -34,7 +62,7 @@ export async function insertAccount(
   );
   const personalOrg = randomUUID();
   await insertPersonalOrgs(db, { id: personalOrg, userId: id, name });
-  return { id, email, name, personalOrg, password, session: (await mintSession(id, secret)).token };
+  return { id, email, name, personalOrg, password, session: await sessionFor(db, id, secret) };
 }
 
 /** Adds `userId` to `orgId` with `role`, joined at `joinedAt` when given. */

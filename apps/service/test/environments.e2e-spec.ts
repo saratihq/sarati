@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
@@ -148,8 +148,8 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
       { id: personalA, userId: userA, name: 'Env Owner A' },
       { id: personalB, userId: userB, name: 'Env Member B' },
     );
-    sessionA = (await mintSession(userA, SECRET_KEY)).token;
-    sessionB = (await mintSession(userB, SECRET_KEY)).token;
+    sessionA = await sessionFor(db, userA, SECRET_KEY);
+    sessionB = await sessionFor(db, userB, SECRET_KEY);
 
     // Stubbed Composio: typed execution + account status — no real network.
     composioStub = createServer((req, res) => {

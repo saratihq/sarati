@@ -173,6 +173,11 @@ source, the composer writes into your `~/.claude` and reads your Claude Code set
 `CLAUDE.md` files again. A run the reaper ends because it could not resume to take a decision names
 who decided in its error again, until you upgrade again. The sign-in screen links no terms or
 privacy policy, and `TERMS_URL` and `PRIVACY_POLICY_URL` are ignored.
+A sign-in made here keeps working there until its 10-minute token lapses, then signs in again;
+there is no device list, no signing out another device, and the `auth_sessions` table stays, unread.
+Coming back, a sign-in made on v0.2.29 is refused once, as at the upgrade. A password changed there
+with `sarati-set-password` doesn't sign out the sessions made here, so after coming back run
+`sarati-sign-out` for that account.
 
 **Going back to v0.2.28** undoes what [v0.2.29 changed](#v0229): the two indexes the upgrade built
 stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
@@ -199,6 +204,30 @@ describes, and the installer warns when it starts such a version.
 ## Notes for specific versions
 
 ### v0.2.30
+
+#### Everyone signs in again once, and every sign-in is a session you can see and end
+
+After the upgrade, everyone signs in again once: the browser goes back to the sign-in screen,
+because a sign-in from an earlier version is refused. From then on each sign-in is a [session](/operate/users/#sessions) on its device
+that lasts 7 days and can be ended at any time.
+
+- **Where you're signed in:** **Settings** lists each device signed in to the account, and signs one
+  out, or every other. It is refused on its next request, the AI composer included.
+- **Confirming it's you:** signing another device out, deleting the account and creating an API key
+  ask for the password, or a fresh single sign-on, when the last sign-in was more than 10 minutes
+  ago, in place rather than by signing out.
+- **Signing out everywhere:** `sarati-set-password` now signs the account out on every device, and
+  `sarati-sign-out someone@example.com` does only that. See
+  [Signing someone out from the server](/operate/users/#signing-someone-out-from-the-server).
+- **A browser keeps a second cookie,** `sarati_refresh`, sent only to `/api/auth/session` and never
+  readable by the page. It renews the 10-minute token every request carries, and each renewal
+  replaces it; an old one used again, past a few seconds' grace, ends its session. A reverse proxy in front of Sarati
+  passes it untouched.
+- **The first start adds the `auth_sessions` table** and a column on the table of single sign-on
+  attempts. Sessions are deleted a day after they end.
+- **The AI composer no longer reads `OIDC_ISSUER`, `OIDC_CLIENT_ID` or `LOCAL_AUTH_ENABLED`.** It
+  asks the service about each session instead, with `SECRET_KEY` alone, so a hand-rolled deployment
+  can drop them from the agent.
 
 #### People can delete their own accounts
 

@@ -1,4 +1,4 @@
-// The local session (password or single sign-on), a cookie so the middleware can gate routes and Max-Age expires it.
+// The local session's access token (password or single sign-on), a cookie so the middleware can gate routes; it lives as long as the session, the token inside renewing itself.
 export const LOCAL_SESSION_COOKIE = "orchestr_local_session";
 
 /** The stored local session token, or null when this instance signs in another way. */
@@ -8,10 +8,10 @@ export function readLocalSession(): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-/** Persist a session grant; an unparseable `expiresAt` degrades to a browser-session cookie. */
-export function writeLocalSession(token: string, expiresAt: string): void {
+/** Persist an access token until its session ends; an unparseable `sessionExpiresAt` degrades to a browser-session cookie. */
+export function writeLocalSession(token: string, sessionExpiresAt: string): void {
   if (typeof document === "undefined") return;
-  const ttl = Math.floor((Date.parse(expiresAt) - Date.now()) / 1000);
+  const ttl = Math.floor((Date.parse(sessionExpiresAt) - Date.now()) / 1000);
   const age = Number.isFinite(ttl) && ttl > 0 ? `; Max-Age=${ttl}` : "";
   const secure = window.location.protocol === "https:" ? "; Secure" : "";
   document.cookie = `${LOCAL_SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; SameSite=Lax${age}${secure}`;
@@ -22,25 +22,32 @@ export function clearLocalSession(): void {
   document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
 }
 
-function sessionClaim(name: "sub" | "method"): string | null {
+function sessionClaim(name: "sub" | "method" | "exp"): unknown {
   const token = readLocalSession();
   if (!token) return null;
   try {
     const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
     const payload: unknown = JSON.parse(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)));
-    const value = (payload as Record<string, unknown>)[name];
-    return typeof value === "string" ? value : null;
+    return (payload as Record<string, unknown>)[name];
   } catch {
     return null;
   }
 }
 
+const asString = (value: unknown): string | null => (typeof value === "string" ? value : null);
+
 /** The signed-in user id, read (not trusted) off the session token — the service verifies every call. */
 export function localSessionUserId(): string | null {
-  return sessionClaim("sub");
+  return asString(sessionClaim("sub"));
 }
 
 /** How the session was signed in — `oidc` for single sign-on — read for display only. */
 export function localSessionMethod(): string | null {
-  return sessionClaim("method");
+  return asString(sessionClaim("method"));
+}
+
+/** When the stored access token lapses, in epoch milliseconds, or null without a readable one. */
+export function localSessionExpiresAt(): number | null {
+  const exp = sessionClaim("exp");
+  return typeof exp === "number" && Number.isFinite(exp) ? exp * 1000 : null;
 }

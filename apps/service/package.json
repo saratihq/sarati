@@ -33,6 +33,7 @@
     "auth:set-password": "node dist/scripts/set-password.cli.js",
     "auth:link-sso": "node dist/scripts/link-sso.cli.js",
     "auth:delete-account": "node dist/scripts/delete-account.cli.js",
+    "auth:sign-out": "node dist/scripts/sign-out.cli.js",
     "runs:legacy-report": "node dist/scripts/legacy-report.cli.js"
   },
   "dependencies": {

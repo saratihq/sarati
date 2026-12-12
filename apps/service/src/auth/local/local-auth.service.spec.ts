@@ -3,6 +3,7 @@ import type { DataSource } from 'typeorm';
 
 import { validateEnv, type EnvConfig } from '../../config/env.config';
 import type { OrgManagementService } from '../../orgs/org-management.service';
+import type { SessionStore } from '../sessions/session-store';
 import type { AdmissionService } from './admission.service';
 import { LocalAuthService } from './local-auth.service';
 
@@ -12,8 +13,13 @@ const PRIVACY = 'https://example.com/legal/privacy';
 function linksFor(raw: Record<string, string>) {
   const env = validateEnv(raw);
   const config = { get: () => env } as unknown as ConfigService<{ env: EnvConfig }, true>;
-  return new LocalAuthService({} as DataSource, config, {} as OrgManagementService, {} as AdmissionService)
-    .signInLinks;
+  return new LocalAuthService(
+    {} as DataSource,
+    config,
+    {} as OrgManagementService,
+    {} as AdmissionService,
+    {} as SessionStore,
+  ).signInLinks;
 }
 
 describe('LocalAuthService.signInLinks', () => {

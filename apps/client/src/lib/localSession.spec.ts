@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   LOCAL_SESSION_COOKIE,
   clearLocalSession,
+  localSessionExpiresAt,
   localSessionUserId,
   readLocalSession,
   writeLocalSession,
@@ -51,7 +52,7 @@ describe("localSession: the cookie", () => {
     expect(written[0]).toContain("SameSite=Lax");
   });
 
-  it("expires with the grant, so no sweeper is needed", () => {
+  it("lasts as long as its session, not its ten-minute token, so no sweeper is needed", () => {
     writeLocalSession("tok", new Date(Date.now() + 3_600_000).toISOString());
     const maxAge = Number(/Max-Age=(\d+)/.exec(written[0])?.[1]);
     expect(maxAge).toBeGreaterThan(3_500);
@@ -91,6 +92,23 @@ describe("localSession: the cookie", () => {
     clearLocalSession();
     expect(written.at(-1)).toContain("Max-Age=0");
     expect(readLocalSession()).toBeNull();
+  });
+});
+
+describe("localSession: when the token lapses", () => {
+  it("reads the `exp` claim as epoch milliseconds", () => {
+    writeLocalSession(fakeJwt({ sub: "u1", exp: 1_900_000_000 }), new Date(Date.now() + 60_000).toISOString());
+    expect(localSessionExpiresAt()).toBe(1_900_000_000_000);
+  });
+
+  it.each([
+    { label: "no session", token: null },
+    { label: "a token with no exp", token: fakeJwt({ sub: "u1" }) },
+    { label: "a non-numeric exp", token: fakeJwt({ exp: "soon" }) },
+    { label: "a non-JWT token", token: "opaque" },
+  ])("is null for $label", ({ token }) => {
+    if (token) writeLocalSession(token, new Date(Date.now() + 60_000).toISOString());
+    expect(localSessionExpiresAt()).toBeNull();
   });
 });
 

@@ -5,7 +5,8 @@ import { type INestApplication, Logger } from '@nestjs/common';
 import { decodeJwt, SignJWT } from 'jose';
 import { Client } from 'pg';
 
-import { LOCAL_ISSUER, mintSession } from '../src/auth/local/local-session';
+import { LOCAL_ISSUER } from '../src/auth/sessions/access-token';
+import { sessionFor } from './support/accounts';
 import { hashPassword } from '../src/auth/local/password';
 import { OidcBrowser } from './support/oidc-browser';
 import { type IdpAccount, type RealIdp, startRealIdp } from './support/oidc-idp';
@@ -249,6 +250,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         sub: ownerId,
         method: 'oidc',
         idp: idp.issuer,
+        sid: expect.any(String),
       });
       expect(res.body.joined_org_id).toBeUndefined();
 
@@ -569,8 +571,8 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     it('answers an unconfirmed address alike whether an account holds it or not, so signing in reveals no one’s account', async () => {
       const probes = [await signIn('sub-prober'), await signIn('sub-prober-too')];
       expect(probes.map((p) => [p.status, Object.keys(p.body).sort()])).toEqual([
-        [200, ['expires_at', 'token', 'user']],
-        [200, ['expires_at', 'token', 'user']],
+        [200, ['expires_at', 'session_expires_at', 'token', 'user']],
+        [200, ['expires_at', 'session_expires_at', 'token', 'user']],
       ]);
       expect(await holders('ada@example.com')).toEqual([
         { id: probes[0]!.body.user.id, email_verified: false },
@@ -664,7 +666,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
 
     it('makes the person sign in at the provider again, so a provider session someone left open in the browser is never the one connected', async () => {
       const kim = await passwordAccount('kim@example.com');
-      const kimSession = (await mintSession(kim, SSO_SECRET_KEY)).token;
+      const kimSession = await sessionFor(db, kim, SSO_SECRET_KEY);
       const browser = new OidcBrowser();
       const leftOpen = await browser.authorize(
         (await directAuthorization()).url,
@@ -694,7 +696,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(again.res.body.code).toBe('oidc_already_linked');
 
       const other = await passwordAccount('other@example.com');
-      const otherSession = (await mintSession(other, SSO_SECRET_KEY)).token;
+      const otherSession = await sessionFor(db, other, SSO_SECRET_KEY);
       const { flow } = await linkStart(otherSession, PASSWORD);
       const answer = await authorize({ ...flow, binding: flow.binding }, 'sub-carol');
       const taken = await complete(
@@ -739,8 +741,9 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       );
       await reboot(ssoEnv());
       try {
-        const ssoSession = (await mintSession(carol, SSO_SECRET_KEY, { method: 'oidc', idp: idp.issuer }))
-          .token;
+        const ssoSession = await sessionFor(db, carol, SSO_SECRET_KEY, {
+          via: { method: 'oidc', idp: idp.issuer },
+        });
         const refusedUnlink = await from(app)
           .delete('/api/auth/oidc/link')
           .set('Authorization', `Bearer ${ssoSession}`)
@@ -760,8 +763,10 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     const me = (token: string) => from(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
 
     beforeAll(async () => {
-      passwordSession = (await mintSession(ownerId, SSO_SECRET_KEY)).token;
-      ssoSession = (await mintSession(ownerId, SSO_SECRET_KEY, { method: 'oidc', idp: idp.issuer })).token;
+      passwordSession = await sessionFor(db, ownerId, SSO_SECRET_KEY);
+      ssoSession = await sessionFor(db, ownerId, SSO_SECRET_KEY, {
+        via: { method: 'oidc', idp: idp.issuer },
+      });
       claimless = await new SignJWT({})
         .setProtectedHeader({ alg: 'HS256' })
         .setIssuer(LOCAL_ISSUER)
@@ -771,10 +776,11 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .sign(new TextEncoder().encode(SSO_SECRET_KEY));
     });
 
-    it('takes both while LOCAL_AUTH_ENABLED=true keeps passwords beside single sign-on', async () => {
+    it('takes both while LOCAL_AUTH_ENABLED=true keeps passwords beside single sign-on, and never a token that names no session', async () => {
       await reboot(ssoEnv({ LOCAL_AUTH_ENABLED: 'true' }));
       await me(passwordSession).expect(200);
       await me(ssoSession).expect(200);
+      expect((await me(claimless).expect(401)).body.code).toBe('token_rejected');
     }, 30_000);
 
     it('signs password sessions out once single sign-on turns passwords off, and keeps single sign-on ones', async () => {
@@ -794,11 +800,11 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       await me(ssoSession).expect(401);
     }, 30_000);
 
-    it('refuses them once single sign-on is off, and reads a token from before methods as a password session', async () => {
+    it('refuses them once single sign-on is off, and still refuses a token from before sessions were rows', async () => {
       await reboot({});
       await me(ssoSession).expect(401);
       await me(passwordSession).expect(200);
-      await me(claimless).expect(200);
+      expect((await me(claimless).expect(401)).body.code).toBe('token_rejected');
     }, 30_000);
 
     it('with an issuer alone and passwords off: no sign-in door is open and even a well-signed session is refused', async () => {

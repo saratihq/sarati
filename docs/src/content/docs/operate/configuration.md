@@ -327,8 +327,8 @@ people already on the instance move over, is in [Users](/operate/users/#single-s
   and a password session already issued stops working. Set `LOCAL_AUTH_ENABLED=true` to keep
   passwords beside single sign-on while people move over, or as a way in while the provider is down.
   In production the boot log then warns that passwords skip the provider's MFA and offboarding.
-- **The composer:** the AI composer accepts single sign-on sessions once it sees `OIDC_ISSUER` and
-  `OIDC_CLIENT_ID` too. Both stacks hand it the same `.env`, so there is nothing to do.
+- **The composer:** the AI composer asks the service about each session it is handed, so it takes
+  exactly the ones the service does. It needs only the shared `SECRET_KEY`, which both stacks hand it.
 
 #### A provider behind a private certificate authority
 

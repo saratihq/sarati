@@ -8,7 +8,9 @@ every request.
 
 ## Mint one
 
-Settings → **API keys**, or:
+Settings → **API keys**. A key acts as you until it is revoked, so if you last signed in more than
+10 minutes ago, Sarati asks you to [confirm it's you](/operate/users/#confirming-its-you) first. Over
+the API it takes a signed-in session that did the same, never another key:
 
 ```bash
 curl -X POST http://localhost:8080/api/api-keys \

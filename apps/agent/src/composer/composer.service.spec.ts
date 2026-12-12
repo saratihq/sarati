@@ -60,9 +60,7 @@ const ENV = {
   mockAuth: false,
   clerkIssuer: 'https://clerk.example',
   clerkAuthorizedParties: 'http://localhost:3100,http://localhost:3101',
-  localSessionSecret: null as string | null,
-  passwordSessions: false,
-  oidcSessionIssuer: null as string | null,
+  serviceSharedSecret: null as string | null,
 };
 
 function scriptedQuery(messages: Array<Record<string, unknown>>, thenThrow?: Error): QueryFn {
@@ -102,7 +100,10 @@ async function makeService(
       // The key comes from workflow-service's store now, not this process's env.
       {
         provide: PlatformKeysClient,
-        useValue: { readAnthropicKey: () => Promise.resolve({ key: 'sk-test', rateLimited: false }) },
+        useValue: {
+          readAnthropicKey: () =>
+            Promise.resolve({ key: 'sk-test', rateLimited: false, callerRefused: false }),
+        },
       },
     ],
   }).compile();
@@ -1888,11 +1889,10 @@ describe('ComposerAuthGuard', () => {
     await expect(guard.canActivate(httpContext('Bearer t').ctx)).rejects.toThrow(/Token expired/);
   });
 
-  // Both paths configured at once (LOCAL_AUTH_ENABLED overriding the Clerk
-  // default). Each pins its own issuer, so neither can accept the other's token.
+  // Both paths configured at once. Each pins its own issuer, so neither can accept the other's token.
   describe('with local sessions alongside Clerk', () => {
     const SECRET = 'shared-secret';
-    const BOTH = { ...ENV, localSessionSecret: SECRET, passwordSessions: true };
+    const BOTH = { ...ENV, serviceSharedSecret: SECRET };
 
     const mint = (over: { secret?: string; issuer?: string } = {}): Promise<string> =>
       new SignJWT({})
@@ -1924,15 +1924,23 @@ describe('ComposerAuthGuard', () => {
       expect(callerSubOf(req as never)).toBe('user_clerk_1');
     });
 
-    it('refuses a local token once local auth is off, secret or not', async () => {
-      // What a Clerk deployment derives: no second front door.
-      const guard = guardWith(() => Promise.reject(new Error('not a Clerk token')), {
-        ...ENV,
-        localSessionSecret: null,
-      });
+    it('refuses a local token signed with another secret, or carrying another issuer', async () => {
+      const guard = guardWith(() => Promise.reject(new Error('not a Clerk token')), BOTH);
+      for (const token of [
+        await mint({ secret: 'another-secret' }),
+        await mint({ issuer: 'orchestr:internal' }),
+      ]) {
+        await expect(guard.canActivate(httpContext(`Bearer ${token}`).ctx)).rejects.toThrow(
+          UnauthorizedException,
+        );
+      }
+    });
 
-      const ctx = httpContext(`Bearer ${await mint()}`).ctx;
-      await expect(guard.canActivate(ctx)).rejects.toThrow(UnauthorizedException);
+    it('refuses a local token where the stack shares no secret', async () => {
+      const guard = guardWith(() => Promise.reject(new Error('not a Clerk token')), ENV);
+      await expect(guard.canActivate(httpContext(`Bearer ${await mint()}`).ctx)).rejects.toThrow(
+        UnauthorizedException,
+      );
     });
   });
 });

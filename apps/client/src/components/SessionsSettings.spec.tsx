@@ -1,0 +1,143 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import * as api from "@/api/client";
+import SessionsSettings from "@/components/SessionsSettings";
+import { toast } from "@/lib/toast";
+
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof api>()),
+  listSessions: vi.fn(),
+  endSession: vi.fn(),
+  endOtherSessions: vi.fn(),
+  signOut: vi.fn(),
+  getLocalAuthStatus: vi.fn(),
+  authMe: vi.fn(),
+  reverifyPassword: vi.fn(),
+}));
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+
+const listSessions = vi.mocked(api.listSessions);
+const endSession = vi.mocked(api.endSession);
+const endOtherSessions = vi.mocked(api.endOtherSessions);
+const reverifyPassword = vi.mocked(api.reverifyPassword);
+
+const MAC_CHROME =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const IPHONE_SAFARI =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1";
+
+const session = (over: Partial<api.DeviceSession>): api.DeviceSession => ({
+  id: "s-here",
+  current: false,
+  method: "password",
+  idp: null,
+  created_at: "2026-12-10T12:00:00.000Z",
+  last_seen_at: new Date(Date.now() - 3 * 60_000).toISOString(),
+  expires_at: "2026-12-17T09:00:00.000Z",
+  user_agent: MAC_CHROME,
+  ip: "203.0.113.7",
+  ...over,
+});
+
+const HERE = session({ id: "s-here", current: true });
+const PHONE = session({ id: "s-phone", user_agent: IPHONE_SAFARI, method: "oidc", idp: "https://idp.example/", ip: "198.51.100.4" });
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  listSessions.mockResolvedValue([HERE, PHONE]);
+  endSession.mockResolvedValue();
+  endOtherSessions.mockResolvedValue({ revoked: 1 });
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false });
+  vi.mocked(api.authMe).mockResolvedValue({
+    user: { id: "u1", email: "me@example.com", name: "Me" },
+    sign_in: { password: true, sso: null },
+  });
+  reverifyPassword.mockResolvedValue();
+});
+
+describe("SessionsSettings", () => {
+  it("lists each device by browser and system, marks this one, and says how and when each signed in", async () => {
+    render(<SessionsSettings />);
+
+    expect(screen.getByRole("status", { name: "Loading where you're signed in" })).toBeInTheDocument();
+    const rows = await screen.findAllByRole("listitem");
+    expect(within(rows[0]).getByText("Chrome on macOS")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("This device")).toBeInTheDocument();
+    expect(within(rows[0]).getByText(/Password · 203\.0\.113\.7 · Signed in Dec 10, 2026 · Active now/)).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Safari on iPhone")).toBeInTheDocument();
+    expect(within(rows[1]).getByText(/Single sign-on · 198\.51\.100\.4 · Signed in Dec 10, 2026 · Active 3m ago/)).toBeInTheDocument();
+  });
+
+  it("signs another device out, then shows the list without it", async () => {
+    listSessions.mockResolvedValueOnce([HERE, PHONE]).mockResolvedValueOnce([HERE]);
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out Safari on iPhone" }));
+
+    expect(endSession).toHaveBeenCalledWith("s-phone");
+    expect(toast.success).toHaveBeenCalledWith("Signed out Safari on iPhone");
+    expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign out of all other devices" })).not.toBeInTheDocument();
+  });
+
+  it("signs this browser out entirely from its own row", async () => {
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out of this device" }));
+    expect(api.signOut).toHaveBeenCalledTimes(1);
+    expect(endSession).not.toHaveBeenCalled();
+  });
+
+  it("confirms it's you in place before signing every other device out, then does it", async () => {
+    endOtherSessions
+      .mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"))
+      .mockResolvedValueOnce({ revoked: 1 });
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    expect(within(confirm).getByText(/Signing every other device out needs you to confirm it's you\./)).toBeInTheDocument();
+    await user.type(await within(confirm).findByLabelText("Password"), "pw{Enter}");
+
+    await waitFor(() => expect(endOtherSessions).toHaveBeenCalledTimes(2));
+    expect(reverifyPassword).toHaveBeenCalledWith("pw");
+    expect(toast.success).toHaveBeenCalledWith("Signed out 1 other device");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("signs nothing out when confirming is cancelled", async () => {
+    endSession.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    await user.click(await screen.findByRole("button", { name: "Sign out Safari on iPhone" }));
+    await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(endSession).toHaveBeenCalledTimes(1);
+    expect(reverifyPassword).not.toHaveBeenCalled();
+  });
+
+  it("shows a failed load with a retry, never an empty list", async () => {
+    listSessions.mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockResolvedValueOnce([HERE]);
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    expect(await screen.findByText("Can't reach the Sarati server.")).toBeInTheDocument();
+    expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
+  });
+
+  it("stays hidden for a session this instance did not issue", async () => {
+    listSessions.mockRejectedValue(new api.ApiError("This needs a signed-in session.", 403, "session_required"));
+    const { container } = render(<SessionsSettings />);
+
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+  });
+});

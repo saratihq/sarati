@@ -1892,6 +1892,38 @@ CREATE TABLE public.user_identities (
 );
 
 --
+-- Name: auth_sessions; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.auth_sessions (
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    method character varying(16) NOT NULL,
+    idp character varying(512),
+    refresh_hash character varying(64) NOT NULL,
+    previous_refresh_hash character varying(64),
+    rotated_at timestamp with time zone,
+    authenticated_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_seen_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    revoked_at timestamp with time zone,
+    revoked_reason character varying(24),
+    user_agent character varying(256),
+    ip inet,
+    CONSTRAINT auth_sessions_pkey PRIMARY KEY (id),
+    CONSTRAINT auth_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT auth_sessions_method_check CHECK (method IN ('password', 'oidc')),
+    CONSTRAINT auth_sessions_idp_check CHECK ((method = 'oidc') = (idp IS NOT NULL)),
+    CONSTRAINT auth_sessions_revoked_reason_check CHECK (revoked_reason IN ('signed_out', 'revoked', 'others_revoked', 'password_changed', 'password_reset', 'refresh_reuse', 'operator')),
+    CONSTRAINT auth_sessions_revoked_check CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL))
+);
+
+CREATE INDEX ix_auth_sessions_user_live ON public.auth_sessions USING btree (user_id) WHERE revoked_at IS NULL;
+
+CREATE INDEX ix_auth_sessions_expires_at ON public.auth_sessions USING btree (expires_at);
+
+--
 -- Name: oidc_login_states; Type: TABLE; Schema: public; Owner: orchestr
 --
 
@@ -1905,9 +1937,12 @@ CREATE TABLE public.oidc_login_states (
     invite_token character varying(80),
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     expires_at timestamp with time zone NOT NULL,
+    session_id uuid,
     CONSTRAINT oidc_login_states_pkey PRIMARY KEY (state_hash),
-    CONSTRAINT oidc_login_states_purpose_check CHECK (purpose IN ('sign_in', 'link')),
-    CONSTRAINT oidc_login_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
+    CONSTRAINT oidc_login_states_purpose_check CHECK (purpose IN ('sign_in', 'link', 'reverify')),
+    CONSTRAINT oidc_login_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT oidc_login_states_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.auth_sessions(id) ON DELETE CASCADE,
+    CONSTRAINT oidc_login_states_session_check CHECK ((purpose = 'reverify') = (session_id IS NOT NULL))
 );
 
 CREATE INDEX ix_oidc_login_states_expires_at ON public.oidc_login_states USING btree (expires_at);

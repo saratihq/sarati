@@ -2,7 +2,7 @@ import { SignJWT } from 'jose';
 
 import { LOCAL_ISSUER } from '../composer/composer-auth.guard';
 
-/** Mirrors workflow-service's mintSession — the token a local login hands the client. */
+/** A local access token as workflow-service signs it; whether its session is live is the service's answer, not this token's. */
 export async function mintLocalSession(
   secret: string,
   sub: string,

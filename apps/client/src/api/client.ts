@@ -1,3 +1,4 @@
+import { dueForRefresh, refreshSession } from "@/api/session";
 import { apiBaseUrl, clerkEnabled } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 
@@ -51,7 +52,7 @@ async function clerkWhenLoaded(): Promise<ClerkGlobal | null> {
 export async function getAuthToken(): Promise<string | null> {
   if (typeof window === "undefined") return null;
   const local = readLocalSession();
-  if (local) return local;
+  if (local) return dueForRefresh() ? refreshSession(local) : local;
   // Without a key ClerkJS never loads, so waiting for it would stall every call for the full timeout.
   if (!clerkEnabled) return null;
   const clerk = await clerkWhenLoaded();
@@ -84,11 +85,24 @@ function senderHeaders({ token, orgId }: Sender): Record<string, string> {
   };
 }
 
+// Ends it at the service too, so its refresh cookie is no use to whoever has this browser next.
+async function endThisSession(): Promise<void> {
+  const token = await getAuthToken();
+  if (!token) return;
+  // Unreachable: this browser forgets it all the same, and the device list can still end it.
+  await fetch(`${API_BASE}/auth/session/sign-out`, {
+    method: "POST",
+    credentials: "include",
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => undefined);
+}
+
 /** End the session — the local one if there is one, else Clerk's. */
 export async function signOut(): Promise<void> {
   if (typeof window === "undefined") return;
   if (readLocalSession()) {
     const viaSso = localSessionMethod() === "oidc";
+    await endThisSession();
     clearLocalSession();
     setActiveOrgId(null); // the next account on this browser must not inherit an org it can't read
     window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
@@ -164,6 +178,31 @@ export async function sessionHeaders(): Promise<Record<string, string>> {
   return senderHeaders(await currentSender());
 }
 
+async function send(path: string, options: RequestInit | undefined, sender: Sender): Promise<Response> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...senderHeaders(sender),
+    ...(options?.headers as Record<string, string>),
+  };
+  try {
+    // `include`, so a sign-in served from another origin of this site can set its refresh cookie.
+    return await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
+  } catch (e) {
+    // fetch() rejects with a bare TypeError when the server is unreachable.
+    if (e instanceof TypeError) {
+      throw new Error(
+        "Can't reach the Sarati server. Check your connection, or try again in a moment.",
+      );
+    }
+    throw e;
+  }
+}
+
+function errorCodeOf(body: unknown): string | undefined {
+  const rawCode = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined;
+  return typeof rawCode === "string" ? rawCode : undefined;
+}
+
 /** Shared fetch: auth + org headers, ApiError translation. Exported for sibling API modules. */
 export async function request<T>(
   path: string,
@@ -175,34 +214,19 @@ export async function request<T>(
     as?: Sender;
   },
 ): Promise<T> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...senderHeaders(config?.as ?? (await currentSender())),
-    ...(options?.headers as Record<string, string>),
-  };
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers,
-    });
-  } catch (e) {
-    // fetch() rejects with a bare TypeError when the server is unreachable.
-    if (e instanceof TypeError) {
-      throw new Error(
-        "Can't reach the Sarati server. Check your connection, or try again in a moment.",
-      );
-    }
-    throw e;
+  const sender = config?.as ?? (await currentSender());
+  const ownsSession = config?.redirectOn401 !== false && !config?.as;
+  let res = await send(path, options, sender);
+  if (res.status === 401 && ownsSession && sender.token) {
+    // A lapsed access token is renewed once and the request sent again; any other 401 stands.
+    const expired = errorCodeOf(await res.clone().json().catch(() => null)) === "token_expired";
+    const fresh = expired ? await refreshSession(sender.token) : null;
+    if (fresh) res = await send(path, options, { ...sender, token: fresh });
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
-    const rawCode =
-      body && typeof body === "object"
-        ? (body as { code?: unknown }).code
-        : undefined;
-    const code = typeof rawCode === "string" ? rawCode : undefined;
-    if (res.status === 401 && config?.redirectOn401 !== false && !config?.as) {
+    const code = errorCodeOf(body);
+    if (res.status === 401 && ownsSession) {
       handleUnauthorized(code);
     }
     throw new ApiError(
@@ -295,9 +319,14 @@ export interface LocalAuthStatus {
   privacy_policy_url?: string;
 }
 
-export interface LocalSessionGrant {
+/** An access token, when it lapses, and when its session ends; the response also sets the session's refresh cookie. */
+export interface SessionGrant {
   token: string;
   expires_at: string;
+  session_expires_at: string;
+}
+
+export interface LocalSessionGrant extends SessionGrant {
   user: AuthUser;
   /** Set when the sign-in also accepted an org invite. */
   joined_org_id?: string;
@@ -335,8 +364,8 @@ export async function localRegister(body: {
   );
 }
 
-function persistGrant(grant: LocalSessionGrant): LocalSessionGrant {
-  writeLocalSession(grant.token, grant.expires_at);
+function persistGrant<G extends SessionGrant>(grant: G): G {
+  writeLocalSession(grant.token, grant.session_expires_at);
   return grant;
 }
 
@@ -403,6 +432,65 @@ export async function completeOidcLink(answer: OidcAnswer): Promise<{ connected:
 
 export async function unlinkOidc(): Promise<void> {
   await request("/auth/oidc/link", { method: "DELETE" });
+}
+
+// ─── Sessions: confirming it's you, and where you're signed in ───
+
+/** Confirm it's you by the account's password; a wrong one is a 401 the dialog shows, never a sign-out. */
+export async function reverifyPassword(password: string): Promise<void> {
+  persistGrant(
+    await request<SessionGrant>(
+      "/auth/session/reverify",
+      { method: "POST", body: JSON.stringify({ password }) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+export async function startOidcReverify(bindingHash: string): Promise<OidcFlowStart> {
+  return request("/auth/oidc/reverify/start", {
+    method: "POST",
+    body: JSON.stringify({ binding_hash: bindingHash }),
+  });
+}
+
+/** Finish confirming it's you through single sign-on. Persists the renewed session. */
+export async function completeOidcReverify(answer: OidcAnswer): Promise<void> {
+  persistGrant(
+    await request<SessionGrant>(
+      "/auth/oidc/reverify/complete",
+      { method: "POST", body: JSON.stringify(answer) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+/** A browser signed in to this account. */
+export interface DeviceSession {
+  id: string;
+  /** This browser. */
+  current: boolean;
+  method: "password" | "oidc";
+  idp: string | null;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  user_agent: string | null;
+  ip: string | null;
+}
+
+export function listSessions(): Promise<DeviceSession[]> {
+  return request("/account/sessions");
+}
+
+/** Sign another device out; 403 `reauth_required` until it's confirmed it's you. */
+export async function endSession(id: string): Promise<void> {
+  await request(`/account/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Sign out every device but this one; 403 `reauth_required` until it's confirmed it's you. */
+export function endOtherSessions(): Promise<{ revoked: number }> {
+  return request("/account/sessions/revoke-others", { method: "POST" });
 }
 
 // ─── Organizations (tenancy) ───

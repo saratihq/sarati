@@ -4,7 +4,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import request from 'supertest';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { webhookDoc } from './support/golden-docs';
 import { insertPersonalOrgs } from './support/personal-org';
 import { SSO_SECRET_KEY, bootSsoApp, from, snapshotEnv } from './support/sso-app';
@@ -63,7 +63,7 @@ describe('a personal workspace has exactly one member, its owner (e2e, isolated 
     await account(owner, 'owner@example.com');
     await insertPersonalOrgs(db, { id: personal, userId: owner, name: 'Owner' });
     app = await bootSsoApp(databaseUrl, {});
-    ownerSession = (await mintSession(owner, SSO_SECRET_KEY)).token;
+    ownerSession = await sessionFor(db, owner, SSO_SECRET_KEY);
     team = (await as(ownerSession, from(app).post('/api/orgs')).send({ name: 'Team' }).expect(201)).body
       .id as string;
     ownerKey = (
@@ -105,7 +105,7 @@ describe('a personal workspace has exactly one member, its owner (e2e, isolated 
     await account(stray, 'stray@example.com');
     await slipIn(personal, stray, 'member');
     try {
-      const straySession = (await mintSession(stray, SSO_SECRET_KEY)).token;
+      const straySession = await sessionFor(db, stray, SSO_SECRET_KEY);
       const doors = (bearer: string): request.Test[] => [
         as(bearer, http().patch(`/api/orgs/${personal}/members/${owner}`)).send({ role: 'admin' }),
         as(bearer, http().patch(`/api/orgs/${personal}/members/${stray}`)).send({ role: 'owner' }),
@@ -140,7 +140,7 @@ describe('a personal workspace has exactly one member, its owner (e2e, isolated 
     await slipIn(personal, stray, 'member');
     await insertPersonalOrgs(db, { id: own, userId: stray, name: 'Slipped' });
     try {
-      const session = (await mintSession(stray, SSO_SECRET_KEY)).token;
+      const session = await sessionFor(db, stray, SSO_SECRET_KEY);
       const orgOf = async (workflowId: string): Promise<string> =>
         (await db.query(`SELECT org_id FROM workflows WHERE id = $1`, [workflowId])).rows[0]!
           .org_id as string;

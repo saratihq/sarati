@@ -37,6 +37,7 @@ import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { composioToolFor } from '../src/providers/sdk-actions.registry';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { AgentProcess } from '../../agent/src/testing/composer-harness';
 import { insertAccount } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
@@ -1832,5 +1833,83 @@ describe('invariant 29: an account is deleted by turning it into a tombstone', (
       },
     ]);
     expect(await deletionFinished(sqlOverClient(db), gone.id)).toBe(true);
+  });
+});
+
+describe('invariant 30: every sign-in is a session the service can end', () => {
+  const secret = 'invariants-sessions-e2e-secret-key-for-hs256';
+  let app: INestApplication;
+  let db: Client;
+  let agent: AgentProcess;
+
+  beforeAll(async () => {
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    process.env.DATABASE_URL = e2eUrl;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'false';
+    process.env.CLERK_ISSUER = '';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = secret;
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    app = await bootDeletionApp([]);
+    agent = await AgentProcess.start({ SECRET_KEY: secret, WORKFLOW_SERVICE_URL: await app.getUrl() });
+  }, 60_000);
+
+  afterAll(async () => {
+    await agent.stop();
+    await db.end();
+    await app.close();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 30: a revoked session is refused at the service and at the composer on its next request', async () => {
+    const person = await insertAccount(db, 'sessions', secret);
+    await app
+      .get(PlatformKeysService)
+      .set({ kind: 'user', userId: person.id }, 'anthropic_api_key', 'sk-test');
+    const signIn = async (): Promise<{ token: string; cookie: string }> => {
+      const res = await request(app.getHttpServer())
+        .post('/api/auth/local/login')
+        .send({ email: person.email, password: person.password })
+        .expect(200);
+      const cookie = ([res.headers['set-cookie']].flat() as string[]).find((c) =>
+        c.startsWith('sarati_refresh='),
+      );
+      return { token: res.body.token as string, cookie: cookie!.split(';')[0]! };
+    };
+    const me = (token: string) =>
+      request(app.getHttpServer()).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+    const composer = (token: string): Promise<number> =>
+      fetch(`${agent.base}/api/composer/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ session_id: randomUUID() }),
+      }).then((res) => res.status);
+    const here = await signIn();
+    const there = await signIn();
+    expect([await composer(here.token), await composer(there.token)]).toEqual([404, 404]);
+    const listed = await request(app.getHttpServer())
+      .get('/api/account/sessions')
+      .set('Authorization', `Bearer ${here.token}`)
+      .expect(200);
+    const other = (listed.body as Array<{ id: string; current: boolean }>).find((s) => !s.current)!;
+
+    await request(app.getHttpServer())
+      .delete(`/api/account/sessions/${other.id}`)
+      .set('Authorization', `Bearer ${here.token}`)
+      .expect(204);
+
+    expect((await me(there.token).expect(401)).body.code).toBe('token_rejected');
+    expect(await composer(there.token)).toBe(401);
+    await request(app.getHttpServer())
+      .post('/api/auth/session/refresh')
+      .set('Cookie', there.cookie)
+      .set('Sec-Fetch-Site', 'same-origin')
+      .expect(401);
+    await me(here.token).expect(200);
+    expect(await composer(here.token)).toBe(404);
   });
 });
