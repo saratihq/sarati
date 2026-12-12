@@ -239,6 +239,12 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='deleted_at' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='former_emails') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='workflow_versions' AND column_name='author_id')",
   },
+  {
+    migration: '053_stranded_decision_error.sql',
+    // Data canary: an ended run whose error still names who decided means 053 never ran.
+    probe:
+      "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM runtime_runs WHERE status = 'error' AND error LIKE 'Decided by %, but the run could not resume to take the decision — run it again')",
+  },
 ];
 
 /**

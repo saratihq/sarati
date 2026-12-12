@@ -22,7 +22,9 @@ import { claimLeads, latestClaim, parkedSteps } from './run-waits';
 import { RunsService } from './runs.service';
 
 const REAPED_STEP_ERROR = 'Step did not complete — the run was reaped.';
-const STRANDED_DECISION_ERROR = 'Decided, but the run could not resume to take the decision — run it again';
+/** The error of a run the reaper ends for a decision it could not take; migration 053 rewrites the named ones earlier versions wrote to it. */
+export const STRANDED_DECISION_ERROR =
+  'Decided, but the run could not resume to take the decision — run it again';
 const INTERRUPTED_RUN_ERROR =
   'The service restarted while this run was going, and nothing can resume it: it ran only inside the service (a dry run, or with DBOS off), its start was never saved to DBOS, or DBOS is off now. Run it again.';
 

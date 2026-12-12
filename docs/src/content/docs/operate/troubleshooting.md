@@ -353,9 +353,11 @@ is recorded here, and the run takes it once you upgrade again.
 
 Someone decided, and the decision is waiting for the run to pick it up — the run is down, or catching
 up after a restart. It is sent again until the run takes it. If the run can never resume here, the
-reaper ends it once the wait is past its window by `RUN_MAX_DURATION_SECONDS`, with an error naming
-who decided; run the workflow again. A run nothing can resume after a restart is ended as the service
-starts again instead, still naming who decided.
+reaper ends it in `error` once the wait is past its window by `RUN_MAX_DURATION_SECONDS`, with
+*Decided, but the run could not resume to take the decision — run it again*. A run nothing can resume
+after a restart is ended as the service starts again instead, with
+[*The service restarted while this run was going…*](#a-run-reads-the-service-restarted-while-this-run-was-going).
+Either way, who decided still shows on the run, as *Resolved by …*.
 
 ## A step reads "Step returned too much data: …"
 

@@ -164,8 +164,15 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
-**Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230): the sign-in screen links no terms
-or privacy policy, and `TERMS_URL` and `PRIVACY_POLICY_URL` are ignored.
+**Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
+in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
+you go. The request logs print every header again, `Authorization`, `Cookie` and `X-Internal-Token`
+as `[REDACTED]`, the agent's every query value too, and a new account or an invite whose email could
+not be sent is logged by its address; `remoteAddress` is the proxy in front again. Run from
+source, the composer writes into your `~/.claude` and reads your Claude Code settings and
+`CLAUDE.md` files again. A run the reaper ends because it could not resume to take a decision names
+who decided in its error again, until you upgrade again. The sign-in screen links no terms or
+privacy policy, and `TERMS_URL` and `PRIVACY_POLICY_URL` are ignored.
 
 **Going back to v0.2.28** undoes what [v0.2.29 changed](#v0229): the two indexes the upgrade built
 stay, and v0.2.28 ignores them. Runs already deleted stay deleted, a step already refused for its size
@@ -203,6 +210,10 @@ server. See [Deleting an account](/operate/users/#deleting-an-account).
   fills in the last for the versions saved so far, matching each version's author
   name to the one member of its workspace with that name. A version whose name matches no member, or
   more than one, is left unmatched, and keeps its author name when that person's account is deleted.
+- **A run the reaper ends because it could not resume to take a decision no longer names who
+  decided in its error.** It reads *Decided, but the run could not resume to take the decision — run
+  it again*, and who decided still shows on the run, as *Resolved by …*. The first start rewrites
+  the error of each run the reaper ended this way before, so it names no one either.
 - **Going back to v0.2.29 needs no deletion in progress, and none in the last 12 hours.** v0.2.29
   doesn't finish a deletion, and accepts a deleted account's session for up to 12 hours after it
   was signed. Before going back, this has to answer 0 (on one container,
@@ -229,7 +240,10 @@ the upgrade stay in the `~/.claude/projects` folder named after the agent's dire
 deleting an account doesn't reach them. A conversation started before the upgrade carries on, its
 next answer starting from the canvas rather than its earlier working copy. Each checkout and
 database gets a folder of its own. The next agent to start, from any checkout, removes a folder no
-agent has used for 30 days; a conversation it held carries on from the canvas.
+agent has used for 30 days; a conversation it held carries on from the canvas. Going back to v0.2.29,
+the composer writes into `~/.claude` again, a conversation held under `~/.sarati/composer` carries
+on from the canvas, and that folder stays until you remove it, or until an agent of v0.2.30 or later
+from another checkout starts once it has gone 30 days unused.
 
 #### The request logs keep no secret header, and accounts and invites are logged by id
 
@@ -255,7 +269,8 @@ cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT email FR
 
 Lines written before go with the container they came from, unless Docker sends its logs somewhere
 else, where they still hold those headers and addresses. See
-[Reading the logs](/operate/troubleshooting/#reading-the-logs).
+[Reading the logs](/operate/troubleshooting/#reading-the-logs). Going back to v0.2.29 logs those
+headers and addresses again, the agent's query values with them.
 
 #### The sign-in screen can link your terms and privacy policy
 
