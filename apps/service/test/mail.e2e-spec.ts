@@ -804,7 +804,7 @@ describe('invite mail (e2e)', () => {
 
           const mail = await catcher.next();
           expect(mail).toMatchObject({ to: ['secure-pat@e2e.local'], secure: true });
-          expect(service.log()).toMatch(
+          await service.logged(
             new RegExp(
               `Sending mail from e2e\\.local through 127\\.0\\.0\\.1:${catcher.port} \\((STARTTLS when offered|TLS)\\)`,
             ),
@@ -816,11 +816,7 @@ describe('invite mail (e2e)', () => {
           );
           const answer = (await refused.json()) as { id: string; emailed: boolean };
           expect([refused.status, answer.emailed]).toEqual([201, false]);
-          const line = `Could not email invite ${answer.id}: MailRecipientRefused`;
-          for (let waited = 0; !service.log().includes(line); waited += 25) {
-            if (waited > 10_000) throw new Error(`the service never logged ${line}`);
-            await pause(25);
-          }
+          await service.logged(`Could not email invite ${answer.id}: MailRecipientRefused`);
           expect(service.log()).not.toMatch(/secure-pat|refused-pat|first@e2e|Recipient address rejected/);
         } finally {
           await service?.crash();

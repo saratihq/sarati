@@ -291,13 +291,13 @@ describe('the recovery guard (e2e)', () => {
       expect(endedByReport).toBe(0);
     });
 
-    it('counts at boot how many runs v0.2.24 or earlier started can resume, how many will fail and how many had ended', () => {
-      expect(service!.log()).toContain(BOOT_COUNT);
+    it('counts at boot how many runs v0.2.24 or earlier started can resume, how many will fail and how many had ended', async () => {
+      await service!.logged(BOOT_COUNT);
     });
 
     it('leaves a run v0.2.25 or later started out of the report and the boot count, and resumes it', async () => {
       expect(report).not.toContain(`${MOCK_USER_ID}:${SEQUENCED}`);
-      expect(service!.log()).toContain(BOOT_COUNT);
+      await service!.logged(BOOT_COUNT);
       await eventually(
         () => parkedSteps(SEQUENCED),
         (rows) => rows.length === 1,
@@ -332,7 +332,7 @@ describe('the recovery guard (e2e)', () => {
         ).toBe('ERROR');
         await endedUnresumed(runId);
         expect(await stopped(runId)).not.toEqual([]);
-        expect(service!.log()).toContain(`Run ${MOCK_USER_ID}:${runId} can't be resumed`);
+        await service!.logged(`Run ${MOCK_USER_ID}:${runId} can't be resumed`);
         expect(hits.get('/hold')).toBeUndefined();
       },
     );
@@ -417,11 +417,7 @@ describe('the recovery guard (e2e)', () => {
         ),
     );
     const started = service!;
-    await eventually(
-      () => Promise.resolve(started.log()),
-      (log) => log.includes('The recovery guard lost a connection'),
-      'the guard hearing its connection end',
-    );
+    await started.logged('The recovery guard lost a connection');
     expect((await fetch(`${started.base}/api/runs/waiting`)).ok).toBe(true);
     expect(await runOf('dropped')).toMatchObject({ status: 'waiting' });
     expect((await decide('dropped', 'approve')).status).toBe(200);

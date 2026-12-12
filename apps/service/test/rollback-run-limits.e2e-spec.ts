@@ -136,11 +136,7 @@ describe(`a run's budget across a rollback to ${BEFORE_048.tag} and back (e2e)`,
     await service.crash();
 
     service = await rollback.boot('earlier');
-    await rollback.eventually(
-      () => Promise.resolve(service.log()),
-      (log) => log.includes('DBOS launched ('),
-      `${BEFORE_048.tag} launching DBOS`,
-    );
+    await service.logged('DBOS launched (');
     expect(await runRow('stopped')).toMatchObject({ status: 'error', error: stopped!.error });
     await service.crash();
 

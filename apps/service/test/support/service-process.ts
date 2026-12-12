@@ -47,14 +47,21 @@ export function pinoLines<T>(log: string): T[] {
     .map((line) => JSON.parse(line) as T);
 }
 
+const LOG_WAIT_MS = 10_000;
+
+const holds = (log: string, pattern: string | RegExp): boolean =>
+  typeof pattern === 'string' ? log.includes(pattern) : log.search(pattern) !== -1;
+
 /** A service in a process of its own. */
 export interface ServiceProcess {
   /** Where it answers, `http://127.0.0.1:<port>`. */
   base: string;
   /** Its process id. */
   pid: number;
-  /** Everything it has written so far. */
+  /** What of its output has reached this process: all of it only once `crash()` or `terminate()` has resolved. */
   log(): string;
+  /** Resolves once its log holds `pattern`, or fails after 10 s naming it and the log's tail. */
+  logged(pattern: string | RegExp): Promise<void>;
   /** Every TCP port the process listens on, on any interface. */
   listeningPorts(): Promise<number[]>;
   /** Kill it with SIGKILL, as a crash would, and wait for it to be gone. */
@@ -128,6 +135,16 @@ export async function startService(
     base: `http://127.0.0.1:${run.port}`,
     pid: run.child.pid!,
     log: () => run.log,
+    logged: async (pattern) => {
+      const deadline = Date.now() + LOG_WAIT_MS;
+      while (!holds(run.log, pattern)) {
+        if (Date.now() >= deadline) {
+          const what = typeof pattern === 'string' ? JSON.stringify(pattern) : String(pattern);
+          throw new Error(`the service never logged ${what} in ${LOG_WAIT_MS} ms\n${run.log.slice(-4_000)}`);
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    },
     listeningPorts: () => tcpPortsListenedOnBy(run.child.pid),
     crash: async () => {
       if (run.child.exitCode === null) run.child.kill('SIGKILL');

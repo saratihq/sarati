@@ -123,7 +123,7 @@ function run(
   child.stdout.on('data', (chunk: Buffer) => (output += chunk.toString()));
   child.stderr.on('data', (chunk: Buffer) => (output += chunk.toString()));
   return {
-    exited: new Promise((resolve) => child.once('exit', resolve)),
+    exited: new Promise((resolve) => child.once('close', resolve)),
     output: () => output,
     kill: () => child.kill('SIGKILL'),
   };

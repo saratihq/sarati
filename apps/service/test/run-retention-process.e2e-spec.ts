@@ -64,10 +64,10 @@ describe('run retention in the service (e2e, DBOS on)', () => {
 
     await boot({ RUN_HISTORY_MAX_AGE_HOURS: '1' });
     await until(async () => (await remaining(['aged'])).length === 0, 'the boot pass deleting the aged run');
-    expect(service!.log()).toContain(
+    await service!.logged(
       'run history kept 1 h (RUN_HISTORY_MAX_AGE_HOURS); pruned at boot only (no pg-boss)',
     );
-    expect(service!.log()).toContain('run retention: deleted 1 run(s) finished more than 1 h ago');
+    await service!.logged('run retention: deleted 1 run(s) finished more than 1 h ago');
     await service!.terminate();
 
     for (const [hours, line] of [
@@ -76,7 +76,7 @@ describe('run retention in the service (e2e, DBOS on)', () => {
     ] as const) {
       await db.query(`DELETE FROM pgboss.schedule WHERE name = 'run-retention'`).catch(() => undefined);
       await boot({ PGBOSS_ENABLED: 'true', RUN_HISTORY_MAX_AGE_HOURS: hours });
-      expect(service!.log()).toContain(line);
+      await service!.logged(line);
       const schedule = await db.query(`SELECT name, cron FROM pgboss.schedule WHERE name = 'run-retention'`);
       expect(schedule.rows).toEqual([{ name: 'run-retention', cron: '*/15 * * * *' }]);
       const queue = await db.query(`SELECT retry_limit FROM pgboss.queue WHERE name = 'run-retention'`);

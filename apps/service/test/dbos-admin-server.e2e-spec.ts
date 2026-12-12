@@ -64,12 +64,10 @@ describe('DBOS without its admin server (e2e)', () => {
     );
 
   // The boot log can reach this process after the service answers; the launch line comes after everything the launch wrote.
-  const bootLog = (): Promise<string> =>
-    eventually(
-      () => Promise.resolve(service!.log()),
-      (log) => log.includes('DBOS launched ('),
-      'the DBOS launch line',
-    );
+  const bootLog = async (): Promise<string> => {
+    await service!.logged('DBOS launched (');
+    return service!.log();
+  };
 
   // A bind lost to another process on DBOS's port leaves only a warning in the log.
   async function listensOnItsPortAlone(): Promise<void> {

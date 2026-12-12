@@ -79,7 +79,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
   }
 
   async function crash(): Promise<void> {
-    const dead = new Promise((r) => service!.once('exit', r));
+    const dead = new Promise((r) => service!.once('close', r));
     service!.kill('SIGKILL');
     await dead;
   }
