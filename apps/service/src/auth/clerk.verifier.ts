@@ -34,7 +34,7 @@ export class ClerkVerifier implements TokenVerifier {
       this.jwks = createRemoteJWKSet(url, { timeoutDuration: 5_000 });
     }
 
-    let payload: { sub?: string; azp?: string };
+    let payload: { sub?: string; azp?: string; iat?: number; fva?: unknown };
     try {
       const result = await jwtVerify(token, this.jwks, {
         issuer: env.clerkIssuer,
@@ -55,6 +55,20 @@ export class ClerkVerifier implements TokenVerifier {
     }
     if (!payload.sub) throw new InvalidTokenError('Token has no subject');
 
-    return { clerkUserId: payload.sub };
+    return { clerkUserId: payload.sub, authenticatedAt: firstFactorVerifiedAt(payload) };
   }
+}
+
+// Clerk's `fva[0]` is whole minutes since the first factor, so a minute is added to stay on the early side.
+function firstFactorVerifiedAt(payload: { iat?: number; fva?: unknown }): Date | undefined {
+  const minutes = Array.isArray(payload.fva) ? (payload.fva[0] as unknown) : undefined;
+  if (
+    typeof payload.iat !== 'number' ||
+    typeof minutes !== 'number' ||
+    !Number.isInteger(minutes) ||
+    minutes < 0
+  ) {
+    return undefined;
+  }
+  return new Date((payload.iat - (minutes + 1) * 60) * 1000);
 }

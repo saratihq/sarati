@@ -6,7 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import type request from 'supertest';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { webhookDoc } from './support/golden-docs';
 import { pause } from './support/lock-probes';
@@ -460,8 +460,7 @@ describe('migration 044: a personal workspace keeps exactly one member, its owne
   describe('the service on the migrated database', () => {
     let app: INestApplication;
     let restoreEnv: () => void;
-    const session = async (userId: string): Promise<string> =>
-      (await mintSession(userId, SSO_SECRET_KEY)).token;
+    const session = (userId: string): Promise<string> => sessionFor(migrated, userId, SSO_SECRET_KEY);
     const as = (bearer: string, r: request.Test): request.Test => r.set('Authorization', `Bearer ${bearer}`);
     const orgOfWorkflow = async (id: string): Promise<string> =>
       (await sql(`SELECT org_id FROM workflows WHERE id = $1`, [id])).rows[0]!.org_id as string;

@@ -710,14 +710,17 @@ The provider did not confirm the address on your account (no `email_verified: tr
 matched to it. Have the provider verify the address, or release that claim. Microsoft Entra ID sends
 no `email_verified` at all, so it cannot be used for invites yet.
 
-## Connecting single sign-on: "Your identity provider did not ask you to sign in again"
+## Single sign-on: "Your identity provider did not ask you to sign in again"
 
-**Connect** asks the provider to sign you in afresh (`max_age=0`) and checks the ID token's
-`auth_time` to be sure it did, so the identity connected is the one that just signed in. The service
-log says which check failed, on a line starting `Single sign-on refused:`. One that says the provider
-signed the person in before the connection began means it reused a session: sign out at the
-provider and connect again. One that says the ID token carries no `auth_time` means the provider
-does not support `max_age`; an operator connects the account with `sarati-link-sso` instead.
+**Connect**, and [confirming it's you](/operate/users/#confirming-its-you) through single sign-on, ask
+the provider to sign you in afresh (`max_age=0`) and check the ID token's `auth_time` to be sure it
+did, so the identity connected or confirmed is the one that just signed in. The service log says
+which check failed, on a line starting `Single sign-on refused connecting an account:` or
+`Single sign-on refused confirming it's you:`. One that says the provider signed the person in before
+Sarati asked it to means it reused an earlier sign-in: sign out at the provider and try again. One
+that says the ID token carries no `auth_time` means the provider does not support `max_age`, so
+neither can work there: an operator connects the account with `sarati-link-sso` instead, and to
+confirm it's you, sign out of Sarati, sign in again, and do what asked for it within 10 minutes.
 
 ## An invite says it couldn't be emailed
 

@@ -6,7 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import type request from 'supertest';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { HostileIdp } from './support/hostile-idp';
 import { lockProbes, pause } from './support/lock-probes';
@@ -350,7 +350,7 @@ describe('account admission takes turns (e2e, isolated DB)', () => {
         [id, email],
       );
       await insertPersonalOrgs(db, { id: randomUUID(), userId: id, name: email });
-      return { id, session: (await mintSession(id, SSO_SECRET_KEY)).token };
+      return { id, session: await sessionFor(db, id, SSO_SECRET_KEY) };
     }
 
     /** A first sign-in of `sub` carrying `token`, whose account another admission makes while it waits for the admission lock. */

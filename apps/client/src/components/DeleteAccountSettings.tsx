@@ -6,6 +6,7 @@ import * as api from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
+import { ReverifyDialog } from "./ReverifyDialog";
 
 const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const MUTED = { color: "var(--orchestr-ink-subtle)" } as const;
@@ -34,11 +35,6 @@ function leaveLine(l: api.AccountDeletionPreview["leaves"][number]): string {
 const RESUME = "delete";
 const sameEmail = (typed: string, email: string): boolean => typed.trim().toLowerCase() === email.trim().toLowerCase();
 
-function signInAgain(): void {
-  api.forgetDeletedSession();
-  window.location.assign(`/login?redirect_url=${encodeURIComponent(`/settings?${RESUME}=1`)}`);
-}
-
 function resumeAsked(): boolean {
   const url = new URL(window.location.href);
   if (url.searchParams.get(RESUME) !== "1") return false;
@@ -47,7 +43,7 @@ function resumeAsked(): boolean {
   return true;
 }
 
-/** Settings → Delete account: shows what deletion erases and what stops it, asks for a recent sign-in and the typed email, then signs out to the after page. */
+/** Settings → Delete account: shows what deletion erases and what stops it, confirms it's you in place and asks for the typed email, then signs out to the after page. */
 export default function DeleteAccountSettings() {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const opener = useRef<HTMLButtonElement>(null);
@@ -131,17 +127,6 @@ export default function DeleteAccountSettings() {
           </div>
         )}
 
-        {stage.kind === "reauth" && (
-          <div className="mt-4 flex items-center justify-between gap-3" role="status">
-            <p className="text-xs m-0" style={MUTED}>
-              Sign in again to delete your account — your last sign-in was more than 10 minutes ago.
-            </p>
-            <Button variant="secondary" size="sm" onClick={signInAgain}>
-              Sign in again
-            </Button>
-          </div>
-        )}
-
         {stage.kind === "blocked" && (
           <div className="mt-4" role="alert">
             <p className="text-xs m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
@@ -160,6 +145,15 @@ export default function DeleteAccountSettings() {
           </div>
         )}
       </div>
+
+      <ReverifyDialog
+        open={stage.kind === "reauth"}
+        why="Deleting your account needs you to confirm it's you."
+        returnTo={`/settings?${RESUME}=1`}
+        onConfirmed={() => void check()}
+        onCancel={() => setStage({ kind: "idle" })}
+        returnFocusTo={() => opener.current}
+      />
 
       <ConfirmDialog
         open={stage.kind === "confirming"}

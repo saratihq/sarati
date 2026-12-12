@@ -8,13 +8,21 @@ every request.
 
 ## Mint one
 
-Settings → **API keys**, or:
+Settings → **API keys**. A key acts as you until it is revoked, so if you last signed in more than
+10 minutes ago, Sarati asks you to [confirm it's you](/operate/users/#confirming-its-you) first. Over
+the API it takes a signed-in session's token, never another key:
 
 ```bash
 curl -X POST http://localhost:8080/api/api-keys \
+  -H "Authorization: Bearer $SESSION_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"Docs read-only","scopes":["workflow:read","run:execute"]}'
 ```
+
+A session last confirmed more than 10 minutes ago is refused with `403` and `reauth_required`. It
+confirms first with `POST /api/auth/session/reverify` and `{"password": "…"}`, then mints with the
+token that answer returns, since a token from before the confirmation still counts as unconfirmed.
+An account without a password confirms through single sign-on, in Settings.
 
 The plaintext key comes back **once**, prefixed `ork_`. It is never shown again — store it when you
 create it or mint a new one.

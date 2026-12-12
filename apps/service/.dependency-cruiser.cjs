@@ -76,6 +76,15 @@ module.exports = {
       to: { path: '^src/mail/(smtp|resend)\\.transport\\.ts$' },
     },
     {
+      name: 'moat-session-mint',
+      severity: 'error',
+      comment:
+        'An access token is minted only for a session row, so only auth/sessions may sign one; a token ' +
+        'minted anywhere else would name no row anyone can revoke (constitution #30).',
+      from: { path: '^src', pathNot: ['^src/auth/sessions/', '\\.spec\\.ts$'] },
+      to: { path: '^src/auth/sessions/access-token\\.ts$' },
+    },
+    {
       name: 'moat-mcp-answers-nothing-itself',
       severity: 'error',
       comment:

@@ -13,10 +13,12 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   startOidcSignIn: vi.fn(),
   startOidcLink: vi.fn(),
+  startOidcReverify: vi.fn(),
 }));
 
 const startOidcSignIn = vi.mocked(api.startOidcSignIn);
 const startOidcLink = vi.mocked(api.startOidcLink);
+const startOidcReverify = vi.mocked(api.startOidcReverify);
 
 const PENDING_KEY = "sarati:oidc-pending";
 const realLocation = window.location;
@@ -31,6 +33,7 @@ beforeEach(() => {
   });
   startOidcSignIn.mockResolvedValue({ authorize_url: "https://idp.example/authorize?x=1", state: "st-1" });
   startOidcLink.mockResolvedValue({ authorize_url: "https://idp.example/authorize?x=2", state: "st-2" });
+  startOidcReverify.mockResolvedValue({ authorize_url: "https://idp.example/authorize?x=3", state: "st-3" });
 });
 
 afterEach(() => {
@@ -96,6 +99,14 @@ describe("beginOidcFlow", () => {
     await beginOidcFlow({ purpose: "link", returnTo: "/settings", currentPassword: "pw" });
     expect(startOidcLink).toHaveBeenCalledWith(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), "pw");
     expect(JSON.parse(window.sessionStorage.getItem(PENDING_KEY)!)).toMatchObject({ purpose: "link", state: "st-2" });
+  });
+
+  it("starts a flow confirming it's you on the reverify route, remembered for its return", async () => {
+    await beginOidcFlow({ purpose: "reverify", returnTo: "/settings?delete=1" });
+    expect(startOidcReverify).toHaveBeenCalledWith(expect.stringMatching(/^[A-Za-z0-9_-]{43}$/));
+    expect(startOidcSignIn).not.toHaveBeenCalled();
+    expect(takePending()).toMatchObject({ purpose: "reverify", return_to: "/settings?delete=1", state: "st-3" });
+    expect(navigatedTo).toEqual(["https://idp.example/authorize?x=3"]);
   });
 
   it("leaves nothing pending and stays put when the service refuses to start", async () => {

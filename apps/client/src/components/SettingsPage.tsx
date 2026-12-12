@@ -13,6 +13,7 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import ApiKeysSettings from "./ApiKeysSettings";
 import DeleteAccountSettings from "./DeleteAccountSettings";
 import PlatformKeysSettings from "./PlatformKeysSettings";
+import SessionsSettings from "./SessionsSettings";
 import SignInSettings from "./SignInSettings";
 import { ThemePicker } from "./ThemePicker";
 
@@ -102,6 +103,8 @@ export default function SettingsPage() {
           </div>
           <SignInSettings />
         </section>
+
+        <SessionsSettings />
 
         {/* Appearance */}
         <section className="mb-10">

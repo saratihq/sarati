@@ -35,6 +35,7 @@
     "auth:delete-account": "node dist/scripts/delete-account.cli.js",
     "mail:test": "node dist/scripts/test-mail.cli.js",
     "mail:catch": "ts-node --transpile-only test/mail-catch.ts",
+    "auth:sign-out": "node dist/scripts/sign-out.cli.js",
     "runs:legacy-report": "node dist/scripts/legacy-report.cli.js"
   },
   "dependencies": {

@@ -10,7 +10,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { ComposeCatalogService } from '../src/compose/compose-catalog.service';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
@@ -177,7 +177,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
     return result.structuredContent!;
   }
   const sessionOf = async (user: string, org: string): Promise<Record<string, string>> => ({
-    Authorization: `Bearer ${(await mintSession(user, SECRET)).token}`,
+    Authorization: `Bearer ${await sessionFor(db, user, SECRET)}`,
     'X-Org-Id': org,
   });
   const validate = (org: string, type: string): Promise<Record<string, unknown>> =>

@@ -182,7 +182,7 @@ function assertSignedInSince(payload: JWTPayload, since: Date): void {
   }
   if (authTime < Math.floor(since.getTime() / 1000) - CLOCK_TOLERANCE_SECONDS) {
     throw new OidcStaleSignInError(
-      `the provider signed the person in at ${new Date(authTime * 1000).toISOString()}, before this connection began (auth_time) — it did not ask them to sign in again`,
+      `the provider signed the person in at ${new Date(authTime * 1000).toISOString()}, before Sarati asked it to sign them in again (auth_time) — it reused an earlier sign-in`,
     );
   }
 }

@@ -267,6 +267,36 @@ describe('auth slice (e2e, isolated DB)', () => {
       { name: 'Unconfirmed', clerk_user_id: null },
     ]);
   });
+
+  it('mints an API key for a Clerk sign-in whose first factor Clerk verified within 10 minutes, and asks any other to sign in again', async () => {
+    const create = async (claims: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .post('/api/api-keys')
+        .set(
+          'Authorization',
+          `Bearer ${await signToken({ sub: 'user_clerk_keys', azp: 'http://localhost:5173', ...claims })}`,
+        )
+        .send({ name: 'ci', scopes: ['workflow:read'] });
+    const answers = [
+      await create({ fva: [3, -1] }),
+      await create({ fva: [8, -1] }),
+      await create({ fva: [9, -1] }),
+      await create({ fva: [10, -1] }),
+      await create({ fva: [12, 2] }),
+      await create({ fva: [-1, -1] }),
+      await create({}),
+    ];
+    expect(answers.map((res) => [res.status, res.body.code ?? null])).toEqual([
+      [201, null],
+      [201, null],
+      [403, 'reauth_required'],
+      [403, 'reauth_required'],
+      [403, 'reauth_required'],
+      [403, 'reauth_required'],
+      [403, 'reauth_required'],
+    ]);
+    expect(answers[0]!.body.key).toMatch(/^ork_/);
+  });
 });
 
 describe('mock-auth mode (e2e, isolated DB)', () => {
