@@ -73,6 +73,13 @@ const SINGLE_DEFINITION = [
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
+  // Constitution #31 — which emailed-code challenges are kept, which addresses an account or invite may hold, and the one spelling and the mailbox each names.
+  { symbol: 'sweepChallenges', definedIn: 'auth/email-challenges.ts' },
+  { symbol: 'deliverableAddress', definedIn: 'mail/recipient.ts' },
+  { symbol: 'acceptedAddress', definedIn: 'mail/recipient.ts' },
+  { symbol: 'heldAddress', definedIn: 'mail/recipient.ts' },
+  { symbol: 'mailboxOf', definedIn: 'mail/recipient.ts' },
+  { symbol: 'spellingsOf', definedIn: 'mail/recipient.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -442,6 +449,8 @@ function substrateBuilders(text: string): string[] {
 
 // SQL that reads or writes session rows, or the table name handed alone to a query builder's join.
 const SESSION_ROWS = /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?auth_sessions\b|^auth_sessions$/i;
+const CHALLENGE_ROWS =
+  /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?email_challenges\b|^email_challenges$/i;
 
 const RUN_HISTORY_DELETE =
   /\b(?:delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?public"?\.)?"?runtime_run(?:s|_steps)\b|\.(?:delete|remove|clear)\(\s*RuntimeRun(?:Step)?Entity\b|getRepository\(\s*RuntimeRun(?:Step)?Entity\b[^;]*\.(?:delete|remove|clear)\(/i;
@@ -547,6 +556,33 @@ describe('vault: one definition site per load-bearing question', () => {
       'auth/sessions/session-rows.ts',
       'auth/sessions/session-store.ts',
     ]);
+  });
+
+  /** Constitution #31: an emailed code is minted, stored and judged only by `EmailChallenges`; only it, and the deletion that takes an account's, read or write challenge rows. */
+  it('emailed codes are minted and judged only by EmailChallenges', () => {
+    const minting = sources()
+      .filter((f) => callsTo(f.text, 'randomInt') > 0)
+      .map((f) => f.rel);
+    expect(minting).toEqual(['auth/email-challenges.ts']);
+
+    const touching = sources()
+      .filter((f) => spelledStrings(f.text).some((text) => CHALLENGE_ROWS.test(text)))
+      .map((f) => f.rel)
+      .sort();
+    expect(touching).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'auth/email-challenges.ts',
+    ]);
+  });
+
+  it('only mail/recipient.ts judges an address and spells its domain', () => {
+    const judging = sources()
+      .filter((f) =>
+        ['isEmail', 'domainToASCII', 'domainToUnicode'].some((name) => callsTo(f.text, name) > 0),
+      )
+      .map((f) => f.rel);
+    expect(judging).toEqual(['mail/recipient.ts']);
   });
 
   /** Rules of the vault: the languages a Code step runs in are `CODE_LANGUAGES` alone, so no second list admits one the compiler refuses. */

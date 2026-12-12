@@ -37,6 +37,8 @@ export interface MailCatcher {
   messages: CaughtMail[];
   /** The next message to arrive, or the first one not yet taken. */
   next(timeoutMs?: number): Promise<CaughtMail>;
+  /** The first message to `address` under `subject` this has not returned yet, waiting for one to arrive. */
+  to(address: string, subject: string, timeoutMs?: number): Promise<CaughtMail>;
   close(): Promise<void>;
 }
 
@@ -121,6 +123,7 @@ function refusal(found: Refusal): Error {
 export async function startMailCatcher(options: MailCatcherOptions = {}): Promise<MailCatcher> {
   const messages: CaughtMail[] = [];
   const waiting: Array<(mail: CaughtMail) => void> = [];
+  const handed = new Set<CaughtMail>();
   let taken = 0;
   const { tls, login, refuseRecipient, queuedAs } = options;
   const server = new SMTPServer({
@@ -181,6 +184,20 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
           resolve(mail);
         });
       });
+    },
+    async to(address, subject, timeoutMs = 10_000) {
+      const deadline = Date.now() + timeoutMs;
+      for (;;) {
+        const found = messages.find(
+          (mail) => !handed.has(mail) && mail.to.includes(address) && mail.subject === subject,
+        );
+        if (found) {
+          handed.add(found);
+          return found;
+        }
+        if (Date.now() > deadline) throw new Error(`no "${subject}" to ${address} reached the mail catcher`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
     },
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),
   };

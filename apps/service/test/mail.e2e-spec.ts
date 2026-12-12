@@ -27,6 +27,7 @@ import { listenOnLoopback } from './support/listen';
 import { pause } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { signUpConfirmed } from './support/sign-up';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'an-e2e-secret-key-for-invite-mail-sessions';
@@ -180,9 +181,10 @@ describe('invite mail (e2e)', () => {
       .send({ email, role });
   }
 
-  /** An account `inviter`'s invite into `orgId` signs up, and whether that invite was emailed. */
+  /** An account `inviter`'s invite into `orgId` signs up, confirming its address with the code `catcher` received, and whether that invite was emailed. */
   async function signedUp(
     app: INestApplication,
+    catcher: MailCatcher,
     inviter: Member,
     orgId: string,
     label: string,
@@ -190,10 +192,11 @@ describe('invite mail (e2e)', () => {
   ): Promise<Member & { emailed: boolean }> {
     const email = `${label}-${randomBytes(4).toString('hex')}@e2e.local`;
     const made = await invite(app, inviter, orgId, email, role).expect(201);
-    const joined = await request(app.getHttpServer())
-      .post('/api/auth/local/register')
-      .send({ email, password: 'a-long-enough-password', invite_token: made.body.token as string })
-      .expect(201);
+    const joined = await signUpConfirmed(app.getHttpServer(), catcher, {
+      email,
+      password: 'a-long-enough-password',
+      invite_token: made.body.token as string,
+    });
     const { token, user } = joined.body as { token: string; user: { id: string } };
     return { id: user.id, email, session: token, emailed: made.body.emailed as boolean };
   }
@@ -295,15 +298,12 @@ describe('invite mail (e2e)', () => {
 
       const preview = await request(app.getHttpServer()).get(`/api/orgs/invites/${token}`).expect(200);
       expect(preview.body).toMatchObject({ org_id: orgId, org_name: 'Acme & <Co>', role: 'member' });
-      const joined = await request(app.getHttpServer())
-        .post('/api/auth/local/register')
-        .send({
-          email: 'joiner@e2e.local',
-          password: 'a-long-enough-password',
-          name: 'Joiner',
-          invite_token: token,
-        })
-        .expect(201);
+      const joined = await signUpConfirmed(app.getHttpServer(), catcher, {
+        email: 'joiner@e2e.local',
+        password: 'a-long-enough-password',
+        name: 'Joiner',
+        invite_token: token!,
+      });
       const orgs = await request(app.getHttpServer())
         .get('/api/orgs')
         .set('Authorization', `Bearer ${joined.body.token as string}`)
@@ -409,15 +409,33 @@ describe('invite mail (e2e)', () => {
       expect(catcher.messages.slice(before).flatMap((mail) => mail.to)).toEqual(['hop-one@e2e.local']);
     });
 
-    it("shares an account's daily emails with every account its invites signed up, however far down, so accounts signed up from unemailed invites email nothing more", async () => {
+    it("shares an account's daily emails with every account its invites signed up, however far down, an unemailed invite's sign-up code taking its place among them, so accounts signed up from unemailed invites email nothing more", async () => {
       const root = await insertAccount(db, 'chain-root', SECRET_KEY);
-      await emailedEarlier({ root: root.id }, INVITES_MAILED_PER_ROOT_PER_DAY - 1, 1);
+      await emailedEarlier({ root: root.id }, INVITES_MAILED_PER_ROOT_PER_DAY - 2, 1);
+      await emailedEarlier({ root: root.id }, 1, 23);
       const before = catcher.messages.length;
 
-      const first = await signedUp(app, root, await orgOf(app, root, 'Chain'), 'chain-one');
+      const first = await signedUp(app, catcher, root, await orgOf(app, root, 'Chain'), 'chain-one');
       expect(first.emailed).toBe(true);
-      const second = await signedUp(app, first, await orgOf(app, first, 'Chain two'), 'chain-two');
-      expect(second.emailed).toBe(false);
+      const email = `chain-two-${randomBytes(4).toString('hex')}@e2e.local`;
+      const unemailed = await invite(app, first, await orgOf(app, first, 'Chain two'), email).expect(201);
+      expect(unemailed.body.emailed).toBe(false);
+      const signUp = {
+        email,
+        password: 'a-long-enough-password',
+        invite_token: unemailed.body.token as string,
+      };
+      await db.query(
+        `UPDATE domain_events SET created_at = now() - interval '25 hours'
+          WHERE type = $1 AND payload ->> 'admission_root' = $2 AND created_at < now() - interval '22 hours'`,
+        [INVITE_EMAILED_EVENT, root.id],
+      );
+      const joined = await signUpConfirmed(app.getHttpServer(), catcher, signUp);
+      const second: Member = {
+        id: joined.body.user.id as string,
+        email,
+        session: joined.body.token as string,
+      };
       let over: request.Response | undefined;
       const lines = await linesLoggedDuring(async () => {
         over = await invite(app, second, await orgOf(app, second, 'Chain three'), 'chain-end@e2e.local');
@@ -426,13 +444,14 @@ describe('invite mail (e2e)', () => {
       expect(lines).toContain(
         `Invite ${over?.body.id as string} was not emailed: account ${root.id} and the accounts its invites signed up have had ${INVITES_MAILED_PER_ROOT_PER_DAY} invites emailed in the last 24 hours`,
       );
-      expect(catcher.messages.slice(before).flatMap((mail) => mail.to)).toEqual([first.email]);
+      const invites = catcher.messages.slice(before).filter((mail) => mail.subject.startsWith('Join '));
+      expect(invites.flatMap((mail) => mail.to)).toEqual([first.email]);
     });
 
     it('still counts the emails of an account deleted since, for the accounts its invites signed up', async () => {
       const root = await insertAccount(db, 'gone-root', SECRET_KEY);
       await emailedEarlier({ root: root.id }, INVITES_MAILED_PER_ROOT_PER_DAY - 2, 1);
-      const heir = await signedUp(app, root, await orgOf(app, root, 'Handed on'), 'heir', 'owner');
+      const heir = await signedUp(app, catcher, root, await orgOf(app, root, 'Handed on'), 'heir', 'owner');
       const alone = await orgOf(app, root, 'Alone');
       expect((await invite(app, root, alone, 'alone-pat@e2e.local').expect(201)).body.emailed).toBe(true);
       expect(heir.emailed).toBe(true);
@@ -454,7 +473,7 @@ describe('invite mail (e2e)', () => {
 
     it('an account and one its invite signed up, inviting at once in two organizations with room for one more email: the second waits for the first, counts it and is not emailed', async () => {
       const root = await insertAccount(db, 'racing-root', SECRET_KEY);
-      const joiner = await signedUp(app, root, await orgOf(app, root, 'Race home'), 'racing-joiner');
+      const joiner = await signedUp(app, catcher, root, await orgOf(app, root, 'Race home'), 'racing-joiner');
       await emailedEarlier({ root: root.id }, INVITES_MAILED_PER_ROOT_PER_DAY - 2, 1);
       const orgs = [await orgOf(app, root, 'Race one'), await orgOf(app, joiner, 'Race two')];
       const before = catcher.messages.length;

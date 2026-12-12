@@ -76,6 +76,38 @@ it opens.
 
 Only an owner can invite someone as an owner; an admin's attempt is refused.
 
+### Confirming the address
+
+With [email](/operate/configuration/#email) set up, a password sign-up through an invite makes no
+account until the person enters the 6-digit code Sarati emails to the address they signed up with.
+The screen asks for it next, and the account opens, signed in and in the organization, once the code
+is right:
+
+- The code works for 10 minutes and takes 5 tries. A new one can be sent 30 seconds after the last,
+  twice — three codes in all — and each new code ends the one before. After 30 minutes the sign-up
+  starts again, so a code sent late works only until then, and the screen says for how long.
+- An address gets at most 3 codes an hour and 10 a day, and 10 wrong tries a day, whichever sign-up
+  they are for, each counted from when it was sent or tried. Past that, the screen says when to try
+  again — and once a sign-up has no tries or codes left, it offers starting again only then, even
+  after a reload.
+- An address is one mailbox however its domain is written: `pat@bücher.example` and
+  `pat@xn--bcher-kva.example` share one account, one pending invite and one set of limits, and the
+  person signs in and joins under either. An address written with invisible or look-alike
+  characters is refused, at a sign-up, at an invite and from single sign-on, so it can't open a
+  second account for the same mailbox.
+- A sign-up through an invite that wasn't emailed is that invite's email: its first code counts
+  against its organization's and its inviter's
+  [50 invite emails a day](/operate/configuration/#email). Past either, nothing is sent and the
+  screen says when to try again.
+- An address that already has an account gets an email saying so, with how that account signs in,
+  instead of a code — and the screen looks the same as for a new address, so it never tells anyone
+  which addresses have an account here. No code opens a second account.
+- If the invite is revoked, or the address gets an account another way, before the code is entered,
+  the code makes no account, and once the invite is revoked no new code is sent.
+
+Without email, the account opens as soon as the form is sent. The instance's first account never
+needs a code.
+
 <img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
 <img class="shot shot-light" src="/shots/org-members-light.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
 

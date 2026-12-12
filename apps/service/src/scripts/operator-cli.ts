@@ -3,6 +3,7 @@ import { Client } from 'pg';
 import { ACCOUNT_DELETED } from '../accounts/deleted-user';
 import { errorMessage } from '../common/error-message';
 import type { Sql } from '../database/sql-port';
+import { heldAddress, spellingsOf } from '../mail/recipient';
 
 const ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -69,12 +70,13 @@ export async function accountOf(sql: Sql, who: string, opts: AccountLookup): Pro
   return account.live || opts.deleted === 'answer' ? account : fail(ACCOUNT_DELETED);
 }
 
-/** The live account that holds `email` confirmed; with `deleted: 'answer'`, a deleted one using it when no live account does. */
+/** The live account that holds `email`, in any spelling of its domain, confirmed; with `deleted: 'answer'`, a deleted one using it, in the spelling it kept, when no live account does. */
 export async function accountByEmail(sql: Sql, email: string, opts: AccountLookup): Promise<NamedAccount> {
-  const address = email.toLowerCase();
+  const address = heldAddress(email);
+  const spellings = spellingsOf(email).filter((spelling) => heldAddress(spelling) === address);
   const rows = await sql<Row>(
-    `${SELECT} WHERE lower(u.email) = $1 ORDER BY u.deleted_at DESC NULLS FIRST, u.id${opts.lock ? ' FOR NO KEY UPDATE' : ''}`,
-    [address],
+    `${SELECT} WHERE lower(u.email) = ANY($1::text[]) ORDER BY u.deleted_at DESC NULLS FIRST, u.id${opts.lock ? ' FOR NO KEY UPDATE' : ''}`,
+    [spellings],
   );
   const live = rows.filter((row) => row.live);
   const holder = live.find((row) => row.email_verified);

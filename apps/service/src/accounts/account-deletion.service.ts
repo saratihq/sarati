@@ -12,6 +12,7 @@ import { ENDED_RUN_STATUSES } from '../database/entities/runtime-run.entity';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
 import { EventsService } from '../events/events.service';
+import { mailboxOf, spellingsOf } from '../mail/recipient';
 import { lockOrgForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import { isLastOwner, leaveRows } from '../orgs/leave-rules';
 import { OrgsService, personalOrgIdSql } from '../orgs/orgs.service';
@@ -410,7 +411,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     });
   }
 
-  /** Every address the account held: its own until the placeholder replaces it, each one its single sign-on was linked at, kept from its mark, and each one an invite it accepted was sent to, read from the invite or, once its workspace is deleted, from the events of that invite. */
+  /** Every address the account held: its own until the placeholder replaces it, each one its single sign-on was linked at, kept from its mark, and each one an invite it accepted was sent to, read from the invite or, once its workspace is deleted, from the events of that invite — each in every spelling an event recorded it under. */
   private async addressesOf(tx: EntityManager, account: Tombstone): Promise<string[]> {
     const held = await rawQuery<{ email: string }>(
       tx,
@@ -423,8 +424,22 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
        UNION SELECT lower(former) FROM users, unnest(former_emails) AS former WHERE id = $1`,
       [account.id],
     );
-    const own = account.email === placeholderEmail(account.id) ? [] : [account.email.trim().toLowerCase()];
-    return [...new Set([...own, ...held.map((row) => row.email)])];
+    const own = account.email === placeholderEmail(account.id) ? [] : [account.email];
+    const addresses = [...own, ...held.map((row) => row.email)].flatMap(spellingsOf);
+    const mailboxes = new Set(addresses.map(mailboxOf).filter((mailbox) => mailbox !== null));
+    const recorded = await rawQuery<{ value: string }>(
+      tx,
+      `SELECT DISTINCT lower(kv.v #>> '{}') AS value
+         FROM domain_events e,
+              json_each(CASE WHEN json_typeof(e.payload) = 'object' THEN e.payload ELSE '{}'::json END) AS kv(k, v)
+        WHERE e.created_at <= $1 AND json_typeof(kv.v) = 'string' AND strpos(kv.v #>> '{}', '@') > 0
+          AND ((kv.v #>> '{}') ~ '[^\\x01-\\x7f]' OR strpos(lower(kv.v #>> '{}'), 'xn--') > 0)`,
+      [account.deleted_at],
+    );
+    const spelledApart = recorded
+      .map((row) => row.value)
+      .filter((value) => mailboxes.has(mailboxOf(value) ?? ''));
+    return [...new Set([...addresses, ...spelledApart])];
   }
 
   // F7: its composer threads, under its id or a subject the retired token sign-in stored, their events with them; one autocommit statement.
@@ -531,6 +546,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
               identities AS (DELETE FROM user_identities WHERE user_id = $1),
               sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
+              codes AS (DELETE FROM email_challenges WHERE user_id = $1),
               oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
               oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
          SELECT 1`,

@@ -20,6 +20,7 @@ function offer(status: Partial<api.LocalAuthStatus>) {
   statusHook.mockReturnValue({
     status: { enabled: false, awaiting_bootstrap: false, oidc: false, email_delivery: false, ...status },
     error: null,
+    retry: vi.fn(),
   });
 }
 
@@ -61,41 +62,25 @@ describe("LocalAuthGate: exactly one primary action on every screen", () => {
 });
 
 describe("LocalAuthGate: single sign-on", () => {
-  it("leads with single sign-on, and swaps to the password form and back", async () => {
+  it("offers single sign-on beside the password form, under an or, with the form's button the one primary", () => {
     offer({ enabled: true, oidc: true });
     render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
 
-    expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Use email and password instead" }));
+    const sso = screen.getByRole("button", { name: "Continue with single sign-on" });
+    expect(sso).toHaveAttribute("data-variant", "secondary");
+    expect(screen.getByRole("separator")).toHaveTextContent("or");
     expect(screen.getByLabelText("Password")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Continue with single sign-on" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Use single sign-on instead" }));
-    expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toBeInTheDocument();
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Sign in");
+    expect(screen.queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
   });
 
-  it("opens on the password form when sent there to sign in with a password", () => {
-    window.history.replaceState(null, "", "/login?method=password");
-    offer({ enabled: true, oidc: true });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
-    expect(screen.getByLabelText("Password")).toBeInTheDocument();
-  });
-
-  it("honours a client-side arrival, whose address lands only after the first render", () => {
-    statusHook.mockReturnValue({ status: null, error: null });
-    const { rerender } = render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
-    window.history.replaceState(null, "", "/login?method=password");
-    offer({ enabled: true, oidc: true });
-    rerender(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
-    expect(screen.getByLabelText("Password")).toBeInTheDocument();
-  });
-
-  it("offers no password form when passwords are off, whatever the address says", () => {
-    window.history.replaceState(null, "", "/login?method=password");
+  it("offers no password form when passwords are off", () => {
     offer({ oidc: true });
     render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /email and password/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("separator")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toHaveAttribute("data-variant", "ai");
   });
 
   it("says the first sign-in becomes the owner, and that everyone after gets an account but no org", () => {
@@ -103,6 +88,14 @@ describe("LocalAuthGate: single sign-on", () => {
     render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
     expect(screen.getByText(/the account you sign in with becomes this instance's owner/)).toBeInTheDocument();
     expect(screen.getByText(/Joining an organization still takes an invite/)).toBeInTheDocument();
+  });
+
+  it("asks the service again when it could not be reached", async () => {
+    const retry = vi.fn();
+    statusHook.mockReturnValue({ status: null, error: "Can't reach the Sarati server.", retry });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 
   it("says honestly that signing out of Sarati leaves the identity provider signed in", () => {

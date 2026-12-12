@@ -1,15 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { AlertTriangle, Building2, UserPlus } from "lucide-react";
+import { AlertTriangle, Building2 } from "lucide-react";
 import * as api from "@/api/client";
 import type { OrgRole } from "@/api/client";
 import { useOrgs } from "@/store/useOrgs";
+import { AuthScreen } from "@/components/AuthScreen";
 import { Button } from "@/components/ui/button";
-import { LocalAuthForm } from "@/components/LocalAuthForm";
-import { SignInTerms } from "@/components/SignInTerms";
-import { SsoButton } from "@/components/SsoButton";
 import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
@@ -28,8 +27,9 @@ const CARD_STYLE = {
  * no org-scoped caches to drop yet, and SPA nav lets the "Joined" toast survive.
  *
  * On a self-hosted instance the invitee may have no account at all, in which case the page registers
- * them against the invite instead, or signs them in through single sign-on carrying it — either way the
- * service accepts it as part of the sign-in.
+ * them against the invite instead — confirming their address with an emailed code when the instance
+ * sends mail — or signs them in through single sign-on carrying it; either way the service accepts it
+ * as part of the sign-in.
  */
 export default function JoinPage() {
   useDocumentTitle("Join organization");
@@ -56,8 +56,6 @@ export default function JoinPage() {
   const password = status?.enabled === true;
   const sso = status?.oidc === true;
   const needsAccount = !clerkEnabled && (password || sso) && !signedIn;
-  const [method, setMethod] = useState<"sso" | "password">("sso");
-  const showPassword = password && (!sso || method === "password");
 
   // Unauthenticated by design, so this runs even for an invitee with no account yet.
   useEffect(() => {
@@ -88,13 +86,58 @@ export default function JoinPage() {
     }
   };
 
-  // Registration already consumed the invite, so the org is knowable only from the fresh org list.
-  const enterAsNewMember = async () => {
-    await fetchOrgs({ force: true });
-    const joined = useOrgs.getState().orgs.find((o) => !o.is_personal);
-    api.setActiveOrgId(joined?.id ?? null);
-    window.location.assign("/"); // scoping to a different org is a full reload (see useOrgs)
+  // Registration already accepted the invite; scoping to its org is a full reload (see useOrgs).
+  const enterAsNewMember = (grant: api.LocalSessionGrant) => {
+    api.setActiveOrgId(grant.joined_org_id ?? null);
+    window.location.assign("/");
   };
+
+  if (!error && needsAccount && status) {
+    const here = `/join/${encodeURIComponent(token)}`;
+    return (
+      <AuthScreen
+        password={password}
+        sso={sso}
+        kind="register"
+        documentTitle="Join organization"
+        title={preview ? `Join ${preview.org_name}` : "You've been invited"}
+        subtitle={
+          <>
+            {preview && (
+              <>
+                {"You're invited as "}
+                <span className="capitalize" style={{ color: "var(--orchestr-ink)" }}>
+                  {preview.role}
+                </span>
+                {". "}
+              </>
+            )}
+            {password
+              ? "Create your account with the email address the invite was sent to."
+              : "Continue with single sign-on. The invite is for the account at the email address it was sent to."}
+          </>
+        }
+        submitLabel="Create account & join"
+        status={status}
+        inviteToken={token}
+        returnTo={here}
+        signInHref={`/login?redirect_url=${encodeURIComponent(here)}`}
+        onSignedIn={enterAsNewMember}
+        footer={
+          <p className="text-center text-xs mt-6 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            {"Already have an account? "}
+            <Link
+              href={`/login?redirect_url=${encodeURIComponent(here)}`}
+              className="underline underline-offset-2"
+              style={{ color: "var(--orchestr-ink-muted)" }}
+            >
+              Sign in
+            </Link>
+          </p>
+        }
+      />
+    );
+  }
 
   return (
     <div
@@ -121,59 +164,6 @@ export default function JoinPage() {
           <Button variant="secondary" onClick={() => router.push("/")}>
             Go to dashboard
           </Button>
-        </div>
-      ) : needsAccount ? (
-        <div className="rounded-2xl p-8 max-w-[420px] w-full" style={CARD_STYLE}>
-          <div className="text-center mb-6">
-            <div
-              className="w-11 h-11 rounded-xl mx-auto mb-4 flex items-center justify-center"
-              style={{ background: "var(--orchestr-accent-tint-strong)", color: "var(--orchestr-ink)" }}
-            >
-              <UserPlus size={20} />
-            </div>
-            <h1 className="text-[17px] font-semibold m-0 mb-1.5">
-              {preview ? `Join ${preview.org_name}` : "You've been invited"}
-            </h1>
-            <p className="text-[13px] m-0 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {preview ? (
-                <>
-                  You&apos;ve been invited as{" "}
-                  <span className="capitalize" style={{ color: "var(--orchestr-ink)" }}>
-                    {preview.role}
-                  </span>
-                  .{" "}
-                  {showPassword
-                    ? "Create your account using the email address the invite was sent to."
-                    : "Continue with single sign-on. The invite is for the account at the email address it was sent to."}
-                </>
-              ) : showPassword ? (
-                "Create your account to join the team. Use the email address the invite was sent to."
-              ) : (
-                "Continue with single sign-on. The invite is for the account at the email address it was sent to."
-              )}
-            </p>
-          </div>
-          {showPassword ? (
-            <LocalAuthForm
-              kind="register"
-              inviteToken={token}
-              submitLabel="Create account & join"
-              onDone={enterAsNewMember}
-            />
-          ) : (
-            <SsoButton returnTo={`/join/${encodeURIComponent(token)}`} inviteToken={token} />
-          )}
-          <SignInTerms status={status} />
-          {password && sso && (
-            <Button
-              type="button"
-              variant="ghost"
-              className="w-full mt-3"
-              onClick={() => setMethod(method === "sso" ? "password" : "sso")}
-            >
-              {method === "sso" ? "Create an account with email instead" : "Use single sign-on instead"}
-            </Button>
-          )}
         </div>
       ) : preview && !resolving ? (
         <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>

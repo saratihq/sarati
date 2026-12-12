@@ -1,0 +1,90 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { ApiError } from "@/api/client";
+import { AUTH_ERROR_COPY, authErrorOf, waitText } from "@/lib/authErrors";
+
+const SERVICE_CODES = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../../service/src/auth/local/auth-error-codes.ts",
+);
+
+/** The codes the service's password door answers with, as `AUTH_ERROR_CODES` lists them. */
+function serviceCodes(): string[] {
+  const list = /AUTH_ERROR_CODES = \[([^\]]*)\]/.exec(readFileSync(SERVICE_CODES, "utf8"))?.[1] ?? "";
+  return [...list.matchAll(/'([a-z_]+)'/g)].map(([, code]) => code!);
+}
+
+describe("authErrors", () => {
+  it("explains every code the service's password door answers with, and no other", () => {
+    const codes = serviceCodes();
+    expect(codes.length).toBeGreaterThan(5);
+    expect(Object.keys(AUTH_ERROR_COPY).sort()).toEqual([...codes].sort());
+    for (const code of codes) {
+      const copy = authErrorOf(new ApiError("service words", 400, code, { code }));
+      expect(copy.title, code).not.toBe("");
+      expect(copy.body, code).not.toBe("");
+    }
+  });
+
+  it("counts the tries left, and sends the last wrong try back to start again", () => {
+    expect(authErrorOf(new ApiError("x", 400, "code_invalid", { attempts_left: 3 }))).toEqual({
+      title: "That code isn't right",
+      body: "3 tries left.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("x", 400, "code_invalid", { attempts_left: 1 })).body).toBe("1 try left.");
+    expect(authErrorOf(new ApiError("x", 400, "code_invalid", { attempts_left: 0, retry_after_s: 600 }))).toEqual({
+      title: "That code isn't right",
+      body: "That was the last try for this sign-up.",
+      action: "start_over",
+    });
+  });
+
+  it("says when to come back from the wait the service gives, and starts over when it gives none", () => {
+    expect(authErrorOf(new ApiError("x", 429, "too_many_codes", { retry_after_s: 2940 })).body).toBe(
+      "No more codes can be sent for now. Try again in 49 minutes.",
+    );
+    expect(authErrorOf(new ApiError("x", 429, "too_many_codes", {})).action).toBe("start_over");
+    expect(authErrorOf(new ApiError("x", 429, "too_many_codes", { retry_after_s: 2940 }, 2940), 61).body).toBe(
+      "No more codes can be sent for now. Try again in 2 minutes.",
+    );
+    expect(authErrorOf(new ApiError("x", 400, "code_expired", {}))).toMatchObject({ action: "resend" });
+    expect(authErrorOf(new ApiError("x", 400, "code_expired", { retry_after_s: 2400 }))).toEqual({
+      title: "This code has expired",
+      body: "No new code can be sent for now. Try again in 40 minutes.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("x", 429, "resend_too_soon", { retry_after_s: 12 })).body).toBe(
+      "Wait 12 seconds before asking for another.",
+    );
+    expect([waitText(1), waitText(59), waitText(61), waitText(3 * 3600 + 1)]).toEqual([
+      "1 second",
+      "59 seconds",
+      "2 minutes",
+      "4 hours",
+    ]);
+  });
+
+  it("has its own words for a rate limit with no code, an unreachable server and anything else", () => {
+    expect(authErrorOf(new ApiError("Rate limit exceeded.", 429))).toEqual({
+      title: "Too many attempts",
+      body: "Wait a minute, then try again.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("Rate limit exceeded.", 429, undefined, {}, 42)).body).toBe(
+      "Try again in 42 seconds.",
+    );
+    expect(authErrorOf(new Error("Can't reach the Sarati server."))).toEqual({
+      title: "Can't reach your instance",
+      body: "Check your connection, then try again.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("Something specific", 500))).toEqual({
+      title: "Something went wrong",
+      body: "Something specific",
+      action: "none",
+    });
+  });
+});

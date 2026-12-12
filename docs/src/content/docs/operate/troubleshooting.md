@@ -754,6 +754,27 @@ log says why it wasn't sent, naming the invite by its id:
 `sarati-test-mail you@example.com` sends a test message from the server and prints why it failed,
 the same way ([Testing it](/operate/configuration/#testing-it)).
 
+## A sign-up code never arrives
+
+The sign-up is saved either way and the screen asks for the code; the code is sent after. The
+service log names the sign-up by its challenge id, never the address:
+
+- **`Could not email sign_up_code <id>: …`**: the same reasons as an invite —
+  [An invite says it couldn't be emailed](#an-invite-says-it-couldnt-be-emailed).
+- **`Gave up emailing sign_up_code <id> after 3 tries`**: the mail server or Resend kept asking to
+  be tried later. The person picks **Resend code** once the countdown ends.
+- **`Emailed sign_up_code <id>: …`** but nothing in the inbox: it is in spam, or held by the
+  provider; the provider's logs show it by the `Message-ID` or Resend id the line ends with.
+
+An address that already has an account is sent an email saying so instead of a code
+(`Emailed account_exists <id>`), so its owner signs in rather than signing up. Past 3 codes in an
+hour or 10 in a day for one address, however its domain is spelled, the screen says when to try
+again. It says so too when the
+invite was never emailed and its organization or inviter has had 50 invites emailed in the last 24
+hours: the log says `A sign-up through invite <id> was not emailed: …`, with the reasons in
+[An invite says it couldn't be emailed](#an-invite-says-it-couldnt-be-emailed). Without
+[email](/operate/configuration/#email) no code is asked for at all.
+
 ## A setting is not taking effect
 
 ```bash

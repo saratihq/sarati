@@ -1,0 +1,24 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { AUTH_ERROR_CODES } from './auth-error-codes';
+
+const DOOR = [
+  'auth/local/local-auth.service.ts',
+  'auth/local/admission.service.ts',
+  'auth/email-challenges.ts',
+  'mail/recipient.ts',
+];
+
+function codesIn(file: string): string[] {
+  const text = readFileSync(join(__dirname, '..', '..', file), 'utf8');
+  return [...text.matchAll(/\bcode: '([a-z_]+)'/g)].map(([, code]) => code!);
+}
+
+/** The client explains every code in the list, so a code the door throws outside it would reach a person unexplained. */
+describe('AUTH_ERROR_CODES', () => {
+  it('lists exactly the codes the password door throws', () => {
+    const thrown = new Set(DOOR.flatMap(codesIn));
+    expect([...thrown].sort()).toEqual([...AUTH_ERROR_CODES].sort());
+  });
+});

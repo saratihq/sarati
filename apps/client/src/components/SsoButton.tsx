@@ -4,8 +4,16 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { beginOidcFlow, useLeavingState } from "@/lib/oidcFlow";
 
-/** The screen's primary action when single sign-on is on: sends this tab to the identity provider. */
-export function SsoButton({ returnTo, inviteToken }: { returnTo: string; inviteToken?: string }) {
+/** Sends this tab to the identity provider: the screen's primary action when it is the only door, else one beside the form. */
+export function SsoButton({
+  returnTo,
+  inviteToken,
+  primary = true,
+}: {
+  returnTo: string;
+  inviteToken?: string;
+  primary?: boolean;
+}) {
   const [busy, setBusy] = useLeavingState();
   const [error, setError] = useState<string | null>(null);
 
@@ -22,7 +30,7 @@ export function SsoButton({ returnTo, inviteToken }: { returnTo: string; inviteT
 
   return (
     <div>
-      <Button type="button" variant="ai" className="w-full" disabled={busy} onClick={start}>
+      <Button type="button" variant={primary ? "ai" : "secondary"} className="w-full" disabled={busy} onClick={start}>
         {busy ? "Redirecting..." : "Continue with single sign-on"}
       </Button>
       {error && (

@@ -5,11 +5,12 @@ import type { DataSource } from 'typeorm';
 import { errorMessage } from '../../common/error-message';
 import { ShutdownDeadline, settlesWithin } from '../../common/shutdown-deadline';
 import { rawMutate } from '../../database/raw-query';
+import { sweepChallenges } from '../email-challenges';
 import { ENDED_SESSION_KEPT_MS } from '../limits';
 
 const SWEEP_EVERY_MS = 60_000;
 
-/** Deletes session rows a day after they ended or expired, at boot and every minute. */
+/** Deletes session rows a day after they ended or expired, and emailed-code challenges a day past the last send or guess they can take, at boot and every minute. */
 @Injectable()
 export class AuthSweeper implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(AuthSweeper.name);
@@ -44,8 +45,8 @@ export class AuthSweeper implements OnApplicationBootstrap, OnModuleDestroy {
 
   private run(): void {
     this.pass = this.pass
-      .then(() => this.sweep())
+      .then(() => Promise.all([this.sweep(), sweepChallenges(this.dataSource.manager)]))
       .then(() => undefined)
-      .catch((err: unknown) => this.logger.error(`session sweep failed: ${errorMessage(err)}`));
+      .catch((err: unknown) => this.logger.error(`sign-in sweep failed: ${errorMessage(err)}`));
   }
 }

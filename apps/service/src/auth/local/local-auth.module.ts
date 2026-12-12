@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 
+import { MailModule } from '../../mail/mail.module';
 import { OrgsModule } from '../../orgs/orgs.module';
 import { AuthModule } from '../auth.module';
+import { EmailChallenges } from '../email-challenges';
 import { AdmissionService } from './admission.service';
 import { LocalAuthController } from './local-auth.controller';
 import { LocalAuthService } from './local-auth.service';
@@ -11,9 +13,9 @@ import { LocalAuthService } from './local-auth.service';
  * OrgsModule already imports AuthModule. Sessions themselves stay in AuthModule, whose guard reads them.
  */
 @Module({
-  imports: [AuthModule, OrgsModule],
+  imports: [AuthModule, OrgsModule, MailModule],
   controllers: [LocalAuthController],
-  providers: [LocalAuthService, AdmissionService],
+  providers: [LocalAuthService, AdmissionService, EmailChallenges],
   exports: [AdmissionService],
 })
 export class LocalAuthModule {}

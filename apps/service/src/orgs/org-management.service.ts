@@ -19,10 +19,17 @@ import {
 } from '../database/entities/organization.entity';
 import { rawQuery } from '../database/raw-query';
 import { EventsService } from '../events/events.service';
+import { deliverableAddress } from '../mail/recipient';
 import { isUniqueViolation } from '../database/pg-errors';
 import { sqlOver } from '../database/sql-port';
 import { insertOrg } from './insert-org';
-import { admissionRootOf, INVITE_EMAILED_EVENT, mailCapReached, rootOfInvite } from './invite-mail-budget';
+import {
+  admissionRootOf,
+  INVITE_EMAILED_EVENT,
+  mailCapReached,
+  type MailCap,
+  rootOfInvite,
+} from './invite-mail-budget';
 import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from './leave-rules';
 import { lockInvite, lockOrgForDelete, lockOrgForWrite } from './org-row-lock';
 import { OrgsService } from './orgs.service';
@@ -326,7 +333,7 @@ export class OrgManagementService {
     mailable: boolean,
   ): Promise<CreatedInvite> {
     if (org.isPersonal) throw noOtherMembers();
-    const email = emailRaw.trim().toLowerCase();
+    const email = deliverableAddress(emailRaw);
     return this.dataSource.transaction(async (em) => {
       const root = await admissionRootOf(em, actorId);
       await lockOrgForWrite(em, org.id);
@@ -374,13 +381,40 @@ export class OrgManagementService {
           payload: { org_id: org.id, admission_root: root },
         });
       }
-      return { invite, capped };
+      return { invite, capped: capped?.reason ?? null };
     });
   }
 
   /** The admission root an account signed up by `claimed` shares its daily invite emails with. */
   inviteChainRoot(em: EntityManager, claimed: RedeemableInvite): Promise<string | null> {
     return rootOfInvite(em, claimed.invite);
+  }
+
+  /** Grants the first email `claimed` causes, unless it already had one, against its org's and `root`'s daily invite emails under their invite locks, so an invite that was never emailed takes its place when a sign-up through it is first emailed: the spent budget refusing it, or null once it has its email. */
+  async grantInviteMail(
+    em: EntityManager,
+    { invite }: RedeemableInvite,
+    root: string | null,
+  ): Promise<MailCap | null> {
+    await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [INVITE_LOCK_SPACE, invite.orgId]);
+    if (root)
+      await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [INVITE_ROOT_LOCK_SPACE, root]);
+    const granted = await rawQuery(em, `SELECT 1 FROM domain_events WHERE type = $1 AND subject_id = $2`, [
+      INVITE_EMAILED_EVENT,
+      invite.id,
+    ]);
+    if (granted.length > 0) return null;
+    const capped = await mailCapReached(em, invite.orgId, root);
+    if (capped) return capped;
+    await this.events.emit(em, {
+      orgId: null,
+      actorType: 'system',
+      type: INVITE_EMAILED_EVENT,
+      subjectType: 'org_invite',
+      subjectId: invite.id,
+      payload: { org_id: invite.orgId, admission_root: root },
+    });
+    return null;
   }
 
   async revokeInvite(orgId: string, actorId: string, inviteId: string): Promise<void> {

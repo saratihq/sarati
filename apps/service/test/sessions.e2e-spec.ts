@@ -692,6 +692,34 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     expect((await runCli('sign-out.cli.ts', [])).code).not.toBe(0);
   }, 60_000);
 
+  it('sarati-set-password finds an account under either spelling of its domain, as a sign-in does, and never one at another mailbox the typed address lowercases to', async () => {
+    const kai = await person('kai');
+    const local = kai.email.slice(0, kai.email.indexOf('@'));
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [kai.id, `${local}@bücher.example`]);
+    const newPassword = 'a-password-set-under-the-other-spelling';
+    const set = await runCli(
+      'set-password.cli.ts',
+      [`${local.toUpperCase()}@XN--BCHER-KVA.example`],
+      `${newPassword}\n${newPassword}\n`,
+    );
+    expect(set).toEqual({ code: 0, out: expect.stringContaining('Every session was signed out.') });
+    await signIn({ ...kai, email: `${local}@bücher.example`, password: newPassword });
+
+    const fin = await person('fin');
+    const finLocal = fin.email.slice(0, fin.email.indexOf('@'));
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [fin.id, `${finLocal}@οδος-1.test`]);
+    const elsewhere = await runCli(
+      'set-password.cli.ts',
+      [`${finLocal}@ΟΔΟΣ-1.test`],
+      `${newPassword}\n${newPassword}\n`,
+    );
+    expect(elsewhere).toEqual({
+      code: 1,
+      out: expect.stringContaining(`No account with the email ${finLocal}@οδοσ-1.test.`),
+    });
+    await signIn({ ...fin, email: `${finLocal}@οδος-1.test` });
+  }, 60_000);
+
   it('a password sign-in that read the old password while a new one was being written opens no session', async () => {
     const jo = await person('jo');
     const writer = new Client({ connectionString: databaseUrl });
