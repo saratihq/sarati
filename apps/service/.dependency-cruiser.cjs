@@ -58,6 +58,15 @@ module.exports = {
       to: { path: '(quickjs-emscripten|@jitl/quickjs)' },
     },
     {
+      name: 'moat-mail-confined',
+      severity: 'error',
+      comment:
+        'Only the SMTP transport talks to nodemailer, so every message goes out verified, through the one ' +
+        'Mailer that logs it by row id and never by its recipient (src/domain/README.md).',
+      from: { path: '^src', pathNot: '^src/mail/smtp\\.transport\\.ts$' },
+      to: { path: '(^|/)nodemailer/' },
+    },
+    {
       name: 'moat-mcp-answers-nothing-itself',
       severity: 'error',
       comment:

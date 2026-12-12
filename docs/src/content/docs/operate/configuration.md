@@ -265,6 +265,101 @@ connects their apps again. Turning it off does the same the other way: the conne
 the instance's account stay in its project, so each person connects those apps again with their own
 key.
 
+## Email
+
+With a mail transport set, an invite is emailed to the address it names, and its link still shows
+in **Settings → Organization** for you to share. Without one, nothing is emailed: copying that link
+is how an invite reaches someone. Set one transport in `.env` and run `docker compose up -d`:
+
+```bash
+# SMTP: your provider's relay. The port decides TLS — see below.
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587
+SMTP_USERNAME=
+SMTP_PASSWORD=
+# Or Resend's HTTPS API, where the host blocks outbound SMTP. Never both.
+RESEND_API_KEY=
+# Who mail comes from: "Name <address>", or an address alone, shown as Sarati. Required with either.
+EMAIL_FROM="Sarati <no-reply@mail.example.com>"
+```
+
+- **TLS follows the port.** 465 and 2465 speak TLS from the first byte; any other port must upgrade
+  with STARTTLS, and a server that doesn't offer it is sent nothing. A mail server on this machine
+  (`127.0.0.1`, `localhost`) is upgraded whenever it offers STARTTLS. There is no `SMTP_SECURE`.
+- **Certificates are always checked.** For a relay behind a private authority, mount its
+  certificate and set `NODE_EXTRA_CA_CERTS` as in
+  [A provider behind a private certificate authority](#a-provider-behind-a-private-certificate-authority).
+- **The username and password are read as written** — spaces, `/` and `+` included. Leave both
+  empty for a relay that takes no login.
+- **Links are built from `FRONTEND_URL`**, which `SARATI_URL` sets. With a transport set, it must be
+  the bare address people reach Sarati at.
+- **Each organization's invites are emailed 50 a day.** Past that, in any 24 hours, an invite is
+  still made, and its link is the way to send it. Revoking an invite doesn't give its place back.
+
+The service stops at boot, naming the variable and never its value, when `SMTP_PORT`,
+`SMTP_USERNAME` or `SMTP_PASSWORD` is set without `SMTP_HOST`; when only one of `SMTP_USERNAME`
+and `SMTP_PASSWORD` is set; when both transports are set; when either is set without
+`EMAIL_FROM`; when `EMAIL_FROM` is not one address, or a name and one address; when `SMTP_HOST`
+is not a bare host name or IP address (the port goes in `SMTP_PORT`); or when `SMTP_PORT` is not a
+whole number from 1 to 65535. `EMAIL_FROM` alone is a warning.
+
+At boot, an SMTP transport connects and signs in without sending anything, then logs
+`Sending mail from example.com through smtp.example.com:587 (STARTTLS)`, or why it can't yet.
+Starting up never waits for it, and until the server answers, each invite says it couldn't be
+emailed.
+
+### Providers
+
+| Provider | `SMTP_HOST` | `SMTP_PORT` | `SMTP_USERNAME` | `SMTP_PASSWORD` |
+| --- | --- | --- | --- | --- |
+| Resend | `smtp.resend.com` | 587, 2587, 465 or 2465 | `resend` | an API key |
+| Amazon SES | your Region's SMTP endpoint, like `email-smtp.us-east-1.amazonaws.com` | 587, 2587, 465 or 2465 | the SMTP user name | the SMTP password — not your AWS access keys |
+| Postmark | `smtp.postmarkapp.com` | 587 or 2525 | the Server API token | the same token |
+| Cloudflare Email Sending | `smtp.mx.cloudflare.net` | 465 | `api_token` | an API token with Email Sending: Edit |
+| Gmail or Google Workspace | `smtp.gmail.com` | 587 or 465 | your full address | an app password (2,000 messages a day) |
+
+### Hosts that block outbound SMTP
+
+Some hosts refuse mail ports: DigitalOcean blocks 25, 465 and 587 on every Droplet, Hetzner Cloud
+blocks 25 and 465, and Railway turns SMTP off on its Free, Trial and Hobby plans. There, use
+another port your provider offers (2587 or 2525), or set `RESEND_API_KEY` instead of `SMTP_*` to
+send over HTTPS. A blocked port shows in the boot line as
+`did not answer in time — this host may block outbound SMTP`.
+
+### Your sending domain
+
+Mail that fails these checks lands in spam or is refused, Gmail's and Yahoo's included. At your DNS
+provider, for the domain in `EMAIL_FROM`:
+
+1. Send from a subdomain, like `mail.example.com`, and verify it at your provider.
+2. Publish the provider's DKIM records. Sarati doesn't sign mail itself; your provider does.
+3. Publish the SPF record your provider gives you, for its bounce (return-path) domain.
+4. Publish `_dmarc` with `p=none` and an address for reports, and tighten it to `quarantine` or
+   `reject` once reports come back clean.
+5. Turn off open and click tracking at your provider: it rewrites every link, the invite's
+   included.
+
+### What is sent and logged
+
+An invite email names the organization, the person who invited them and the role, links to
+`<SARATI_URL>/join/<token>`, and says when the invite expires. It loads no remote images and
+tracks nothing. Resend gets an `Idempotency-Key` of `invite:<invite id>`, so a request it sees twice
+sends the invite once.
+
+The log names each message by its purpose and id — `Emailed invite <id>`, or
+`Could not email invite <id>: MailRecipientRefused: …` with the server's reply codes — never the
+address, the link or what the message said.
+
+### Testing it
+
+Send a test message from the server; it prints the provider's id for it, or why it wasn't sent:
+
+```bash
+cd sarati && docker compose exec sarati sarati-test-mail you@example.com
+```
+
+On a five-container install the service is `service` instead of `sarati`.
+
 ## Integrations and auth
 
 Sign-in (`OIDC_*` for your own identity provider, `CLERK_*` for Clerk) and operator OAuth apps

@@ -229,7 +229,12 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
   describe('accounts', () => {
     it('reports single sign-on, password sign-in off by default, and an instance awaiting its first account', async () => {
       const res = await from(app).get('/api/auth/local/status').expect(200);
-      expect(res.body).toEqual({ enabled: false, awaiting_bootstrap: true, oidc: true });
+      expect(res.body).toEqual({
+        enabled: false,
+        awaiting_bootstrap: true,
+        oidc: true,
+        email_delivery: false,
+      });
     });
 
     it('creates the first account on the first sign-in — the owner of its own workspace — with a session that works at once', async () => {

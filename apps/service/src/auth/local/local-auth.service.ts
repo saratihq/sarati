@@ -60,6 +60,11 @@ export class LocalAuthService {
     return this.config.get('env', { infer: true }).oidcSignInEnabled;
   }
 
+  /** Whether this instance sends mail: a transport is configured. */
+  get emailDelivery(): boolean {
+    return this.config.get('env', { infer: true }).mailTransport.kind !== 'none';
+  }
+
   get signInLinks(): SignInLinks {
     const { termsUrl, privacyPolicyUrl } = this.config.get('env', { infer: true });
     return {

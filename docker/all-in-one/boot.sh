@@ -65,7 +65,9 @@ export DATABASE_URL
 
 # `docker exec` starts from the image environment, so the recovery tools an operator runs that way
 # would not see anything computed above. Leave it where they can read it.
-printf 'DATABASE_URL=%s\n' "$DATABASE_URL" > /data/runtime.env
+# Single-quoted, a ' inside written '\'', so sourcing the file never evaluates a value.
+quoted() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+printf 'DATABASE_URL=%s\nFRONTEND_URL=%s\n' "$(quoted "$DATABASE_URL")" "$(quoted "$FRONTEND_URL")" > /data/runtime.env
 chmod 600 /data/runtime.env
 chown node:node /data/runtime.env
 

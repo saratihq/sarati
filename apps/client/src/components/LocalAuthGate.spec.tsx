@@ -18,7 +18,7 @@ const statusHook = vi.mocked(useLocalAuthStatus);
 
 function offer(status: Partial<api.LocalAuthStatus>) {
   statusHook.mockReturnValue({
-    status: { enabled: false, awaiting_bootstrap: false, oidc: false, ...status },
+    status: { enabled: false, awaiting_bootstrap: false, oidc: false, email_delivery: false, ...status },
     error: null,
   });
 }
@@ -116,6 +116,16 @@ describe("LocalAuthGate: single sign-on", () => {
     offer({ oidc: true });
     render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
     expect(screen.getByRole("heading", { name: "Reset it at your identity provider" })).toBeInTheDocument();
+  });
+
+  it("tells a password account that an owner resets it, since no reset link is emailed yet", () => {
+    offer({ enabled: true });
+    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    expect(
+      screen.getByText(
+        "Sarati can't email you a reset link yet, so an owner of this instance has to set a new password for you.",
+      ),
+    ).toBeInTheDocument();
   });
 });
 

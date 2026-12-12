@@ -5,6 +5,7 @@ import { plainToInstance } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsString, Max, Min, validateSync } from 'class-validator';
 
 import { RUN_LIMIT_MAX, RUN_LIMITS, type RunLimitMetric } from '../entitlements/run-limits';
+import { parseRecipient } from '../mail/recipient';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { DEFAULT_DATABASE_URL } from './default-database-url';
 
@@ -16,7 +17,7 @@ const MAX_RUN_HISTORY_AGE_HOURS = 876_000;
 const MAX_INT4 = 2_147_483_647;
 
 /** Where the client runs in development — the one default behind CORS, azp and the OAuth redirect. */
-const DEFAULT_CLIENT_ORIGIN = 'http://localhost:3100';
+export const DEFAULT_CLIENT_ORIGIN = 'http://localhost:3100';
 
 const LOOPBACK = new BlockList();
 LOOPBACK.addSubnet('127.0.0.0', 8, 'ipv4');
@@ -290,6 +291,9 @@ export class EnvConfig {
 
   /** Each run-budget metric's number from its operator variable, else its default; 0 is none. */
   runLimits!: Readonly<Record<RunLimitMetric, number>>;
+
+  /** How this instance sends mail: SMTP_* or RESEND_API_KEY with EMAIL_FROM, else none. */
+  mailTransport!: MailTransportConfig;
 }
 
 /** The ONE env-var truthiness rule — `1/true/yes/on` (case-insensitive); blank/unset takes the fallback. */
@@ -365,14 +369,19 @@ function assertIssuerUsable(issuer: string): void {
   }
 }
 
-function assertFrontendOrigin(frontendUrl: string): void {
+function assertFrontendOrigin(frontendUrl: string, use: string): void {
   const parsed = httpUrl(frontendUrl);
   const bare = parsed && !parsed.username && !parsed.password && !/[?#]/.test(frontendUrl);
   if (!parsed || !bare || parsed.pathname !== '/') {
     throw new Error(
-      `FRONTEND_URL ${JSON.stringify(frontendUrl)} must be the bare http(s) origin Sarati is reached at, like https://sarati.example.com — single sign-on derives its redirect URI from it.`,
+      `FRONTEND_URL ${JSON.stringify(frontendUrl)} must be the bare http(s) origin Sarati is reached at, like https://sarati.example.com — ${use}.`,
     );
   }
+}
+
+/** Refuse a FRONTEND_URL that is not a bare http(s) origin, since every emailed link is built from it. */
+export function assertMailOrigin(frontendUrl: string): void {
+  assertFrontendOrigin(frontendUrl, 'every emailed link is built from it');
 }
 
 /** Parse OIDC_ALLOWED_DOMAINS: comma-separated bare domains, lowercased; anything else fails at boot. */
@@ -415,7 +424,7 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
   if (!cfg.oidcSignInEnabled) return;
 
   assertIssuerUsable(cfg.oidcIssuer);
-  assertFrontendOrigin(cfg.frontendUrl);
+  assertFrontendOrigin(cfg.frontendUrl, 'single sign-on derives its redirect URI from it');
   if (cfg.environment !== 'production') return;
 
   for (const [name, url] of [
@@ -486,6 +495,133 @@ function instanceComposio(raw: Record<string, string | undefined>): {
   };
 }
 
+const DEFAULT_SMTP_PORT = 587;
+const IMPLICIT_TLS_PORTS = new Set([465, 2465]);
+const DEFAULT_RESEND_API_URL = 'https://api.resend.com';
+const DEFAULT_SENDER_NAME = 'Sarati';
+const SMTP_EXTRAS = ['SMTP_PORT', 'SMTP_USERNAME', 'SMTP_PASSWORD'] as const;
+const SMTP_HOSTNAME = /^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)*$/i;
+
+/** Who mail is sent as: EMAIL_FROM's display name, or "Sarati" when it gives none, and its address. */
+export interface MailSender {
+  name: string;
+  address: string;
+}
+
+/** How an SMTP connection is secured: TLS from its first byte, STARTTLS or no send, or STARTTLS whenever the server offers it. */
+export type SmtpTls = 'implicit' | 'starttls' | 'starttls-if-offered';
+
+/** How this instance sends mail: not at all, through an SMTP server, or through Resend's HTTPS API. */
+export type MailTransportConfig =
+  | { kind: 'none' }
+  | {
+      kind: 'smtp';
+      host: string;
+      port: number;
+      tls: SmtpTls;
+      auth: { username: string; password: string } | null;
+      from: MailSender;
+    }
+  | { kind: 'resend'; apiKey: string; apiUrl: string; from: MailSender };
+
+/** The TLS SMTP_PORT implies: 465 and 2465 speak TLS from the first byte; any other port must upgrade with STARTTLS, unless the server is this machine. */
+export function smtpTlsOf(host: string, port: number): SmtpTls {
+  if (IMPLICIT_TLS_PORTS.has(port)) return 'implicit';
+  return isLoopbackHost(host) ? 'starttls-if-offered' : 'starttls';
+}
+
+function smtpHost(raw: string): string {
+  const host = raw.replace(/^\[(.*)\]$/, '$1');
+  if (isIP(host) === 0 && !SMTP_HOSTNAME.test(host)) {
+    throw new Error(
+      'SMTP_HOST must be a bare host name or IP address, like smtp.example.com — no scheme, port or path; the port goes in SMTP_PORT',
+    );
+  }
+  return host;
+}
+
+function smtpPort(raw: string | undefined): number {
+  const value = raw?.trim() ?? '';
+  if (!value) return DEFAULT_SMTP_PORT;
+  const port = /^\d{1,5}$/.test(value) ? Number(value) : 0;
+  if (port < 1 || port > 65_535) throw new Error('SMTP_PORT must be a whole number from 1 to 65535');
+  return port;
+}
+
+// Read as written, so a password holding spaces, "/" or "+" works; a line break or NUL could not reach the server intact.
+function smtpCredential(name: string, raw: string | undefined): string {
+  const value = raw ?? '';
+  if (/[\r\n\0]/.test(value)) throw new Error(`${name} must not contain a line break or NUL`);
+  return value;
+}
+
+function smtpAuth(raw: Record<string, string | undefined>): { username: string; password: string } | null {
+  const username = smtpCredential('SMTP_USERNAME', raw.SMTP_USERNAME);
+  const password = smtpCredential('SMTP_PASSWORD', raw.SMTP_PASSWORD);
+  if (!username && !password) return null;
+  if (!username || !password) {
+    throw new Error(
+      `SMTP_USERNAME and SMTP_PASSWORD are set together or not at all — ${username ? 'SMTP_PASSWORD' : 'SMTP_USERNAME'} is missing`,
+    );
+  }
+  return { username, password };
+}
+
+function mailSender(raw: string): MailSender {
+  const named = /^(.*?)\s*<([^<>]*)>$/.exec(raw);
+  const name = (named?.[1] ?? '').replace(/^"(.*)"$/, '$1').trim();
+  const address = parseRecipient(named ? (named[2] ?? '') : raw);
+  if (!address || /[\p{Cc}"<>\\]/u.test(name)) {
+    throw new Error(
+      'EMAIL_FROM must be one address, or a name and one address, like "Sarati <no-reply@example.com>"',
+    );
+  }
+  return { name: name || DEFAULT_SENDER_NAME, address };
+}
+
+function resendApiUrl(raw: Record<string, string | undefined>, production: boolean): string {
+  const url = raw.RESEND_API_URL
+    ? parseApiBaseUrl('RESEND_API_URL', raw.RESEND_API_URL)
+    : DEFAULT_RESEND_API_URL;
+  if (production) assertSecretStaysOffPlaintext('RESEND_API_URL', url);
+  return url;
+}
+
+/** How this instance sends mail, from SMTP_* or RESEND_API_KEY with EMAIL_FROM; a transport set in part, twice or without EMAIL_FROM fails at boot, naming the variable and never its value. */
+export function mailTransportOf(
+  raw: Record<string, string | undefined>,
+  production: boolean,
+): MailTransportConfig {
+  const host = raw.SMTP_HOST?.trim() ?? '';
+  const apiKey = instanceCredential('RESEND_API_KEY', raw.RESEND_API_KEY);
+  const from = raw.EMAIL_FROM?.trim() ?? '';
+  const extras = SMTP_EXTRAS.filter((name) => raw[name]);
+  if (!host && extras.length > 0) {
+    throw new Error(`${extras.join(', ')} only work beside SMTP_HOST — set SMTP_HOST to your mail server`);
+  }
+  if (host && apiKey) {
+    throw new Error('Configure one email transport — SMTP_HOST and RESEND_API_KEY are both set');
+  }
+  if (!host && !apiKey) {
+    if (from) {
+      new Logger('EnvConfig').warn(
+        'EMAIL_FROM is set but no email transport is, so nothing is emailed — set SMTP_HOST or RESEND_API_KEY',
+      );
+    }
+    return { kind: 'none' };
+  }
+  if (!from) {
+    throw new Error(
+      `${host ? 'SMTP_HOST' : 'RESEND_API_KEY'} needs EMAIL_FROM, the address mail is sent from, like "Sarati <no-reply@example.com>"`,
+    );
+  }
+  const sender = mailSender(from);
+  if (!host) return { kind: 'resend', apiKey, apiUrl: resendApiUrl(raw, production), from: sender };
+  const smtp = smtpHost(host);
+  const port = smtpPort(raw.SMTP_PORT);
+  return { kind: 'smtp', host: smtp, port, tls: smtpTlsOf(smtp, port), auth: smtpAuth(raw), from: sender };
+}
+
 /** TRUST_PROXY_HOPS, or the replaced TRUST_PROXY_HEADERS flag read as one hop; never suggests a value that shares a bucket. */
 function proxyHops(raw: Record<string, string | undefined>): number {
   const hops = raw.TRUST_PROXY_HOPS?.trim() ?? '';
@@ -512,12 +648,17 @@ function proxyHops(raw: Record<string, string | undefined>): number {
   );
 }
 
+/** ENVIRONMENT as the service reads it: trimmed and lowercased, `development` when unset. */
+export function environmentOf(raw: Record<string, string | undefined>): string {
+  return (raw.ENVIRONMENT ?? 'development').trim().toLowerCase();
+}
+
 /** Parse the process env into an EnvConfig; fails fast at boot on invalid values and prod guards. */
 export function validateEnv(raw: Record<string, string | undefined>): EnvConfig {
   // Drop undefined-valued keys so class defaults apply (plainToInstance would overwrite them).
   const provided = Object.fromEntries(
     Object.entries({
-      environment: (raw.ENVIRONMENT ?? 'development').trim().toLowerCase(),
+      environment: environmentOf(raw),
       port: asInt('PORT', raw.PORT, 8001),
       databaseUrl: raw.DATABASE_URL || DEFAULT_DATABASE_URL,
       corsOrigins: raw.CORS_ORIGINS || undefined,
@@ -642,5 +783,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
   // Validate eagerly so a typo fails at startup, not in the browser.
   cfg.corsOriginList = Object.freeze(parseCorsOrigins(cfg.corsOrigins));
   cfg.runLimits = runLimitsOf(raw);
+  cfg.mailTransport = mailTransportOf(raw, cfg.environment === 'production');
+  if (cfg.mailTransport.kind !== 'none') assertMailOrigin(cfg.frontendUrl);
   return cfg;
 }

@@ -8,3 +8,6 @@ export const ADMISSION_LOCK_SPACE = 7302;
 
 /** The run admission lock's space: one key per workspace, so its admissions count its runs and record one in turn. */
 export const RUN_ADMISSION_LOCK_SPACE = 7303;
+
+/** The invite lock's space: one key per organization, so its invites are made in turn and each counts the ones made before it. */
+export const INVITE_LOCK_SPACE = 7304;
