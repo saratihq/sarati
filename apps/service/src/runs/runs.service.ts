@@ -1087,9 +1087,22 @@ export class RunsService implements OnApplicationShutdown {
     return { runId };
   }
 
-  /** A run's status + step log from the history tables; a still-`running` durable run is overlaid with live DBOS status. */
-  async getRun(runId: string, access: RunAccess, opts: GetRunOptions = {}): Promise<RunDetail> {
-    const em = this.dataSource?.manager;
+  /** A run's status + step log from the history tables, read as one snapshot; a still-`running` durable run is overlaid with live DBOS status. */
+  getRun(runId: string, access: RunAccess, opts: GetRunOptions = {}): Promise<RunDetail> {
+    // One snapshot: a wait committed between reading the run and reading its steps would show it waiting on nothing.
+    return this.dataSource
+      ? this.dataSource.manager.transaction('REPEATABLE READ', (em) => {
+          return this.readRun(em, runId, access, opts);
+        })
+      : this.readRun(undefined, runId, access, opts);
+  }
+
+  private async readRun(
+    em: EntityManager | undefined,
+    runId: string,
+    access: RunAccess,
+    opts: GetRunOptions,
+  ): Promise<RunDetail> {
     const { row, recorded } = em
       ? await this.resolveActionableRun(em, runId, access)
       : { row: null, recorded: false };

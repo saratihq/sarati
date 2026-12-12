@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
@@ -111,6 +112,14 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       await new Promise((r) => setTimeout(r, 50));
     }
     throw new Error(`run ${runId} never appeared on /api/runs/waiting`);
+  }
+
+  async function until(seen: () => Promise<boolean>, what: string): Promise<void> {
+    for (let i = 0; i < 100; i++) {
+      if (await seen()) return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`never saw ${what}`);
   }
 
   it('manual from-ir runs link to their workflow; the list carries the panel fields', async () => {
@@ -247,6 +256,61 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       .send({ topic: 'orchestr:timer:pause', payload: {} })
       .expect(409);
     expect(toTimer.body.code).toBe('timer_wait');
+  });
+
+  it('shows a run its decision wakes as one moment, still waiting on that wait, never waiting on nothing', async () => {
+    const pending = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: approvalIr('approve', 60_000), workflow_id: wfId, run_id: 'appr-moment' })
+      .then((r) => r);
+    await awaitWaiting('appr-moment');
+
+    const holder = new Client({ connectionString: process.env.DATABASE_URL });
+    const watcher = new Client({ connectionString: process.env.DATABASE_URL });
+    await Promise.all([holder.connect(), watcher.connect()]);
+    let shown: Promise<request.Response> | undefined;
+    try {
+      // The read parks on its workflow's name, after it has read the run and before it reads the steps.
+      await holder.query('BEGIN');
+      await holder.query('LOCK TABLE workflows IN ACCESS EXCLUSIVE MODE');
+      shown = http()
+        .get('/api/runs/appr-moment')
+        .then((r) => r);
+      await until(
+        async () =>
+          (
+            await watcher.query<{ query: string }>(
+              `SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+            )
+          ).rows.some((r) => /FROM "workflows"/.test(r.query)),
+        'the read held on the workflows table',
+      );
+      await http()
+        .post('/api/runs/appr-moment/events')
+        .send({ topic: 'approve', payload: { decision: 'approved' } })
+        .expect(200);
+      await until(
+        async () =>
+          (
+            await watcher.query<{ status: string }>(
+              `SELECT status FROM runtime_runs WHERE run_id = 'appr-moment'`,
+            )
+          ).rows[0]?.status !== 'waiting',
+        'the decision waking the run',
+      );
+    } finally {
+      await holder.query('ROLLBACK');
+      await Promise.all([holder.end(), watcher.end()]);
+    }
+
+    const detail = (await shown).body as Record<string, unknown>;
+    const step = (detail.steps as Array<Record<string, unknown>>).find((s) => s.node_id === 'approval');
+    expect([
+      detail.status,
+      (detail.waiting as { kind?: string } | null)?.kind,
+      (step?.waiting as { kind?: string } | null)?.kind,
+    ]).toEqual(['waiting', 'event', 'event']);
+    expect((await pending).body.outputs.approval).toEqual({ decision: 'approved' });
   });
 
   it('a wait that times out resolves to null and leaves the waiting list', async () => {
