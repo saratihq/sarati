@@ -179,8 +179,9 @@ moves to a terminal `error`:
 - a run whose approval window has passed, or whose **Wait** step is past its wake by that long, with
   no decision on its way to it;
 - a run holding a decision whose wait is past its window by `RUN_MAX_DURATION_SECONDS`, when this
-  instance can no longer resume it to take the decision. Its error names who decided, and the wait
-  they decided records them.
+  instance can no longer resume it to take the decision. Its error reads *Decided, but the run could
+  not resume to take the decision — run it again*, and the wait they decided shows them, as
+  *Resolved by …*.
 
 A run with a decision on its way that can still resume is left to take it. Set
 `RUN_MAX_DURATION_SECONDS=0` to turn off these three; a run past its time limit is still stopped,
