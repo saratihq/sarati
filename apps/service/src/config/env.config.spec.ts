@@ -25,6 +25,16 @@ describe('env config', () => {
     expect(cfg.clerkAuthorizedParties).toBe('http://localhost:3100');
   });
 
+  it('refuses a FRONTEND_URL that is not an http(s) URL with no sign-in door or mail on, never echoing it', () => {
+    for (const bad of ['app.acme.test', '/app', 'ftp://app.acme.test', 'http://']) {
+      expect(() => validateEnv({ FRONTEND_URL: bad })).toThrow(
+        'FRONTEND_URL must be the http(s) URL Sarati is reached at, like https://sarati.example.com',
+      );
+      expect(() => validateEnv({ FRONTEND_URL: bad })).not.toThrow(bad);
+    }
+    expect(validateEnv({ FRONTEND_URL: 'http://127.0.0.1:3100' }).frontendUrl).toBe('http://127.0.0.1:3100');
+  });
+
   describe('TRUST_PROXY_HOPS', () => {
     const warned = (): string[] =>
       warn.mock.calls.map((call) => String(call[0])).filter((text) => text.includes('TRUST_PROXY'));
@@ -431,7 +441,7 @@ describe('env config', () => {
 
     it('needs FRONTEND_URL to be a bare origin, since the redirect URI is derived from it', () => {
       expect(() => validateEnv({ ...SSO, FRONTEND_URL: 'https://sarati.example.com/app' })).toThrow(
-        /FRONTEND_URL .* must be the bare http\(s\) origin/,
+        'FRONTEND_URL must be the bare http(s) origin Sarati is reached at, like https://sarati.example.com, but it carries a path — single sign-on derives its redirect URI from it.',
       );
       expect(() => validateEnv({ ...SSO, FRONTEND_URL: 'https://sarati.example.com/' })).not.toThrow();
       expect(() => validateEnv({ FRONTEND_URL: 'https://sarati.example.com/app' })).not.toThrow();

@@ -20,6 +20,8 @@ export interface NewAccount {
   emailVerified: boolean;
   /** The single sign-on identity it signs in with, or null for a password account. */
   identity: { issuer: string; subject: string; emailAtLink: string | null } | null;
+  /** The admission root whose daily invite emails it shares, when an invite signed it up; null when it was admitted on its own. */
+  admissionRoot: string | null;
 }
 
 /** The one place a first-party account is born; admissions and address claims take turns on one advisory lock, so two first-run sign-ups cannot both see an empty instance, nor two accounts both take one address. */
@@ -85,7 +87,10 @@ export class AdmissionService {
       type: 'user.provisioned',
       subjectType: 'user',
       subjectId: user.id,
-      payload: { method: account.identity ? 'oidc' : 'password' },
+      payload: {
+        method: account.identity ? 'oidc' : 'password',
+        ...(account.admissionRoot ? { admission_root: account.admissionRoot } : {}),
+      },
     });
     return user;
   }

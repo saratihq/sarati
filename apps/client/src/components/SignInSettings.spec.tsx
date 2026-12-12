@@ -24,7 +24,12 @@ const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
 
 function account(signIn: api.SignInMethods, passwordsOn = true) {
   authMe.mockResolvedValue({ user: { id: "u1", email: "a@example.com", name: "A" }, sign_in: signIn });
-  getLocalAuthStatus.mockResolvedValue({ enabled: passwordsOn, awaiting_bootstrap: false, oidc: signIn.sso !== null });
+  getLocalAuthStatus.mockResolvedValue({
+    enabled: passwordsOn,
+    awaiting_bootstrap: false,
+    oidc: signIn.sso !== null,
+    email_delivery: false,
+  });
 }
 
 beforeEach(() => {

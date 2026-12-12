@@ -17,6 +17,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   authMe: vi.fn(),
   listOrgMembers: vi.fn(),
   listOrgInvites: vi.fn(),
+  createOrgInvite: vi.fn(),
+  getLocalAuthStatus: vi.fn(),
 }));
 
 const P: api.OrgSummary = { id: "org-p", name: "Huzefa", is_personal: true, role: "owner" };
@@ -56,7 +58,17 @@ beforeEach(() => {
     members: [{ user_id: ME.id, email: ME.email, name: ME.name, role: "owner" }],
   });
   vi.mocked(api.listOrgInvites).mockResolvedValue({ invites: [] });
+  mailOn(false);
 });
+
+function mailOn(emailDelivery: boolean) {
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
+    enabled: true,
+    awaiting_bootstrap: false,
+    oidc: false,
+    email_delivery: emailDelivery,
+  });
+}
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -214,5 +226,53 @@ describe("OrganizationSettingsPage: the workspace list loads", () => {
 
     expect(await screen.findByRole("heading", { name: "You're in your personal workspace" })).toBeInTheDocument();
     expect(queryError()).not.toBeInTheDocument();
+  });
+});
+
+describe("OrganizationSettingsPage: inviting someone", () => {
+  const invite = (emailed: boolean | undefined): api.OrgInvite => ({
+    id: "inv-1",
+    email: "pat@acme.test",
+    role: "member",
+    token: "tok123",
+    ...(emailed === undefined ? {} : { emailed }),
+  });
+
+  async function sendTo(email: string, button: string) {
+    listOrgs.mockResolvedValueOnce({ orgs: [P, A] });
+    render(<OrganizationSettingsPage />);
+    await userEvent.type(await screen.findByRole("textbox", { name: "Invite email" }), email);
+    await userEvent.click(await screen.findByRole("button", { name: button }));
+    return screen.findByTestId("invite-link");
+  }
+
+  it("says the invite was emailed, and still shows its link to share", async () => {
+    mailOn(true);
+    vi.mocked(api.createOrgInvite).mockResolvedValueOnce(invite(true));
+
+    const card = await sendTo("pat@acme.test", "Send invite");
+
+    expect(card).toHaveTextContent("Emailed to pat@acme.test — you can share this link too");
+    expect(card).toHaveTextContent(`${window.location.origin}/join/tok123`);
+  });
+
+  it("says when the invite couldn't be emailed, and shows its link to share instead", async () => {
+    mailOn(true);
+    vi.mocked(api.createOrgInvite).mockResolvedValueOnce(invite(false));
+
+    const card = await sendTo("pat@acme.test", "Send invite");
+
+    expect(card).toHaveTextContent("Couldn't email pat@acme.test — share this link instead");
+    expect(card).toHaveTextContent(`${window.location.origin}/join/tok123`);
+  });
+
+  it("promises no email where the instance sends none, and gives the link to share", async () => {
+    vi.mocked(api.createOrgInvite).mockResolvedValueOnce(invite(false));
+
+    const card = await sendTo("pat@acme.test", "Create invite");
+
+    expect(screen.getByText(/Creating an invite gives you a link to share/)).toBeInTheDocument();
+    expect(card).toHaveTextContent("Invite for pat@acme.test");
+    expect(card).not.toHaveTextContent(/email/i);
   });
 });

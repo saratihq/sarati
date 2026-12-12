@@ -4,8 +4,8 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { redactSecrets } from '@sarati/actions-sdk';
 import { createRemoteJWKSet, errors as joseErrors, jwtVerify, type JWTPayload } from 'jose';
-import { request } from 'undici';
 
+import { BoundedRequestError, boundedRequest, where, type BoundedAnswer } from '../../common/bounded-request';
 import { errorMessage } from '../../common/error-message';
 import { isRecord } from '../../common/json-util';
 import { pkceChallenge } from '../../common/pkce';
@@ -15,8 +15,6 @@ import { isLoopbackHost, type EnvConfig } from '../../config/env.config';
 export const OIDC_CALLBACK_PATH = '/auth/oidc/callback';
 
 const DISCOVERY_TTL_MS = 60 * 60_000;
-const HTTP_TIMEOUT_MS = 10_000;
-const MAX_BODY_BYTES = 64 * 1024;
 const ID_TOKEN_ALGORITHMS = ['RS256', 'PS256', 'ES256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 const MAX_ID_TOKEN_AGE = '10m';
@@ -57,17 +55,7 @@ export interface IdpClaims {
   preferredUsername: string | null;
 }
 
-interface Answer {
-  status: number;
-  json: unknown;
-}
-
 type Jwks = ReturnType<typeof createRemoteJWKSet>;
-
-function where(url: string): string {
-  const { origin, pathname } = new URL(url);
-  return `${origin}${pathname}`;
-}
 
 function formEncode(value: string): string {
   return new URLSearchParams([['v', value]]).toString().slice(2);
@@ -79,38 +67,17 @@ function sameText(a: string, b: string): boolean {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-/** One back-channel call: no redirects followed, bounded in time and size, the JSON body parsed when there is one. */
+/** One back-channel call, every failure to get an answer an {@link OidcUnavailableError}. */
 async function call(
   url: string,
   init: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string },
-): Promise<Answer> {
-  let res: Awaited<ReturnType<typeof request>>;
+): Promise<BoundedAnswer> {
   try {
-    res = await request(url, { ...init, headersTimeout: HTTP_TIMEOUT_MS, bodyTimeout: HTTP_TIMEOUT_MS });
+    return await boundedRequest(url, init);
   } catch (err) {
-    throw new OidcUnavailableError(`${where(url)} could not be reached: ${errorMessage(err)}`);
+    if (err instanceof BoundedRequestError) throw new OidcUnavailableError(err.message);
+    throw err;
   }
-  const chunks: Buffer[] = [];
-  let size = 0;
-  try {
-    for await (const chunk of res.body as AsyncIterable<Buffer>) {
-      size += chunk.length;
-      if (size > MAX_BODY_BYTES)
-        throw new OidcUnavailableError(`${where(url)} answered with more than 64 KB`);
-      chunks.push(chunk);
-    }
-  } catch (err) {
-    if (err instanceof OidcUnavailableError) throw err;
-    throw new OidcUnavailableError(`${where(url)} broke off its answer: ${errorMessage(err)}`);
-  }
-  const text = Buffer.concat(chunks).toString('utf8');
-  let json: unknown = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch {
-    json = null;
-  }
-  return { status: res.statusCode, json };
 }
 
 /** Check a discovery document against the configured issuer; refuses rather than downgrading any of it. */

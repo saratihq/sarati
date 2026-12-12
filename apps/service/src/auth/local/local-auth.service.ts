@@ -60,6 +60,11 @@ export class LocalAuthService {
     return this.config.get('env', { infer: true }).oidcSignInEnabled;
   }
 
+  /** Whether this instance sends mail: a transport is configured. */
+  get emailDelivery(): boolean {
+    return this.config.get('env', { infer: true }).mailTransport.kind !== 'none';
+  }
+
   get signInLinks(): SignInLinks {
     const { termsUrl, privacyPolicyUrl } = this.config.get('env', { infer: true });
     return {
@@ -100,6 +105,7 @@ export class LocalAuthService {
         hashedPassword,
         emailVerified: true,
         identity: null,
+        admissionRoot: invite ? await this.orgManagement.inviteChainRoot(em, invite) : null,
       });
       const joined = invite ? await this.orgManagement.redeemInvite(em, user.id, invite) : null;
       this.logger.log(`local account ${user.id} created`);

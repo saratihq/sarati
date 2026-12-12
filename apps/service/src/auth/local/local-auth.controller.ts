@@ -44,13 +44,16 @@ class LoginDto {
 export class LocalAuthController {
   constructor(private readonly local: LocalAuthService) {}
 
-  /** What sign-in this instance offers, so the client knows whether to draw a form, a single sign-on button, or both, and which terms to link. */
+  /** What sign-in this instance offers, so the client knows whether to draw a form, a single sign-on button, or both, which terms to link, and whether it sends mail. */
   @Get('status')
-  async status(): Promise<{ enabled: boolean; awaiting_bootstrap: boolean; oidc: boolean } & SignInLinks> {
+  async status(): Promise<
+    { enabled: boolean; awaiting_bootstrap: boolean; oidc: boolean; email_delivery: boolean } & SignInLinks
+  > {
     return {
       enabled: this.local.enabled,
       awaiting_bootstrap: await this.local.awaitingBootstrap(),
       oidc: this.local.ssoEnabled,
+      email_delivery: this.local.emailDelivery,
       ...this.local.signInLinks,
     };
   }

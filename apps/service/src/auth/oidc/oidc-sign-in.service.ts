@@ -398,6 +398,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
         hashedPassword: null,
         emailVerified: claims.emailVerified,
         identity: { issuer: this.env.oidcIssuer, subject: claims.subject, emailAtLink: email },
+        admissionRoot: null,
       });
       const joined = inviteToken ? await this.orgManagement.acceptInviteWith(em, user.id, inviteToken) : null;
       this.logger.log(
