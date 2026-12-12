@@ -82,11 +82,7 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
     await service.crash();
 
     service = await rollback.boot('earlier');
-    await eventually(
-      () => Promise.resolve(service.log()),
-      (log) => log.includes('DBOS launched ('),
-      `${LAST_RELEASE.tag} launching DBOS`,
-    );
+    await service.logged('DBOS launched (');
     expect(service.log()).not.toMatch(/Recovery of workflow .* failed/);
     const inbox = (await (await fetch(`${service.base}/api/runs/waiting`)).json()) as {
       runs: Array<{ run_id: string; step_key: string | null }>;

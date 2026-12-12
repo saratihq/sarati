@@ -111,7 +111,7 @@ export class AgentProcess {
     });
     child.stdout?.on('data', (chunk: Buffer) => (log += chunk.toString()));
     child.stderr?.on('data', (chunk: Buffer) => (log += chunk.toString()));
-    const exited = new Promise<number | null>((resolve) => child.once('exit', resolve));
+    const exited = new Promise<number | null>((resolve) => child.once('close', resolve));
     const base = await Promise.race([
       new Promise<string>((resolve) =>
         child.once('message', (message) => resolve((message as { url: string }).url)),

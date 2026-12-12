@@ -54,11 +54,7 @@ describe(`a step refused for its size across a rollback to ${BEFORE_CAP.tag} and
     await service.crash();
 
     service = await rollback.boot('earlier');
-    await rollback.eventually(
-      () => Promise.resolve(service.log()),
-      (log) => log.includes('Recovering 1 workflows'),
-      `${BEFORE_CAP.tag} recovering the run`,
-    );
+    await service.logged('Recovering 1 workflows');
     expect((await rollback.workflows()).refused).toBe('PENDING');
     expect(await run()).toMatchObject({ status: 'waiting' });
     expect(await steps()).toEqual(refused);

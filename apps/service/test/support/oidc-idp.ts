@@ -54,7 +54,7 @@ export async function startRealIdp(opts: {
       if (line) resolve(line[1]!);
     });
     child.stderr.on('data', (chunk: Buffer) => (log += chunk.toString()));
-    child.once('exit', (code) =>
+    child.once('close', (code) =>
       reject(new Error(`the identity provider exited (${code}) as it booted\n${log}`)),
     );
   });

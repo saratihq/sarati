@@ -59,7 +59,7 @@ describe('a run this version starts, across a rollback to v0.2.24 and back (e2e)
 
     service = await rollback.boot('earlier', { RUN_MAX_DURATION_SECONDS: '2' });
     for (const runId of Object.keys(plans)) {
-      expect(service.log()).toContain(
+      await service.logged(
         `Recovery of workflow ${MOCK_USER_ID}:${runId} failed: Cannot find workflow function`,
       );
     }

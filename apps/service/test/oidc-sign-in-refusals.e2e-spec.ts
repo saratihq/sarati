@@ -715,7 +715,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
           status: 502,
           code: 'oidc_unavailable',
         });
-        expect(service.log()).toMatch(/token_endpoint is plain http, which production refuses/);
+        await service.logged('token_endpoint is plain http, which production refuses');
         expect(idp.sent(DISCOVERY_PATH)).toHaveLength(1);
       } finally {
         await service.crash();
