@@ -38,6 +38,10 @@ export class WorkflowVersionEntity {
   @Column({ type: 'varchar', length: 255, nullable: true })
   author!: string | null;
 
+  /** The account whose name `author` shows, so a deletion scrubs it by id; null for the system's own commits. */
+  @Column({ name: 'author_id', type: 'uuid', nullable: true })
+  authorId!: string | null;
+
   @Column({ name: 'branch_id', type: 'uuid', nullable: true })
   branchId!: string | null;
 

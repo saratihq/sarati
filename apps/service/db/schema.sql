@@ -496,7 +496,9 @@ CREATE TABLE public.users (
     created_at timestamp with time zone,
     updated_at timestamp with time zone,
     clerk_user_id character varying(64),
-    email_verified boolean DEFAULT true NOT NULL
+    email_verified boolean DEFAULT true NOT NULL,
+    deleted_at timestamp with time zone,
+    former_emails text[]
 );
 
 
@@ -633,7 +635,8 @@ CREATE TABLE public.workflow_versions (
     ir_diff json,
     branch_id uuid,
     parent_id uuid,
-    merge_parent_id uuid
+    merge_parent_id uuid,
+    author_id uuid
 );
 
 
@@ -1227,6 +1230,13 @@ CREATE UNIQUE INDEX ix_users_confirmed_email ON public.users USING btree (lower(
 
 
 --
+-- Name: ix_users_deleted; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_users_deleted ON public.users USING btree (deleted_at) WHERE (deleted_at IS NOT NULL);
+
+
+--
 -- Name: ix_workflow_branches_wf; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1259,6 +1269,13 @@ CREATE INDEX ix_workflow_version_tags_wf ON public.workflow_version_tags USING b
 --
 
 CREATE INDEX ix_workflow_versions_wf_branch ON public.workflow_versions USING btree (workflow_id, branch_id);
+
+
+--
+-- Name: ix_workflow_versions_author_id; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_workflow_versions_author_id ON public.workflow_versions USING btree (author_id) WHERE (author_id IS NOT NULL);
 
 
 --
@@ -1759,6 +1776,14 @@ ALTER TABLE ONLY public.workflow_version_tags
 
 ALTER TABLE ONLY public.workflow_versions
     ADD CONSTRAINT workflow_versions_branch_id_fkey FOREIGN KEY (branch_id) REFERENCES public.workflow_branches(id) ON DELETE SET NULL;
+
+
+--
+-- Name: workflow_versions workflow_versions_author_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: orchestr
+--
+
+ALTER TABLE ONLY public.workflow_versions
+    ADD CONSTRAINT workflow_versions_author_id_fkey FOREIGN KEY (author_id) REFERENCES public.users(id);
 
 
 --

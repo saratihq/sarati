@@ -1,3 +1,5 @@
+import { mkdirSync } from 'node:fs';
+
 import { Logger, Module, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { APP_PIPE } from '@nestjs/core';
@@ -12,9 +14,12 @@ import { ComposerEnabledGuard } from './composer-enabled.guard';
 import { ComposerStatusController } from './composer-status.controller';
 import { ComposerController } from './composer.controller';
 import { ComposerService, QUERY_FN } from './composer.service';
+import { LiveAccountGuard } from './live-account.guard';
 import { PendingAnswers } from './pending-answers';
+import { defaultSdkHome, SDK_HOME } from './sdk-home';
 import { SessionStore } from './sessions';
 import { THREAD_PG_POOL, ThreadStore } from './thread-store';
+import { TranscriptSweeper } from './transcript-sweeper';
 import { WorkflowServiceClient } from './workflow-client';
 
 @Module({
@@ -22,6 +27,7 @@ import { WorkflowServiceClient } from './workflow-client';
   providers: [
     ComposerService,
     ComposerAuthGuard,
+    LiveAccountGuard,
     ComposerEnabledGuard,
     ComposerAvailability,
     PlatformKeysClient,
@@ -29,6 +35,16 @@ import { WorkflowServiceClient } from './workflow-client';
     PendingAnswers,
     WorkflowServiceClient,
     ThreadStore,
+    TranscriptSweeper,
+    {
+      provide: SDK_HOME,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<{ env: EnvConfig }, true>): string => {
+        const home = defaultSdkHome(config.get('env', { infer: true }).databaseUrl);
+        mkdirSync(home, { recursive: true });
+        return home;
+      },
+    },
     {
       provide: THREAD_PG_POOL,
       inject: [ConfigService],

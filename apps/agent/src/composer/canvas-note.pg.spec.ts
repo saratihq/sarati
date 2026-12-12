@@ -6,10 +6,12 @@ import { Client, Pool } from 'pg';
 
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
 import { PlatformKeysClient } from '../config/platform-keys.client';
+import { NO_SDK_HOME } from '../testing/transcripts';
 import { ComposerService, QUERY_FN, type QueryFn } from './composer.service';
 import { PendingAnswers } from './pending-answers';
 import type { AttachEvent } from './protocol';
 import { emitToSession, SessionStore } from './sessions';
+import { SDK_HOME } from './sdk-home';
 import { ThreadStore } from './thread-store';
 import { WorkflowServiceClient } from './workflow-client';
 
@@ -40,7 +42,7 @@ async function agentProcess(pool: Pool): Promise<{
     turn.close = () => undefined;
     return turn;
   }) as unknown as QueryFn;
-  const threads = new ThreadStore(pool);
+  const threads = new ThreadStore(pool, NO_SDK_HOME);
   const moduleRef = await Test.createTestingModule({
     providers: [
       ComposerService,
@@ -50,6 +52,7 @@ async function agentProcess(pool: Pool): Promise<{
       { provide: WorkflowServiceClient, useValue: {} },
       { provide: ThreadStore, useValue: threads },
       { provide: QUERY_FN, useValue: query },
+      { provide: SDK_HOME, useValue: '/the-agents-own/composer' },
       {
         provide: PlatformKeysClient,
         useValue: { readAnthropicKey: () => Promise.resolve({ key: 'sk-test', rateLimited: false }) },

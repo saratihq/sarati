@@ -19,13 +19,23 @@ import {
 import { rawQuery } from '../database/raw-query';
 import { EventsService } from '../events/events.service';
 import { isUniqueViolation } from '../database/pg-errors';
+import { sqlOver } from '../database/sql-port';
 import { insertOrg } from './insert-org';
+import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from './leave-rules';
 import { lockInvite, lockOrgForDelete, lockOrgForWrite } from './org-row-lock';
 import { OrgsService } from './orgs.service';
+import { shownEmailSql } from '../accounts/deleted-user';
 
 const INVITE_TTL_DAYS = 14;
 
 const noOtherMembers = (): DomainError => new DomainError('The personal organization has no other members');
+const memberNotFound = (): DomainError => new DomainError('Member not found', 404);
+
+function memberIn(rows: readonly LeaveRow[], userId: string): LeaveRow {
+  const row = rows.find((r) => r.user_id === userId);
+  if (!row) throw memberNotFound();
+  return row;
+}
 
 declare const held: unique symbol;
 
@@ -150,7 +160,7 @@ export class OrgManagementService {
       joined_at: Date | null;
     }>(
       this.dataSource.manager,
-      `SELECT m.user_id, u.email, u.name, m.role, m.created_at AS joined_at
+      `SELECT m.user_id, ${shownEmailSql('u')} AS email, u.name, m.role, m.created_at AS joined_at
          FROM org_members m
          JOIN users u ON u.id = m.user_id
         WHERE m.org_id = $1
@@ -176,13 +186,14 @@ export class OrgManagementService {
     const orgId = org.id;
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
-      const target = await this.memberForUpdate(em, orgId, targetUserId);
-      if (target.role === 'owner' && role !== 'owner' && (await this.ownerCount(em, orgId)) <= 1) {
+      const rows = await this.lockMembers(em, orgId, [targetUserId]);
+      const target = memberIn(rows, targetUserId);
+      if (target.role === 'owner' && role !== 'owner' && isLastOwner(rows, targetUserId)) {
         throw new DomainError('Cannot demote the last owner');
       }
       // Env steps run AS the connection owner, so demoting a member who still holds one strands them.
       if (role === 'member' && target.role !== 'member') {
-        const strandCount = await this.countMemberOrgConnections(em, orgId, targetUserId);
+        const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
         if (strandCount > 0) {
           throw new DomainError(
             `This member owns ${strandCount} connection(s) that the organization's environments rely on — reconnect them as another owner/admin, reassign the slot, or remove them, before demoting to member.`,
@@ -191,7 +202,7 @@ export class OrgManagementService {
         }
       }
       const previous = target.role;
-      await em.update(OrgMemberEntity, { id: target.id }, { role });
+      await em.update(OrgMemberEntity, { orgId, userId: targetUserId }, { role });
       if (previous !== role) {
         await this.events.emit(em, {
           orgId,
@@ -216,18 +227,14 @@ export class OrgManagementService {
     if (actorId === targetUserId) throw new DomainError('You are already the owner');
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, org.id);
-      // Lock both membership rows in sorted order so a concurrent transfer on the same pair can't deadlock.
-      const firstId = actorId < targetUserId ? actorId : targetUserId;
-      const secondId = actorId < targetUserId ? targetUserId : actorId;
-      const first = await this.memberForUpdate(em, org.id, firstId);
-      const second = await this.memberForUpdate(em, org.id, secondId);
-      const actor = first.userId === actorId ? first : second;
-      const target = first.userId === targetUserId ? first : second;
+      const rows = await this.lockMembers(em, org.id, [actorId, targetUserId]);
+      const actor = memberIn(rows, actorId);
+      memberIn(rows, targetUserId);
       if (actor.role !== 'owner') throw new DomainError('Only an owner can transfer ownership', 403);
 
       // Promote first (org now has 2 owners), then demote self — never zero owners.
-      await em.update(OrgMemberEntity, { id: target.id }, { role: 'owner' });
-      await em.update(OrgMemberEntity, { id: actor.id }, { role: 'admin' });
+      await em.update(OrgMemberEntity, { orgId: org.id, userId: targetUserId }, { role: 'owner' });
+      await em.update(OrgMemberEntity, { orgId: org.id, userId: actorId }, { role: 'admin' });
       await this.events.emit(em, {
         orgId: org.id,
         actorUserId: actorId,
@@ -247,18 +254,20 @@ export class OrgManagementService {
     const isSelf = actorId === targetUserId;
     await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
-      const target = await this.memberForUpdate(em, orgId, targetUserId);
+      const rows = await this.lockMembers(em, orgId, [targetUserId]);
+      const target = memberIn(rows, targetUserId);
       if (!isSelf && target.role === 'owner') {
-        const actor = await em.findOne(OrgMemberEntity, { where: { orgId, userId: actorId } });
-        if (actor?.role !== 'owner') throw new DomainError('Only an owner can remove an owner', 403);
+        if (rows.find((row) => row.user_id === actorId)?.role !== 'owner') {
+          throw new DomainError('Only an owner can remove an owner', 403);
+        }
       }
-      if (target.role === 'owner' && (await this.ownerCount(em, orgId)) <= 1) {
+      if (target.role === 'owner' && isLastOwner(rows, targetUserId)) {
         throw new DomainError(
           isSelf ? 'The last owner cannot leave the organization' : 'Cannot remove the last owner',
         );
       }
       // Env steps run AS the connection owner: leaving with one intact would run the org on an ex-member's grant.
-      const strandCount = await this.countMemberOrgConnections(em, orgId, targetUserId);
+      const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
       if (strandCount > 0) {
         throw new DomainError(
           isSelf
@@ -267,7 +276,7 @@ export class OrgManagementService {
           409,
         );
       }
-      await em.delete(OrgMemberEntity, { id: target.id });
+      await em.delete(OrgMemberEntity, { orgId, userId: targetUserId });
       await this.events.emit(em, {
         orgId,
         actorUserId: actorId,
@@ -504,44 +513,8 @@ export class OrgManagementService {
     return this.dataSource.manager.findOne(OrgMemberEntity, { where: { orgId, userId } });
   }
 
-  private async memberForUpdate(
-    em: EntityManager,
-    orgId: string,
-    targetUserId: string,
-  ): Promise<OrgMemberEntity> {
-    const target = isIdShape(targetUserId)
-      ? await em
-          .createQueryBuilder(OrgMemberEntity, 'm')
-          .setLock('pessimistic_write')
-          .where('m.org_id = :orgId AND m.user_id = :targetUserId', { orgId, targetUserId })
-          .getOne()
-      : null;
-    if (!target) throw new DomainError('Member not found', 404);
-    return target;
-  }
-
-  private async ownerCount(em: EntityManager, orgId: string): Promise<number> {
-    return em.count(OrgMemberEntity, { where: { orgId, role: 'owner' } });
-  }
-
-  /** Connections that would strand the org's envs if this member left: active cluster rows + env slots. */
-  private async countMemberOrgConnections(em: EntityManager, orgId: string, userId: string): Promise<number> {
-    const rows = await rawQuery<{ count: number }>(
-      em,
-      `SELECT COUNT(DISTINCT c.id)::int AS count
-         FROM connections c
-        WHERE c.user_id = $2
-          AND (
-            (c.org_id = $1 AND c.status = 'active')
-            OR EXISTS (
-              SELECT 1
-                FROM environment_connections ec
-                JOIN environments e ON e.id = ec.environment_id
-               WHERE ec.connection_id = c.id AND e.org_id = $1
-            )
-          )`,
-      [orgId, userId],
-    );
-    return rows[0]?.count ?? 0;
+  private async lockMembers(em: EntityManager, orgId: string, userIds: string[]): Promise<LeaveRow[]> {
+    if (!userIds.every(isIdShape)) throw memberNotFound();
+    return leaveRows(sqlOver(em), orgId, userIds);
   }
 }

@@ -18,6 +18,8 @@ interface ConfirmDialogProps {
   returnFocusTo?: () => HTMLElement | null | undefined;
   /** Require the user to type this exact string to enable the confirm CTA (destructive ops). */
   nameEcho?: string;
+  /** Whether what was typed matches nameEcho; defaults to the exact string. */
+  echoMatches?: (typed: string) => boolean;
   confirmLabel?: string;
   /** Label for the cancel CTA (e.g. "Keep editing"). Defaults to "Cancel". */
   cancelLabel?: string;
@@ -25,11 +27,12 @@ interface ConfirmDialogProps {
   destructive?: boolean;
   /** Optional third way out (e.g. "Save & leave"), rendered left of the CTA pair. */
   alt?: { label: string; onClick: () => void };
-  onConfirm: () => void;
+  /** Called with what was typed into the name echo ("" without one). */
+  onConfirm: (typed: string) => void;
   onCancel: () => void;
 }
 
-/** THE confirm dialog: blur backdrop, Escape/backdrop cancel, optional type-the-name gate. */
+/** THE confirm dialog: blur backdrop, Escape/backdrop cancel, optional type-the-name gate that Enter submits. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   // Body is a separate component so its state mounts fresh on every open.
   if (!props.open) return null;
@@ -43,6 +46,7 @@ function ConfirmDialogBody({
   children,
   returnFocusTo,
   nameEcho,
+  echoMatches = (typed) => typed === nameEcho,
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   destructive = false,
@@ -89,7 +93,10 @@ function ConfirmDialogBody({
   }, [nameEcho, returnFocusTo]);
 
   const isDestructive = destructive || Boolean(nameEcho);
-  const confirmBlocked = Boolean(nameEcho) && echo !== nameEcho;
+  const confirmBlocked = Boolean(nameEcho) && !echoMatches(echo);
+  const confirm = () => {
+    if (!confirmBlocked) onConfirm(echo);
+  };
 
   return (
     <div
@@ -137,6 +144,11 @@ function ConfirmDialogBody({
             <input
               value={echo}
               onChange={(e) => setEcho(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                confirm();
+              }}
               autoFocus
               className="w-full py-2 px-3 rounded-lg text-sm outline-none"
               style={{
@@ -162,7 +174,7 @@ function ConfirmDialogBody({
             variant={isDestructive ? "destructiveSolid" : "default"}
             size="sm"
             disabled={confirmBlocked}
-            onClick={onConfirm}
+            onClick={confirm}
           >
             {confirmLabel}
           </Button>

@@ -167,6 +167,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   'agent:composer/thread-store.ts#append#composer_thread_events': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#append#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#recordSdkSession#composer_threads': { in: 'autocommit', why: THREAD },
+  'service:accounts/account-deletion.service.ts#deleteThreads#composer_threads': {
+    in: 'autocommit',
+    why: THREAD,
+  },
 };
 
 /** Helpers that send on SQL their callers wrote, judged where it is written: on the manager its caller passes at this argument, or the parameter's default when it passes none. */
@@ -190,6 +194,8 @@ const OPAQUE_READS: Record<string, string> = {
     "sends readResumability's reads of a run's history, every one a SELECT",
   'service:scripts/link-sso.cli.ts#list': 'sends UNCONNECTED_ACCOUNTS_SQL, a SELECT',
   'service:scripts/link-sso.cli.ts#linkAll': 'sends UNCONNECTED_ACCOUNTS_SQL, a SELECT',
+  'service:database/sql-port.ts#sqlOver':
+    "sends the leave rules' reads and an account deletion's mark, whose writes are memberships, invites, sign-in rows, events and the users row, none under a workflow",
 };
 
 /** Where each workflow-row lock is defined, so a look-alike of the same name is not taken for it. */

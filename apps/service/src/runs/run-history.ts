@@ -33,9 +33,11 @@ export function endedPastAge(alias: string, hoursParam: string): string {
        WHERE d.status NOT IN ${ENDED_RUNS_SQL} OR d.finished_at IS NULL OR d.finished_at >= ${cutoff})`;
 }
 
-/** SQL test that the run `alias` is still read from its rows: a caller's sample, or a side of the last test of a review still open. */
+/** SQL test that the run `alias` is still read from its rows: a live caller's sample, or a side of the last test of a review still open. */
 export function keptRun(alias: string): string {
-  return `((${sampleSource(alias)} AND ${alias}.id = (
+  return `((${sampleSource(alias)}
+      AND EXISTS (SELECT 1 FROM users u WHERE u.id = ${alias}.user_id AND u.deleted_at IS NULL)
+      AND ${alias}.id = (
       SELECT s.id FROM runtime_runs s
        WHERE s.workflow_id = ${alias}.workflow_id AND s.user_id = ${alias}.user_id AND ${sampleSource('s')}
        ORDER BY ${SAMPLE_ORDER} LIMIT 1))
@@ -50,6 +52,15 @@ export function treeKept(alias: string): string {
   return `EXISTS (
       ${treeOf(`${alias}.id`)}
       SELECT 1 FROM tree JOIN runtime_runs k ON k.id = tree.id WHERE ${keptRun('k')})`;
+}
+
+/** SQL test that the run `alias` is a top-level run whose whole tree has ended, at any age: an erased workspace's tree may go, kept or not. */
+export function endedTree(alias: string): string {
+  return `${alias}.parent_run_id IS NULL AND ${alias}.status IN ${ENDED_RUNS_SQL} AND ${alias}.finished_at IS NOT NULL
+    AND NOT EXISTS (
+      ${treeOf(`${alias}.id`)}
+      SELECT 1 FROM tree JOIN runtime_runs d ON d.id = tree.id
+       WHERE d.status NOT IN ${ENDED_RUNS_SQL} OR d.finished_at IS NULL)`;
 }
 
 /** SQL test that the tree rooted at `alias` is {@link endedPastAge} and none of it is kept: its rows may go too. */

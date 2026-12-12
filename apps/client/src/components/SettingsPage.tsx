@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import ApiKeysSettings from "./ApiKeysSettings";
+import DeleteAccountSettings from "./DeleteAccountSettings";
 import PlatformKeysSettings from "./PlatformKeysSettings";
 import SignInSettings from "./SignInSettings";
 import { ThemePicker } from "./ThemePicker";
@@ -188,6 +189,8 @@ export default function SettingsPage() {
 
         {/* Personal API keys (ork_) — create / list / revoke */}
         <ApiKeysSettings />
+
+        <DeleteAccountSettings />
 
       </div>
     </div>

@@ -644,6 +644,7 @@ export class BranchService {
       irDiff: JSON.parse(JSON.stringify(irDiff)) as Record<string, unknown>,
       commitMessage: `Merge '${sourceBranchName}' into '${targetBranchName}'`,
       author: actingUser?.name ?? userId ?? null,
+      authorId: actingUser?.id ?? null,
       branchId: target.id,
       parentId: target.headVersionId,
       mergeParentId: source.headVersionId,

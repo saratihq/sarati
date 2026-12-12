@@ -14,6 +14,11 @@ export interface ActiveOrg {
   role: OrgRole | null;
 }
 
+/** {@link OrgsService.personalOrgOf} in SQL, for code that runs over a plain connection: the id of the org belonging to the account `userSql`. */
+export function personalOrgIdSql(userSql: string): string {
+  return `(SELECT po.id FROM organizations po WHERE po.personal_owner_id = ${userSql})`;
+}
+
 /** Tenancy primitive: every user has exactly one personal org, its one member, on the same tables as real orgs (constitution row 22). */
 @Injectable()
 export class OrgsService {

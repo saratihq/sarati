@@ -5,6 +5,7 @@ import { ValidationPipe } from '@nestjs/common';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 
+import { AccountsModule } from './accounts/accounts.module';
 import { AppLifecycle } from './app.lifecycle';
 import { AuthModule } from './auth/auth.module';
 import { LocalAuthModule } from './auth/local/local-auth.module';
@@ -112,6 +113,8 @@ import { rateLimitKey } from './common/rate-limit-key';
     McpModule,
     // The two optional platform API keys, set from Settings rather than the environment.
     PlatformModule,
+    // Deleting an account: its mark, and the finish that runs in process.
+    AccountsModule,
   ],
   controllers: [HealthController],
   providers: [

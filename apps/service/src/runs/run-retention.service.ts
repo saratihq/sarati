@@ -9,7 +9,7 @@ import type { EnvConfig } from '../config/env.config';
 import { isLockNotAvailable } from '../database/pg-errors';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { DbosRuntime, type WorkflowState } from '../dbos/dbos-runtime';
-import { endedPastAge, expiredRunTree, treeKept, treeOf } from './run-history';
+import { endedPastAge, endedTree, expiredRunTree, treeKept, treeOf } from './run-history';
 
 const BATCH = 100;
 const CHUNK = 1_000;
@@ -36,7 +36,23 @@ interface Candidate {
   deletable: boolean;
 }
 
-type TreeOutcome = 'deleted' | 'forgotten' | 'held' | 'busy' | 'kept' | 'stopped';
+/** What settling one tree did. */
+export type TreeOutcome = 'deleted' | 'forgotten' | 'held' | 'busy' | 'kept' | 'stopped';
+
+/** Which trees a settle may take, and which of those lose their rows, as SQL over the root `r` whose parameters follow the root's `$1`. */
+interface TreeJudge {
+  eligible: string;
+  expired: string;
+  params: unknown[];
+}
+
+const pastAge = (hours: number): TreeJudge => ({
+  eligible: endedPastAge('r', '$2'),
+  expired: expiredRunTree('r', '$2'),
+  params: [hours],
+});
+
+const ERASED: TreeJudge = { eligible: endedTree('r'), expired: 'true', params: [] };
 
 class RetentionStopped extends Error {
   constructor() {
@@ -159,7 +175,13 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
   ): Promise<TreeOutcome> {
     if (state === 'live') return Promise.resolve('held');
     if (!state && !tree.deletable) return Promise.resolve('kept');
-    return this.settleTree(tree.id, hours, dbosOn, stop);
+    return this.settleTree(tree.id, pastAge(hours), dbosOn, stop);
+  }
+
+  /** Deletes a tree of an erased workspace whole once it has ended, at any age and kept or not, DBOS first, as a pass settles a tree (constitution rows 27 and 29). */
+  eraseTree(root: string): Promise<TreeOutcome> {
+    const dbosOn = this.config.get('env', { infer: true }).dbosEnabled;
+    return this.settleTree(root, ERASED, dbosOn, this.deadline.signal);
   }
 
   private count(outcome: TreeOutcome, result: RetentionResult): void {
@@ -172,7 +194,7 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
   // Under the tree's row locks, which a resend's re-arm holds across its start, DBOS is asked again and let go of before the rows.
   private async settleTree(
     root: string,
-    hours: number,
+    judge: TreeJudge,
     dbosOn: boolean,
     stop: AbortSignal,
   ): Promise<TreeOutcome> {
@@ -187,8 +209,8 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
         );
         const [row] = await rawQuery<{ expired: boolean }>(
           tx,
-          `SELECT ${expiredRunTree('r', '$2')} AS expired FROM runtime_runs r WHERE r.id = $1 AND ${endedPastAge('r', '$2')}`,
-          [root, hours],
+          `SELECT ${judge.expired} AS expired FROM runtime_runs r WHERE r.id = $1 AND ${judge.eligible}`,
+          [root, ...judge.params],
         );
         if (!row) return 'kept';
         if (stop.aborted) throw new RetentionStopped();

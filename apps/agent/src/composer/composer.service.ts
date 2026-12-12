@@ -9,6 +9,7 @@ import { EventChannel } from './event-channel';
 import { anthropicParamCompleter, type ParamCompleteFn } from './param-filler';
 import { PendingAnswers } from './pending-answers';
 import { providerFailureMessage } from './provider-failure';
+import { isolatedSdk, SDK_HOME } from './sdk-home';
 import type { AttachEvent, CanvasStep, ComposerEvent, SequencedComposerEvent, WorkflowIr } from './protocol';
 import {
   emitToSession,
@@ -86,6 +87,7 @@ export class ComposerService {
     private readonly answers: PendingAnswers,
     @Inject(QUERY_FN) private readonly queryFn: QueryFn,
     private readonly platformKeys: PlatformKeysClient,
+    @Inject(SDK_HOME) private readonly sdkHome: string,
   ) {
     this.env = config.get('env', { infer: true });
   }
@@ -528,21 +530,7 @@ export class ComposerService {
         includePartialMessages: true,
         maxTurns: MAX_TURNS,
         ...(session.sdkSessionId ? { resume: session.sdkSessionId } : {}),
-        // Minimal explicit allowlist (A1 hardening): the subprocess gets what
-        // it needs to run and authenticate — never the whole parent env
-        // (which holds the ork_ service key, DB URLs, etc.).
-        // MCP_TOOL_TIMEOUT covers the ask_user pause: the in-process tool call
-        // legitimately blocks for up to QUESTION_TIMEOUT_MS.
-        env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
-          TMPDIR: process.env.TMPDIR,
-          ANTHROPIC_API_KEY: anthropicApiKey,
-          MCP_TIMEOUT: '30000',
-          MCP_TOOL_TIMEOUT: '360000',
-          // The SDK's own usage and error reporting, which the docs promise a self-host never sends.
-          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-        },
+        ...isolatedSdk(this.sdkHome, anthropicApiKey),
       },
     });
   }

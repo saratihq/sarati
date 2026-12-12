@@ -221,7 +221,8 @@ export function rehydrateIntoSession(session: ComposerSession, event: SequencedC
   if (session.buffer.length > EVENT_BUFFER_CAP) session.buffer.shift();
 }
 
-const SESSION_TTL_MS = 30 * 60 * 1000;
+/** How long an idle session lives in memory. */
+export const SESSION_TTL_MS = 30 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const MAX_SESSIONS = 200;
 
@@ -299,6 +300,26 @@ export class SessionStore implements OnApplicationShutdown {
       }
     }
     return undefined;
+  }
+
+  /** The SDK session ids live sessions may still resume. */
+  liveSdkSessionIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const s of this.sessions.values()) if (s.sdkSessionId) ids.add(s.sdkSessionId);
+    return ids;
+  }
+
+  /** The durable threads live sessions write through to. */
+  boundThreadIds(): string[] {
+    return [...this.sessions.values()].flatMap((s) => (s.threadId ? [s.threadId] : []));
+  }
+
+  /** Drops every live session bound to a thread of `checked` not in `existing`: its thread was cleared or deleted. */
+  dropUnbound(checked: readonly string[], existing: Set<string>): void {
+    const gone = new Set(checked.filter((id) => !existing.has(id)));
+    for (const s of [...this.sessions.values()]) {
+      if (s.threadId && gone.has(s.threadId)) this.remove(s.id);
+    }
   }
 
   onApplicationShutdown(): void {

@@ -242,6 +242,40 @@ export async function authMe(): Promise<MeResponse> {
   return request("/auth/me");
 }
 
+// ─── Account deletion ───
+
+/** Why the account cannot be deleted yet. */
+export interface DeletionBlocker {
+  code: "last_owner" | "stranded_connections" | "clerk_account" | "last_account";
+  org_id: string | null;
+  org_name: string | null;
+  message: string;
+}
+
+/** What deleting the caller's account would do, and what stops it. */
+export interface AccountDeletionPreview {
+  email: string;
+  own_workspaces: Array<{ org_id: string; name: string; personal: boolean; workflows: number; connections: number }>;
+  leaves: Array<{ org_id: string; name: string; role: string; workflows: number; passes_to: string | null }>;
+  blockers: DeletionBlocker[];
+  reauth_required: boolean;
+}
+
+export function previewAccountDeletion(): Promise<AccountDeletionPreview> {
+  return request("/account/deletion");
+}
+
+/** Deletes the caller's account; `confirmEmail` must be its email. */
+export function deleteAccount(confirmEmail: string): Promise<void> {
+  return request("/account/deletion", { method: "POST", body: JSON.stringify({ confirm_email: confirmEmail }) });
+}
+
+/** Ends this browser's session after its account is deleted, without the sign-in redirect. */
+export function forgetDeletedSession(): void {
+  clearLocalSession();
+  setActiveOrgId(null);
+}
+
 // ─── Local email + password auth ───
 // Password registration is never open: the instance's FIRST account, or an invite.
 

@@ -22,6 +22,7 @@ import { claimLeads, latestClaim, parkedSteps } from './run-waits';
 import { RunsService } from './runs.service';
 
 const REAPED_STEP_ERROR = 'Step did not complete — the run was reaped.';
+const STRANDED_DECISION_ERROR = 'Decided, but the run could not resume to take the decision — run it again';
 const INTERRUPTED_RUN_ERROR =
   'The service restarted while this run was going, and nothing can resume it: it ran only inside the service (a dry run, or with DBOS off), its start was never saved to DBOS, or DBOS is off now. Run it again.';
 
@@ -379,11 +380,10 @@ async function reapLapsedRun(em: EntityManager, runId: string, seconds: number):
 }
 
 async function reapStrandedRun(em: EntityManager, runId: string, seconds: number): Promise<number> {
-  const [claim] = await rawQuery<{ claimed_by: string; claimed_at: Date; who: string }>(
+  const [claim] = await rawQuery<{ claimed_by: string; claimed_at: Date }>(
     em,
-    `SELECT s.claimed_by, s.claimed_at, COALESCE(u.name, u.email, 'someone') AS who
+    `SELECT s.claimed_by, s.claimed_at
        FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id AND r.status = 'waiting'
-       LEFT JOIN users u ON u.id = s.claimed_by
       WHERE s.run_id = $2 AND ${strandedClaim('s')}
       ORDER BY s.claimed_at DESC LIMIT 1`,
     [seconds, runId],
@@ -402,12 +402,7 @@ async function reapStrandedRun(em: EntityManager, runId: string, seconds: number
             decided_by = CASE WHEN decided_at > $3::timestamptz THEN decided_by ELSE $2::uuid END,
             decided_at = GREATEST(decided_at, $3::timestamptz)
       WHERE id = $1 AND status = 'waiting'`,
-    [
-      runId,
-      claim.claimed_by,
-      claim.claimed_at,
-      `Decided by ${claim.who}, but the run could not resume to take the decision — run it again`,
-    ],
+    [runId, claim.claimed_by, claim.claimed_at, STRANDED_DECISION_ERROR],
   );
 }
 

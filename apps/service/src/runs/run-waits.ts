@@ -4,6 +4,7 @@ import { DomainError } from '../common/domain-error';
 import { RuntimeRunStepEntity } from '../database/entities/runtime-run.entity';
 import { CLEAR_CLAIM, isParkedStep, PARKED_STEP, parkedStep } from '../runtime/run-recorder.service';
 import { isTimerWait } from '../runtime/timer-wait';
+import { shownEmailSql } from '../accounts/deleted-user';
 
 /** Someone who decided a wait. */
 export interface Decider {
@@ -62,7 +63,10 @@ export async function decidersOf(
     ),
   ];
   if (ids.length === 0) return new Map();
-  const rows = await em.query<Decider[]>(`SELECT id, name, email FROM users WHERE id = ANY($1)`, [ids]);
+  const rows = await em.query<Decider[]>(
+    `SELECT u.id, u.name, ${shownEmailSql('u')} AS email FROM users u WHERE u.id = ANY($1)`,
+    [ids],
+  );
   const found = new Map(rows.map((r) => [r.id, { id: r.id, name: r.name, email: r.email }]));
   return new Map(ids.map((id) => [id, found.get(id) ?? { id, name: null, email: null }]));
 }

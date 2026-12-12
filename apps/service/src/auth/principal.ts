@@ -11,8 +11,8 @@ type PrincipalBase = {
   activeOrgRole: OrgRole | null;
 };
 
-/** A signed-in human — full authority. */
-export type UserPrincipal = PrincipalBase & { kind: 'user' };
+/** A signed-in human — full authority; `signedInAt` is when their session was minted, null when it does not say. */
+export type UserPrincipal = PrincipalBase & { kind: 'user'; signedInAt: Date | null };
 
 /** A bearer credential (CI, script, MCP agent): same identity as its owner, less authority. `scopes: null` = legacy key. */
 export type ApiKeyPrincipal = PrincipalBase & {

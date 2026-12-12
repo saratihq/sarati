@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
@@ -13,6 +16,7 @@ import { AppModule } from '../app.module';
 import { trustProxies } from '../common/trust-proxies';
 import type { EnvConfig } from '../config/env.config';
 import { mintLocalSession } from '../testing/local-session';
+import { SDK_HOME } from './sdk-home';
 
 /**
  * The self-host capability contract, exercised over real HTTP against a real
@@ -48,6 +52,10 @@ function asCaller(req: request.Test): request.Test {
 beforeAll(async () => {
   serviceStub = createServer((req, res) => {
     void (async () => {
+      if (req.url === '/api/auth/me') {
+        res.writeHead((req.headers.authorization ?? '').startsWith('Bearer ') ? 200 : 401).end('{}');
+        return;
+      }
       if (req.url !== '/api/internal/platform-keys/anthropic') {
         res.writeHead(404).end();
         return;
@@ -108,9 +116,15 @@ const localToken = (
   } = {},
 ): Promise<string> => mintLocalSession(over.secret ?? SECRET, over.sub ?? 'user_selfhost_1', over);
 
+const sdkHome = mkdtempSync(join(tmpdir(), 'sarati-composer-'));
+afterAll(() => rmSync(sdkHome, { recursive: true, force: true }));
+
 async function boot(overrides: Record<string, string>): Promise<INestApplication> {
   process.env = { PATH: process.env.PATH, ...BASE_ENV, WORKFLOW_SERVICE_URL: serviceUrl, ...overrides };
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(SDK_HOME)
+    .useValue(sdkHome)
+    .compile();
   const app = moduleRef.createNestApplication();
   trustProxies(
     app,

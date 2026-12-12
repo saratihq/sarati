@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Client, Pool, type PoolClient } from 'pg';
 
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
+import { NO_SDK_HOME } from '../testing/transcripts';
 import { ThreadStore } from './thread-store';
 
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -117,7 +118,7 @@ describe('ThreadStore.rekey (e2e, throwaway Postgres database)', () => {
     const held = heldAfterDelete();
     const before = await deadlocks();
     try {
-      const rekeying = new ThreadStore(held.pool).rekey(scratch, workflowId);
+      const rekeying = new ThreadStore(held.pool, NO_SDK_HOME).rekey(scratch, workflowId);
       await held.arrived;
       const deleting = deleteWorkflow(workflowId);
       await lockWaiter();
@@ -136,7 +137,7 @@ describe('ThreadStore.rekey (e2e, throwaway Postgres database)', () => {
     const { workflowId, scratch } = await workflowWithThreads();
     await deleteWorkflow(workflowId);
 
-    await expect(new ThreadStore(pool).rekey(scratch, workflowId)).resolves.toBe(false);
+    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey(scratch, workflowId)).resolves.toBe(false);
 
     const thread = await db.query(`SELECT 1 FROM composer_threads WHERE id = $1`, [scratch]);
     expect(thread.rows).toEqual([]);
@@ -150,7 +151,7 @@ describe('ThreadStore.rekey (e2e, throwaway Postgres database)', () => {
     );
     await deleteWorkflow(gone);
 
-    await expect(new ThreadStore(pool).rekey(moved.rows[0]!.id, gone)).resolves.toBe(false);
+    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey(moved.rows[0]!.id, gone)).resolves.toBe(false);
 
     expect(await threadsOf(live)).toEqual([moved.rows[0]!.id]);
   });

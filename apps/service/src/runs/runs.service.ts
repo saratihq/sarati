@@ -87,6 +87,7 @@ import {
   unclaimWaits,
   waitFor,
 } from './run-waits';
+import { shownEmailSql } from '../accounts/deleted-user';
 
 /** ~2KB cap for the per-step `output_preview` the runs panel renders. */
 const OUTPUT_PREVIEW_CHARS = 2_048;
@@ -377,6 +378,7 @@ export class RunsService implements OnApplicationShutdown {
   private readonly dbosEnabled: boolean;
   /** In-process runs in flight, nested ones included: scoped run id → the step substrate `sendEvent` and `cancelRun` act on. */
   private readonly waiters = new Map<string, PassThroughDurableStep>();
+  private readonly settling = new Map<string, number>();
   /** Top-level in-process runs in flight, by scoped run id: what shutdown waits for. */
   private readonly inProcess = new Map<string, InProcessRun>();
   /** Admissions under way: shutdown waits for each before DBOS stops. */
@@ -575,6 +577,22 @@ export class RunsService implements OnApplicationShutdown {
 
   // The run's outcome as its caller is answered; on both rails the run's row decides whether a cancel landed.
   private async settle(
+    running: Promise<RunResult>,
+    scoped: string,
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<RunResult> {
+    this.settling.set(scoped, (this.settling.get(scoped) ?? 0) + 1);
+    try {
+      return await this.settleOnce(running, scoped, runId, signal);
+    } finally {
+      const left = (this.settling.get(scoped) ?? 1) - 1;
+      if (left > 0) this.settling.set(scoped, left);
+      else this.settling.delete(scoped);
+    }
+  }
+
+  private async settleOnce(
     running: Promise<RunResult>,
     scoped: string,
     runId: string,
@@ -1295,7 +1313,7 @@ export class RunsService implements OnApplicationShutdown {
     const rows: InboxRow[] = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.workflow_id, w.name AS workflow_name, s.step_key, s.node_id, s.waiting_topic,
               s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
-              r.user_id AS triggered_by, u.email AS triggered_by_email, u.name AS triggered_by_name
+              r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
          FROM runtime_run_steps s
          JOIN runtime_runs r ON r.id = s.run_id
          LEFT JOIN workflows w ON w.id = r.workflow_id
@@ -1466,6 +1484,18 @@ export class RunsService implements OnApplicationShutdown {
       );
     }
     return { runId, status: (await this.endRun(em, row.id, { cancel: true })).status ?? row.status };
+  }
+
+  /** Whether a caller here still awaits the run's outcome, which reads its rows and its DBOS record until it has it. */
+  isSettlingHere(scoped: string): boolean {
+    return this.settling.has(scoped);
+  }
+
+  /** Cancels a top-level run of an erased workspace through the one end a cancel takes; whether it ended it now. */
+  async cancelForErasure(scoped: string): Promise<boolean> {
+    const em = this.dataSource?.manager;
+    if (!em) return false;
+    return (await this.endRun(em, scoped, { cancel: true })).ended;
   }
 
   /** Whether this instance is running a top-level run, or can take it on: in process here, or a durable one DBOS will resume here. */
