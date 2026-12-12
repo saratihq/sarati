@@ -9,7 +9,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { fernetDecrypt, fernetEncrypt } from '../src/common/crypto/fernet';
 import { EventsService, type DomainEventInput } from '../src/events/events.service';
@@ -414,7 +414,7 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
       { id: personal[3]!, userId: rival, name: 'Rival' },
     );
     for (const userId of [owner, member, joiner, rival]) {
-      sessions.set(userId, (await mintSession(userId, SECRET_KEY)).token);
+      sessions.set(userId, await sessionFor(db, userId, SECRET_KEY));
     }
 
     composio = createServer((req, res) => {

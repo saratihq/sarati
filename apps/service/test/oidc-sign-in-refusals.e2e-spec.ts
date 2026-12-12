@@ -4,7 +4,7 @@ import { type INestApplication, Logger } from '@nestjs/common';
 import { generateKeyPair, UnsecuredJWT } from 'jose';
 import { Client } from 'pg';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { OidcRelyingParty } from '../src/auth/oidc/oidc-relying-party';
 import { HostileIdp } from './support/hostile-idp';
 import { bootService, freePort, THIS_SERVICE } from './support/service-process';
@@ -143,7 +143,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
     );
     return {
       id,
-      session: (await mintSession(id, SSO_SECRET_KEY, { method: 'oidc', idp: idp.issuer })).token,
+      session: await sessionFor(db, id, SSO_SECRET_KEY, { via: { method: 'oidc', idp: idp.issuer } }),
     };
   }
 
@@ -287,7 +287,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
       const cases: Array<[Record<string, unknown>, RegExp]> = [
         [
           { auth_time: nowSeconds() - 10 * 60 },
-          /signed the person in at .* before this connection began \(auth_time\)/,
+          /signed the person in at .* before Sarati asked it to sign them in again \(auth_time\)/,
         ],
         [{ auth_time: undefined }, /carries no auth_time, though max_age=0 asked for one/],
         [{ auth_time: String(nowSeconds()) }, /carries no auth_time, though max_age=0 asked for one/],
@@ -300,7 +300,8 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
           status: 401,
           code: 'oidc_reauthentication_required',
         });
-        expect(res.body.detail).toContain('sign in');
+        expect(res.body.detail).toContain('sign out at the provider, then try again');
+        expect(warned().at(-1)).toMatch(/^Single sign-on refused connecting an account: /);
         expect(warned().at(-1)).toMatch(reason);
       }
       const connected = await db.query(`SELECT 1 FROM user_identities WHERE user_id = $1`, [ann.id]);
@@ -310,6 +311,31 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
       idp.answerWith(claimsFor(fresh, { auth_time: nowSeconds() - 30 }));
       const linked = await finish(fresh, {}, '/api/auth/oidc/link/complete', ann.session);
       expect(linked.status).toBe(200);
+    });
+
+    it('refuses a confirmation whose ID token shows no fresh sign-in, naming the way that works: signing out of Sarati and in again', async () => {
+      const cal = await bareUser();
+      const subject = `sub-${randomUUID()}`;
+      await db.query(
+        `INSERT INTO user_identities (id, user_id, issuer, subject) VALUES (gen_random_uuid(), $1, $2, $3)`,
+        [cal.id, idp.issuer, subject],
+      );
+      const provedAt = async (): Promise<unknown> =>
+        (await db.query(`SELECT authenticated_at FROM auth_sessions WHERE user_id = $1`, [cal.id])).rows;
+      const before = await provedAt();
+      for (const over of [{ auth_time: undefined }, { auth_time: nowSeconds() - 10 * 60 }]) {
+        const flow = await begin('/api/auth/oidc/reverify/start', cal.session);
+        expect(flow.authorizeUrl.searchParams.get('max_age')).toBe('0');
+        idp.answerWith(claimsFor(flow, { sub: subject, ...over }));
+        const res = await finish(flow, {}, '/api/auth/oidc/reverify/complete', cal.session);
+        expect({ status: res.status, code: res.body.code }).toEqual({
+          status: 401,
+          code: 'oidc_reauthentication_required',
+        });
+        expect(res.body.detail).toContain('sign out of Sarati, sign in again, and try within 10 minutes');
+        expect(warned().at(-1)).toMatch(/^Single sign-on refused confirming it's you: /);
+      }
+      expect(await provedAt()).toEqual(before);
     });
 
     it('signs in without auth_time — only a link asks for one', async () => {

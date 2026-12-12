@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,6 +41,13 @@ let internalAuth: string[] = [];
 let forwardedFor: string[] = [];
 /** Whether the stub answers key reads as workflow-service does once a caller's limit is spent. */
 let rateLimited = false;
+/** Bearers the stub refuses as workflow-service refuses an ended session: well signed, no longer live. */
+let refused = new Set<string>();
+
+function refuseSession(res: ServerResponse): void {
+  res.writeHead(401, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ detail: 'Invalid token', code: 'token_rejected' }));
+}
 
 /** A signed-in caller — the composer answers about THEM, so every probe carries one. */
 let callerToken = '';
@@ -52,8 +59,10 @@ function asCaller(req: request.Test): request.Test {
 beforeAll(async () => {
   serviceStub = createServer((req, res) => {
     void (async () => {
+      const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
       if (req.url === '/api/auth/me') {
-        res.writeHead((req.headers.authorization ?? '').startsWith('Bearer ') ? 200 : 401).end('{}');
+        if (refused.has(bearer)) refuseSession(res);
+        else res.writeHead((req.headers.authorization ?? '').startsWith('Bearer ') ? 200 : 401).end('{}');
         return;
       }
       if (req.url !== '/api/internal/platform-keys/anthropic') {
@@ -75,6 +84,10 @@ beforeAll(async () => {
         res.writeHead(401).end();
         return;
       }
+      if (refused.has(bearer)) {
+        refuseSession(res);
+        return;
+      }
       try {
         // As workflow-service verifies it: minted for this purpose, and for the caller it rides beside.
         const { payload } = await jwtVerify(internal, new TextEncoder().encode(SECRET), {
@@ -82,7 +95,6 @@ beforeAll(async () => {
           audience: 'platform-keys:anthropic',
           algorithms: ['HS256'],
         });
-        const bearer = caller.slice('Bearer '.length);
         if (payload.sub !== createHash('sha256').update(bearer).digest('base64url'))
           throw new Error('unbound');
       } catch {
@@ -144,6 +156,7 @@ describe('composer availability', () => {
     internalAuth = [];
     forwardedFor = [];
     rateLimited = false;
+    refused = new Set();
     callerToken = await localToken();
   });
 
@@ -249,6 +262,7 @@ describe('composer availability', () => {
 
     it('hands the functional endpoints back to auth — 401, not 503', async () => {
       storedKey = 'sk-test';
+      refused.add(callerToken);
       app = await boot(CONFIGURED);
 
       await asCaller(request(app.getHttpServer()).post('/api/composer/stream'))
@@ -440,78 +454,32 @@ describe('composer availability', () => {
       expect(res.body.message).toContain('CLERK_ISSUER');
     });
 
-    it('refuses a session naming a sign-in method it does not know', async () => {
+    it('refuses a well-signed session the service no longer takes on every route, as unauthenticated, never as "no key"', async () => {
+      const ended = await localToken({ sub: 'user_signed_out' });
+      refused.add(ended);
       app = await boot(SELF_HOST);
 
-      await callToken(await localToken({ claims: { method: 'magic-link' } })).expect(401);
+      expect((await callToken(ended).expect(401)).body).toMatchObject({ message: 'Invalid token' });
+      await request(app.getHttpServer())
+        .post('/api/composer/stream')
+        .set('Authorization', `Bearer ${ended}`)
+        .send({ message: 'hi' })
+        .expect(401);
+      await callToken(await localToken()).expect(404);
     });
 
-    it('LOCAL_AUTH_ENABLED=false opts out even with the secret present', async () => {
-      storedKey = 'sk-test';
-      app = await boot({ ...SELF_HOST, LOCAL_AUTH_ENABLED: 'false' });
+    it('leaves which sign-in is on to the service — a session it takes passes whatever LOCAL_AUTH_ENABLED or OIDC_* say here', async () => {
+      app = await boot({
+        ...SELF_HOST,
+        LOCAL_AUTH_ENABLED: 'false',
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+      });
 
-      const res = await asCaller(request(app.getHttpServer()).get('/api/composer/status')).expect(200);
-
-      expect(res.body).toMatchObject({ status: 'disabled', reason: 'caller_auth_unconfigured' });
-    });
-  });
-
-  describe('single sign-on sessions (self-host with an identity provider)', () => {
-    const ISSUER = 'https://login.example.com/';
-    const SSO = { SECRET_KEY: SECRET, OIDC_ISSUER: ISSUER, OIDC_CLIENT_ID: 'sarati' };
-    const ssoSession = (idp = ISSUER): Promise<string> => localToken({ claims: { method: 'oidc', idp } });
-    const passwordSession = (): Promise<string> => localToken({ claims: { method: 'password' } });
-
-    beforeEach(() => {
-      storedKey = 'sk-test';
-    });
-
-    function callToken(token?: string): request.Test {
-      const req = request(app!.getHttpServer()).post('/api/composer/token');
-      if (token) req.set('Authorization', `Bearer ${token}`);
-      return req.send({ session_id: randomUUID() });
-    }
-
-    it('lets a single sign-on session through, and no password session — passwords default off', async () => {
-      app = await boot(SSO);
-
-      await asCaller(request(app.getHttpServer()).get('/api/composer/status')).expect(200);
-      await callToken(await ssoSession()).expect(404);
-      await callToken(await passwordSession()).expect(401);
-      await callToken(await localToken()).expect(401);
-    });
-
-    it('refuses a single sign-on session minted under another issuer, even a trailing slash apart', async () => {
-      app = await boot(SSO);
-
-      await callToken(await ssoSession('https://other.example.com/')).expect(401);
-      await callToken(await ssoSession('https://login.example.com')).expect(401);
-    });
-
-    it('refuses one signed with another secret', async () => {
-      app = await boot(SSO);
-
+      await asCaller(request(app.getHttpServer()).get('/api/composer/status')).expect(200, { status: 'ok' });
       await callToken(
-        await localToken({ secret: 'not-the-shared-secret', claims: { method: 'oidc', idp: ISSUER } }),
-      ).expect(401);
-    });
-
-    it('takes both kinds while LOCAL_AUTH_ENABLED=true keeps passwords beside it', async () => {
-      app = await boot({ ...SSO, LOCAL_AUTH_ENABLED: 'true' });
-
-      await callToken(await ssoSession()).expect(404);
-      await callToken(await passwordSession()).expect(404);
-    });
-
-    it('refuses single sign-on sessions once single sign-on is off, and names the variables when nothing is left', async () => {
-      app = await boot({ SECRET_KEY: SECRET, OIDC_ISSUER: ISSUER });
-      await callToken(await ssoSession()).expect(401);
-      await app.close();
-
-      app = await boot({ SECRET_KEY: SECRET, OIDC_ISSUER: ISSUER, LOCAL_AUTH_ENABLED: 'false' });
-      const res = await asCaller(request(app.getHttpServer()).get('/api/composer/status')).expect(200);
-      expect(res.body.reason).toBe('caller_auth_unconfigured');
-      expect(res.body.message).toContain('OIDC_CLIENT_ID');
+        await localToken({ claims: { method: 'oidc', idp: 'https://other.example.com/' } }),
+      ).expect(404);
     });
   });
 });

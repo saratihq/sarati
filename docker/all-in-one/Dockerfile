@@ -38,12 +38,13 @@ COPY --from=service /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-le
 COPY --from=service /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-link-sso
 COPY --from=service /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-delete-account
 COPY --from=service /usr/local/bin/sarati-test-mail /usr/local/bin/sarati-test-mail
+COPY --from=service /usr/local/bin/sarati-sign-out /usr/local/bin/sarati-sign-out
 
 COPY docker/all-in-one/Caddyfile /etc/caddy/Caddyfile
 COPY docker/all-in-one/supervisord.conf /etc/supervisord.conf
 COPY docker/all-in-one/boot.sh /usr/local/bin/boot.sh
 COPY docker/all-in-one/runtime-env.sh /usr/local/lib/sarati/runtime-env.sh
-RUN chmod +x /usr/local/bin/boot.sh /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-test-mail
+RUN chmod +x /usr/local/bin/boot.sh /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-test-mail /usr/local/bin/sarati-sign-out
 
 # Everything that must outlive the container: the database, and the keys that decrypt credentials.
 VOLUME /data

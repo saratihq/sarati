@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
+import { assertRecentlyVerified, recentlyVerified } from '../auth/reverification';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { ShutdownDeadline, settlesWithin } from '../common/shutdown-deadline';
@@ -29,8 +30,6 @@ import {
 } from './account-deletion.sql';
 import { DELETED_USER_NAME, placeholderEmail, placeholderEmailSql } from './deleted-user';
 
-/** A session older than this signs in again before it may delete its account. */
-export const REAUTH_AFTER_MS = 10 * 60_000;
 const SWEEP_EVERY_MS = 60_000;
 const STALLED_AFTER_MS = 24 * 60 * 60_000;
 const ENDED = `(${ENDED_RUN_STATUSES.map((s) => `'${s}'`).join(', ')})`;
@@ -104,18 +103,16 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     this.assertSession(principal);
     try {
       const plan = await judgeDeletion(sqlOver(this.dataSource.manager), principal.user.id, false);
-      return { ...plan, reauth_required: this.reauthRequired(principal) };
+      return { ...plan, reauth_required: !recentlyVerified(principal) };
     } catch (err) {
       throw this.refusal(err);
     }
   }
 
-  /** Mark the caller's account deleted, then start its finish; refused for a stale session, a wrong confirmation or any blocker. */
+  /** Mark the caller's account deleted, then start its finish; refused for a session not re-verified within 10 minutes, a wrong confirmation or any blocker. */
   async request(principal: Principal, confirmEmail: string): Promise<void> {
     this.assertSession(principal);
-    if (this.reauthRequired(principal)) {
-      throw new DomainError('Sign in again to delete your account.', 403, { code: 'reauth_required' });
-    }
+    assertRecentlyVerified(principal);
     const user = principal.user;
     if (confirmEmail.trim().toLowerCase() !== user.email.trim().toLowerCase()) {
       throw new DomainError('That is not the email of this account.', 400, {
@@ -533,6 +530,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               settings AS (DELETE FROM user_settings WHERE user_id = $1),
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
               identities AS (DELETE FROM user_identities WHERE user_id = $1),
+              sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
               oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
               oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
          SELECT 1`,
@@ -569,11 +567,6 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       orgId,
       DELETED_USER_NAME,
     ]);
-  }
-
-  private reauthRequired(principal: Principal): boolean {
-    if (principal.kind !== 'user' || !principal.signedInAt) return true;
-    return Date.now() - principal.signedInAt.getTime() > REAUTH_AFTER_MS;
   }
 
   private assertSession(principal: Principal): void {

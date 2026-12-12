@@ -1,19 +1,24 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ApiKeysSettings from "@/components/ApiKeysSettings";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listApiKeys: vi.fn(),
   createApiKey: vi.fn(),
   revokeApiKey: vi.fn(),
+  getLocalAuthStatus: vi.fn(),
+  authMe: vi.fn(),
+  reverifyPassword: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const listApiKeys = vi.mocked(api.listApiKeys);
 const createApiKey = vi.mocked(api.createApiKey);
+const reverifyPassword = vi.mocked(api.reverifyPassword);
 
 const GRANTABLE = ["workflow:read", "workflow:deploy", "org:manage"];
 
@@ -32,10 +37,15 @@ const key = (over: Partial<api.ApiKeySummary> = {}): api.ApiKeySummary => ({
 const createButton = () => screen.getByRole("button", { name: /Create key/ });
 
 beforeEach(() => {
+  writeLocalSession("a-sarati-session", new Date(Date.now() + 86_400_000).toISOString());
   listApiKeys.mockResolvedValue({ api_keys: [], grantable_scopes: GRANTABLE });
   createApiKey.mockResolvedValue({ id: "k9", name: "n", key: "ork_secret", prefix: "ork_secret", created_at: null });
 });
 
+
+afterEach(() => {
+  clearLocalSession();
+});
 describe("ApiKeysSettings", () => {
   it("offers the scopes the server grants, not a list of its own", async () => {
     listApiKeys.mockResolvedValue({ api_keys: [], grantable_scopes: ["workflow:read", "some:future:scope"] });
@@ -116,5 +126,57 @@ describe("ApiKeysSettings", () => {
 
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read workflows" })).not.toBeChecked());
     expect(createButton()).toBeDisabled();
+  });
+
+  it("confirms it's you in place when the last sign-in is stale, then creates the key it was asked for", async () => {
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false, email_delivery: false });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      sign_in: { password: true, sso: null },
+    });
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    reverifyPassword.mockResolvedValue();
+    render(<ApiKeysSettings />);
+    await screen.findByRole("checkbox", { name: "Read workflows" });
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+    await userEvent.click(createButton());
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await userEvent.type(await within(confirm).findByLabelText("Password"), "pw{Enter}");
+
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    expect(reverifyPassword).toHaveBeenCalledWith("pw");
+    expect(createApiKey.mock.calls).toEqual([
+      ["CI deploy", ["workflow:read"]],
+      ["CI deploy", ["workflow:read"]],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("tells a sign-in with no Sarati session here to sign in again, never offering a password it could not confirm with", async () => {
+    clearLocalSession();
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      sign_in: { password: true, sso: { connected: true, email: "me@example.com" } },
+    });
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    render(<ApiKeysSettings />);
+    await screen.findByRole("checkbox", { name: "Read workflows" });
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+    await userEvent.click(createButton());
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+
+    expect(
+      await within(confirm).findByText(
+        "This sign-in can't confirm it's you in place. Sign out, sign in again, and try within 10 minutes.",
+      ),
+    ).toBeInTheDocument();
+    expect(within(confirm).queryByLabelText("Password")).not.toBeInTheDocument();
+    expect(within(confirm).queryByRole("button", { name: "Use single sign-on" })).not.toBeInTheDocument();
+    expect(reverifyPassword).not.toHaveBeenCalled();
   });
 });

@@ -7,21 +7,21 @@ import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { UserEntity } from '../../database/entities/user.entity';
 import { OrgManagementService, type RedeemableInvite } from '../../orgs/org-management.service';
+import type { SessionMeta } from '../sessions/refresh-cookie';
+import { type IssuedSession, SessionStore } from '../sessions/session-store';
 import { AdmissionService } from './admission.service';
 import { MIN_PASSWORD_LENGTH, hashPassword, verifyPassword } from './password';
-import { mintSession, type SessionMethod } from './local-session';
 
 /** A password never verified against a real hash still costs time, so login cannot be an account oracle. */
 const DUMMY_HASH =
   'scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
-export interface SessionGrant {
-  token: string;
-  expires_at: string;
+/** A sign-in's answer: a new session's access token, and its refresh cookie the response sets. */
+export type SessionGrant = IssuedSession & {
   user: { id: string; email: string; name: string };
   /** The org an invite carried through sign-in just joined, so the client can open it. */
   joined_org_id?: string;
-}
+};
 
 /** The refusal for a sign-up the instance does not admit — one answer, whatever the reason. */
 export function signupClosed(): DomainError {
@@ -48,6 +48,7 @@ export class LocalAuthService {
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly orgManagement: OrgManagementService,
     private readonly admission: AdmissionService,
+    private readonly sessions: SessionStore,
   ) {}
 
   /** Whether this instance offers local login at all — the client asks before drawing a form. */
@@ -85,6 +86,7 @@ export class LocalAuthService {
     password: string;
     name?: string;
     inviteToken?: string;
+    meta: SessionMeta;
   }): Promise<SessionGrant> {
     this.assertEnabled();
     const email = normalizeEmail(input.email);
@@ -110,15 +112,14 @@ export class LocalAuthService {
       const joined = invite ? await this.orgManagement.redeemInvite(em, user.id, invite) : null;
       this.logger.log(`local account ${user.id} created`);
       return grantSession(
+        await this.sessions.create(em, user.id, { method: 'password' }, input.meta),
         user,
-        this.config.get('env', { infer: true }).secretKey,
-        { method: 'password' },
         joined,
       );
     });
   }
 
-  async login(email: string, password: string): Promise<SessionGrant> {
+  async login(email: string, password: string, meta: SessionMeta): Promise<SessionGrant> {
     this.assertEnabled();
     const user = await this.dataSource.manager
       .createQueryBuilder(UserEntity, 'u')
@@ -126,17 +127,16 @@ export class LocalAuthService {
       .getOne();
     // Hash even when the account is unknown, so the response time reveals nothing.
     const ok = await verifyPassword(password, user?.hashedPassword ?? DUMMY_HASH);
-    if (!user || !ok) {
+    const opened =
+      user && ok
+        ? await this.sessions.open(user.id, { method: 'password' }, meta, user.hashedPassword)
+        : null;
+    if (!user || !opened) {
       throw new DomainError('That email and password do not match an account.', 401, {
         code: 'invalid_credentials',
       });
     }
-    return grantSession(
-      user,
-      this.config.get('env', { infer: true }).secretKey,
-      { method: 'password' },
-      null,
-    );
+    return grantSession(opened, user, null);
   }
 
   /** Registration is never open: the FIRST account on an empty instance, or one an invite to its email admits, judged on the invite held under its locks. */
@@ -173,17 +173,14 @@ export class LocalAuthService {
   }
 }
 
-/** A fresh session for `user`, minted for the method they signed in with. */
-export async function grantSession(
+/** A sign-in's answer for `user` from the session it opened, and the org an invite it carried joined. */
+export function grantSession(
+  issued: IssuedSession,
   user: UserEntity,
-  secret: string,
-  via: SessionMethod,
   joined: { org_id: string } | null,
-): Promise<SessionGrant> {
-  const { token, expiresAt } = await mintSession(user.id, secret, via);
+): SessionGrant {
   return {
-    token,
-    expires_at: expiresAt,
+    ...issued,
     user: { id: user.id, email: user.email ?? '', name: user.name ?? '' },
     ...(joined ? { joined_org_id: joined.org_id } : {}),
   };

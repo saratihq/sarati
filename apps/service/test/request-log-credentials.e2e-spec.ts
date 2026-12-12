@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 
 import { Client } from 'pg';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { bootService, pinoLines, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -117,8 +117,8 @@ describe('the service log never prints a credential a request carried in its URL
        VALUES (gen_random_uuid(), $1, $2, 'owner', $3, $4, now())`,
       [owner, personalOwner, hash(ownerKey), ownerKey.slice(0, 12)],
     );
-    ownerSession = (await mintSession(owner, SECRET_KEY)).token;
-    joinerSession = (await mintSession(joiner, SECRET_KEY)).token;
+    ownerSession = await sessionFor(db, owner, SECRET_KEY);
+    joinerSession = await sessionFor(db, joiner, SECRET_KEY);
     service = await bootService({
       service: THIS_SERVICE,
       databaseUrl,

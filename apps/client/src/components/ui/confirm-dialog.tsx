@@ -25,6 +25,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string;
   /** Solid-danger confirm CTA. Implied when nameEcho is set. */
   destructive?: boolean;
+  /** Holds the confirm CTA off, e.g. while what it sends is still being typed or sent. */
+  confirmDisabled?: boolean;
   /** Optional third way out (e.g. "Save & leave"), rendered left of the CTA pair. */
   alt?: { label: string; onClick: () => void };
   /** Called with what was typed into the name echo ("" without one). */
@@ -50,6 +52,7 @@ function ConfirmDialogBody({
   confirmLabel = "Confirm",
   cancelLabel = "Cancel",
   destructive = false,
+  confirmDisabled = false,
   alt,
   onConfirm,
   onCancel,
@@ -85,15 +88,17 @@ function ConfirmDialogBody({
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
 
+  // Read as it first renders, before a field inside autofocuses itself.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+
   useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
-    // Name-echo input autofocuses itself; otherwise focus the confirm button.
-    if (!nameEcho) confirmRef.current?.focus();
-    return () => (returnFocusTo?.() ?? prev)?.focus?.();
-  }, [nameEcho, returnFocusTo]);
+    // A field inside (the name echo, or one passed as children) may have taken focus already.
+    if (!dialogRef.current?.contains(document.activeElement)) confirmRef.current?.focus();
+    return () => (returnFocusTo?.() ?? opener)?.focus?.();
+  }, [opener, returnFocusTo]);
 
   const isDestructive = destructive || Boolean(nameEcho);
-  const confirmBlocked = Boolean(nameEcho) && !echoMatches(echo);
+  const confirmBlocked = confirmDisabled || (Boolean(nameEcho) && !echoMatches(echo));
   const confirm = () => {
     if (!confirmBlocked) onConfirm(echo);
   };

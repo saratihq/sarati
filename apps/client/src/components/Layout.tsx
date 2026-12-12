@@ -8,6 +8,7 @@ import * as api from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
+import { toast } from "@/lib/toast";
 import { OrgMenuSection, CreateOrgModal } from "@/components/OrgSwitcher";
 import { SaratiLockup } from "@/components/SaratiLogo";
 import Dashboard from "@/components/Dashboard";
@@ -50,9 +51,12 @@ export default function Layout({ children }: LayoutProps) {
   }, [showUserMenu]);
 
   const handleLogout = async () => {
-    clearProfile();
-    // Ends whichever session this is (local or Clerk) and lands back on /login.
-    await api.signOut();
+    try {
+      await api.signOut();
+      clearProfile();
+    } catch (e) {
+      toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);
+    }
   };
 
   const userInitial = user?.name?.charAt(0)?.toUpperCase() || "U";

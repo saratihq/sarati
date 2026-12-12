@@ -31,6 +31,7 @@ export class ScopeEnforcer {
       this.logger.warn(`API-key request denied: ${req.method} ${loggedUrl(req.path)} declares no scope`);
       throw new ForbiddenException({
         detail: 'This endpoint is not available to API keys. Use a signed-in session.',
+        code: 'session_required',
       });
     }
 

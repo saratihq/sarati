@@ -144,8 +144,8 @@ Coming back keeps what they made: delete those environments, or empty those slot
 
 **Sign-in, going back to v0.2.26 or earlier.** Those versions have no single sign-on in the browser,
 and they turn email and password on unless `CLERK_ISSUER` is set or `LOCAL_AUTH_ENABLED=false`.
-While it is on there, a single sign-on session issued here keeps working until it expires, 12 hours
-after sign-in; while it is off, none does.
+While it is on there, a single sign-on session issued here keeps working until its 10-minute token
+lapses; while it is off, none does.
 After that, an account single sign-on made has no password, so it can't sign in there until an
 operator sets one with `sarati-set-password`. With `OIDC_ISSUER` set, those versions take an
 identity provider's token sent as `Authorization: Bearer` again, and an invite there admits any
@@ -164,10 +164,18 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
-**Going back to v0.2.30** undoes what [v0.2.31 changed](#v0231): invites are no longer emailed,
+**Going back to v0.2.30** undoes what [v0.2.31 changed](#v0231). Invites are no longer emailed,
 and the email settings are ignored. A `FRONTEND_URL` that is not an http(s) URL no longer stops the
 service. On one container, `/data/runtime.env` is written again with `DATABASE_URL` alone. The
 record of each invite emailed stays, unread, and counts again when you come back.
+A sign-in made here, even one
+signed out here, keeps working there until its 10-minute token lapses, then signs in again; there is
+no device list, no signing out another device, and the `auth_sessions` table stays, unread. An agent
+you gave only `SECRET_KEY` needs `OIDC_ISSUER` and `OIDC_CLIENT_ID` back before you go, and
+`LOCAL_AUTH_ENABLED` where it was set: without them the composer there refuses single sign-on
+sessions, and with Clerk on, password sessions too. Coming back, a sign-in made on v0.2.30 is refused
+once, as at the upgrade. A password changed there with `sarati-set-password` doesn't sign out the
+sessions made here, so after coming back run `sarati-sign-out` for that account.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -229,6 +237,30 @@ names — see [Email](/operate/configuration/#email). With neither set, nothing 
 
 Going back to v0.2.30 ignores the email settings: invites are made as before, and their links are
 the way to send them.
+
+#### Everyone signs in again once, and every sign-in is a session you can see and end
+
+After the upgrade, everyone signs in again once: the browser goes back to the sign-in screen,
+because a sign-in from an earlier version is refused. From then on each sign-in is a [session](/operate/users/#sessions) on its device
+that lasts 7 days and can be ended at any time.
+
+- **Where you're signed in:** **Settings** lists each device signed in to the account, and signs one
+  out, or every other. It is refused on its next request, the AI composer included.
+- **Confirming it's you:** signing another device out, deleting the account and creating an API key
+  ask for the password, or a fresh single sign-on, when the last sign-in was more than 10 minutes
+  ago, in place rather than by signing out.
+- **Signing out everywhere:** `sarati-set-password` now signs the account out on every device, and
+  `sarati-sign-out someone@example.com` does only that. See
+  [Signing someone out from the server](/operate/users/#signing-someone-out-from-the-server).
+- **A browser keeps a second cookie,** `sarati_refresh`, sent only to `/api/auth/session` and never
+  readable by the page. It renews the 10-minute token every request carries, and each renewal
+  replaces it; an old one used again, past 30 seconds' grace, ends its session. A reverse proxy in front of Sarati
+  passes it untouched.
+- **The first start adds the `auth_sessions` table** and a column on the table of single sign-on
+  attempts. Sessions are deleted a day after they end.
+- **The AI composer no longer reads `OIDC_ISSUER`, `OIDC_CLIENT_ID` or `LOCAL_AUTH_ENABLED`.** It
+  asks the service about each session instead, with `SECRET_KEY` alone, so a hand-rolled deployment
+  can drop them from the agent.
 
 ### v0.2.30
 

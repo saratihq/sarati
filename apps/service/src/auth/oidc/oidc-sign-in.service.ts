@@ -20,6 +20,9 @@ import { OrgsService } from '../../orgs/orgs.service';
 import { AdmissionService } from '../local/admission.service';
 import { cleanName, grantSession, normalizeEmail, type SessionGrant } from '../local/local-auth.service';
 import { verifyPassword } from '../local/password';
+import type { SessionMeta } from '../sessions/refresh-cookie';
+import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
+import { type IssuedSession, SessionStore } from '../sessions/session-store';
 import {
   type IdpClaims,
   type LoadedDiscovery,
@@ -54,10 +57,32 @@ interface ConsumedState {
   binding_hash: string;
   purpose: OidcFlowPurpose;
   user_id: string | null;
+  session_id: string | null;
   invite_token: string | null;
   created_at: Date;
   expires_at: Date;
 }
+
+/** Which flow an answer must belong to: its purpose, and the account and session a flow for a signed-in caller was started by. */
+interface FlowOwner {
+  purpose: OidcFlowPurpose;
+  userId: string | null;
+  sessionId: string | null;
+}
+
+const SIGN_OUT_AT_PROVIDER =
+  'Your identity provider did not ask you to sign in again — sign out at the provider, then try again.';
+
+/** What a flow that asked the provider to sign the person in again was doing, and what they are told when it did not. */
+const NOT_SIGNED_IN_AGAIN: Record<OidcFlowPurpose, { doing: string; detail: string }> = {
+  sign_in: { doing: 'signing in', detail: SIGN_OUT_AT_PROVIDER },
+  link: { doing: 'connecting an account', detail: SIGN_OUT_AT_PROVIDER },
+  reverify: {
+    doing: "confirming it's you",
+    detail:
+      "Your identity provider did not ask you to sign in again, so Sarati can't confirm it's you this way — sign out of Sarati, sign in again, and try within 10 minutes.",
+  },
+};
 
 function refusal(status: number, code: string, detail: string): DomainError {
   return new DomainError(detail, status, { code });
@@ -112,6 +137,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
     private readonly orgManagement: OrgManagementService,
     private readonly orgs: OrgsService,
     private readonly events: EventsService,
+    private readonly sessions: SessionStore,
   ) {}
 
   private get env(): EnvConfig {
@@ -137,20 +163,58 @@ export class OidcSignInService implements OnApplicationBootstrap {
   async start(input: { bindingHash: string; inviteToken?: string }): Promise<FlowStart> {
     this.assertEnabled();
     return this.begin({
-      purpose: 'sign_in',
-      userId: null,
+      owner: { purpose: 'sign_in', userId: null, sessionId: null },
       inviteToken: input.inviteToken?.trim() || null,
       bindingHash: input.bindingHash,
     });
   }
 
-  async complete(answer: FlowAnswer): Promise<SessionGrant> {
+  async complete(answer: FlowAnswer, meta: SessionMeta): Promise<SessionGrant> {
     this.assertEnabled();
-    const flow = await this.consume(answer, 'sign_in', null);
+    const flow = await this.consume(answer, { purpose: 'sign_in', userId: null, sessionId: null });
     const claims = await this.redeem(answer, flow);
     const email = this.admitted(claims);
     const { user, joined } = await this.enter(claims, email, flow.invite_token);
-    return grantSession(user, this.env.secretKey, { method: 'oidc', idp: this.env.oidcIssuer }, joined);
+    const opened = await this.sessions.open(user.id, { method: 'oidc', idp: this.env.oidcIssuer }, meta);
+    if (!opened) throw refusal(401, 'account_deleted', ACCOUNT_DELETED);
+    return grantSession(opened, user, joined);
+  }
+
+  /** Confirm the caller is still the holder of its session by signing in again at the provider it is connected to. */
+  async reverifyStart(principal: SessionPrincipal, bindingHash: string): Promise<FlowStart> {
+    this.assertEnabled();
+    if (!(await this.identityOf(this.dataSource.manager, principal.user.id))) {
+      throw refusal(404, 'oidc_not_linked', 'Single sign-on is not connected to this account.');
+    }
+    return this.begin({
+      owner: { purpose: 'reverify', userId: principal.user.id, sessionId: principal.sessionId },
+      inviteToken: null,
+      bindingHash,
+    });
+  }
+
+  /** Finish {@link reverifyStart}: the identity the provider answers with must be this account's, and the session is then stamped as just verified. */
+  async reverifyComplete(principal: SessionPrincipal, answer: FlowAnswer): Promise<IssuedSession> {
+    this.assertEnabled();
+    const flow = await this.consume(answer, {
+      purpose: 'reverify',
+      userId: principal.user.id,
+      sessionId: principal.sessionId,
+    });
+    const claims = await this.redeem(answer, flow);
+    const identity = await this.dataSource.manager.findOne(UserIdentityEntity, {
+      where: { issuer: this.env.oidcIssuer, subject: claims.subject },
+    });
+    if (identity?.userId !== principal.user.id) {
+      throw refusal(
+        403,
+        'oidc_identity_mismatch',
+        'That sign-in is not the one connected to this account — sign in at your provider as this account, then try again.',
+      );
+    }
+    const stamped = await this.sessions.stamp(principal.user.id, principal.sessionId);
+    if (!stamped) throw sessionEnded();
+    return stamped;
   }
 
   /** Connect the provider to an existing account: the caller's live session, plus its password when it has one. */
@@ -164,8 +228,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
     }
     if (await this.identityOf(this.dataSource.manager, user.id)) throw this.alreadyLinked();
     return this.begin({
-      purpose: 'link',
-      userId: user.id,
+      owner: { purpose: 'link', userId: user.id, sessionId: null },
       inviteToken: null,
       bindingHash: input.bindingHash,
     });
@@ -176,7 +239,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
     answer: FlowAnswer,
   ): Promise<{ connected: true; email: string | null }> {
     this.assertEnabled();
-    const flow = await this.consume(answer, 'link', user.id);
+    const flow = await this.consume(answer, { purpose: 'link', userId: user.id, sessionId: null });
     const claims = await this.redeem(answer, flow);
     const email = this.admitted(claims);
     const issuer = this.env.oidcIssuer;
@@ -227,8 +290,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
   }
 
   private async begin(flow: {
-    purpose: OidcFlowPurpose;
-    userId: string | null;
+    owner: FlowOwner;
     inviteToken: string | null;
     bindingHash: string;
   }): Promise<FlowStart> {
@@ -243,13 +305,14 @@ export class OidcSignInService implements OnApplicationBootstrap {
       nonce,
       codeVerifier,
       bindingHash: flow.bindingHash,
-      purpose: flow.purpose,
-      userId: flow.userId,
+      purpose: flow.owner.purpose,
+      userId: flow.owner.userId,
+      sessionId: flow.owner.sessionId,
       inviteToken: flow.inviteToken,
       createdAt: now(),
       expiresAt: new Date(Date.now() + STATE_TTL_MS),
     });
-    const reauthenticate = flow.purpose === 'link';
+    const reauthenticate = flow.owner.purpose !== 'sign_in';
     return {
       authorize_url: this.rp.authorizeUrl(discovery, { state, nonce, codeVerifier, reauthenticate }),
       state,
@@ -257,22 +320,19 @@ export class OidcSignInService implements OnApplicationBootstrap {
   }
 
   /** Spend the flow's state — single use, before any other check — and refuse it, indistinguishably, unless it is this flow's. */
-  private async consume(
-    answer: FlowAnswer,
-    purpose: OidcFlowPurpose,
-    userId: string | null,
-  ): Promise<ConsumedState> {
+  private async consume(answer: FlowAnswer, owner: FlowOwner): Promise<ConsumedState> {
     const [row] = await rawMutateReturning<ConsumedState>(
       this.dataSource.manager,
       `DELETE FROM oidc_login_states WHERE state_hash = $1
-       RETURNING nonce, code_verifier, binding_hash, purpose, user_id, invite_token, created_at, expires_at`,
+       RETURNING nonce, code_verifier, binding_hash, purpose, user_id, session_id, invite_token, created_at, expires_at`,
       [hashOf(answer.state, 'hex')],
     );
     const valid =
       row !== undefined &&
       new Date(row.expires_at).getTime() > Date.now() &&
-      row.purpose === purpose &&
-      row.user_id === userId &&
+      row.purpose === owner.purpose &&
+      row.user_id === owner.userId &&
+      row.session_id === owner.sessionId &&
       bindingMatches(answer.binding, row.binding_hash);
     if (!valid) throw stateInvalid();
     return row;
@@ -286,9 +346,9 @@ export class OidcSignInService implements OnApplicationBootstrap {
         code: answer.code,
         codeVerifier: flow.code_verifier,
         nonce: flow.nonce,
-        signedInSince: flow.purpose === 'link' ? new Date(flow.created_at) : undefined,
+        signedInSince: flow.purpose === 'sign_in' ? undefined : new Date(flow.created_at),
       });
-    });
+    }, flow.purpose);
   }
 
   private assertIssuer(discovery: LoadedDiscovery, iss: string | undefined): void {
@@ -308,7 +368,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
   }
 
   /** The relying party's failures as the codes the client acts on; the exact reason goes to the operator log only. */
-  private async viaProvider<T>(work: () => Promise<T>): Promise<T> {
+  private async viaProvider<T>(work: () => Promise<T>, purpose: OidcFlowPurpose = 'sign_in'): Promise<T> {
     try {
       return await work();
     } catch (err) {
@@ -317,12 +377,9 @@ export class OidcSignInService implements OnApplicationBootstrap {
         throw refusal(502, 'oidc_unavailable', 'The identity provider could not be reached — try again.');
       }
       if (err instanceof OidcStaleSignInError) {
-        this.logger.warn(`Single sign-on refused: ${err.message}`);
-        throw refusal(
-          401,
-          'oidc_reauthentication_required',
-          'Your identity provider did not ask you to sign in again, so single sign-on was not connected — sign out at the provider, then connect again.',
-        );
+        const stale = NOT_SIGNED_IN_AGAIN[purpose];
+        this.logger.warn(`Single sign-on refused ${stale.doing}: ${err.message}`);
+        throw refusal(401, 'oidc_reauthentication_required', stale.detail);
       }
       if (err instanceof OidcRejectedError) {
         this.logger.warn(`Single sign-on refused: ${err.message}`);

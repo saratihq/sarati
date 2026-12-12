@@ -59,6 +59,10 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The `--orchestr-*` CSS custom properties — the client's token names.
 - The `{{$account.*}}` reference and its field names (`email`, `handle`, `id`, `name`) — in every
   saved workflow that uses them.
+- The `sarati_refresh` cookie, its value format `<session id>.<secret>` and its path
+  `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
+- The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in
+  the database and its check constraints.
 - The run-limit metric names (`run.steps`, `run.loop_rounds`, `run.active_seconds`,
   `workspace.running_runs`, `workspace.unfinished_runs`) — what an `ee/` provider answers, the three
   `run.*` ones keys of every budgeted run's DBOS arguments and `runtime_runs.limits`; their operator

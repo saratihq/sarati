@@ -13,7 +13,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { PostgresQueryRunner } from 'typeorm/driver/postgres/PostgresQueryRunner';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
@@ -326,7 +326,7 @@ async function boot(pgBoss: boolean): Promise<void> {
     [userA],
   );
   await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Slot Fit' });
-  sessionA = (await mintSession(userA, SECRET_KEY)).token;
+  sessionA = await sessionFor(db, userA, SECRET_KEY);
 
   process.env.DATABASE_URL = e2eUrl;
   process.env.PGBOSS_ENABLED = String(pgBoss);

@@ -1,7 +1,8 @@
-import { ACCOUNT_DELETED, liveAccountSql } from '../accounts/deleted-user';
+import { ACCOUNT_DELETED } from '../accounts/deleted-user';
+import { writePassword } from '../auth/credentials';
 import { MIN_PASSWORD_LENGTH, hashPassword } from '../auth/local/password';
 import { sqlOverClient } from '../database/sql-port';
-import { accountByEmail, connectDatabase, fail, runCli } from './operator-cli';
+import { accountByEmail, connectDatabase, fail, inTransaction, runCli } from './operator-cli';
 import { promptHidden } from './prompt';
 
 /**
@@ -18,7 +19,8 @@ async function main(): Promise<void> {
 
   const db = await connectDatabase();
   try {
-    const user = await accountByEmail(sqlOverClient(db), email, { deleted: 'refuse' });
+    const sql = sqlOverClient(db);
+    const user = await accountByEmail(sql, email, { deleted: 'refuse' });
 
     const password = await promptHidden(`New password for ${email} (min ${MIN_PASSWORD_LENGTH} chars): `);
     if (password.length < MIN_PASSWORD_LENGTH) {
@@ -26,12 +28,10 @@ async function main(): Promise<void> {
     }
     if (password !== (await promptHidden('Repeat it: '))) fail('Those did not match.');
 
-    const updated = await db.query(
-      `UPDATE users u SET hashed_password = $1, updated_at = now() WHERE u.id = $2 AND ${liveAccountSql('u')}`,
-      [await hashPassword(password), user.id],
-    );
-    if (updated.rowCount === 0) fail(ACCOUNT_DELETED);
-    process.stdout.write(`\nPassword updated for ${email}. Existing sessions keep working.\n`);
+    const hashed = await hashPassword(password);
+    const written = await inTransaction(db, () => writePassword(sql, user.id, hashed, 'operator'));
+    if (!written) fail(ACCOUNT_DELETED);
+    process.stdout.write(`\nPassword updated for ${email}. Every session was signed out.\n`);
   } finally {
     await db.end();
   }

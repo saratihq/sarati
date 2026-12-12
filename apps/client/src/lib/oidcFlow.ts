@@ -3,11 +3,16 @@ import * as api from "@/api/client";
 
 const PENDING_KEY = "sarati:oidc-pending";
 
+/** Why a flow went to the identity provider: to sign in, to connect it to this account, or to confirm it's you. */
+export type OidcPurpose = "sign_in" | "link" | "reverify";
+
+const PURPOSES: readonly string[] = ["sign_in", "link", "reverify"] satisfies OidcPurpose[];
+
 /** What the tab that started a single sign-on flow remembers until the provider sends the person back. */
 export interface OidcPending {
   /** The per-tab secret: only its sha256 ever reaches the service before the callback. */
   binding: string;
-  purpose: "sign_in" | "link";
+  purpose: OidcPurpose;
   return_to: string;
   invite_token?: string;
   state?: string;
@@ -51,7 +56,8 @@ function isPending(value: unknown): value is OidcPending {
   const p = value as Partial<OidcPending> | null;
   return (
     typeof p?.binding === "string" &&
-    (p.purpose === "sign_in" || p.purpose === "link") &&
+    typeof p.purpose === "string" &&
+    PURPOSES.includes(p.purpose) &&
     typeof p.return_to === "string" &&
     (p.state === undefined || typeof p.state === "string") &&
     (p.invite_token === undefined || typeof p.invite_token === "string")
@@ -74,7 +80,8 @@ export function takePending(): OidcPending | null {
 export async function beginOidcFlow(
   flow:
     | { purpose: "sign_in"; returnTo: string; inviteToken?: string }
-    | { purpose: "link"; returnTo: string; currentPassword?: string },
+    | { purpose: "link"; returnTo: string; currentPassword?: string }
+    | { purpose: "reverify"; returnTo: string },
 ): Promise<void> {
   const binding = createBinding();
   const hash = await bindingHash(binding);
@@ -87,16 +94,24 @@ export async function beginOidcFlow(
   writePending(pending);
   let started: api.OidcFlowStart;
   try {
-    started =
-      flow.purpose === "sign_in"
-        ? await api.startOidcSignIn(hash, flow.inviteToken)
-        : await api.startOidcLink(hash, flow.currentPassword);
+    started = await startFlow(flow, hash);
   } catch (err) {
     takePending();
     throw err;
   }
   writePending({ ...pending, state: started.state });
   window.location.assign(started.authorize_url);
+}
+
+function startFlow(flow: Parameters<typeof beginOidcFlow>[0], hash: string): Promise<api.OidcFlowStart> {
+  switch (flow.purpose) {
+    case "sign_in":
+      return api.startOidcSignIn(hash, flow.inviteToken);
+    case "link":
+      return api.startOidcLink(hash, flow.currentPassword);
+    case "reverify":
+      return api.startOidcReverify(hash);
+  }
 }
 
 /** Busy state for a control that leaves for the provider: Back restores the page from the back-forward cache, so it clears then. */

@@ -7,16 +7,23 @@ import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
 import { ClerkVerifier } from './clerk.verifier';
-import { LocalSessionVerifier } from './local/local-session.verifier';
+import { AccountSessionsController } from './sessions/account-sessions.controller';
+import { AuthSweeper } from './sessions/auth-sweeper';
+import { SessionRefreshController } from './sessions/session-refresh.controller';
+import { SessionStore } from './sessions/session-store';
+import { LocalSessionVerifier } from './sessions/session.verifier';
+import { SessionsController } from './sessions/sessions.controller';
 import { TOKEN_VERIFIERS } from './token-verifier';
 import { UserProvisioningService } from './user-provisioning.service';
 
 @Module({
-  controllers: [AuthController],
+  controllers: [AuthController, SessionRefreshController, SessionsController, AccountSessionsController],
   providers: [
     AccountsService,
     ClerkVerifier,
     LocalSessionVerifier,
+    SessionStore,
+    AuthSweeper,
     ApiKeysService,
     ApiKeyVerifier,
     UserProvisioningService,
@@ -34,10 +41,11 @@ import { UserProvisioningService } from './user-provisioning.service';
       ],
     },
   ],
-  // ScopeEnforcer must stay exported — AuthGuard depends on it in every module that guards a controller.
+  // ScopeEnforcer and SessionStore must stay exported — AuthGuard depends on them in every module that guards a controller.
   exports: [
     AuthGuard,
     ScopeEnforcer,
+    SessionStore,
     UserProvisioningService,
     ApiKeysService,
     AccountsService,

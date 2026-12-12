@@ -13,7 +13,7 @@ import { DataSource } from 'typeorm';
 
 import { ComposioProvider } from '../src/connections/composio.provider';
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
@@ -687,7 +687,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
       [userA],
     );
     await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Retype' });
-    sessionA = (await mintSession(userA, SECRET_KEY)).token;
+    sessionA = await sessionFor(db, userA, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
