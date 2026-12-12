@@ -63,6 +63,13 @@ const SINGLE_DEFINITION = [
   { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
+  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, and who writes a password.
+  { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
+  { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
+  { symbol: 'mintAccess', definedIn: 'auth/sessions/access-token.ts' },
+  { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
+  { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
+  { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -430,6 +437,9 @@ function substrateBuilders(text: string): string[] {
   return found;
 }
 
+// SQL that reads or writes session rows, or the table name handed alone to a query builder's join.
+const SESSION_ROWS = /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?auth_sessions\b|^auth_sessions$/i;
+
 const RUN_HISTORY_DELETE =
   /\b(?:delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?public"?\.)?"?runtime_run(?:s|_steps)\b|\.(?:delete|remove|clear)\(\s*RuntimeRun(?:Step)?Entity\b|getRepository\(\s*RuntimeRun(?:Step)?Entity\b[^;]*\.(?:delete|remove|clear)\(/i;
 
@@ -513,6 +523,26 @@ describe('vault: one definition site per load-bearing question', () => {
       'options: loader: ts',
       'Language: type js',
       'tagged: ts',
+    ]);
+  });
+
+  /** Constitution #30: a session is accepted only through `SessionStore.liveUser`, which the guard alone calls, and only the session store, the sweep and the deletion read or write session rows. */
+  it('sessions are accepted only by liveUser', () => {
+    const callers = sources()
+      .filter((f) => f.rel !== 'auth/sessions/session-store.ts' && callsTo(f.text, 'liveUser') > 0)
+      .map((f) => f.rel);
+    expect(callers).toEqual(['auth/auth.guard.ts']);
+
+    const touching = sources()
+      .filter((f) => spelledStrings(f.text).some((text) => SESSION_ROWS.test(text)))
+      .map((f) => f.rel)
+      .sort();
+    expect(touching).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'auth/sessions/auth-sweeper.ts',
+      'auth/sessions/session-rows.ts',
+      'auth/sessions/session-store.ts',
     ]);
   });
 

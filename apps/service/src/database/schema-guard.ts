@@ -245,6 +245,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM runtime_runs WHERE status = 'error' AND error LIKE 'Decided by %, but the run could not resume to take the decision — run it again')",
   },
+  {
+    migration: '054_auth_sessions.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='auth_sessions' AND column_name='authenticated_at' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='oidc_login_states' AND column_name='session_id') AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='oidc_login_states_purpose_check' AND pg_get_constraintdef(oid) LIKE '%reverify%')",
+  },
 ];
 
 /**

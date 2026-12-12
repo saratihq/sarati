@@ -9,7 +9,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { RunsService } from '../src/runs/runs.service';
@@ -913,8 +913,8 @@ describe('a cancel landing mid-decision (e2e, isolated DB, DBOS off, local sessi
     process.env.CLERK_ISSUER = '';
     process.env.DBOS_ENABLED = 'false';
     process.env.SECRET_KEY = SECRET;
-    asOwner = (await mintSession(owner, SECRET)).token;
-    asApprover = (await mintSession(approver, SECRET)).token;
+    asOwner = await sessionFor(db, owner, SECRET);
+    asApprover = await sessionFor(db, approver, SECRET);
 
     // Per-route throttles (30 runs a minute) are not what this suite tests.
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })

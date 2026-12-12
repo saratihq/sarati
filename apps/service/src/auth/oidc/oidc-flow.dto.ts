@@ -15,6 +15,11 @@ export class OidcStartDto {
   invite_token?: string;
 }
 
+export class OidcReverifyStartDto {
+  @Matches(BASE64URL_32)
+  binding_hash!: string;
+}
+
 export class OidcLinkStartDto {
   @Matches(BASE64URL_32)
   binding_hash!: string;

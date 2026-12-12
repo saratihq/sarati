@@ -13,6 +13,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   completeOidcSignIn: vi.fn(),
   completeOidcLink: vi.fn(),
+  completeOidcReverify: vi.fn(),
   getLocalAuthStatus: vi.fn(),
 }));
 vi.mock("@/lib/oidcFlow", async (importOriginal) => ({
@@ -23,6 +24,7 @@ vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const completeOidcSignIn = vi.mocked(api.completeOidcSignIn);
 const completeOidcLink = vi.mocked(api.completeOidcLink);
+const completeOidcReverify = vi.mocked(api.completeOidcReverify);
 const getLocalAuthStatus = vi.mocked(api.getLocalAuthStatus);
 const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
 
@@ -33,7 +35,8 @@ let replaceState: ReturnType<typeof vi.spyOn>;
 
 const GRANT: api.LocalSessionGrant = {
   token: "t",
-  expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+  expires_at: new Date(Date.now() + 600_000).toISOString(),
+  session_expires_at: new Date(Date.now() + 3_600_000).toISOString(),
   user: { id: "u1", email: "a@example.com", name: "A" },
 };
 
@@ -67,6 +70,7 @@ beforeEach(() => {
   router.replace.mockReset();
   completeOidcSignIn.mockResolvedValue(GRANT);
   completeOidcLink.mockResolvedValue({ connected: true, email: "a@idp.example" });
+  completeOidcReverify.mockResolvedValue();
   getLocalAuthStatus.mockResolvedValue({ enabled: false, awaiting_bootstrap: false, oidc: true });
   beginOidcFlow.mockResolvedValue();
   api.setActiveOrgId(null);
@@ -128,6 +132,32 @@ describe("OidcCallback: finishing the flow this tab started", () => {
     expect(completeOidcLink).toHaveBeenCalledWith({ code: "c-1", state: "st-1", binding: "bind-1" });
     expect(completeOidcSignIn).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith("Single sign-on connected", "You can now sign in as a@idp.example.");
+  });
+
+  it("finishes confirming it's you on the reverify route and goes back to what was waiting on it", async () => {
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings?delete=1" }));
+    render(<OidcCallback />);
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings?delete=1"));
+    expect(completeOidcReverify).toHaveBeenCalledWith({ code: "c-1", state: "st-1", binding: "bind-1" });
+    expect(completeOidcSignIn).not.toHaveBeenCalled();
+    expect(completeOidcLink).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["oidc_identity_mismatch", /someone other than the account connected to Sarati/],
+    ["oidc_reauthentication_required", /refused/],
+    ["oidc_state_invalid", /expired, was already used/],
+  ])("sends a failed confirmation (%s) back to Settings, never to a sign-in", async (code, body) => {
+    completeOidcReverify.mockRejectedValue(new api.ApiError("refused", 403, code));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings" }));
+    render(<OidcCallback />);
+
+    expect(await screen.findByRole("heading", { name: "Couldn't confirm it's you" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(body);
+    await userEvent.click(screen.getByRole("button", { name: "Back to Settings" }));
+    expect(router.replace).toHaveBeenCalledWith("/settings");
+    expect(beginOidcFlow).not.toHaveBeenCalled();
   });
 });
 

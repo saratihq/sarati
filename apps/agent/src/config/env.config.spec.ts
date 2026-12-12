@@ -10,52 +10,26 @@ const BASE = { WORKFLOW_SERVICE_URL: 'http://localhost:8001' };
 
 const env = (raw: Record<string, string>): ReturnType<typeof validateEnv> => validateEnv({ ...BASE, ...raw });
 
-describe('local session auth derivation', () => {
-  it('is on by default, so a self-host gets it for free', () => {
-    expect(env({ SECRET_KEY: 's' }).localSessionSecret).toBe('s');
+describe('local sessions', () => {
+  it("are verified with SECRET_KEY whatever sign-in the service offers — whether one is live is the service's answer", () => {
+    const installs: Array<Record<string, string>> = [
+      { SECRET_KEY: 's' },
+      { SECRET_KEY: 's', CLERK_ISSUER: 'https://clerk.example' },
+      { SECRET_KEY: 's', OIDC_ISSUER: 'https://login.example.com/', OIDC_CLIENT_ID: 'sarati' },
+      { SECRET_KEY: 's', LOCAL_AUTH_ENABLED: 'false' },
+    ];
+    for (const raw of installs) {
+      const cfg = env(raw);
+      expect(cfg.serviceSharedSecret).toBe('s');
+      expect(cfg.callerAuthConfigured).toBe(true);
+    }
   });
 
-  it('is off when Clerk is configured — no second front door', () => {
-    expect(env({ SECRET_KEY: 's', CLERK_ISSUER: 'https://clerk.example' }).localSessionSecret).toBeNull();
-  });
-
-  it('LOCAL_AUTH_ENABLED overrides either way', () => {
-    const on = env({ SECRET_KEY: 's', CLERK_ISSUER: 'https://clerk.example', LOCAL_AUTH_ENABLED: 'true' });
-    expect(on.localSessionSecret).toBe('s');
-    expect(env({ SECRET_KEY: 's', LOCAL_AUTH_ENABLED: 'false' }).localSessionSecret).toBeNull();
-  });
-
-  it('needs the secret, not just the flag — a missing key is not a boot failure', () => {
-    expect(env({ LOCAL_AUTH_ENABLED: 'true' }).localSessionSecret).toBeNull();
-  });
-});
-
-describe('single sign-on sessions', () => {
-  const SSO = { SECRET_KEY: 's', OIDC_ISSUER: ' https://login.example.com/ ', OIDC_CLIENT_ID: 'sarati' };
-
-  it('accepts them from the issuer kept verbatim, and turns password sessions off — the service default', () => {
-    const cfg = env(SSO);
-    expect(cfg.oidcSessionIssuer).toBe('https://login.example.com/');
-    expect(cfg.passwordSessions).toBe(false);
-    expect(cfg.localSessionSecret).toBe('s');
-    expect(cfg.callerAuthConfigured).toBe(true);
-  });
-
-  it('keeps password sessions beside them when LOCAL_AUTH_ENABLED=true', () => {
-    expect(env({ ...SSO, LOCAL_AUTH_ENABLED: 'true' }).passwordSessions).toBe(true);
-  });
-
-  it('needs OIDC_CLIENT_ID as well as the issuer, as the service does', () => {
-    const cfg = env({ SECRET_KEY: 's', OIDC_ISSUER: 'https://login.example.com/' });
-    expect(cfg.oidcSessionIssuer).toBeNull();
-    expect(cfg.passwordSessions).toBe(true);
-    const off = env({
-      SECRET_KEY: 's',
-      OIDC_ISSUER: 'https://login.example.com/',
-      LOCAL_AUTH_ENABLED: 'false',
-    });
-    expect(off.localSessionSecret).toBeNull();
-    expect(off.callerAuthConfigured).toBe(false);
+  it('need the secret, not just a flag — a missing key is not a boot failure', () => {
+    expect(env({ LOCAL_AUTH_ENABLED: 'true' }).callerAuthConfigured).toBe(false);
+    expect(
+      env({ OIDC_ISSUER: 'https://login.example.com/', OIDC_CLIENT_ID: 'sarati' }).callerAuthConfigured,
+    ).toBe(false);
   });
 });
 
@@ -79,10 +53,8 @@ describe('callerAuthConfigured', () => {
 });
 
 describe('serviceSharedSecret', () => {
-  it('holds SECRET_KEY even where local sessions are off — it also authenticates the key read', () => {
-    const cfg = env({ SECRET_KEY: 's', LOCAL_AUTH_ENABLED: 'false' });
-    expect(cfg.localSessionSecret).toBeNull();
-    expect(cfg.serviceSharedSecret).toBe('s');
+  it('is SECRET_KEY trimmed', () => {
+    expect(env({ SECRET_KEY: ' s ' }).serviceSharedSecret).toBe('s');
   });
 
   it('is null when the stack shares no secret', () => {

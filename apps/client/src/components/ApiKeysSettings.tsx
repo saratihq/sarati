@@ -7,6 +7,7 @@ import type { ApiKeySummary, IssuedApiKey } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
+import { ReverifyDialog } from "./ReverifyDialog";
 import { formatDate } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { SaratiLoader } from "./SaratiLogo";
@@ -37,6 +38,7 @@ export default function ApiKeysSettings() {
   const [issued, setIssued] = useState<IssuedApiKey | null>(null); // the plaintext key, shown once
   const [copied, setCopied] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState<ApiKeySummary | null>(null);
+  const [reverifying, setReverifying] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -67,7 +69,8 @@ export default function ApiKeysSettings() {
       setCopied(false);
       await load();
     } catch (e) {
-      toast.error("Couldn't create key", e instanceof Error ? e.message : undefined);
+      if (e instanceof api.ApiError && e.code === "reauth_required") setReverifying(true);
+      else toast.error("Couldn't create key", e instanceof Error ? e.message : undefined);
     } finally {
       setCreating(false);
     }
@@ -262,6 +265,17 @@ export default function ApiKeysSettings() {
           setConfirmRevoke(null);
         }}
         onCancel={() => setConfirmRevoke(null)}
+      />
+
+      <ReverifyDialog
+        open={reverifying}
+        why="A new API key acts as you until it is revoked, so creating one needs you to confirm it's you."
+        returnTo="/settings"
+        onConfirmed={() => {
+          setReverifying(false);
+          void create();
+        }}
+        onCancel={() => setReverifying(false)}
       />
     </section>
   );

@@ -55,7 +55,10 @@ async function agentProcess(pool: Pool): Promise<{
       { provide: SDK_HOME, useValue: '/the-agents-own/composer' },
       {
         provide: PlatformKeysClient,
-        useValue: { readAnthropicKey: () => Promise.resolve({ key: 'sk-test', rateLimited: false }) },
+        useValue: {
+          readAnthropicKey: () =>
+            Promise.resolve({ key: 'sk-test', rateLimited: false, callerRefused: false }),
+        },
       },
     ],
   }).compile();

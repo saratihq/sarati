@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -9,11 +9,15 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listApiKeys: vi.fn(),
   createApiKey: vi.fn(),
   revokeApiKey: vi.fn(),
+  getLocalAuthStatus: vi.fn(),
+  authMe: vi.fn(),
+  reverifyPassword: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const listApiKeys = vi.mocked(api.listApiKeys);
 const createApiKey = vi.mocked(api.createApiKey);
+const reverifyPassword = vi.mocked(api.reverifyPassword);
 
 const GRANTABLE = ["workflow:read", "workflow:deploy", "org:manage"];
 
@@ -116,5 +120,31 @@ describe("ApiKeysSettings", () => {
 
     await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read workflows" })).not.toBeChecked());
     expect(createButton()).toBeDisabled();
+  });
+
+  it("confirms it's you in place when the last sign-in is stale, then creates the key it was asked for", async () => {
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      sign_in: { password: true, sso: null },
+    });
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    reverifyPassword.mockResolvedValue();
+    render(<ApiKeysSettings />);
+    await screen.findByRole("checkbox", { name: "Read workflows" });
+
+    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+    await userEvent.click(createButton());
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await userEvent.type(await within(confirm).findByLabelText("Password"), "pw{Enter}");
+
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    expect(reverifyPassword).toHaveBeenCalledWith("pw");
+    expect(createApiKey.mock.calls).toEqual([
+      ["CI deploy", ["workflow:read"]],
+      ["CI deploy", ["workflow:read"]],
+    ]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 });

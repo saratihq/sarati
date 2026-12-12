@@ -9,7 +9,7 @@ import { Client as PgClient } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { LIVE_RUNS_PER_HOUR } from '../src/mcp/live-run-consent.service';
 import { listenOnLoopback } from './support/listen';
@@ -372,7 +372,7 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
               (gen_random_uuid(),$2,$3,'theirs',$5,'ork_tw_bysta',$6,now())`,
       [spender, bystander, orgId, hash(first), hash(theirs), JSON.stringify(scopes)],
     );
-    const session = (await mintSession(spender, secretKey)).token;
+    const session = await sessionFor(db, spender, secretKey);
     const issued = await request(app.getHttpServer())
       .post('/api/api-keys')
       .set('Authorization', `Bearer ${session}`)

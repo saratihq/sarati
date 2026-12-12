@@ -10,7 +10,7 @@ import { Client as PgClient } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { fernetEncrypt } from '../src/common/crypto/fernet';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
@@ -231,8 +231,8 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     secretBefore = process.env.SECRET_KEY;
     process.env.SECRET_KEY = SECRET;
-    sessionA = (await mintSession(userA, SECRET)).token;
-    sessionB = (await mintSession(userB, SECRET)).token;
+    sessionA = await sessionFor(db, userA, SECRET);
+    sessionB = await sessionFor(db, userB, SECRET);
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });

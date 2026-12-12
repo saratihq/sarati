@@ -1,7 +1,9 @@
-import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Post, Req, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import type { Request } from 'express';
 
 import type { SessionGrant } from '../local/local-auth.service';
+import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { OidcCompleteDto, OidcStartDto } from './oidc-flow.dto';
 import { type FlowStart, OidcSignInService } from './oidc-sign-in.service';
 
@@ -19,8 +21,9 @@ export class OidcSignInController {
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @HttpCode(200)
+  @UseInterceptors(SessionCookieInterceptor)
   @Post('complete')
-  complete(@Body() body: OidcCompleteDto): Promise<SessionGrant> {
-    return this.sso.complete(body);
+  complete(@Req() req: Request, @Body() body: OidcCompleteDto): Promise<SessionGrant> {
+    return this.sso.complete(body, sessionMetaOf(req));
   }
 }

@@ -332,17 +332,90 @@ function sessionToken(claims: Record<string, unknown>): string {
   return `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 }
 
+const inTenMinutes = () => Math.floor(Date.now() / 1000) + 600;
+
 describe("signOut", () => {
   it("tells a single sign-on user the identity provider may still be signed in", async () => {
-    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "oidc" })}; Path=/`;
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "oidc", exp: inTenMinutes() })}; Path=/`;
     await signOut();
     expect(document.cookie).not.toContain(LOCAL_SESSION_COOKIE);
     expect(navigatedTo).toEqual(["/login?signed_out=1"]);
   });
 
-  it("sends a password user straight to /login", async () => {
-    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password" })}; Path=/`;
+  it("ends the session at the service first, with its cookie, then sends a password user to /login", async () => {
+    const fetchMock = mockFetch(new Response(null, { status: 204 }));
+    const token = sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() });
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${token}; Path=/`;
     await signOut();
+    expect(fetchMock.mock.calls).toEqual([
+      [
+        `${API}/auth/session/sign-out`,
+        { method: "POST", credentials: "include", headers: { Authorization: `Bearer ${token}` } },
+      ],
+    ]);
+    expect(navigatedTo).toEqual(["/login"]);
+  });
+
+  it("still forgets the session here when the service can't be reached", async () => {
+    mockFetch(new TypeError("Failed to fetch"));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() })}; Path=/`;
+    await signOut();
+    expect(document.cookie).not.toContain(LOCAL_SESSION_COOKIE);
+    expect(navigatedTo).toEqual(["/login"]);
+  });
+});
+
+describe("request: a lapsed access token", () => {
+  afterEach(() => {
+    document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
+  });
+
+  it("is renewed once through the refresh cookie and the request sent again with the new one", async () => {
+    const stale = sessionToken({ sub: "u1", exp: inTenMinutes() });
+    const fresh = sessionToken({ sub: "u1", exp: inTenMinutes() + 1 });
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${stale}; Path=/`;
+    const answers = [
+      jsonResponse(401, { detail: "Token expired", code: "token_expired" }),
+      jsonResponse(200, { token: fresh, expires_at: "x", session_expires_at: new Date(Date.now() + 86_400_000).toISOString() }),
+      jsonResponse(200, { ok: true }),
+    ];
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(answers.shift()!));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(request("/x")).resolves.toEqual({ ok: true });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${API}/x`, `${API}/auth/session/refresh`, `${API}/x`]);
+    expect(fetchMock.mock.calls[1][1]).toEqual({ method: "POST", credentials: "include" });
+    expect((fetchMock.mock.calls[2][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${fresh}`);
+    expect(navigatedTo).toEqual([]);
+  });
+
+  it("is renewed before it is sent when it lapses within two minutes", async () => {
+    const stale = sessionToken({ sub: "u1", exp: Math.floor(Date.now() / 1000) + 60 });
+    const fresh = sessionToken({ sub: "u1", exp: inTenMinutes() });
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${stale}; Path=/`;
+    const answers = [
+      jsonResponse(200, { token: fresh, expires_at: "x", session_expires_at: new Date(Date.now() + 86_400_000).toISOString() }),
+      jsonResponse(200, {}),
+    ];
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(answers.shift()!));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await request("/x");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${API}/auth/session/refresh`, `${API}/x`]);
+    expect((fetchMock.mock.calls[1][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${fresh}`);
+  });
+
+  it("signs out to /login when its session has ended", async () => {
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", exp: inTenMinutes() })}; Path=/`;
+    const answers = [
+      jsonResponse(401, { detail: "Token expired", code: "token_expired" }),
+      jsonResponse(401, { detail: "Your session has ended — sign in again.", code: "session_ended" }),
+    ];
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(answers.shift()!)));
+
+    await expect(request("/x")).rejects.toThrow("Token expired");
+    expect(document.cookie).not.toContain(LOCAL_SESSION_COOKIE);
     expect(navigatedTo).toEqual(["/login"]);
   });
 });
@@ -359,10 +432,18 @@ describe("single sign-on calls", () => {
     expect(document.cookie).toContain("live");
   });
 
-  it("stores the session a completed sign-in grants", async () => {
-    mockFetch(jsonResponse(200, { token: "tok-1", expires_at: new Date(Date.now() + 60_000).toISOString(), user: {} }));
+  it("stores the session a completed sign-in grants, and lets its answer set the refresh cookie", async () => {
+    const fetchMock = mockFetch(
+      jsonResponse(200, {
+        token: "tok-1",
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        session_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        user: {},
+      }),
+    );
     await completeOidcSignIn({ code: "c", state: "s", binding: "b" });
     expect(document.cookie).toContain(`${LOCAL_SESSION_COOKIE}=tok-1`);
+    expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
   });
 
   it("carries the invite token to /start only when there is one", async () => {

@@ -8,7 +8,7 @@ import request from 'supertest';
 import { EntityManager } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { NOT_RESUMABLE, RecoveryGuard } from '../src/dbos/recovery-guard';
 import { OrgManagementService } from '../src/orgs/org-management.service';
@@ -239,7 +239,7 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'org-less@e2e.local', 'No Org', now(), now())`,
       [orgless],
     );
-    orglessSession = (await mintSession(orgless, SECRET_KEY)).token;
+    orglessSession = await sessionFor(db, orgless, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';

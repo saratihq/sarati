@@ -14,11 +14,15 @@ export interface CallerContext {
   address?: string | null;
 }
 
-/** A key read: the key when there is one, and whether the service turned the caller away for asking too often. */
+/** A key read: the key when there is one, whether the service turned the caller away for asking too often, and whether it refused the caller's session itself. */
 export interface AnthropicKeyRead {
   key: string | null;
   rateLimited: boolean;
+  callerRefused: boolean;
 }
+
+/** The codes workflow-service's auth guard answers a session it will not take with — not this process's own credential. */
+const CALLER_REFUSALS = new Set(['token_rejected', 'token_expired', 'no_credentials']);
 
 /** Matches workflow-service's internal issuer; its own, so this token is never a user session. */
 const INTERNAL_ISSUER = 'orchestr:internal';
@@ -53,9 +57,10 @@ export class PlatformKeysClient {
     this.secret = env.serviceSharedSecret;
   }
 
-  /** This caller's Anthropic key — null when none is set or the service cannot be reached, apart from being rate-limited. */
+  /** This caller's Anthropic key — null when none is set or the service cannot be reached, apart from being rate-limited or refusing the caller. */
   async readAnthropicKey(caller: CallerContext): Promise<AnthropicKeyRead> {
-    if (!this.secret || !caller.token) return { key: null, rateLimited: false };
+    const none = { key: null, rateLimited: false, callerRefused: false };
+    if (!this.secret || !caller.token) return none;
     let res: Response;
     try {
       res = await fetch(`${this.base}/api/internal/platform-keys/anthropic`, {
@@ -69,17 +74,15 @@ export class PlatformKeysClient {
       });
     } catch {
       this.logger.warn('workflow-service is unreachable — the composer reports itself unavailable');
-      return { key: null, rateLimited: false };
+      return none;
     }
+    const body = (await res.json().catch(() => null)) as { api_key?: unknown; code?: unknown } | null;
     if (!res.ok) {
       this.logger.warn(`workflow-service refused the platform-key read (${res.status})`);
-      return { key: null, rateLimited: res.status === 429 };
+      const callerRefused = res.status === 401 && CALLER_REFUSALS.has(String(body?.code));
+      return { ...none, rateLimited: res.status === 429, callerRefused };
     }
-    const body = (await res.json().catch(() => null)) as { api_key?: unknown } | null;
-    return {
-      key: typeof body?.api_key === 'string' && body.api_key ? body.api_key : null,
-      rateLimited: false,
-    };
+    return { ...none, key: typeof body?.api_key === 'string' && body.api_key ? body.api_key : null };
   }
 
   // Bound to the caller it is sent beside, by digest, so a leaked one is no use with any other session.

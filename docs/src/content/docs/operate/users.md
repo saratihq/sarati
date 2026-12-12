@@ -114,9 +114,10 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
 - **Moving an instance over:** set the three `OIDC_*` values with `LOCAL_AUTH_ENABLED=true`, have
   everyone connect, then remove `LOCAL_AUTH_ENABLED`. Passwords then stop working, so every sign-in
   goes through the provider and its MFA.
-- **Sessions:** a sign-in lasts 12 hours. Removing someone at the provider stops their next sign-in,
-  not one already open. Signing out of Sarati leaves the provider signed in, and the sign-in screen
-  says so — on a shared computer, sign out there too.
+- **Sessions:** a sign-in lasts 7 days on its device (see [Sessions](#sessions)). Removing someone
+  at the provider stops their next sign-in, not one already open: end that with `sarati-sign-out`.
+  Signing out of Sarati leaves the provider signed in, and the sign-in screen says so — on a shared
+  computer, sign out there too.
 - **Offboarding:** removing someone at the provider does not touch what they already hold here. To
   end their access to an organization at once, remove them from it in Settings → Organization: that
   covers a session still open. Their [API keys](/agents/api-keys/) act only in their personal
@@ -234,6 +235,38 @@ member is what turns [protected branches](/version-control/branches/#protect-a-b
 gate rather than a formality. Working alone, you can approve your own, otherwise nothing could ever
 merge.
 
+## Sessions
+
+Each sign-in, by password or single sign-on, is a session on that device. It lasts 7 days from the
+sign-in and ends early when it is signed out; using Sarati keeps it going without signing in again,
+but never past the 7 days.
+
+**Settings → Where you're signed in** lists every device signed in to the account — its browser and
+system, its address, when it signed in and when it was last active, with **This device** marking the
+one in use. **Sign out** on a row ends that device's session, and **Sign out of all other devices**
+ends every one but this. The device signed out is refused on its next request, the AI composer
+included.
+
+### Confirming it's you
+
+Signing another device out, deleting the account and creating an [API key](/agents/api-keys/) ask
+the person to confirm it's them when their last sign-in was more than 10 minutes ago: by their
+password, or by signing in again at their identity provider when the account uses single sign-on.
+It happens in place, and the 10 minutes start again from there. An API key can't do any of these.
+
+### Signing someone out from the server
+
+An operator with shell access can end every session of an account at once — after removing someone
+at the identity provider, say, or when a device is lost:
+
+```bash
+cd sarati && docker compose exec sarati sarati-sign-out someone@example.com
+```
+
+It takes the account's email or id, says how many sessions it ended, and each device signs in again
+on its next request. Their API keys are not touched: revoke those in **Settings → API keys**, which
+only their owner sees.
+
 ## Passwords
 
 Passwords are at least 12 characters — length beats symbols. If someone is locked out, an operator
@@ -242,6 +275,8 @@ with shell access can reset one:
 ```bash
 cd sarati && docker compose exec sarati sarati-set-password someone@example.com
 ```
+
+Setting a password signs the account out everywhere: every device signs in again with the new one.
 
 On a five-container install the service is its own container, so it is `docker compose exec service`
 instead. Running it by hand without the installer, it is `docker exec -it sarati`.
@@ -254,8 +289,8 @@ With single sign-on on and passwords off, this is also the way in while the prov
 Anyone can delete their own account from **Settings → Delete account**. Before anything happens it
 shows what goes: their personal workspace's workflows and connections, each workspace where they are
 the only member, and each workspace they will leave, with who its workflows pass to. If their last
-sign-in was more than 10 minutes ago, they sign in again first. They then type their email to
-confirm. An API key cannot delete its account.
+sign-in was more than 10 minutes ago, they [confirm it's them](#confirming-its-you) first, in place.
+They then type their email to confirm. An API key cannot delete its account.
 
 Deleting is refused, naming each reason and changing nothing, while the account:
 
@@ -266,8 +301,8 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 - signs in through Clerk;
 - is the only account on the instance.
 
-From the moment they confirm, the account is refused everywhere: its sessions, its API keys (MCP
-included), its password and single sign-on. Its email is free for a new account at once. In the minute
+From the moment they confirm, the account is refused everywhere: every device it is signed in on,
+its API keys (MCP included), its password and single sign-on. Its email is free for a new account at once. In the minute
 after, the service:
 
 - deletes its workflows, runs and run history, connections (revoking their accounts at Composio),

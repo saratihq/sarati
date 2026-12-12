@@ -21,6 +21,19 @@ export async function connectDatabase(): Promise<Client> {
   return db;
 }
 
+/** Run `work` in one transaction on `db`, rolled back if it throws. */
+export async function inTransaction<T>(db: Client, work: () => Promise<T>): Promise<T> {
+  await db.query('BEGIN');
+  try {
+    const result = await work();
+    await db.query('COMMIT');
+    return result;
+  } catch (err) {
+    await db.query('ROLLBACK');
+    throw err;
+  }
+}
+
 /** Run an operator CLI's `main`, failing with the message of anything it throws. */
 export function runCli(main: () => Promise<void>): void {
   main().catch((err: unknown) => {

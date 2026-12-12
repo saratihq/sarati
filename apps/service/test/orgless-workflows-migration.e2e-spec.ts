@@ -8,7 +8,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import type request from 'supertest';
 
-import { mintSession } from '../src/auth/local/local-session';
+import { sessionFor } from './support/accounts';
 import { fernetEncrypt } from '../src/common/crypto/fernet';
 import { CANARIES } from '../src/database/schema-guard';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
@@ -343,7 +343,7 @@ describe('migration 050: a workflow made in no workspace moves into its owner’
     beforeAll(async () => {
       restoreEnv = snapshotEnv();
       app = await bootSsoApp(databaseUrl, { LOCAL_AUTH_ENABLED: 'true', DBOS_ENABLED: 'true' });
-      adaSession = (await mintSession(ada, SSO_SECRET_KEY)).token;
+      adaSession = await sessionFor(db, ada, SSO_SECRET_KEY);
     }, 60_000);
 
     afterAll(async () => {

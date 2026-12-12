@@ -17,6 +17,9 @@ const PUBLIC_CONTROLLERS = [
   // Single sign-on's start and completion are the same way in: rate-limited, and completing one
   // needs a live single-use state bound to the tab that started it.
   'auth/oidc/oidc-sign-in.controller.ts',
+  // A refresh is authenticated by its HttpOnly, SameSite=Strict cookie alone, answered only for this
+  // site's own origin, rate-limited, and a reused secret ends the session.
+  'auth/sessions/session-refresh.controller.ts',
   'health/health.controller.ts',
   // An invitee has no account yet on a self-hosted instance, so reading which org they were
   // invited to cannot require one; the token is the capability.

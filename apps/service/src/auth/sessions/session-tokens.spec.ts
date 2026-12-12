@@ -1,0 +1,157 @@
+import { randomUUID } from 'node:crypto';
+
+import { SignJWT, decodeJwt } from 'jose';
+
+import type { EnvConfig } from '../../config/env.config';
+import { InvalidTokenError, TokenExpiredError } from '../auth.errors';
+import { ACCESS_TTL_SECONDS } from '../limits';
+import { LOCAL_ISSUER, mintAccess, readAccess } from './access-token';
+import {
+  clearedRefreshCookieHeader,
+  newRefreshSecret,
+  parseRefreshCookie,
+  refreshCookieHeader,
+  refreshMatches,
+} from './refresh-cookie';
+import { sessionRefusal } from './session-method';
+import { LocalSessionVerifier } from './session.verifier';
+
+const SECRET = 'a-test-secret-that-is-long-enough';
+const IDP = 'https://idp.example.com/';
+const SID = randomUUID();
+
+const access = (over: Partial<Parameters<typeof mintAccess>[0]> = {}) =>
+  mintAccess(
+    { sessionId: SID, userId: 'user_1', via: { method: 'password' }, authenticatedAt: new Date(), ...over },
+    SECRET,
+  );
+
+async function signed(claims: Record<string, unknown>, lifetime = 600): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: 'HS256' })
+    .setIssuer(LOCAL_ISSUER)
+    .setSubject('user_1')
+    .setIssuedAt(now)
+    .setExpirationTime(now + lifetime)
+    .sign(new TextEncoder().encode(SECRET));
+}
+
+function verifierFor(env: { localAuthEnabled: boolean; oidcSignInEnabled?: boolean; oidcIssuer?: string }) {
+  const full = { oidcSignInEnabled: false, oidcIssuer: '', ...env, secretKey: SECRET };
+  return new LocalSessionVerifier({ get: () => full } as unknown as ConstructorParameters<
+    typeof LocalSessionVerifier
+  >[0]);
+}
+
+describe('access tokens', () => {
+  it('name their session, the account and the method, live ten minutes, and date iat by the last proof of identity', async () => {
+    const authenticatedAt = new Date(Date.now() - 5 * 60_000);
+    const minted = await access({ via: { method: 'oidc', idp: IDP }, authenticatedAt });
+    const claims = decodeJwt(minted.token);
+    expect(claims).toMatchObject({ iss: LOCAL_ISSUER, sub: 'user_1', sid: SID, method: 'oidc', idp: IDP });
+    expect(claims.iat).toBe(Math.floor(authenticatedAt.getTime() / 1000));
+    expect(claims.exp! - Math.floor(Date.now() / 1000)).toBeGreaterThan(ACCESS_TTL_SECONDS - 5);
+    expect(claims.exp! - Math.floor(Date.now() / 1000)).toBeLessThanOrEqual(ACCESS_TTL_SECONDS);
+    expect(await readAccess(minted.token, SECRET)).toEqual({
+      sessionId: SID,
+      userId: 'user_1',
+      via: { method: 'oidc', idp: IDP },
+    });
+  });
+
+  it('refuse a token that names no session, an unknown method, or single sign-on without its issuer', async () => {
+    expect(await readAccess(await signed({ method: 'password' }), SECRET)).toBeNull();
+    expect(await readAccess(await signed({ method: 'password', sid: 'not-an-id' }), SECRET)).toBeNull();
+    expect(await readAccess(await signed({ sid: SID }), SECRET)).toBeNull();
+    expect(await readAccess(await signed({ method: 'magic-link', sid: SID }), SECRET)).toBeNull();
+    expect(await readAccess(await signed({ method: 'oidc', sid: SID }), SECRET)).toBeNull();
+  });
+
+  it('are not ours under another secret, and report expiry rather than swallow it', async () => {
+    expect(await readAccess((await access()).token, 'a-completely-different-secret-value')).toBeNull();
+    await expect(readAccess(await signed({ method: 'password', sid: SID }, -60), SECRET)).rejects.toThrow();
+  });
+});
+
+describe('the local session verifier', () => {
+  it('turns expiry into TokenExpiredError, so the 401 says so', async () => {
+    await expect(
+      verifierFor({ localAuthEnabled: true }).verify(await signed({ method: 'password', sid: SID }, -60)),
+    ).rejects.toBeInstanceOf(TokenExpiredError);
+  });
+
+  it('hands the guard the session to look up, and refuses a method that is off', async () => {
+    const password = (await access()).token;
+    const sso = (await access({ via: { method: 'oidc', idp: IDP } })).token;
+    expect(await verifierFor({ localAuthEnabled: true }).verify(password)).toEqual({
+      userId: 'user_1',
+      sessionId: SID,
+    });
+    const ssoOnly = verifierFor({ localAuthEnabled: false, oidcSignInEnabled: true, oidcIssuer: IDP });
+    await expect(ssoOnly.verify(password)).rejects.toBeInstanceOf(InvalidTokenError);
+    await expect(ssoOnly.verify(sso)).resolves.toEqual({ userId: 'user_1', sessionId: SID });
+    await expect(verifierFor({ localAuthEnabled: true }).verify(sso)).rejects.toBeInstanceOf(
+      InvalidTokenError,
+    );
+  });
+
+  it('is inert when neither method is on', async () => {
+    await expect(verifierFor({ localAuthEnabled: false }).verify((await access()).token)).resolves.toBeNull();
+  });
+
+  it('accepts single sign-on only from the configured issuer, exactly', () => {
+    const open = { passwords: true, ssoIssuer: IDP };
+    expect(sessionRefusal({ method: 'oidc', idp: IDP }, open)).toBeNull();
+    expect(sessionRefusal({ method: 'oidc', idp: 'https://idp.example.com' }, open)).toMatch(/other/);
+    expect(sessionRefusal({ method: 'oidc', idp: IDP }, { passwords: true, ssoIssuer: null })).toMatch(/off/);
+  });
+});
+
+describe('the refresh cookie', () => {
+  const env = (frontendUrl: string) => ({ frontendUrl }) as EnvConfig;
+
+  it('is HttpOnly, SameSite=Strict, sent only to the session path, Secure behind https, and lives as long as its session', () => {
+    const expiresAt = new Date(Date.now() + 3_600_000);
+    expect(refreshCookieHeader({ value: `${SID}.s`, expiresAt }, env('http://localhost:3100'))).toMatch(
+      new RegExp(
+        `^sarati_refresh=${SID}\\.s; Path=/api/auth/session; Max-Age=(3599|3600); HttpOnly; SameSite=Strict$`,
+      ),
+    );
+    expect(refreshCookieHeader({ value: `${SID}.s`, expiresAt }, env('https://sarati.example'))).toMatch(
+      /; SameSite=Strict; Secure$/,
+    );
+    expect(clearedRefreshCookieHeader(env('https://sarati.example'))).toBe(
+      'sarati_refresh=; Path=/api/auth/session; Max-Age=0; HttpOnly; SameSite=Strict; Secure',
+    );
+  });
+
+  it('is read only in the shape this build sets, among the other cookies a browser sends', () => {
+    const { secret } = newRefreshSecret();
+    expect(parseRefreshCookie(`theme=dark; sarati_refresh=${SID}.${secret}; x=1`)).toEqual({
+      sessionId: SID,
+      secret,
+    });
+    for (const header of [
+      undefined,
+      '',
+      `sarati_refresh=${SID}`,
+      `sarati_refresh=not-an-id.${secret}`,
+      `sarati_refresh=${SID}.${secret}.extra`,
+      `sarati_refresh=${SID}.${secret.slice(1)}`,
+      `sarati_refresh=${SID}.${secret.slice(1)}!`,
+      `other_refresh=${SID}.${secret}`,
+    ]) {
+      expect(parseRefreshCookie(header)).toBeNull();
+    }
+  });
+
+  it('stores only a digest of its secret, and matches only that secret', () => {
+    const { secret, hash } = newRefreshSecret();
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(hash).not.toContain(secret);
+    expect(refreshMatches(secret, hash)).toBe(true);
+    expect(refreshMatches(newRefreshSecret().secret, hash)).toBe(false);
+    expect(refreshMatches(secret, null)).toBe(false);
+  });
+});

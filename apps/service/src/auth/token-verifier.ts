@@ -6,8 +6,8 @@ export interface VerifiedIdentity {
   userId?: string;
   /** Set only by the API-key verifier — its presence marks the caller as a key, not a session. */
   apiKey?: { scopes: string[] | null; orgId: string };
-  /** When a session's holder signed in, for a session that says. */
-  signedInAt?: Date | null;
+  /** The session row an access token names; the guard accepts it only while that row is live. */
+  sessionId?: string;
 }
 
 export interface TokenVerifier {

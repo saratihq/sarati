@@ -4,6 +4,7 @@ import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
+import { assertRecentlyVerified } from '../auth/reverification';
 import { GRANTABLE_SCOPES } from '../auth/scopes';
 import { ApiKeysService, type IssuedKey } from './api-keys.service';
 import { Scope } from '../auth/scope.decorator';
@@ -41,8 +42,11 @@ export class ApiKeysController {
   @Scope('key:manage')
   @Post()
   async create(@Req() req: Request, @Body() body: CreateKeyDto): Promise<IssuedKey> {
+    const principal = requirePrincipal(req);
+    // A key outlives every session, so a stolen access token must not be enough to mint one.
+    assertRecentlyVerified(principal);
     // The plaintext `key` is returned ONCE here and never again.
-    return this.apiKeys.issue(requirePrincipal(req).user.id, body.name, body.scopes ?? null);
+    return this.apiKeys.issue(principal.user.id, body.name, body.scopes ?? null);
   }
 
   @Scope('key:manage')

@@ -46,6 +46,14 @@ const OTHER_ACCOUNT =
   "Confirm your address at your identity provider, or sign in there with an account whose address it has confirmed, then try again.";
 
 const forLink = (failure: Failure): Failure => ({ ...failure, title: "Single sign-on wasn't connected", action: "settings" });
+const forReverify = (failure: Failure): Failure => ({ ...failure, title: "Couldn't confirm it's you", action: "settings" });
+
+/** How a failure reads for the flow it ended: one started from Settings goes back there. */
+function failureFor(purpose: OidcPending["purpose"] | undefined, failed: Failure): Failure {
+  if (failed === NOT_THIS_TAB) return failed;
+  if (purpose === "link") return forLink(failed);
+  return purpose === "reverify" ? forReverify(failed) : failed;
+}
 
 function providerFailure(error: string): Failure {
   return {
@@ -95,6 +103,14 @@ async function serviceFailure(err: unknown): Promise<Failure> {
       return { title: "This invite can't be matched to you", body: `${detail} ${OTHER_ACCOUNT}`, action: "login" };
     case "oidc_account_exists":
       return accountExists();
+    case "oidc_identity_mismatch":
+      return {
+        title: "Couldn't confirm it's you",
+        body: "Your identity provider signed you in as someone other than the account connected to Sarati. Sign in there as that account, then try again.",
+        action: "settings",
+      };
+    case "oidc_not_linked":
+      return { title: "Single sign-on isn't connected", body: detail, action: "settings" };
     default:
       return { title: "Sign-in didn't finish", body: detail, action: "restart" };
   }
@@ -126,14 +142,19 @@ async function finish(
 ): Promise<Failure | null> {
   const state = params.get("state");
   if (!flow?.state || flow.state !== state) return NOT_THIS_TAB;
-  const link = flow.purpose === "link";
   const code = params.get("code");
   const providerError = params.get("error");
   const iss = params.get("iss");
   if (providerError || !code) return providerFailure(providerError ?? "");
   try {
     const answer: api.OidcAnswer = { code, state, binding: flow.binding, ...(iss ? { iss } : {}) };
-    if (link) {
+    if (flow.purpose === "reverify") {
+      await api.completeOidcReverify(answer);
+      toast.success("Confirmed it's you", "You can carry on in Settings.");
+      navigate(safeReturnTo(flow.return_to));
+      return null;
+    }
+    if (flow.purpose === "link") {
       const { email } = await api.completeOidcLink(answer);
       toast.success("Single sign-on connected", email ? `You can now sign in as ${email}.` : undefined);
       navigate(safeReturnTo(flow.return_to));
@@ -169,10 +190,10 @@ export default function OidcCallback() {
     const params = new URLSearchParams(window.location.search);
     window.history.replaceState(null, "", window.location.pathname);
     flow.current = takePending();
-    const link = flow.current?.purpose === "link";
+    const purpose = flow.current?.purpose;
     void finish(flow.current, params, (path) => router.replace(path)).then((failed) => {
       if (!failed) return;
-      setFailure(link && failed !== NOT_THIS_TAB ? forLink(failed) : failed);
+      setFailure(failureFor(purpose, failed));
       setShown((n) => n + 1);
     });
   }, [router]);
