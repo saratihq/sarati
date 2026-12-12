@@ -200,6 +200,23 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.30
 
+#### Invites can be emailed
+
+Set `SMTP_HOST`, or `RESEND_API_KEY`, with `EMAIL_FROM`, and an invite is emailed to the address it
+names — see [Email](/operate/configuration/#email). With neither set, nothing changes: the link under
+**Settings → Organization** is how an invite arrives. Either way:
+
+- **The invite's answer carries `emailed`,** `true` once its email was handed to the provider.
+- **Its log lines name it by id.** `Invite <id> email failed: …` becomes
+  `Could not email invite <id>: <reason>`, carrying only the server's reply codes, and with no mail
+  set up a new invite logs `No email transport is configured, so invite <id> was not emailed`, no
+  longer naming its role or organization.
+- **On one container, `/data/runtime.env` also holds `FRONTEND_URL`,** so `sarati-test-mail` builds
+  its links from the address the instance is reached at.
+
+Going back to v0.2.29 ignores the email settings: invites are made as before, and their links are
+the way to send them.
+
 #### People can delete their own accounts
 
 **Settings → Delete account** deletes an account, and `sarati-delete-account` does it from the

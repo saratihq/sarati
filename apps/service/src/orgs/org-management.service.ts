@@ -5,6 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { INVITE_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { isIdShape, newId, now } from '../database/ids';
 import { OrgInviteEntity } from '../database/entities/org-invite.entity';
 import { UserEntity } from '../database/entities/user.entity';
@@ -27,6 +28,18 @@ import { OrgsService } from './orgs.service';
 import { shownEmailSql } from '../accounts/deleted-user';
 
 const INVITE_TTL_DAYS = 14;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+// Counted from the org's events, which a revoke leaves, so revoking an invite never frees a place for another.
+async function invitesMadeSince(em: EntityManager, orgId: string, since: Date): Promise<number> {
+  const [row] = await rawQuery<{ made: number }>(
+    em,
+    `SELECT count(*)::int AS made FROM domain_events
+      WHERE org_id = $1 AND type = 'org.member_invited' AND created_at > $2`,
+    [orgId, since],
+  );
+  return row?.made ?? 0;
+}
 
 const noOtherMembers = (): DomainError => new DomainError('The personal organization has no other members');
 const memberNotFound = (): DomainError => new DomainError('Member not found', 404);
@@ -48,6 +61,12 @@ export type ClaimedInvite = {
 
 /** A claimed invite judged redeemable: the only kind `redeemInvite` spends. */
 export type RedeemableInvite = Extract<ClaimedInvite, { redeemable: true }>;
+
+/** A new invite, and how many its org made in the 24 hours before it. */
+export interface CreatedInvite {
+  invite: OrgInviteEntity;
+  madeInLastDay: number;
+}
 
 export interface OrgSummary {
   id: string;
@@ -299,7 +318,7 @@ export class OrgManagementService {
       .getMany();
     return invites.map((i) => ({
       id: i.id,
-      // The token IS the delivery mechanism in OSS (no mailer), so it stays re-copyable — except an owner's to an admin.
+      // The link stays re-copyable whether or not it was emailed — except an owner invite's, to an admin.
       token: i.role === 'owner' && viewerRole !== 'owner' ? null : i.token,
       email: i.email,
       role: i.role,
@@ -313,11 +332,12 @@ export class OrgManagementService {
     actorId: string,
     emailRaw: string,
     role: AssignableOrgRole,
-  ): Promise<OrgInviteEntity> {
+  ): Promise<CreatedInvite> {
     if (org.isPersonal) throw noOtherMembers();
     const email = emailRaw.trim().toLowerCase();
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, org.id);
+      await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [INVITE_LOCK_SPACE, org.id]);
       const pending = await em
         .createQueryBuilder(OrgInviteEntity, 'i')
         .where('i.org_id = :orgId', { orgId: org.id })
@@ -326,6 +346,7 @@ export class OrgManagementService {
         .andWhere('i.expires_at > now()')
         .getOne();
       if (pending) throw new DomainError('An invite for this email is already pending', 409);
+      const madeInLastDay = await invitesMadeSince(em, org.id, new Date(Date.now() - DAY_MS));
 
       const invite = em.create(OrgInviteEntity, {
         id: newId(),
@@ -336,7 +357,7 @@ export class OrgManagementService {
         token: randomBytes(24).toString('hex'),
         createdBy: actorId,
         createdAt: now(),
-        expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * 24 * 60 * 60 * 1000),
+        expiresAt: new Date(Date.now() + INVITE_TTL_DAYS * DAY_MS),
         acceptedBy: null,
         acceptedAt: null,
       });
@@ -349,7 +370,7 @@ export class OrgManagementService {
         subjectId: invite.id,
         payload: { email, role },
       });
-      return invite;
+      return { invite, madeInLastDay };
     });
   }
 

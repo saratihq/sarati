@@ -35,7 +35,8 @@ COPY apps/service/docker/sarati-set-password /usr/local/bin/sarati-set-password
 COPY apps/service/docker/sarati-legacy-report /usr/local/bin/sarati-legacy-report
 COPY apps/service/docker/sarati-link-sso /usr/local/bin/sarati-link-sso
 COPY apps/service/docker/sarati-delete-account /usr/local/bin/sarati-delete-account
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account
+COPY apps/service/docker/sarati-test-mail /usr/local/bin/sarati-test-mail
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/sarati-set-password /usr/local/bin/sarati-legacy-report /usr/local/bin/sarati-link-sso /usr/local/bin/sarati-delete-account /usr/local/bin/sarati-test-mail
 
 # Secrets are generated on first boot and persisted here, so the volume must outlive the container.
 RUN mkdir -p /data && chown node:node /data

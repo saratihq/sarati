@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Building2, Check, ChevronRight, Copy, Crown, Layers, LogOut, Pencil, Trash2, X } from "lucide-react";
+import { AlertTriangle, Building2, Check, ChevronRight, Copy, Crown, Layers, LogOut, Pencil, Trash2, X } from "lucide-react";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs, activeOrgOf } from "@/store/useOrgs";
 import * as api from "@/api/client";
@@ -14,10 +14,11 @@ import { PageHeader } from "@/components/ui/page-header";
 import { toast } from "@/lib/toast";
 import { formatDate } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import { SaratiLoader } from "./SaratiLogo";
 
-// Settings for the ACTIVE organization — rename, members, invites. OSS ships no
-// mailer, so an invite is a copyable {origin}/join/{token} URL the inviter hands over.
+// Settings for the ACTIVE organization — rename, members, invites. An invite is a
+// {origin}/join/{token} URL: emailed when the instance sends mail, and always shown to share.
 
 const ROLE_TINT: Record<OrgRole, { bg: string; fg: string }> = {
   owner: { bg: "var(--orchestr-warning-tint)", fg: "var(--orchestr-warning)" },
@@ -59,6 +60,24 @@ async function copyLink(link: string) {
     // Clipboard can be blocked (non-secure context) — the link stays visible inline.
     toast.error("Couldn't copy automatically", "Select the link text and copy it manually.");
   }
+}
+
+function inviteButtonLabel(emailDelivery: boolean, inviting: boolean): string {
+  if (emailDelivery) return inviting ? "Sending..." : "Send invite";
+  return inviting ? "Creating..." : "Create invite";
+}
+
+interface InviteOutcome {
+  failed: boolean;
+  lead: string;
+  tail: string;
+}
+
+// What the card under the form says about the invite just made: emailed, not emailed though mail is on, or a link to share.
+function inviteOutcome(emailed: boolean, emailDelivery: boolean): InviteOutcome {
+  if (emailed) return { failed: false, lead: "Emailed to", tail: " — you can share this link too" };
+  if (emailDelivery) return { failed: true, lead: "Couldn't email", tail: " — share this link instead" };
+  return { failed: false, lead: "Invite for", tail: "" };
 }
 
 // A retry refused at once would otherwise flash the loader too briefly to see it ran.
@@ -235,9 +254,10 @@ function OrgManagement({
   const [inviteRole, setInviteRole] = useState<OrgRole>("member");
   const [inviting, setInviting] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState<OrgInvite | null>(null);
-  // The last created invite's link — with no mailer, this copy moment is the
-  // whole delivery mechanism.
-  const [createdLink, setCreatedLink] = useState<{ email: string; link: string } | null>(null);
+  // The last created invite's link, and whether it was emailed; unemailed, sharing it is how it arrives.
+  const [createdLink, setCreatedLink] = useState<{ email: string; link: string; emailed: boolean } | null>(null);
+  const emailDelivery = useLocalAuthStatus().status?.email_delivery === true;
+  const outcome = createdLink && inviteOutcome(createdLink.emailed, emailDelivery);
 
   const loadInvites = useCallback(async () => {
     if (!canManage) return;
@@ -264,8 +284,10 @@ function OrgManagement({
       const invite = await api.createOrgInvite(orgId, email, inviteRole);
       if (invite.token) {
         const link = joinLinkFor(invite.token);
-        setCreatedLink({ email, link });
-        await copyLink(link);
+        const emailed = invite.emailed === true;
+        setCreatedLink({ email, link, emailed });
+        if (emailed) toast.success("Invite emailed", `Sent to ${email}`);
+        else await copyLink(link);
       } else {
         // The create response is contracted to carry the token — say so loudly
         // if the service ever stops sending it.
@@ -535,23 +557,33 @@ function OrgManagement({
                 <option value="admin">admin</option>
               </select>
               <Button size="sm" onClick={sendInvite} disabled={inviting || !inviteEmail.trim()}>
-                {inviting ? "Creating..." : "Create invite"}
+                {inviteButtonLabel(emailDelivery, inviting)}
               </Button>
             </div>
             <p className="text-[11px] mt-2 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              Creating an invite gives you a link to share with your teammate. Only an account with that email can use it.
+              {emailDelivery
+                ? "We'll email your teammate an invite, and show you its link to share too. Only an account with that email can use it."
+                : "Creating an invite gives you a link to share with your teammate. Only an account with that email can use it."}
             </p>
 
-            {createdLink && (
+            {createdLink && outcome && (
               <div
                 className="mt-3 rounded-lg px-3 py-2.5 flex items-center gap-2"
-                style={{ background: "var(--orchestr-success-tint)", border: "1px solid var(--orchestr-line)" }}
+                style={{
+                  background: outcome.failed ? "var(--orchestr-warning-tint)" : "var(--orchestr-success-tint)",
+                  border: "1px solid var(--orchestr-line)",
+                }}
                 data-testid="invite-link"
               >
-                <Check size={13} className="shrink-0" style={{ color: "var(--orchestr-success)" }} />
+                {outcome.failed ? (
+                  <AlertTriangle size={13} className="shrink-0" style={{ color: "var(--orchestr-warning)" }} />
+                ) : (
+                  <Check size={13} className="shrink-0" style={{ color: "var(--orchestr-success)" }} />
+                )}
                 <div className="flex-1 min-w-0">
                   <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-                    Invite for <span style={{ color: "var(--orchestr-ink)" }}>{createdLink.email}</span>
+                    {outcome.lead} <span style={{ color: "var(--orchestr-ink)" }}>{createdLink.email}</span>
+                    {outcome.tail}
                   </p>
                   <p className="text-xs font-mono truncate m-0 mt-0.5" style={{ color: "var(--orchestr-ink)" }}>
                     {createdLink.link}

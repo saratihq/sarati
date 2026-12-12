@@ -719,6 +719,31 @@ signed the person in before the connection began means it reused a session: sign
 provider and connect again. One that says the ID token carries no `auth_time` means the provider
 does not support `max_age`; an operator connects the account with `sarati-link-sso` instead.
 
+## An invite says it couldn't be emailed
+
+The invite is made either way, and **Settings → Organization** shows its link to share. The service
+log says why it wasn't sent, naming the invite by its id:
+
+- **`Could not email invite <id>: MailUnavailable: Email could not be sent: the mail server refused SMTP_USERNAME and SMTP_PASSWORD (535 5.7.8)`**:
+  the login is wrong. Amazon SES wants its SMTP credentials, not your AWS access keys.
+- **`… the mail server did not answer in time — this host may block outbound SMTP`**: the port is
+  blocked on the way out. Use another port your provider offers, or `RESEND_API_KEY` — see
+  [Hosts that block outbound SMTP](/operate/configuration/#hosts-that-block-outbound-smtp).
+- **`… self-signed certificate` or `… unable to verify the first certificate`**: the mail server's
+  certificate isn't one this machine trusts. For a private authority, set `NODE_EXTRA_CA_CERTS`
+  ([how](/operate/configuration/#a-provider-behind-a-private-certificate-authority)).
+- **`… MailRecipientRefused: … the mail server refused the recipient (550 5.1.1)`**: there is no
+  mailbox at that address. Check its spelling, revoke the invite and invite the right one.
+- **`… MailThrottled: …`**: the provider asked to be tried later, usually at a sending limit.
+  Share the link meanwhile.
+- **`… Resend answered 401 …` or `… Resend answered 403 …`**: Resend refused the key, or the domain
+  in `EMAIL_FROM` isn't verified there yet.
+- **`Invite <id> was not emailed: organization <org id> has made 50 invites in the last 24 hours`**:
+  the organization reached its daily emails. Share the link.
+
+`sarati-test-mail you@example.com` sends a test message from the server and prints why it failed,
+the same way ([Testing it](/operate/configuration/#testing-it)).
+
 ## A setting is not taking effect
 
 ```bash
@@ -771,8 +796,8 @@ is left out: `Authorization`, `Cookie`, a webhook's secret header and an app's s
 Of a response's headers they print only `Content-Type`, `Content-Length`, `X-Request-ID` and
 `Retry-After`. The visitor's address, `remoteAddress`, is the one
 [`TRUST_PROXY_HOPS`](/operate/configuration/) counts back to, never `X-Forwarded-For` as written. A
-new account, and an invite whose email could not be sent, are logged by their id, never an email
-address.
+new account, and an invite whether or not its email could be sent, are logged by their id, never an
+email address.
 
 Docker checks Sarati's health every 10 seconds. The service and the agent log a check that passes only
 at `LOG_LEVEL=debug`, and one that fails at the default level, with its status. On one container, the

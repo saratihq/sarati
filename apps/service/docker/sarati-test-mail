@@ -1,0 +1,8 @@
+#!/bin/sh
+# Send a test message through the configured mail transport: docker exec sarati sarati-test-mail you@example.com
+# `docker exec` starts from the IMAGE environment, so the one-container image leaves the FRONTEND_URL it computed in /data/runtime.env.
+if [ -z "$FRONTEND_URL" ] && [ -f /data/runtime.env ]; then
+  . /data/runtime.env
+  export FRONTEND_URL
+fi
+exec node "${SARATI_SERVICE_DIR:-/app}/dist/scripts/test-mail.cli.js" "$@"

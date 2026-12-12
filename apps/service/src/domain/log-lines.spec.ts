@@ -3,13 +3,13 @@ import { join, relative } from 'node:path';
 
 import ts from 'typescript';
 
-/** VAULT CANARY (constitution row 29) — a log line never carries a person's address or Clerk subject, so a deleted account's survives in no log the instance writes. */
+/** VAULT CANARY (constitution row 29) — a log line never carries a person's address, a mail recipient, a Clerk subject or a second-factor or refresh secret, so a deleted account's survives in no log the instance writes. */
 const ROOTS: Array<[string, string]> = [
   ['service', join(__dirname, '..')],
   ['agent', join(__dirname, '..', '..', '..', 'agent', 'src')],
 ];
 const LOG_METHODS = new Set(['log', 'warn', 'error', 'debug', 'verbose', 'info', 'fatal']);
-const IDENTIFYING = /email|clerk|\bsub\b|subject/i;
+const IDENTIFYING = /email|clerk|\bsub\b|subject|recipient|\bto\b|totp|refresh/i;
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -72,8 +72,18 @@ describe('log lines carry no address or Clerk subject', () => {
       "    this.logger.log(\n      'linked ' + clerkUserId,\n    );",
       '    console.error(`account ${user.id} deleted`);',
       '  }',
+      '  g(message: { to: string; ref: string }, recipient: string) {',
+      '    this.logger.warn(`could not email ${message.to}`);',
+      "    this.logger.log('sent to ' + recipient);",
+      '    this.logger.log(`sent invite ${message.ref}`);',
+      '  }',
       '}',
     ].join('\n');
-    expect(identifyingLogLines('probe.ts', text)).toEqual(['probe.ts:4', 'probe.ts:6']);
+    expect(identifyingLogLines('probe.ts', text)).toEqual([
+      'probe.ts:4',
+      'probe.ts:6',
+      'probe.ts:11',
+      'probe.ts:12',
+    ]);
   });
 });
