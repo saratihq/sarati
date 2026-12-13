@@ -6,7 +6,7 @@ import { parseRecipient } from './recipient';
 import type { MailContent } from './templates/letter';
 
 /** What a message is for, which every log line about it names beside its row id. */
-export type MailPurpose = 'invite' | 'test';
+export type MailPurpose = 'invite' | 'test' | 'sign_up_code' | 'account_exists';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {
@@ -49,7 +49,7 @@ export class Mailer implements OnApplicationBootstrap {
     const transport = this.transport;
     if (!transport) {
       this.logger.log(
-        "No email transport is configured, so invites are not emailed — their link is in the organization's settings. Set SMTP_HOST or RESEND_API_KEY with EMAIL_FROM to send them.",
+        "No email transport is configured, so invites are not emailed — their link is in the organization's settings — and a sign-up is not asked to confirm its address. Set SMTP_HOST or RESEND_API_KEY with EMAIL_FROM to send them.",
       );
       return;
     }
@@ -78,7 +78,7 @@ export class Mailer implements OnApplicationBootstrap {
       const to = parseRecipient(envelope.to);
       if (!to) throw new MailRecipientRefused('the address is not one mail can be sent to');
       const trace = await this.transport.deliver({ ...envelope, ...compose(), to });
-      this.logger.log(`Emailed ${envelope.purpose} ${envelope.ref}`);
+      this.logger.log(`Emailed ${envelope.purpose} ${envelope.ref}: ${trace}`);
       return { sent: true, trace };
     } catch (err) {
       if (err instanceof MailError) {

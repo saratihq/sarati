@@ -175,7 +175,13 @@ you gave only `SECRET_KEY` needs `OIDC_ISSUER` and `OIDC_CLIENT_ID` back before 
 `LOCAL_AUTH_ENABLED` where it was set: without them the composer there refuses single sign-on
 sessions, and with Clerk on, password sessions too. Coming back, a sign-in made on v0.2.30 is refused
 once, as at the upgrade. A password changed there with `sarati-set-password` doesn't sign out the
-sessions made here, so after coming back run `sarati-sign-out` for that account.
+sessions made here, so after coming back run `sarati-sign-out` for that account. A sign-up waiting
+for its emailed code can't be finished there, which has no code step; signing up through the invite
+link again makes the account at once. The `email_challenges` table stays, unread, and a code
+sent before going back still works on coming back, within its 10 minutes. There, an address's two
+spellings, like `pat@bücher.example` and `pat@xn--bcher-kva.example`, are two addresses again, so a
+browser that sends the other one can't sign in, join or be invited under it; coming back, any
+address it kept another way is rewritten again, as at the upgrade.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -224,7 +230,8 @@ names — see [Email](/operate/configuration/#email). With neither set, nothing 
   organization, shared with the accounts their invites signed up. An account made before this
   version shares its 50 with no one, whoever invited it.
 - **An invite's log lines name it by id.** `Invite <id> email failed: …` becomes
-  `Could not email invite <id>: <reason>`, carrying only the server's reply codes, and with no mail
+  `Could not email invite <id>: <reason>`, carrying the server's reply codes, or its reply with every
+  address and secret taken out when it gave none, and with no mail
   set up a new invite logs `No email transport is configured, so invite <id> was not emailed`, no
   longer naming its role or organization.
 - **On one container, `/data/runtime.env` also holds `FRONTEND_URL`,** so the message
@@ -237,6 +244,44 @@ names — see [Email](/operate/configuration/#email). With neither set, nothing 
 
 Going back to v0.2.30 ignores the email settings: invites are made as before, and their links are
 the way to send them.
+
+#### A sign-up through an invite confirms its address with an emailed code
+
+With email set up, a password sign-up through an invite link makes no account until the person
+enters the 6-digit code emailed to the address they signed up with — see
+[Confirming the address](/operate/users/#confirming-the-address). Without email, it opens at once,
+as before, and the instance's first account never needs a code.
+
+- **The sign-up answers `202`** with `challenge_id`, `resend_after`, `expires_in` and
+  `resends_left`, and the account opens on `POST /api/auth/local/register/verify` with that id and
+  the code; `POST /api/auth/local/register/resend` sends a new one.
+- **An address that already has an account is answered the same,** and is emailed that it has one
+  instead of a code: the screen no longer says `email_taken` to anyone signing up there. Without
+  email it still does.
+- **A sign-up through an invite that wasn't emailed counts as its email** against the daily invite
+  emails above, the first time it is emailed; past them it answers `429` `too_many_codes` with
+  `Retry-After`, the same for an address that has an account.
+- **An address mail can't be sent to,** like one with accented letters before the `@` or no dot
+  after it, or one whose domain is written with invisible or look-alike characters, is refused as
+  `email_invalid`, with email set up or not — at a sign-up and now at an invite too.
+- **An address is one mailbox however its domain is written:** an account, a pending invite and an
+  address's code limits under `bücher.example` hold under `xn--bcher-kva.example` too, and a
+  single sign-on email whose domain is written with invisible or look-alike characters counts as
+  no usable email. Every address is kept as `pat@bücher.example`, its domain in Unicode — or in
+  ASCII, like `pat@xn--f9dt7l.example`, where its Unicode form keeps capital letters, as Cherokee
+  domains do — so signing in, an invite and `sarati-set-password` work under either spelling.
+- **The first start rewrites an address an earlier version kept another way,** like
+  `pat@xn--bcher-kva.example` or one with an invisible character in its domain, into that spelling,
+  for every account and invite. Where two accounts held one mailbox that way, the one already
+  spelled so, or else the older, keeps the address. The other keeps its workspaces but no longer
+  holds the address: it can't sign in with a password, an invite to the address goes to the one
+  that kept it, and the service logs its id, so you can
+  [delete it](/operate/users/#deleting-an-account) once nothing in it is needed.
+- **A refusal that leaves a sign-up nothing to try** — its last wrong code, an expired code or
+  sign-up, or its codes spent — carries `retry_after_s` when its address must wait for a new code.
+- **The first start adds the `email_challenges` table.** A sign-up's row is deleted a day after
+  the last code or try it could take, and deleting an account deletes every row naming it or its
+  address, under either spelling.
 
 #### Everyone signs in again once, and every sign-in is a session you can see and end
 

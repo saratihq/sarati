@@ -14,11 +14,12 @@ export interface MailContent {
   html: string;
 }
 
-/** What a message says: a heading, paragraphs, an optional button with its link, and small print. */
+/** What a message says: a heading, paragraphs, an optional code set apart, an optional button with its link, and small print. */
 export interface Letter {
   subject: string;
   heading: string;
   paragraphs: string[];
+  code?: string;
   action?: { label: string; url: string };
   note?: string;
 }
@@ -41,9 +42,12 @@ function escapeHtml(text: string): string {
 }
 
 function textBody(letter: Letter, footer: string): string {
+  const code = letter.code ? [letter.code] : [];
   const action = letter.action ? [`${letter.action.label}: ${letter.action.url}`] : [];
   const note = letter.note ? [letter.note] : [];
-  return [letter.heading, ...letter.paragraphs, ...action, ...note, `— ${footer}`].join('\n\n') + '\n';
+  return (
+    [letter.heading, ...letter.paragraphs, ...code, ...action, ...note, `— ${footer}`].join('\n\n') + '\n'
+  );
 }
 
 function htmlAction(action: Letter['action']): string {
@@ -53,6 +57,11 @@ function htmlAction(action: Letter['action']): string {
     `<p style="margin:24px 0 0;"><a href="${url}" style="display:inline-block;background:${BRAND};color:#ffffff;text-decoration:none;font-size:14px;font-weight:600;padding:10px 18px;border-radius:8px;">${escapeHtml(action.label)}</a></p>` +
     `<p style="margin:16px 0 0;font-size:12px;line-height:18px;color:${MUTED};">Or open this link: <a href="${url}" style="color:${BRAND};word-break:break-all;">${url}</a></p>`
   );
+}
+
+function htmlCode(code: string | undefined): string {
+  if (!code) return '';
+  return `<p style="margin:16px 0 0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:28px;line-height:36px;font-weight:600;letter-spacing:6px;">${escapeHtml(code)}</p>`;
 }
 
 function htmlBody(letter: Letter, footer: string): string {
@@ -71,6 +80,7 @@ function htmlBody(letter: Letter, footer: string): string {
     `<p style="margin:0 0 24px;font-size:15px;font-weight:700;">Sarati</p>`,
     `<h1 style="margin:0 0 16px;font-size:20px;line-height:28px;font-weight:600;">${escapeHtml(letter.heading)}</h1>`,
     paragraphs,
+    htmlCode(letter.code),
     htmlAction(letter.action),
     note,
     '</td></tr></table>',

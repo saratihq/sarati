@@ -34,6 +34,7 @@ function offer(enabled: boolean, oidc: boolean, links: Pick<api.LocalAuthStatus,
   statusHook.mockReturnValue({
     status: { enabled, awaiting_bootstrap: false, oidc, email_delivery: false, ...links },
     error: null,
+    retry: vi.fn(),
   });
 }
 
@@ -54,13 +55,14 @@ describe("JoinPage: an invitee with no session", () => {
     expect(beginOidcFlow).toHaveBeenCalledWith({ purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
   });
 
-  it("offers the email form as the alternative when passwords are on too", async () => {
+  it("offers single sign-on and the email form together when passwords are on too, and a way to sign in instead", async () => {
     offer(true, true);
     render(<JoinPage />);
 
-    await userEvent.click(await screen.findByRole("button", { name: "Create an account with email instead" }));
-    expect(screen.getByLabelText("Password")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toHaveAttribute("data-variant", "secondary");
     expect(screen.getByRole("button", { name: "Create account & join" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
   });
 
   it("keeps the email form alone when single sign-on is off", async () => {

@@ -40,21 +40,58 @@ export async function rootOfInvite(
   return maker ? admissionRootOf(em, maker) : null;
 }
 
-/** Why an invite in `orgId` by an account of `root` may not be emailed, or null while both have room; ask holding the org's and the root's invite locks. */
-export async function mailCapReached(em: EntityManager, orgId: string, root: string): Promise<string | null> {
-  const [row] = await rawQuery<{ by_org: number; by_root: number }>(
+/** A daily invite-email budget that is spent: why, and the seconds until it has room again. */
+export interface MailCap {
+  reason: string;
+  retryAfterS: number;
+}
+
+/** The budget refusing an email for an invite in `orgId` by an account of `root` (none when its root is unknown), or null while both have room; ask holding the org's and the root's invite locks. */
+export async function mailCapReached(
+  em: EntityManager,
+  orgId: string,
+  root: string | null,
+): Promise<MailCap | null> {
+  const since = new Date(Date.now() - DAY_MS);
+  const [row] = await rawQuery<{
+    by_org: number;
+    by_root: number;
+    org_frees: Date | null;
+    root_frees: Date | null;
+  }>(
     em,
     `SELECT count(*) FILTER (WHERE payload ->> 'org_id' = $1)::int AS by_org,
-            count(*) FILTER (WHERE payload ->> 'admission_root' = $2)::int AS by_root
+            count(*) FILTER (WHERE payload ->> 'admission_root' = $2)::int AS by_root,
+            (array_agg(created_at ORDER BY created_at DESC) FILTER (WHERE payload ->> 'org_id' = $1))[$5] AS org_frees,
+            (array_agg(created_at ORDER BY created_at DESC) FILTER (WHERE payload ->> 'admission_root' = $2))[$6] AS root_frees
        FROM domain_events
       WHERE type = $3 AND created_at > $4 AND (payload ->> 'org_id' = $1 OR payload ->> 'admission_root' = $2)`,
-    [orgId, root, INVITE_EMAILED_EVENT, new Date(Date.now() - DAY_MS)],
+    [
+      orgId,
+      root,
+      INVITE_EMAILED_EVENT,
+      since,
+      INVITES_MAILED_PER_ORG_PER_DAY,
+      INVITES_MAILED_PER_ROOT_PER_DAY,
+    ],
   );
+  const waitFrom = (frees: Date | null): number =>
+    Math.max(1, Math.ceil(((frees?.getTime() ?? 0) - since.getTime()) / 1000));
+  const spent: MailCap[] = [];
   if ((row?.by_org ?? 0) >= INVITES_MAILED_PER_ORG_PER_DAY) {
-    return `organization ${orgId} has had ${INVITES_MAILED_PER_ORG_PER_DAY} invites emailed in the last 24 hours`;
+    spent.push({
+      reason: `organization ${orgId} has had ${INVITES_MAILED_PER_ORG_PER_DAY} invites emailed in the last 24 hours`,
+      retryAfterS: waitFrom(row!.org_frees),
+    });
   }
   if ((row?.by_root ?? 0) >= INVITES_MAILED_PER_ROOT_PER_DAY) {
-    return `account ${root} and the accounts its invites signed up have had ${INVITES_MAILED_PER_ROOT_PER_DAY} invites emailed in the last 24 hours`;
+    spent.push({
+      reason: `account ${root} and the accounts its invites signed up have had ${INVITES_MAILED_PER_ROOT_PER_DAY} invites emailed in the last 24 hours`,
+      retryAfterS: waitFrom(row!.root_frees),
+    });
   }
-  return null;
+  const [first] = spent;
+  return first
+    ? { reason: first.reason, retryAfterS: Math.max(...spent.map((cap) => cap.retryAfterS)) }
+    : null;
 }

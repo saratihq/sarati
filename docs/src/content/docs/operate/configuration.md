@@ -268,8 +268,11 @@ key.
 ## Email
 
 With a mail transport set, an invite is emailed to the address it names, and its link still shows
-in **Settings → Organization** for you to share. Without one, nothing is emailed: copying that link
-is how an invite reaches someone. Set one transport in `.env` and run `docker compose up -d`:
+in **Settings → Organization** for you to share, and a password sign-up through an invite is
+confirmed by a code emailed to its address before the account is made
+([Confirming the address](/operate/users/#confirming-the-address)). Without one, nothing is emailed:
+copying that link is how an invite reaches someone, and the account is made as soon as the person
+signs up. Set one transport in `.env` and run `docker compose up -d`:
 
 ```bash
 # SMTP: your provider's relay. The port decides TLS — see below.
@@ -296,8 +299,11 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
 - **Each organization's invites are emailed 50 a day, and so are each person's, across every
   organization they invite into, shared with every account their invites signed up and every
   account those invites signed up in turn.** An invite counts once its email is sent or tried. Past
-  either, in any 24 hours, an invite is still made, and its link is the way to send it. Revoking an
-  invite, or deleting its organization or the account that sent it, doesn't give its place back.
+  either, in any 24 hours, an invite is still made, and its link is the way to send it. An invite
+  that wasn't emailed counts the first time someone signing up through its link is emailed a code,
+  or told their address already has an account; past either, that sign-up is told when to try again
+  and nothing is sent. Revoking an invite, or deleting its organization or the account that sent
+  it, doesn't give its place back.
 
 The service stops at boot, naming the variable and never its value, when `SMTP_PORT`,
 `SMTP_USERNAME` or `SMTP_PASSWORD` is set without `SMTP_HOST`; when only one of `SMTP_USERNAME`
@@ -345,13 +351,22 @@ provider, for the domain in `EMAIL_FROM`:
 ### What is sent and logged
 
 An invite email names the organization, the person who invited them and the role, links to
-`<SARATI_URL>/join/<token>`, and says when the invite expires. It loads no remote images and
-tracks nothing. Resend gets an `Idempotency-Key` of `invite:<invite id>`, so a request it sees twice
-sends the invite once.
+`<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up code email holds the
+6-digit code and how long it works. An address that already has an account is sent, instead of a
+code, an email saying so, with the ways that account signs in and a link to sign in. None of them
+loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
+or `sign_up_code:<challenge id>:<send>` and `account_exists:<challenge id>:<send>`, so a request it
+sees twice is sent once.
 
-The log names each message by its purpose and id — `Emailed invite <id>`, or
-`Could not email invite <id>: MailRecipientRefused: …` with the server's reply codes — never the
-address, the link or what the message said.
+A sign-up code or notice is sent once its sign-up is saved, and the answer never waits for it. When
+the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,
+and given up after the third try — the person asks for a new code from the screen.
+
+The log names each message by its purpose and id, and how the provider knows it — `Emailed invite
+<id>: the mail server answered "250 …", Message-ID <…>` or `Emailed sign_up_code <challenge id>:
+Resend id <…>`, to look up in the provider's logs, or `Could not email invite <id>:
+MailRecipientRefused: …` with the server's reply codes — never the address, the link, the code or
+what the message said.
 
 ### Testing it
 

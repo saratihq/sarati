@@ -45,7 +45,9 @@ import { ir, irNode, webhookDoc } from './support/golden-docs';
 import { bootLimitsApp, edgeOn, type LimitsApp, MOCK_USER_ID, until } from './support/limits-fixture';
 import { listenOnLoopback } from './support/listen';
 import { bootDeletionApp } from './support/deletion-harness';
+import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { insertPersonalOrgs } from './support/personal-org';
+import { CODE_SUBJECT, codeIn } from './support/sign-up';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -1911,5 +1913,79 @@ describe('invariant 30: every sign-in is a session the service can end', () => {
       .expect(401);
     await me(here.token).expect(200);
     expect(await composer(here.token)).toBe(404);
+  });
+});
+
+describe('invariant 31: an emailed code proves one mailbox once', () => {
+  const secret = 'invariants-email-codes-e2e-secret-key-for-hs256';
+  let app: INestApplication;
+  let db: Client;
+  let catcher: MailCatcher;
+
+  beforeAll(async () => {
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    catcher = await startMailCatcher();
+    process.env.DATABASE_URL = e2eUrl;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'false';
+    process.env.CLERK_ISSUER = '';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = secret;
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = String(catcher.port);
+    process.env.EMAIL_FROM = 'Sarati <no-reply@e2e.local>';
+    app = await bootDeletionApp([]);
+  }, 30_000);
+
+  afterAll(async () => {
+    await db.end();
+    await app.close();
+    await catcher.close();
+    for (const name of ['SMTP_HOST', 'SMTP_PORT', 'EMAIL_FROM']) delete process.env[name];
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 31: no account exists before its code is entered, each guess is counted before it is judged, and the code opens one account once', async () => {
+    const owner = await insertAccount(db, 'codes-owner', secret);
+    const http = () => request(app.getHttpServer());
+    const org = await http()
+      .post('/api/orgs')
+      .set('Authorization', `Bearer ${owner.session}`)
+      .send({ name: 'Codes' })
+      .expect(201);
+    const invite = await http()
+      .post(`/api/orgs/${org.body.id as string}/invites`)
+      .set('Authorization', `Bearer ${owner.session}`)
+      .send({ email: 'proven@e2e.local', role: 'member' })
+      .expect(201);
+    const pending = await http()
+      .post('/api/auth/local/register')
+      .send({
+        email: 'proven@e2e.local',
+        password: 'a-long-enough-passphrase',
+        invite_token: invite.body.token,
+      })
+      .expect(202);
+    const challenge = pending.body.challenge_id as string;
+    const accounts = async () =>
+      (await db.query(`SELECT 1 FROM users WHERE email = 'proven@e2e.local'`)).rows.length;
+    expect(await accounts()).toBe(0);
+
+    const code = codeIn(await catcher.to('proven@e2e.local', CODE_SUBJECT));
+    const verify = (guess: string) =>
+      http().post('/api/auth/local/register/verify').send({ challenge_id: challenge, code: guess });
+    await verify(code === '000000' ? '111111' : '000000').expect(400);
+    expect((await db.query(`SELECT attempts FROM email_challenges WHERE id = $1`, [challenge])).rows).toEqual(
+      [{ attempts: 1 }],
+    );
+    expect(await accounts()).toBe(0);
+
+    await verify(code).expect(201);
+    expect((await verify(code).expect(400)).body.code).toBe('code_expired');
+    expect(await accounts()).toBe(1);
   });
 });

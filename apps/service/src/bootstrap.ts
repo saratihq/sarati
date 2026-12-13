@@ -36,8 +36,8 @@ export function configureApp(app: INestApplication): EnvConfig {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Org-Id'],
-    // The export download: the browser client reads the filename + notes.
-    exposedHeaders: ['Content-Disposition'],
+    // The export's filename, and how long a refusal asks the browser client to wait.
+    exposedHeaders: ['Content-Disposition', 'Retry-After'],
   });
 
   // Must precede json(), which then skips the request because its body is already read.

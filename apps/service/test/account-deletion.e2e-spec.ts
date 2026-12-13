@@ -608,6 +608,40 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect(await columnsHolding(moved)).toEqual([]);
   });
 
+  it('1f: the address leaves the records under every spelling of its domain an earlier release recorded it in, and another mailbox spelled alike stays', async () => {
+    const p = await person('spelled');
+    const local = p.email.slice(0, p.email.indexOf('@'));
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [p.id, `${local}@bücher.example`]);
+    const team = await teamOrg(witness, 'Spelled apart');
+    const recorded = [
+      `${local}@bü\u00adcher.example`,
+      `${local.toUpperCase()}@XN--BCHER-KVA.example`,
+      `${local}@\uff42ücher.example`,
+    ];
+    const other = `${local}-other@bü\u00adcher.example`;
+    for (const [org, email] of [
+      ...recorded.map((email) => [team, email]),
+      [null, recorded[0]],
+      [team, other],
+    ]) {
+      await db.query(
+        `INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+         VALUES (gen_random_uuid(), $1, $2, 'org.invite_revoked', 'org_invite', gen_random_uuid()::text,
+                 json_build_object('email', $3::text, 'role', 'member'), now() - interval '1 day')`,
+        [org, witness.id, email],
+      );
+    }
+
+    await as(p, http().post('/api/account/deletion'))
+      .send({ confirm_email: `${local}@bücher.example` })
+      .expect(202);
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    for (const email of recorded) expect([email, await columnsHolding(email)]).toEqual([email, []]);
+    expect(await columnsHolding(other)).toEqual(['domain_events.payload']);
+  });
+
   it('1e: the address the person linked single sign-on at leaves the records, and an invite to it that expired goes, after their provider moved them to another', async () => {
     const p = await person('linked-moved');
     await db.query(
@@ -781,6 +815,33 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect(waited.out).toMatch(/is already being deleted\./);
     expect(waited.out).toMatch(/is deleted\./);
     expect(waited.code).toBe(0);
+  }, 120_000);
+
+  it('11c: sarati-delete-account finds an account marked before an upgrade under the spelling of its domain it kept, typed in another, and waits for it', async () => {
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      for (const [label, kept, typed] of [
+        ['cli-kept-idn', 'xn--bcher-kva.example', 'BÜCHER.example'],
+        ['cli-kept-cherokee', 'ꮳꮃꭹ.test', 'XN--F9DT7L.test'],
+      ] as const) {
+        const p = await person(label);
+        const local = p.email.slice(0, p.email.indexOf('@'));
+        await deletion().mark(p.id);
+        await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [p.id, `${local}@${kept}`]);
+        let resolved: () => void = () => undefined;
+        const read = new Promise<void>((resolve) => (resolved = resolve));
+        const waiting = cli([`${local}@${typed}`], '', (out) => {
+          if (out.includes('Waiting for the service')) resolved();
+        });
+        await Promise.race([read, waiting]);
+        await deletion().finish(p.id);
+        const waited = await waiting;
+        expect([typed, waited.code, waited.err]).toEqual([typed, 0, '']);
+        expect(waited.out).toMatch(/is already being deleted\.[\s\S]*is deleted\./);
+      }
+    } finally {
+      sweep.mockRestore();
+    }
   }, 120_000);
 
   it('9: a crash after the mark, and one partway through the finish, resume on the next boot and finish', async () => {

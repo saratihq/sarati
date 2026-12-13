@@ -12,7 +12,7 @@ import { promptHidden } from './prompt';
  *   pnpm auth:set-password owner@example.com
  */
 async function main(): Promise<void> {
-  const email = process.argv[2]?.trim().toLowerCase();
+  const email = process.argv[2]?.trim();
   if (!email) {
     fail('Usage: pnpm auth:set-password <email>');
   }
@@ -22,7 +22,9 @@ async function main(): Promise<void> {
     const sql = sqlOverClient(db);
     const user = await accountByEmail(sql, email, { deleted: 'refuse' });
 
-    const password = await promptHidden(`New password for ${email} (min ${MIN_PASSWORD_LENGTH} chars): `);
+    const password = await promptHidden(
+      `New password for ${user.email} (min ${MIN_PASSWORD_LENGTH} chars): `,
+    );
     if (password.length < MIN_PASSWORD_LENGTH) {
       fail(`Too short — use at least ${MIN_PASSWORD_LENGTH} characters.`);
     }
@@ -31,7 +33,7 @@ async function main(): Promise<void> {
     const hashed = await hashPassword(password);
     const written = await inTransaction(db, () => writePassword(sql, user.id, hashed, 'operator'));
     if (!written) fail(ACCOUNT_DELETED);
-    process.stdout.write(`\nPassword updated for ${email}. Every session was signed out.\n`);
+    process.stdout.write(`\nPassword updated for ${user.email}. Every session was signed out.\n`);
   } finally {
     await db.end();
   }

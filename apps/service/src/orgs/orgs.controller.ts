@@ -12,7 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { IsEmail, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -64,8 +64,8 @@ class TransferOwnershipDto {
 }
 
 class CreateInviteDto {
-  @IsEmail()
-  @MaxLength(320)
+  /** Checked by the service, which answers `email_invalid` for an address no sign-up could hold. */
+  @IsString()
   email!: string;
 
   @IsOptional()

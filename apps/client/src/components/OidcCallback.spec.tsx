@@ -283,7 +283,7 @@ describe("OidcCallback: the service refused", () => {
 
     expect(await screen.findByText(/If it has none, ask an operator to connect single sign-on to it/)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Sign in with password" }));
-    expect(router.replace).toHaveBeenCalledWith("/login?method=password&redirect_url=%2Fsettings");
+    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fsettings");
   });
 
   it("brings an invitee who signs in with their password back to the invite", async () => {
@@ -293,7 +293,7 @@ describe("OidcCallback: the service refused", () => {
     render(<OidcCallback />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Sign in with password" }));
-    expect(router.replace).toHaveBeenCalledWith("/login?method=password&redirect_url=%2Fjoin%2Finv-1");
+    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fjoin%2Finv-1");
   });
 
   it("names the operator for an existing account when passwords are off", async () => {

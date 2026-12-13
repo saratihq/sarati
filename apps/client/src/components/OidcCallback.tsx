@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
-import { AuthHeading, AuthShell } from "@/components/LocalAuthGate";
+import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
 import { beginOidcFlow, takePending, useLeavingState, type OidcPending } from "@/lib/oidcFlow";
@@ -203,7 +203,7 @@ export default function OidcCallback() {
     if (action === "login") return router.replace("/login");
     if (action === "password") {
       const next = flow.current?.invite_token ? flow.current.return_to : "/settings";
-      return router.replace(`/login?method=password&redirect_url=${encodeURIComponent(next)}`);
+      return router.replace(`/login?redirect_url=${encodeURIComponent(next)}`);
     }
     setRestarting(true);
     try {

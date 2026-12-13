@@ -151,14 +151,22 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code?: string;
   readonly body?: unknown;
-  constructor(message: string, status: number, code?: string, body?: unknown) {
+  /** The seconds the answer's `Retry-After` asks the caller to wait. */
+  readonly retryAfterS?: number;
+  constructor(message: string, status: number, code?: string, body?: unknown, retryAfterS?: number) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.body = body;
+    this.retryAfterS = retryAfterS;
   }
 }
+
+const retryAfterIn = (res: Response): number | undefined => {
+  const seconds = Number(res.headers.get("Retry-After") ?? Number.NaN);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
+};
 
 /**
  * A 401 answers "this request was not authenticated" — which is not the same as "your session is
@@ -260,6 +268,7 @@ export async function request<T>(
       res.status,
       code,
       body,
+      retryAfterIn(res),
     );
   }
   // Tolerate bodyless 2xx (204s): res.json() would reject on an empty body.
@@ -327,7 +336,7 @@ export function forgetDeletedSession(): void {
 }
 
 // ─── Local email + password auth ───
-// Password registration is never open: the instance's FIRST account, or an invite.
+// Password registration is never open: the instance's FIRST account, or an invite, proven by an emailed code when the instance sends mail.
 
 /** Mirrors the service's minimum, so the form can refuse a short password before submitting. */
 export const MIN_PASSWORD_LENGTH = 12;
@@ -339,7 +348,7 @@ export interface LocalAuthStatus {
   awaiting_bootstrap: boolean;
   /** This instance offers single sign-on through its own identity provider. */
   oidc: boolean;
-  /** This instance sends email, so an invite is emailed to the person it names. */
+  /** This instance sends email, so an invite is emailed to the person it names and a sign-up through one confirms its address with an emailed code. */
   email_delivery: boolean;
   /** The instance's terms of use, present only when it links one. */
   terms_url?: string;
@@ -376,19 +385,52 @@ export async function localLogin(email: string, password: string): Promise<Local
   );
 }
 
-/** Create an account — first-run bootstrap, or against an invite token. Persists the session. */
+/** A sign-up waiting for the 6-digit code emailed to its address — the same answer whether or not the address has an account. */
+export interface PendingSignUp {
+  challenge_id: string;
+  /** Seconds until the code may be sent again. */
+  resend_after: number;
+  /** Seconds the code just sent works for. */
+  expires_in: number;
+  /** How many more times it may be sent. */
+  resends_left: number;
+}
+
+export const isPendingSignUp = (answer: LocalSessionGrant | PendingSignUp): answer is PendingSignUp =>
+  "challenge_id" in answer;
+
+/** Create an account — first-run bootstrap, or against an invite token. Persists the session it opens; an instance that sends mail answers an invite sign-up with the code step instead. */
 export async function localRegister(body: {
   email: string;
   password: string;
   name?: string;
   invite_token?: string;
-}): Promise<LocalSessionGrant> {
+}): Promise<LocalSessionGrant | PendingSignUp> {
+  const answer = await request<LocalSessionGrant | PendingSignUp>(
+    "/auth/local/register",
+    { method: "POST", body: JSON.stringify(body) },
+    { redirectOn401: false },
+  );
+  return isPendingSignUp(answer) ? answer : persistGrant(answer);
+}
+
+/** Open the account a sign-up's emailed code proves. Persists the session. */
+export async function verifySignUp(challengeId: string, code: string): Promise<LocalSessionGrant> {
   return persistGrant(
     await request<LocalSessionGrant>(
-      "/auth/local/register",
-      { method: "POST", body: JSON.stringify(body) },
+      "/auth/local/register/verify",
+      { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code }) },
       { redirectOn401: false },
     ),
+  );
+}
+
+/** Email a sign-up's code again; the one before it stops working. */
+export async function resendSignUpCode(challengeId: string): Promise<PendingSignUp> {
+  return request(
+    "/auth/local/register/resend",
+    { method: "POST", body: JSON.stringify({ challenge_id: challengeId }) },
+    { redirectOn401: false },
   );
 }
 

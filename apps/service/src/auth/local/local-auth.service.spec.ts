@@ -2,7 +2,10 @@ import type { ConfigService } from '@nestjs/config';
 import type { DataSource } from 'typeorm';
 
 import { validateEnv, type EnvConfig } from '../../config/env.config';
+import type { MailDispatcher } from '../../mail/mail-dispatcher';
+import type { Mailer } from '../../mail/mailer';
 import type { OrgManagementService } from '../../orgs/org-management.service';
+import type { EmailChallenges } from '../email-challenges';
 import type { SessionStore } from '../sessions/session-store';
 import type { AdmissionService } from './admission.service';
 import { LocalAuthService } from './local-auth.service';
@@ -19,6 +22,9 @@ function linksFor(raw: Record<string, string>) {
     {} as OrgManagementService,
     {} as AdmissionService,
     {} as SessionStore,
+    {} as EmailChallenges,
+    {} as Mailer,
+    {} as MailDispatcher,
   ).signInLinks;
 }
 

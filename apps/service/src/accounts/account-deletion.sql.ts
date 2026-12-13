@@ -2,6 +2,7 @@ import { isClerkUserId } from '../auth/oidc/unconnected-accounts';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import type { Sql } from '../database/sql-port';
+import { mailboxOf } from '../mail/recipient';
 import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from '../orgs/leave-rules';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { DELETED_USER_NAME, placeholderEmailSql } from './deleted-user';
@@ -23,6 +24,7 @@ const byUser =
 export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'user_identities', column: 'user_id', held: byUser('user_identities') },
   { table: 'auth_sessions', column: 'user_id', held: byUser('auth_sessions') },
+  { table: 'email_challenges', column: 'user_id', held: byUser('email_challenges') },
   { table: 'oidc_login_states', column: 'user_id', held: byUser('oidc_login_states') },
   { table: 'oauth_states', column: 'user_id', held: byUser('oauth_states') },
   { table: 'api_keys', column: 'user_id', held: byUser('api_keys') },
@@ -304,13 +306,14 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
   await sql(
     `WITH identities AS (DELETE FROM user_identities WHERE user_id = $1 RETURNING email_at_link),
           sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
+          codes AS (DELETE FROM email_challenges WHERE user_id = $1 OR mailbox = $3),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
      UPDATE users SET deleted_at = now(), name = $2, email_verified = false, hashed_password = NULL,
             created_at = NULL, updated_at = now(),
             former_emails = ARRAY(SELECT DISTINCT lower(email_at_link) FROM identities WHERE email_at_link IS NOT NULL)
       WHERE id = $1 RETURNING id`,
-    [userId, DELETED_USER_NAME],
+    [userId, DELETED_USER_NAME, mailboxOf(plan.email)],
   );
   return plan;
 }

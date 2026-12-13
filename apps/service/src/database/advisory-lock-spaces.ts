@@ -14,3 +14,6 @@ export const INVITE_LOCK_SPACE = 7304;
 
 /** The invite root lock's space: one key per admission root, so the invites of the accounts sharing its daily emails, in every organization, are made in turn and each counts the emails granted before it. */
 export const INVITE_ROOT_LOCK_SPACE = 7305;
+
+/** The address code budget's space: one key per address, so its emailed codes are sent, and guessed, in turn and each counts the ones before it. */
+export const ADDRESS_CODE_LOCK_SPACE = 7306;

@@ -63,6 +63,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in
   the database and its check constraints.
+- The `email_challenges.purpose` values (`sign_up`, `password_reset`, `email_change`) — in the
+  database and its check constraint — and the HKDF info `sarati:email-code`, which keys every code
+  stored there; renaming it fails every code already sent.
 - The run-limit metric names (`run.steps`, `run.loop_rounds`, `run.active_seconds`,
   `workspace.running_runs`, `workspace.unfinished_runs`) — what an `ee/` provider answers, the three
   `run.*` ones keys of every budgeted run's DBOS arguments and `runtime_runs.limits`; their operator

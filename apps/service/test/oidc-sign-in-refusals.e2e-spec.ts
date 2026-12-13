@@ -633,11 +633,38 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
       flow = await begin();
       idp.answerWith(claimsFor(flow, { email: 'not an email' }));
       await refused(flow, 403, 'oidc_email_missing');
-      for (const email of ['a\u0000b@example.com', 'a\u001b[31mb@example.com', 'a\u202eb@example.com']) {
+      for (const email of [
+        'a\u0000b@example.com',
+        'a\u001b[31mb@example.com',
+        'a\u202eb@example.com',
+        'sam@\uff42ücher.test',
+        'sam@bü\u00adcher.test',
+        'sam@bücher.test.',
+        'sam@xn--bcher-kva.test.',
+        '"sam"@bücher.test',
+      ]) {
         flow = await begin();
         idp.answerWith(claimsFor(flow, { email }));
         await refused(flow, 403, 'oidc_email_missing');
       }
+    });
+
+    it('takes an address in the one spelling its mailbox is held under, so another spelling of its domain finds the account that holds it', async () => {
+      const local = `sam-${randomUUID().slice(0, 8)}`;
+      let flow = await begin();
+      idp.answerWith(claimsFor(flow, { email: `${local}@XN--BCHER-KVA.test` }));
+      const made = await finish(flow);
+      expect([made.status, made.body.user?.email]).toEqual([200, `${local}@bücher.test`]);
+
+      flow = await begin();
+      idp.answerWith(claimsFor(flow, { email: `${local}@bücher.test` }));
+      await refused(flow, 409, 'oidc_account_exists');
+
+      const lee = await bareUser();
+      await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [lee.id, `lee-${local}@bücher.test`]);
+      flow = await begin();
+      idp.answerWith(claimsFor(flow, { email: `lee-${local}@xn--bcher-kva.test` }));
+      await refused(flow, 409, 'oidc_account_exists');
     });
 
     it('keeps control and format characters, a direction override among them, out of a name the provider gives', async () => {
@@ -651,7 +678,10 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
     describe('with OIDC_ALLOWED_DOMAINS', () => {
       beforeAll(async () => {
         await app.close();
-        app = await bootSsoApp(databaseUrl, ssoEnv({ OIDC_ALLOWED_DOMAINS: 'example.com' }));
+        app = await bootSsoApp(
+          databaseUrl,
+          ssoEnv({ OIDC_ALLOWED_DOMAINS: 'example.com,xn--bcher-kva.test' }),
+        );
       }, 30_000);
 
       it('needs email_verified to be exactly true, naming the claim', async () => {
@@ -660,6 +690,15 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
           idp.answerWith(claimsFor(flow, { email_verified: verified }));
           const body = await refused(flow, 403, 'oidc_email_unverified');
           expect(body.detail).toContain('email_verified');
+        }
+      });
+
+      it('admits a listed domain in either spelling its provider writes it in', async () => {
+        for (const email of [`${randomUUID()}@bücher.test`, `${randomUUID()}@xn--bcher-kva.test`]) {
+          const flow = await begin();
+          idp.answerWith(claimsFor(flow, { email }));
+          const res = await finish(flow);
+          expect([res.status, res.body.user?.email]).toEqual([200, email.replace('xn--bcher-kva', 'bücher')]);
         }
       });
 

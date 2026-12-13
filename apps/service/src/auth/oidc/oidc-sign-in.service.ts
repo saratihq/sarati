@@ -15,10 +15,11 @@ import { UserIdentityEntity } from '../../database/entities/user-identity.entity
 import { UserEntity } from '../../database/entities/user.entity';
 import { rawMutate, rawMutateReturning, rawQuery } from '../../database/raw-query';
 import { EventsService } from '../../events/events.service';
+import { acceptedAddress, mailboxOf } from '../../mail/recipient';
 import { OrgManagementService } from '../../orgs/org-management.service';
 import { OrgsService } from '../../orgs/orgs.service';
 import { AdmissionService } from '../local/admission.service';
-import { cleanName, grantSession, normalizeEmail, type SessionGrant } from '../local/local-auth.service';
+import { cleanName, grantSession, type SessionGrant } from '../local/local-auth.service';
 import { verifyPassword } from '../local/password';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
@@ -35,7 +36,6 @@ import { UNCONNECTED_ACCOUNTS_SQL } from './unconnected-accounts';
 
 const STATE_TTL_MS = 10 * 60_000;
 const MAX_NAME_LENGTH = 80;
-const MAX_EMAIL_LENGTH = 255;
 
 /** What the browser needs to send the person to their identity provider. */
 export interface FlowStart {
@@ -106,9 +106,12 @@ function bindingMatches(binding: string, bindingHash: string): boolean {
 }
 
 function usableEmail(raw: string | null): string | null {
-  const email = raw === null ? '' : normalizeEmail(raw);
-  const shaped = /^[^\s@]+@[^\s@]+$/.test(email) && !/[\p{Cc}\p{Cf}]/u.test(email);
-  return shaped && email.length <= MAX_EMAIL_LENGTH ? email : null;
+  return raw === null ? null : acceptedAddress(raw);
+}
+
+function domainOf(email: string): string {
+  const mailbox = mailboxOf(email)!;
+  return mailbox.slice(mailbox.lastIndexOf('@') + 1);
 }
 
 function displayName(claims: IdpClaims, email: string): string {
@@ -406,7 +409,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
       );
     }
     if (!email) throw this.emailMissing();
-    if (!domains.includes(email.slice(email.lastIndexOf('@') + 1))) {
+    if (!domains.includes(domainOf(email))) {
       throw refusal(
         403,
         'oidc_domain_not_allowed',
@@ -455,7 +458,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
         hashedPassword: null,
         emailVerified: claims.emailVerified,
         identity: { issuer: this.env.oidcIssuer, subject: claims.subject, emailAtLink: email },
-        admissionRoot: null,
+        admission: await this.admission.decide(em, { door: 'oidc' }),
       });
       const joined = inviteToken ? await this.orgManagement.acceptInviteWith(em, user.id, inviteToken) : null;
       this.logger.log(

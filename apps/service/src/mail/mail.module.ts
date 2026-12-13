@@ -2,10 +2,11 @@ import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { EnvConfig } from '../config/env.config';
+import { MailDispatcher } from './mail-dispatcher';
 import { Mailer } from './mailer';
 import { mailerFor } from './transports';
 
-/** This instance's outgoing mail: one {@link Mailer} over SMTP, Resend or nothing, as the environment says. */
+/** This instance's outgoing mail: one {@link Mailer} over SMTP, Resend or nothing, as the environment says, and the {@link MailDispatcher} that sends after a commit. */
 @Module({
   providers: [
     {
@@ -14,7 +15,8 @@ import { mailerFor } from './transports';
       useFactory: (config: ConfigService<{ env: EnvConfig }, true>) =>
         mailerFor(config.get('env', { infer: true })),
     },
+    MailDispatcher,
   ],
-  exports: [Mailer],
+  exports: [Mailer, MailDispatcher],
 })
 export class MailModule {}

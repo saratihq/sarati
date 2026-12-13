@@ -10,9 +10,10 @@ export interface LocalAuthGateState {
   error: string | null;
 }
 
-/** Ask the service which sign-in it offers — password, single sign-on, first-run setup — once per mount. */
-export function useLocalAuthStatus(): LocalAuthGateState {
+/** Ask the service which sign-in it offers — password, single sign-on, first-run setup — once per mount, and again on `retry`. */
+export function useLocalAuthStatus(): LocalAuthGateState & { retry: () => void } {
   const [state, setState] = useState<LocalAuthGateState>({ status: null, error: null });
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -29,7 +30,11 @@ export function useLocalAuthStatus(): LocalAuthGateState {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [attempt]);
 
-  return state;
+  const retry = () => {
+    setState({ status: null, error: null });
+    setAttempt((n) => n + 1);
+  };
+  return { ...state, retry };
 }
