@@ -1,4 +1,4 @@
-/** Every code the password door's sign-up, sign-in, reset and change, and the admission rule every door shares, answer with; the client explains each one (`lib/authErrors.ts`). */
+/** Every code the password door's sign-up, sign-in, reset and change, the admission rule every door shares, its bot check, and the invite cap an instance open to sign-up holds its workspaces to, answer with; the client explains each one (`lib/authErrors.ts`). */
 export const AUTH_ERROR_CODES = [
   'local_auth_disabled',
   'signup_closed',
@@ -17,4 +17,9 @@ export const AUTH_ERROR_CODES = [
   'current_password_required',
   'current_password_invalid',
   'password_follows_provider',
+  'email_domain_not_allowed',
+  'email_not_allowed',
+  'bot_check_failed',
+  'bot_check_unavailable',
+  'invite_limit',
 ] as const;

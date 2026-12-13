@@ -54,7 +54,7 @@ export interface WaitingChallenge {
   id: string;
   purpose: ChallengePurpose;
   email: string;
-  /** The mailbox its codes go to, which its sends and guesses are counted against. */
+  /** The mailbox its codes go to, as `canonical_email` reads it, which its sends and guesses are counted against. */
   mailbox: string;
   /** The network that began it, as {@link networkKeyOf} keys it, which its sends and guesses are also counted against; null for one begun before networks were recorded. */
   requester: Buffer | null;
@@ -166,10 +166,12 @@ async function lockMailbox(em: EntityManager, mailbox: string): Promise<void> {
   await em.query('SELECT pg_advisory_xact_lock($1, hashtext($2))', [ADDRESS_CODE_LOCK_SPACE, mailbox]);
 }
 
-function mailboxFor(email: string): string {
-  const mailbox = mailboxOf(email);
-  if (!mailbox) throw new Error('A code is emailed only to an address mail can be delivered to');
-  return mailbox;
+// `canonical_email` of the address as mail is delivered to it, so every +tag and Gmail spelling of a mailbox shares its lock and budgets.
+async function mailboxFor(em: EntityManager, email: string): Promise<string> {
+  const delivered = mailboxOf(email);
+  if (!delivered) throw new Error('A code is emailed only to an address mail can be delivered to');
+  const [row] = await rawQuery<{ mailbox: string }>(em, 'SELECT canonical_email($1) AS mailbox', [delivered]);
+  return row!.mailbox;
 }
 
 /** The key a challenge's sends and guesses count against for the network that began it (`rateLimitKey`: an IPv4 address or an IPv6 /64), as an HMAC keyed from `SECRET_KEY`, so no address is stored. */
@@ -196,7 +198,7 @@ export function sweepChallenges(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox: from the network that began its challenge, and from every network together. */
+/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox as `canonical_email` reads it: from the network that began its challenge, and from every network together. */
 @Injectable()
 export class EmailChallenges {
   constructor(
@@ -217,7 +219,7 @@ export class EmailChallenges {
       signUp: { name: string; hashedPassword: string } | null;
     },
   ): Promise<ChallengeSend> {
-    const mailbox = mailboxFor(request.email);
+    const mailbox = await mailboxFor(em, request.email);
     const requester = networkKeyOf(this.secretKey, request.network);
     await lockMailbox(em, mailbox);
     await this.assertBudget(em, mailbox, requester);

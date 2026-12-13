@@ -646,6 +646,236 @@ describe('env config', () => {
     });
   });
 
+  describe('open sign-up', () => {
+    const GOOGLE = { AUTH_GOOGLE_CLIENT_ID: 'google-id', AUTH_GOOGLE_CLIENT_SECRET: 'google-secret-value' };
+    const GITHUB = { AUTH_GITHUB_CLIENT_ID: 'github-id', AUTH_GITHUB_CLIENT_SECRET: 'github-secret-value' };
+    const MAIL = { SMTP_HOST: '127.0.0.1', EMAIL_FROM: 'Sarati <no-reply@example.com>' };
+    const TURNSTILE = {
+      TURNSTILE_SITE_KEY: '0x4AAAAAAAsite',
+      TURNSTILE_SECRET_KEY: '0x4AAAAAAAsecret-value',
+    };
+    const PROD_OPEN = { ...PROD, ...MAIL, FRONTEND_URL: 'https://sarati.example.com', OPEN_SIGNUP: 'true' };
+    let warn: jest.SpyInstance;
+    const warned = (): string[] =>
+      warn.mock.calls.map((call) => String(call[0])).filter((line) => !line.startsWith('SECRET_KEY'));
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => warn.mockRestore());
+
+    it('stays off by default, opening no door and asking no breach list online', () => {
+      const cfg = validateEnv({ ...MAIL, ...GOOGLE });
+      expect([
+        cfg.openSignup,
+        cfg.openSignupDoors,
+        cfg.signupAllowedDomainList,
+        cfg.pwnedPasswordsUrl,
+      ]).toEqual([false, [], [], null]);
+    });
+
+    it('opens email and password where the instance sends mail, and each configured Google or GitHub, never the OIDC door', () => {
+      const oidc = {
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'x',
+        OIDC_CLIENT_SECRET: 'y',
+      };
+      const cfg = validateEnv({
+        ...MAIL,
+        ...GOOGLE,
+        ...GITHUB,
+        ...oidc,
+        LOCAL_AUTH_ENABLED: 'true',
+        OPEN_SIGNUP: 'true',
+      });
+      expect(cfg.openSignupDoors).toEqual(['password', 'google', 'github']);
+      expect(cfg.pwnedPasswordsUrl).toBe('https://api.pwnedpasswords.com');
+      expect(validateEnv({ ...GITHUB, OPEN_SIGNUP: 'true' }).openSignupDoors).toEqual(['github']);
+      expect(validateEnv({ ...MAIL, OPEN_SIGNUP: 'true' }).openSignupDoors).toEqual(['password']);
+    });
+
+    it('refuses to boot when OPEN_SIGNUP opens no door', () => {
+      expect(() => validateEnv({ OPEN_SIGNUP: 'true' })).toThrow(
+        /^OPEN_SIGNUP=true opens no door: a stranger's email and password sign-up needs an email transport/,
+      );
+      expect(() =>
+        validateEnv({
+          OPEN_SIGNUP: 'true',
+          OIDC_ISSUER: 'https://login.example.com/',
+          OIDC_CLIENT_ID: 'x',
+          OIDC_CLIENT_SECRET: 'y',
+        }),
+      ).toThrow(
+        /needs LOCAL_AUTH_ENABLED=true and an email transport.*OIDC_\* sign-up follows OIDC_ALLOWED_DOMAINS instead\.$/,
+      );
+    });
+
+    it('warns when passwords close for want of mail, invites included, naming the doors that do open', () => {
+      validateEnv({ ...GOOGLE, ...GITHUB, OPEN_SIGNUP: 'true' });
+      expect(warned()).toEqual([
+        expect.stringMatching(
+          /password sign-up is closed, through an invite too, since anyone here can make one\. Strangers and invited people sign up with Google and GitHub only\. Set SMTP_HOST or RESEND_API_KEY/,
+        ),
+      ]);
+    });
+
+    it('warns in production without Turnstile, and is quiet with it', () => {
+      validateEnv(PROD_OPEN);
+      expect(warned()).toEqual([
+        expect.stringMatching(/^OPEN_SIGNUP is on in production without a bot check/),
+      ]);
+      warn.mockClear();
+      expect(validateEnv({ ...PROD_OPEN, ...TURNSTILE }).turnstile).toEqual({
+        siteKey: TURNSTILE.TURNSTILE_SITE_KEY,
+        secretKey: TURNSTILE.TURNSTILE_SECRET_KEY,
+        verifyUrl: 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+        testKeys: false,
+      });
+      expect(warned()).toEqual([]);
+    });
+
+    it('refuses Clerk beside it', () => {
+      expect(() =>
+        validateEnv({ ...GITHUB, OPEN_SIGNUP: 'true', CLERK_ISSUER: 'https://clerk.example.com' }),
+      ).toThrow();
+    });
+
+    it('reads SIGNUP_ALLOWED_DOMAINS in ASCII whatever form or case each is written in, and only beside OPEN_SIGNUP', () => {
+      const cfg = validateEnv({
+        ...MAIL,
+        OPEN_SIGNUP: 'true',
+        SIGNUP_ALLOWED_DOMAINS: ' Acme.com, BÜCHER.de ,xn--caf-dma.fr,',
+      });
+      expect(cfg.signupAllowedDomainList).toEqual(['acme.com', 'xn--bcher-kva.de', 'xn--caf-dma.fr']);
+      for (const bad of ['@acme.com', 'https://acme.com', 'acme .com', 'acme.com.']) {
+        expect(() => validateEnv({ ...MAIL, OPEN_SIGNUP: 'true', SIGNUP_ALLOWED_DOMAINS: bad })).toThrow(
+          /^Entry 1 of SIGNUP_ALLOWED_DOMAINS is not a bare email domain — list bare email domains/,
+        );
+      }
+      expect(() => validateEnv({ ...MAIL, SIGNUP_ALLOWED_DOMAINS: 'acme.com' })).toThrow(
+        /^SIGNUP_ALLOWED_DOMAINS narrows who OPEN_SIGNUP lets make an account, so it needs OPEN_SIGNUP=true/,
+      );
+    });
+
+    it('names a refused list entry or URL by its variable and place, never its value, old variables and new alike', () => {
+      const refusal = (raw: Record<string, string>): string => {
+        try {
+          validateEnv({ ...MAIL, OPEN_SIGNUP: 'true', ...raw });
+        } catch (err) {
+          return (err as Error).message;
+        }
+        throw new Error('it booted');
+      };
+      const secret = 'secret-internal-name.corp!';
+      const domains = refusal({ SIGNUP_ALLOWED_DOMAINS: `acme.com, ${secret}` });
+      expect(domains).toMatch(/^Entry 2 of SIGNUP_ALLOWED_DOMAINS is not a bare email domain/);
+      const oidc = refusal({
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+        OIDC_CLIENT_SECRET: 'client-secret-value',
+        OIDC_ALLOWED_DOMAINS: `${secret},acme.com`,
+      });
+      expect(oidc).toMatch(/^Entry 1 of OIDC_ALLOWED_DOMAINS is not a bare email domain/);
+      const value = 'not a url sk_live_123';
+      const urls: Record<string, Record<string, string>> = {
+        TURNSTILE_VERIFY_URL: TURNSTILE,
+        PWNED_PASSWORDS_URL: {},
+        COMPOSIO_BASE_URL: {},
+        RESEND_API_URL: { SMTP_HOST: '', RESEND_API_KEY: 're_resend-key-value' },
+      };
+      for (const [name, beside] of Object.entries(urls)) {
+        expect(refusal({ ...beside, [name]: value })).toBe(
+          `Invalid ${name} — it must be an http(s) URL with a hostname, like https://api.example.com`,
+        );
+      }
+      for (const message of [domains, oidc]) expect(message).not.toContain('secret-internal');
+    });
+
+    it('refuses half of Turnstile, naming the missing key and never a value', () => {
+      const half = (): unknown => validateEnv({ TURNSTILE_SITE_KEY: TURNSTILE.TURNSTILE_SITE_KEY });
+      expect(half).toThrow(
+        'TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set together or not at all — TURNSTILE_SECRET_KEY is missing',
+      );
+      expect(() => validateEnv({ TURNSTILE_SECRET_KEY: TURNSTILE.TURNSTILE_SECRET_KEY })).toThrow(
+        /TURNSTILE_SITE_KEY is missing$/,
+      );
+      expect(() => validateEnv({ TURNSTILE_SECRET_KEY: TURNSTILE.TURNSTILE_SECRET_KEY })).not.toThrow(
+        /secret-value/,
+      );
+    });
+
+    it("takes Cloudflare's test keys as a pair outside production only, with a warning", () => {
+      const test = {
+        TURNSTILE_SITE_KEY: '1x00000000000000000000AA',
+        TURNSTILE_SECRET_KEY: `2x${'0'.repeat(31)}AA`,
+      };
+      expect(validateEnv(test).turnstile?.testKeys).toBe(true);
+      expect(warned()).toEqual([
+        expect.stringMatching(/^TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are Cloudflare's test keys/),
+      ]);
+      expect(() => validateEnv({ ...PROD_OPEN, ...test })).toThrow(
+        /^TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are Cloudflare's test keys, .* production refuses them/,
+      );
+    });
+
+    it("refuses each of Cloudflare's published test site keys in production, naming the variable and never a value", () => {
+      for (const siteKey of [
+        '1x00000000000000000000AA',
+        '2x00000000000000000000AB',
+        '1x00000000000000000000BB',
+        '2x00000000000000000000BB',
+        '3x00000000000000000000FF',
+      ]) {
+        const boot = (): unknown => validateEnv({ ...PROD_OPEN, ...TURNSTILE, TURNSTILE_SITE_KEY: siteKey });
+        expect(boot).toThrow(
+          /^TURNSTILE_SITE_KEY is one of Cloudflare's test keys, which pass or fail every visitor alike — production refuses them/,
+        );
+        expect(boot).not.toThrow(siteKey);
+      }
+      expect(() =>
+        validateEnv({ ...PROD_OPEN, ...TURNSTILE, TURNSTILE_SECRET_KEY: `1x${'0'.repeat(31)}AA` }),
+      ).toThrow(/^TURNSTILE_SECRET_KEY is one of Cloudflare's test keys/);
+    });
+
+    it('refuses a test key beside a real one anywhere, since siteverify then refuses every visitor', () => {
+      expect(() => validateEnv({ ...TURNSTILE, TURNSTILE_SITE_KEY: '3x00000000000000000000FF' })).toThrow(
+        "TURNSTILE_SITE_KEY is one of Cloudflare's test keys and the other Turnstile key is not, so siteverify refuses every visitor's token — set both to test keys, or both to your widget's own.",
+      );
+      expect(() => validateEnv({ ...TURNSTILE, TURNSTILE_SECRET_KEY: `3x${'0'.repeat(31)}AA` })).toThrow(
+        /^TURNSTILE_SECRET_KEY is one of Cloudflare's test keys and the other Turnstile key is not/,
+      );
+    });
+
+    it('reads TURNSTILE_VERIFY_URL and PWNED_PASSWORDS_URL as seams, in production only to this machine', () => {
+      const seams = {
+        ...MAIL,
+        ...TURNSTILE,
+        OPEN_SIGNUP: 'true',
+        TURNSTILE_VERIFY_URL: 'http://127.0.0.1:9100/siteverify',
+        PWNED_PASSWORDS_URL: 'http://127.0.0.1:9101/',
+      };
+      const cfg = validateEnv(seams);
+      expect([cfg.turnstile?.verifyUrl, cfg.pwnedPasswordsUrl]).toEqual([
+        'http://127.0.0.1:9100/siteverify',
+        'http://127.0.0.1:9101',
+      ]);
+      expect(validateEnv({ ...seams, OPEN_SIGNUP: 'false' }).pwnedPasswordsUrl).toBeNull();
+      const prod = { ...PROD_OPEN, ...seams };
+      expect(() => validateEnv(prod)).not.toThrow();
+      expect(() => validateEnv({ ...prod, TURNSTILE_VERIFY_URL: 'https://verify.example.com' })).toThrow(
+        'TURNSTILE_VERIFY_URL is for testing against a stand-in on this machine, so production refuses it anywhere else — unset it to reach challenges.cloudflare.com itself.',
+      );
+      expect(() => validateEnv({ ...prod, PWNED_PASSWORDS_URL: 'https://range.example.com' })).toThrow(
+        /^PWNED_PASSWORDS_URL is for testing .* to reach api\.pwnedpasswords\.com itself\.$/,
+      );
+    });
+
+    it('needs FRONTEND_URL to be the bare origin the bot check compares hostnames with', () => {
+      expect(() => validateEnv({ ...TURNSTILE, FRONTEND_URL: 'https://sarati.example.com/app' })).toThrow(
+        /but it carries a path — the bot check compares it with the page a visitor passed it on\.$/,
+      );
+    });
+  });
+
   it('refuses to run dev-mode against a non-local database (prod DB, insecure defaults)', () => {
     expect(() => validateEnv({ DATABASE_URL: 'postgresql://u:p@db.example.com:5432/orchestr' })).toThrow(
       /non-local host/,

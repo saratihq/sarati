@@ -42,6 +42,12 @@ const BOOT_VARS = [
   'SMTP_HOST',
   'SMTP_PORT',
   'EMAIL_FROM',
+  'OPEN_SIGNUP',
+  'SIGNUP_ALLOWED_DOMAINS',
+  'TURNSTILE_SITE_KEY',
+  'TURNSTILE_SECRET_KEY',
+  'TURNSTILE_VERIFY_URL',
+  'PWNED_PASSWORDS_URL',
 ];
 
 /** Put back every variable {@link bootSsoApp} sets, so no later suite in this worker boots with single sign-on on. */

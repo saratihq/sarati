@@ -17,12 +17,21 @@ export class SignInController {
   @Throttle({ default: { limit: 20, ttl: 60_000 } })
   @HttpCode(200)
   @Post('start')
-  start(@RouteProvider() provider: SignInProviderId, @Body() body: SignInStartDto): Promise<FlowStart> {
-    return this.signIn.start(provider, {
-      bindingHash: body.binding_hash,
-      inviteToken: body.invite_token,
-      chooseAccount: body.choose_account,
-    });
+  start(
+    @RouteProvider() provider: SignInProviderId,
+    @Req() req: Request,
+    @Body() body: SignInStartDto,
+  ): Promise<FlowStart> {
+    return this.signIn.start(
+      provider,
+      {
+        bindingHash: body.binding_hash,
+        inviteToken: body.invite_token,
+        chooseAccount: body.choose_account,
+        botToken: body.bot_token,
+      },
+      sessionMetaOf(req).ip,
+    );
   }
 
   @Throttle({ default: { limit: 20, ttl: 60_000 } })

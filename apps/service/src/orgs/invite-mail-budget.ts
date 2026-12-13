@@ -1,14 +1,15 @@
 import type { EntityManager } from 'typeorm';
 
+import { DomainError } from '../common/domain-error';
 import { rawQuery } from '../database/raw-query';
 
-/** An org's invites are emailed while fewer than this many were emailed for it in the last 24 hours. */
+/** An org's invites are emailed — and, where OPEN_SIGNUP is on, made — while fewer than this many were charged to it in the last 24 hours. */
 export const INVITES_MAILED_PER_ORG_PER_DAY = 50;
 
-/** An account's invites are emailed while fewer than this many were emailed, in every org, for its admission root and every account that root's invites signed up, in the last 24 hours. */
+/** An account's invites are emailed — and, where OPEN_SIGNUP is on, made — while fewer than this many were charged, in every org, to its invite chain — its admission root and every account that root's invites signed up — in the last 24 hours. */
 export const INVITES_MAILED_PER_ROOT_PER_DAY = 50;
 
-/** The record of an invite the instance emails, written when the email is granted: org-less and address-free, so no revoke, org delete or account deletion takes it back. */
+/** The record of an invite charged to the daily budget — when its email is granted, or, where OPEN_SIGNUP is on, when it is made: org-less and address-free, so no revoke, org delete or account deletion takes it back. */
 export const INVITE_EMAILED_EVENT = 'org.invite_emailed';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -40,8 +41,20 @@ export async function rootOfInvite(
   return maker ? admissionRootOf(em, maker) : null;
 }
 
-/** A daily invite-email budget that is spent: why, and the seconds until it has room again. */
+/** The refusal of an invite an instance open to sign-up would make past its daily budget, naming whose budget it is in words true for every account that shares it. */
+export function inviteLimit(cap: MailCap): DomainError {
+  return new DomainError(
+    cap.limit === 'organization'
+      ? `This organization has made its ${INVITES_MAILED_PER_ORG_PER_DAY} invites for today. Try again later, or share an invite link you already made.`
+      : 'You and the people who share your invite chain have made as many invites as you can today, across your organizations. Try again later, or share an invite link you already made.',
+    429,
+    { code: 'invite_limit', limit: cap.limit, retry_after_s: cap.retryAfterS },
+  );
+}
+
+/** A daily invite-email budget that is spent: whose — the organization's, or its invite chain's across organizations — why, and the seconds until it has room again. */
 export interface MailCap {
+  limit: 'organization' | 'invite_chain';
   reason: string;
   retryAfterS: number;
 }
@@ -80,18 +93,21 @@ export async function mailCapReached(
   const spent: MailCap[] = [];
   if ((row?.by_org ?? 0) >= INVITES_MAILED_PER_ORG_PER_DAY) {
     spent.push({
+      limit: 'organization',
       reason: `organization ${orgId} has had ${INVITES_MAILED_PER_ORG_PER_DAY} invites emailed in the last 24 hours`,
       retryAfterS: waitFrom(row!.org_frees),
     });
   }
   if ((row?.by_root ?? 0) >= INVITES_MAILED_PER_ROOT_PER_DAY) {
     spent.push({
+      limit: 'invite_chain',
       reason: `account ${root} and the accounts its invites signed up have had ${INVITES_MAILED_PER_ROOT_PER_DAY} invites emailed in the last 24 hours`,
       retryAfterS: waitFrom(row!.root_frees),
     });
   }
-  const [first] = spent;
-  return first
-    ? { reason: first.reason, retryAfterS: Math.max(...spent.map((cap) => cap.retryAfterS)) }
-    : null;
+  // The budget that frees last is the one that holds the next invite back.
+  return spent.reduce<MailCap | null>(
+    (held, cap) => (held && held.retryAfterS >= cap.retryAfterS ? held : cap),
+    null,
+  );
 }

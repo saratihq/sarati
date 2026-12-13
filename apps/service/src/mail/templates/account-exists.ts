@@ -8,28 +8,32 @@ const SIGN_IN_WITH: Record<WayIn, string> = {
   oidc: 'single sign-on',
 };
 
-function signInWith(ways: readonly WayIn[]): string {
-  if (ways.length === 0) return 'Sign in the way you did before.';
-  return `Sign in with ${ways.map((way) => SIGN_IN_WITH[way]).join(' or with ')}.`;
+function signInWith(ways: readonly WayIn[], as: string): string {
+  if (ways.length === 0) return `Sign in${as} the way you did before.`;
+  return `Sign in${as} with ${ways.map((way) => SIGN_IN_WITH[way]).join(' or with ')}.`;
 }
 
-/** The email telling an address that tried to sign up that it already has an account, and how that account signs in; it links to sign-in, coming back to the invite the sign-up carried. */
+/** The email telling an address that tried to sign up that its mailbox already has an account, the address that account holds when it is spelled otherwise, and how it signs in; it links to sign-in, coming back to the invite the sign-up carried. */
 export function accountExistsMail(mail: {
   ways: readonly WayIn[];
+  heldAs?: string | null;
   inviteToken: string | null;
   frontendUrl: string;
 }): MailContent {
   const base = mail.frontendUrl.replace(/\/+$/, '');
+  const as = mail.heldAs ? ` as ${mail.heldAs}` : '';
   const forgotten = mail.ways.includes('password')
-    ? ` If you have forgotten your password, reset it with a code sent here: ${base}/forgot-password`
+    ? ` If you have forgotten your password, reset it${mail.heldAs ? ` for ${mail.heldAs}` : ''} with a code sent here: ${base}/forgot-password`
     : '';
   return render(
     {
       subject: 'You already have a Sarati account',
       heading: 'You already have an account',
       paragraphs: [
-        'Someone, perhaps you, tried to create a Sarati account with this email address. It already has one, so no new account was made.',
-        signInWith(mail.ways),
+        mail.heldAs
+          ? `Someone, perhaps you, tried to create a Sarati account with this email address. Its mailbox already has one, as ${mail.heldAs}, so no new account was made.`
+          : 'Someone, perhaps you, tried to create a Sarati account with this email address. It already has one, so no new account was made.',
+        signInWith(mail.ways, as),
       ],
       action: mail.inviteToken
         ? {

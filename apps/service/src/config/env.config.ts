@@ -5,7 +5,7 @@ import { plainToInstance } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsString, Max, Min, validateSync } from 'class-validator';
 
 import { RUN_LIMIT_MAX, RUN_LIMITS, type RunLimitMetric } from '../entitlements/run-limits';
-import { parseRecipient } from '../mail/recipient';
+import { asciiDomain, parseRecipient } from '../mail/recipient';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { DEFAULT_DATABASE_URL } from './default-database-url';
 import {
@@ -76,13 +76,13 @@ export function parseCorsOrigins(raw: string): string[] {
   return origins;
 }
 
-/** Parse a provider API base URL: http(s), a hostname, no username, password, query or fragment; trailing slashes dropped, else throws at startup. */
+/** Parse a provider API base URL: http(s), a hostname, no username, password, query or fragment; trailing slashes dropped, else throws at startup, naming the variable and never its value. */
 export function parseApiBaseUrl(name: string, raw: string): string {
   const value = raw.trim();
   const parsed = httpUrl(value);
   if (!parsed) {
     throw new Error(
-      `Invalid ${name} ${JSON.stringify(raw)} — it must be an http(s) URL with a hostname, like https://api.example.com`,
+      `Invalid ${name} — it must be an http(s) URL with a hostname, like https://api.example.com`,
     );
   }
   // A username or password here is never sent, and fetch's refusal of one repeats the URL, so neither is echoed.
@@ -241,6 +241,10 @@ export class EnvConfig {
   @IsString()
   oidcAllowedDomains = '';
 
+  /** Strangers may make an account through every public door that can prove their address; the `OIDC_*` door keeps OIDC_ALLOWED_DOMAINS. */
+  @IsBoolean()
+  openSignup = false;
+
   /** The terms of use the sign-in screen links to; empty links none. */
   @IsString()
   termsUrl = '';
@@ -301,6 +305,30 @@ export class EnvConfig {
 
   /** How this instance sends mail: SMTP_* or RESEND_API_KEY with EMAIL_FROM, else none. */
   mailTransport!: MailTransportConfig;
+
+  /** The public doors OPEN_SIGNUP opens to strangers: email and password where the instance sends mail, Google and GitHub where configured; empty while it is off. */
+  openSignupDoors!: readonly OpenDoor[];
+
+  /** SIGNUP_ALLOWED_DOMAINS in ASCII; empty admits a stranger at any domain. */
+  signupAllowedDomainList!: readonly string[];
+
+  /** The bot check on the public doors, from TURNSTILE_*; null when unset. */
+  turnstile!: TurnstileConfig | null;
+
+  /** Have I Been Pwned's range API, asked where OPEN_SIGNUP is on; null elsewhere. */
+  pwnedPasswordsUrl!: string | null;
+}
+
+/** A public door a stranger may make an account through. */
+export type OpenDoor = 'password' | 'google' | 'github';
+
+/** Cloudflare Turnstile: the site key the sign-in screen renders its widget with, the secret siteverify takes, and where siteverify is. */
+export interface TurnstileConfig {
+  siteKey: string;
+  secretKey: string;
+  verifyUrl: string;
+  /** Whether both keys are Cloudflare's test keys, whose answers name example.com and no action. */
+  testKeys: boolean;
 }
 
 /** The ONE env-var truthiness rule — `1/true/yes/on` (case-insensitive); blank/unset takes the fallback. */
@@ -407,15 +435,15 @@ export function assertMailOrigin(frontendUrl: string): void {
   assertFrontendOrigin(frontendUrl, 'every emailed link is built from it');
 }
 
-/** Parse OIDC_ALLOWED_DOMAINS: comma-separated bare domains, lowercased; anything else fails at boot. */
-export function parseAllowedDomains(raw: string): string[] {
+/** Parse a comma-separated list of bare email domains, like OIDC_ALLOWED_DOMAINS, each in ASCII as UTS-46 maps it, so either form of an internationalized one is read alike; anything else fails at boot, naming the variable and the entry's place, never its value. */
+export function parseAllowedDomains(raw: string, name = 'OIDC_ALLOWED_DOMAINS'): string[] {
   const domains: string[] = [];
-  for (const part of raw.split(',')) {
-    const domain = part.trim().toLowerCase();
-    if (!domain) continue;
+  for (const [index, part] of raw.split(',').entries()) {
+    if (!part.trim()) continue;
+    const domain = asciiDomain(part);
     if (!/^(?=.{1,253}$)[a-z0-9-]+(\.[a-z0-9-]+)*$/.test(domain)) {
       throw new Error(
-        `Invalid domain ${JSON.stringify(part.trim())} in OIDC_ALLOWED_DOMAINS — list bare email domains, like acme.com,acme.io`,
+        `Entry ${index + 1} of ${name} is not a bare email domain — list bare email domains, like acme.com,acme.io`,
       );
     }
     domains.push(domain);
@@ -760,6 +788,113 @@ export function mailTransportOf(
   return { kind: 'smtp', host: smtp, port, tls: smtpTlsOf(smtp, port), auth: smtpAuth(raw), from: sender };
 }
 
+const DEFAULT_SITEVERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+const DEFAULT_PWNED_PASSWORDS_URL = 'https://api.pwnedpasswords.com';
+const TURNSTILE_TEST_SECRETS = new Set(['1x', '2x', '3x'].map((kind) => `${kind}${'0'.repeat(31)}AA`));
+const TURNSTILE_TEST_SITE_KEYS = new Set([
+  '1x00000000000000000000AA',
+  '2x00000000000000000000AB',
+  '1x00000000000000000000BB',
+  '2x00000000000000000000BB',
+  '3x00000000000000000000FF',
+]);
+
+/** The bot check from TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY, set together or not at all; Cloudflare's test keys, which pass or fail every visitor alike, only as a pair and never in production. */
+function turnstileOf(raw: Record<string, string | undefined>, production: boolean): TurnstileConfig | null {
+  const siteKey = instanceCredential('TURNSTILE_SITE_KEY', raw.TURNSTILE_SITE_KEY);
+  const secretKey = instanceCredential('TURNSTILE_SECRET_KEY', raw.TURNSTILE_SECRET_KEY);
+  if (!siteKey && !secretKey) return null;
+  if (!siteKey || !secretKey) {
+    throw new Error(
+      `TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are set together or not at all — ${siteKey ? 'TURNSTILE_SECRET_KEY' : 'TURNSTILE_SITE_KEY'} is missing`,
+    );
+  }
+  const tests = [
+    ...(TURNSTILE_TEST_SITE_KEYS.has(siteKey) ? ['TURNSTILE_SITE_KEY'] : []),
+    ...(TURNSTILE_TEST_SECRETS.has(secretKey) ? ['TURNSTILE_SECRET_KEY'] : []),
+  ];
+  if (tests.length > 0 && production) {
+    throw new Error(
+      `${tests.join(' and ')} ${tests.length > 1 ? "are Cloudflare's test keys" : "is one of Cloudflare's test keys"}, which pass or fail every visitor alike — production refuses them; use your Turnstile widget's own keys.`,
+    );
+  }
+  if (tests.length === 1) {
+    throw new Error(
+      `${tests[0]} is one of Cloudflare's test keys and the other Turnstile key is not, so siteverify refuses every visitor's token — set both to test keys, or both to your widget's own.`,
+    );
+  }
+  const testKeys = tests.length > 0;
+  if (testKeys) {
+    new Logger('EnvConfig').warn(
+      "TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY are Cloudflare's test keys: the bot check passes or fails every visitor alike, and the page and form it was solved on go unchecked.",
+    );
+  }
+  return {
+    siteKey,
+    secretKey,
+    verifyUrl: providerSeam(raw, 'TURNSTILE_VERIFY_URL', DEFAULT_SITEVERIFY_URL, production),
+    testKeys,
+  };
+}
+
+/** Where the online breached-password check asks: Have I Been Pwned's range API on an instance OPEN_SIGNUP opens, or PWNED_PASSWORDS_URL; null where it is off, which asks nobody. */
+export function pwnedPasswordsUrlOf(raw: Record<string, string | undefined>): string | null {
+  if (!asBool(raw.OPEN_SIGNUP, false)) return null;
+  return providerSeam(
+    raw,
+    'PWNED_PASSWORDS_URL',
+    DEFAULT_PWNED_PASSWORDS_URL,
+    environmentOf(raw) === 'production',
+  );
+}
+
+// Values are never echoed; a refusal names the variables only.
+function applyOpenSignup(cfg: EnvConfig, raw: Record<string, string | undefined>): void {
+  const production = cfg.environment === 'production';
+  cfg.turnstile = turnstileOf(raw, production);
+  if (cfg.turnstile)
+    assertFrontendOrigin(cfg.frontendUrl, 'the bot check compares it with the page a visitor passed it on');
+  const allowed = parseAllowedDomains(raw.SIGNUP_ALLOWED_DOMAINS ?? '', 'SIGNUP_ALLOWED_DOMAINS');
+  cfg.signupAllowedDomainList = Object.freeze(allowed);
+  cfg.pwnedPasswordsUrl = pwnedPasswordsUrlOf(raw);
+  if (!cfg.openSignup) {
+    cfg.openSignupDoors = Object.freeze([]);
+    if (allowed.length > 0) {
+      throw new Error(
+        'SIGNUP_ALLOWED_DOMAINS narrows who OPEN_SIGNUP lets make an account, so it needs OPEN_SIGNUP=true — without it this instance admits only its first account and invited people, at any domain.',
+      );
+    }
+    return;
+  }
+  if (cfg.clerkIssuer) {
+    throw new Error(
+      "OPEN_SIGNUP opens Sarati's own sign-up, which Clerk's sign-in never reaches — CLERK_ISSUER and OPEN_SIGNUP are both set.",
+    );
+  }
+  const mail = cfg.mailTransport.kind !== 'none';
+  const doors: OpenDoor[] = [
+    ...(cfg.localAuthEnabled && mail ? (['password'] as const) : []),
+    ...cfg.signInProviders.flatMap((p) => (p.id === 'oidc' ? [] : [p.id])),
+  ];
+  if (doors.length === 0) {
+    throw new Error(
+      `OPEN_SIGNUP=true opens no door: a stranger's email and password sign-up needs ${cfg.localAuthEnabled ? 'an email transport (SMTP_HOST or RESEND_API_KEY) to prove the address' : 'LOCAL_AUTH_ENABLED=true and an email transport'}, and Google and GitHub need AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET or AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET. OIDC_* sign-up follows OIDC_ALLOWED_DOMAINS instead.`,
+    );
+  }
+  cfg.openSignupDoors = Object.freeze(doors);
+  const logger = new Logger('EnvConfig');
+  if (cfg.localAuthEnabled && !mail) {
+    logger.warn(
+      `OPEN_SIGNUP is on, but this instance sends no mail, so nothing can prove an address and email and password sign-up is closed, through an invite too, since anyone here can make one. Strangers and invited people sign up with ${doors.map((door) => (door === 'google' ? 'Google' : 'GitHub')).join(' and ')} only. Set SMTP_HOST or RESEND_API_KEY to open it.`,
+    );
+  }
+  if (production && !cfg.turnstile) {
+    logger.warn(
+      'OPEN_SIGNUP is on in production without a bot check, so scripts can sign up as fast as the rate limits allow — set TURNSTILE_SITE_KEY and TURNSTILE_SECRET_KEY.',
+    );
+  }
+}
+
 /** TRUST_PROXY_HOPS, or the replaced TRUST_PROXY_HEADERS flag read as one hop; never suggests a value that shares a bucket. */
 function proxyHops(raw: Record<string, string | undefined>): number {
   const hops = raw.TRUST_PROXY_HOPS?.trim() ?? '';
@@ -841,6 +976,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       oidcClientId: raw.OIDC_CLIENT_ID?.trim() ?? '',
       oidcClientSecret: raw.OIDC_CLIENT_SECRET?.trim() ?? '',
       oidcAllowedDomains: raw.OIDC_ALLOWED_DOMAINS ?? '',
+      openSignup: asBool(raw.OPEN_SIGNUP, false),
       termsUrl: parseSignInLink('TERMS_URL', raw.TERMS_URL),
       privacyPolicyUrl: parseSignInLink('PRIVACY_POLICY_URL', raw.PRIVACY_POLICY_URL),
       mockAuth: asBool(raw.MOCK_AUTH, false),
@@ -929,5 +1065,6 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
   cfg.runLimits = runLimitsOf(raw);
   cfg.mailTransport = mailTransportOf(raw, cfg.environment === 'production');
   if (cfg.mailTransport.kind !== 'none') assertMailOrigin(cfg.frontendUrl);
+  applyOpenSignup(cfg, raw);
   return cfg;
 }

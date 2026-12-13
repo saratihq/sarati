@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -18,11 +18,12 @@ import { rawMutate, rawMutateReturning, rawQuery } from '../../database/raw-quer
 import { sqlOver } from '../../database/sql-port';
 import { EventsService } from '../../events/events.service';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
-import { acceptedAddress, heldAddress, mailboxOf } from '../../mail/recipient';
+import { acceptedAddress, heldAddress, mailDomainOf } from '../../mail/recipient';
 import type { MailContent } from '../../mail/templates/letter';
 import { methodConnectedMail, methodDisconnectedMail } from '../../mail/templates/sign-in-method';
 import { OrgManagementService } from '../../orgs/org-management.service';
 import { OrgsService } from '../../orgs/orgs.service';
+import { BotCheck } from '../bot-check';
 import { AdmissionService } from '../local/admission.service';
 import { cleanName, grantSession, type SessionGrant } from '../local/local-auth.service';
 import { assertRecentlyVerified } from '../reverification';
@@ -31,6 +32,7 @@ import { revokeSessions } from '../sessions/session-rows';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
 import { waysInAt } from '../ways-in';
+import { FlowBotChecks } from './flow-bot-checks';
 import {
   EmailScopeMissingError,
   EmailUnconfirmedError,
@@ -61,6 +63,7 @@ export interface FlowAnswer {
 }
 
 interface ConsumedState {
+  state_hash: string;
   nonce: string;
   code_verifier: string;
   binding_hash: string;
@@ -165,11 +168,6 @@ function usableEmail(raw: string | null): string | null {
   return raw === null ? null : acceptedAddress(raw);
 }
 
-function domainOf(email: string): string {
-  const mailbox = mailboxOf(email)!;
-  return mailbox.slice(mailbox.lastIndexOf('@') + 1);
-}
-
 /** Every usable address the provider confirms, each as an account holds it. */
 function confirmedAddresses(claims: IdpClaims): string[] {
   const usable = claims.verifiedEmails.map(usableEmail).filter((email): email is string => email !== null);
@@ -209,6 +207,8 @@ export class SignInService implements OnApplicationBootstrap {
     private readonly events: EventsService,
     private readonly sessions: SessionStore,
     private readonly dispatcher: MailDispatcher,
+    private readonly botCheck: BotCheck,
+    private readonly flowChecks: FlowBotChecks,
   ) {}
 
   private get env(): EnvConfig {
@@ -232,15 +232,22 @@ export class SignInService implements OnApplicationBootstrap {
     );
   }
 
+  /** Begin a sign-in, asking Cloudflare about a Google or GitHub sign-in's bot check while its token lives, without waiting for the answer: only a sign-in that would make an account reads it, so an account that exists never waits on Cloudflare. */
   async start(
     provider: SignInProviderId,
-    input: { bindingHash: string; inviteToken?: string; chooseAccount?: boolean },
+    input: { bindingHash: string; inviteToken?: string; chooseAccount?: boolean; botToken?: string },
+    remoteIp: string | null = null,
   ): Promise<FlowStart> {
-    return this.begin(this.connector(provider), {
+    const connector = this.connector(provider);
+    return this.begin(connector, {
       owner: SIGNING_IN,
       inviteToken: input.inviteToken?.trim() || null,
       bindingHash: input.bindingHash,
       chooseAccount: input.chooseAccount === true,
+      botCheck:
+        provider !== 'oidc' && input.botToken && this.botCheck.siteKey
+          ? { token: input.botToken, key: randomUUID(), remoteIp }
+          : null,
     });
   }
 
@@ -252,7 +259,7 @@ export class SignInService implements OnApplicationBootstrap {
     const entered =
       provider === 'oidc'
         ? await this.enterDirectory(connector, claims, email, flow.invite_token)
-        : await this.enterPublic(connector, claims, flow.invite_token);
+        : await this.enterPublic(connector, claims, flow, meta.ip);
     const issuer = connector.provider.issuerKey;
     const follows = !entered.made && addressToTake(entered.user, claims, email) !== null;
     const open = (within?: EntityManager) =>
@@ -489,7 +496,13 @@ export class SignInService implements OnApplicationBootstrap {
 
   private async begin(
     connector: IdentityConnector,
-    flow: { owner: FlowOwner; inviteToken: string | null; bindingHash: string; chooseAccount: boolean },
+    flow: {
+      owner: FlowOwner;
+      inviteToken: string | null;
+      bindingHash: string;
+      chooseAccount: boolean;
+      botCheck?: { token: string; key: string; remoteIp: string | null } | null;
+    },
   ): Promise<FlowStart> {
     const state = randomToken(32);
     const nonce = randomToken(32);
@@ -512,8 +525,9 @@ export class SignInService implements OnApplicationBootstrap {
         WHERE expires_at < now() AND (spent_at IS NULL OR spent_at < now() - make_interval(secs => $1))`,
       [STATE_TTL_MS / 1000],
     );
+    const stateHash = hashOf(state, 'hex');
     await em.insert(OidcLoginStateEntity, {
-      stateHash: hashOf(state, 'hex'),
+      stateHash,
       nonce,
       codeVerifier,
       bindingHash: flow.bindingHash,
@@ -522,9 +536,15 @@ export class SignInService implements OnApplicationBootstrap {
       userId: flow.owner.userId,
       sessionId: flow.owner.sessionId,
       inviteToken: flow.inviteToken,
+      botToken: flow.botCheck?.token ?? null,
+      botCheckKey: flow.botCheck?.key ?? null,
       createdAt: startedAt,
       expiresAt: new Date(startedAt.getTime() + STATE_TTL_MS),
     });
+    if (flow.botCheck) {
+      const { token, key, remoteIp } = flow.botCheck;
+      this.flowChecks.begin(stateHash, token, key, remoteIp);
+    }
     return { authorize_url: authorizeUrl, state };
   }
 
@@ -538,7 +558,8 @@ export class SignInService implements OnApplicationBootstrap {
       this.dataSource.manager,
       `UPDATE oidc_login_states SET spent_at = now(), expires_at = now()
         WHERE state_hash = $1 AND spent_at IS NULL AND expires_at > now()
-       RETURNING nonce, code_verifier, binding_hash, purpose, provider, user_id, session_id, invite_token, created_at`,
+       RETURNING state_hash, nonce, code_verifier, binding_hash, purpose, provider, user_id, session_id, invite_token,
+                 created_at`,
       [hashOf(answer.state, 'hex')],
     );
     const valid =
@@ -626,7 +647,7 @@ export class SignInService implements OnApplicationBootstrap {
     if (domains.length === 0) return email;
     if (!claims.emailVerified) throw unconfirmed('oidc');
     if (!email) throw emailMissing('oidc');
-    if (!domains.includes(domainOf(email))) {
+    if (!domains.includes(mailDomainOf(email)!)) {
       throw refusal(
         403,
         'oidc_domain_not_allowed',
@@ -670,25 +691,43 @@ export class SignInService implements OnApplicationBootstrap {
     });
   }
 
-  /** Google or GitHub: a known identity's account, or a new one at a confirmed address — the invite's when the provider confirms it, else the primary — that the one admission rule admits. */
+  /** Google or GitHub: a known identity's account, or a new one at a confirmed address — the invite's when the provider confirms it, else the primary — whose mailbox no account holds, that the one admission rule admits, and, where there is a bot check, whose sign-in Cloudflare vouched for as it began, read only once every other answer would make the account, and never under the admission lock. */
   private async enterPublic(
     connector: IdentityConnector,
     claims: IdpClaims,
-    inviteToken: string | null,
+    flow: ConsumedState,
+    ip: string | null,
   ): Promise<Entered> {
-    const { id: provider, issuerKey: issuer } = connector.provider;
+    const { issuerKey: issuer } = connector.provider;
     const known = await this.userOf(this.dataSource.manager, issuer, claims.subject);
     if (known) return { user: known, made: false };
-    if (claims.verifiedEmails.length === 0) throw unconfirmed(provider);
+    if (claims.verifiedEmails.length === 0) throw unconfirmed(connector.provider.id);
+    if (!this.botCheck.siteKey) return (await this.enterNew(connector, claims, flow, true))!;
+    const raced = await this.enterNew(connector, claims, flow, false);
+    if (raced) return raced;
+    await this.flowChecks.assertVouched(flow.state_hash, ip);
+    return (await this.enterNew(connector, claims, flow, true))!;
+  }
+
+  // Unvouched, it makes nothing: it answers the account a racing sign-in made, refuses, or returns null once the account may be made.
+  private enterNew(
+    connector: IdentityConnector,
+    claims: IdpClaims,
+    flow: ConsumedState,
+    vouched: boolean,
+  ): Promise<Entered | null> {
+    const inviteToken = flow.invite_token;
+    const { id: provider, issuerKey: issuer } = connector.provider;
     const confirmed = confirmedAddresses(claims);
-    return this.admission.admitting(async (em): Promise<Entered> => {
+    return this.admission.admitting(async (em): Promise<Entered | null> => {
       const raced = await this.userOf(em, issuer, claims.subject);
       if (raced) return { user: raced, made: false };
       const invited = inviteToken ? await this.admission.invitedAddress(em, inviteToken) : null;
       const email = invited && confirmed.includes(invited) ? invited : primaryAddress(claims);
       if (!email) throw emailMissing(provider);
-      if (await this.admission.addressHeld(em, email)) throw await this.accountExists(em, provider, email);
+      if (await this.admission.holds(em, email)) throw await this.accountExists(em, provider, email);
       const admission = await this.admission.decide(em, { door: provider, email, inviteToken });
+      if (!vouched) return null;
       const user = await this.admission.createAccount(em, {
         email,
         name: displayName(claims, email),

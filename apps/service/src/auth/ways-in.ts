@@ -33,16 +33,33 @@ export async function providerLinksOf(
   );
 }
 
-/** How the account that holds `email`, spelled as `heldAddress` spells it, confirmed signs in — compared as `ix_users_confirmed_email` compares it: its password while passwords are on, then each configured provider it is connected to. */
-export async function waysInAt(em: EntityManager, env: EnvConfig, email: string): Promise<WayIn[]> {
-  const [account] = await rawQuery<{ password: boolean; issuers: string[] }>(
+/** The account that holds `email`, spelled as `heldAddress` spells it, confirmed — compared as `ix_users_confirmed_email` compares it, or, where OPEN_SIGNUP is on and no account holds it so, the oldest live one at the mailbox `canonical_email` reads it as — the address it holds, and how it signs in: its password while passwords are on, then each configured provider it is connected to. */
+export async function holderAt(
+  em: EntityManager,
+  env: EnvConfig,
+  email: string,
+): Promise<{ address: string; ways: WayIn[] } | null> {
+  const [account] = await rawQuery<{ email: string; password: boolean; issuers: string[] }>(
     em,
-    `SELECT u.hashed_password IS NOT NULL AS password,
+    `SELECT u.email, u.hashed_password IS NOT NULL AS password,
             ARRAY(SELECT i.issuer FROM user_identities i WHERE i.user_id = u.id) AS issuers
-       FROM users u WHERE lower(u.email) = lower($1) AND u.email_verified`,
-    [email],
+       FROM users u
+      WHERE u.email_verified
+        AND (lower(u.email) = lower($1)
+             OR ($2 AND u.deleted_at IS NULL AND canonical_email(u.email) = canonical_email($1)))
+      ORDER BY lower(u.email) = lower($1) DESC, u.created_at, u.id
+      LIMIT 1`,
+    [email, env.openSignup],
   );
-  if (!account) return [];
+  if (!account) return null;
   const providers = env.signInProviders.filter((p) => account.issuers.includes(p.issuerKey)).map((p) => p.id);
-  return [...(account.password && env.localAuthEnabled ? (['password'] as const) : []), ...providers];
+  return {
+    address: account.email,
+    ways: [...(account.password && env.localAuthEnabled ? (['password'] as const) : []), ...providers],
+  };
+}
+
+/** How the account {@link holderAt} finds signs in; none when no account holds `email`. */
+export async function waysInAt(em: EntityManager, env: EnvConfig, email: string): Promise<WayIn[]> {
+  return (await holderAt(em, env, email))?.ways ?? [];
 }

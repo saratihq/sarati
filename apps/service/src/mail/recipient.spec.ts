@@ -1,9 +1,12 @@
 import {
   acceptedAddress,
+  asciiDomain,
   deliverableAddress,
   heldAddress,
   heldMailboxOf,
   mailboxOf,
+  mailDomain,
+  mailDomainOf,
   parseRecipient,
   spellingsOf,
 } from './recipient';
@@ -148,6 +151,18 @@ describe('mailboxOf', () => {
     expect(mailboxOf('Pat@Bücher.example')).toBe('pat@xn--bcher-kva.example');
     expect(mailboxOf('pat@ΟΔΟΣ-1.test')).toBe('pat@xn---1-k9b7bby.test');
     expect(mailboxOf('lee@host')).toBeNull();
+  });
+});
+
+describe('mailDomainOf and mailDomain', () => {
+  it('name the domain mail is delivered at in ASCII, whichever form and case it is written in, or none where mail cannot reach', () => {
+    expect(mailDomainOf('Pat@BÜCHER.example')).toBe('xn--bcher-kva.example');
+    expect(mailDomainOf('pat@xn--bcher-kva.example')).toBe('xn--bcher-kva.example');
+    expect(mailDomainOf('pat@ａｃｍｅ.com')).toBe('acme.com');
+    expect(mailDomainOf('lee@host')).toBeNull();
+    expect(mailDomain(' Bücher.example ')).toBe('xn--bcher-kva.example');
+    expect(mailDomain('127.0.0.1')).toBeNull();
+    expect(asciiDomain('exa mple.com')).toBe('');
   });
 });
 

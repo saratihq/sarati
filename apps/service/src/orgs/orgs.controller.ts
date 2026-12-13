@@ -221,6 +221,7 @@ export class OrgsController {
       body.email,
       inviteRole,
       this.mailer.delivers,
+      this.config.get('env', { infer: true }).openSignup,
     );
     const { invite } = created;
     const emailed = await this.emailInvite(created, org, principal.user);

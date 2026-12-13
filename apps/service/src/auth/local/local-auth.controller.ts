@@ -3,6 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import { IsEmail, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import type { Request, Response } from 'express';
 
+import type { OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import type { PendingCode } from '../email-challenges';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
@@ -26,11 +27,17 @@ class RegisterDto {
   @Matches(/^[\s\S]{0,80}$/u, { message: 'name must be at most 80 characters' })
   name?: string;
 
-  /** An org invite's token; required unless this is the instance's very first account. */
+  /** An org invite's token; required unless this is the instance's very first account or OPEN_SIGNUP admits it. */
   @IsOptional()
   @IsString()
   @MaxLength(80)
   invite_token?: string;
+
+  /** The Turnstile token the sign-in screen's bot check gave, required where TURNSTILE_* is set. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  bot_token?: string;
 }
 
 class ChallengeDto {
@@ -49,6 +56,12 @@ class ResetRequestDto {
   /** Checked by the service, which answers `email_invalid` for an address mail can't be delivered to, however long. */
   @IsString()
   email!: string;
+
+  /** The Turnstile token the reset screen's bot check gave, required where TURNSTILE_* is set. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  bot_token?: string;
 }
 
 class ResetCompleteDto extends CodeDto {
@@ -81,7 +94,7 @@ export class LocalAuthController {
     private readonly resetCodes: ResetCodes,
   ) {}
 
-  /** What sign-in this instance offers, so the client knows whether to draw a form, which provider buttons, which terms to link, whether it sends mail and whether a forgotten password can be reset; `oidc` repeats whether `providers` holds it, for one release. */
+  /** What sign-in this instance offers, so the client knows whether to draw a form, which provider buttons, which doors strangers may sign up through and whether only some domains may, which bot check to render, which terms to link, whether it sends mail and whether a forgotten password can be reset; `oidc` repeats whether `providers` holds it, for one release. */
   @Get('status')
   async status(): Promise<
     {
@@ -89,16 +102,23 @@ export class LocalAuthController {
       awaiting_bootstrap: boolean;
       oidc: boolean;
       providers: SignInProviderId[];
+      open_signup: readonly OpenDoor[];
+      open_signup_narrowed: boolean;
+      bot_check: { site_key: string } | null;
       email_delivery: boolean;
       password_reset: boolean;
     } & SignInLinks
   > {
     const providers = this.local.providers;
+    const siteKey = this.local.botCheckSiteKey;
     return {
       enabled: this.local.enabled,
       awaiting_bootstrap: await this.local.awaitingBootstrap(),
       oidc: providers.includes('oidc'),
       providers,
+      open_signup: this.local.openSignupDoors,
+      open_signup_narrowed: this.local.openSignupNarrowed,
+      bot_check: siteKey ? { site_key: siteKey } : null,
       email_delivery: this.local.emailDelivery,
       password_reset: this.resetCodes.available,
       ...this.local.signInLinks,
@@ -119,6 +139,7 @@ export class LocalAuthController {
       password: body.password,
       name: body.name,
       inviteToken: body.invite_token,
+      botToken: body.bot_token,
       meta: sessionMetaOf(req),
     });
     if ('challenge_id' in answer) res.status(202);
@@ -152,7 +173,7 @@ export class LocalAuthController {
   @HttpCode(202)
   @Post('password-reset')
   requestReset(@Req() req: Request, @Body() body: ResetRequestDto): Promise<PendingCode> {
-    return this.passwords.requestReset(body.email, sessionMetaOf(req));
+    return this.passwords.requestReset(body.email, sessionMetaOf(req), body.bot_token);
   }
 
   @Throttle({ default: { limit: 3, ttl: 60_000 } })

@@ -82,7 +82,7 @@ export function takePending(): PendingFlow | null {
 
 /** What a flow is for, and what it carries there. */
 export type Flow =
-  | { purpose: "sign_in"; returnTo: string; inviteToken?: string; chooseAccount?: boolean }
+  | { purpose: "sign_in"; returnTo: string; inviteToken?: string; chooseAccount?: boolean; botToken?: string }
   | { purpose: "link"; returnTo: string }
   | { purpose: "reverify"; returnTo: string };
 
@@ -112,7 +112,11 @@ export async function beginProviderFlow(provider: api.SignInProvider, flow: Flow
 function startFlow(provider: api.SignInProvider, flow: Flow, hash: string): Promise<api.ProviderFlowStart> {
   switch (flow.purpose) {
     case "sign_in":
-      return api.startProviderSignIn(provider, hash, { inviteToken: flow.inviteToken, chooseAccount: flow.chooseAccount });
+      return api.startProviderSignIn(provider, hash, {
+        inviteToken: flow.inviteToken,
+        chooseAccount: flow.chooseAccount,
+        botToken: flow.botToken,
+      });
     case "link":
       return api.startProviderLink(provider, hash);
     case "reverify":

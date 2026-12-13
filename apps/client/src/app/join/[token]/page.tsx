@@ -54,9 +54,15 @@ export default function JoinPage() {
   // A Clerk build gates this route in middleware, so the visitor always has a session there. Until the
   // status lands we cannot tell "accept" from "register", so neither card may render yet.
   const resolving = !clerkEnabled && !status && !statusError;
-  const password = status?.enabled === true;
+  const open = (status?.open_signup?.length ?? 0) > 0;
+  // Open to sign-up without mail, anyone can make an invite to any address, so a password through one proves nothing.
+  const password = status?.enabled === true && !(open && status?.email_delivery === false);
   const providers = status?.providers ?? [];
   const needsAccount = !clerkEnabled && (password || providers.length > 0) && !signedIn;
+  // Where sign-up is open, an invite that can't be used is not the end: the visitor can make an account of their own.
+  const withoutInvite = needsAccount && open ? "/signup" : undefined;
+  // A dead link names no address, so it offers an account of their own only where no allow-list narrows who may make one.
+  const deadLinkWithoutInvite = status?.open_signup_narrowed ? undefined : withoutInvite;
 
   // Unauthenticated by design, so this runs even for an invitee with no account yet.
   useEffect(() => {
@@ -123,6 +129,7 @@ export default function JoinPage() {
         inviteToken={token}
         returnTo={here}
         signInHref={`/login?redirect_url=${encodeURIComponent(here)}`}
+        withoutInviteHref={withoutInvite}
         onSignedIn={enterAsNewMember}
         footer={
           <p className="text-center text-xs mt-6 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -162,9 +169,15 @@ export default function JoinPage() {
               Ask whoever invited you for a fresh link — invites expire and can only be used once.
             </p>
           )}
-          <Button variant="secondary" onClick={() => router.push("/")}>
-            Go to dashboard
-          </Button>
+          {deadLinkWithoutInvite ? (
+            <Button variant="ai" onClick={() => router.push(deadLinkWithoutInvite)}>
+              Continue without the invite
+            </Button>
+          ) : (
+            <Button variant="secondary" onClick={() => router.push("/")}>
+              Go to dashboard
+            </Button>
+          )}
         </div>
       ) : preview && !resolving ? (
         <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>

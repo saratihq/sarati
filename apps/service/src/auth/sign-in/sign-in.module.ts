@@ -4,6 +4,7 @@ import { MailModule } from '../../mail/mail.module';
 import { OrgsModule } from '../../orgs/orgs.module';
 import { AuthModule } from '../auth.module';
 import { LocalAuthModule } from '../local/local-auth.module';
+import { FlowBotChecks } from './flow-bot-checks';
 import { SignInConnectors } from './sign-in-connectors';
 import { SignInLinkController } from './sign-in-link.controller';
 import { SignInReverifyController } from './sign-in-reverify.controller';
@@ -14,6 +15,6 @@ import { SignInService } from './sign-in.service';
 @Module({
   imports: [AuthModule, OrgsModule, LocalAuthModule, MailModule],
   controllers: [SignInController, SignInLinkController, SignInReverifyController],
-  providers: [SignInConnectors, SignInService],
+  providers: [SignInConnectors, FlowBotChecks, SignInService],
 })
 export class SignInModule {}

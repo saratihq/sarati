@@ -67,6 +67,17 @@ describe("authErrors", () => {
     ]);
   });
 
+  it("names whose daily invites are spent, the organization's or its invite chain's", () => {
+    const org = authErrorOf(new ApiError("x", 429, "invite_limit", { limit: "organization", retry_after_s: 7200 }));
+    expect(org.body).toBe(
+      "This organization has made as many invites as it can today. Try again in 2 hours, or share an invite link you already made.",
+    );
+    const chain = authErrorOf(new ApiError("x", 429, "invite_limit", { limit: "invite_chain", retry_after_s: 60 }));
+    expect(chain.body).toBe(
+      "You and the people who share your invite chain have made as many invites as you can today, across your organizations. Try again in 1 minute, or share an invite link you already made.",
+    );
+  });
+
   it("has its own words for a rate limit with no code, an unreachable server and anything else", () => {
     expect(authErrorOf(new ApiError("Rate limit exceeded.", 429))).toEqual({
       title: "Too many attempts",

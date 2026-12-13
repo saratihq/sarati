@@ -98,6 +98,41 @@ describe("LocalAuthGate: Google and GitHub", () => {
   });
 });
 
+describe("LocalAuthGate: an instance open to sign-up", () => {
+  it("offers a stranger the open doors on sign-up, with the form's button the one primary and a way back to sign in", () => {
+    offer({ enabled: true, providers: ["google", "github"], open_signup: ["password", "google"] });
+    render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
+    expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent)).toEqual(["Continue with Google"]);
+    expect(screen.getByLabelText("Name")).toBeInTheDocument();
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Create account");
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
+
+  it("offers sign-up through a provider alone where passwords can't confirm an address", () => {
+    offer({ enabled: true, providers: ["github"], open_signup: ["github"] });
+    render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
+    expect(screen.queryByLabelText("Password")).toBeNull();
+    expect(primaries()).toHaveLength(1);
+    expect(primaries()[0]).toHaveTextContent("Continue with GitHub");
+  });
+
+  it("points sign-in at sign-up, carrying where it was going, and keeps it invite-only where nothing is open", () => {
+    window.history.replaceState(null, "", "/login?redirect_url=%2Fworkflows%2Fw1");
+    offer({ enabled: true, providers: [], open_signup: ["password"] });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/signup?redirect_url=%2Fworkflows%2Fw1");
+    expect(screen.queryByText(/Have an invite\?/)).toBeNull();
+  });
+
+  it("tells the first account that anyone may follow it", () => {
+    offer({ enabled: true, awaiting_bootstrap: true, open_signup: ["password"] });
+    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    expect(screen.getByText(/After you, others can create an account here too/)).toBeInTheDocument();
+  });
+});
+
 describe("LocalAuthGate: single sign-on", () => {
   it("offers single sign-on beside the password form, under an or, with the form's button the one primary", () => {
     offer({ enabled: true, providers: ["oidc"] });

@@ -45,6 +45,21 @@ CREATE TYPE public.reviewstatus AS ENUM (
 
 
 --
+-- Name: canonical_email(text); Type: FUNCTION; Schema: public; Owner: orchestr
+--
+
+CREATE FUNCTION public.canonical_email(address text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+    AS $$
+SELECT CASE WHEN parts.domain IS NULL THEN lower(address)
+            WHEN parts.domain IN ('gmail.com', 'googlemail.com') THEN replace(parts.local, '.', '') || '@gmail.com'
+            ELSE parts.local || '@' || parts.domain END
+  FROM (SELECT regexp_replace(lower(substring(address FROM '^(.*)@')), '^([^+]+)\+.*$', '\1') AS local,
+               lower(substring(address FROM '@([^@]*)$')) AS domain) AS parts
+$$;
+
+
+--
 -- Name: check_personal_owner(); Type: FUNCTION; Schema: public; Owner: orchestr
 --
 
@@ -1231,6 +1246,13 @@ CREATE UNIQUE INDEX ix_users_confirmed_email ON public.users USING btree (lower(
 
 
 --
+-- Name: ix_users_canonical_email; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_users_canonical_email ON public.users USING btree (public.canonical_email((email)::text)) WHERE ((deleted_at IS NULL) AND email_verified);
+
+
+--
 -- Name: ix_users_deleted; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1944,12 +1966,16 @@ CREATE TABLE public.oidc_login_states (
     provider character varying(16) DEFAULT 'oidc' NOT NULL,
     spent_at timestamp with time zone,
     opened_session_id uuid,
+    bot_token text,
+    bot_check_key uuid,
+    bot_verdict character varying(12),
     CONSTRAINT oidc_login_states_pkey PRIMARY KEY (state_hash),
     CONSTRAINT oidc_login_states_purpose_check CHECK (purpose IN ('sign_in', 'link', 'reverify')),
     CONSTRAINT oidc_login_states_provider_check CHECK (provider IN ('oidc', 'google', 'github')),
     CONSTRAINT oidc_login_states_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
     CONSTRAINT oidc_login_states_session_id_fkey FOREIGN KEY (session_id) REFERENCES public.auth_sessions(id) ON DELETE CASCADE,
-    CONSTRAINT oidc_login_states_session_check CHECK ((purpose = 'reverify') = (session_id IS NOT NULL))
+    CONSTRAINT oidc_login_states_session_check CHECK ((purpose = 'reverify') = (session_id IS NOT NULL)),
+    CONSTRAINT oidc_login_states_bot_verdict_check CHECK (bot_verdict IN ('passed', 'failed', 'unavailable'))
 );
 
 CREATE INDEX ix_oidc_login_states_expires_at ON public.oidc_login_states USING btree (expires_at);

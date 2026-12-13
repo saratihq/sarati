@@ -70,6 +70,20 @@ describe('the account-exists email', () => {
     expect(providers.text).toContain('Sign in with Google or with GitHub.');
   });
 
+  it('names the address the account holds when its mailbox holds it spelled otherwise', () => {
+    const mail = accountExistsMail({
+      ways: ['password'],
+      heldAs: 'j.smith@gmail.com',
+      inviteToken: null,
+      frontendUrl: FRONTEND_URL,
+    });
+    expect(mail.text).toContain(
+      'Its mailbox already has one, as j.smith@gmail.com, so no new account was made.',
+    );
+    expect(mail.text).toContain('Sign in as j.smith@gmail.com with your password.');
+    expect(mail.text).toContain('reset it for j.smith@gmail.com with a code sent here');
+  });
+
   it('loads nothing remote and carries no link off FRONTEND_URL', () => {
     const mail = accountExistsMail({
       ways: ['password'],

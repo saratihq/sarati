@@ -13,6 +13,7 @@ import {
   setActiveOrgId,
   signOut,
   startProviderSignIn,
+  requestPasswordReset,
   unlinkProvider,
   abandonProviderSignIn,
 } from "@/api/client";
@@ -608,12 +609,22 @@ describe("sign-in provider calls", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/github/start`);
     expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ binding_hash: "h".repeat(43) });
     const again = mockFetch(jsonResponse(200, { authorize_url: "https://idp/a", state: "s" }));
-    await startProviderSignIn("google", "h".repeat(43), { inviteToken: "inv", chooseAccount: true });
+    await startProviderSignIn("google", "h".repeat(43), { inviteToken: "inv", chooseAccount: true, botToken: "tok" });
     expect(JSON.parse(again.mock.calls[0][1]?.body as string)).toEqual({
       binding_hash: "h".repeat(43),
       invite_token: "inv",
       choose_account: true,
+      bot_token: "tok",
     });
+  });
+
+  it("sends a reset request's bot check token only when it has one", async () => {
+    const fetchMock = mockFetch(jsonResponse(202, { challenge_id: "c", resend_after: 30, expires_in: 600, resends_left: 2 }));
+    await requestPasswordReset("pat@example.com");
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ email: "pat@example.com" });
+    const again = mockFetch(jsonResponse(202, { challenge_id: "c", resend_after: 30, expires_in: 600, resends_left: 2 }));
+    await requestPasswordReset("pat@example.com", "tok");
+    expect(JSON.parse(again.mock.calls[0][1]?.body as string)).toEqual({ email: "pat@example.com", bot_token: "tok" });
   });
 });
 

@@ -1,11 +1,14 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 
+import type { EnvConfig } from '../../config/env.config';
 import { MailModule } from '../../mail/mail.module';
 import { OrgsModule } from '../../orgs/orgs.module';
 import { AuthModule } from '../auth.module';
 import { EmailChallenges } from '../email-challenges';
 import { AccountPasswordController } from './account-password.controller';
 import { AdmissionService } from './admission.service';
+import { DisposableDomains } from './disposable-domains';
 import { LocalAuthController } from './local-auth.controller';
 import { LocalAuthService } from './local-auth.service';
 import { PasswordsService } from './passwords.service';
@@ -18,7 +21,19 @@ import { ResetCodes } from './reset-codes';
 @Module({
   imports: [AuthModule, OrgsModule, MailModule],
   controllers: [LocalAuthController, AccountPasswordController],
-  providers: [LocalAuthService, AdmissionService, EmailChallenges, PasswordsService, ResetCodes],
+  providers: [
+    LocalAuthService,
+    AdmissionService,
+    EmailChallenges,
+    PasswordsService,
+    ResetCodes,
+    {
+      provide: DisposableDomains,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<{ env: EnvConfig }, true>) =>
+        config.get('env', { infer: true }).openSignup ? DisposableDomains.load() : DisposableDomains.none(),
+    },
+  ],
   exports: [AdmissionService],
 })
 export class LocalAuthModule {}
