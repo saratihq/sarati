@@ -498,7 +498,8 @@ CREATE TABLE public.users (
     clerk_user_id character varying(64),
     email_verified boolean DEFAULT true NOT NULL,
     deleted_at timestamp with time zone,
-    former_emails text[]
+    former_emails text[],
+    password_checked_at timestamp with time zone
 );
 
 
@@ -1988,6 +1989,7 @@ CREATE TABLE public.email_challenges (
     expires_at timestamp with time zone NOT NULL,
     consumed_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    requester bytea,
     CONSTRAINT email_challenges_pkey PRIMARY KEY (id),
     CONSTRAINT email_challenges_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
     CONSTRAINT email_challenges_purpose_check CHECK (purpose IN ('sign_up', 'password_reset', 'email_change')),
@@ -1999,6 +2001,23 @@ CREATE TABLE public.email_challenges (
 CREATE INDEX ix_email_challenges_mailbox_created ON public.email_challenges USING btree (mailbox, created_at);
 
 CREATE INDEX ix_email_challenges_created_at ON public.email_challenges USING btree (created_at);
+
+--
+-- Name: sign_in_failures; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.sign_in_failures (
+    key_hash bytea NOT NULL,
+    failures smallint NOT NULL,
+    window_started_at timestamp with time zone NOT NULL,
+    paused_until timestamp with time zone,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT sign_in_failures_pkey PRIMARY KEY (key_hash),
+    CONSTRAINT sign_in_failures_key_check CHECK (octet_length(key_hash) = 32),
+    CONSTRAINT sign_in_failures_failures_check CHECK (failures >= 1)
+);
+
+CREATE INDEX ix_sign_in_failures_updated_at ON public.sign_in_failures USING btree (updated_at);
 
 --
 -- PostgreSQL database dump complete

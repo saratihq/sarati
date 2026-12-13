@@ -10,6 +10,7 @@ import type { EnvConfig } from '../config/env.config';
 import { ADDRESS_CODE_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { isIdShape, newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
+import type { Sql } from '../database/sql-port';
 import { mailboxOf } from '../mail/recipient';
 import {
   CHALLENGE_KEPT_MS,
@@ -17,10 +18,13 @@ import {
   CODE_TTL_MS,
   GUESSES_PER_ADDRESS_PER_DAY,
   GUESSES_PER_CHALLENGE,
+  GUESSES_PER_NETWORK_PER_DAY,
   RESEND_AFTER_MS,
   SENDS_PER_ADDRESS_PER_DAY,
   SENDS_PER_ADDRESS_PER_HOUR,
   SENDS_PER_CHALLENGE,
+  SENDS_PER_NETWORK_PER_DAY,
+  SENDS_PER_NETWORK_PER_HOUR,
 } from './limits';
 
 /** What an emailed code proves (persisted in `email_challenges.purpose`). */
@@ -30,9 +34,11 @@ export type ChallengePurpose = 'sign_up' | 'password_reset' | 'email_change';
 export interface ChallengeSend {
   id: string;
   email: string;
+  /** The account a reset is for, or null for a sign-up and for an address with no account. */
+  userId: string | null;
   /** Which send of its challenge this is, from 1; with the id it keys the send, so a retry never sends a code that no longer matches. */
   sendNumber: number;
-  /** The code to email, or null for a challenge whose address already holds an account, which only tells it so. */
+  /** The code to email, or null for a challenge that only tells its address something, or nothing at all. */
   code: string | null;
   /** The invite the sign-up carries, or null. */
   inviteToken: string | null;
@@ -50,6 +56,10 @@ export interface WaitingChallenge {
   email: string;
   /** The mailbox its codes go to, which its sends and guesses are counted against. */
   mailbox: string;
+  /** The network that began it, as {@link networkKeyOf} keys it, which its sends and guesses are also counted against; null for one begun before networks were recorded. */
+  requester: Buffer | null;
+  /** The account a reset is for, or null. */
+  userId: string | null;
   /** The invite the sign-up carries, or null. */
   inviteToken: string | null;
 }
@@ -57,9 +67,33 @@ export interface WaitingChallenge {
 /** What a spent challenge carried, cleared from its row as it is spent. */
 export interface SpentChallenge {
   email: string;
+  /** The account a reset is for, or null. */
+  userId: string | null;
   name: string | null;
   hashedPassword: string | null;
   inviteToken: string | null;
+}
+
+/** A code on its way, as the answer to the request that sent it says — the same whether or not its address has an account. */
+export interface PendingCode {
+  /** The challenge its code answers. */
+  challenge_id: string;
+  /** Seconds until it may be sent again. */
+  resend_after: number;
+  /** Seconds the code just sent works for. */
+  expires_in: number;
+  /** How many more times it may be sent. */
+  resends_left: number;
+}
+
+/** The answer for `send`. */
+export function pendingOf(send: ChallengeSend): PendingCode {
+  return {
+    challenge_id: send.id,
+    resend_after: RESEND_AFTER_MS / 1000,
+    expires_in: send.expiresInS,
+    resends_left: send.sendsLeft,
+  };
 }
 
 declare const matched: unique symbol;
@@ -76,8 +110,12 @@ const DAY_SECONDS = 24 * 60 * 60;
 const HOUR_SECONDS = 60 * 60;
 const seconds = (ms: number): number => ms / 1000;
 
-const GUESSES_TODAY = `SELECT count(*) FROM email_challenges d, unnest(d.guessed_at) AS g(at)
-                        WHERE d.mailbox = c.mailbox AND g.at > now() - make_interval(secs => ${DAY_SECONDS})`;
+const guessesToday = (sameNetwork: boolean): string =>
+  `SELECT count(*) FROM email_challenges d, unnest(d.guessed_at) AS g(at)
+    WHERE d.mailbox = c.mailbox ${sameNetwork ? 'AND d.requester = c.requester' : ''}
+      AND g.at > now() - make_interval(secs => ${DAY_SECONDS})`;
+const GUESSES_TODAY = guessesToday(false);
+const NETWORK_GUESSES_TODAY = guessesToday(true);
 
 const waitFor = (waitSeconds: number | null) => (waitSeconds === null ? {} : { retry_after_s: waitSeconds });
 
@@ -134,6 +172,23 @@ function mailboxFor(email: string): string {
   return mailbox;
 }
 
+/** The key a challenge's sends and guesses count against for the network that began it (`rateLimitKey`: an IPv4 address or an IPv6 /64), as an HMAC keyed from `SECRET_KEY`, so no address is stored. */
+export function networkKeyOf(secretKey: string, network: string): Buffer {
+  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:code-network', 32));
+  return createHmac('sha256', key).update(network).digest();
+}
+
+/** End every reset code `userId` has waiting, in the caller's transaction, so a password set any way leaves none working; spent rather than deleted, so its mailbox's budgets still count them. */
+export async function endPasswordResets(sql: Sql, userId: string): Promise<void> {
+  await sql(
+    `WITH ended AS (
+       UPDATE email_challenges SET consumed_at = now(), code_hash = NULL
+        WHERE purpose = 'password_reset' AND user_id = $1 AND consumed_at IS NULL RETURNING 1)
+     SELECT count(*) FROM ended`,
+    [userId],
+  );
+}
+
 /** Delete every challenge a day past its last possible send or guess; how many it deleted. */
 export function sweepChallenges(em: EntityManager): Promise<number> {
   return rawMutate(em, `DELETE FROM email_challenges WHERE created_at < now() - make_interval(secs => $1)`, [
@@ -141,7 +196,7 @@ export function sweepChallenges(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox. */
+/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox: from the network that began its challenge, and from every network together. */
 @Injectable()
 export class EmailChallenges {
   constructor(
@@ -149,42 +204,49 @@ export class EmailChallenges {
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
   ) {}
 
-  /** Start a challenge for `email` in the caller's transaction, after its mailbox's budget allows a send: a code to email, or, for an address that already holds an account, none. */
+  /** Start a challenge for `email` in the caller's transaction, begun from `network`, after its mailbox's budget from that network and from every network allows a send: with `withCode`, a code to email; without, none, so the challenge only tells its address something, or nothing. */
   async issue(
     em: EntityManager,
     request: {
       purpose: ChallengePurpose;
       email: string;
-      held: boolean;
+      network: string;
+      userId: string | null;
+      withCode: boolean;
       inviteToken: string | null;
       signUp: { name: string; hashedPassword: string } | null;
     },
   ): Promise<ChallengeSend> {
     const mailbox = mailboxFor(request.email);
+    const requester = networkKeyOf(this.secretKey, request.network);
     await lockMailbox(em, mailbox);
-    await this.assertBudget(em, mailbox);
+    await this.assertBudget(em, mailbox, requester);
     const id = newId();
-    const code = request.held ? null : newCode();
-    const draft = request.held ? null : request.signUp;
+    const code = request.withCode ? newCode() : null;
+    const draft = request.withCode ? request.signUp : null;
     await rawQuery(
       em,
-      `INSERT INTO email_challenges (id, purpose, email, mailbox, name, hashed_password, invite_token, code_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + make_interval(secs => $9))`,
+      `INSERT INTO email_challenges
+         (id, purpose, email, mailbox, user_id, name, hashed_password, invite_token, code_hash, expires_at, requester)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + make_interval(secs => $10), $11)`,
       [
         id,
         request.purpose,
         request.email,
         mailbox,
+        request.userId,
         draft?.name ?? null,
         draft?.hashedPassword ?? null,
         request.inviteToken,
         code === null ? null : this.hashOf(id, request.purpose, code),
         seconds(CODE_TTL_MS),
+        requester,
       ],
     );
     return {
       id,
       email: request.email,
+      userId: request.userId,
       sendNumber: 1,
       code,
       inviteToken: request.inviteToken,
@@ -196,20 +258,64 @@ export class EmailChallenges {
   /** Challenge `id`, in any case, while it is not spent, or `code_expired`. */
   async waiting(id: string, purpose: ChallengePurpose): Promise<WaitingChallenge> {
     const [row] = isIdShape(id)
-      ? await rawQuery<{ id: string; email: string; mailbox: string; invite_token: string | null }>(
+      ? await rawQuery<{
+          id: string;
+          email: string;
+          mailbox: string;
+          requester: Buffer | null;
+          user_id: string | null;
+          invite_token: string | null;
+        }>(
           this.dataSource.manager,
-          `SELECT id::text AS id, email, mailbox, invite_token FROM email_challenges
+          `SELECT id::text AS id, email, mailbox, requester, user_id, invite_token FROM email_challenges
             WHERE id = $1 AND purpose = $2 AND consumed_at IS NULL`,
           [id, purpose],
         )
       : [];
     if (!row) throw codeExpired();
-    return { id: row.id, purpose, email: row.email, mailbox: row.mailbox, inviteToken: row.invite_token };
+    return {
+      id: row.id,
+      purpose,
+      email: row.email,
+      mailbox: row.mailbox,
+      requester: row.requester,
+      userId: row.user_id,
+      inviteToken: row.invite_token,
+    };
   }
 
-  /** Spend one guess at `code` in a transaction of its own, so nothing after it refunds it, then judge it: the match, or `code_invalid` with the guesses left, or `code_expired`; once a sign-up can take no more guesses, either says when its mailbox may be sent a code again, if not now. */
+  /** The newest `purpose` challenge naming account `userId`, begun from `network`, whose code still works and takes guesses, as the answer that sent it said, or null; one begun from another network is never handed out, so its guesses stay its own network's. */
+  async liveCode(userId: string, purpose: ChallengePurpose, network: string): Promise<PendingCode | null> {
+    const [row] = await rawQuery<{ id: string; sends: number; expires_in_s: number; wait_s: number }>(
+      this.dataSource.manager,
+      `SELECT id, sends, floor(extract(epoch FROM expires_at - now()))::int AS expires_in_s,
+              greatest(0, ceil(extract(epoch FROM last_sent_at + make_interval(secs => $3) - now())))::int AS wait_s
+         FROM email_challenges
+        WHERE user_id = $1 AND purpose = $2 AND requester = $6 AND consumed_at IS NULL AND code_hash IS NOT NULL
+          AND expires_at > now() AND attempts < $4 AND created_at > now() - make_interval(secs => $5)
+        ORDER BY created_at DESC LIMIT 1`,
+      [
+        userId,
+        purpose,
+        seconds(RESEND_AFTER_MS),
+        GUESSES_PER_CHALLENGE,
+        seconds(CHALLENGE_TTL_MS),
+        networkKeyOf(this.secretKey, network),
+      ],
+    );
+    return row
+      ? {
+          challenge_id: row.id,
+          resend_after: row.wait_s,
+          expires_in: row.expires_in_s,
+          resends_left: SENDS_PER_CHALLENGE - row.sends,
+        }
+      : null;
+  }
+
+  /** Spend one guess at `code` in a transaction of its own, so nothing after it refunds it, then judge it: the match, or `code_invalid` with the guesses left, or `code_expired`; once a challenge can take no more guesses, either says when its mailbox may be sent a code again, if not now. */
   async judge(challengeId: string, purpose: ChallengePurpose, code: string): Promise<MatchedCode> {
-    const { id, mailbox } = await this.waiting(challengeId, purpose);
+    const { id, mailbox, requester } = await this.waiting(challengeId, purpose);
     const presented = this.hashOf(id, purpose, code);
     // Returned, not thrown, so the guess commits before it is refused.
     const verdict = await this.dataSource.transaction(async (em): Promise<MatchedCode | DomainError> => {
@@ -219,14 +325,22 @@ export class EmailChallenges {
         `UPDATE email_challenges c SET guessed_at = c.guessed_at || now()
           WHERE c.id = $1 AND c.purpose = $2 AND c.consumed_at IS NULL AND c.expires_at > now()
             AND c.created_at > now() - make_interval(secs => $3) AND c.attempts < $4
-            AND (${GUESSES_TODAY}) < $5
-         RETURNING c.code_hash, least($4 - c.attempts, $5 - 1 - (${GUESSES_TODAY}))::int AS left`,
-        [id, purpose, seconds(CHALLENGE_TTL_MS), GUESSES_PER_CHALLENGE, GUESSES_PER_ADDRESS_PER_DAY],
+            AND (${NETWORK_GUESSES_TODAY}) < $5 AND (${GUESSES_TODAY}) < $6
+         RETURNING c.code_hash,
+                   least($4 - c.attempts, $5 - 1 - (${NETWORK_GUESSES_TODAY}), $6 - 1 - (${GUESSES_TODAY}))::int AS left`,
+        [
+          id,
+          purpose,
+          seconds(CHALLENGE_TTL_MS),
+          GUESSES_PER_CHALLENGE,
+          GUESSES_PER_NETWORK_PER_DAY,
+          GUESSES_PER_ADDRESS_PER_DAY,
+        ],
       );
-      if (!spent) return codeExpired(await this.budgetWait(em, mailbox));
+      if (!spent) return codeExpired(await this.budgetWait(em, mailbox, requester));
       if (sameHash(presented, spent.code_hash)) return { id, purpose, codeHash: presented } as MatchedCode;
       const left = Math.max(0, spent.left);
-      return codeInvalid(left, left === 0 ? await this.budgetWait(em, mailbox) : null);
+      return codeInvalid(left, left === 0 ? await this.budgetWait(em, mailbox, requester) : null);
     });
     if (verdict instanceof DomainError) throw verdict;
     return verdict;
@@ -236,6 +350,7 @@ export class EmailChallenges {
   async consume(em: EntityManager, proof: MatchedCode): Promise<SpentChallenge> {
     const [row] = await rawMutateReturning<{
       email: string;
+      user_id: string | null;
       name: string | null;
       hashed_password: string | null;
       invite_token: string | null;
@@ -247,12 +362,13 @@ export class EmailChallenges {
                 WHERE id = $1 AND purpose = $2 AND consumed_at IS NULL AND code_hash = $3
                 FOR UPDATE) proven
         WHERE c.id = proven.id
-       RETURNING c.email, proven.name, proven.hashed_password, proven.invite_token`,
+       RETURNING c.email, c.user_id, proven.name, proven.hashed_password, proven.invite_token`,
       [proof.id, proof.purpose, proof.codeHash],
     );
     if (!row) throw codeExpired();
     return {
       email: row.email,
+      userId: row.user_id,
       name: row.name,
       hashedPassword: row.hashed_password,
       inviteToken: row.invite_token,
@@ -261,7 +377,7 @@ export class EmailChallenges {
 
   /** Send `challenge` again in the caller's transaction: a new code, the one before it dead and its guesses still counted, working 10 minutes or what is left of the challenge's 30; refused too soon after the last, past its sends or past its mailbox's budget, and once it can take no more, saying when its mailbox may be sent a code again, if not now. */
   async resend(em: EntityManager, challenge: WaitingChallenge): Promise<ChallengeSend> {
-    const { id, purpose, email, mailbox } = challenge;
+    const { id, purpose, email, mailbox, requester, userId } = challenge;
     await lockMailbox(em, mailbox);
     const [row] = await rawQuery<{ sends: number; codes: boolean; wait_s: number }>(
       em,
@@ -273,10 +389,10 @@ export class EmailChallenges {
         FOR UPDATE`,
       [id, purpose, seconds(RESEND_AFTER_MS), GUESSES_PER_CHALLENGE, seconds(CHALLENGE_TTL_MS)],
     );
-    if (!row) throw codeExpired(await this.budgetWait(em, mailbox));
+    if (!row) throw codeExpired(await this.budgetWait(em, mailbox, requester));
     if (row.wait_s > 0) throw resendTooSoon(row.wait_s);
-    if (row.sends >= SENDS_PER_CHALLENGE) throw tooManyCodes(await this.budgetWait(em, mailbox));
-    await this.assertBudget(em, mailbox);
+    if (row.sends >= SENDS_PER_CHALLENGE) throw tooManyCodes(await this.budgetWait(em, mailbox, requester));
+    await this.assertBudget(em, mailbox, requester);
     const code = row.codes ? newCode() : null;
     const [renewed] = await rawMutateReturning<{ sends: number; expires_in_s: number }>(
       em,
@@ -295,6 +411,7 @@ export class EmailChallenges {
     return {
       id,
       email,
+      userId,
       sendNumber: renewed!.sends,
       code,
       inviteToken: challenge.inviteToken,
@@ -303,10 +420,12 @@ export class EmailChallenges {
     };
   }
 
+  private get secretKey(): string {
+    return this.config.get('env', { infer: true }).secretKey;
+  }
+
   private get key(): Buffer {
-    return Buffer.from(
-      hkdfSync('sha256', this.config.get('env', { infer: true }).secretKey, '', 'sarati:email-code', 32),
-    );
+    return Buffer.from(hkdfSync('sha256', this.secretKey, '', 'sarati:email-code', 32));
   }
 
   private hashOf(id: string, purpose: ChallengePurpose, code: string): string {
@@ -314,28 +433,42 @@ export class EmailChallenges {
   }
 
   // Asked holding the mailbox's lock, so two sends never both find the last one left.
-  private async assertBudget(em: EntityManager, mailbox: string): Promise<void> {
-    const wait = await this.budgetWait(em, mailbox);
+  private async assertBudget(em: EntityManager, mailbox: string, requester: Buffer | null): Promise<void> {
+    const wait = await this.budgetWait(em, mailbox, requester);
     if (wait !== null) throw tooManyCodes(wait);
   }
 
-  /** The seconds until `mailbox` may be sent another code, or null while its hour's and day's sends and its day's guesses have room. */
-  private async budgetWait(em: EntityManager, mailbox: string): Promise<number | null> {
+  /** The seconds until `mailbox` may be sent another code from the network `requester` keys, or null while its hour's and day's sends and its day's guesses from that network, and from every network together, have room; a challenge begun before networks were recorded counts only toward every network together. */
+  private async budgetWait(
+    em: EntityManager,
+    mailbox: string,
+    requester: Buffer | null,
+  ): Promise<number | null> {
     const [spent] = await rawQuery<{ wait_s: number | null }>(
       em,
-      `WITH sends AS (SELECT s.at FROM email_challenges c, unnest(c.sent_at) AS s(at)
+      `WITH sends AS (SELECT s.at, coalesce(c.requester = $4, false) AS mine
+                        FROM email_challenges c, unnest(c.sent_at) AS s(at)
                        WHERE c.mailbox = $1 AND s.at > now() - make_interval(secs => $3)),
-            guesses AS (SELECT g.at FROM email_challenges c, unnest(c.guessed_at) AS g(at)
+            guesses AS (SELECT g.at, coalesce(c.requester = $4, false) AS mine
+                          FROM email_challenges c, unnest(c.guessed_at) AS g(at)
                          WHERE c.mailbox = $1 AND g.at > now() - make_interval(secs => $3))
        SELECT ceil(extract(epoch FROM max(frees) - now()))::int AS wait_s
          FROM ((SELECT at + make_interval(secs => $2) AS frees FROM sends
-                 WHERE at > now() - make_interval(secs => $2) ORDER BY at DESC OFFSET $4 - 1 LIMIT 1)
-               UNION ALL (SELECT at + make_interval(secs => $3) FROM sends ORDER BY at DESC OFFSET $5 - 1 LIMIT 1)
-               UNION ALL (SELECT at + make_interval(secs => $3) FROM guesses ORDER BY at DESC OFFSET $6 - 1 LIMIT 1)) spent`,
+                 WHERE mine AND at > now() - make_interval(secs => $2) ORDER BY at DESC OFFSET $5 - 1 LIMIT 1)
+               UNION ALL (SELECT at + make_interval(secs => $3) FROM sends WHERE mine ORDER BY at DESC OFFSET $6 - 1 LIMIT 1)
+               UNION ALL (SELECT at + make_interval(secs => $3) FROM guesses WHERE mine ORDER BY at DESC OFFSET $7 - 1 LIMIT 1)
+               UNION ALL (SELECT at + make_interval(secs => $2) FROM sends
+                           WHERE at > now() - make_interval(secs => $2) ORDER BY at DESC OFFSET $8 - 1 LIMIT 1)
+               UNION ALL (SELECT at + make_interval(secs => $3) FROM sends ORDER BY at DESC OFFSET $9 - 1 LIMIT 1)
+               UNION ALL (SELECT at + make_interval(secs => $3) FROM guesses ORDER BY at DESC OFFSET $10 - 1 LIMIT 1)) spent`,
       [
         mailbox,
         HOUR_SECONDS,
         DAY_SECONDS,
+        requester,
+        SENDS_PER_NETWORK_PER_HOUR,
+        SENDS_PER_NETWORK_PER_DAY,
+        GUESSES_PER_NETWORK_PER_DAY,
         SENDS_PER_ADDRESS_PER_HOUR,
         SENDS_PER_ADDRESS_PER_DAY,
         GUESSES_PER_ADDRESS_PER_DAY,

@@ -8,7 +8,10 @@ import type { OrgManagementService } from '../../orgs/org-management.service';
 import type { EmailChallenges } from '../email-challenges';
 import type { SessionStore } from '../sessions/session-store';
 import type { AdmissionService } from './admission.service';
+import type { BreachedPasswords } from './breached-passwords';
 import { LocalAuthService } from './local-auth.service';
+import type { ResetCodes } from './reset-codes';
+import type { SignInFailures } from './sign-in-failures';
 
 const TERMS = 'https://example.com/legal/terms';
 const PRIVACY = 'https://example.com/legal/privacy';
@@ -23,6 +26,9 @@ function linksFor(raw: Record<string, string>) {
     {} as AdmissionService,
     {} as SessionStore,
     {} as EmailChallenges,
+    {} as BreachedPasswords,
+    {} as SignInFailures,
+    {} as ResetCodes,
     {} as Mailer,
     {} as MailDispatcher,
   ).signInLinks;

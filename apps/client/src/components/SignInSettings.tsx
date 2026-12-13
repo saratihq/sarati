@@ -5,7 +5,7 @@ import { KeyRound } from "lucide-react";
 import * as api from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { InlineError } from "@/components/ui/inline-error";
+import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { beginOidcFlow, useLeavingState } from "@/lib/oidcFlow";
 import { toast } from "@/lib/toast";
 
@@ -29,11 +29,11 @@ function SkeletonRow() {
 }
 
 /** Profile → single sign-on: connect the account to the identity provider, or disconnect it. Hidden without single sign-on. */
-export default function SignInSettings() {
+export default function SignInSettings({ version = 0 }: { version?: number }) {
   // null until the instance says whether it offers single sign-on at all.
   const [offered, setOffered] = useState<boolean | null>(null);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [asking, setAsking] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -43,23 +43,23 @@ export default function SignInSettings() {
   const refocusConnect = useRef(false);
 
   const load = useCallback(async () => {
-    setLoadError(null);
+    setLoadFailed(false);
     try {
       const status = await api.getLocalAuthStatus();
       setOffered(status.oidc);
       if (!status.oidc) return;
       const me = await api.authMe();
       setLoaded({ signIn: me.sign_in, passwordsOn: status.enabled });
-    } catch (e) {
-      setLoadError(e instanceof Error ? e.message : "Couldn't load how you sign in");
+    } catch {
+      setLoadFailed(true);
     }
   }, []);
 
   useEffect(() => {
-    // Mount data-fetch: load() setStates only after its await, so it is a real effect.
+    // Mount data-fetch, again at each new `version`: load() setStates only after its await, so it is a real effect.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-  }, [load]);
+  }, [load, version]);
 
   useEffect(() => {
     if (asking || !refocusConnect.current) return;
@@ -68,7 +68,17 @@ export default function SignInSettings() {
   }, [asking]);
 
   if (offered === false) return null;
-  if (loadError) return <div className="mt-2"><InlineError message={loadError} onRetry={() => void load()} /></div>;
+  if (loadFailed) {
+    return (
+      <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
+        <SettingsRowHeader icon={<KeyRound size={16} />} label="Single sign-on" detail="Couldn't load your single sign-on settings" failed>
+          <Button variant="secondary" size="sm" onClick={() => void load()}>
+            Retry
+          </Button>
+        </SettingsRowHeader>
+      </div>
+    );
+  }
   const sso = loaded?.signIn.sso;
   if (!loaded) return <SkeletonRow />;
   if (!sso) return null;
@@ -106,25 +116,17 @@ export default function SignInSettings() {
 
   return (
     <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
-      <div className="flex items-center gap-4">
-        <div
-          className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-          style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
-        >
-          <KeyRound size={16} />
-        </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-sm font-medium truncate m-0" style={{ color: "var(--orchestr-ink)" }}>
-            Single sign-on
-          </p>
-          <p className="text-xs mt-0.5 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {sso.connected
-              ? sso.email
-                ? `Connected as ${sso.email}`
-                : "Connected"
-              : "Not connected — connect it to sign in through your identity provider"}
-          </p>
-        </div>
+      <SettingsRowHeader
+        icon={<KeyRound size={16} />}
+        label="Single sign-on"
+        detail={
+          sso.connected
+            ? sso.email
+              ? `Connected as ${sso.email}`
+              : "Connected"
+            : "Not connected — connect it to sign in through your identity provider"
+        }
+      >
         {sso.connected ? (
           <Button variant="secondary" size="sm" disabled={Boolean(onlyWayIn)} onClick={() => setConfirming(true)}>
             Disconnect
@@ -142,7 +144,7 @@ export default function SignInSettings() {
             </Button>
           )
         )}
-      </div>
+      </SettingsRowHeader>
 
       {sso.connected && onlyWayIn && (
         <p className="text-[11px] mt-3 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>

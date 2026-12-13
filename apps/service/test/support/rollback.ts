@@ -27,6 +27,13 @@ export interface RollbackSuite {
   boot: (build: 'this' | 'earlier', env?: Record<string, string>) => Promise<ServiceProcess>;
   /** Run this build's or the earlier one's `db:migrate` on the database, as its image does before it starts, answering with what it printed. */
   migrate: (build: 'this' | 'earlier') => Promise<string>;
+  /** Run this build's or the earlier one's operator CLI `script` on the database with `env`, `input` on its stdin: its exit code and what it printed. */
+  cli: (
+    build: 'this' | 'earlier',
+    script: string,
+    args: string[],
+    opts: { input?: string; env?: Record<string, string> },
+  ) => Promise<{ code: number; out: string }>;
   /** The app database. */
   db: () => Client;
   /** A new connection to DBOS's system database, there once a build has booted, for the caller to end. */
@@ -103,6 +110,23 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
       });
       return `${stdout}${stderr}`;
     },
+    cli: (build, script, args, { input = '', env = {} }) =>
+      new Promise((resolve) => {
+        const child = execFile(
+          process.execPath,
+          ['-r', 'ts-node/register/transpile-only', `src/scripts/${script}`, ...args],
+          {
+            cwd: build === 'this' ? THIS_SERVICE : earlier!.service,
+            env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl, ...env },
+          },
+          (error, stdout, stderr) =>
+            resolve({
+              code: error ? Number((error as { code?: number }).code ?? 1) : 0,
+              out: stdout + stderr,
+            }),
+        );
+        child.stdin?.end(input);
+      }),
     db: () => db!,
     systemDb: () => connectSystemDatabase(databaseUrl),
     fixtureUrl: (path) => `http://127.0.0.1:${(fixture.address() as AddressInfo).port}${path}`,

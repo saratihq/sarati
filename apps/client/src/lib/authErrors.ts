@@ -1,4 +1,4 @@
-import { ApiError, MIN_PASSWORD_LENGTH } from "@/api/client";
+import { ApiError, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "@/api/client";
 
 /** What the screen offers to do about an error, beside its message. */
 export type AuthErrorAction = "resend" | "start_over" | "sign_in" | "none";
@@ -11,6 +11,12 @@ export interface AuthErrorCopy {
 }
 
 type Details = Record<string, unknown>;
+
+/** What a code was sent for, as its errors name it. */
+export type CodeSubject = "sign-up" | "reset";
+
+/** The codes that refuse a new password itself, so the screen shows them on its field. */
+export const NEW_PASSWORD_CODES: ReadonlySet<string> = new Set(["password_too_short", "password_too_long", "password_breached"]);
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -30,8 +36,8 @@ const secondsIn = (details: Details): number | null =>
 export const retryAfterOf = (err: unknown): number | null =>
   err instanceof ApiError ? (err.retryAfterS ?? secondsIn(detailsOf(err))) : null;
 
-/** The copy for every code the service's password door answers with (`AUTH_ERROR_CODES` in auth/local/auth-error-codes.ts), given the seconds it says to wait, if it names any. */
-export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | null) => AuthErrorCopy> = {
+/** The copy for every code the service's password door answers with (`AUTH_ERROR_CODES` in auth/local/auth-error-codes.ts), given the seconds it says to wait, if it names any, and what its code was sent for. */
+export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | null, subject: CodeSubject) => AuthErrorCopy> = {
   local_auth_disabled: () => ({
     title: "Passwords are off here",
     body: "This instance signs in through its identity provider.",
@@ -52,6 +58,11 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     body: `Use at least ${MIN_PASSWORD_LENGTH} characters — length matters more than symbols.`,
     action: "none",
   }),
+  password_too_long: () => ({
+    title: "Use a shorter password",
+    body: `Use at most ${MAX_PASSWORD_LENGTH} characters.`,
+    action: "none",
+  }),
   email_taken: () => ({
     title: "You already have an account",
     body: "An account with this email address already exists. Sign in to it instead.",
@@ -59,14 +70,39 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   }),
   invalid_credentials: () => ({
     title: "Couldn't sign you in",
-    body: "That email and password don't match an account.",
+    body: "That email and password don't match an account, or password sign-in is paused after too many tries.",
     action: "none",
   }),
-  code_invalid: (details) => {
+  password_breached: () => ({
+    title: "Choose a different password",
+    body: "That password appears in known data breaches, so anyone could guess it. Pick one you don't use anywhere else.",
+    action: "none",
+  }),
+  password_reset_unavailable: () => ({
+    title: "Password reset isn't available",
+    body: "This instance can't email you a code. Ask an owner of this Sarati to set a new password for you.",
+    action: "none",
+  }),
+  current_password_required: () => ({
+    title: "Enter your current password",
+    body: "This account has a password, so changing it takes the current one.",
+    action: "none",
+  }),
+  current_password_invalid: () => ({
+    title: "Couldn't confirm your password",
+    body: "That isn't your current password, or password checks are paused for an hour after too many wrong tries.",
+    action: "none",
+  }),
+  password_follows_provider: () => ({
+    title: "Your password lives at your identity provider",
+    body: "This account signs in through your organization's identity provider, so it can't have a password here.",
+    action: "none",
+  }),
+  code_invalid: (details, _, subject) => {
     const left = typeof details.attempts_left === "number" ? details.attempts_left : 0;
     return left > 0
       ? { title: "That code isn't right", body: `${count(left, "try", "tries")} left.`, action: "none" }
-      : { title: "That code isn't right", body: "That was the last try for this sign-up.", action: "start_over" };
+      : { title: "That code isn't right", body: `That was the last try for this ${subject}.`, action: "start_over" };
   },
   code_expired: (_, wait) =>
     wait === null
@@ -81,10 +117,10 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     body: `Wait ${waitText(wait ?? 30)} before asking for another.`,
     action: "none",
   }),
-  too_many_codes: (_, wait) =>
+  too_many_codes: (_, wait, subject) =>
     wait === null
       ? {
-          title: "No more codes for this sign-up",
+          title: `No more codes for this ${subject}`,
           body: "Use the last code we sent, or start again for a new one.",
           action: "start_over",
         }
@@ -95,15 +131,15 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
         },
 };
 
-/** How the sign-in screens show `err`: its code's copy, a rate limit, a network failure, or the service's own words; `waitNow` is what is left of the wait it named, for a screen that counts it down. */
-export function authErrorOf(err: unknown, waitNow?: number): AuthErrorCopy {
+/** How the sign-in screens show `err`: its code's copy, a rate limit, a network failure, or the service's own words; `waitNow` is what is left of the wait it named, for a screen that counts it down, and `subject` what its code was sent for. */
+export function authErrorOf(err: unknown, waitNow?: number, subject: CodeSubject = "sign-up"): AuthErrorCopy {
   if (!(err instanceof ApiError)) {
     return { title: "Can't reach your instance", body: "Check your connection, then try again.", action: "none" };
   }
   const named = retryAfterOf(err);
   const wait = named === null ? null : (waitNow ?? named);
   const known = err.code ? AUTH_ERROR_COPY[err.code] : undefined;
-  if (known) return known(detailsOf(err), wait);
+  if (known) return known(detailsOf(err), wait, subject);
   if (err.status === 429) {
     return {
       title: "Too many attempts",

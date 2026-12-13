@@ -86,10 +86,15 @@ is right:
 - The code works for 10 minutes and takes 5 tries. A new one can be sent 30 seconds after the last,
   twice — three codes in all — and each new code ends the one before. After 30 minutes the sign-up
   starts again, so a code sent late works only until then, and the screen says for how long.
-- An address gets at most 3 codes an hour and 10 a day, and 10 wrong tries a day, whichever sign-up
-  they are for, each counted from when it was sent or tried. Past that, the screen says when to try
-  again — and once a sign-up has no tries or codes left, it offers starting again only then, even
-  after a reload.
+- From one network — one IP address, or one IPv6 /64 — an address gets at most 3 codes an hour and
+  10 a day, and 10 wrong tries a day, whichever sign-up or reset they are for; from every network
+  together, 10 codes an hour, 30 a day and 30 wrong tries a day. Each counts from when it was sent
+  or tried, against the network its sign-up or reset began on. Someone on one or two other networks
+  using up an address's codes and tries leaves its owner their own. Someone on three — three IPv6
+  /64s are easy to come by — can spend all 30 tries in minutes, and on four all 10 codes of an hour;
+  until those run out, no code is sent to that address or checked, its owner's included, for up to
+  a day. Past any limit, the screen says when to try again — and once a sign-up or reset has no
+  tries or codes left, it offers starting again only then, even after a reload.
 - An address is one mailbox however its domain is written: `pat@bücher.example` and
   `pat@xn--bcher-kva.example` share one account, one pending invite and one set of limits, and the
   person signs in and joins under either. An address written with invisible or look-alike
@@ -284,10 +289,11 @@ included.
 
 ### Confirming it's you
 
-Signing another device out, deleting the account and creating an [API key](/agents/api-keys/) ask
-the person to confirm it's them when their last sign-in was more than 10 minutes ago: by their
-password, or by signing in again at their identity provider when the account uses single sign-on.
-It happens in place, and the 10 minutes start again from there. An API key can't do any of these.
+Signing another device out, deleting the account, adding a first password and creating an
+[API key](/agents/api-keys/) ask the person to confirm it's them when their last sign-in was more
+than 10 minutes ago: by their password, or by signing in again at their identity provider when the
+account uses single sign-on. It happens in place, and the 10 minutes start again from there. An API
+key can't do any of these.
 
 ### Signing someone out from the server
 
@@ -305,17 +311,70 @@ running it by hand, `docker exec -it sarati`.
 
 ## Passwords
 
-Passwords are at least 12 characters — length beats symbols. If someone is locked out, an operator
-with shell access can reset one:
+Passwords are at least 12 characters — length beats symbols — and can't be one of the passwords
+known from data breaches, which Sarati carries a list of: signing up, a reset, **Settings** and
+`sarati-set-password` all refuse one. A password set before this check is checked at its next
+sign-in, and again at the first sign-in a week after each check. A breached one doesn't sign in:
+with [email](/operate/configuration/#email) set up, the person is emailed a code and chooses a new
+password on the spot; without it, an owner sets one from the server. Signing in with it again while
+that code still works brings the same code back instead of sending another, and once no more codes
+can be sent for now the screen says how long to wait.
+
+### Resetting a password
+
+With email set up, **Forgot password?** on the sign-in screen asks for the address — filled in with
+the one typed there — and emails it a 6-digit code. Entering the code with a new password signs in
+on that device and signs the account out everywhere else. The code works for 10 minutes and 5
+tries, and can be sent again after 30 seconds, as a sign-up's can.
+
+Every address gets the same answer, so the screen never tells anyone whether an account exists. An
+address with no account here, or one not yet confirmed, is emailed nothing. An account that signs in
+only through your identity provider is emailed how to sign in instead of a code, since it has no
+password here. An account made by Clerk, or by a single sign-on this instance no longer uses, sets
+its first password this way.
+
+Each reset and password change is emailed to the account, with a link to reset the password if it
+wasn't them.
+
+### Changing a password
+
+**Settings → Password** changes the password given the current one, however recently you signed
+in. An account without one — connected only to a single sign-on this instance no longer uses, say —
+adds one there within 10 minutes of signing in or [confirming it's you](#confirming-its-you). Where
+this sign-in can't confirm it's you in place, Settings offers the reset instead on an instance that
+sends [email](/operate/configuration/#email), which sets a first password the same way; without
+email, an owner sets one with [`sarati-set-password`](#setting-a-password-from-the-server). An
+account that signs in only through your identity provider can't have a password here. Either way
+every other device is signed out, and this one stays signed in. With email set up, **Forgot
+password?** beside the current password opens the reset with your address filled in, and works
+from a device that is still signed in.
+
+### Too many wrong passwords
+
+Ten wrong passwords for one address within an hour — signing in, confirming it's you, changing a
+password or connecting single sign-on, under any spelling of its domain — pause password sign-in
+there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
+past ten. An account with a password is emailed that it happened. While it lasts even the right
+password is refused, and the screen says it might be the pause. Devices already signed in stay
+signed in, single sign-on still works, and a reset or `sarati-set-password` lifts the pause at once.
+Renewing the pause every hour and spending an address's [code limits](#confirming-the-address),
+someone on three networks can keep an account with a password out of both password sign-in and a
+reset for a day; then `sarati-set-password` is the way back in.
+
+### Setting a password from the server
+
+An operator with shell access can set anyone's password — the way back in when the instance sends
+no email:
 
 ```bash
 cd sarati && docker compose exec sarati sarati-set-password someone@example.com
 ```
 
-Setting a password signs the account out everywhere: every device signs in again with the new one.
-
-On a five-container install the service is its own container, so it is `docker compose exec service`
-instead. Running it by hand without the installer, it is `docker exec -it sarati`.
+It refuses a password on the breached list, and setting one signs the account out everywhere and
+lifts a pause. On a five-container install the service is its own container, so it is
+`docker compose exec service` instead. Running it by hand without the installer, it is
+`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
+`SECRET_KEY` in its environment.
 
 With single sign-on on and passwords off, this is also the way in while the provider is down: set
 `LOCAL_AUTH_ENABLED=true`, run `docker compose up -d`, and sign in with the password you set.

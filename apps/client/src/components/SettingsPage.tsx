@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import ApiKeysSettings from "./ApiKeysSettings";
 import DeleteAccountSettings from "./DeleteAccountSettings";
+import PasswordSettings from "./PasswordSettings";
 import PlatformKeysSettings from "./PlatformKeysSettings";
 import SessionsSettings from "./SessionsSettings";
 import SignInSettings from "./SignInSettings";
@@ -25,6 +26,7 @@ export default function SettingsPage() {
   const activeOrg = useOrgs(activeOrgOf);
   const orgs = useOrgs((s) => s.orgs);
   const [showCreateOrg, setShowCreateOrg] = useState(false);
+  const [accountVersion, setAccountVersion] = useState(0);
   const fetchOrgs = useOrgs((s) => s.fetchOrgs);
 
   // Deep links land here without the Layout shell, so warm the org row's data.
@@ -101,10 +103,11 @@ export default function SettingsPage() {
               Open
             </Button>
           </div>
-          <SignInSettings />
+          <PasswordSettings onChanged={() => setAccountVersion((v) => v + 1)} />
+          <SignInSettings version={accountVersion} />
         </section>
 
-        <SessionsSettings />
+        <SessionsSettings version={accountVersion} />
 
         {/* Appearance */}
         <section className="mb-10">

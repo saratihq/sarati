@@ -310,7 +310,7 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
      UPDATE users SET deleted_at = now(), name = $2, email_verified = false, hashed_password = NULL,
-            created_at = NULL, updated_at = now(),
+            password_checked_at = NULL, created_at = NULL, updated_at = now(),
             former_emails = ARRAY(SELECT DISTINCT lower(email_at_link) FROM identities WHERE email_at_link IS NOT NULL)
       WHERE id = $1 RETURNING id`,
     [userId, DELETED_USER_NAME, mailboxOf(plan.email)],

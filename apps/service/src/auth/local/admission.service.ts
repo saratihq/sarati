@@ -40,6 +40,7 @@ function signupClosed(): DomainError {
 export interface NewAccount {
   email: string;
   name: string;
+  /** The hash of a password already checked against the breached list, or null for none. */
   hashedPassword: string | null;
   /** Whether the account holds `email`, so an invite may be matched to it: false for an address single sign-on's provider did not confirm. */
   emailVerified: boolean;
@@ -146,6 +147,7 @@ export class AdmissionService implements OnApplicationBootstrap {
       name: account.name,
       clerkUserId: null,
       hashedPassword: account.hashedPassword,
+      passwordCheckedAt: account.hashedPassword ? now() : null,
       emailVerified: account.emailVerified,
       createdAt: now(),
       updatedAt: now(),

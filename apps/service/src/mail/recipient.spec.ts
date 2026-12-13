@@ -2,6 +2,7 @@ import {
   acceptedAddress,
   deliverableAddress,
   heldAddress,
+  heldMailboxOf,
   mailboxOf,
   parseRecipient,
   spellingsOf,
@@ -147,6 +148,33 @@ describe('mailboxOf', () => {
     expect(mailboxOf('Pat@Bücher.example')).toBe('pat@xn--bcher-kva.example');
     expect(mailboxOf('pat@ΟΔΟΣ-1.test')).toBe('pat@xn---1-k9b7bby.test');
     expect(mailboxOf('lee@host')).toBeNull();
+  });
+});
+
+describe('heldMailboxOf', () => {
+  it('names one mailbox for every spelling a sign-in finds one account under, a letter that lowercases into ASCII included', () => {
+    for (const raw of [
+      'kim@bücher.example',
+      'KIM@XN--BCHER-KVA.example',
+      'Kim@BÜCHER.example',
+      '\u212Aim@bücher.example',
+      '\u212Aim@BÜCHER.example',
+    ]) {
+      expect([raw, heldMailboxOf(raw)]).toEqual([raw, 'kim@xn--bcher-kva.example']);
+    }
+    expect(heldMailboxOf('pat@ꮳꮃꭹ.test')).toBe('pat@xn--f9dt7l.test');
+    expect(heldMailboxOf(' "Pat"@Example.com ')).toBe('"pat"@example.com');
+  });
+
+  it('names the mailbox of the spelling a sign-in looks up, whatever code point the local part typed holds', () => {
+    const astray: string[] = [];
+    for (let cp = 0x80; cp <= 0x10ffff; cp++) {
+      if (cp >= 0xd800 && cp <= 0xdfff) continue;
+      const raw = `k${String.fromCodePoint(cp)}@Bücher.example`;
+      const looked = heldAddress(raw);
+      if (acceptedAddress(looked) === looked && heldMailboxOf(raw) !== mailboxOf(looked)) astray.push(raw);
+    }
+    expect(astray).toEqual([]);
   });
 });
 

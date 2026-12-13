@@ -4,9 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import * as api from "@/api/client";
-import { MIN_PASSWORD_LENGTH } from "@/api/client";
+import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
-import { authErrorOf, type AuthErrorCopy } from "@/lib/authErrors";
+import { authErrorOf, NEW_PASSWORD_CODES, retryAfterOf, waitText, type AuthErrorCopy } from "@/lib/authErrors";
+import { offerResetEmail } from "@/lib/resetEmail";
 
 const INPUT_STYLE = {
   background: "var(--orchestr-accent-tint)",
@@ -40,6 +41,30 @@ export interface LocalAuthFormProps {
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
   /** Runs when the sign-up waits for the code emailed to `email`. */
   onPending: (pending: api.PendingSignUp, email: string) => void;
+  /** Where "Forgot password?" goes, beside a sign-in's password; omitted where no reset can be emailed. */
+  resetHref?: string;
+  /** Runs when a sign-in's password turned out breached and a reset code was emailed to `email`. */
+  onBreached?: (pending: api.PendingSignUp, email: string) => void;
+}
+
+/** Why a breached sign-in carries no code: this instance emails none, or no more can be sent yet. */
+function signInBreached(err: unknown): AuthErrorCopy {
+  const wait = retryAfterOf(err);
+  return {
+    title: "This password can't sign in any more",
+    body:
+      wait === null
+        ? "It appears in known data breaches. Ask an owner of this Sarati to set a new password for you."
+        : `It appears in known data breaches. No more codes can be emailed to you for now, so try again in ${waitText(wait)} to choose a new one.`,
+    action: "none",
+  };
+}
+
+/** The reset a breached sign-in's refusal carries, when the instance emailed one. */
+function breachedReset(err: unknown): api.PendingSignUp | null {
+  if (!(err instanceof api.ApiError) || err.code !== "password_breached") return null;
+  const body = err.body as Partial<api.PendingSignUp> | undefined;
+  return typeof body?.challenge_id === "string" ? (body as api.PendingSignUp) : null;
 }
 
 /** One `role="alert"` region: an error's title, what to do, and the one way out it offers. */
@@ -72,22 +97,22 @@ export function LocalAuthForm({
   signInHref,
   onSignedIn,
   onPending,
+  resetHref,
+  onBreached,
 }: LocalAuthFormProps) {
   const registering = kind === "register";
-  const [error, setError] = useState<AuthErrorCopy | null>(null);
+  const [error, setError] = useState<{ copy: AuthErrorCopy; code?: string } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [shown, setShown] = useState(false);
   const { name, email, password } = fields;
   const set = (field: keyof AuthFields) => (e: React.ChangeEvent<HTMLInputElement>) =>
     onFieldsChange({ ...fields, [field]: e.target.value });
 
-  const short = MIN_PASSWORD_LENGTH - password.length;
   const blocker = !email.trim()
     ? "Enter your email address"
     : !password
       ? "Enter your password"
-      : registering && short > 0
-        ? `Password needs ${short} more character${short === 1 ? "" : "s"}`
+      : registering
+        ? lengthBlocker(password)
         : null;
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -109,8 +134,11 @@ export function LocalAuthForm({
       }
       await onSignedIn(answer);
     } catch (err) {
-      setError(authErrorOf(err));
+      const reset = registering ? null : breachedReset(err);
       setBusy(false);
+      if (reset && onBreached) return onBreached(reset, email.trim());
+      const code = err instanceof api.ApiError ? err.code : undefined;
+      setError({ copy: !registering && code === "password_breached" ? signInBreached(err) : authErrorOf(err), code });
     }
   };
 
@@ -157,51 +185,33 @@ export function LocalAuthForm({
           />
         </div>
 
-        <div>
-          <label htmlFor="local-password" className="block text-xs mb-1.5 font-medium" style={LABEL_STYLE}>
-            Password
-          </label>
-          <div className="relative">
-            <input
-              id="local-password"
-              type={shown ? "text" : "password"}
-              value={password}
-              onChange={set("password")}
-              readOnly={busy}
-              required
-              minLength={registering ? MIN_PASSWORD_LENGTH : undefined}
-              autoComplete={registering ? "new-password" : "current-password"}
-              aria-describedby={[registering && "local-password-hint", error && ERROR_ID].filter(Boolean).join(" ") || undefined}
-              className="w-full py-2.5 pl-3 pr-16 rounded-lg text-sm outline-none read-only:opacity-60"
-              style={INPUT_STYLE}
-              placeholder={registering ? `At least ${MIN_PASSWORD_LENGTH} characters` : "Enter your password"}
-            />
-            <button
-              type="button"
-              aria-pressed={shown}
-              aria-label="Show password"
-              onClick={() => setShown(!shown)}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 h-7 px-2 rounded-md text-xs bg-transparent border-0 cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)] hover:bg-[var(--orchestr-accent-tint)] aria-pressed:bg-[var(--orchestr-accent-tint-strong)]"
-              style={{ color: shown ? "var(--orchestr-ink)" : "var(--orchestr-ink-muted)" }}
-            >
-              Show
-            </button>
-          </div>
-          {registering && (
-            <p
-              id="local-password-hint"
-              className="text-[11px] mt-1.5 m-0"
-              style={{ color: short > 0 ? "var(--orchestr-ink-subtle)" : "var(--orchestr-success)" }}
-            >
-              {short > 0 ? `At least ${MIN_PASSWORD_LENGTH} characters — length beats symbols.` : "Long enough."}
-            </p>
-          )}
-        </div>
+        <PasswordField
+          id="local-password"
+          label="Password"
+          value={password}
+          onChange={(value) => onFieldsChange({ ...fields, password: value })}
+          fresh={registering}
+          readOnly={busy}
+          invalid={registering && NEW_PASSWORD_CODES.has(error?.code ?? "")}
+          describedBy={error ? ERROR_ID : undefined}
+          labelAside={
+            !registering && resetHref ? (
+              <Link
+                href={resetHref}
+                onClick={() => offerResetEmail(email)}
+                className="text-xs hover:underline underline-offset-2"
+                style={{ color: "var(--orchestr-ink-muted)" }}
+              >
+                Forgot password?
+              </Link>
+            ) : undefined
+          }
+        />
       </div>
 
       {error && (
-        <AuthAlert error={error} id={ERROR_ID}>
-          {error.action === "sign_in" && (
+        <AuthAlert error={error.copy} id={ERROR_ID}>
+          {error.copy.action === "sign_in" && (
             <Link href={signInHref} className="inline-block mt-1.5 font-medium underline underline-offset-2" style={{ color: "var(--orchestr-ink)" }}>
               Sign in instead
             </Link>

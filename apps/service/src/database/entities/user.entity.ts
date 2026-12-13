@@ -20,6 +20,10 @@ export class UserEntity {
   @Column({ name: 'hashed_password', type: 'varchar', length: 255, nullable: true })
   hashedPassword!: string | null;
 
+  /** When the account's password was last checked against the breached list; null when it never was. */
+  @Column({ name: 'password_checked_at', type: 'timestamptz', nullable: true })
+  passwordCheckedAt!: Date | null;
+
   @Column({ type: 'varchar', length: 255 })
   name!: string;
 

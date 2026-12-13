@@ -21,7 +21,7 @@ export function accountExistsMail(mail: {
 }): MailContent {
   const base = mail.frontendUrl.replace(/\/+$/, '');
   const forgotten = mail.ways.password
-    ? ' If you have forgotten your password, ask an owner of this Sarati to set a new one for you.'
+    ? ` If you have forgotten your password, reset it with a code sent here: ${base}/forgot-password`
     : '';
   return render(
     {

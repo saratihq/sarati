@@ -669,6 +669,11 @@ export function environmentOf(raw: Record<string, string | undefined>): string {
   return (raw.ENVIRONMENT ?? 'development').trim().toLowerCase();
 }
 
+/** The SECRET_KEY the service keys its HMACs with, the development default when unset, so an operator CLI keys them alike. */
+export function secretKeyOf(raw: Record<string, string | undefined>): string {
+  return raw.SECRET_KEY || INSECURE_SECRET_KEY;
+}
+
 /** Parse the process env into an EnvConfig; fails fast at boot on invalid values and prod guards. */
 export function validateEnv(raw: Record<string, string | undefined>): EnvConfig {
   // Drop undefined-valued keys so class defaults apply (plainToInstance would overwrite them).
@@ -678,7 +683,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       port: asInt('PORT', raw.PORT, 8001),
       databaseUrl: raw.DATABASE_URL || DEFAULT_DATABASE_URL,
       corsOrigins: raw.CORS_ORIGINS || undefined,
-      secretKey: raw.SECRET_KEY || INSECURE_SECRET_KEY,
+      secretKey: secretKeyOf(raw),
       fernetKey: raw.FERNET_KEY ?? '',
       trustProxyHops: proxyHops(raw),
       listenHost: raw.LISTEN_HOST?.trim() ?? '',

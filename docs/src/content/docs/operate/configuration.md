@@ -351,14 +351,18 @@ provider, for the domain in `EMAIL_FROM`:
 ### What is sent and logged
 
 An invite email names the organization, the person who invited them and the role, links to
-`<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up code email holds the
-6-digit code and how long it works. An address that already has an account is sent, instead of a
-code, an email saying so, with the ways that account signs in and a link to sign in. None of them
-loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
-or `sign_up_code:<challenge id>:<send>` and `account_exists:<challenge id>:<send>`, so a request it
-sees twice is sent once.
+`<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up or reset code email holds
+the 6-digit code and how long it works. An address that already has an account is sent, instead of
+a sign-up code, an email saying so, with the ways that account signs in and a link to sign in; one
+that signs in only through your identity provider is sent, instead of a reset code, how to sign in
+there. A password reset or change, and a pause after too many wrong passwords, are each emailed to
+the account, with a link to reset the password. None of them loads a remote image or tracks
+anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`, `sign_up_code:<challenge
+id>:<send>`, `account_exists:<challenge id>:<send>`, `password_reset_code:<challenge id>:<send>`,
+`reset_use_provider:<challenge id>:<send>`, `password_changed:<random id>` or
+`sign_in_paused:<user id>:<paused until>`, so a request it sees twice is sent once.
 
-A sign-up code or notice is sent once its sign-up is saved, and the answer never waits for it. When
+A code or notice is sent once what it is about is saved, and the answer never waits for it. When
 the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,
 and given up after the third try — the person asks for a new code from the screen.
 

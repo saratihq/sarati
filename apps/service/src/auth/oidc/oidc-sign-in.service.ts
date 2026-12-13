@@ -20,7 +20,7 @@ import { OrgManagementService } from '../../orgs/org-management.service';
 import { OrgsService } from '../../orgs/orgs.service';
 import { AdmissionService } from '../local/admission.service';
 import { cleanName, grantSession, type SessionGrant } from '../local/local-auth.service';
-import { verifyPassword } from '../local/password';
+import { SignInFailures } from '../local/sign-in-failures';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
@@ -141,6 +141,7 @@ export class OidcSignInService implements OnApplicationBootstrap {
     private readonly orgs: OrgsService,
     private readonly events: EventsService,
     private readonly sessions: SessionStore,
+    private readonly failures: SignInFailures,
   ) {}
 
   private get env(): EnvConfig {
@@ -226,8 +227,12 @@ export class OidcSignInService implements OnApplicationBootstrap {
     input: { bindingHash: string; currentPassword?: string },
   ): Promise<FlowStart> {
     this.assertEnabled();
-    if (user.hashedPassword && !(await verifyPassword(input.currentPassword ?? '', user.hashedPassword))) {
-      throw refusal(401, 'invalid_credentials', 'That password does not match this account.');
+    if (user.hashedPassword && !(await this.failures.check(user.email, input.currentPassword ?? '', user))) {
+      throw refusal(
+        401,
+        'invalid_credentials',
+        'That password does not match this account, or password sign-in is paused after too many tries.',
+      );
     }
     if (await this.identityOf(this.dataSource.manager, user.id)) throw this.alreadyLinked();
     return this.begin({

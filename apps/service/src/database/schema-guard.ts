@@ -255,6 +255,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='email_challenges' AND column_name='mailbox'",
   },
+  {
+    migration: '056_password_protection.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='sign_in_failures' AND column_name='paused_until' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='password_checked_at') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='email_challenges' AND column_name='requester')",
+  },
 ];
 
 /**

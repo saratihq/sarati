@@ -28,7 +28,7 @@ const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
 
 /** How this account signs in, as the confirm-it's-you dialog reads it. */
 function signsInWith({ password, sso }: { password: boolean; sso: boolean }) {
-  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: sso, email_delivery: false });
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: sso, email_delivery: false, password_reset: false });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     sign_in: { password, sso: sso ? { connected: true, email: "me@example.com" } : null },

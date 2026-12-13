@@ -55,8 +55,8 @@ function isExposedClientError(exception: unknown): exception is Error & { status
 }
 
 /**
- * The single error-shaping point: every body carries `detail`, and a 500 returns only an `error_id`
- * — the exception text is logged under that id and never echoed to the client.
+ * The single error-shaping point: every body carries `detail`, no cache stores one of its answers,
+ * and a 500 returns only an `error_id` — the exception text is logged under that id and never echoed to the client.
  */
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -66,6 +66,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const res = ctx.getResponse<Response>();
     const req = ctx.getRequest<Request>();
+    if (!res.headersSent) res.setHeader('Cache-Control', 'no-store');
 
     const known = shapeKnownError(exception);
     if (known) {

@@ -1916,6 +1916,96 @@ describe('invariant 30: every sign-in is a session the service can end', () => {
   });
 });
 
+describe('invariant 30: a password reset ends every session the account had', () => {
+  const secret = 'invariants-password-reset-e2e-secret-key-for-hs256';
+  let app: INestApplication;
+  let db: Client;
+  let agent: AgentProcess;
+  let catcher: MailCatcher;
+
+  beforeAll(async () => {
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    catcher = await startMailCatcher();
+    process.env.DATABASE_URL = e2eUrl;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'false';
+    process.env.CLERK_ISSUER = '';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = secret;
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    process.env.SMTP_HOST = '127.0.0.1';
+    process.env.SMTP_PORT = String(catcher.port);
+    process.env.EMAIL_FROM = 'Sarati <no-reply@e2e.local>';
+    app = await bootDeletionApp([]);
+    agent = await AgentProcess.start({ SECRET_KEY: secret, WORKFLOW_SERVICE_URL: await app.getUrl() });
+  }, 60_000);
+
+  afterAll(async () => {
+    await agent.stop();
+    await db.end();
+    await app.close();
+    await catcher.close();
+    for (const name of ['SMTP_HOST', 'SMTP_PORT', 'EMAIL_FROM']) delete process.env[name];
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 30: a reset by emailed code ends every session the account had, at the service and at the composer, and signs in with the new password', async () => {
+    const person = await insertAccount(db, 'reset-sessions', secret);
+    await app
+      .get(PlatformKeysService)
+      .set({ kind: 'user', userId: person.id }, 'anthropic_api_key', 'sk-test');
+    const http = () => request(app.getHttpServer());
+    const signIn = async (): Promise<{ token: string; cookie: string }> => {
+      const res = await http()
+        .post('/api/auth/local/login')
+        .send({ email: person.email, password: person.password })
+        .expect(200);
+      const cookie = ([res.headers['set-cookie']].flat() as string[]).find((c) =>
+        c.startsWith('sarati_refresh='),
+      );
+      return { token: res.body.token as string, cookie: cookie!.split(';')[0]! };
+    };
+    const me = (token: string) => http().get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+    const composer = (token: string): Promise<number> =>
+      fetch(`${agent.base}/api/composer/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ session_id: randomUUID() }),
+      }).then((res) => res.status);
+    const signedIn = [await signIn(), await signIn()];
+    for (const jar of signedIn) expect(await composer(jar.token)).toBe(404);
+
+    const pending = await http()
+      .post('/api/auth/local/password-reset')
+      .send({ email: person.email })
+      .expect(202);
+    const code = codeIn(await catcher.to(person.email, CODE_SUBJECT));
+    const reset = await http()
+      .post('/api/auth/local/password-reset/complete')
+      .send({
+        challenge_id: pending.body.challenge_id,
+        code,
+        new_password: 'a-new-passphrase-nobody-guessed',
+      })
+      .expect(200);
+
+    for (const jar of signedIn) {
+      expect((await me(jar.token).expect(401)).body.code).toBe('token_rejected');
+      expect(await composer(jar.token)).toBe(401);
+      await http()
+        .post('/api/auth/session/refresh')
+        .set('Cookie', jar.cookie)
+        .set('Sec-Fetch-Site', 'same-origin')
+        .expect(401);
+    }
+    await me(reset.body.token as string).expect(200);
+    expect(await composer(reset.body.token as string)).toBe(404);
+  });
+});
+
 describe('invariant 31: an emailed code proves one mailbox once', () => {
   const secret = 'invariants-email-codes-e2e-secret-key-for-hs256';
   let app: INestApplication;

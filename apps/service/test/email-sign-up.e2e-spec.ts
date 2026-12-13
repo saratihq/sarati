@@ -8,7 +8,7 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
-import { sweepChallenges } from '../src/auth/email-challenges';
+import { networkKeyOf, sweepChallenges } from '../src/auth/email-challenges';
 import { configureApp } from '../src/bootstrap';
 import {
   INVITE_EMAILED_EVENT,
@@ -23,6 +23,7 @@ import { ACCOUNT_EXISTS_SUBJECT, CODE_SUBJECT, codeIn } from './support/sign-up'
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'an-e2e-secret-key-for-email-sign-up-codes';
+const THIS_NETWORK = networkKeyOf(SECRET_KEY, '127.0.0.1');
 const FRONTEND_URL = 'http://127.0.0.1:3999';
 const CLIENT_ORIGIN = 'http://localhost:3100';
 const PASSWORD = 'a-long-enough-passphrase';
@@ -788,10 +789,10 @@ describe('email sign-up (e2e, isolated DB)', () => {
       const { challengeId } = await pending(email);
       const code = await codeFor(email);
       await db.query(
-        `INSERT INTO email_challenges (id, purpose, email, mailbox, sent_at, expires_at, created_at, consumed_at)
-         VALUES (gen_random_uuid(), 'sign_up', $1, $1, array_fill(now() - interval '20 minutes', ARRAY[2]), now(),
+        `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, sent_at, expires_at, created_at, consumed_at)
+         VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2, array_fill(now() - interval '20 minutes', ARRAY[2]), now(),
                  now() - interval '20 minutes', now() - interval '20 minutes')`,
-        [email],
+        [email, THIS_NETWORK],
       );
       const comesBack = (body: Record<string, unknown>) => {
         expect(body.retry_after_s).toBeGreaterThan(39 * 60);
@@ -859,7 +860,7 @@ describe('email sign-up (e2e, isolated DB)', () => {
       }
     });
 
-    describe('one address’s codes, counted exactly', () => {
+    describe('one address’s codes from one network, counted exactly', () => {
       /** Holds `email_challenges` in SHARE mode while `sends` run, so each parks at its write, then lets them all go. */
       const atOnce = async (sends: Array<() => request.Test>): Promise<request.Response[]> => {
         const holder = new Client({ connectionString: databaseUrl });
@@ -876,14 +877,14 @@ describe('email sign-up (e2e, isolated DB)', () => {
         }
       };
 
-      it('takes exactly the last guess an address has left today when two of its challenges are guessed at once', async () => {
+      it('takes exactly the last guess an address has left today from a network when two of its challenges are guessed at once', async () => {
         const email = unique('last-guess');
         const [one, two] = [await pending(email), await pending(email)];
         await db.query(
-          `INSERT INTO email_challenges (id, purpose, email, mailbox, guessed_at, expires_at, created_at, consumed_at)
-           VALUES (gen_random_uuid(), 'sign_up', $1, $1, ARRAY[now() - interval '2 hours'], now(),
+          `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, guessed_at, expires_at, created_at, consumed_at)
+           VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2, ARRAY[now() - interval '2 hours'], now(),
                    now() - interval '2 hours', now() - interval '2 hours')`,
-          [email],
+          [email, THIS_NETWORK],
         );
         await db.query(
           `UPDATE email_challenges SET guessed_at = array_fill(now(), ARRAY[4]) WHERE id IN ($1, $2)`,
@@ -906,7 +907,7 @@ describe('email sign-up (e2e, isolated DB)', () => {
         expect(rows[0]!.total).toBe(10);
       });
 
-      it('sends exactly the last code an address has left this hour when a resend and a new sign-up ask at once', async () => {
+      it('sends exactly the last code an address has left this hour from a network when a resend and a new sign-up ask at once', async () => {
         const email = unique('last-send');
         const { challengeId } = await pending(email);
         await db.query(
@@ -986,10 +987,10 @@ describe('email sign-up (e2e, isolated DB)', () => {
           if (other) await backdateSends(other.challengeId);
           const invite = await inviteTo(ascii);
           await db.query(
-            `INSERT INTO email_challenges (id, purpose, email, mailbox, sent_at, guessed_at, expires_at, created_at, consumed_at)
-             VALUES (gen_random_uuid(), 'sign_up', $1, $1, ARRAY[now() - interval '2 hours'],
+            `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, sent_at, guessed_at, expires_at, created_at, consumed_at)
+             VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2, ARRAY[now() - interval '2 hours'],
                      array_fill(now() - interval '1 hour', ARRAY[6]), now(), now() - interval '2 hours', now() - interval '1 hour')`,
-            [ascii],
+            [ascii, THIS_NETWORK],
           );
           await db.query(
             `UPDATE email_challenges SET guessed_at = array_fill(now(), ARRAY[3]) WHERE id = $1`,
@@ -1080,14 +1081,14 @@ describe('email sign-up (e2e, isolated DB)', () => {
         expect(rows[0]!.total).toBe(INVITES_MAILED_PER_ORG_PER_DAY);
       });
 
-      it("refuses a new sign-up past an address's sends this hour or today, or its guesses today, saying when to come back, the same for an address with an account", async () => {
+      it("refuses a new sign-up past an address's sends this hour or today, or its guesses today, from a network, saying when to come back, the same for an address with an account", async () => {
         const taken: Account = await insertAccount(db, 'budget-taken', SECRET_KEY);
         const spend = (email: string, rows: { sends: number; attempts: number; ago: string }) =>
           db.query(
-            `INSERT INTO email_challenges (id, purpose, email, mailbox, sent_at, guessed_at, expires_at, created_at)
-             VALUES (gen_random_uuid(), 'sign_up', $1, $1, array_fill(now() - $4::interval, ARRAY[$2::int]),
+            `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, sent_at, guessed_at, expires_at, created_at)
+             VALUES (gen_random_uuid(), 'sign_up', $1, $1, $5, array_fill(now() - $4::interval, ARRAY[$2::int]),
                      array_fill(now() - $4::interval, ARRAY[$3::int]), now(), now() - $4::interval)`,
-            [email, rows.sends, rows.attempts, rows.ago],
+            [email, rows.sends, rows.attempts, rows.ago, THIS_NETWORK],
           );
         const refusedFor = async (email: string): Promise<{ code: unknown; wait: number }> => {
           const invite = await inviteTo(email);
@@ -1119,14 +1120,14 @@ describe('email sign-up (e2e, isolated DB)', () => {
         ).toEqual([]);
       });
 
-      it('counts each send and each guess from when it was made, so a sign-up begun over an hour or a day ago still spends its address’s budget', async () => {
+      it('counts each send and each guess from when it was made, so a sign-up begun over an hour or a day ago still spends its address’s budget from its network', async () => {
         const email = unique('late-sends');
         await db.query(
-          `INSERT INTO email_challenges (id, purpose, email, mailbox, sent_at, expires_at, created_at, consumed_at)
-           VALUES (gen_random_uuid(), 'sign_up', $1, $1,
+          `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, sent_at, expires_at, created_at, consumed_at)
+           VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2,
                    ARRAY[now() - interval '61 minutes', now() - interval '31 minutes', now() - interval '30 minutes 30 seconds'],
                    now() - interval '21 minutes', now() - interval '61 minutes', now() - interval '21 minutes')`,
-          [email],
+          [email, THIS_NETWORK],
         );
         const { challengeId } = await pending(email);
         await backdateSends(challengeId);
@@ -1137,10 +1138,10 @@ describe('email sign-up (e2e, isolated DB)', () => {
 
         const guessed = unique('late-guesses');
         await db.query(
-          `INSERT INTO email_challenges (id, purpose, email, mailbox, guessed_at, expires_at, created_at)
-           VALUES (gen_random_uuid(), 'sign_up', $1, $1, array_fill(now() - interval '23 hours 50 minutes', ARRAY[10]),
+          `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, guessed_at, expires_at, created_at)
+           VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2, array_fill(now() - interval '23 hours 50 minutes', ARRAY[10]),
                    now() - interval '23 hours 40 minutes', now() - interval '24 hours 10 minutes')`,
-          [guessed],
+          [guessed, THIS_NETWORK],
         );
         const invite = await inviteTo(guessed);
         const late = await register({ email: guessed, invite_token: invite.token }).expect(429);
@@ -1150,10 +1151,10 @@ describe('email sign-up (e2e, isolated DB)', () => {
 
         const lastGuess = unique('last-late-guess');
         await db.query(
-          `INSERT INTO email_challenges (id, purpose, email, mailbox, guessed_at, expires_at, created_at)
-           VALUES (gen_random_uuid(), 'sign_up', $1, $1, array_fill(now() - interval '23 hours 50 minutes', ARRAY[9]),
+          `INSERT INTO email_challenges (id, purpose, email, mailbox, requester, guessed_at, expires_at, created_at)
+           VALUES (gen_random_uuid(), 'sign_up', $1, $1, $2, array_fill(now() - interval '23 hours 50 minutes', ARRAY[9]),
                    now() - interval '23 hours 40 minutes', now() - interval '24 hours 10 minutes')`,
-          [lastGuess],
+          [lastGuess, THIS_NETWORK],
         );
         const open = await pending(lastGuess);
         const missed = await verify(open.challengeId, wrong(await codeFor(lastGuess))).expect(400);

@@ -67,6 +67,7 @@ function mailOn(emailDelivery: boolean) {
     awaiting_bootstrap: false,
     oidc: false,
     email_delivery: emailDelivery,
+    password_reset: false,
   });
 }
 

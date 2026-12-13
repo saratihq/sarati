@@ -1,6 +1,9 @@
 import { ACCOUNT_DELETED } from '../accounts/deleted-user';
 import { writePassword } from '../auth/credentials';
+import { BreachedPasswords } from '../auth/local/breached-passwords';
+import { assertNewPassword } from '../auth/local/new-password';
 import { MIN_PASSWORD_LENGTH, hashPassword } from '../auth/local/password';
+import { environmentOf, secretKeyOf } from '../config/env.config';
 import { sqlOverClient } from '../database/sql-port';
 import { accountByEmail, connectDatabase, fail, inTransaction, runCli } from './operator-cli';
 import { promptHidden } from './prompt';
@@ -16,6 +19,10 @@ async function main(): Promise<void> {
   if (!email) {
     fail('Usage: pnpm auth:set-password <email>');
   }
+  if (environmentOf(process.env) === 'production' && !process.env.SECRET_KEY) {
+    fail('SECRET_KEY is not set — run this where the service runs, with its SECRET_KEY.');
+  }
+  const breached = BreachedPasswords.load();
 
   const db = await connectDatabase();
   try {
@@ -25,13 +32,19 @@ async function main(): Promise<void> {
     const password = await promptHidden(
       `New password for ${user.email} (min ${MIN_PASSWORD_LENGTH} chars): `,
     );
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      fail(`Too short — use at least ${MIN_PASSWORD_LENGTH} characters.`);
-    }
+    assertNewPassword(password, breached);
     if (password !== (await promptHidden('Repeat it: '))) fail('Those did not match.');
 
     const hashed = await hashPassword(password);
-    const written = await inTransaction(db, () => writePassword(sql, user.id, hashed, 'operator'));
+    const written = await inTransaction(db, () =>
+      writePassword(sql, {
+        userId: user.id,
+        hashedPassword: hashed,
+        via: 'operator',
+        keepSessionId: null,
+        secretKey: secretKeyOf(process.env),
+      }),
+    );
     if (!written) fail(ACCOUNT_DELETED);
     process.stdout.write(`\nPassword updated for ${user.email}. Every session was signed out.\n`);
   } finally {
