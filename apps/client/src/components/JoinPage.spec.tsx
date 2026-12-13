@@ -33,7 +33,9 @@ const beginFlow = vi.mocked(flow.beginProviderFlow);
 function offer(
   enabled: boolean,
   providers: api.SignInProvider[],
-  links: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> = {},
+  links: Partial<
+    Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url" | "open_signup" | "open_signup_narrowed" | "email_delivery">
+  > = {},
 ) {
   statusHook.mockReturnValue({
     status: { enabled, awaiting_bootstrap: false, providers, email_delivery: false, password_reset: false, ...links },
@@ -78,12 +80,47 @@ describe("JoinPage: an invitee with no session", () => {
     expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
   });
 
+  it("offers only Google and GitHub on an instance open to sign-up that sends no mail, since anyone there can make an invite", async () => {
+    offer(true, ["google", "github"], { open_signup: ["google", "github"], email_delivery: false });
+    render(<JoinPage />);
+
+    expect(await screen.findByText(/Continue with Google or GitHub\. The invite is for/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+  });
+
+  it("keeps the email form on an instance open to sign-up that sends mail", async () => {
+    offer(true, ["google"], { open_signup: ["password", "google"], email_delivery: true });
+    render(<JoinPage />);
+
+    expect(await screen.findByLabelText("Password")).toBeInTheDocument();
+  });
+
   it("keeps the email form alone when single sign-on is off", async () => {
     offer(true, []);
     render(<JoinPage />);
 
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue with single sign-on" })).not.toBeInTheDocument();
+  });
+});
+
+describe("JoinPage: an invite link that no longer works", () => {
+  beforeEach(() => {
+    vi.mocked(api.previewOrgInvite).mockRejectedValue(new api.ApiError("Invite not found or expired", 404));
+  });
+
+  it("offers an account of their own only where sign-up isn't narrowed to some domains, as the page can't tell whose address it was", async () => {
+    offer(true, ["google"], { open_signup: ["password", "google"], email_delivery: true });
+    const { unmount } = render(<JoinPage />);
+    expect(await screen.findByText("Invite not found or expired")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue without the invite" })).toHaveAttribute("data-variant", "ai");
+    unmount();
+
+    offer(true, ["google"], { open_signup: ["password", "google"], open_signup_narrowed: true, email_delivery: true });
+    render(<JoinPage />);
+    expect(await screen.findByText("Invite not found or expired")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Continue without the invite" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Go to dashboard" })).toBeInTheDocument();
   });
 });
 

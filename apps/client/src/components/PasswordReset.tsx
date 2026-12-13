@@ -19,7 +19,8 @@ import {
   type CodeStepRules,
   type PendingCode,
 } from "@/components/EmailedCode";
-import { AuthAlert } from "@/components/LocalAuthForm";
+import { useBotCheck } from "@/components/BotCheck";
+import { AuthAlert, botCheckBlocker, WAITING_BUTTON } from "@/components/LocalAuthForm";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
@@ -217,12 +218,16 @@ export function SentTo({ lead, email, tail }: { lead: string; email: string; tai
 
 /** `/forgot-password` on an instance that emails reset codes: the address, then the code and a new password together, then signed in. */
 export function PasswordReset({
+  status,
   signInHref,
   onSignedIn,
 }: {
+  /** The bot check the request passes, as the instance's status names it. */
+  status?: Pick<api.LocalAuthStatus, "bot_check">;
   signInHref: string;
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
 }) {
+  const check = useBotCheck(status, "password_reset");
   const [pending, setPending] = useState<PendingCode | null>(resumableReset);
   const [email, setEmail] = useState(() => pending?.email ?? offeredResetEmail());
   const [busy, setBusy] = useState(false);
@@ -256,17 +261,20 @@ export function PasswordReset({
     );
   }
 
+  const waiting = botCheckBlocker(check);
   const send = async (e: React.FormEvent) => {
     e.preventDefault();
     const address = email.trim();
-    if (!address || busy) return;
+    if (!address || busy || waiting) return;
     setBusy(true);
     setError(null);
     try {
-      pendingNow(pendingFrom(await api.requestPasswordReset(address), address));
+      const answer = check.token ? api.requestPasswordReset(address, check.token) : api.requestPasswordReset(address);
+      pendingNow(pendingFrom(await answer, address));
     } catch (err) {
       setError(authErrorOf(err, undefined, "reset"));
     }
+    check.renew();
     setBusy(false);
   };
 
@@ -298,10 +306,25 @@ export function PasswordReset({
           />
         </div>
         {error && <AuthAlert error={error} id={ERROR_ID} />}
-        <Button type="submit" variant="ai" className="w-full" disabled={!email.trim()} aria-disabled={busy || undefined}>
-          {busy && <Loader2 className="animate-spin" aria-hidden />}
-          {busy ? "Sending code..." : "Send code"}
-        </Button>
+        {check.widget}
+        <div>
+          <Button
+            type="submit"
+            variant="ai"
+            className={`w-full ${WAITING_BUTTON}`}
+            disabled={!email.trim()}
+            aria-disabled={busy || Boolean(waiting) || undefined}
+            data-waiting={waiting ? "" : undefined}
+          >
+            {busy && <Loader2 className="animate-spin" aria-hidden />}
+            {busy ? "Sending code..." : "Send code"}
+          </Button>
+          {waiting && email.trim() && (
+            <p className="text-[11px] mt-1.5 m-0 text-center" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {waiting}
+            </p>
+          )}
+        </div>
       </form>
       <p className="text-center text-xs mt-6 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {"Remembered it? "}

@@ -32,6 +32,9 @@ const detailsOf = (err: ApiError): Details => (err.body && typeof err.body === "
 const secondsIn = (details: Details): number | null =>
   typeof details.retry_after_s === "number" ? details.retry_after_s : null;
 
+/** Whether an invite's refusal says this address may still make an account of its own here (`own_account`). */
+export const ownAccountOf = (err: unknown): boolean => err instanceof ApiError && detailsOf(err).own_account === true;
+
 /** The wait in seconds a refusal names, in its `Retry-After` or its body, if it names one. */
 export const retryAfterOf = (err: unknown): number | null =>
   err instanceof ApiError ? (err.retryAfterS ?? secondsIn(detailsOf(err))) : null;
@@ -101,6 +104,31 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   password_follows_provider: () => ({
     title: "Your password lives at your identity provider",
     body: "This account signs in through your organization's identity provider, so it can't have a password here.",
+    action: "none",
+  }),
+  email_domain_not_allowed: () => ({
+    title: "Use an address at an allowed domain",
+    body: "Sign-up here is open to some email domains only. Use your work address, or ask an owner for an invite.",
+    action: "none",
+  }),
+  email_not_allowed: () => ({
+    title: "Use an email address you'll keep",
+    body: "Throwaway email addresses can't sign up here. Use your own address instead.",
+    action: "none",
+  }),
+  bot_check_failed: () => ({
+    title: "Complete the check and try again",
+    body: "We couldn't confirm you're a person. The check below has reset, so give it a moment, then try again.",
+    action: "none",
+  }),
+  bot_check_unavailable: (_, wait) => ({
+    title: "The check isn't working right now",
+    body: `We can't confirm you're a person at the moment, so nothing was sent. Try again ${wait === null ? "in a few minutes" : `in ${waitText(wait)}`}.`,
+    action: "none",
+  }),
+  invite_limit: (details, wait) => ({
+    title: "Daily invite limit reached",
+    body: `${details.limit === "invite_chain" ? "You and the people who share your invite chain have made as many invites as you can today, across your organizations." : "This organization has made as many invites as it can today."} Try again ${wait === null ? "tomorrow" : `in ${waitText(wait)}`}, or share an invite link you already made.`,
     action: "none",
   }),
   code_invalid: (details, _, subject) => {

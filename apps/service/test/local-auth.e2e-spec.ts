@@ -54,6 +54,9 @@ describe('local email + password auth (e2e, isolated DB)', () => {
       providers: [],
       email_delivery: false,
       password_reset: false,
+      open_signup: [],
+      open_signup_narrowed: false,
+      bot_check: null,
     });
   });
 

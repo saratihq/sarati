@@ -1,8 +1,9 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
+import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
 import * as flow from "@/lib/providerFlow";
 import { offeredResetEmail } from "@/lib/resetEmail";
 
@@ -62,6 +63,12 @@ async function signUp() {
   await user.click(screen.getByRole("button", { name: "Create account & join" }));
 }
 
+async function signUpTyped() {
+  await user.type(screen.getByLabelText("Name"), "Pat");
+  await user.type(screen.getByLabelText("Email"), "pat@example.com");
+  await user.type(screen.getByLabelText("Password"), PASSWORD);
+}
+
 async function reachCodeStep() {
   await signUp();
   return screen.findByRole("heading", { name: "Check your email" });
@@ -113,6 +120,186 @@ describe("AuthScreen: the ways in", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach Google.");
     expect(google).toBeEnabled();
   });
+});
+
+describe("AuthScreen: the check that a sign-up is a person", () => {
+  const CHECKED = { bot_check: { site_key: "site-key" }, open_signup: ["password", "google"] as api.OpenSignUpDoor[] };
+  let turnstile: ReturnType<typeof fakeTurnstile>;
+
+  beforeEach(() => {
+    turnstile = fakeTurnstile();
+    beginFlow.mockResolvedValue();
+  });
+
+  afterEach(() => {
+    delete window.turnstile;
+  });
+
+  const checks = (count: number) => waitFor(() => expect(turnstile.rendered).toHaveLength(count));
+  const waitingLine = "Waiting for the check that you're a person";
+
+  it("holds the email sign-up until its check passes, keeping the button in reach, then sends its token once and renders a fresh check", async () => {
+    register.mockRejectedValueOnce(new api.ApiError("no", 400, "bot_check_failed", { code: "bot_check_failed" }));
+    renderJoin({ providers: ["google"], status: CHECKED });
+    await signUpTyped();
+    const create = screen.getByRole("button", { name: "Create account & join" });
+    expect(create).toBeEnabled();
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getAllByText(waitingLine)).toHaveLength(1);
+    await checks(1);
+    expect(turnstile.latest().options).toMatchObject({ sitekey: "site-key", action: "sign_up", appearance: "always" });
+    await user.click(create);
+    expect(register).not.toHaveBeenCalled();
+
+    act(() => turnstile.latest().pass("tok-1"));
+    expect(create).not.toHaveAttribute("aria-disabled");
+    await user.click(create);
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith(expect.objectContaining({ bot_token: "tok-1", invite_token: "inv-1" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Complete the check and try again");
+    await checks(2);
+    expect(create).toBeEnabled();
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    expect(create).toHaveFocus();
+  });
+
+  it("never holds a provider button for the form's check, and runs a fresh check of its own as one is pressed", async () => {
+    renderJoin({ providers: ["google"], status: CHECKED });
+    await checks(1);
+    const google = screen.getByRole("button", { name: "Continue with Google" });
+    expect(google).toBeEnabled();
+    expect(google).not.toHaveAttribute("aria-disabled");
+    await user.click(google);
+    expect(google).toHaveTextContent("Checking you're a person...");
+    await checks(2);
+    expect(turnstile.latest().options).toMatchObject({ sitekey: "site-key", action: "sign_up", appearance: "interaction-only" });
+    expect(beginFlow).not.toHaveBeenCalled();
+    act(() => turnstile.latest().pass("tok-g"));
+    await waitFor(() =>
+      expect(beginFlow).toHaveBeenCalledWith("google", {
+        purpose: "sign_in",
+        returnTo: "/join/inv-1",
+        inviteToken: "inv-1",
+        botToken: "tok-g",
+      }),
+    );
+  });
+
+  it("asks the person only when Turnstile needs them, and goes on without a token when the check can't finish", async () => {
+    renderJoin({ kind: "signin", password: false, providers: ["google"], status: CHECKED, inviteToken: undefined, returnTo: "/" });
+    await act(() => Promise.resolve());
+    expect(turnstile.rendered).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+    await checks(1);
+    act(() => turnstile.latest().ask());
+    expect(screen.getByRole("status")).toHaveTextContent("Confirm you're a person to continue.");
+    act(() => turnstile.latest().fail());
+    await waitFor(() => expect(beginFlow).toHaveBeenCalledWith("google", { purpose: "sign_in", returnTo: "/", inviteToken: undefined }));
+    expect(screen.queryByText("Confirm you're a person to continue.")).toBeNull();
+  });
+
+  it("goes on without a token when a check that needs no answer hasn't finished in 15 seconds", async () => {
+    renderJoin({ password: false, providers: ["github"], status: CHECKED });
+    await user.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    await checks(1);
+    await act(() => vi.advanceTimersByTimeAsync(14_000));
+    expect(beginFlow).not.toHaveBeenCalled();
+    await act(() => vi.advanceTimersByTimeAsync(1_000));
+    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
+  it("waits for a person still answering the check past 15 seconds, then carries their token", async () => {
+    renderJoin({ password: false, providers: ["github"], status: CHECKED });
+    await user.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    await checks(1);
+    act(() => turnstile.latest().ask());
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(beginFlow).not.toHaveBeenCalled();
+    act(() => turnstile.latest().pass("tok-asked"));
+    await waitFor(() =>
+      expect(beginFlow).toHaveBeenCalledWith("github", {
+        purpose: "sign_in",
+        returnTo: "/join/inv-1",
+        inviteToken: "inv-1",
+        botToken: "tok-asked",
+      }),
+    );
+  });
+
+  it("runs no check for single sign-on, nor on a sign-in for a provider closed to strangers", async () => {
+    renderJoin({ password: false, providers: ["oidc"], status: CHECKED });
+    await user.click(screen.getByRole("button", { name: "Continue with single sign-on" }));
+    expect(beginFlow).toHaveBeenLastCalledWith("oidc", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+    cleanup();
+    renderJoin({ kind: "signin", password: false, providers: ["github"], status: CHECKED, inviteToken: undefined, returnTo: "/" });
+    await user.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    expect(beginFlow).toHaveBeenLastCalledWith("github", { purpose: "sign_in", returnTo: "/", inviteToken: undefined });
+    expect(turnstile.rendered).toHaveLength(0);
+  });
+
+  it("says when the check can't finish, holds the button for another try, and renders it again on Try again", async () => {
+    renderJoin({ status: CHECKED });
+    await signUpTyped();
+    await checks(1);
+    act(() => turnstile.latest().fail());
+    expect(screen.getByRole("alert")).toHaveTextContent("The check that you're a person couldn't finish.");
+    expect(screen.getByText("Try the check that you're a person again")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await checks(2);
+    expect(screen.getByText(waitingLine)).toBeInTheDocument();
+  });
+
+  it("fits the check to its column: compact under 300 pixels, flexible from 300", async () => {
+    const restore = columnWidth(278);
+    renderJoin({ status: CHECKED });
+    await checks(1);
+    expect(turnstile.latest().options.size).toBe("compact");
+    cleanup();
+    restore();
+    const wider = columnWidth(300);
+    renderJoin({ status: CHECKED });
+    await checks(2);
+    expect(turnstile.latest().options.size).toBe("flexible");
+    wider();
+  });
+
+  it("renders no check where the instance has none", async () => {
+    renderJoin({ providers: ["google"], status: { open_signup: ["password"] } });
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+    expect(turnstile.rendered).toHaveLength(0);
+    expect(beginFlow).toHaveBeenCalledWith("google", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
+  it.each(["invite_email_mismatch", "signup_closed"])(
+    "offers to go on without the invite when the invite refuses an address that can make an account of its own (%s)",
+    async (code) => {
+      register.mockRejectedValueOnce(new api.ApiError("no", 403, code, { code, own_account: true }));
+      renderJoin({ withoutInviteHref: "/signup" });
+      await signUp();
+      expect(await screen.findByRole("link", { name: "Continue without the invite" })).toHaveAttribute("href", "/signup");
+      if (code === "signup_closed") {
+        expect(screen.getByRole("alert")).toHaveTextContent("This invite can't be used with this address");
+        expect(screen.getByRole("alert")).toHaveTextContent("You can still make an account of your own.");
+        expect(screen.getByRole("alert")).not.toHaveTextContent("Accounts here are made through an invite");
+      }
+    },
+  );
+
+  it.each(["invite_email_mismatch", "signup_closed"])(
+    "promises no account of its own, nor a way on without the invite, where the address can't make one (%s)",
+    async (code) => {
+      register.mockRejectedValueOnce(new api.ApiError("no", 403, code, { code, own_account: false }));
+      renderJoin({ withoutInviteHref: "/signup" });
+      await signUp();
+      const alert = await screen.findByRole("alert");
+      expect(alert).not.toHaveTextContent("account of your own");
+      expect(screen.queryByRole("link", { name: "Continue without the invite" })).toBeNull();
+      if (code === "signup_closed") {
+        expect(alert).toHaveTextContent("This invite can't be used with this address");
+        expect(alert).toHaveTextContent("Ask whoever invited you for a new one.");
+      }
+    },
+  );
 });
 
 describe("AuthScreen: confirming a sign-up's address", () => {

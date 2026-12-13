@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, type ReactNode } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AuthScreen } from "@/components/AuthScreen";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
@@ -53,6 +54,21 @@ function FinePrint({ children }: { children: ReactNode }) {
 const signInHrefFor = (returnTo: string): string =>
   returnTo === "/" ? "/login" : `/login?redirect_url=${encodeURIComponent(returnTo)}`;
 
+/** The sign-up screen, coming back to `returnTo` once the account is made. */
+const signUpHrefFor = (returnTo: string): string =>
+  returnTo === "/" ? "/signup" : `/signup?redirect_url=${encodeURIComponent(returnTo)}`;
+
+function SwitchLink({ lead, href, label }: { lead: string; href: string; label: string }) {
+  return (
+    <p className="text-center text-xs mt-6 m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+      {`${lead} `}
+      <Link href={href} className="underline underline-offset-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+        {label}
+      </Link>
+    </p>
+  );
+}
+
 const queryParam = (name: string) =>
   typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(name);
 
@@ -67,6 +83,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
   const providers = status?.providers ?? [];
   // Only the instance's own single sign-on admits strangers; Google and GitHub admit the first account and invitees.
   const directory = providers.includes("oidc");
+  const open = status?.open_signup ?? [];
   const local = password || providers.length > 0;
   const bootstrapping = local && status?.awaiting_bootstrap === true;
   const signedOut = queryParam("signed_out") !== null;
@@ -113,7 +130,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
 
   if (variant === "reset") {
     if (password && status.password_reset) {
-      return <PasswordReset signInHref={signInHrefFor(safeReturnTo())} onSignedIn={done} />;
+      return <PasswordReset status={status} signInHref={signInHrefFor(safeReturnTo())} onSignedIn={done} />;
     }
     return password ? (
       <AuthNotice
@@ -154,9 +171,11 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
         submitLabel="Create account"
         footer={
           <FinePrint>
-            {directory
-              ? "After you, everyone your identity provider signs in gets an account of their own. Joining an organization still takes an invite."
-              : "This is the only account that can be created without an invite. Everyone after you joins through an invite link."}
+            {open.length > 0
+              ? "After you, others can create an account here too. Joining an organization still takes an invite."
+              : directory
+                ? "After you, everyone your identity provider signs in gets an account of their own. Joining an organization still takes an invite."
+                : "This is the only account that can be created without an invite. Everyone after you joins through an invite link."}
           </FinePrint>
         }
       />
@@ -164,6 +183,23 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
   }
 
   if (variant === "signup") {
+    if (open.length > 0) {
+      const openProviders = providers.filter((provider) => provider === "oidc" || open.includes(provider));
+      return (
+        <AuthScreen
+          {...screen}
+          signInHref={signInHrefFor(screen.returnTo)}
+          password={open.includes("password")}
+          providers={openProviders}
+          kind="register"
+          documentTitle="Create your account"
+          title="Create your account"
+          subtitle="Start building version-controlled automations."
+          submitLabel="Create account"
+          footer={<SwitchLink lead="Already have an account?" href={signInHrefFor(screen.returnTo)} label="Sign in" />}
+        />
+      );
+    }
     if (!directory) {
       return (
         <AuthNotice
@@ -201,6 +237,8 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       footer={
         providers.length > 0 && signedOut ? (
           <FinePrint>Signed out of Sarati — {placeList(providers)} may still be signed in.</FinePrint>
+        ) : open.length > 0 ? (
+          <SwitchLink lead="New here?" href={signUpHrefFor(screen.returnTo)} label="Create an account" />
         ) : password ? (
           <FinePrint>Have an invite? Open its link to create your account.</FinePrint>
         ) : null

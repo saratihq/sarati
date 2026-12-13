@@ -1,8 +1,10 @@
 import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../../common/domain-error';
+import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import { newId, now } from '../../database/ids';
@@ -11,14 +13,17 @@ import { UserIdentityEntity } from '../../database/entities/user-identity.entity
 import { UserSettingsEntity } from '../../database/entities/user-settings.entity';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { EventsService } from '../../events/events.service';
-import { heldAddress } from '../../mail/recipient';
+import { heldAddress, mailDomainOf } from '../../mail/recipient';
 import { OrgManagementService, type RedeemableInvite } from '../../orgs/org-management.service';
 import { OrgsService } from '../../orgs/orgs.service';
+import { DisposableDomains } from './disposable-domains';
 
 declare const admitted: unique symbol;
 
 /** Why an account may be created, as {@link AdmissionService.decide} found it: only `decide` makes one, and `createAccount` takes nothing else. */
 export type Admission = {
+  /** The rule that admits it: the instance's first account, an invite, OPEN_SIGNUP, or the `OIDC_*` door's provider. */
+  readonly via: 'first_account' | 'invite' | 'open_signup' | 'directory';
   /** The invite that admits it, held under its locks, or null for the first account and for single sign-on. */
   readonly invite: RedeemableInvite | null;
   /** The admission root whose daily invite emails it shares: the invite chain's, or null when it was admitted on its own. */
@@ -28,21 +33,43 @@ export type Admission = {
 
 /** Who asks to be admitted: a password, Google or GitHub sign-up for the address it will hold and the invite it carries, or the `OIDC_*` door, whose provider vouches for it. */
 export type AdmissionRequest =
-  { door: 'password' | 'google' | 'github'; email: string; inviteToken: string | null } | { door: 'oidc' };
+  { door: OpenDoor; email: string; inviteToken: string | null } | { door: 'oidc' };
 
-/** The refusal for a sign-up the instance does not admit — one answer, whatever the reason. */
-function signupClosed(): DomainError {
-  return new DomainError('This instance is not open for signup — ask an owner for an invite link.', 403, {
-    code: 'signup_closed',
+/** The refusal for a sign-up the instance does not admit — one answer, whatever the reason, worded for whether OPEN_SIGNUP is on and promising an account of one's own only where `ownAccount`. */
+function signupClosed(open: boolean, ownAccount: boolean): DomainError {
+  const closed = open
+    ? "This sign-up isn't open: an invite works once, for the address it was sent to, and an email and password sign-up needs this instance to send mail."
+    : 'This instance is not open for signup — ask an owner for an invite link.';
+  return new DomainError(
+    ownAccount ? `${closed} You can still make an account of your own another way.` : closed,
+    403,
+    { code: 'signup_closed', own_account: ownAccount },
+  );
+}
+
+function emailDomainNotAllowed(): DomainError {
+  return new DomainError(
+    "Sign-up here is open to some email domains only, and this address's isn't one of them. Use your work address, or ask an owner for an invite.",
+    403,
+    { code: 'email_domain_not_allowed' },
+  );
+}
+
+function emailNotAllowed(): DomainError {
+  return new DomainError("Throwaway email addresses can't sign up here. Use an address you'll keep.", 422, {
+    code: 'email_not_allowed',
   });
 }
 
+const admit = (via: Admission['via'], invite: RedeemableInvite | null = null, root: string | null = null) =>
+  ({ via, invite, root }) as Admission;
+
 // Only an address the asker proved may hear that an invite went elsewhere; a typed one learns nothing.
-function inviteEmailMismatch(email: string): DomainError {
+function inviteEmailMismatch(email: string, ownAccount: boolean): DomainError {
   return new DomainError(
     `This invite was sent to a different email address than ${email}. Ask whoever invited you to invite that address, or sign in with the account the invite was sent to.`,
     403,
-    { code: 'invite_email_mismatch' },
+    { code: 'invite_email_mismatch', own_account: ownAccount },
   );
 }
 
@@ -74,24 +101,68 @@ export class AdmissionService implements OnApplicationBootstrap {
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly orgs: OrgsService,
     private readonly orgManagement: OrgManagementService,
     private readonly events: EventsService,
+    private readonly disposable: DisposableDomains,
   ) {}
 
-  /** The one admission rule, asked inside {@link admitting}: a password, Google or GitHub sign-up is the instance's first account, or carries a redeemable invite to the address it will hold, held under the invite's locks; the `OIDC_*` door is admitted as its provider vouches. Anything else is `signup_closed`, but a provider-proven address the invite was not sent to is `invite_email_mismatch`. */
+  private get env(): EnvConfig {
+    return this.config.get('env', { infer: true });
+  }
+
+  /** The one admission rule, asked inside {@link admitting}: a password, Google or GitHub sign-up is the instance's first account, carries a redeemable invite to the address it will hold, held under the invite's locks, or comes through a door OPEN_SIGNUP opens at a domain SIGNUP_ALLOWED_DOMAINS admits; the `OIDC_*` door is admitted as its provider vouches. Where OPEN_SIGNUP is on, a password sign-up through an invite is admitted only where the password door is open to strangers, as anyone there can make an invite and read its token, so only an emailed code proves the address; and every admission but the first account refuses a throwaway domain with `email_not_allowed`. Anything else is `signup_closed`, but a provider-proven address the invite was not sent to is `invite_email_mismatch`. Each refusal depends on the address alone, never on whether an account holds it. */
   async decide(em: EntityManager, request: AdmissionRequest): Promise<Admission> {
-    if (request.door === 'oidc') return { invite: null, root: null } as Admission;
+    if (request.door === 'oidc') return admit('directory');
+    const ownAccount = this.ownAccountAt(request.email);
+    const closed = signupClosed(this.env.openSignup, ownAccount);
     if (!request.inviteToken) {
-      if (!(await this.isFirstAccount(em))) throw signupClosed();
-      return { invite: null, root: null } as Admission;
+      if (await this.isFirstAccount(em)) return admit('first_account');
+      this.assertOpenTo(request.door, request.email, closed);
+      return admit('open_signup');
     }
-    const claimed = await this.orgManagement.claimInvite(em, request.inviteToken, signupClosed());
-    if (!claimed.redeemable) throw signupClosed();
+    if (
+      request.door === 'password' &&
+      this.env.openSignup &&
+      !this.env.openSignupDoors.includes('password')
+    ) {
+      throw closed;
+    }
+    const claimed = await this.orgManagement.claimInvite(em, request.inviteToken, closed);
+    if (!claimed.redeemable) throw closed;
     if (heldAddress(claimed.invite.email ?? '') !== request.email) {
-      throw request.door === 'password' ? signupClosed() : inviteEmailMismatch(request.email);
+      throw request.door === 'password' ? closed : inviteEmailMismatch(request.email, ownAccount);
     }
-    return { invite: claimed, root: await this.orgManagement.inviteChainRoot(em, claimed) } as Admission;
+    this.assertNotThrowaway(request.email);
+    return admit('invite', claimed, await this.orgManagement.inviteChainRoot(em, claimed));
+  }
+
+  private assertOpenTo(door: OpenDoor, email: string, closed: DomainError): void {
+    if (!this.env.openSignupDoors.includes(door)) throw closed;
+    if (!this.domainAllowed(email)) throw emailDomainNotAllowed();
+    this.assertNotThrowaway(email);
+  }
+
+  private assertNotThrowaway(email: string): void {
+    if (this.throwaway(email)) throw emailNotAllowed();
+  }
+
+  // Whether OPEN_SIGNUP would admit a stranger at `email` through some door, so a refused invite may say it is not the end.
+  private ownAccountAt(email: string): boolean {
+    return this.env.openSignup && this.domainAllowed(email) && !this.throwaway(email);
+  }
+
+  private domainAllowed(email: string): boolean {
+    const allowed = this.env.signupAllowedDomainList;
+    const domain = mailDomainOf(email);
+    return allowed.length === 0 || (domain !== null && allowed.includes(domain));
+  }
+
+  private throwaway(email: string): boolean {
+    if (!this.env.openSignup) return false;
+    const domain = mailDomainOf(email);
+    return domain !== null && this.disposable.includes(domain);
   }
 
   /** The address the invite `token` was sent to, spelled as {@link heldAddress} spells it, or null for no such invite; read to pick which proven address a sign-up takes, never to admit it. */
@@ -122,6 +193,18 @@ export class AdmissionService implements OnApplicationBootstrap {
       em,
       'SELECT 1 FROM users WHERE lower(email) = lower($1) AND email_verified AND id IS DISTINCT FROM $2',
       [email, except ?? null],
+    );
+    return rows.length > 0;
+  }
+
+  /** Whether an account holds `email`'s mailbox: {@link addressHeld}, or, where OPEN_SIGNUP is on, a live, confirmed account at the mailbox `canonical_email` reads it as, so a stranger gets one account per mailbox (constitution row 20); ask it under the admission lock. */
+  async holds(em: EntityManager, email: string): Promise<boolean> {
+    if (await this.addressHeld(em, email)) return true;
+    if (!this.env.openSignup) return false;
+    const rows = await rawQuery(
+      em,
+      `SELECT 1 FROM users WHERE canonical_email(email) = canonical_email($1) AND deleted_at IS NULL AND email_verified`,
+      [email],
     );
     return rows.length > 0;
   }

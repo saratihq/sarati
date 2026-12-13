@@ -1,7 +1,8 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { fakeTurnstile } from "@/components/BotCheck.fake";
 import { PasswordReset } from "@/components/PasswordReset";
 import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
 
@@ -53,6 +54,35 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("PasswordReset: the check that a reset request is a person", () => {
+  afterEach(() => {
+    delete window.turnstile;
+  });
+
+  it("holds Send code until the check passes, sends its token for a reset, and renders a fresh check after a refusal", async () => {
+    const turnstile = fakeTurnstile();
+    requestReset.mockRejectedValueOnce(new api.ApiError("down", 503, "bot_check_unavailable", { code: "bot_check_unavailable" }));
+    render(<PasswordReset status={{ bot_check: { site_key: "site-key" } }} signInHref="/login" onSignedIn={vi.fn()} />);
+    await user.type(screen.getByLabelText("Email"), "pat@example.com");
+    const send = screen.getByRole("button", { name: "Send code" });
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Waiting for the check that you're a person")).toBeInTheDocument();
+    await user.click(send);
+    expect(requestReset).not.toHaveBeenCalled();
+    await waitFor(() => expect(turnstile.rendered).toHaveLength(1));
+    expect(turnstile.latest().options).toMatchObject({ sitekey: "site-key", action: "password_reset" });
+
+    act(() => turnstile.latest().pass("tok-1"));
+    await user.click(send);
+    expect(requestReset).toHaveBeenCalledWith("pat@example.com", "tok-1");
+    expect(await screen.findByRole("alert")).toHaveTextContent("The check isn't working right now");
+    await waitFor(() => expect(turnstile.rendered).toHaveLength(2));
+    expect(send).toBeEnabled();
+    expect(send).toHaveAttribute("aria-disabled", "true");
+    expect(send).toHaveFocus();
+  });
 });
 
 describe("PasswordReset: a forgotten password, by a code emailed to the account", () => {

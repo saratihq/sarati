@@ -9,7 +9,7 @@ Who can make an account after that depends on how the instance signs people in:
 - **Email and password:** everyone after joins by invite — signing up without one is refused:
 
   ```json
-  {"code":"signup_closed",
+  {"code":"signup_closed","own_account":false,
    "detail":"This instance is not open for signup — ask an owner for an invite link."}
   ```
 
@@ -17,6 +17,8 @@ Who can make an account after that depends on how the instance signs people in:
   only people signing in through an invite.
 - **[Single sign-on](#single-sign-on):** anyone your identity provider signs in gets an account of
   their own the first time — only from your email domains, if you set them.
+- **[Open sign-up](#open-sign-up):** with `OPEN_SIGNUP=true`, anyone can make an account with email
+  and password, Google or GitHub — only from your email domains, if you set them.
 
 Either way, an organization is joined only by an invite sent to your email address.
 
@@ -119,14 +121,91 @@ needs a code.
 <img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
 <img class="shot shot-light" src="/shots/org-members-light.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
 
+## Open sign-up
+
+With `OPEN_SIGNUP=true` [set](/operate/configuration/#open-sign-up), the sign-in screen offers
+**Create an account**, and a stranger needs no invite. They can come in through every way in that
+proves they own their address:
+
+- **Email and password,** once the instance [sends email](/operate/configuration/#email). The account
+  opens when they enter the code emailed to them, as [through an invite](#confirming-the-address).
+- **Google and GitHub,** each once [configured](/operate/configuration/#sign-in-with-google-and-github),
+  with an address Google or GitHub confirms.
+
+Single sign-on is never governed by it: who your identity provider signs in is
+[its own setting](#single-sign-on). Each new account gets its personal workspace and joins no
+organization. An invite still works the same way, but for one thing: while the instance sends no
+email, an invite makes no account with email and password — anyone here can make an invite to any
+address, and only an emailed code proves one — so the invited person uses Google or GitHub. Where the
+invite can't be used — it's for another address, spent or expired — and the address could make an
+account of its own here, at an allowed domain that isn't a throwaway one, the refusal says so with
+`"own_account":true` and the page offers **Continue without the invite**. An invite link that has
+stopped working by the time it's opened offers it only where `SIGNUP_ALLOWED_DOMAINS` isn't set, as
+the page doesn't know the visitor's address yet.
+
+What keeps strangers honest:
+
+- **Your domains only, if you set them:** with `SIGNUP_ALLOWED_DOMAINS`, only addresses at those
+  domains get in without an invite, in any letter case and either spelling of the domain — a
+  subdomain needs its own entry. Anyone else is refused, and an invite still admits anyone:
+
+  ```json
+  {"code":"email_domain_not_allowed",
+   "detail":"Sign-up here is open to some email domains only, and this address's isn't one of them. Use your work address, or ask an owner for an invite."}
+  ```
+
+- **No throwaway addresses:** an address at a disposable-email domain, or a subdomain of one, makes
+  no account with email and password, Google or GitHub, through an invite too — only the instance's
+  first account and [single sign-on](#single-sign-on) are exempt. The list of about eleven thousand domains is the
+  [disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains)
+  project's, shipped inside each release:
+
+  ```json
+  {"code":"email_not_allowed",
+   "detail":"Throwaway email addresses can't sign up here. Use an address you'll keep."}
+  ```
+
+- **One account per mailbox:** addresses that reach one inbox count as one. The part after a `+` is
+  ignored for every domain, and Gmail also ignores dots and treats `googlemail.com` as `gmail.com`, so
+  `J.Smith+news@googlemail.com` is the mailbox of `jsmith@gmail.com`. Signing up with another
+  spelling of a mailbox that has an account emails that address what a taken address gets — that it
+  already has an account, under which spelling, and how it signs in — and Google or GitHub answer
+  "You already have an account". Accounts made before open sign-up was turned on keep working, even
+  where two share a mailbox.
+- **A check that it's a person:** with [Cloudflare Turnstile](/operate/configuration/#open-sign-up)
+  set up, every sign-up with a password, every **Continue with Google** or **GitHub** that would make
+  an account and every password reset request passes Cloudflare's check first. Google and GitHub
+  have Cloudflare check it as the sign-in starts, so taking longer than the check's 5 minutes at
+  Google or GitHub doesn't undo it. An existing account still signs in with Google or GitHub while
+  Cloudflare is down: Sarati never waits on Cloudflare's answer for it, though the button may wait up
+  to 8 seconds for the check to load and 15 more for it to finish before going on without it.
+  A failed check answers `bot_check_failed`; while Cloudflare can't be reached, a sign-up, a new
+  Google or GitHub account or a reset is refused with `503` `bot_check_unavailable` instead of
+  letting it through.
+- **Breached passwords, checked online:** a new password is also checked against
+  [Have I Been Pwned](https://haveibeenpwned.com/Passwords) — at sign-up, a reset, **Settings**, the
+  weekly sign-in check and `sarati-set-password`. Only the first 5 characters of the password's
+  SHA-1 hash leave the instance, padded so the answer's size tells nothing; the password never
+  does. When the service hasn't answered in full within 2 seconds the password is let through, the
+  built-in list still applies, and Sarati tries it again after 10 minutes.
+- **Invites by the day:** an organization can make 50 invites a day, and so can an invite chain — a
+  person who signed up on their own, everyone their invites signed up, and everyone those invites
+  signed up in turn — whether or not the invites are emailed. Past that, making one is refused with
+  `429` `invite_limit`, whose `limit` says which of the two is spent (`organization` or
+  `invite_chain`), and a `Retry-After`; an invite link already made still works.
+
+Lower the [run limits](/operate/configuration/#run-limits) too: every person can make workspaces,
+and each gets those numbers.
+
 ## Google and GitHub
 
 Once sign-in with Google or GitHub is [configured](/operate/configuration/#sign-in-with-google-and-github),
 its button sits beside email and password on the sign-in, sign-up and invite pages.
 
 - **Who gets an account:** exactly who a password admits — the instance's first account, then only
-  someone signing in through an invite sent to an address Google or GitHub confirms. Anyone else is
-  refused with the answer a password sign-up gets, `signup_closed`. Google has to confirm the address
+  someone signing in through an invite sent to an address Google or GitHub confirms, or anyone where
+  [sign-up is open](#open-sign-up). Anyone else is refused with the answer a password sign-up gets,
+  `signup_closed`. Google has to confirm the address
   (`email_verified`); GitHub has to list it as verified. Through an invite, any of the GitHub account's
   verified addresses counts, so the invite can go to a work address that isn't its primary one.
   Either spelling of a domain is the same address, as for a password: an invite to
@@ -336,7 +415,7 @@ happens in place, and the 10 minutes start again from there. An API key can't do
 
 A device can be left with none of these: signed in through Google, GitHub or single sign-on, it
 disconnected that provider, and the account's other way in was then turned off or removed from
-`.env`. Signing out there would leave no way back in, so it is never told to. With passwords on and
+`.env`. Signing out there can leave no way back in, so it is never told to. With passwords on and
 [email](/operate/configuration/#email) set up, it offers a code to set a password instead, which
 signs that device in afresh. Without email it asks an owner to set one with
 [`sarati-set-password`](#setting-a-password-from-the-server); with passwords off, to turn them on,
@@ -363,7 +442,8 @@ running it by hand, `docker exec -it sarati`.
 ## Passwords
 
 Passwords are at least 12 characters — length beats symbols — and can't be one of the passwords
-known from data breaches, which Sarati carries a list of: signing up, a reset, **Settings** and
+known from data breaches, which Sarati carries a list of, and on an instance
+[open to sign-up](#open-sign-up) checks online too: signing up, a reset, **Settings** and
 `sarati-set-password` all refuse one. A password set before this check is checked at its next
 sign-in, and again at the first sign-in a week after each check. A breached one doesn't sign in:
 with [email](/operate/configuration/#email) set up, the person is emailed a code and chooses a new

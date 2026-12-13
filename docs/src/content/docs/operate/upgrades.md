@@ -186,7 +186,12 @@ password against the breached list or pauses an address after wrong passwords, a
 for its code can't be finished, so ask an owner to run `sarati-set-password`. A pause still under
 way comes back with you for the rest of its hour, which v0.2.30's `sarati-set-password` doesn't
 lift — this version's does. A password set there is checked at its first sign-in here. The
-`sign_in_failures` table and the `password_checked_at` column stay, unread.
+`sign_in_failures` table and the `password_checked_at` column stay, unread. There, sign-up is
+invite-only again whatever `OPEN_SIGNUP` says, its other settings are ignored, and invites are
+capped only when emailed; accounts made here keep working. Two accounts made there can share a
+mailbox, and both keep working when you come back. The `canonical_email` function, its index and
+the `bot_token`, `bot_check_key` and `bot_verdict` columns on sign-in flows stay, unread, and codes
+sent there count against the exact address again.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -400,6 +405,48 @@ account out everywhere else — see [Resetting a password](/operate/users/#reset
   users and a `requester` column on emailed codes, a keyed hash of the network a code was asked
   from. A pause's row is deleted a day after it was last touched, and it holds a keyed hash of
   the address's mailbox, never the address.
+
+#### An instance can open sign-up to anyone
+
+Nothing changes until you set `OPEN_SIGNUP=true` — see [Open sign-up](/operate/users/#open-sign-up)
+and its [settings](/operate/configuration/#open-sign-up). Then strangers make accounts with email and
+password, Google or GitHub, and:
+
+- **`GET /api/auth/local/status` adds `open_signup`,** the ways in open to strangers (empty while it
+  is off), **`open_signup_narrowed`**, whether `SIGNUP_ALLOWED_DOMAINS` narrows them (never to which
+  domains), **and `bot_check`**, `{ "site_key": … }` with Turnstile set up or `null`.
+- **Sign-up, a reset request and a Google or GitHub start take `bot_token`,** the Turnstile token,
+  once `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` are set — with or without `OPEN_SIGNUP`, so
+  an invite's sign-up passes the check too. Without one, a sign-up or reset answers `400`
+  `bot_check_failed`, or `503` `bot_check_unavailable` while Cloudflare can't be reached; a Google
+  or GitHub start has Cloudflare check its token at once, without waiting, and the sign-in answers
+  the same only when it would make an account, so the service never waits on Cloudflare's answer
+  for an account that exists.
+  Production refuses Cloudflare's test keys, and anywhere a test key needs the other key to be one
+  too.
+- **New refusals while it is on:** `403` `email_domain_not_allowed` outside `SIGNUP_ALLOWED_DOMAINS`,
+  `422` `email_not_allowed` for a throwaway domain, and `429` `invite_limit` past the day's invites,
+  whose `limit` says whether the organization's budget (`organization`) or its invite chain's
+  (`invite_chain`) is spent. Without mail, an invite no longer makes an email and password account,
+  `403` `signup_closed`; invited people join with Google or GitHub. The service won't start without
+  the disposable-domain list it ships with (`data/disposable-email-domains.txt`).
+- **A sign-up's refused invite says whether the address can still make an account of its own:** when
+  a password sign-up, or a Google or GitHub sign-in that would make an account, answers
+  `signup_closed` or `invite_email_mismatch`, the answer carries `own_account`, `true` only where
+  open sign-up would admit that address, at an allowed domain that isn't a throwaway one. Where no
+  account is made — accepting an invite while signed in, or signing in with Google or GitHub to an
+  account that already exists — and through single sign-on, which open sign-up never governs, an
+  invite sent to another address answers `invite_email_mismatch` without it.
+- **The "you already have an account" email names the account's spelling** of the mailbox when a
+  sign-up used another one.
+- **`OIDC_ALLOWED_DOMAINS` takes a domain written in Unicode,** like `bücher.example`, as the same
+  domain as its ASCII form.
+- **The first start adds a `canonical_email` function and an index on it, and `bot_token`,
+  `bot_check_key` and `bot_verdict` columns on sign-in flows.** No account is changed or removed, and two accounts already sharing a
+  mailbox both keep working.
+- **Emailed codes count against the mailbox, on every instance:** every `+tag` and Gmail spelling of
+  one address shares its hourly and daily budget, and the first start rekeys the codes already
+  sent.
 
 ### v0.2.30
 

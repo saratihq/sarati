@@ -26,6 +26,7 @@ import { insertOrg } from './insert-org';
 import {
   admissionRootOf,
   INVITE_EMAILED_EVENT,
+  inviteLimit,
   mailCapReached,
   type MailCap,
   rootOfInvite,
@@ -324,13 +325,14 @@ export class OrgManagementService {
     }));
   }
 
-  /** Makes an invite and, when the instance sends mail, decides under its org's and its admission root's locks whether it may be emailed, recording each email it grants. */
+  /** Makes an invite and, when the instance sends mail, decides under its org's and its admission root's locks whether it may be emailed, recording each email it grants; where `limited` (OPEN_SIGNUP) holds, every invite is charged as it is made, and one past the budget is refused with `invite_limit`. */
   async createInvite(
     org: OrganizationEntity,
     actorId: string,
     emailRaw: string,
     role: AssignableOrgRole,
     mailable: boolean,
+    limited = false,
   ): Promise<CreatedInvite> {
     if (org.isPersonal) throw noOtherMembers();
     const email = deliverableAddress(emailRaw);
@@ -347,7 +349,9 @@ export class OrgManagementService {
         .andWhere('i.expires_at > now()')
         .getOne();
       if (pending) throw new DomainError('An invite for this email is already pending', 409);
-      const capped = mailable ? await mailCapReached(em, org.id, root) : null;
+      const charged = mailable || limited;
+      const capped = charged ? await mailCapReached(em, org.id, root) : null;
+      if (capped && limited) throw inviteLimit(capped);
 
       const invite = em.create(OrgInviteEntity, {
         id: newId(),
@@ -371,7 +375,7 @@ export class OrgManagementService {
         subjectId: invite.id,
         payload: { email, role, admission_root: root },
       });
-      if (mailable && !capped) {
+      if (charged && !capped) {
         await this.events.emit(em, {
           orgId: null,
           actorUserId: actorId,

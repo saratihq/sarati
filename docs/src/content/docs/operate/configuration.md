@@ -110,7 +110,8 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   workspace.
 
 For an instance open to anyone, something like this — and, since every person can make workspaces
-that each get these numbers, gate sign-up too ([`OIDC_ALLOWED_DOMAINS`](#single-sign-on) or invites):
+that each get these numbers, gate sign-up too ([open sign-up](#open-sign-up)'s checks and
+`SIGNUP_ALLOWED_DOMAINS`, [`OIDC_ALLOWED_DOMAINS`](#single-sign-on), or invites):
 
 ```bash
 RUN_MAX_STEPS=1000
@@ -303,7 +304,8 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
   that wasn't emailed counts the first time someone signing up through its link is emailed a code,
   or told their address already has an account; past either, that sign-up is told when to try again
   and nothing is sent. Revoking an invite, or deleting its organization or the account that sent
-  it, doesn't give its place back.
+  it, doesn't give its place back. Where [sign-up is open](#open-sign-up), every invite counts the
+  moment it is made, emailed or not, and past either none is made.
 
 The service stops at boot, naming the variable and never its value, when `SMTP_PORT`,
 `SMTP_USERNAME` or `SMTP_PASSWORD` is set without `SMTP_HOST`; when only one of `SMTP_USERNAME`
@@ -396,7 +398,8 @@ identity provider, `CLERK_*` for Clerk) and operator OAuth apps (`OAUTH_<PROVIDE
 
 A **Continue with Google** and a **Continue with GitHub** button join email and password on the
 sign-in screen, each once its two values are set. Neither turns passwords off, and neither lets
-strangers in: after the first account, only people with an invite get one —
+strangers in unless [sign-up is open](#open-sign-up): after the first account, only people with an
+invite get one —
 [Users](/operate/users/#google-and-github) says who. Put what Google and GitHub give you in `.env` and
 run `docker compose up -d`:
 
@@ -454,6 +457,52 @@ verified addresses once, then revokes the token.
   this machine.
 - **Clerk or Sarati's own sign-in, not both:** `CLERK_ISSUER` with either pair stops the service at
   boot.
+
+### Open sign-up
+
+Let anyone make an account, without an invite, through every way in that proves they own their
+address — [Users](/operate/users/#open-sign-up) says what it admits and what it refuses:
+
+```bash
+OPEN_SIGNUP=true
+# Comma-separated; empty → any domain. Only the domains listed, not their subdomains.
+SIGNUP_ALLOWED_DOMAINS=
+# Cloudflare Turnstile's check that a sign-up is a person. Both or neither.
+TURNSTILE_SITE_KEY=
+TURNSTILE_SECRET_KEY=
+```
+
+Then run `docker compose up -d`. Email and password is open once [email](#email) is set up, and
+Google and GitHub once [configured](#sign-in-with-google-and-github); the sign-in screen then shows
+**Create an account**. Single sign-on is never governed by it.
+
+**At Cloudflare** ([Cloudflare's guide](https://developers.cloudflare.com/turnstile/get-started/widget-management/dashboard/)),
+free on any plan:
+
+1. Open [Turnstile](https://dash.cloudflare.com/?to=/:account/turnstile) in the Cloudflare
+   dashboard and select **Add widget**.
+2. Name it, pick the **Region** your visitors are in, add the host name of your `SARATI_URL` under
+   **Hostname management**, and choose the **Managed** widget mode.
+3. Select **Create**, and copy the sitekey into `TURNSTILE_SITE_KEY` and the secret key into
+   `TURNSTILE_SECRET_KEY`.
+
+Sarati checks each token with Cloudflare's
+[Siteverify API](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/):
+that it passed, was solved on your `SARATI_URL`'s host for that form, and is used once. Visitors'
+browsers load Turnstile from `challenges.cloudflare.com`. With Cloudflare's test keys — the site
+key and the secret both, outside production — every check passes or fails alike and only whether it
+passed is checked.
+
+- **Stops at boot,** naming the variable: `OPEN_SIGNUP` with no way in open, `SIGNUP_ALLOWED_DOMAINS`
+  without `OPEN_SIGNUP` or with an entry that isn't a domain (by its place in the list, never its
+  value), one Turnstile key without the other, a Cloudflare
+  [test key](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) in production or
+  beside a real one, and `OPEN_SIGNUP` with `CLERK_ISSUER`.
+- **Warns at boot:** email and password on with no email set up, as that way in stays closed, to
+  invited people too, and an open instance in production without Turnstile.
+- **Breached passwords are checked online** at `api.pwnedpasswords.com` while `OPEN_SIGNUP` is on,
+  sending only the first 5 characters of each password's SHA-1 hash. `PWNED_PASSWORDS_URL` points
+  that at a copy of the same API on this machine instead; production refuses any other host.
 
 ### Single sign-on
 

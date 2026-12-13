@@ -11,6 +11,7 @@ import type { OrgInvite, OrgMember, OrgRole } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { PageHeader } from "@/components/ui/page-header";
+import { authErrorOf } from "@/lib/authErrors";
 import { toast } from "@/lib/toast";
 import { formatDate } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
@@ -293,7 +294,12 @@ function OrgManagement({
       setInviteEmail("");
       await loadInvites();
     } catch (e) {
-      toast.error("Invite failed", e instanceof Error ? e.message : undefined);
+      if (e instanceof api.ApiError && e.code === "invite_limit") {
+        const limit = authErrorOf(e);
+        toast.error(limit.title, limit.body);
+      } else {
+        toast.error("Invite failed", e instanceof Error ? e.message : undefined);
+      }
     } finally {
       setInviting(false);
     }

@@ -2,8 +2,10 @@ import { ACCOUNT_DELETED } from '../accounts/deleted-user';
 import { writePassword } from '../auth/credentials';
 import { BreachedPasswords } from '../auth/local/breached-passwords';
 import { assertNewPassword } from '../auth/local/new-password';
+import { PasswordBreaches } from '../auth/local/password-breaches';
+import { PwnedPasswords } from '../auth/local/pwned-passwords';
 import { MIN_PASSWORD_LENGTH, hashPassword } from '../auth/local/password';
-import { environmentOf, secretKeyOf } from '../config/env.config';
+import { environmentOf, pwnedPasswordsUrlOf, secretKeyOf } from '../config/env.config';
 import { sqlOverClient } from '../database/sql-port';
 import { accountByEmail, connectDatabase, fail, inTransaction, runCli } from './operator-cli';
 import { promptHidden } from './prompt';
@@ -22,7 +24,10 @@ async function main(): Promise<void> {
   if (environmentOf(process.env) === 'production' && !process.env.SECRET_KEY) {
     fail('SECRET_KEY is not set — run this where the service runs, with its SECRET_KEY.');
   }
-  const breached = BreachedPasswords.load();
+  const breaches = new PasswordBreaches(
+    BreachedPasswords.load(),
+    new PwnedPasswords(pwnedPasswordsUrlOf(process.env)),
+  );
 
   const db = await connectDatabase();
   try {
@@ -32,7 +37,7 @@ async function main(): Promise<void> {
     const password = await promptHidden(
       `New password for ${user.email} (min ${MIN_PASSWORD_LENGTH} chars): `,
     );
-    assertNewPassword(password, breached);
+    await assertNewPassword(password, breaches);
     if (password !== (await promptHidden('Repeat it: '))) fail('Those did not match.');
 
     const hashed = await hashPassword(password);

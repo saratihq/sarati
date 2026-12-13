@@ -647,6 +647,56 @@ arriving from one address and sharing one limit.
   `SARATI_TRUSTED_PROXIES`, as [Behind another proxy](/operate/configuration/#behind-another-proxy)
   shows.
 
+## Signing up: "We couldn't confirm you're a person"
+
+```json
+{"code":"bot_check_failed",
+ "detail":"We couldn't confirm you're a person. Complete the check and try again."}
+```
+
+The [Turnstile check](/operate/configuration/#open-sign-up) on a sign-up, a reset request or a new
+Google or GitHub account didn't pass. Each check works once and for 5 minutes, so a person who
+waited too long, or sent the form twice, completes the fresh check the screen shows and sends it
+again. If it happens to everyone, the service log says why:
+
+```text
+Turnstile passed a token solved on "sarati.internal" for "sign_up", not on sarati.example.com for sign_up — FRONTEND_URL must be the address people sign up at
+```
+
+People are signing up at an address other than `SARATI_URL`. Open Sarati at `SARATI_URL`, or set it
+to the address people use, and add that host name under **Hostname management** on the widget at
+Cloudflare. A browser extension that blocks `challenges.cloudflare.com` keeps the check from loading
+at all: the screen says it couldn't finish.
+
+## Signing up: "bot_check_unavailable"
+
+A sign-up, a Google or GitHub sign-in that would make an account, or a reset request answers `503`
+`bot_check_unavailable` while Cloudflare can't vouch for the check — each try gives it 5 seconds,
+however slowly it answers — and the service log says why:
+
+```text
+Turnstile siteverify could not vouch for a token (https://challenges.cloudflare.com/turnstile/v0/siteverify could not be reached: getaddrinfo ENOTFOUND challenges.cloudflare.com), so the door that asked stays shut
+```
+
+The service can't reach `challenges.cloudflare.com`: let it out to that host on port 443. Existing
+accounts still sign in meanwhile, with a password, Google or GitHub: the service never waits on
+Cloudflare's answer for them.
+
+```text
+Turnstile refused the check itself (invalid-input-secret) — check TURNSTILE_SECRET_KEY
+```
+
+`TURNSTILE_SECRET_KEY` isn't the secret key of the widget `TURNSTILE_SITE_KEY` names. Copy both from
+the widget at Cloudflare again and run `docker compose up -d`.
+
+## Signing up: "Throwaway email addresses can't sign up here"
+
+On an instance [open to sign-up](/operate/users/#open-sign-up), an address at a disposable-email
+domain is refused as `email_not_allowed`, through an invite too. If the domain is one people really
+keep, invite them at another address; the list ships with each release, from the
+[disposable-email-domains](https://github.com/disposable-email-domains/disposable-email-domains)
+project, where a domain listed by mistake can be reported.
+
 ## Single sign-on: "This sign-in didn't start in this tab"
 
 Single sign-on finishes only in the browser tab that started it, so a callback link opened anywhere

@@ -4,9 +4,10 @@ import { useState } from "react";
 import Link from "next/link";
 import { Loader2 } from "lucide-react";
 import * as api from "@/api/client";
+import type { BotCheckHandle } from "@/components/BotCheck";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
-import { authErrorOf, NEW_PASSWORD_CODES, retryAfterOf, waitText, type AuthErrorCopy } from "@/lib/authErrors";
+import { authErrorOf, NEW_PASSWORD_CODES, ownAccountOf, retryAfterOf, waitText, type AuthErrorCopy } from "@/lib/authErrors";
 import { offerResetEmail } from "@/lib/resetEmail";
 
 const INPUT_STYLE = {
@@ -17,6 +18,26 @@ const INPUT_STYLE = {
 const LABEL_STYLE = { color: "var(--orchestr-ink-muted)" } as const;
 const ERROR_ID = "local-auth-error";
 const NAME_MAX_LENGTH = 80;
+/** What a button says while the bot check it needs is still running. */
+export const BOT_CHECK_WAIT = "Waiting for the check that you're a person";
+/** What a button says once the bot check it needs couldn't finish. */
+export const BOT_CHECK_RETRY = "Try the check that you're a person again";
+/** Styles a button that waits on the bot check without leaving the tab order, so focus stays on it. */
+export const WAITING_BUTTON = "data-[waiting]:cursor-default data-[waiting]:opacity-50";
+// The invite's own refusals, which an instance open to sign-up lets a person step past.
+const INVITE_REFUSALS: ReadonlySet<string> = new Set(["invite_email_mismatch", "signup_closed"]);
+// On an instance open to sign-up a password sign-up is closed only by its invite.
+const inviteUnusable = (ownAccount: boolean): AuthErrorCopy => ({
+  title: "This invite can't be used with this address",
+  body: `It may be for another address, already used, or expired. ${ownAccount ? "You can still make an account of your own." : "Ask whoever invited you for a new one."}`,
+  action: "none",
+});
+
+/** Why `check` holds a button back, or null once it passed or where there is none. */
+export function botCheckBlocker(check: BotCheckHandle | undefined): string | null {
+  if (!check?.required || check.token) return null;
+  return check.failed ? BOT_CHECK_RETRY : BOT_CHECK_WAIT;
+}
 
 /** What the form holds; its owner keeps it, so a step away and back finds it as it was. */
 export interface AuthFields {
@@ -45,6 +66,10 @@ export interface LocalAuthFormProps {
   resetHref?: string;
   /** Runs when a sign-in's password turned out breached and a reset code was emailed to `email`. */
   onBreached?: (pending: api.PendingSignUp, email: string) => void;
+  /** The bot check a sign-up passes, rendered above its button. */
+  botCheck?: BotCheckHandle & { widget: React.ReactNode };
+  /** Where "Continue without the invite" goes when the invite refuses this address; omitted where sign-up takes an invite. */
+  withoutInviteHref?: string;
 }
 
 /** Why a breached sign-in carries no code: this instance emails none, or no more can be sent yet. */
@@ -99,21 +124,25 @@ export function LocalAuthForm({
   onPending,
   resetHref,
   onBreached,
+  botCheck,
+  withoutInviteHref,
 }: LocalAuthFormProps) {
   const registering = kind === "register";
-  const [error, setError] = useState<{ copy: AuthErrorCopy; code?: string } | null>(null);
+  const [error, setError] = useState<{ copy: AuthErrorCopy; code?: string; ownAccount?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const { name, email, password } = fields;
   const set = (field: keyof AuthFields) => (e: React.ChangeEvent<HTMLInputElement>) =>
     onFieldsChange({ ...fields, [field]: e.target.value });
 
-  const blocker = !email.trim()
+  const fieldBlocker = !email.trim()
     ? "Enter your email address"
     : !password
       ? "Enter your password"
       : registering
         ? lengthBlocker(password)
         : null;
+  const checkBlocker = registering ? botCheckBlocker(botCheck) : null;
+  const blocker = fieldBlocker ?? checkBlocker;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,7 +156,8 @@ export function LocalAuthForm({
         password,
         ...(name.trim() ? { name: name.trim() } : {}),
         ...(inviteToken ? { invite_token: inviteToken } : {}),
-      });
+        ...(botCheck?.token ? { bot_token: botCheck.token } : {}),
+      }).finally(() => botCheck?.renew());
       if (api.isPendingSignUp(answer)) {
         setBusy(false);
         return onPending(answer, email.trim());
@@ -138,7 +168,14 @@ export function LocalAuthForm({
       setBusy(false);
       if (reset && onBreached) return onBreached(reset, email.trim());
       const code = err instanceof api.ApiError ? err.code : undefined;
-      setError({ copy: !registering && code === "password_breached" ? signInBreached(err) : authErrorOf(err), code });
+      const ownAccount = ownAccountOf(err);
+      const copy =
+        withoutInviteHref && code === "signup_closed"
+          ? inviteUnusable(ownAccount)
+          : !registering && code === "password_breached"
+            ? signInBreached(err)
+            : authErrorOf(err);
+      setError({ copy, code, ownAccount });
     }
   };
 
@@ -216,11 +253,29 @@ export function LocalAuthForm({
               Sign in instead
             </Link>
           )}
+          {withoutInviteHref && error.ownAccount && INVITE_REFUSALS.has(error.code ?? "") && (
+            <Link
+              href={withoutInviteHref}
+              className="inline-block mt-1.5 font-medium underline underline-offset-2"
+              style={{ color: "var(--orchestr-ink)" }}
+            >
+              Continue without the invite
+            </Link>
+          )}
         </AuthAlert>
       )}
 
+      {registering && botCheck?.widget}
+
       <div>
-        <Button type="submit" variant="ai" disabled={Boolean(blocker)} aria-disabled={busy || undefined} className="w-full">
+        <Button
+          type="submit"
+          variant="ai"
+          disabled={Boolean(fieldBlocker)}
+          aria-disabled={busy || Boolean(checkBlocker) || undefined}
+          data-waiting={checkBlocker ? "" : undefined}
+          className={`w-full ${WAITING_BUTTON}`}
+        >
           {busy && <Loader2 className="animate-spin" aria-hidden />}
           {busy ? (registering ? "Creating account..." : "Signing in...") : submitLabel}
         </Button>

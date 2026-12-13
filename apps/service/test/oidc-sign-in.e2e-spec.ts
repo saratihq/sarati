@@ -237,6 +237,9 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         providers: ['oidc'],
         email_delivery: false,
         password_reset: false,
+        open_signup: [],
+        open_signup_narrowed: false,
+        bot_check: null,
       });
     });
 

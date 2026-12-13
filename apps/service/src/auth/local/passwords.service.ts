@@ -13,6 +13,7 @@ import { sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { deliverableAddress } from '../../mail/recipient';
 import { passwordChangedMail, type PasswordChange } from '../../mail/templates/password';
+import { BotCheck } from '../bot-check';
 import { writePassword } from '../credentials';
 import { codeExpired, EmailChallenges, type PendingCode, pendingOf } from '../email-challenges';
 import { assertRecentlyVerified } from '../reverification';
@@ -20,7 +21,7 @@ import type { SessionMeta } from '../sessions/refresh-cookie';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
 import { SessionStore } from '../sessions/session-store';
 import { AdmissionService } from './admission.service';
-import { BreachedPasswords } from './breached-passwords';
+import { PasswordBreaches } from './password-breaches';
 import { grantSession, type SessionGrant } from './local-auth.service';
 import { assertNewPassword } from './new-password';
 import { hashPassword } from './password';
@@ -47,19 +48,21 @@ export class PasswordsService {
     private readonly sessions: SessionStore,
     private readonly challenges: EmailChallenges,
     private readonly resetCodes: ResetCodes,
-    private readonly breached: BreachedPasswords,
+    private readonly breaches: PasswordBreaches,
     private readonly failures: SignInFailures,
     private readonly dispatcher: MailDispatcher,
+    private readonly botCheck: BotCheck,
   ) {}
 
   private get env(): EnvConfig {
     return this.config.get('env', { infer: true });
   }
 
-  /** Start a reset for `email` — a code for an account that may take a password, a note for one that signs in only through the identity provider, nothing for an address with no account — behind the same answer for every address; the account is read under `7302`, so a deletion marked first leaves its address one with no account, and one marked after ends the challenge. */
-  async requestReset(email: string, meta: SessionMeta): Promise<PendingCode> {
+  /** Start a reset for `email`, past the bot check where there is one — a code for an account that may take a password, a note for one that signs in only through the identity provider, nothing for an address with no account — behind the same answer for every address; the account is read under `7302`, so a deletion marked first leaves its address one with no account, and one marked after ends the challenge. */
+  async requestReset(email: string, meta: SessionMeta, botToken?: string): Promise<PendingCode> {
     this.assertResetAvailable();
     const address = deliverableAddress(email);
+    await this.botCheck.assertPassed(botToken, 'password_reset', meta.ip);
     const send = await this.admission.admitting(async (em) => {
       const holder = await this.resetHolder(em, address, null);
       return this.resetCodes.issue(
@@ -92,7 +95,7 @@ export class PasswordsService {
     meta: SessionMeta;
   }): Promise<SessionGrant> {
     this.assertResetAvailable();
-    assertNewPassword(input.newPassword, this.breached);
+    await assertNewPassword(input.newPassword, this.breaches);
     const proof = await this.challenges.judge(input.challengeId, 'password_reset', input.code);
     const hashedPassword = await hashPassword(input.newPassword);
     const grant = await this.admission.admitting(async (em) => {
@@ -132,7 +135,7 @@ export class PasswordsService {
         code: 'local_auth_disabled',
       });
     }
-    assertNewPassword(input.newPassword, this.breached);
+    await assertNewPassword(input.newPassword, this.breaches);
     const { user, sessionId } = principal;
     if (await this.followsProvider(user.id)) {
       throw new DomainError(

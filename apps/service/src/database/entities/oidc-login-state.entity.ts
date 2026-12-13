@@ -55,4 +55,15 @@ export class OidcLoginStateEntity {
   /** The session a `sign_in` flow opened, which the tab that began it may still end. */
   @Column({ name: 'opened_session_id', type: 'uuid', nullable: true })
   openedSessionId!: string | null;
+  /** The bot check's token a Google or GitHub sign-in began with, where TURNSTILE_* is set; Cloudflare is asked about it as the sign-in begins. */
+  @Column({ name: 'bot_token', type: 'text', nullable: true })
+  botToken!: string | null;
+
+  /** The idempotency key Cloudflare is asked about `botToken` under, so asking again is a retry, not a replay. */
+  @Column({ name: 'bot_check_key', type: 'uuid', nullable: true })
+  botCheckKey!: string | null;
+
+  /** Cloudflare's verdict on `botToken`, kept once it answers; only a sign-in that would make an account reads it. */
+  @Column({ name: 'bot_verdict', type: 'varchar', length: 12, nullable: true })
+  botVerdict!: string | null;
 }

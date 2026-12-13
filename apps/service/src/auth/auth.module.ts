@@ -1,14 +1,19 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 
 import { AccountsService } from '../accounts/accounts.service';
 import { ApiKeysService } from '../api-keys/api-keys.service';
 import { ApiKeyVerifier } from '../api-keys/api-key.verifier';
+import type { EnvConfig } from '../config/env.config';
 import { MailModule } from '../mail/mail.module';
 import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
+import { BotCheck } from './bot-check';
 import { ClerkVerifier } from './clerk.verifier';
 import { BreachedPasswords } from './local/breached-passwords';
+import { PasswordBreaches } from './local/password-breaches';
+import { PwnedPasswords } from './local/pwned-passwords';
 import { SignInFailures } from './local/sign-in-failures';
 import { AccountSessionsController } from './sessions/account-sessions.controller';
 import { AuthSweeper } from './sessions/auth-sweeper';
@@ -25,7 +30,14 @@ import { UserProvisioningService } from './user-provisioning.service';
   providers: [
     // Read once at boot: a missing or damaged list stops the service rather than let a password go unchecked.
     { provide: BreachedPasswords, useFactory: () => BreachedPasswords.load() },
+    {
+      provide: PasswordBreaches,
+      inject: [BreachedPasswords, ConfigService],
+      useFactory: (list: BreachedPasswords, config: ConfigService<{ env: EnvConfig }, true>) =>
+        new PasswordBreaches(list, new PwnedPasswords(config.get('env', { infer: true }).pwnedPasswordsUrl)),
+    },
     SignInFailures,
+    BotCheck,
     AccountsService,
     ClerkVerifier,
     LocalSessionVerifier,
@@ -53,8 +65,9 @@ import { UserProvisioningService } from './user-provisioning.service';
     AuthGuard,
     ScopeEnforcer,
     SessionStore,
-    BreachedPasswords,
+    PasswordBreaches,
     SignInFailures,
+    BotCheck,
     UserProvisioningService,
     ApiKeysService,
     AccountsService,

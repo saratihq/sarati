@@ -7,8 +7,9 @@ import { Client } from 'pg';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const M043 = readFileSync(join(__dirname, '..', 'db', 'migrations', '043_sso_sign_in.sql'), 'utf8');
-// 054 binds a re-verification state to a session and 058 names its provider: what upgrades `oidc_login_states` after 043.
+// 054 binds a re-verification state to a session, 057 records its bot check and 058 names its provider: what upgrades `oidc_login_states` after 043.
 const M054 = readFileSync(join(__dirname, '..', 'db', 'migrations', '054_auth_sessions.sql'), 'utf8');
+const M057 = readFileSync(join(__dirname, '..', 'db', 'migrations', '057_canonical_email.sql'), 'utf8');
 const M058 = readFileSync(join(__dirname, '..', 'db', 'migrations', '058_sign_in_providers.sql'), 'utf8');
 
 const TABLES = ['user_identities', 'oidc_login_states'];
@@ -79,6 +80,7 @@ describe('migration 043: single sign-on identities, sign-in state, and an addres
     const kept = await migrated.query(`SELECT subject FROM user_identities`);
     expect(kept.rows).toEqual([{ subject: 'sub-1' }]);
     await migrated.query(M054);
+    await migrated.query(M057);
     await migrated.query(M058);
     expect(await shapeOf(migrated)).toEqual(await shapeOf(fresh));
   });
@@ -109,6 +111,7 @@ describe('migration 043: single sign-on identities, sign-in state, and an addres
     await migrated.query(M043);
     expect(warnings).toEqual([]);
     await migrated.query(M054);
+    await migrated.query(M057);
     await migrated.query(M058);
     expect(await shapeOf(migrated)).toEqual(await shapeOf(fresh));
   });

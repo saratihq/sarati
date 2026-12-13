@@ -45,6 +45,22 @@ export function mailboxOf(address: string): string | null {
   return parsed && `${parsed.local.toLowerCase()}@${parsed.ascii}`;
 }
 
+/** The domain mail to `address` is delivered at, in ASCII as UTS-46 maps it, or null when mail cannot be delivered to it. */
+export function mailDomainOf(address: string): string | null {
+  return parse(address)?.ascii ?? null;
+}
+
+/** `raw` as a domain in ASCII as UTS-46 maps it, whichever of its forms and letter cases it is written in; empty when UTS-46 refuses it. */
+export function asciiDomain(raw: string): string {
+  return domainToASCII(raw.trim());
+}
+
+/** {@link asciiDomain} of `raw` when mail can be delivered at it, else null. */
+export function mailDomain(raw: string): string | null {
+  const ascii = asciiDomain(raw);
+  return DOMAIN.test(ascii) && isIP(ascii) === 0 ? ascii : null;
+}
+
 // UTS-46 leaves Cherokee in capitals, which lowercasing changes, so such a domain is held in ASCII.
 function held({ local, ascii }: Parsed): string {
   const unicode = domainToUnicode(ascii);

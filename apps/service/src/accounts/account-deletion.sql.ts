@@ -306,7 +306,7 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
   await sql(
     `WITH identities AS (DELETE FROM user_identities WHERE user_id = $1 RETURNING email_at_link),
           sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
-          codes AS (DELETE FROM email_challenges WHERE user_id = $1 OR mailbox = $3),
+          codes AS (DELETE FROM email_challenges WHERE user_id = $1 OR mailbox = canonical_email($3)),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
      UPDATE users SET deleted_at = now(), name = $2, email_verified = false, hashed_password = NULL,

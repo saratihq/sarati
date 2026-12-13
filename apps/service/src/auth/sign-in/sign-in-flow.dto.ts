@@ -18,6 +18,11 @@ export class SignInStartDto {
   @IsOptional()
   @IsBoolean()
   choose_account?: boolean;
+  /** The Turnstile token the sign-in screen's bot check gave; a sign-in that would make an account needs one that passed, where TURNSTILE_* is set. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(2048)
+  bot_token?: string;
 }
 
 /** A flow a signed-in session starts: connecting a provider, or confirming it's you. */

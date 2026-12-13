@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { resumeSession } from "@/api/session";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
+import { ClickCheckSlot, useClickCheck } from "@/components/BotCheck";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,9 +17,11 @@ import {
   type FlowPurpose,
   type PendingFlow,
 } from "@/lib/providerFlow";
+import { ownAccountOf } from "@/lib/authErrors";
 import { localSessionId } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { safeReturnTo } from "@/lib/returnTo";
+import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import {
   dropConnectOffer,
   forgetProviderCallback,
@@ -30,7 +34,7 @@ import {
   PROVIDER_TITLE,
 } from "@/lib/signInProviders";
 
-const ACTIONS = ["restart", "choose_account", "login", "sign_in_to_connect", "password", "settings"] as const;
+const ACTIONS = ["restart", "choose_account", "login", "sign_in_to_connect", "password", "settings", "bot_check"] as const;
 
 type Action = (typeof ACTIONS)[number];
 
@@ -40,6 +44,8 @@ interface Failure {
   action: Action;
   /** A page at the provider that fixes it, when there is one. */
   help?: { label: string; href: string };
+  /** The invite refused this account, and the instance lets this provider sign up without one. */
+  withoutInvite?: true;
 }
 
 type Provider = api.SignInProvider;
@@ -52,6 +58,7 @@ const actionLabel = (action: Action, provider: Provider): string =>
     sign_in_to_connect: "Sign in",
     password: "Sign in with password",
     settings: "Back to Settings",
+    bot_check: "Try again",
   })[action];
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -150,7 +157,8 @@ function isFailure(value: unknown): value is Failure {
     typeof f?.title === "string" &&
     typeof f.body === "string" &&
     (ACTIONS as readonly unknown[]).includes(f.action) &&
-    (f.help === undefined || (f.help.href === GITHUB_EMAILS.href && f.help.label === GITHUB_EMAILS.label))
+    (f.help === undefined || (f.help.href === GITHUB_EMAILS.href && f.help.label === GITHUB_EMAILS.label)) &&
+    (f.withoutInvite === undefined || f.withoutInvite === true)
   );
 }
 
@@ -219,6 +227,15 @@ async function accountExists(provider: Provider, err: api.ApiError): Promise<Fai
   };
 }
 
+/** Whether strangers may make an account through `provider` here, so an unusable invite isn't called the only way in. */
+async function openTo(provider: Provider): Promise<boolean> {
+  if (provider === "oidc") return false;
+  return api
+    .getLocalAuthStatus()
+    .then((s) => s.open_signup?.includes(provider) === true)
+    .catch(() => false);
+}
+
 async function serviceFailure(provider: Provider, err: unknown): Promise<Failure> {
   const code = err instanceof api.ApiError ? err.code : undefined;
   const detail = err instanceof Error ? err.message : "Something went wrong. Try again.";
@@ -271,16 +288,50 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
         ...(provider === "github" ? { help: GITHUB_EMAILS } : {}),
       };
     case "signup_closed":
+      if (ownAccountOf(err)) {
+        return {
+          title: "This invite can't be used",
+          body: "It expired, was already used, or was withdrawn. You can still make an account of your own.",
+          action: "login",
+          withoutInvite: true,
+        };
+      }
+      return (await openTo(provider))
+        ? {
+            title: "This invite can't be used",
+            body: "It expired, was already used, or was withdrawn. Ask whoever invited you for a new one.",
+            action: "login",
+          }
+        : {
+            title: "This instance is invite-only",
+            body: "Accounts here are made through an invite. Ask an owner for an invite link, then open it to join.",
+            action: "login",
+          };
+    case "email_domain_not_allowed":
+    case "email_not_allowed":
       return {
-        title: "This instance is invite-only",
-        body: "Accounts here are made through an invite. Ask an owner for an invite link, then open it to join.",
-        action: "login",
+        title: "This instance can't admit you",
+        body: detail,
+        action: provider === "oidc" ? "login" : "choose_account",
+      };
+    case "bot_check_failed":
+      return {
+        title: "We couldn't confirm you're a person",
+        body: `New accounts here start with a quick check that you're a person, so no account was made. Continue with ${PROVIDER_NAME[provider]} again, and answer the check if it asks you.`,
+        action: "bot_check",
+      };
+    case "bot_check_unavailable":
+      return {
+        title: "The check isn't working right now",
+        body: `We can't confirm you're a person at the moment, so no account was made. Continue with ${PROVIDER_NAME[provider]} again in a few minutes.`,
+        action: "bot_check",
       };
     case "invite_email_mismatch":
       return {
         title: "This invite is for someone else",
         body: detail,
         action: provider === "oidc" ? "login" : "choose_account",
+        ...(ownAccountOf(err) ? { withoutInvite: true as const } : {}),
       };
     case "invite_email_unverified":
       return unconfirmedAddress(provider, detail, "This invite can't be matched to you");
@@ -409,6 +460,9 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
   // Each failure remounts its heading and message, so focus and the announcement follow a repeat of the same one.
   const [shown, setShown] = useState(0);
   const [restarting, setRestarting] = useLeavingState();
+  const [checking, setChecking] = useState(false);
+  const { status, error: statusError } = useLocalAuthStatus();
+  const check = useClickCheck(provider === "oidc" ? null : status, "sign_up");
   const flow = useRef<Taken["flow"] | null>(null);
   // The code is single use: StrictMode's second mount must not send it again.
   const started = useRef(false);
@@ -451,20 +505,28 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     if (action !== "restart" && action !== "choose_account") forgetProviderCallback();
     if (action === "settings") return router.replace("/settings");
     if (action === "login") return router.replace("/login");
+    if (action === "bot_check") return router.replace(invite ? returnTo : "/login");
     if (action === "sign_in_to_connect" || action === "password") {
       if (action === "sign_in_to_connect") offerConnect(provider);
       const next = invite ? returnTo : "/settings";
       return router.replace(`/login?redirect_url=${encodeURIComponent(next)}`);
     }
     setRestarting(true);
+    // As on the screen that began it: only a sign-in that could make an account passes the check.
+    const couldMakeAccount = Boolean(invite) || (status?.open_signup ?? []).some((door) => door === provider);
     try {
+      setChecking(couldMakeAccount && Boolean(check.slot));
+      const botToken = couldMakeAccount ? await check.run() : null;
+      setChecking(false);
       await beginProviderFlow(provider, {
         purpose: "sign_in",
         returnTo,
         inviteToken: invite,
         chooseAccount: action === "choose_account",
+        ...(botToken ? { botToken } : {}),
       });
     } catch (err) {
+      setChecking(false);
       const failed = await serviceFailure(provider, err);
       if (flow.current) keepTaken(flow.current, failed);
       show(failed);
@@ -483,15 +545,39 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     );
   }
 
+  const restarts = failure.action === "restart" || failure.action === "choose_account";
+  const label = () => {
+    if (checking) return "Checking you're a person...";
+    return restarting ? "Redirecting..." : actionLabel(failure.action, provider);
+  };
+
   return (
     <AuthShell title={failure.title}>
       <AuthHeading key={`heading-${shown}`} title={failure.title} subtitle={PROVIDER_TITLE[provider]} focus />
       <p key={`body-${shown}`} role="alert" className="text-[13px] text-center leading-relaxed m-0 mb-6" style={{ color: "var(--orchestr-ink-muted)" }}>
         {failure.body}
       </p>
-      <Button variant="secondary" className="w-full" disabled={restarting} onClick={() => act(failure.action)}>
-        {restarting ? "Redirecting..." : actionLabel(failure.action, provider)}
+      <Button
+        variant="secondary"
+        className="w-full"
+        disabled={restarting || (restarts && !status && !statusError)}
+        onClick={() => act(failure.action)}
+      >
+        {label()}
       </Button>
+      <ClickCheckSlot check={check} />
+      {failure.withoutInvite && (
+        <p className="text-center text-xs mt-4 m-0">
+          <Link
+            href="/signup"
+            onClick={forgetProviderCallback}
+            className="underline underline-offset-2"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            Continue without the invite
+          </Link>
+        </p>
+      )}
       {failure.help && (
         <p className="text-center text-xs mt-4 m-0">
           <a

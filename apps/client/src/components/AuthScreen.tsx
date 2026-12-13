@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import type * as api from "@/api/client";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
+import { useBotCheck, useClickCheck } from "@/components/BotCheck";
 import { LocalAuthForm, NO_FIELDS, type AuthFields } from "@/components/LocalAuthForm";
 import { SignInTerms } from "@/components/SignInTerms";
 import { pendingFrom, restoredPending, type PendingCode } from "@/components/EmailedCode";
@@ -69,13 +70,16 @@ export interface AuthScreenProps {
   title: string;
   subtitle: ReactNode;
   submitLabel: string;
-  status: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> & Partial<Pick<api.LocalAuthStatus, "password_reset">>;
+  status: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> &
+    Partial<Pick<api.LocalAuthStatus, "password_reset" | "bot_check" | "open_signup">>;
   /** The invite every door carries, if any. */
   inviteToken?: string;
   /** Where a provider sign-in comes back to. */
   returnTo: string;
   /** Where "Sign in instead" goes for an address that already has an account. */
   signInHref: string;
+  /** Where "Continue without the invite" goes when the invite refuses the address; set where sign-up is open. */
+  withoutInviteHref?: string;
   footer?: ReactNode;
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
 }
@@ -83,6 +87,11 @@ export interface AuthScreenProps {
 /** The sign-in, sign-up and join screen: Google, GitHub and single sign-on, then the email form under an "or", then any emailed-code step. */
 export function AuthScreen(props: AuthScreenProps) {
   const { password, providers, kind, inviteToken, returnTo } = props;
+  const check = useBotCheck(props.status, "sign_up");
+  // A sign-in makes an account only through a provider the instance opened to strangers, so only those run the check there.
+  const providerCheck =
+    kind === "register" || providers.some((provider) => props.status.open_signup?.includes(provider as api.OpenSignUpDoor));
+  const clickCheck = useClickCheck(providerCheck ? props.status : null, "sign_up");
   const [restored] = useState(() => storedSignUp(inviteToken));
   const [fields, setFields] = useState<AuthFields>(() =>
     restored ? { name: restored.name, email: restored.pending.email, password: "" } : NO_FIELDS,
@@ -149,7 +158,10 @@ export function AuthScreen(props: AuthScreenProps) {
         <ProviderButtons
           providers={providers}
           primary={!password}
-          onStart={(provider) => beginProviderFlow(provider, { purpose: "sign_in", returnTo, inviteToken })}
+          botCheck={clickCheck}
+          onStart={(provider, botToken) =>
+            beginProviderFlow(provider, { purpose: "sign_in", returnTo, inviteToken, ...(botToken ? { botToken } : {}) })
+          }
         />
       )}
       {providers.length > 0 && password && <OrDivider />}
@@ -171,6 +183,8 @@ export function AuthScreen(props: AuthScreenProps) {
             setFields({ ...fields, password: "" });
             breachedNow(pendingFrom(answer, email));
           }}
+          botCheck={kind === "register" ? check : undefined}
+          withoutInviteHref={props.withoutInviteHref}
         />
       )}
       <SignInTerms status={props.status} />

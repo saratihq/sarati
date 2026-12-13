@@ -289,6 +289,9 @@ export interface AuthUser {
 /** A sign-in provider this instance can offer: Google, GitHub, or its own single sign-on. */
 export type SignInProvider = "google" | "github" | "oidc";
 
+/** A door a stranger may make an account through on an instance open to sign-up. */
+export type OpenSignUpDoor = "password" | "google" | "github";
+
 /** Whether the account signs in with a provider, and as which address. */
 export interface ProviderLink {
   connected: boolean;
@@ -369,6 +372,12 @@ export interface LocalAuthStatus {
   awaiting_bootstrap: boolean;
   /** The providers this instance offers, in the order its sign-in screen shows them. */
   providers: SignInProvider[];
+  /** The doors a stranger may make an account through, where the instance is open to sign-up; empty where it takes invites only. */
+  open_signup?: OpenSignUpDoor[];
+  /** Whether only addresses at some domains may make an account through those doors; which ones is never said. */
+  open_signup_narrowed?: boolean;
+  /** The Cloudflare Turnstile widget a sign-up, a provider sign-in and a reset request pass, or null where there is none. */
+  bot_check?: { site_key: string } | null;
   /** This instance sends email, so an invite is emailed to the person it names and a sign-up through one confirms its address with an emailed code. */
   email_delivery: boolean;
   /** A forgotten password can be reset by a code emailed to the account: passwords are on and the instance sends mail. */
@@ -428,6 +437,7 @@ export async function localRegister(body: {
   password: string;
   name?: string;
   invite_token?: string;
+  bot_token?: string;
 }): Promise<LocalSessionGrant | PendingSignUp> {
   const answer = await request<LocalSessionGrant | PendingSignUp>(
     "/auth/local/register",
@@ -458,10 +468,10 @@ export async function resendSignUpCode(challengeId: string): Promise<PendingSign
 }
 
 /** Email a reset code to `email`'s account; every address gets the same answer. */
-export async function requestPasswordReset(email: string): Promise<PendingSignUp> {
+export async function requestPasswordReset(email: string, botToken?: string): Promise<PendingSignUp> {
   return request(
     "/auth/local/password-reset",
-    { method: "POST", body: JSON.stringify({ email }) },
+    { method: "POST", body: JSON.stringify({ email, ...(botToken ? { bot_token: botToken } : {}) }) },
     { redirectOn401: false },
   );
 }
@@ -521,7 +531,7 @@ const providerPath = (provider: SignInProvider, path: string) => `/auth/${provid
 export async function startProviderSignIn(
   provider: SignInProvider,
   bindingHash: string,
-  options: { inviteToken?: string; chooseAccount?: boolean } = {},
+  options: { inviteToken?: string; chooseAccount?: boolean; botToken?: string } = {},
 ): Promise<ProviderFlowStart> {
   return request(
     providerPath(provider, "start"),
@@ -531,6 +541,7 @@ export async function startProviderSignIn(
         binding_hash: bindingHash,
         ...(options.inviteToken ? { invite_token: options.inviteToken } : {}),
         ...(options.chooseAccount ? { choose_account: true } : {}),
+        ...(options.botToken ? { bot_token: options.botToken } : {}),
       }),
     },
     { redirectOn401: false },

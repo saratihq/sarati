@@ -1,9 +1,10 @@
 import { StrictMode } from "react";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as session from "@/api/session";
+import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
 import ProviderCallback from "@/components/ProviderCallback";
 import * as flow from "@/lib/providerFlow";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
@@ -407,6 +408,197 @@ describe("ProviderCallback: Google and GitHub", () => {
       inviteToken: "inv-1",
       chooseAccount: true,
     });
+  });
+
+  describe("trying again where a new account passes the check that it's a person", () => {
+    const CHECKED: api.LocalAuthStatus = {
+      enabled: true,
+      awaiting_bootstrap: false,
+      providers: ["google", "github"],
+      email_delivery: true,
+      password_reset: true,
+      open_signup: ["password", "github"],
+      bot_check: { site_key: "site-key" },
+    };
+    let turnstile: ReturnType<typeof fakeTurnstile>;
+
+    beforeEach(() => {
+      turnstile = fakeTurnstile();
+      getLocalAuthStatus.mockResolvedValue(CHECKED);
+    });
+
+    afterEach(() => {
+      delete window.turnstile;
+    });
+
+    it("waits for what the instance checks, then runs a fresh check before choosing another Google account for an invite, and carries its token", async () => {
+      let answer: (status: api.LocalAuthStatus) => void = () => undefined;
+      getLocalAuthStatus.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      CALLBACK = "/auth/google/callback";
+      completeSignIn.mockRejectedValue(new api.ApiError("The invite was sent to someone else.", 403, "invite_email_mismatch"));
+      arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+      render(<ProviderCallback provider="google" />);
+
+      const choose = await screen.findByRole("button", { name: "Choose another Google account" });
+      expect(choose).toBeDisabled();
+      act(() => answer(CHECKED));
+      await waitFor(() => expect(choose).toBeEnabled());
+      await userEvent.click(choose);
+      await waitFor(() => expect(turnstile.rendered).toHaveLength(1));
+      expect(turnstile.latest().options).toMatchObject({ sitekey: "site-key", action: "sign_up", appearance: "interaction-only" });
+      expect(choose).toHaveTextContent("Checking you're a person...");
+      expect(beginFlow).not.toHaveBeenCalled();
+      act(() => turnstile.latest().pass("tok-choose"));
+      await waitFor(() =>
+        expect(beginFlow).toHaveBeenCalledWith("google", {
+          purpose: "sign_in",
+          returnTo: "/join/inv-1",
+          inviteToken: "inv-1",
+          chooseAccount: true,
+          botToken: "tok-choose",
+        }),
+      );
+    });
+
+    it("runs one before trying a GitHub sign-in again where GitHub is open to strangers", async () => {
+      completeSignIn.mockRejectedValue(new api.ApiError("x", 403, "github_email_scope_missing"));
+      arrive("?code=c-1&state=st-1", atGithub({ return_to: "/" }));
+      render(<ProviderCallback provider="github" />);
+
+      const again = await screen.findByRole("button", { name: "Try again" });
+      await waitFor(() => expect(again).toBeEnabled());
+      await userEvent.click(again);
+      await waitFor(() => expect(turnstile.rendered).toHaveLength(1));
+      act(() => turnstile.latest().ask());
+      expect(screen.getByRole("status")).toHaveTextContent("Confirm you're a person to continue.");
+      act(() => turnstile.latest().pass("tok-again"));
+      await waitFor(() =>
+        expect(beginFlow).toHaveBeenCalledWith("github", {
+          purpose: "sign_in",
+          returnTo: "/",
+          chooseAccount: false,
+          botToken: "tok-again",
+        }),
+      );
+    });
+
+    it("fits the check to the card it shows on, though the card comes only once the sign-in has failed", async () => {
+      const undo = columnWidth(278);
+      try {
+        completeSignIn.mockRejectedValue(new api.ApiError("x", 403, "github_email_scope_missing"));
+        arrive("?code=c-1&state=st-1", atGithub({ return_to: "/" }));
+        render(<ProviderCallback provider="github" />);
+        const again = await screen.findByRole("button", { name: "Try again" });
+        await waitFor(() => expect(again).toBeEnabled());
+        await userEvent.click(again);
+        await waitFor(() => expect(turnstile.rendered).toHaveLength(1));
+        expect(turnstile.latest().options.size).toBe("compact");
+      } finally {
+        undo();
+      }
+    });
+
+    it("never holds a way back that needs no check while the instance's answer is still coming", async () => {
+      getLocalAuthStatus.mockReturnValueOnce(new Promise(() => undefined));
+      CALLBACK = "/auth/google/callback";
+      arrive("?error=redirect_uri_mismatch&state=st-1", signIn({ provider: "google", return_to: "/" }));
+      render(<ProviderCallback provider="google" />);
+      expect(await screen.findByRole("button", { name: "Back to sign in" })).toBeEnabled();
+    });
+
+    it("runs none before trying again a sign-in that can't make an account: no invite, through a provider closed to strangers", async () => {
+      CALLBACK = "/auth/google/callback";
+      completeSignIn.mockRejectedValue(new api.ApiError("x", 403, "oidc_email_unverified"));
+      arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/" }));
+      render(<ProviderCallback provider="google" />);
+
+      const choose = await screen.findByRole("button", { name: "Choose another Google account" });
+      await waitFor(() => expect(choose).toBeEnabled());
+      await userEvent.click(choose);
+      await waitFor(() =>
+        expect(beginFlow).toHaveBeenCalledWith("google", { purpose: "sign_in", returnTo: "/", chooseAccount: true }),
+      );
+      expect(turnstile.rendered).toHaveLength(0);
+    });
+  });
+
+  it("offers an invitee the way on without the invite only where the service says their address can make an account of its own", async () => {
+    CALLBACK = "/auth/google/callback";
+    getLocalAuthStatus.mockResolvedValue({
+      enabled: true,
+      awaiting_bootstrap: false,
+      providers: ["google"],
+      email_delivery: true,
+      password_reset: true,
+      open_signup: ["password", "google"],
+    });
+    const mismatch = (own_account: boolean) =>
+      new api.ApiError("The invite was sent to someone else.", 403, "invite_email_mismatch", { code: "invite_email_mismatch", own_account });
+    completeSignIn.mockRejectedValue(mismatch(true));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    render(<ProviderCallback provider="google" />);
+    expect(await screen.findByRole("link", { name: "Continue without the invite" })).toHaveAttribute("href", "/signup");
+    expect(screen.getByRole("button", { name: "Choose another Google account" })).toBeInTheDocument();
+
+    cleanup();
+    window.sessionStorage.clear();
+    completeSignIn.mockRejectedValue(mismatch(false));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    render(<ProviderCallback provider="google" />);
+    await screen.findByRole("button", { name: "Choose another Google account" });
+    expect(screen.queryByRole("link", { name: "Continue without the invite" })).toBeNull();
+  });
+
+  it("says an unusable invite isn't the only way in only where the address can make an account of its own", async () => {
+    CALLBACK = "/auth/google/callback";
+    getLocalAuthStatus.mockResolvedValue({
+      enabled: true,
+      awaiting_bootstrap: false,
+      providers: ["google"],
+      email_delivery: true,
+      password_reset: true,
+      open_signup: ["password", "google"],
+    });
+    const closed = (own_account: boolean) =>
+      new api.ApiError("This sign-up isn't open.", 403, "signup_closed", { code: "signup_closed", own_account });
+    completeSignIn.mockRejectedValue(closed(true));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    render(<ProviderCallback provider="google" />);
+    expect(await screen.findByRole("link", { name: "Continue without the invite" })).toHaveAttribute("href", "/signup");
+    expect(screen.getByText(/You can still make an account of your own\./)).toBeInTheDocument();
+
+    cleanup();
+    window.sessionStorage.clear();
+    completeSignIn.mockRejectedValue(closed(false));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    render(<ProviderCallback provider="google" />);
+    expect(await screen.findByText(/Ask whoever invited you for a new one\./)).toBeInTheDocument();
+    expect(screen.queryByText(/account of your own/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "Continue without the invite" })).toBeNull();
+  });
+
+  it.each([
+    [undefined, "/login"],
+    ["inv-1", "/join/inv-1"],
+  ])("sends a new account the check refused back to the screen that holds it (invite %s)", async (invite, back) => {
+    CALLBACK = "/auth/github/callback";
+    completeSignIn.mockRejectedValue(new api.ApiError("x", 400, "bot_check_failed"));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "github", return_to: "/join/inv-1", invite_token: invite }));
+    render(<ProviderCallback provider="github" />);
+    expect(await screen.findByRole("heading", { name: "We couldn't confirm you're a person" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(router.replace).toHaveBeenCalledWith(back);
+    expect(beginFlow).not.toHaveBeenCalled();
+  });
+
+  it("says the check isn't working while Cloudflare can't answer, and sends the person back to try again", async () => {
+    CALLBACK = "/auth/google/callback";
+    completeSignIn.mockRejectedValue(new api.ApiError("x", 503, "bot_check_unavailable"));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/" }));
+    render(<ProviderCallback provider="google" />);
+    expect(await screen.findByRole("heading", { name: "The check isn't working right now" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(router.replace).toHaveBeenCalledWith("/login");
   });
 
   it.each([

@@ -17,7 +17,7 @@ import { markPasswordChecked } from '../credentials';
 import { type ChallengeSend, EmailChallenges, type PendingCode, pendingOf } from '../email-challenges';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { AdmissionService } from './admission.service';
-import { BreachedPasswords } from './breached-passwords';
+import { PasswordBreaches } from './password-breaches';
 
 /** Who a reset is for: the account, and whether it is sent a code or, signing in only through the identity provider, a note saying so. */
 export interface ResetFor {
@@ -33,7 +33,7 @@ export class ResetCodes {
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly admission: AdmissionService,
     private readonly challenges: EmailChallenges,
-    private readonly breached: BreachedPasswords,
+    private readonly breaches: PasswordBreaches,
     private readonly mailer: Mailer,
     private readonly dispatcher: MailDispatcher,
   ) {}
@@ -81,7 +81,7 @@ export class ResetCodes {
   /** Check the password a sign-in just proved against the breached list: noted when it is on none; otherwise the sign-in is refused with `password_breached`, carrying a reset challenge whose code is in the account's mail where the instance sends it — the one still working that this network began, or a new one — or, when no more codes can be sent yet, how long until one can; once the account was deleted or its password changed meanwhile, nothing is issued and the sign-in opens no session. */
   async recheckAtSignIn(user: UserEntity, password: string, meta: SessionMeta): Promise<void> {
     if (user.hashedPassword === null) return;
-    if (!this.breached.includes(password)) {
+    if (!(await this.breaches.includes(password))) {
       await markPasswordChecked(sqlOver(this.dataSource.manager), user.id, user.hashedPassword);
       return;
     }

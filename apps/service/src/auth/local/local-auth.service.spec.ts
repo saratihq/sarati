@@ -6,10 +6,11 @@ import type { MailDispatcher } from '../../mail/mail-dispatcher';
 import type { Mailer } from '../../mail/mailer';
 import type { OrgManagementService } from '../../orgs/org-management.service';
 import type { EmailChallenges } from '../email-challenges';
+import type { BotCheck } from '../bot-check';
 import type { SessionStore } from '../sessions/session-store';
 import type { AdmissionService } from './admission.service';
-import type { BreachedPasswords } from './breached-passwords';
 import { LocalAuthService } from './local-auth.service';
+import type { PasswordBreaches } from './password-breaches';
 import type { ResetCodes } from './reset-codes';
 import type { SignInFailures } from './sign-in-failures';
 
@@ -26,11 +27,12 @@ function linksFor(raw: Record<string, string>) {
     {} as AdmissionService,
     {} as SessionStore,
     {} as EmailChallenges,
-    {} as BreachedPasswords,
+    {} as PasswordBreaches,
     {} as SignInFailures,
     {} as ResetCodes,
     {} as Mailer,
     {} as MailDispatcher,
+    {} as BotCheck,
   ).signInLinks;
 }
 

@@ -10,7 +10,7 @@ export function AuthShell({ title, children }: { title: string; children: ReactN
   return (
     <div className="min-h-screen flex items-center justify-center px-4" style={{ background: "var(--orchestr-surface)" }}>
       <div
-        className="w-full max-w-[400px] rounded-lg p-8"
+        className="w-full max-w-[400px] rounded-lg p-6 sm:p-8"
         style={{ background: "var(--orchestr-surface-raised)", border: "1px solid var(--orchestr-line)" }}
       >
         {children}

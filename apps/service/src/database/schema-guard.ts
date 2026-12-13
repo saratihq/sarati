@@ -261,6 +261,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='sign_in_failures' AND column_name='paused_until' AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='password_checked_at') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='email_challenges' AND column_name='requester')",
   },
   {
+    migration: '057_canonical_email.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_users_canonical_email' AND indexdef LIKE '%canonical_email%' AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='oidc_login_states' AND column_name IN ('bot_token', 'bot_check_key', 'bot_verdict')) = 3",
+  },
+  {
     migration: '058_sign_in_providers.sql',
     probe:
       "SELECT 1 FROM pg_constraint WHERE conname='oidc_login_states_provider_check' AND conrelid='public.oidc_login_states'::regclass AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='auth_sessions_revoked_reason_check' AND pg_get_constraintdef(oid) LIKE '%provider_disconnected%' AND pg_get_constraintdef(oid) LIKE '%password_reset%') AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='oidc_login_states' AND column_name IN ('spent_at', 'opened_session_id')) = 2",

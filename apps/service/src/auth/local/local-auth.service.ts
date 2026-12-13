@@ -4,7 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../../common/domain-error';
-import type { EnvConfig } from '../../config/env.config';
+import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { UserEntity } from '../../database/entities/user.entity';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
@@ -13,6 +13,7 @@ import { deliverableAddress, heldAddress } from '../../mail/recipient';
 import { accountExistsMail } from '../../mail/templates/account-exists';
 import { signUpCodeMail } from '../../mail/templates/sign-up-code';
 import { OrgManagementService } from '../../orgs/org-management.service';
+import { BotCheck } from '../bot-check';
 import { breachRecheckDue } from '../credentials';
 import {
   type ChallengeSend,
@@ -23,9 +24,9 @@ import {
 } from '../email-challenges';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
-import { waysInAt } from '../ways-in';
+import { holderAt } from '../ways-in';
 import { type Admission, AdmissionService } from './admission.service';
-import { BreachedPasswords } from './breached-passwords';
+import { PasswordBreaches } from './password-breaches';
 import { assertNewPassword } from './new-password';
 import { hashPassword } from './password';
 import { ResetCodes } from './reset-codes';
@@ -59,7 +60,7 @@ function emailTaken(): DomainError {
   });
 }
 
-/** Email + password for self-host: a bootstrap-or-invite sign-up, its address proven by an emailed code when the instance sends mail, then signed sessions. */
+/** Email + password: a sign-up the one admission rule admits, its address proven by an emailed code when the instance sends mail, then signed sessions. */
 @Injectable()
 export class LocalAuthService {
   private readonly logger = new Logger(LocalAuthService.name);
@@ -71,11 +72,12 @@ export class LocalAuthService {
     private readonly admission: AdmissionService,
     private readonly sessions: SessionStore,
     private readonly challenges: EmailChallenges,
-    private readonly breached: BreachedPasswords,
+    private readonly breaches: PasswordBreaches,
     private readonly failures: SignInFailures,
     private readonly resetCodes: ResetCodes,
     private readonly mailer: Mailer,
     private readonly dispatcher: MailDispatcher,
+    private readonly botCheck: BotCheck,
   ) {}
 
   /** Whether this instance offers local login at all — the client asks before drawing a form. */
@@ -93,6 +95,21 @@ export class LocalAuthService {
     return this.mailer.delivers;
   }
 
+  /** The doors OPEN_SIGNUP opens to strangers; empty while it is off. */
+  get openSignupDoors(): readonly OpenDoor[] {
+    return this.config.get('env', { infer: true }).openSignupDoors;
+  }
+
+  /** Whether SIGNUP_ALLOWED_DOMAINS narrows those doors to some domains, never which. */
+  get openSignupNarrowed(): boolean {
+    return this.config.get('env', { infer: true }).signupAllowedDomainList.length > 0;
+  }
+
+  /** The Turnstile site key the sign-in screen renders its widget with, or null when there is no bot check. */
+  get botCheckSiteKey(): string | null {
+    return this.botCheck.siteKey;
+  }
+
   get signInLinks(): SignInLinks {
     const { termsUrl, privacyPolicyUrl } = this.config.get('env', { infer: true });
     return {
@@ -108,17 +125,19 @@ export class LocalAuthService {
     return (await this.dataSource.manager.count(UserEntity)) === 0;
   }
 
-  /** A sign-up the one admission rule admits: the first account opens at once, and so does one through an invite while the instance sends no mail; through an invite otherwise it waits for the code emailed to its address, and an address that already has an account is told so by email instead, behind the same answer. */
+  /** A sign-up the one admission rule admits, past the bot check where there is one: the first account opens at once, and so does one through an invite while the instance sends no mail, which the rule admits only while OPEN_SIGNUP is off; otherwise it waits for the code emailed to its address, and an address whose mailbox already has an account is told so by email instead, behind the same answer. */
   async register(input: {
     email: string;
     password: string;
     name?: string;
     inviteToken?: string;
+    botToken?: string;
     meta: SessionMeta;
   }): Promise<SessionGrant | PendingCode> {
     this.assertEnabled();
     const email = deliverableAddress(input.email);
-    assertNewPassword(input.password, this.breached);
+    await assertNewPassword(input.password, this.breaches);
+    await this.botCheck.assertPassed(input.botToken, 'sign_up', input.meta.ip);
     const hashedPassword = await hashPassword(input.password);
     const name = cleanName(input.name ?? '') || null;
     const inviteToken = input.inviteToken?.trim() || null;
@@ -126,7 +145,7 @@ export class LocalAuthService {
     const outcome = await this.admission.admitting(
       async (em): Promise<{ grant: SessionGrant } | { send: ChallengeSend }> => {
         const admission = await this.admission.decide(em, { door: 'password', email, inviteToken });
-        if (!admission.invite || !this.mailer.delivers) {
+        if (admission.via === 'first_account' || (admission.via === 'invite' && !this.mailer.delivers)) {
           return {
             grant: await this.openAccount(em, { email, name, hashedPassword, admission }, input.meta),
           };
@@ -137,7 +156,7 @@ export class LocalAuthService {
           email,
           network: input.meta.network,
           userId: null,
-          withCode: !(await this.admission.addressHeld(em, email)),
+          withCode: !(await this.admission.holds(em, email)),
           inviteToken,
           signUp: { name: name ?? '', hashedPassword },
         });
@@ -210,7 +229,7 @@ export class LocalAuthService {
   }
 
   private async openAccount(em: EntityManager, signUp: SignUp, meta: SessionMeta): Promise<SessionGrant> {
-    if (await this.admission.addressHeld(em, signUp.email)) throw emailTaken();
+    if (await this.admission.holds(em, signUp.email)) throw emailTaken();
     const user = await this.admission.createAccount(em, {
       email: signUp.email,
       name: signUp.name || signUp.email.split('@')[0] || 'Owner',
@@ -251,13 +270,19 @@ export class LocalAuthService {
       );
       return;
     }
-    this.dispatcher.dispatch(envelope('account_exists'), async () =>
-      accountExistsMail({
-        ways: await waysInAt(this.dataSource.manager, this.config.get('env', { infer: true }), send.email),
+    this.dispatcher.dispatch(envelope('account_exists'), async () => {
+      const holder = await holderAt(
+        this.dataSource.manager,
+        this.config.get('env', { infer: true }),
+        send.email,
+      );
+      return accountExistsMail({
+        ways: holder?.ways ?? [],
+        heldAs: holder && holder.address !== send.email ? holder.address : null,
         inviteToken: send.inviteToken,
         frontendUrl,
-      }),
-    );
+      });
+    });
   }
 
   private assertEnabled(): void {

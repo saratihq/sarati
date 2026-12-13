@@ -8,11 +8,20 @@ const MAX_BODY_BYTES = 64 * 1024;
 /** A call to an operator-configured service that got no usable answer: unreachable, broken off or too large; the message names the address without its query. */
 export class BoundedRequestError extends Error {}
 
-/** What the service answered, its JSON body parsed when there is one. */
+/** What the service answered: its body, and that body parsed when it is JSON. */
 export interface BoundedAnswer {
   status: number;
   json: unknown;
+  text: string;
 }
+
+/** How large an answer a call takes, and how long it may take: connecting, the headers and the whole body together. */
+export interface BoundedLimits {
+  timeoutMs: number;
+  maxBytes: number;
+}
+
+const DEFAULT_LIMITS: BoundedLimits = { timeoutMs: HTTP_TIMEOUT_MS, maxBytes: MAX_BODY_BYTES };
 
 /** A URL as `origin + path`, never its query. */
 export function where(url: string): string {
@@ -24,24 +33,41 @@ export function where(url: string): string {
 export async function boundedRequest(
   url: string,
   init: { method: 'GET' | 'POST' | 'DELETE'; headers: Record<string, string>; body?: string },
+  { timeoutMs, maxBytes }: BoundedLimits = DEFAULT_LIMITS,
 ): Promise<BoundedAnswer> {
+  const deadline = AbortSignal.timeout(timeoutMs);
+  const failure = (doing: string, err: unknown): BoundedRequestError =>
+    new BoundedRequestError(
+      deadline.aborted
+        ? `${where(url)} did not answer within ${timeoutMs / 1000} s`
+        : `${where(url)} ${doing}: ${errorMessage(err)}`,
+    );
   let res: Awaited<ReturnType<typeof request>>;
   try {
-    res = await request(url, { ...init, headersTimeout: HTTP_TIMEOUT_MS, bodyTimeout: HTTP_TIMEOUT_MS });
+    res = await request(url, {
+      ...init,
+      headersTimeout: timeoutMs,
+      bodyTimeout: timeoutMs,
+      signal: deadline,
+    });
   } catch (err) {
-    throw new BoundedRequestError(`${where(url)} could not be reached: ${errorMessage(err)}`);
+    throw failure('could not be reached', err);
   }
   const chunks: Buffer[] = [];
   let size = 0;
   try {
     for await (const chunk of res.body as AsyncIterable<Buffer>) {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) throw new BoundedRequestError(`${where(url)} answered with more than 64 KB`);
+      if (size > maxBytes) {
+        throw new BoundedRequestError(
+          `${where(url)} answered with more than ${Math.floor(maxBytes / 1024)} KB`,
+        );
+      }
       chunks.push(chunk);
     }
   } catch (err) {
     if (err instanceof BoundedRequestError) throw err;
-    throw new BoundedRequestError(`${where(url)} broke off its answer: ${errorMessage(err)}`);
+    throw failure('broke off its answer', err);
   }
   const text = Buffer.concat(chunks).toString('utf8');
   let json: unknown = null;
@@ -50,5 +76,5 @@ export async function boundedRequest(
   } catch {
     json = null;
   }
-  return { status: res.statusCode, json };
+  return { status: res.statusCode, json, text };
 }

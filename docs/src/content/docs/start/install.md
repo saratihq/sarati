@@ -144,7 +144,11 @@ installer fetches its stack definition from GitHub and pulls the image from the 
 that the instance only contacts what you connect — the accounts you link, Composio if you add a key,
 Clerk if you configure cloud sign-in, your identity provider if you configure single sign-on, Google
 and GitHub if you turn on signing in with them, your mail provider if you configure [email](/operate/configuration/#email), and the model provider behind
-the composer. The pages your browser loads come from your instance too, fonts
+the composer. An instance [open to sign-up](/operate/configuration/#open-sign-up) also asks Have I
+Been Pwned about new passwords, sending only the first 5 characters of each one's SHA-1 hash. With
+Turnstile set up, open or not, Sarati asks Cloudflare to vouch for the check on each sign-up with a
+password, each Google or GitHub sign-in that starts with one and each reset request, while
+visitors' browsers load the check from Cloudflare. The pages your browser loads come from your instance too, fonts
 included.
 
 ## Run it from source
