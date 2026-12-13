@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState, type ComponentProps } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { LockKeyhole } from "lucide-react";
 import * as api from "@/api/client";
 import { AuthAlert } from "@/components/LocalAuthForm";
@@ -11,13 +10,13 @@ import { Button } from "@/components/ui/button";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
 import { readLocalSession } from "@/lib/localSession";
-import { offerResetEmail } from "@/lib/resetEmail";
+import { offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
 
 const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const ERROR_ID = "password-settings-error";
-const RESET_HREF = `/forgot-password?redirect_url=${encodeURIComponent("/settings")}`;
+const RESET_HREF = resetHrefFor("/settings");
 
 interface Loaded {
   /** The address the account holds, offered to a reset. */
@@ -65,7 +64,6 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
   const openButton = useRef<HTMLButtonElement>(null);
   const refocusOpen = useRef(false);
   const focusNext = useRef<string | null>(null);
-  const router = useRouter();
 
   const load = useCallback(async () => {
     setLoadFailed(false);
@@ -234,14 +232,6 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
         open={confirming}
         why="Setting a password needs you to confirm it's you."
         returnTo="/settings"
-        onReset={
-          resettable
-            ? () => {
-                offerReset();
-                router.push(RESET_HREF);
-              }
-            : undefined
-        }
         onConfirmed={() => {
           setConfirming(false);
           void save();

@@ -19,6 +19,7 @@ vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
   beginProviderFlow: vi.fn(),
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
 const previewAccountDeletion = vi.mocked(api.previewAccountDeletion);
 const deleteAccount = vi.mocked(api.deleteAccount);
@@ -162,7 +163,7 @@ describe("DeleteAccountSettings", () => {
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
     expect(within(confirm).getByRole("button", { name: "Confirm" })).toBeDisabled();
     await user.type(await within(confirm).findByLabelText("Password"), "wrong{Enter}");
-    expect(await within(confirm).findByRole("alert")).toHaveTextContent("That password isn't right.");
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent("That isn't your password, or password checks are paused");
     await user.clear(within(confirm).getByLabelText("Password"));
     await user.type(within(confirm).getByLabelText("Password"), "right");
     await user.click(within(confirm).getByRole("button", { name: "Confirm" }));

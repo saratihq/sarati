@@ -4,21 +4,32 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
+import { offeredResetEmail, offerResetEmail } from "@/lib/resetEmail";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
+  reverifyPassword: vi.fn(),
 }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
 
-/** An instance offering `offered`, and an account with or without a password connected to `connected`. */
-function signsInWith(password: boolean, offered: api.SignInProvider[], connected: api.SignInProvider[]) {
+const CANT_CONFIRM = "This sign-in can't confirm it's you in place.";
+
+/** An instance offering `offered`, with passwords on or off and sending mail or not — a reset is emailed only with both, as the service answers — and an account with or without a password connected to `connected`. */
+function signsInWith(
+  password: boolean,
+  offered: api.SignInProvider[],
+  connected: api.SignInProvider[],
+  { passwordsOn = true, mail = passwordsOn }: { passwordsOn?: boolean; mail?: boolean } = {},
+) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
-    enabled: true,
+    enabled: passwordsOn,
     awaiting_bootstrap: false,
     providers: offered,
-    email_delivery: true,
-    password_reset: true,
+    email_delivery: mail,
+    password_reset: passwordsOn && mail,
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
@@ -26,7 +37,12 @@ function signsInWith(password: boolean, offered: api.SignInProvider[], connected
   });
 }
 
+const deleting = (returnTo = "/settings") => (
+  <ReverifyDialog open why="Deleting your account needs you to confirm it's you." returnTo={returnTo} onConfirmed={vi.fn()} onCancel={vi.fn()} />
+);
+
 beforeEach(() => {
+  push.mockClear();
   writeLocalSession("token", new Date(Date.now() + 3_600_000).toISOString());
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: true,
@@ -39,6 +55,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearLocalSession();
+  offerResetEmail("");
 });
 
 describe("ReverifyDialog: confirming it's you in place", () => {
@@ -58,7 +75,7 @@ describe("ReverifyDialog: confirming it's you in place", () => {
   it("names its button Confirm while it reads how you sign in, even where a provider would confirm it", async () => {
     signsInWith(false, ["google"], ["google"]);
     vi.mocked(api.authMe).mockReturnValueOnce(new Promise(() => undefined));
-    render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} onReset={vi.fn()} />);
+    render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} />);
     const dialog = screen.getByRole("dialog");
     expect(await within(dialog).findByRole("button", { name: "Confirm" })).toBeDisabled();
     expect(within(dialog).queryByRole("button", { name: /Google|Email me a code/ })).not.toBeInTheDocument();
@@ -66,24 +83,67 @@ describe("ReverifyDialog: confirming it's you in place", () => {
 
   it("confirms a password-less account through the provider it is connected to, never offering a code while one is", async () => {
     signsInWith(false, ["google", "github"], ["github"]);
-    const onReset = vi.fn();
-    render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} onReset={onReset} />);
+    render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} />);
     const dialog = screen.getByRole("dialog");
     expect(await within(dialog).findByRole("button", { name: "Continue with GitHub" })).toBeEnabled();
     expect(within(dialog).queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
     expect(within(dialog).queryByText(/can't confirm it's you in place/)).not.toBeInTheDocument();
   });
 
-  it("offers a code by email only once neither a password nor a connected provider can confirm it here, and says to sign in again where it can't", async () => {
-    signsInWith(false, ["google"], []);
-    const onReset = vi.fn();
-    const { unmount } = render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} onReset={onReset} />);
-    await userEvent.click(await screen.findByRole("button", { name: "Email me a code" }));
-    expect(onReset).toHaveBeenCalledTimes(1);
-    unmount();
+  it("offers a Sarati sign-in neither a password nor a provider confirms a code by email, from any dialog, coming back where it was asked, never telling it to sign out", async () => {
+    signsInWith(false, ["github"], []);
+    render(deleting("/settings?delete=1"));
+    const dialog = screen.getByRole("dialog");
+    const button = await within(dialog).findByRole("button", { name: "Email me a code" });
+    expect(dialog).toHaveTextContent(`${CANT_CONFIRM} We can email you a code to set your password instead.`);
+    expect(dialog).not.toHaveTextContent(/sign out|sign in again/i);
 
-    render(<ReverifyDialog open why="Deleting your account needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} />);
-    expect(await screen.findByText(/Sign out, sign in again, and try within 10 minutes/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    await userEvent.click(button);
+    expect(offeredResetEmail()).toBe("me@example.com");
+    expect(push).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fsettings%3Fdelete%3D1");
+  });
+
+  it("asks an owner for what a Sarati sign-in neither confirms lacks where no reset can be emailed, mail or not, never telling it to sign out", async () => {
+    for (const [password, passwordsOn, mail, ask] of [
+      [false, true, false, "set a password for you with sarati-set-password"],
+      [true, false, false, "turn on password sign-in"],
+      [false, false, false, "turn on password sign-in and set a password for you with sarati-set-password"],
+      [true, false, true, "turn on password sign-in"],
+      [false, false, true, "turn on password sign-in and set a password for you with sarati-set-password"],
+    ] as const) {
+      signsInWith(password, ["github"], [], { passwordsOn, mail });
+      const { unmount } = render(deleting());
+      const dialog = screen.getByRole("dialog");
+      expect(await within(dialog).findByText(`${CANT_CONFIRM} Ask an owner of this Sarati to ${ask}.`)).toBeInTheDocument();
+      expect(dialog).not.toHaveTextContent(/sign out|sign in again/i);
+      expect(within(dialog).queryByLabelText("Password")).not.toBeInTheDocument();
+      expect(within(dialog).queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+      unmount();
+    }
+  });
+
+  it("tells a Clerk sign-in, which confirms only by signing in afresh, to sign out and sign in again", async () => {
+    clearLocalSession();
+    render(deleting());
+    const dialog = screen.getByRole("dialog");
+    expect(await within(dialog).findByText(`${CANT_CONFIRM} Sign out, sign in again, and try within 10 minutes.`)).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    expect(within(dialog).queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
+  });
+
+  it("says a refused password might be the pause, which refuses the right one too", async () => {
+    signsInWith(true, [], []);
+    vi.mocked(api.reverifyPassword).mockRejectedValueOnce(
+      new api.ApiError("That password does not match this account, or password sign-in is paused after too many tries.", 401, "invalid_credentials", {
+        code: "invalid_credentials",
+      }),
+    );
+    render(deleting());
+    const dialog = screen.getByRole("dialog");
+    await userEvent.type(await within(dialog).findByLabelText("Password"), "the-right-passphrase{Enter}");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "That isn't your password, or password checks are paused for an hour after too many wrong tries.",
+    );
   });
 });

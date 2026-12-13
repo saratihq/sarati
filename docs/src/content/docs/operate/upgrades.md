@@ -326,9 +326,10 @@ people with an invite — see [Users](/operate/users/#google-and-github).
   `opened_session_id`, so reloading the callback page before Sarati answered ends a session the
   browser never got. Single sign-on attempts under way carry on.
 
-Going back to v0.2.30 leaves Google and GitHub accounts in place, but only those with a password can
-sign in there: before going back, have each set one with **Forgot password?** or **Settings →
-Password**, or give it one with `sarati-set-password`, or come back to this version. A Google or GitHub sign-in
+Going back to v0.2.30 leaves Google and GitHub accounts in place, but only those with a password or
+single sign-on connected can sign in there: before going back, have the rest set a password with
+**Forgot password?** or **Settings → Password**, or give them one with `sarati-set-password`, or come
+back to this version. A Google or GitHub sign-in
 started before going back can't be finished there.
 
 #### Everyone signs in again once, and every sign-in is a session you can see and end
@@ -341,10 +342,15 @@ that lasts 7 days and can be ended at any time.
   out, or every other. It is refused on its next request, the AI composer included.
 - **Confirming it's you:** signing another device out, deleting the account and creating an API key
   ask for the password, or a fresh sign-in at single sign-on, Google or GitHub, when the last sign-in
-  was more than 10 minutes ago, in place rather than by signing out.
+  was more than 10 minutes ago, in place rather than by signing out. A device left with no way to
+  confirm is offered an emailed code to set a password, or sent to an owner — see
+  [Confirming it's you](/operate/users/#confirming-its-you).
 - **Signing out everywhere:** `sarati-set-password` now signs the account out on every device, and
   `sarati-sign-out someone@example.com` does only that. See
   [Signing someone out from the server](/operate/users/#signing-someone-out-from-the-server).
+- **Moving single sign-on off an account:** `sarati-link-sso --move` now signs the account it takes
+  the subject off out wherever it signed in through single sign-on. See
+  [Connecting accounts from the server](/operate/users/#connecting-accounts-from-the-server).
 - **A browser keeps a second cookie,** `sarati_refresh`, sent only to `/api/auth/session` and never
   readable by the page. It renews the 10-minute token every request carries, and each renewal
   replaces it; an old one used again, past 30 seconds' grace, ends its session. A reverse proxy in front of Sarati
@@ -377,11 +383,12 @@ account out everywhere else — see [Resetting a password](/operate/users/#reset
   answered the same as a wrong password, and an account with a password is emailed. Existing
   sessions, Google, GitHub and single sign-on keep working; a reset or `sarati-set-password` lifts
   the pause.
-- **Code budgets count per network.** An address gets 3 codes an hour, 10 a day and 10 wrong tries
-  a day from one network, and 10, 30 and 30 from all of them. A stranger on one or two networks
-  spending an address's codes leaves its owner a reset; on three — three IPv6 /64s, say — they can
-  spend its 30 tries, and on four its 10 codes of an hour, and until those run out no code reaches
-  the address or is checked, its owner's included, for up to a day. Behind a proxy of your own, set
+- **Code budgets count per network.** An address gets 3 codes an hour, 10 a day and 10 tries a day
+  from one network, a right code counting too, and 10, 30 and 30 from all of them. A stranger on one
+  or two networks spending an address's codes leaves its owner a reset; on three — three IPv6 /64s,
+  say — they can spend its 30 tries, and on four its 10 codes of an hour, and until those run out no
+  code reaches the address or is checked, its owner's included, for up to a day. Behind a proxy of
+  your own, set
   [`TRUST_PROXY_HOPS`](/operate/configuration/#the-service-and-agent-images-without-saratis-proxy)
   or every visitor shares one network.
 - **Error answers in the service's `{ detail }` shape are `Cache-Control: no-store`,** a rate

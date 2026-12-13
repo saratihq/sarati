@@ -22,6 +22,7 @@ vi.mock("@/lib/localSession", async (importOriginal) => ({
   readLocalSession: () => "token",
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
 
 const authMe = vi.mocked(api.authMe);
 const getLocalAuthStatus = vi.mocked(api.getLocalAuthStatus);

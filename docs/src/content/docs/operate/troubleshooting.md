@@ -855,8 +855,9 @@ service log names the reset by its challenge id, never the address:
 
 The limits are a sign-up's: past 3 codes in an hour or 10 in a day for one address from one network,
 or 10 in an hour or 30 in a day from every network together, the screen says when to try again. So
-are 30 wrong tries a day from every network together: someone on three networks can spend them, and
-then no code is sent to the address for up to a day — set a password from the server meanwhile.
+are 30 tries a day from every network together, a right code counting too: someone on three
+networks can spend them, and then no code is sent to the address for up to a day — set a password
+from the server meanwhile.
 On an instance without [email](/operate/configuration/#email),
 **Forgot password?** isn't offered and an owner sets the password from the server.
 

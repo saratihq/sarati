@@ -89,14 +89,15 @@ is right:
   twice — three codes in all — and each new code ends the one before. After 30 minutes the sign-up
   starts again, so a code sent late works only until then, and the screen says for how long.
 - From one network — one IP address, or one IPv6 /64 — an address gets at most 3 codes an hour and
-  10 a day, and 10 wrong tries a day, whichever sign-up or reset they are for; from every network
-  together, 10 codes an hour, 30 a day and 30 wrong tries a day. Each counts from when it was sent
-  or tried, against the network its sign-up or reset began on. Someone on one or two other networks
-  using up an address's codes and tries leaves its owner their own. Someone on three — three IPv6
-  /64s are easy to come by — can spend all 30 tries in minutes, and on four all 10 codes of an hour;
-  until those run out, no code is sent to that address or checked, its owner's included, for up to
-  a day. Past any limit, the screen says when to try again — and once a sign-up or reset has no
-  tries or codes left, it offers starting again only then, even after a reload.
+  10 a day, and 10 tries a day, whichever sign-up or reset they are for; from every network
+  together, 10 codes an hour, 30 a day and 30 tries a day. A right code is a try too. Each counts
+  from when it was sent or tried, against the network its sign-up or reset began on. Someone on one
+  or two other networks using up an address's codes and tries leaves its owner their own. Someone
+  on three — three IPv6 /64s are easy to come by — can spend all 30 tries in minutes, and on four
+  all 10 codes of an hour; until those run out, no code is sent to that address or checked, its
+  owner's included, for up to a day. Past any limit, the screen says when to try again — and once a
+  sign-up or reset has no tries or codes left, it offers starting again only then, even after a
+  reload.
 - An address is one mailbox however its domain is written: `pat@bücher.example` and
   `pat@xn--bcher-kva.example` share one account, one pending invite and one set of limits, and the
   person signs in and joins under either. An address written with invisible or look-alike
@@ -239,9 +240,10 @@ account and give it to the old one:
 docker compose exec sarati sarati-link-sso sam@example.com <their sub> --move
 ```
 
-Their next sign-in lands in the old account. The new one keeps what it holds but no longer signs in
-through the provider, and, with no password either, gives up its address — which the old account,
-when it has no password of its own, takes at that sign-in.
+Their next sign-in lands in the old account. The new one is signed out wherever it signed in through
+the provider, keeps what it holds but no longer signs in through it, and, with no password either,
+gives up its address — which the old account, when it has no password of its own, takes at that
+sign-in.
 
 ### Switching from Clerk
 
@@ -331,6 +333,14 @@ person to confirm it's them when their last sign-in was more than 10 minutes ago
 by signing in again at their identity provider (Google's account picker when it is Google), or by
 choosing the connected account at Google or GitHub — whichever the account is connected to. It
 happens in place, and the 10 minutes start again from there. An API key can't do any of these.
+
+A device can be left with none of these: signed in through Google, GitHub or single sign-on, it
+disconnected that provider, and the account's other way in was then turned off or removed from
+`.env`. Signing out there would leave no way back in, so it is never told to. With passwords on and
+[email](/operate/configuration/#email) set up, it offers a code to set a password instead, which
+signs that device in afresh. Without email it asks an owner to set one with
+[`sarati-set-password`](#setting-a-password-from-the-server); with passwords off, to turn them on,
+and to set one if the account has none.
 
 Google and GitHub are not asked to sign the person in again: a browser still signed in there confirms
 with one click on their account picker. On a shared computer, sign out of Google or GitHub as well as

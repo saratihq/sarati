@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { Client } from 'pg';
 
+import { revokeSessions } from '../auth/sessions/session-rows';
 import {
   isClerkUserId,
   UNCONNECTED_ACCOUNTS_SQL,
@@ -163,11 +164,12 @@ async function moveOff(db: Client, issuer: string, subject: string, userId: stri
   );
   const holder = rows[0]!;
   await db.query('DELETE FROM user_identities WHERE issuer = $1 AND subject = $2', [issuer, subject]);
+  const ended = await revokeSessions(sqlOverClient(db), userId, 'provider_disconnected', null, issuer);
   const releases = holder.hashed_password === null;
   if (releases)
     await db.query('UPDATE users SET email_verified = false, updated_at = now() WHERE id = $1', [userId]);
   process.stdout.write(
-    `Moved ${subject} at ${issuer} from ${holder.email} (${userId}), which keeps what it holds but no longer signs in through single sign-on${releases ? ' and gives up its address' : ''}.\n`,
+    `Moved ${subject} at ${issuer} from ${holder.email} (${userId}), which keeps what it holds but no longer signs in through single sign-on${releases ? ' and gives up its address' : ''}: ${ended} session(s) it signed in through single sign-on ended.\n`,
   );
 }
 

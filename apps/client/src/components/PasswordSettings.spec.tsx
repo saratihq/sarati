@@ -161,6 +161,7 @@ describe("PasswordSettings: Settings → Password", () => {
       const dialog = await screen.findByRole("dialog");
       await waitFor(() => expect(dialog).toHaveTextContent("This sign-in can't confirm it's you in place."));
       expect(screen.queryByRole("button", { name: "Continue with single sign-on" })).not.toBeInTheDocument();
+      expect(dialog).not.toHaveTextContent(/sign out|sign in again/i);
       if (resettable) {
         expect(dialog).toHaveTextContent("We can email you a code to set your password instead");
         await user.click(screen.getByRole("button", { name: "Email me a code" }));
@@ -169,7 +170,7 @@ describe("PasswordSettings: Settings → Password", () => {
       } else {
         expect(screen.queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
-        expect(dialog).toHaveTextContent("Sign out, sign in again, and try within 10 minutes.");
+        expect(dialog).toHaveTextContent("Ask an owner of this Sarati to set a password for you with sarati-set-password.");
       }
       unmount();
     }
