@@ -23,7 +23,7 @@ export function where(url: string): string {
 /** One call to an operator-configured service: no redirects followed, bounded in time and size, the JSON body parsed when there is one. */
 export async function boundedRequest(
   url: string,
-  init: { method: 'GET' | 'POST'; headers: Record<string, string>; body?: string },
+  init: { method: 'GET' | 'POST' | 'DELETE'; headers: Record<string, string>; body?: string },
 ): Promise<BoundedAnswer> {
   let res: Awaited<ReturnType<typeof request>>;
   try {

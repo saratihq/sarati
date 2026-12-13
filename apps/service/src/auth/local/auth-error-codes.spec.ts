@@ -20,7 +20,7 @@ function codesIn(file: string): string[] {
 
 /** The client explains every code in the list, so a code the door throws outside it would reach a person unexplained. */
 describe('AUTH_ERROR_CODES', () => {
-  it('lists exactly the codes the password door throws', () => {
+  it('lists exactly the codes the password door and the shared admission rule throw', () => {
     const thrown = new Set(DOOR.flatMap(codesIn));
     expect([...thrown].sort()).toEqual([...AUTH_ERROR_CODES].sort());
   });

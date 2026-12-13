@@ -32,6 +32,16 @@ const BOOT_VARS = [
   'OIDC_ALLOWED_DOMAINS',
   'OIDC_JWKS_URL',
   'OIDC_AUDIENCE',
+  'AUTH_GOOGLE_CLIENT_ID',
+  'AUTH_GOOGLE_CLIENT_SECRET',
+  'AUTH_GOOGLE_ISSUER',
+  'AUTH_GITHUB_CLIENT_ID',
+  'AUTH_GITHUB_CLIENT_SECRET',
+  'AUTH_GITHUB_URL',
+  'AUTH_GITHUB_API_URL',
+  'SMTP_HOST',
+  'SMTP_PORT',
+  'EMAIL_FROM',
 ];
 
 /** Put back every variable {@link bootSsoApp} sets, so no later suite in this worker boots with single sign-on on. */

@@ -4,14 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import * as api from "@/api/client";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
+import { ProviderButtons } from "@/components/ProviderButtons";
+import { ProviderMark } from "@/components/ProviderMarks";
 import { readLocalSession } from "@/lib/localSession";
-import { beginOidcFlow } from "@/lib/oidcFlow";
+import { beginProviderFlow } from "@/lib/providerFlow";
+import { continueWith } from "@/lib/signInProviders";
 
 interface ReverifyDialogProps {
   open: boolean;
   /** What is waiting on it, in one sentence. */
   why: string;
-  /** Where a single sign-on round trip comes back to. */
+  /** Where a provider round trip comes back to. */
   returnTo: string;
   onConfirmed: () => void;
   onCancel: () => void;
@@ -24,25 +27,28 @@ interface ReverifyDialogProps {
 /** The ways this account can confirm it's you here. */
 interface Ways {
   password: boolean;
-  sso: boolean;
+  providers: api.SignInProvider[];
 }
 
 type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; ways: Ways };
 
 async function waysToConfirm(): Promise<Ways> {
   // Only a Sarati session confirms in place; a Clerk sign-in is confirmed by signing in again.
-  if (!readLocalSession()) return { password: false, sso: false };
+  if (!readLocalSession()) return { password: false, providers: [] };
   const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
-  return { password: status.enabled && me.sign_in.password, sso: status.oidc && Boolean(me.sign_in.sso?.connected) };
+  return {
+    password: status.enabled && me.sign_in.password,
+    providers: status.providers.filter((provider) => me.sign_in.providers[provider]?.connected),
+  };
 }
 
-function confirmLabelOf(ways: Ways | null, resets: boolean, busy: boolean): string {
+function confirmLabelOf(viaProvider: api.SignInProvider | undefined, resets: boolean, busy: boolean): string {
   if (resets) return "Email me a code";
-  if (ways?.sso && !ways.password) return busy ? "Redirecting..." : "Continue with single sign-on";
+  if (viaProvider) return busy ? "Redirecting..." : continueWith(viaProvider);
   return busy ? "Confirming..." : "Confirm";
 }
 
-/** Confirms it's you in place, by password or a single sign-on round trip, when the last sign-in was over 10 minutes ago. */
+/** Confirms it's you in place, by password or a round trip to a connected provider, when the last sign-in was over 10 minutes ago. */
 export function ReverifyDialog(props: ReverifyDialogProps) {
   // Its state mounts fresh on every open, as the dialog's does.
   if (!props.open) return null;
@@ -91,23 +97,27 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
     }
   };
 
-  const withSso = async () => {
+  const withProvider = async (provider: api.SignInProvider) => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await beginOidcFlow({ purpose: "reverify", returnTo });
+      await beginProviderFlow(provider, { purpose: "reverify", returnTo });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Single sign-on couldn't start. Try again.");
+      setError(e instanceof Error ? e.message : `${continueWith(provider)} couldn't start. Try again.`);
       setBusy(false);
     }
   };
 
-  const neither = ways !== null && !ways.password && !ways.sso;
+  // Without a password the first connected provider is the dialog's action, and any other is listed in it.
+  const [first, ...others] = ways?.providers ?? [];
+  const viaProvider = ways?.password ? undefined : first;
+  const listed = ways?.password ? ways.providers : others;
+  const neither = ways !== null && !ways.password && first === undefined;
   const resets = neither && onReset !== undefined;
   const confirm = () => {
     if (resets) return onReset?.();
-    void (ways?.password ? withPassword() : withSso());
+    void (viaProvider ? withProvider(viaProvider) : withPassword());
   };
 
   return (
@@ -115,9 +125,9 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
       open
       title="Confirm it's you"
       message={`${why} Your last sign-in was more than 10 minutes ago.`}
-      confirmLabel={confirmLabelOf(ways, resets, busy)}
+      confirmLabel={confirmLabelOf(viaProvider, resets, busy)}
+      confirmIcon={viaProvider && <ProviderMark provider={viaProvider} />}
       confirmDisabled={busy || ways === null || (neither && !resets) || (ways.password && !password)}
-      alt={ways?.password && ways.sso ? { label: "Use single sign-on", onClick: () => void withSso() } : undefined}
       onConfirm={confirm}
       onCancel={onCancel}
       returnFocusTo={returnFocusTo}
@@ -158,6 +168,17 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
                 border: "1px solid var(--orchestr-line)",
                 color: "var(--orchestr-ink)",
               }}
+            />
+          </div>
+        )}
+        {listed.length > 0 && (
+          <div className="mt-2">
+            <p className="text-[11px] m-0 mb-2" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              Or confirm with another way you sign in:
+            </p>
+            <ProviderButtons
+              providers={listed}
+              onStart={(provider) => beginProviderFlow(provider, { purpose: "reverify", returnTo })}
             />
           </div>
         )}

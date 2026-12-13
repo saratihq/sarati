@@ -3,10 +3,12 @@ import {
   LOCAL_SESSION_COOKIE,
   clearLocalSession,
   localSessionExpiresAt,
+  localSessionId,
   localSessionUserId,
   readLocalSession,
   writeLocalSession,
 } from "@/lib/localSession";
+import { offerConnect, readConnectOffer } from "@/lib/signInProviders";
 
 // The written cookie string carries Max-Age / Secure, which `document.cookie` never reads back —
 // so record every write while still letting jsdom's own jar apply it.
@@ -93,6 +95,13 @@ describe("localSession: the cookie", () => {
     expect(written.at(-1)).toContain("Max-Age=0");
     expect(readLocalSession()).toBeNull();
   });
+
+  it("forgets with it the offer a sign-in left, so the next account on this browser never sees it", () => {
+    writeLocalSession("tok", new Date(Date.now() + 60_000).toISOString());
+    offerConnect("google");
+    clearLocalSession();
+    expect(readConnectOffer()).toBeNull();
+  });
 });
 
 describe("localSession: when the token lapses", () => {
@@ -109,6 +118,15 @@ describe("localSession: when the token lapses", () => {
   ])("is null for $label", ({ token }) => {
     if (token) writeLocalSession(token, new Date(Date.now() + 60_000).toISOString());
     expect(localSessionExpiresAt()).toBeNull();
+  });
+});
+
+describe("localSession: the session id read off the token", () => {
+  it("returns the `sid` claim, or null when the token names none", () => {
+    writeLocalSession(fakeJwt({ sub: "u1", sid: "s-1" }), new Date(Date.now() + 60_000).toISOString());
+    expect(localSessionId()).toBe("s-1");
+    writeLocalSession(fakeJwt({ sub: "u1" }), new Date(Date.now() + 60_000).toISOString());
+    expect(localSessionId()).toBeNull();
   });
 });
 

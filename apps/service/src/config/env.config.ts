@@ -8,6 +8,13 @@ import { RUN_LIMIT_MAX, RUN_LIMITS, type RunLimitMetric } from '../entitlements/
 import { parseRecipient } from '../mail/recipient';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { DEFAULT_DATABASE_URL } from './default-database-url';
+import {
+  GITHUB_API_URL,
+  GITHUB_ISSUER,
+  GOOGLE_ISSUER,
+  isGoogleIssuer,
+  type SignInProviderConfig,
+} from './sign-in-providers';
 
 const INSECURE_SECRET_KEY = 'change-me-in-production';
 
@@ -283,8 +290,8 @@ export class EnvConfig {
   // Materialized (not getters) so they survive @nestjs/config's plain merge.
   corsOriginList!: readonly string[];
 
-  /** Whether browser single sign-on is on: OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET all set. */
-  oidcSignInEnabled!: boolean;
+  /** The outside providers sign-in goes through, in the order the sign-in screen shows them: `OIDC_*`, `AUTH_GOOGLE_*`, `AUTH_GITHUB_*`. */
+  signInProviders!: readonly SignInProviderConfig[];
 
   /** OIDC_ALLOWED_DOMAINS, lowercased; empty admits any domain. */
   oidcAllowedDomainList!: readonly string[];
@@ -416,6 +423,101 @@ export function parseAllowedDomains(raw: string): string[] {
   return domains;
 }
 
+// Values are credentials, so a refusal names the variable and never echoes what it holds.
+function providerClient(
+  raw: Record<string, string | undefined>,
+  id: 'google' | 'github',
+): { clientId: string; clientSecret: string } | null {
+  const idName = `AUTH_${id.toUpperCase()}_CLIENT_ID`;
+  const secretName = `AUTH_${id.toUpperCase()}_CLIENT_SECRET`;
+  const clientId = instanceCredential(idName, raw[idName]);
+  const clientSecret = instanceCredential(secretName, raw[secretName]);
+  if (!clientId && !clientSecret) return null;
+  if (!clientId || !clientSecret) {
+    throw new Error(
+      `${idName} and ${secretName} are set together or not at all — ${clientId ? secretName : idName} is missing`,
+    );
+  }
+  return { clientId, clientSecret };
+}
+
+// Identities stay under Google's and GitHub's own issuers wherever a seam points, so production lets one reach only a fake on this machine.
+function providerSeam(
+  raw: Record<string, string | undefined>,
+  name: string,
+  fallback: string,
+  production: boolean,
+): string {
+  if (!raw[name]?.trim()) return fallback;
+  const url = parseApiBaseUrl(name, raw[name]);
+  if (production && !isLoopbackHost(new URL(url).hostname)) {
+    throw new Error(
+      `${name} is for testing against a stand-in on this machine, so production refuses it anywhere else — unset it to reach ${new URL(fallback).host} itself.`,
+    );
+  }
+  return url;
+}
+
+/** Google and GitHub, each on when its `AUTH_*` pair is set. */
+function publicProviders(
+  raw: Record<string, string | undefined>,
+  production: boolean,
+): SignInProviderConfig[] {
+  const providers: SignInProviderConfig[] = [];
+  const google = providerClient(raw, 'google');
+  if (google) {
+    providers.push({
+      id: 'google',
+      issuerKey: GOOGLE_ISSUER,
+      ...google,
+      endpoint: providerSeam(raw, 'AUTH_GOOGLE_ISSUER', GOOGLE_ISSUER, production),
+      apiUrl: '',
+    });
+  }
+  const github = providerClient(raw, 'github');
+  if (github) {
+    providers.push({
+      id: 'github',
+      issuerKey: GITHUB_ISSUER,
+      ...github,
+      endpoint: providerSeam(raw, 'AUTH_GITHUB_URL', GITHUB_ISSUER, production),
+      apiUrl: providerSeam(raw, 'AUTH_GITHUB_API_URL', GITHUB_API_URL, production),
+    });
+  }
+  return providers;
+}
+
+function assertOneGoogle(cfg: EnvConfig, outside: readonly SignInProviderConfig[], oidcOn: boolean): void {
+  if (oidcOn && isGoogleIssuer(cfg.oidcIssuer) && outside.some((p) => p.id === 'google')) {
+    throw new Error(
+      'Google is configured twice — OIDC_ISSUER is Google and AUTH_GOOGLE_CLIENT_ID is set. Keep AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET, and unset OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET.',
+    );
+  }
+  const clerkBeside = outside[0];
+  if (cfg.clerkIssuer && clerkBeside) {
+    throw new Error(
+      `Configure one external sign-in: Clerk or Sarati's own — CLERK_ISSUER and AUTH_${clerkBeside.id.toUpperCase()}_CLIENT_ID are both set.`,
+    );
+  }
+}
+
+// OAUTH_<X>_* registers an app connection, which sign-in never reads.
+function warnAppConnectionNames(
+  raw: Record<string, string | undefined>,
+  outside: readonly SignInProviderConfig[],
+): void {
+  for (const [id, title] of [
+    ['google', 'Google'],
+    ['github', 'GitHub'],
+  ] as const) {
+    const upper = id.toUpperCase();
+    if (!raw[`OAUTH_${upper}_CLIENT_ID`]?.trim() || outside.some((p) => p.id === id)) continue;
+    new Logger('EnvConfig').warn(
+      `OAUTH_${upper}_CLIENT_ID configures ${title} app connections, not sign-in — sign-in with ${title} reads AUTH_${upper}_CLIENT_ID and AUTH_${upper}_CLIENT_SECRET.`,
+    );
+  }
+}
+
 function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined>): void {
   const trio = {
     OIDC_ISSUER: cfg.oidcIssuer,
@@ -435,18 +537,34 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
       'Configure one external sign-in: Clerk or OIDC — CLERK_ISSUER and OIDC_CLIENT_ID are both set.',
     );
   }
-  cfg.oidcSignInEnabled = missing.length === 0;
+  const oidcOn = missing.length === 0;
+  if (oidcOn) assertIssuerUsable(cfg.oidcIssuer);
+  const outside = publicProviders(raw, cfg.environment === 'production');
+  assertOneGoogle(cfg, outside, oidcOn);
+  warnAppConnectionNames(raw, outside);
+  const oidc: SignInProviderConfig[] = oidcOn
+    ? [
+        {
+          id: 'oidc',
+          issuerKey: cfg.oidcIssuer,
+          clientId: cfg.oidcClientId,
+          clientSecret: cfg.oidcClientSecret,
+          endpoint: cfg.oidcIssuer,
+          apiUrl: '',
+        },
+      ]
+    : [];
+  cfg.signInProviders = Object.freeze([...outside, ...oidc]);
   cfg.oidcAllowedDomainList = Object.freeze(parseAllowedDomains(cfg.oidcAllowedDomains));
-  if (!cfg.oidcSignInEnabled) return;
+  if (cfg.signInProviders.length === 0) return;
 
-  assertIssuerUsable(cfg.oidcIssuer);
-  assertFrontendOrigin(cfg.frontendUrl, 'single sign-on derives its redirect URI from it');
+  assertFrontendOrigin(cfg.frontendUrl, "every sign-in provider's redirect URI is derived from it");
   if (cfg.environment !== 'production') return;
 
   for (const [name, url] of [
-    ['OIDC_ISSUER', cfg.oidcIssuer],
-    ['FRONTEND_URL', cfg.frontendUrl],
-  ] as const) {
+    ...(oidcOn ? [['OIDC_ISSUER', cfg.oidcIssuer] as const] : []),
+    ['FRONTEND_URL', cfg.frontendUrl] as const,
+  ]) {
     const { protocol, hostname } = new URL(url);
     if (protocol === 'http:' && !isLoopbackHost(hostname)) {
       throw new Error(
@@ -454,6 +572,10 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
       );
     }
   }
+  if (oidcOn) warnBesideSingleSignOn(cfg, raw);
+}
+
+function warnBesideSingleSignOn(cfg: EnvConfig, raw: Record<string, string | undefined>): void {
   const logger = new Logger('EnvConfig');
   if (asBool(raw.LOCAL_AUTH_ENABLED, false)) {
     logger.warn(
@@ -462,7 +584,7 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
   }
   if (PUBLIC_ISSUERS.has(cfg.oidcIssuer.replace(/\/+$/, '')) && cfg.oidcAllowedDomainList.length === 0) {
     logger.warn(
-      `OIDC_ISSUER is ${cfg.oidcIssuer}, where anyone can hold an account, and OIDC_ALLOWED_DOMAINS is unset — anyone can create an account here. Set OIDC_ALLOWED_DOMAINS to your email domains.`,
+      `OIDC_ISSUER is ${cfg.oidcIssuer}, where anyone can hold an account, and OIDC_ALLOWED_DOMAINS is unset — anyone can create an account here. Set OIDC_ALLOWED_DOMAINS to your email domains${isGoogleIssuer(cfg.oidcIssuer) ? ', or sign in with Google through AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET instead, which admits only the first account and invited people' : ''}.`,
     );
   }
 }
@@ -789,7 +911,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
   // presents as being logged out mid-task rather than as a configuration problem. Say so at boot.
   if (cfg.environment !== 'production' && cfg.secretKey === INSECURE_SECRET_KEY) {
     const logger = new Logger('EnvConfig');
-    if (cfg.localAuthEnabled || cfg.oidcSignInEnabled) {
+    if (cfg.localAuthEnabled || cfg.signInProviders.length > 0) {
       logger.warn(
         `SECRET_KEY is the built-in default (${INSECURE_SECRET_KEY}) and sign-in is ON, so sessions ` +
           'are signed with a value every checkout shares. Any other build started on this port with a ' +

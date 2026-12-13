@@ -181,8 +181,7 @@ export class PasswordsService {
   }
 
   private get providerIssuer(): string | null {
-    const { oidcSignInEnabled, oidcIssuer } = this.env;
-    return oidcSignInEnabled ? oidcIssuer : null;
+    return this.env.signInProviders.find((provider) => provider.id === 'oidc')?.issuerKey ?? null;
   }
 
   private async followsProvider(userId: string): Promise<boolean> {

@@ -10,6 +10,7 @@ import { SaratiLoader } from "@/components/SaratiLogo";
 import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
 import { safeReturnTo } from "@/lib/returnTo";
+import { placeList, providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 /** Which auth route is asking: they share the local surface but land on different states. */
@@ -56,15 +57,17 @@ const queryParam = (name: string) =>
   typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(name);
 
 /**
- * Picks the sign-in surface: single sign-on and/or email + password when the service offers them,
+ * Picks the sign-in surface: Google, GitHub, single sign-on and email + password as the service offers them,
  * otherwise `children` — today's Clerk flow, untouched.
  */
 export default function LocalAuthGate({ variant, children }: { variant: LocalAuthVariant; children: ReactNode }) {
   const { status, error, retry } = useLocalAuthStatus();
   const router = useRouter();
   const password = status?.enabled === true;
-  const sso = status?.oidc === true;
-  const local = password || sso;
+  const providers = status?.providers ?? [];
+  // Only the instance's own single sign-on admits strangers; Google and GitHub admit the first account and invitees.
+  const directory = providers.includes("oidc");
+  const local = password || providers.length > 0;
   const bootstrapping = local && status?.awaiting_bootstrap === true;
   const signedOut = queryParam("signed_out") !== null;
 
@@ -101,7 +104,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       <AuthNotice
         title="No sign-in configured"
         subtitle="This instance has no way to authenticate you"
-        body="Set LOCAL_AUTH_ENABLED=true on the service for email and password, or OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET for single sign-on."
+        body="Set LOCAL_AUTH_ENABLED=true on the service for email and password, AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET for Google, AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET for GitHub, or OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET for single sign-on."
       />
     );
   }
@@ -120,9 +123,9 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       />
     ) : (
       <AuthNotice
-        title="Reset it at your identity provider"
-        subtitle="This instance signs in with single sign-on"
-        body="Sarati never holds your password. Change it wherever your organization manages sign-in, then continue with single sign-on."
+        title={`Reset it at ${placeList(providers)}`}
+        subtitle={`This instance signs in with ${providerList(providers)}`}
+        body="Sarati never holds that password. Change it there, then sign in again."
       />
     );
   }
@@ -139,7 +142,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       <AuthScreen
         {...screen}
         password={password}
-        sso={sso}
+        providers={providers}
         kind="register"
         documentTitle="Create your account"
         title="Welcome to Sarati"
@@ -151,7 +154,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
         submitLabel="Create account"
         footer={
           <FinePrint>
-            {sso
+            {directory
               ? "After you, everyone your identity provider signs in gets an account of their own. Joining an organization still takes an invite."
               : "This is the only account that can be created without an invite. Everyone after you joins through an invite link."}
           </FinePrint>
@@ -161,7 +164,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
   }
 
   if (variant === "signup") {
-    if (!sso) {
+    if (!directory) {
       return (
         <AuthNotice
           title="This instance is invite-only"
@@ -174,7 +177,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
       <AuthScreen
         {...screen}
         password={false}
-        sso
+        providers={["oidc"]}
         kind="register"
         documentTitle="Create your account"
         title="Create your account"
@@ -189,15 +192,15 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
     <AuthScreen
       {...screen}
       password={password}
-      sso={sso}
+      providers={providers}
       kind="signin"
       documentTitle="Sign in"
       title="Welcome back"
       subtitle="Sign in to your version-controlled automations"
       submitLabel="Sign in"
       footer={
-        sso && signedOut ? (
-          <FinePrint>Signed out of Sarati — your identity provider may still be signed in.</FinePrint>
+        providers.length > 0 && signedOut ? (
+          <FinePrint>Signed out of Sarati — {placeList(providers)} may still be signed in.</FinePrint>
         ) : password ? (
           <FinePrint>Have an invite? Open its link to create your account.</FinePrint>
         ) : null

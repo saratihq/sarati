@@ -538,7 +538,7 @@ describe('account admission takes turns (e2e, isolated DB)', () => {
       .send({ email: 'holder@example.com', password: PASSWORD, invite_token: invited.token })
       .expect(201);
     const session = holder.body.token as string;
-    const link = await startSso('/api/auth/oidc/link/start', { current_password: PASSWORD }, session);
+    const link = await startSso('/api/auth/oidc/link/start', {}, session);
     answerFlows([{ code: 'link', flow: link, sub: 'moving-sub', email: 'holder.sso@example.com' }]);
     await completeSso(link, 'link', '/api/auth/oidc/link/complete', session).expect(200);
 
@@ -616,7 +616,7 @@ describe('account admission takes turns (e2e, isolated DB)', () => {
       .send({ email: 'owner@example.com', password: PASSWORD })
       .expect(201);
     const session = owner.body.token as string;
-    const link = await startSso('/api/auth/oidc/link/start', { current_password: PASSWORD }, session);
+    const link = await startSso('/api/auth/oidc/link/start', {}, session);
     const signIn = await startSso();
     answerFlows([
       { code: 'link', flow: link, sub: 'shared-sub', email: 'owner.sso@example.com' },

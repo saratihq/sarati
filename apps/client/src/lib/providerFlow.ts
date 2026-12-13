@@ -1,25 +1,29 @@
 import { useEffect, useState } from "react";
 import * as api from "@/api/client";
+import { isSignInProvider } from "@/lib/signInProviders";
 
 const PENDING_KEY = "sarati:oidc-pending";
 
-/** Why a flow went to the identity provider: to sign in, to connect it to this account, or to confirm it's you. */
-export type OidcPurpose = "sign_in" | "link" | "reverify";
+/** Why a flow went to the provider: to sign in, to connect it to this account, or to confirm it's you. */
+export type FlowPurpose = "sign_in" | "link" | "reverify";
 
-const PURPOSES: readonly string[] = ["sign_in", "link", "reverify"] satisfies OidcPurpose[];
+const PURPOSES: readonly string[] = ["sign_in", "link", "reverify"] satisfies FlowPurpose[];
 
-/** What the tab that started a single sign-on flow remembers until the provider sends the person back. */
-export interface OidcPending {
+export const isFlowPurpose = (value: unknown): value is FlowPurpose => typeof value === "string" && PURPOSES.includes(value);
+
+/** What the tab that started a provider flow remembers until the provider sends the person back. */
+export interface PendingFlow {
+  provider: api.SignInProvider;
   /** The per-tab secret: only its sha256 ever reaches the service before the callback. */
   binding: string;
-  purpose: OidcPurpose;
+  purpose: FlowPurpose;
   return_to: string;
   invite_token?: string;
   state?: string;
 }
 
 /** Thrown when this browser cannot run the flow at all, before anything is sent. */
-export class OidcBrowserError extends Error {}
+export class FlowBrowserError extends Error {}
 
 function base64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes))
@@ -34,30 +38,28 @@ export function createBinding(): string {
 
 export async function bindingHash(binding: string): Promise<string> {
   if (!globalThis.crypto?.subtle) {
-    throw new OidcBrowserError(
-      "Single sign-on needs a secure page — open Sarati over https, or at localhost on this machine.",
-    );
+    throw new FlowBrowserError("Signing in this way needs a secure page — open Sarati over https, or at localhost on this machine.");
   }
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(binding));
   return base64url(new Uint8Array(digest));
 }
 
-export function writePending(pending: OidcPending): void {
+export function writePending(pending: PendingFlow): void {
   try {
     window.sessionStorage.setItem(PENDING_KEY, JSON.stringify(pending));
   } catch {
-    throw new OidcBrowserError(
-      "This browser is blocking site storage, which single sign-on needs to finish in this tab. Allow it for this site and try again.",
+    throw new FlowBrowserError(
+      "This browser is blocking site storage, which signing in this way needs to finish in this tab. Allow it for this site and try again.",
     );
   }
 }
 
-function isPending(value: unknown): value is OidcPending {
-  const p = value as Partial<OidcPending> | null;
+function isPending(value: unknown): value is PendingFlow {
+  const p = value as Partial<PendingFlow> | null;
   return (
+    isSignInProvider(p?.provider) &&
     typeof p?.binding === "string" &&
-    typeof p.purpose === "string" &&
-    PURPOSES.includes(p.purpose) &&
+    isFlowPurpose(p.purpose) &&
     typeof p.return_to === "string" &&
     (p.state === undefined || typeof p.state === "string") &&
     (p.invite_token === undefined || typeof p.invite_token === "string")
@@ -65,36 +67,40 @@ function isPending(value: unknown): value is OidcPending {
 }
 
 /** Read the pending flow and forget it, so a reload or a second tab can never replay it. */
-export function takePending(): OidcPending | null {
+export function takePending(): PendingFlow | null {
   try {
     const raw = window.sessionStorage.getItem(PENDING_KEY);
     window.sessionStorage.removeItem(PENDING_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : null;
-    return isPending(parsed) ? parsed : null;
+    // A tab the previous release sent to single sign-on stored no provider.
+    const read = parsed && typeof parsed === "object" && !("provider" in parsed) ? { ...parsed, provider: "oidc" } : parsed;
+    return isPending(read) ? read : null;
   } catch {
     return null;
   }
 }
 
-/** Start a flow in this tab and send the person to their identity provider. */
-export async function beginOidcFlow(
-  flow:
-    | { purpose: "sign_in"; returnTo: string; inviteToken?: string }
-    | { purpose: "link"; returnTo: string; currentPassword?: string }
-    | { purpose: "reverify"; returnTo: string },
-): Promise<void> {
+/** What a flow is for, and what it carries there. */
+export type Flow =
+  | { purpose: "sign_in"; returnTo: string; inviteToken?: string; chooseAccount?: boolean }
+  | { purpose: "link"; returnTo: string }
+  | { purpose: "reverify"; returnTo: string };
+
+/** Start a flow in this tab and send the person to the provider. */
+export async function beginProviderFlow(provider: api.SignInProvider, flow: Flow): Promise<void> {
   const binding = createBinding();
   const hash = await bindingHash(binding);
-  const pending: OidcPending = {
+  const pending: PendingFlow = {
+    provider,
     binding,
     purpose: flow.purpose,
     return_to: flow.returnTo,
     ...(flow.purpose === "sign_in" && flow.inviteToken ? { invite_token: flow.inviteToken } : {}),
   };
   writePending(pending);
-  let started: api.OidcFlowStart;
+  let started: api.ProviderFlowStart;
   try {
-    started = await startFlow(flow, hash);
+    started = await startFlow(provider, flow, hash);
   } catch (err) {
     takePending();
     throw err;
@@ -103,14 +109,14 @@ export async function beginOidcFlow(
   window.location.assign(started.authorize_url);
 }
 
-function startFlow(flow: Parameters<typeof beginOidcFlow>[0], hash: string): Promise<api.OidcFlowStart> {
+function startFlow(provider: api.SignInProvider, flow: Flow, hash: string): Promise<api.ProviderFlowStart> {
   switch (flow.purpose) {
     case "sign_in":
-      return api.startOidcSignIn(hash, flow.inviteToken);
+      return api.startProviderSignIn(provider, hash, { inviteToken: flow.inviteToken, chooseAccount: flow.chooseAccount });
     case "link":
-      return api.startOidcLink(hash, flow.currentPassword);
+      return api.startProviderLink(provider, hash);
     case "reverify":
-      return api.startOidcReverify(hash);
+      return api.startProviderReverify(provider, hash);
   }
 }
 

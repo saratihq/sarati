@@ -1,26 +1,26 @@
+import type { WayIn } from '../../auth/ways-in';
 import { render, type MailContent } from './letter';
 
-/** How an account signs in, as its notice names it. */
-export interface WaysIn {
-  password: boolean;
-  singleSignOn: boolean;
-}
+const SIGN_IN_WITH: Record<WayIn, string> = {
+  password: 'your password',
+  google: 'Google',
+  github: 'GitHub',
+  oidc: 'single sign-on',
+};
 
-function signInWith(ways: WaysIn): string {
-  if (ways.password && ways.singleSignOn) return 'Sign in with your password or with single sign-on.';
-  if (ways.password) return 'Sign in with your password.';
-  if (ways.singleSignOn) return 'Sign in with single sign-on.';
-  return 'Sign in the way you did before.';
+function signInWith(ways: readonly WayIn[]): string {
+  if (ways.length === 0) return 'Sign in the way you did before.';
+  return `Sign in with ${ways.map((way) => SIGN_IN_WITH[way]).join(' or with ')}.`;
 }
 
 /** The email telling an address that tried to sign up that it already has an account, and how that account signs in; it links to sign-in, coming back to the invite the sign-up carried. */
 export function accountExistsMail(mail: {
-  ways: WaysIn;
+  ways: readonly WayIn[];
   inviteToken: string | null;
   frontendUrl: string;
 }): MailContent {
   const base = mail.frontendUrl.replace(/\/+$/, '');
-  const forgotten = mail.ways.password
+  const forgotten = mail.ways.includes('password')
     ? ` If you have forgotten your password, reset it with a code sent here: ${base}/forgot-password`
     : '';
   return render(

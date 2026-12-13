@@ -7,11 +7,12 @@ import { LocalAuthForm, NO_FIELDS, type AuthFields } from "@/components/LocalAut
 import { SignInTerms } from "@/components/SignInTerms";
 import { pendingFrom, restoredPending, type PendingCode } from "@/components/EmailedCode";
 import { keepReset, ResetCodeStep, resumableReset, SentTo } from "@/components/PasswordReset";
+import { ProviderButtons } from "@/components/ProviderButtons";
 import { SignUpCodeStep } from "@/components/SignUpCodeStep";
-import { SsoButton } from "@/components/SsoButton";
+import { beginProviderFlow } from "@/lib/providerFlow";
+import { BREACHED_RESET_KEY } from "@/lib/resetEmail";
 
 const PENDING_KEY = "sarati.sign-up-code";
-const BREACHED_KEY = "sarati.breached-reset";
 
 /** A sign-up waiting for its code as the tab keeps it, with the name it was made under. */
 interface StoredSignUp {
@@ -64,7 +65,7 @@ function OrDivider() {
 export interface AuthScreenProps {
   /** The doors this screen offers. */
   password: boolean;
-  sso: boolean;
+  providers: readonly api.SignInProvider[];
   /** `register` makes an account, `signin` signs one in. */
   kind: "signin" | "register";
   /** The tab's title, and the heading and subtitle over the doors. */
@@ -75,7 +76,7 @@ export interface AuthScreenProps {
   status: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> & Partial<Pick<api.LocalAuthStatus, "password_reset">>;
   /** The invite every door carries, if any. */
   inviteToken?: string;
-  /** Where single sign-on comes back to. */
+  /** Where a provider sign-in comes back to. */
   returnTo: string;
   /** Where "Sign in instead" goes for an address that already has an account. */
   signInHref: string;
@@ -83,17 +84,17 @@ export interface AuthScreenProps {
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
 }
 
-/** The sign-in, sign-up and join screen: single sign-on and the email form under an "or", then any emailed-code step. */
+/** The sign-in, sign-up and join screen: Google, GitHub and single sign-on, then the email form under an "or", then any emailed-code step. */
 export function AuthScreen(props: AuthScreenProps) {
-  const { password, sso, kind, inviteToken } = props;
+  const { password, providers, kind, inviteToken, returnTo } = props;
   const [restored] = useState(() => storedSignUp(inviteToken));
   const [fields, setFields] = useState<AuthFields>(() =>
     restored ? { name: restored.name, email: restored.pending.email, password: "" } : NO_FIELDS,
   );
   const [pending, setPending] = useState<PendingCode | null>(restored?.pending ?? null);
-  const [breached, setBreached] = useState<PendingCode | null>(() => (kind === "signin" ? resumableReset(BREACHED_KEY) : null));
+  const [breached, setBreached] = useState<PendingCode | null>(() => (kind === "signin" ? resumableReset(BREACHED_RESET_KEY) : null));
   const breachedNow = (next: PendingCode | null) => {
-    keepReset(next, BREACHED_KEY);
+    keepReset(next, BREACHED_RESET_KEY);
     setBreached(next);
   };
 
@@ -113,7 +114,7 @@ export function AuthScreen(props: AuthScreenProps) {
           pending={breached}
           onPendingChange={breachedNow}
           onSignedIn={async (grant) => {
-            keepReset(null, BREACHED_KEY);
+            keepReset(null, BREACHED_RESET_KEY);
             await props.onSignedIn(grant);
           }}
           onBack={() => breachedNow(null)}
@@ -148,8 +149,14 @@ export function AuthScreen(props: AuthScreenProps) {
   return (
     <AuthShell title={props.documentTitle}>
       <AuthHeading title={props.title} subtitle={props.subtitle} />
-      {sso && <SsoButton returnTo={props.returnTo} inviteToken={inviteToken} primary={!password} />}
-      {sso && password && <OrDivider />}
+      {providers.length > 0 && (
+        <ProviderButtons
+          providers={providers}
+          primary={!password}
+          onStart={(provider) => beginProviderFlow(provider, { purpose: "sign_in", returnTo, inviteToken })}
+        />
+      )}
+      {providers.length > 0 && password && <OrDivider />}
       {password && (
         <LocalAuthForm
           kind={kind}

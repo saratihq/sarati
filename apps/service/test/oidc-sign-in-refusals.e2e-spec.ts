@@ -5,7 +5,7 @@ import { generateKeyPair, UnsecuredJWT } from 'jose';
 import { Client } from 'pg';
 
 import { sessionFor } from './support/accounts';
-import { OidcRelyingParty } from '../src/auth/oidc/oidc-relying-party';
+import { SignInConnectors } from '../src/auth/sign-in/sign-in-connectors';
 import { HostileIdp } from './support/hostile-idp';
 import { bootService, freePort, THIS_SERVICE } from './support/service-process';
 import {
@@ -159,7 +159,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
 
   beforeEach(() => {
     idp.reset();
-    app.get(OidcRelyingParty).forget();
+    app.get(SignInConnectors).forget();
     logLines.push(...warned());
     warn.mockClear();
   });
@@ -276,7 +276,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
       expect([unlisted.max_age, unlisted.prompt]).toEqual(['0', undefined]);
 
       idp.discovery.prompt_values_supported = ['none', 'login', 'consent'];
-      app.get(OidcRelyingParty).forget();
+      app.get(SignInConnectors).forget();
       const listed = params(await begin('/api/auth/oidc/link/start', ann.session));
       expect([listed.max_age, listed.prompt]).toEqual(['0', 'login']);
       expect(params(await begin()).prompt).toBeUndefined();
@@ -361,7 +361,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
       expect(warned().at(-1)).toMatch(/carries no iss/);
 
       idp.discovery.authorization_response_iss_parameter_supported = false;
-      app.get(OidcRelyingParty).forget();
+      app.get(SignInConnectors).forget();
       const quiet = await begin();
       idp.answerWith(claimsFor(quiet));
       expect((await finish(quiet, { iss: null })).status).toBe(200);
@@ -592,7 +592,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
         .send({ binding_hash: newBinding().bindingHash });
       expect({ status: res.status, code: res.body.code }).toEqual({ status: 502, code: 'oidc_unavailable' });
       expect(warned().at(-1)).toMatch(reason);
-      app.get(OidcRelyingParty).forget();
+      app.get(SignInConnectors).forget();
     }
 
     it('refuses a document naming another issuer, even a trailing slash apart', async () => {

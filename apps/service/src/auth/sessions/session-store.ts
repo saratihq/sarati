@@ -33,6 +33,34 @@ export interface AccessGrant {
 /** A session just opened or confirmed: an access token, plus the rotated refresh cookie the response sets. */
 export type IssuedSession = AccessGrant & CarriesRefresh;
 
+/** A sign-in as it was judged before it took the account's row: against the password hash it checked, or as the identity it signed in through. */
+export type JudgedSignIn =
+  { method: 'password'; checkedHash: string | null } | { method: 'oidc'; idp: string; subject: string };
+
+/** Why {@link SessionStore.open} opened no session: the account has since been deleted, or what the sign-in was judged on no longer holds. */
+export type NotOpened = 'account_deleted' | 'judged_lapsed';
+
+/** A session {@link SessionStore.openWith} opened, and what the sign-in wrote beside it. */
+export interface Opened<T> {
+  session: IssuedSession;
+  alongside: T;
+}
+
+/** Whether `userId` still signs in as `subject` at `idp`; a statement of its own, so it sees a disconnect that committed while the caller waited for its lock. */
+export async function stillConnected(
+  em: EntityManager,
+  userId: string,
+  idp: string,
+  subject: string,
+): Promise<boolean> {
+  const identity = await rawQuery(
+    em,
+    `SELECT 1 FROM user_identities WHERE user_id = $1 AND issuer = $2 AND subject = $3`,
+    [userId, idp, subject],
+  );
+  return identity.length > 0;
+}
+
 /** A refresh's answer: an access token, with the session's current cookie unless the secret presented was rotated away by a re-verification, or the session has ended. */
 export type RefreshOutcome = { ended: false; grant: AccessGrant | IssuedSession } | { ended: true };
 
@@ -75,13 +103,17 @@ export class SessionStore {
   }
 
   /** Open a session for `userId`, signed in just now through `via`, in the caller's transaction. */
-  async create(
+  create(em: EntityManager, userId: string, via: SessionMethod, meta: SessionMeta): Promise<IssuedSession> {
+    return this.insert(em, newId(), userId, via, meta);
+  }
+
+  private async insert(
     em: EntityManager,
+    id: string,
     userId: string,
     via: SessionMethod,
     meta: SessionMeta,
   ): Promise<IssuedSession> {
-    const id = newId();
     const { secret, hash } = newRefreshSecret(id, this.secret);
     const [row] = await rawQuery<{ authenticated_at: Date; expires_at: Date }>(
       em,
@@ -105,22 +137,49 @@ export class SessionStore {
     );
   }
 
-  /** Open a session for a sign-in judged before it took the account's row: null once the account has since been deleted, or its password is no longer `checkedHash`, the one a password sign-in was checked against. */
-  open(
+  /** Open a session for a sign-in judged before it took the account's row, unless the account has since been deleted, its password is no longer the one checked, or the identity it signed in through was disconnected. */
+  async open(userId: string, judged: JudgedSignIn, meta: SessionMeta): Promise<IssuedSession | NotOpened> {
+    const opened = await this.openWith(userId, judged, meta, () => Promise.resolve(null));
+    return typeof opened === 'string' ? opened : opened.session;
+  }
+
+  /** {@link open}, with what `alongside` writes in the same transaction once the session is in it, so the sign-in's writes commit with its session or not at all; in `within`, the caller's transaction, when it passes one. */
+  openWith<T>(
     userId: string,
-    via: SessionMethod,
+    judged: JudgedSignIn,
     meta: SessionMeta,
-    checkedHash: string | null = null,
-  ): Promise<IssuedSession | null> {
-    return this.dataSource.transaction(async (em) => {
-      const [held] = await rawQuery<{ hashed_password: string | null }>(
-        em,
-        `SELECT u.hashed_password FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR SHARE`,
-        [userId],
-      );
-      if (!held || (via.method === 'password' && held.hashed_password !== checkedHash)) return null;
-      return this.create(em, userId, via, meta);
+    alongside: (em: EntityManager, sessionId: string) => Promise<T>,
+    within?: EntityManager,
+  ): Promise<Opened<T> | NotOpened> {
+    if (within) return this.openIn(within, userId, judged, meta, alongside);
+    return this.dataSource.transaction((em) => {
+      return this.openIn(em, userId, judged, meta, alongside);
     });
+  }
+
+  private async openIn<T>(
+    em: EntityManager,
+    userId: string,
+    judged: JudgedSignIn,
+    meta: SessionMeta,
+    alongside: (em: EntityManager, sessionId: string) => Promise<T>,
+  ): Promise<Opened<T> | NotOpened> {
+    const [held] = await rawQuery<{ hashed_password: string | null }>(
+      em,
+      `SELECT u.hashed_password FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR SHARE`,
+      [userId],
+    );
+    if (!held) return 'account_deleted';
+    const lapsed =
+      judged.method === 'password'
+        ? held.hashed_password !== judged.checkedHash
+        : !(await stillConnected(em, userId, judged.idp, judged.subject));
+    if (lapsed) return 'judged_lapsed';
+    const id = newId();
+    const via: SessionMethod =
+      judged.method === 'password' ? { method: 'password' } : { method: 'oidc', idp: judged.idp };
+    const session = await this.insert(em, id, userId, via, meta);
+    return { session, alongside: await alongside(em, id) };
   }
 
   /** The live account a live session names; null for any session or account that has ended. */
@@ -215,6 +274,15 @@ export class SessionStore {
       [sessionId, userId, reason],
     );
     return ended.length > 0;
+  }
+
+  /** End the session a sign-in recorded opening, whoever holds it, in the caller's transaction; never for an id a request names. */
+  async endOpened(sessionId: string, reason: RevokeReason, em: EntityManager): Promise<void> {
+    await rawMutate(
+      em,
+      `UPDATE auth_sessions s SET revoked_at = now(), revoked_reason = $2 WHERE s.id = $1 AND ${liveSessionSql('s')}`,
+      [sessionId, reason],
+    );
   }
 
   /** Sign out the session a refresh cookie names, by any secret this server issued it; a forged one ends nothing. */

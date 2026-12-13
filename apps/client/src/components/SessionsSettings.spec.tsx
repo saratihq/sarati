@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import SessionsSettings from "@/components/SessionsSettings";
+import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
@@ -50,10 +51,10 @@ beforeEach(() => {
   listSessions.mockResolvedValue([HERE, PHONE]);
   endSession.mockResolvedValue();
   endOtherSessions.mockResolvedValue({ revoked: 1 });
-  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false, email_delivery: false, password_reset: false });
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
-    sign_in: { password: true, sso: null },
+    sign_in: { password: true, providers: {} },
   });
   reverifyPassword.mockResolvedValue();
 });
@@ -73,6 +74,29 @@ describe("SessionsSettings", () => {
     expect(within(rows[0]).getByText(/Password · 203\.0\.113\.7 · Signed in Dec 10, 2026 · Active now/)).toBeInTheDocument();
     expect(within(rows[1]).getByText("Safari on iPhone")).toBeInTheDocument();
     expect(within(rows[1]).getByText(/Single sign-on · 198\.51\.100\.4 · Signed in Dec 10, 2026 · Active 3m ago/)).toBeInTheDocument();
+  });
+
+  it("names Google and GitHub sessions by the provider they signed in with", async () => {
+    listSessions.mockResolvedValue([
+      HERE,
+      session({ id: "s-g", method: "oidc", idp: "https://accounts.google.com" }),
+      session({ id: "s-gh", method: "oidc", idp: "https://github.com" }),
+    ]);
+    render(<SessionsSettings />);
+
+    const rows = await screen.findAllByRole("listitem");
+    expect(within(rows[1]).getByText(/^Google · /)).toBeInTheDocument();
+    expect(within(rows[2]).getByText(/^GitHub · /)).toBeInTheDocument();
+  });
+
+  it("lists the devices again when another part of the page ends some of them", async () => {
+    render(<SessionsSettings />);
+    expect(await screen.findAllByRole("listitem")).toHaveLength(2);
+
+    listSessions.mockResolvedValue([HERE]);
+    act(() => announceSessionsChanged());
+    expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
   });
 
   it("signs another device out, then shows the list without it", async () => {

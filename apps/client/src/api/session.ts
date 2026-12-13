@@ -31,7 +31,23 @@ export function refreshSession(stale: string): Promise<Renewal> {
   return inFlight;
 }
 
-async function exclusively(work: () => Promise<Renewal>): Promise<Renewal> {
+/** Whether this browser's refresh cookie named a live session, now taken up here — `unknown` when no answer said either way. */
+export type Resumed = "held" | "none" | "unknown";
+
+/** Take up the session this browser's refresh cookie names though nothing here holds its token — a sign-in whose answer never reached the page may still have set the cookie. */
+export function resumeSession(): Promise<Resumed> {
+  return exclusively(async () => {
+    const res = await post();
+    if (res?.status === 401) return "none";
+    if (!res?.ok) return "unknown";
+    const grant = (await res.json().catch(() => null)) as { token: string; session_expires_at: string } | null;
+    if (!grant) return "unknown";
+    writeLocalSession(grant.token, grant.session_expires_at);
+    return "held";
+  });
+}
+
+async function exclusively<T>(work: () => Promise<T>): Promise<T> {
   const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   return locks ? await locks.request(REFRESH_LOCK, work) : await work();
 }

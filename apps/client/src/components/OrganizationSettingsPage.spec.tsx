@@ -53,7 +53,7 @@ beforeEach(() => {
   inWorkspace("org-a");
   useAuth.setState({ user: null, isProfileLoading: false });
   listOrgs.mockReset();
-  authMe.mockReset().mockResolvedValue({ user: ME, sign_in: { password: true, sso: null } });
+  authMe.mockReset().mockResolvedValue({ user: ME, sign_in: { password: true, providers: {} } });
   vi.mocked(api.listOrgMembers).mockResolvedValue({
     members: [{ user_id: ME.id, email: ME.email, name: ME.name, role: "owner" }],
   });
@@ -65,7 +65,7 @@ function mailOn(emailDelivery: boolean) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: true,
     awaiting_bootstrap: false,
-    oidc: false,
+    providers: [],
     email_delivery: emailDelivery,
     password_reset: false,
   });

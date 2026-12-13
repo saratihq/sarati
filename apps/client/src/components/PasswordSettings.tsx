@@ -51,8 +51,8 @@ function RowHeader(props: Omit<ComponentProps<typeof SettingsRowHeader>, "icon" 
   return <SettingsRowHeader icon={<LockKeyhole size={16} />} label="Password" {...props} />;
 }
 
-/** Profile → Password: change the account's password with the current one, or add a first one after confirming it's you. Hidden where passwords are off or the session isn't Sarati's. */
-export default function PasswordSettings({ onChanged }: { onChanged?: () => void }) {
+/** Profile → Password: change the account's password with the current one, or add a first one after confirming it's you, read again at each new `version`. Hidden where passwords are off or the session isn't Sarati's. */
+export default function PasswordSettings({ version = 0, onChanged }: { version?: number; onChanged?: () => void }) {
   // null until it is known whether this account has a password; undefined when the row is hidden.
   const [loaded, setLoaded] = useState<Loaded | null | undefined>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -72,13 +72,13 @@ export default function PasswordSettings({ onChanged }: { onChanged?: () => void
     try {
       if (!readLocalSession()) return setLoaded(undefined);
       const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
-      const { password, sso } = me.sign_in;
+      const { password, providers } = me.sign_in;
       setLoaded(
         status.enabled
           ? {
               email: me.user.email,
               hasPassword: password,
-              followsProvider: !password && sso?.connected === true,
+              followsProvider: !password && providers.oidc?.connected === true,
               resettable: status.password_reset,
             }
           : undefined,
@@ -89,9 +89,9 @@ export default function PasswordSettings({ onChanged }: { onChanged?: () => void
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- the mount fetch; a sign-in this instance didn't issue hides the row at once
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the mount fetch, again at each new `version`; a sign-in this instance didn't issue hides the row at once
     void load();
-  }, [load]);
+  }, [load, version]);
 
   useEffect(() => {
     if (open || !refocusOpen.current) return;

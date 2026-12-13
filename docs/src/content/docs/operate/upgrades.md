@@ -288,6 +288,49 @@ as before, and the instance's first account never needs a code.
   the last code or try it could take, and deleting an account deletes every row naming it or its
   address, under either spelling.
 
+#### Sign in with Google and GitHub
+
+Set `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET`, or `AUTH_GITHUB_CLIENT_ID` and
+`AUTH_GITHUB_CLIENT_SECRET`, and that provider's button joins email and password on the sign-in
+screen — see [Sign in with Google and GitHub](/operate/configuration/#sign-in-with-google-and-github).
+With neither set, nothing changes. They admit whom a password admits: the first account, then only
+people with an invite — see [Users](/operate/users/#google-and-github).
+
+- **Connecting a provider moved:** **Settings → Profile** has a row for each provider the instance
+  offers, single sign-on's included. Connecting no longer asks for the password: like disconnecting,
+  it asks you to confirm it's you when you last signed in more than 10 minutes ago, and
+  `POST /api/auth/<provider>/link/start` ignores `current_password`. Disconnecting works while the
+  account keeps another way in, Google or GitHub included, and signs out the other devices that
+  signed in with that provider. Either change is emailed to the account's confirmed address.
+- **An account that signs in only with Google or GitHub may take a password:** **Forgot password?**
+  emails it a code, and **Settings → Password** sets one once it confirms it's you through Google or
+  GitHub. The password is then a way in beside them, so the last of them can be disconnected. Only an
+  account with no password and single sign-on connected, even beside Google or GitHub, is told to
+  sign in there instead (`password_follows_provider`).
+- **`GET /api/auth/me`'s `sign_in` changed:** `sso` gives way to `providers`, one entry per configured
+  provider (`google`, `github`, `oidc`), each `{ connected, email }`. `GET /api/auth/local/status`
+  gains `providers`, the providers it offers, and keeps `oidc` for this version.
+- **Every provider has its own routes,** `/api/auth/google/…` and `/api/auth/github/…` beside
+  `/api/auth/oidc/…`, and its own callback page, `/auth/google/callback` and `/auth/github/callback`.
+- **"You already have an account" now names the ways in** — `ways_in` on the `409`
+  `oidc_account_exists` answer — and, signed in that way, Settings offers to connect the provider.
+- **A Google or GitHub address is taken as a sign-up's is:** in the one spelling its mailbox is held
+  under, so `pat@xn--bcher-kva.example` from GitHub finds the account or invite at
+  `pat@bücher.example`. A primary address mail can't be delivered to is refused as
+  `oidc_email_missing`, and connecting such an account records no address for it.
+- **Single sign-on through Google** (`OIDC_ISSUER` is Google) now shows Google's account picker to
+  connect and to confirm it's you, instead of asking for a fresh sign-in (`max_age=0`), which Google
+  does not offer: a browser still signed in to Google connects with one click.
+- **The first start adds three columns** to the table of sign-in attempts: `provider`, so an answer
+  is taken only on the callback of the provider that began it, and `spent_at` and
+  `opened_session_id`, so reloading the callback page before Sarati answered ends a session the
+  browser never got. Single sign-on attempts under way carry on.
+
+Going back to v0.2.30 leaves Google and GitHub accounts in place, but only those with a password can
+sign in there: before going back, have each set one with **Forgot password?** or **Settings →
+Password**, or give it one with `sarati-set-password`, or come back to this version. A Google or GitHub sign-in
+started before going back can't be finished there.
+
 #### Everyone signs in again once, and every sign-in is a session you can see and end
 
 After the upgrade, everyone signs in again once: the browser goes back to the sign-in screen,
@@ -297,8 +340,8 @@ that lasts 7 days and can be ended at any time.
 - **Where you're signed in:** **Settings** lists each device signed in to the account, and signs one
   out, or every other. It is refused on its next request, the AI composer included.
 - **Confirming it's you:** signing another device out, deleting the account and creating an API key
-  ask for the password, or a fresh single sign-on, when the last sign-in was more than 10 minutes
-  ago, in place rather than by signing out.
+  ask for the password, or a fresh sign-in at single sign-on, Google or GitHub, when the last sign-in
+  was more than 10 minutes ago, in place rather than by signing out.
 - **Signing out everywhere:** `sarati-set-password` now signs the account out on every device, and
   `sarati-sign-out someone@example.com` does only that. See
   [Signing someone out from the server](/operate/users/#signing-someone-out-from-the-server).
@@ -330,10 +373,10 @@ account out everywhere else — see [Resetting a password](/operate/users/#reset
   working if there is one — or, once no more codes can be sent, `retry_after_s`. The list ships in
   the image (`data/breached-passwords.txt`), and the service won't start without it.
 - **Ten wrong passwords for one address in an hour pause password sign-in there for an hour,**
-  under every spelling of its domain, counted at sign-in, re-verification, a password change and
-  connecting single sign-on, answered the same as a wrong password, and an account with a password
-  is emailed. Existing sessions and single sign-on keep working; a reset or `sarati-set-password`
-  lifts the pause.
+  under every spelling of its domain, counted at sign-in, re-verification and a password change,
+  answered the same as a wrong password, and an account with a password is emailed. Existing
+  sessions, Google, GitHub and single sign-on keep working; a reset or `sarati-set-password` lifts
+  the pause.
 - **Code budgets count per network.** An address gets 3 codes an hour, 10 a day and 10 wrong tries
   a day from one network, and 10, 30 and 30 from all of them. A stranger on one or two networks
   spending an address's codes leaves its owner a reset; on three — three IPv6 /64s, say — they can

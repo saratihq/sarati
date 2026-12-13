@@ -47,7 +47,9 @@ import { listenOnLoopback } from './support/listen';
 import { bootDeletionApp } from './support/deletion-harness';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { insertPersonalOrgs } from './support/personal-org';
+import { GithubFake, GoogleFake } from './support/provider-fakes';
 import { CODE_SUBJECT, codeIn } from './support/sign-up';
+import { bootSsoApp, newBinding, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -2077,5 +2079,102 @@ describe('invariant 31: an emailed code proves one mailbox once', () => {
     await verify(code).expect(201);
     expect((await verify(code).expect(400)).body.code).toBe('code_expired');
     expect(await accounts()).toBe(1);
+  });
+});
+
+describe('invariant 32: an identity is its issuer and subject, and an address never links, adopts or merges accounts', () => {
+  const google = new GoogleFake();
+  const github = new GithubFake();
+  let app: INestApplication;
+  let db: Client;
+  let restoreEnv: () => void;
+
+  beforeAll(async () => {
+    restoreEnv = snapshotEnv();
+    await Promise.all([google.start(), github.start()]);
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    app = await bootSsoApp(e2eUrl, {
+      LOCAL_AUTH_ENABLED: 'true',
+      AUTH_GOOGLE_CLIENT_ID: google.clientId,
+      AUTH_GOOGLE_CLIENT_SECRET: google.clientSecret,
+      AUTH_GOOGLE_ISSUER: google.issuer,
+      AUTH_GITHUB_CLIENT_ID: github.clientId,
+      AUTH_GITHUB_CLIENT_SECRET: github.clientSecret,
+      AUTH_GITHUB_URL: github.webUrl,
+      AUTH_GITHUB_API_URL: github.apiUrl,
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await app.close();
+    await db.end();
+    await Promise.all([google.stop(), github.stop()]);
+    restoreEnv();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 32: a provider answer at a held address is refused, never linked; a link stores the fixed issuer and subject; an answer completes only on the callback of the provider that began it', async () => {
+    const http = () => request(app.getHttpServer());
+    const owner = await http()
+      .post('/api/auth/local/register')
+      .send({ email: 'held@e2e.local', password: 'a-long-enough-passphrase' })
+      .expect(201);
+    const token = owner.body.token as string;
+    google.add('held', { email: 'held@e2e.local' });
+    const octo = github.add('held', [
+      { email: 'held@e2e.local', primary: true, verified: true, visibility: null },
+    ]);
+
+    const begin = async (path: string, fake: GoogleFake | GithubFake, body: Record<string, unknown> = {}) => {
+      const { binding, bindingHash } = newBinding();
+      const started = await http()
+        .post(path)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ binding_hash: bindingHash, ...body })
+        .expect(200);
+      const back = await fake.authorize(started.body.authorize_url as string, 'held');
+      return {
+        code: back.get('code'),
+        state: back.get('state'),
+        binding,
+        ...(back.get('iss') ? { iss: back.get('iss') } : {}),
+      };
+    };
+    const identities = async () =>
+      (await db.query(`SELECT issuer, subject FROM user_identities ORDER BY issuer`)).rows as unknown[];
+
+    for (const [provider, fake] of [
+      ['google', google],
+      ['github', github],
+    ] as const) {
+      const refused = await http()
+        .post(`/api/auth/${provider}/complete`)
+        .send(await begin(`/api/auth/${provider}/start`, fake));
+      expect([refused.status, refused.body.code]).toEqual([409, 'oidc_account_exists']);
+    }
+    expect(await identities()).toEqual([]);
+    expect((await db.query(`SELECT 1 FROM users`)).rows).toHaveLength(1);
+
+    const crossed = await begin('/api/auth/google/start', google);
+    const onGithub = await http().post('/api/auth/github/complete').send(crossed);
+    expect([onGithub.status, onGithub.body.code]).toEqual([400, 'oidc_state_invalid']);
+
+    const current_password = 'a-long-enough-passphrase';
+    for (const [provider, fake] of [
+      ['google', google],
+      ['github', github],
+    ] as const) {
+      await http()
+        .post(`/api/auth/${provider}/link/complete`)
+        .set('Authorization', `Bearer ${token}`)
+        .send(await begin(`/api/auth/${provider}/link/start`, fake, { current_password }))
+        .expect(200);
+    }
+    expect(await identities()).toEqual([
+      { issuer: 'https://accounts.google.com', subject: google.accounts.get('held')!.sub },
+      { issuer: 'https://github.com', subject: String(octo.id) },
+    ]);
   });
 });

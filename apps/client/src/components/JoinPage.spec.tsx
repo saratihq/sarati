@@ -5,7 +5,7 @@ import * as api from "@/api/client";
 import JoinPage from "@/app/join/[token]/page";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
-import * as flow from "@/lib/oidcFlow";
+import * as flow from "@/lib/providerFlow";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 vi.mock("next/navigation", () => ({
@@ -22,17 +22,21 @@ vi.mock("@/api/client", async (importOriginal) => ({
   previewOrgInvite: vi.fn(),
   acceptOrgInvite: vi.fn(),
 }));
-vi.mock("@/lib/oidcFlow", async (importOriginal) => ({
+vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
-  beginOidcFlow: vi.fn(),
+  beginProviderFlow: vi.fn(),
 }));
 
 const statusHook = vi.mocked(useLocalAuthStatus);
-const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
+const beginFlow = vi.mocked(flow.beginProviderFlow);
 
-function offer(enabled: boolean, oidc: boolean, links: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> = {}) {
+function offer(
+  enabled: boolean,
+  providers: api.SignInProvider[],
+  links: Pick<api.LocalAuthStatus, "terms_url" | "privacy_policy_url"> = {},
+) {
   statusHook.mockReturnValue({
-    status: { enabled, awaiting_bootstrap: false, oidc, email_delivery: false, password_reset: false, ...links },
+    status: { enabled, awaiting_bootstrap: false, providers, email_delivery: false, password_reset: false, ...links },
     error: null,
     retry: vi.fn(),
   });
@@ -40,23 +44,32 @@ function offer(enabled: boolean, oidc: boolean, links: Pick<api.LocalAuthStatus,
 
 beforeEach(() => {
   vi.mocked(api.previewOrgInvite).mockResolvedValue({ org_id: "org-1", org_name: "Acme", role: "member" });
-  beginOidcFlow.mockResolvedValue();
+  beginFlow.mockResolvedValue();
 });
 
 describe("JoinPage: an invitee with no session", () => {
   it("signs in through single sign-on carrying the invite, and comes back to it", async () => {
-    offer(false, true);
+    offer(false, ["oidc"]);
     render(<JoinPage />);
 
     expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
     expect(screen.getByText(/The invite is for the account at the email address it was sent to\./)).toBeInTheDocument();
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Continue with single sign-on" }));
-    expect(beginOidcFlow).toHaveBeenCalledWith({ purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+    expect(beginFlow).toHaveBeenCalledWith("oidc", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
+  it("signs in through GitHub carrying the invite", async () => {
+    offer(false, ["github"]);
+    render(<JoinPage />);
+
+    expect(await screen.findByText(/Continue with GitHub\. The invite is for/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Continue with GitHub" }));
+    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
   });
 
   it("offers single sign-on and the email form together when passwords are on too, and a way to sign in instead", async () => {
-    offer(true, true);
+    offer(true, ["oidc"]);
     render(<JoinPage />);
 
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
@@ -66,7 +79,7 @@ describe("JoinPage: an invitee with no session", () => {
   });
 
   it("keeps the email form alone when single sign-on is off", async () => {
-    offer(true, false);
+    offer(true, []);
     render(<JoinPage />);
 
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
@@ -77,12 +90,12 @@ describe("JoinPage: an invitee with no session", () => {
 describe("JoinPage: the instance's terms and privacy policy", () => {
   const links = { terms_url: "https://example.com/terms", privacy_policy_url: "https://example.com/privacy" };
 
-  for (const [enabled, oidc] of [
-    [true, false],
-    [false, true],
-  ]) {
-    it(`an invitee making an account ${oidc ? "through single sign-on" : "with a password"} sees both links, and none when unset`, async () => {
-      offer(enabled, oidc, links);
+  for (const [enabled, providers] of [
+    [true, []],
+    [false, ["oidc"]],
+  ] as const) {
+    it(`an invitee making an account ${providers.length ? "through single sign-on" : "with a password"} sees both links, and none when unset`, async () => {
+      offer(enabled, [...providers], links);
       const { unmount } = render(<JoinPage />);
       await screen.findByRole("heading", { name: "Join Acme" });
       expect(visibleText(termsLine())).toBe(
@@ -91,7 +104,7 @@ describe("JoinPage: the instance's terms and privacy policy", () => {
       expect(screen.getByRole("link", { name: "Terms of use, opens in a new tab" })).toHaveAttribute("href", links.terms_url);
       unmount();
 
-      offer(enabled, oidc);
+      offer(enabled, [...providers]);
       render(<JoinPage />);
       await screen.findByRole("heading", { name: "Join Acme" });
       expect(termsLine()).toBeNull();
@@ -101,7 +114,7 @@ describe("JoinPage: the instance's terms and privacy policy", () => {
 
 describe("JoinPage: a signed-in account", () => {
   beforeEach(() => {
-    offer(true, true);
+    offer(true, ["oidc"]);
     writeLocalSession("a.b.c", new Date(Date.now() + 3_600_000).toISOString());
   });
 

@@ -18,7 +18,13 @@ vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("./ApiKeysSettings", () => ({ default: () => null }));
 vi.mock("./DeleteAccountSettings", () => ({ default: () => null }));
 vi.mock("./PlatformKeysSettings", () => ({ default: () => null }));
-vi.mock("./SignInSettings", () => ({ default: () => null }));
+vi.mock("./SignInSettings", () => ({
+  default: ({ version, onChanged }: { version?: number; onChanged?: () => void }) => (
+    <button type="button" onClick={onChanged}>
+      Provider rows read at {version}
+    </button>
+  ),
+}));
 vi.mock("./ThemePicker", () => ({ ThemePicker: () => null }));
 
 const listSessions = vi.mocked(api.listSessions);
@@ -44,13 +50,13 @@ beforeEach(() => {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: true,
     awaiting_bootstrap: false,
-    oidc: false,
+    providers: [],
     email_delivery: true,
     password_reset: true,
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
-    sign_in: { password: true, sso: null },
+    sign_in: { password: true, providers: {} },
   });
   vi.mocked(api.changePassword).mockResolvedValue(undefined);
 });
@@ -75,5 +81,28 @@ describe("SettingsPage: a password change and where you're signed in", () => {
     await waitFor(() => expect(within(sessions).queryByText("Firefox on Linux")).not.toBeInTheDocument());
     expect(within(sessions).getByText("You're signed in only on this device.")).toBeInTheDocument();
     expect(listSessions).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("SettingsPage: the password row and the provider rows agree on the ways in", () => {
+  const signsIn = (password: boolean, providers: api.SignInMethods["providers"]) =>
+    vi.mocked(api.authMe).mockResolvedValue({ user: { id: "u1", email: "me@example.com", name: "Me" }, sign_in: { password, providers } });
+
+  it("reads the provider rows again once a first password is set, and the password row again once a provider changes", async () => {
+    listSessions.mockResolvedValue([device("s-here", true)]);
+    signsIn(false, { oidc: { connected: true, email: null }, github: { connected: true, email: null } });
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    expect(await screen.findByText(/organization's identity provider, so there's no password to set here/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Provider rows read at 0" })).toBeInTheDocument();
+
+    signsIn(false, { oidc: { connected: false, email: null }, github: { connected: true, email: null } });
+    await user.click(screen.getByRole("button", { name: "Provider rows read at 0" }));
+    await user.click(await screen.findByRole("button", { name: "Set a password" }));
+    await user.type(screen.getByLabelText("New password"), "a-new-passphrase-nobody-guessed");
+    await user.keyboard("{Enter}");
+
+    expect(vi.mocked(api.changePassword)).toHaveBeenLastCalledWith({ new_password: "a-new-passphrase-nobody-guessed" });
+    expect(await screen.findByRole("button", { name: "Provider rows read at 2" })).toBeInTheDocument();
   });
 });

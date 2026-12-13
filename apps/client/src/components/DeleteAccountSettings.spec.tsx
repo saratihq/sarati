@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import DeleteAccountSettings from "@/components/DeleteAccountSettings";
-import * as flow from "@/lib/oidcFlow";
+import * as flow from "@/lib/providerFlow";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -15,23 +15,29 @@ vi.mock("@/api/client", async (importOriginal) => ({
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
 }));
-vi.mock("@/lib/oidcFlow", async (importOriginal) => ({
+vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
-  beginOidcFlow: vi.fn(),
+  beginProviderFlow: vi.fn(),
 }));
 
 const previewAccountDeletion = vi.mocked(api.previewAccountDeletion);
 const deleteAccount = vi.mocked(api.deleteAccount);
 const forgetDeletedSession = vi.mocked(api.forgetDeletedSession);
 const reverifyPassword = vi.mocked(api.reverifyPassword);
-const beginOidcFlow = vi.mocked(flow.beginOidcFlow);
+const beginFlow = vi.mocked(flow.beginProviderFlow);
 
 /** How this account signs in, as the confirm-it's-you dialog reads it. */
 function signsInWith({ password, sso }: { password: boolean; sso: boolean }) {
-  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: sso, email_delivery: false, password_reset: false });
+  vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
+    enabled: true,
+    awaiting_bootstrap: false,
+    providers: sso ? ["oidc"] : [],
+    email_delivery: false,
+    password_reset: false,
+  });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
-    sign_in: { password, sso: sso ? { connected: true, email: "me@example.com" } : null },
+    sign_in: { password, providers: sso ? { oidc: { connected: true, email: "me@example.com" } } : {} },
   });
 }
 
@@ -177,7 +183,7 @@ describe("DeleteAccountSettings", () => {
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
     await user.click(await within(confirm).findByRole("button", { name: "Continue with single sign-on" }));
 
-    expect(beginOidcFlow).toHaveBeenCalledWith({ purpose: "reverify", returnTo: "/settings?delete=1" });
+    expect(beginFlow).toHaveBeenCalledWith("oidc", { purpose: "reverify", returnTo: "/settings?delete=1" });
     expect(within(confirm).queryByLabelText("Password")).not.toBeInTheDocument();
   });
 
@@ -193,7 +199,8 @@ describe("DeleteAccountSettings", () => {
     await user.type(within(dialog).getByPlaceholderText("me@example.com"), "me@example.com{Enter}");
 
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
-    expect(await within(confirm).findByRole("button", { name: "Use single sign-on" })).toBeInTheDocument();
+    expect(await within(confirm).findByRole("button", { name: "Continue with single sign-on" })).toBeInTheDocument();
+    expect(within(confirm).getByRole("button", { name: "Confirm" })).toBeInTheDocument();
     expect(forgetDeletedSession).not.toHaveBeenCalled();
   });
 

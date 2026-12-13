@@ -3,6 +3,9 @@ const RESET_EMAIL_KEY = "sarati.reset-email";
 /** Where `/forgot-password` keeps the reset this tab is waiting on. */
 export const RESET_KEY = "sarati.password-reset";
 
+/** Where a sign-in refused for a breached password keeps the reset it was sent. */
+export const BREACHED_RESET_KEY = "sarati.breached-reset";
+
 /** Offer `email` to the next `/forgot-password` this tab opens, which takes it once, kept in this tab and never in the address bar; an empty one withdraws any offer. */
 export function offerResetEmail(email: string): void {
   const address = email.trim();
@@ -16,8 +19,9 @@ export function offeredResetEmail(): string {
   return window.sessionStorage.getItem(RESET_EMAIL_KEY) ?? "";
 }
 
-/** Forget the address this tab offered a reset and the reset it is waiting on, so the next account on this browser sees neither. */
+/** Forget the address this tab offered a reset and the resets it is waiting on, so the next account on this browser sees none. */
 export function forgetResets(): void {
   window.sessionStorage.removeItem(RESET_EMAIL_KEY);
   window.sessionStorage.removeItem(RESET_KEY);
+  window.sessionStorage.removeItem(BREACHED_RESET_KEY);
 }

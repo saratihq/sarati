@@ -2,6 +2,8 @@ import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
 import { apiBaseUrl, clerkEnabled } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
+import { announceSessionsChanged } from "@/lib/sessionsChanged";
+import { forgetProviderCallback } from "@/lib/signInProviders";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
 const API_BASE = apiBaseUrl + "/api";
@@ -284,10 +286,19 @@ export interface AuthUser {
   name: string;
 }
 
-/** How this account can sign in. `sso` is null when the instance has no single sign-on. */
+/** A sign-in provider this instance can offer: Google, GitHub, or its own single sign-on. */
+export type SignInProvider = "google" | "github" | "oidc";
+
+/** Whether the account signs in with a provider, and as which address. */
+export interface ProviderLink {
+  connected: boolean;
+  email: string | null;
+}
+
+/** How this account can sign in: its password, and each provider the instance offers. */
 export interface SignInMethods {
   password: boolean;
-  sso: { connected: boolean; email: string | null } | null;
+  providers: Partial<Record<SignInProvider, ProviderLink>>;
 }
 
 export interface MeResponse {
@@ -329,11 +340,12 @@ export function deleteAccount(confirmEmail: string): Promise<void> {
   return request("/account/deletion", { method: "POST", body: JSON.stringify({ confirm_email: confirmEmail }) });
 }
 
-// The next account on this browser must inherit neither an org it can't read nor an address this one began a reset for.
+// The next account on this browser must inherit neither an org it can't read, an address this one began a reset for, nor a provider flow it began.
 function forgetThisAccount(): void {
   clearLocalSession();
   setActiveOrgId(null);
   forgetResets();
+  forgetProviderCallback();
 }
 
 /** Ends this browser's session after its account is deleted, without the sign-in redirect. */
@@ -355,8 +367,8 @@ export interface LocalAuthStatus {
   enabled: boolean;
   /** True only while the instance has zero users — the first-run window. */
   awaiting_bootstrap: boolean;
-  /** This instance offers single sign-on through its own identity provider. */
-  oidc: boolean;
+  /** The providers this instance offers, in the order its sign-in screen shows them. */
+  providers: SignInProvider[];
   /** This instance sends email, so an invite is emailed to the person it names and a sign-up through one confirms its address with an emailed code. */
   email_delivery: boolean;
   /** A forgotten password can be reset by a code emailed to the account: passwords are on and the instance sends mail. */
@@ -488,69 +500,97 @@ function persistGrant<G extends SessionGrant>(grant: G): G {
   return grant;
 }
 
-// ─── Single sign-on (OIDC) ───
+// ─── Sign-in providers: Google, GitHub and single sign-on ───
 // The browser only carries the provider's answer back; the service holds the state, nonce and verifier.
 
-export interface OidcFlowStart {
+export interface ProviderFlowStart {
   authorize_url: string;
   state: string;
 }
 
 /** The provider's answer at the callback, plus the binding only the tab that started the flow holds. */
-export interface OidcAnswer {
+export interface ProviderAnswer {
   code: string;
   state: string;
   binding: string;
   iss?: string;
 }
 
-export async function startOidcSignIn(bindingHash: string, inviteToken?: string): Promise<OidcFlowStart> {
-  return request(
-    "/auth/oidc/start",
-    {
-      method: "POST",
-      body: JSON.stringify({ binding_hash: bindingHash, ...(inviteToken ? { invite_token: inviteToken } : {}) }),
-    },
-    { redirectOn401: false },
-  );
-}
+const providerPath = (provider: SignInProvider, path: string) => `/auth/${provider}/${path}`;
 
-/** Finish signing in. Persists the session on success. */
-export async function completeOidcSignIn(answer: OidcAnswer): Promise<LocalSessionGrant> {
-  return persistGrant(
-    await request<LocalSessionGrant>(
-      "/auth/oidc/complete",
-      { method: "POST", body: JSON.stringify(answer) },
-      { redirectOn401: false },
-    ),
-  );
-}
-
-/** Connect single sign-on to the signed-in account; its current password when it has one. */
-export async function startOidcLink(bindingHash: string, currentPassword?: string): Promise<OidcFlowStart> {
+export async function startProviderSignIn(
+  provider: SignInProvider,
+  bindingHash: string,
+  options: { inviteToken?: string; chooseAccount?: boolean } = {},
+): Promise<ProviderFlowStart> {
   return request(
-    "/auth/oidc/link/start",
+    providerPath(provider, "start"),
     {
       method: "POST",
       body: JSON.stringify({
         binding_hash: bindingHash,
-        ...(currentPassword ? { current_password: currentPassword } : {}),
+        ...(options.inviteToken ? { invite_token: options.inviteToken } : {}),
+        ...(options.chooseAccount ? { choose_account: true } : {}),
       }),
     },
     { redirectOn401: false },
   );
 }
 
-export async function completeOidcLink(answer: OidcAnswer): Promise<{ connected: true; email: string | null }> {
+/** Finish signing in. Persists the session on success. */
+export async function completeProviderSignIn(
+  provider: SignInProvider,
+  answer: ProviderAnswer,
+): Promise<LocalSessionGrant> {
+  return persistGrant(
+    await request<LocalSessionGrant>(
+      providerPath(provider, "complete"),
+      { method: "POST", body: JSON.stringify(answer) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+/** Give up on a sign-in whose answer never reached this tab: the service ends the session it opened, unless it is `keepSessionId`, the one this browser holds, and opens none if it is still signing in. */
+export async function abandonProviderSignIn(
+  provider: SignInProvider,
+  flow: { state: string; binding: string; keepSessionId: string | null },
+): Promise<void> {
+  await request(
+    providerPath(provider, "abandon"),
+    {
+      method: "POST",
+      body: JSON.stringify({
+        state: flow.state,
+        binding: flow.binding,
+        ...(flow.keepSessionId ? { keep_session_id: flow.keepSessionId } : {}),
+      }),
+    },
+    { redirectOn401: false },
+  );
+}
+
+/** Connect a provider to the signed-in account; it needs a confirmation within 10 minutes (403 `reauth_required`). */
+export async function startProviderLink(provider: SignInProvider, bindingHash: string): Promise<ProviderFlowStart> {
   return request(
-    "/auth/oidc/link/complete",
+    providerPath(provider, "link/start"),
+    { method: "POST", body: JSON.stringify({ binding_hash: bindingHash }) },
+    { redirectOn401: false },
+  );
+}
+
+export async function completeProviderLink(provider: SignInProvider, answer: ProviderAnswer): Promise<ProviderLink> {
+  return request(
+    providerPath(provider, "link/complete"),
     { method: "POST", body: JSON.stringify(answer) },
     { redirectOn401: false },
   );
 }
 
-export async function unlinkOidc(): Promise<void> {
-  await request("/auth/oidc/link", { method: "DELETE" });
+/** Disconnect a provider and tell every list of sessions the ones it opened ended; 403 `reauth_required` until it's confirmed it's you, 409 while it is the last way in. */
+export async function unlinkProvider(provider: SignInProvider): Promise<void> {
+  await request(providerPath(provider, "link"), { method: "DELETE" });
+  announceSessionsChanged();
 }
 
 // ─── Sessions: confirming it's you, and where you're signed in ───
@@ -566,18 +606,18 @@ export async function reverifyPassword(password: string): Promise<void> {
   );
 }
 
-export async function startOidcReverify(bindingHash: string): Promise<OidcFlowStart> {
-  return request("/auth/oidc/reverify/start", {
+export async function startProviderReverify(provider: SignInProvider, bindingHash: string): Promise<ProviderFlowStart> {
+  return request(providerPath(provider, "reverify/start"), {
     method: "POST",
     body: JSON.stringify({ binding_hash: bindingHash }),
   });
 }
 
-/** Finish confirming it's you through single sign-on. Persists the renewed session. */
-export async function completeOidcReverify(answer: OidcAnswer): Promise<void> {
+/** Finish confirming it's you through a provider. Persists the renewed session. */
+export async function completeProviderReverify(provider: SignInProvider, answer: ProviderAnswer): Promise<void> {
   persistGrant(
     await request<SessionGrant>(
-      "/auth/oidc/reverify/complete",
+      providerPath(provider, "reverify/complete"),
       { method: "POST", body: JSON.stringify(answer) },
       { redirectOn401: false },
     ),

@@ -41,6 +41,7 @@ describe('sign-in links to the terms and privacy policy (e2e, isolated DB)', () 
       enabled: true,
       awaiting_bootstrap: true,
       oidc: false,
+      providers: [],
       email_delivery: false,
       password_reset: false,
       terms_url: 'https://example.com/legal/terms',

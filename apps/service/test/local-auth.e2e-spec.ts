@@ -51,6 +51,7 @@ describe('local email + password auth (e2e, isolated DB)', () => {
       enabled: true,
       awaiting_bootstrap: true,
       oidc: false,
+      providers: [],
       email_delivery: false,
       password_reset: false,
     });

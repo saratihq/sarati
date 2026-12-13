@@ -7,6 +7,8 @@ import { Client } from 'pg';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const M054 = readFileSync(join(__dirname, '..', 'db', 'migrations', '054_auth_sessions.sql'), 'utf8');
+// 058 widens the reasons a session ends for, so an upgrade through 054 matches a fresh database once 058 runs after it.
+const M058 = readFileSync(join(__dirname, '..', 'db', 'migrations', '058_sign_in_providers.sql'), 'utf8');
 
 const COLUMNS = `SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns
                   WHERE table_name = 'auth_sessions' OR (table_name, column_name) = ('oidc_login_states', 'session_id')
@@ -49,6 +51,7 @@ describe('migration 054: a table of sessions, and single sign-on states a re-ver
   it('builds what a fresh database has, keeps a flow under way, and run again changes nothing', async () => {
     await upgraded.query(M054);
     await upgraded.query(M054);
+    await upgraded.query(M058);
 
     expect((await upgraded.query(COLUMNS)).rows).toEqual((await fresh.query(COLUMNS)).rows);
     expect((await upgraded.query(COLUMNS)).rows).toHaveLength(17);

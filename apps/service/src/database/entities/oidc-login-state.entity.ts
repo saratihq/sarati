@@ -1,9 +1,11 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
 
+import type { SignInProviderId } from '../../config/sign-in-providers';
+
 /** What a sign-in flow is for: entering an account, connecting an identity to the signed-in one, or confirming it is still its holder. */
 export type OidcFlowPurpose = 'sign_in' | 'link' | 'reverify';
 
-/** One browser sign-in between its start and its completion; single-use, and keyed by a hash so a database read cannot finish it. */
+/** One browser sign-in from its start until 10 minutes after it was spent; single-use, and keyed by a hash so a database read cannot finish it. */
 @Entity('oidc_login_states')
 export class OidcLoginStateEntity {
   /** sha256(state), hex. */
@@ -23,6 +25,10 @@ export class OidcLoginStateEntity {
   @Column({ type: 'varchar', length: 16 })
   purpose!: OidcFlowPurpose;
 
+  /** The provider that began the flow; only its own callback may finish it. */
+  @Column({ type: 'varchar', length: 16 })
+  provider!: SignInProviderId;
+
   /** The account a `link` or `reverify` flow is for; null for `sign_in`. */
   @Column({ name: 'user_id', type: 'uuid', nullable: true })
   userId!: string | null;
@@ -38,6 +44,15 @@ export class OidcLoginStateEntity {
   @Column({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 
+  /** When an unspent flow lapses; once spent, the moment it was, so an earlier release reads it as expired. */
   @Column({ name: 'expires_at', type: 'timestamptz' })
   expiresAt!: Date;
+
+  /** When the provider's answer spent it; null until then. */
+  @Column({ name: 'spent_at', type: 'timestamptz', nullable: true })
+  spentAt!: Date | null;
+
+  /** The session a `sign_in` flow opened, which the tab that began it may still end. */
+  @Column({ name: 'opened_session_id', type: 'uuid', nullable: true })
+  openedSessionId!: string | null;
 }

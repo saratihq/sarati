@@ -14,7 +14,9 @@ export type MailPurpose =
   | 'password_reset_code'
   | 'reset_use_provider'
   | 'password_changed'
-  | 'sign_in_paused';
+  | 'sign_in_paused'
+  | 'method_connected'
+  | 'method_disconnected';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

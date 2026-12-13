@@ -129,10 +129,10 @@ describe("ApiKeysSettings", () => {
   });
 
   it("confirms it's you in place when the last sign-in is stale, then creates the key it was asked for", async () => {
-    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: false, email_delivery: false, password_reset: false });
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
-      sign_in: { password: true, sso: null },
+      sign_in: { password: true, providers: {} },
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
     reverifyPassword.mockResolvedValue();
@@ -156,10 +156,10 @@ describe("ApiKeysSettings", () => {
 
   it("tells a sign-in with no Sarati session here to sign in again, never offering a password it could not confirm with", async () => {
     clearLocalSession();
-    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, oidc: true, email_delivery: false, password_reset: false });
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: ["oidc"], email_delivery: false, password_reset: false });
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
-      sign_in: { password: true, sso: { connected: true, email: "me@example.com" } },
+      sign_in: { password: true, providers: { oidc: { connected: true, email: "me@example.com" } } },
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
     render(<ApiKeysSettings />);

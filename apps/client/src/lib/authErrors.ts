@@ -48,6 +48,11 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     body: "Accounts here are made through an invite. Ask an owner for a fresh invite link — an invite works once, for the address it was sent to.",
     action: "none",
   }),
+  invite_email_mismatch: () => ({
+    title: "This invite is for someone else",
+    body: "It was sent to a different email address. Sign in with the account it was sent to, or ask for an invite to yours.",
+    action: "none",
+  }),
   email_invalid: () => ({
     title: "Check your email address",
     body: "Enter an address mail can be delivered to, like name@example.com.",

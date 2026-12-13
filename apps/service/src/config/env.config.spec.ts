@@ -400,9 +400,18 @@ describe('env config', () => {
 
     it('is on with all three set, keeps the issuer verbatim, trailing slash included', () => {
       const cfg = validateEnv({ ...SSO, OIDC_ISSUER: ' https://login.example.com/ ' });
-      expect(cfg.oidcSignInEnabled).toBe(true);
+      expect(cfg.signInProviders).toEqual([
+        {
+          id: 'oidc',
+          issuerKey: 'https://login.example.com/',
+          clientId: 'sarati',
+          clientSecret: 'client-secret-value',
+          endpoint: 'https://login.example.com/',
+          apiUrl: '',
+        },
+      ]);
       expect(cfg.oidcIssuer).toBe('https://login.example.com/');
-      expect(validateEnv({}).oidcSignInEnabled).toBe(false);
+      expect(validateEnv({}).signInProviders).toEqual([]);
     });
 
     it('refuses a client id or secret without the other two, naming what is missing and never the secret', () => {
@@ -441,7 +450,7 @@ describe('env config', () => {
 
     it('needs FRONTEND_URL to be a bare origin, since the redirect URI is derived from it', () => {
       expect(() => validateEnv({ ...SSO, FRONTEND_URL: 'https://sarati.example.com/app' })).toThrow(
-        'FRONTEND_URL must be the bare http(s) origin Sarati is reached at, like https://sarati.example.com, but it carries a path — single sign-on derives its redirect URI from it.',
+        "FRONTEND_URL must be the bare http(s) origin Sarati is reached at, like https://sarati.example.com, but it carries a path — every sign-in provider's redirect URI is derived from it.",
       );
       expect(() => validateEnv({ ...SSO, FRONTEND_URL: 'https://sarati.example.com/' })).not.toThrow();
       expect(() => validateEnv({ FRONTEND_URL: 'https://sarati.example.com/app' })).not.toThrow();
@@ -485,7 +494,11 @@ describe('env config', () => {
       warn.mockClear();
 
       validateEnv({ ...prod, OIDC_ISSUER: 'https://accounts.google.com' });
-      expect(warned()).toEqual([expect.stringMatching(/anyone can create an account here/)]);
+      expect(warned()).toEqual([
+        expect.stringMatching(
+          /anyone can create an account here.*or sign in with Google through AUTH_GOOGLE_CLIENT_ID/,
+        ),
+      ]);
       warn.mockClear();
 
       validateEnv({ ...prod, OIDC_ISSUER: 'https://accounts.google.com', OIDC_ALLOWED_DOMAINS: 'acme.com' });
@@ -506,6 +519,130 @@ describe('env config', () => {
       warn.mockClear();
       warnRetiredEnv(SSO);
       expect(warned()).toEqual([]);
+    });
+  });
+
+  describe('sign-in with Google and GitHub', () => {
+    const GOOGLE = { AUTH_GOOGLE_CLIENT_ID: 'google-id', AUTH_GOOGLE_CLIENT_SECRET: 'google-secret-value' };
+    const GITHUB = { AUTH_GITHUB_CLIENT_ID: 'github-id', AUTH_GITHUB_CLIENT_SECRET: 'github-secret-value' };
+    let warned: jest.SpyInstance;
+    beforeEach(() => {
+      warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => warned.mockRestore());
+
+    it('turns each on with its pair, stored under its fixed issuer, beside the OIDC door, and keeps passwords on', () => {
+      const cfg = validateEnv({
+        ...GITHUB,
+        ...GOOGLE,
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+        OIDC_CLIENT_SECRET: 'oidc-secret',
+      });
+      expect(cfg.signInProviders.map((p) => [p.id, p.issuerKey, p.endpoint, p.apiUrl])).toEqual([
+        ['google', 'https://accounts.google.com', 'https://accounts.google.com', ''],
+        ['github', 'https://github.com', 'https://github.com', 'https://api.github.com'],
+        ['oidc', 'https://login.example.com/', 'https://login.example.com/', ''],
+      ]);
+      expect(validateEnv(GOOGLE).localAuthEnabled).toBe(true);
+      expect(validateEnv(GITHUB).signInProviders.map((p) => p.id)).toEqual(['github']);
+    });
+
+    it('refuses half a pair, naming the missing variable and never a value', () => {
+      expect(() => validateEnv({ AUTH_GOOGLE_CLIENT_ID: 'google-id' })).toThrow(
+        'AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET are set together or not at all — AUTH_GOOGLE_CLIENT_SECRET is missing',
+      );
+      expect(() => validateEnv({ AUTH_GITHUB_CLIENT_SECRET: 'github-secret-value' })).toThrow(
+        /AUTH_GITHUB_CLIENT_ID is missing$/,
+      );
+      expect(() => validateEnv({ AUTH_GITHUB_CLIENT_SECRET: 'github-secret-value' })).not.toThrow(
+        /github-secret-value/,
+      );
+      expect(() => validateEnv({ ...GOOGLE, AUTH_GOOGLE_CLIENT_SECRET: 'two words' })).toThrow(
+        'AUTH_GOOGLE_CLIENT_SECRET must not contain spaces, line breaks or other control characters',
+      );
+    });
+
+    it('refuses Google twice, and Clerk beside either', () => {
+      for (const issuer of ['https://accounts.google.com', 'https://accounts.google.com/']) {
+        expect(() =>
+          validateEnv({ ...GOOGLE, OIDC_ISSUER: issuer, OIDC_CLIENT_ID: 'x', OIDC_CLIENT_SECRET: 'y' }),
+        ).toThrow(/^Google is configured twice — OIDC_ISSUER is Google and AUTH_GOOGLE_CLIENT_ID is set/);
+      }
+      expect(() =>
+        validateEnv({
+          ...GITHUB,
+          OIDC_ISSUER: 'https://accounts.google.com',
+          OIDC_CLIENT_ID: 'x',
+          OIDC_CLIENT_SECRET: 'y',
+        }),
+      ).not.toThrow();
+      expect(() => validateEnv({ ...GITHUB, CLERK_ISSUER: 'https://clerk.example.com' })).toThrow(
+        "Configure one external sign-in: Clerk or Sarati's own — CLERK_ISSUER and AUTH_GITHUB_CLIENT_ID are both set.",
+      );
+    });
+
+    it('reads the test seams only as bare http(s) bases, and in production only to a stand-in on this machine', () => {
+      const seams = {
+        ...GOOGLE,
+        ...GITHUB,
+        AUTH_GOOGLE_ISSUER: 'http://127.0.0.1:9001/',
+        AUTH_GITHUB_URL: 'http://127.0.0.1:9002',
+        AUTH_GITHUB_API_URL: 'http://127.0.0.1:9002/api',
+      };
+      expect(validateEnv(seams).signInProviders.map((p) => [p.issuerKey, p.endpoint, p.apiUrl])).toEqual([
+        ['https://accounts.google.com', 'http://127.0.0.1:9001', ''],
+        ['https://github.com', 'http://127.0.0.1:9002', 'http://127.0.0.1:9002/api'],
+      ]);
+      expect(() => validateEnv({ ...seams, AUTH_GITHUB_API_URL: 'http://127.0.0.1:9002/?k=v' })).toThrow(
+        /AUTH_GITHUB_API_URL .* must not carry a query string or fragment/,
+      );
+      const prod = { ...PROD, ...seams, FRONTEND_URL: 'https://sarati.example.com' };
+      expect(() => validateEnv(prod)).not.toThrow();
+      for (const [name, url, reached] of [
+        ['AUTH_GOOGLE_ISSUER', 'https://accounts.example.com', 'accounts.google.com'],
+        ['AUTH_GITHUB_URL', 'https://ghe.corp.example', 'github.com'],
+        ['AUTH_GITHUB_API_URL', 'https://ghe.corp.example/api/v3', 'api.github.com'],
+        ['AUTH_GITHUB_URL', 'http://github.internal', 'github.com'],
+      ] as const) {
+        const refused = (): unknown => validateEnv({ ...prod, [name]: url });
+        expect(refused).toThrow(
+          `${name} is for testing against a stand-in on this machine, so production refuses it anywhere else — unset it to reach ${reached} itself.`,
+        );
+        expect(refused).not.toThrow(url);
+        expect(() => validateEnv({ ...seams, [name]: url })).not.toThrow();
+      }
+      expect(() => validateEnv({ ...prod, FRONTEND_URL: 'http://sarati.example.com' })).toThrow(
+        /^FRONTEND_URL must be https in production/,
+      );
+    });
+
+    it('needs FRONTEND_URL to be a bare origin whichever provider is on', () => {
+      expect(() => validateEnv({ ...GITHUB, FRONTEND_URL: 'https://sarati.example.com/app' })).toThrow(
+        /but it carries a path — every sign-in provider's redirect URI is derived from it\.$/,
+      );
+    });
+
+    it('warns that a Google or GitHub app connection is not sign-in, only while that sign-in is unset', () => {
+      const said = (): string[] =>
+        warned.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('OAUTH_'));
+      validateEnv({ OAUTH_GOOGLE_CLIENT_ID: 'app-id', ...GITHUB });
+      expect(said()).toEqual([
+        'OAUTH_GOOGLE_CLIENT_ID configures Google app connections, not sign-in — sign-in with Google reads AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET.',
+      ]);
+      warned.mockClear();
+      validateEnv({ OAUTH_GITHUB_CLIENT_ID: 'app-id', ...GOOGLE });
+      expect(said()).toEqual([
+        'OAUTH_GITHUB_CLIENT_ID configures GitHub app connections, not sign-in — sign-in with GitHub reads AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET.',
+      ]);
+      warned.mockClear();
+      validateEnv({
+        OAUTH_GOOGLE_CLIENT_ID: 'app-id',
+        OAUTH_GITHUB_CLIENT_ID: 'app-id',
+        ...GOOGLE,
+        ...GITHUB,
+      });
+      expect(said()).toEqual([]);
     });
   });
 
