@@ -15,7 +15,8 @@ export function PageHeader({
 }) {
   return (
     <header
-      className="py-3.5 px-8 flex items-center gap-3 sticky top-0 z-50"
+      data-page-header
+      className="h-[var(--orchestr-page-header-height)] px-8 flex items-center gap-3 sticky top-0 z-50"
       style={{
         borderBottom: "1px solid var(--orchestr-line)",
         background: "var(--orchestr-surface-overlay)",

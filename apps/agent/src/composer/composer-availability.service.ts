@@ -11,7 +11,7 @@ import {
 /** One actionable sentence per reason — surfaced verbatim by the client. */
 export const DISABLED_MESSAGE = {
   anthropic_api_key_missing:
-    "The AI composer needs an Anthropic API key. Add one under Settings → Platform keys — your own, or your organization's if you are working in one; it takes effect immediately.",
+    "The AI composer needs an Anthropic API key. Add one under Provider keys in Settings — on Keys for your own, or on your organization's page if you are working in one; it takes effect immediately.",
   caller_auth_unconfigured:
     'The AI composer is not configured on this instance. Set SECRET_KEY to the same value the workflow service uses — it both authenticates composer callers and is how the composer reads the Anthropic key stored in Settings — and CLERK_ISSUER as well for a Clerk deployment. Then restart to enable it.',
   rate_limited: 'Too many requests from your address — try again in a minute.',

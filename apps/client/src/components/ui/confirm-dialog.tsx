@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
+import { useDialogKeys } from "@/lib/useDialogKeys";
 import { Button } from "./button";
 
 interface ConfirmDialogProps {
@@ -25,7 +26,7 @@ interface ConfirmDialogProps {
   confirmIcon?: ReactNode;
   /** Label for the cancel CTA (e.g. "Keep editing"). Defaults to "Cancel". */
   cancelLabel?: string;
-  /** Solid-danger confirm CTA. Implied when nameEcho is set. */
+  /** Solid-danger confirm CTA, else brand blue. Implied when nameEcho is set. */
   destructive?: boolean;
   /** Holds the confirm CTA off, e.g. while what it sends is still being typed or sent. */
   confirmDisabled?: boolean;
@@ -36,7 +37,7 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
-/** THE confirm dialog: blur backdrop, Escape/backdrop cancel, optional type-the-name gate that Enter submits. */
+/** THE confirm dialog: blur backdrop, Escape/backdrop cancel, Tab kept inside, optional type-the-name gate that Enter submits. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   // Body is a separate component so its state mounts fresh on every open.
   if (!props.open) return null;
@@ -64,32 +65,7 @@ function ConfirmDialogBody({
   const dialogRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onCancel();
-        return;
-      }
-      // Trap Tab within the dialog so focus can't reach the controls behind the backdrop.
-      if (e.key !== "Tab" || !dialogRef.current) return;
-      const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-      );
-      if (focusables.length === 0) return;
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      const active = document.activeElement;
-      if (e.shiftKey && (active === first || active === dialogRef.current)) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && active === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
+  useDialogKeys(dialogRef, onCancel);
 
   // Read as it first renders, before a field inside autofocuses itself.
   const [opener] = useState(() => document.activeElement as HTMLElement | null);
@@ -186,7 +162,7 @@ function ConfirmDialogBody({
           </Button>
           <Button
             ref={confirmRef}
-            variant={isDestructive ? "destructiveSolid" : "default"}
+            variant={isDestructive ? "destructiveSolid" : "ai"}
             size="sm"
             disabled={confirmBlocked}
             onClick={confirm}

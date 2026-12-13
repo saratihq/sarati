@@ -193,7 +193,7 @@ export function agentModelStep(
   // The platform Anthropic key is the composer's and is deliberately not consulted, so a Claude refusal says so.
   const composer =
     provider === 'claude'
-      ? '. The Anthropic key in Settings → Platform keys powers the AI composer only, not agent steps'
+      ? '. The Anthropic provider key in Settings powers the AI composer only, not agent steps'
       : '';
   return {
     name,

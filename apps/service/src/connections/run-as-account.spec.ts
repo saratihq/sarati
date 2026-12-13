@@ -481,7 +481,7 @@ describe('the steps of a document that run as an account', () => {
       kind: 'refused',
       reason: 'none',
       message:
-        'Step "think step" has no Claude account to run as — connect one under Integrations → "Use your own credentials" → Claude. The Anthropic key in Settings → Platform keys powers the AI composer only, not agent steps',
+        'Step "think step" has no Claude account to run as — connect one under Integrations → "Use your own credentials" → Claude. The Anthropic provider key in Settings powers the AI composer only, not agent steps',
     });
   });
 

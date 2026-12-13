@@ -131,8 +131,9 @@ one supervisor in the single container.
 | `agent` | The AI composer. Idle until you give it a key. |
 | `db` | Postgres 16. |
 
-The AI composer is off in a workspace until it has an Anthropic key, added in **Settings → Platform
-keys** (by an owner or admin in an organization) — inside the running app, not in `.env`.
+The AI composer is off in a workspace until it has an Anthropic key, added under **Provider keys** in
+Settings — **Settings → Keys** for your own, the organization's page for an organization's (by an
+owner or admin) — inside the running app, not in `.env`.
 Everything else works without it.
 
 ## What it talks to

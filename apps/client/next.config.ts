@@ -4,6 +4,17 @@ const nextConfig: NextConfig = {
   // Self-contained server output for container/Railway deploys (smaller runtime,
   // no need to ship node_modules). `next start` continues to work locally.
   output: "standalone",
+  // A Delete account that confirmed it's you comes back to where Delete account now lives.
+  async redirects() {
+    return [
+      {
+        source: "/settings",
+        has: [{ type: "query", key: "delete", value: "1" }],
+        destination: "/settings/security",
+        permanent: false,
+      },
+    ];
+  },
   // A sign-in callback URL carries the provider's one-time code.
   async headers() {
     return [

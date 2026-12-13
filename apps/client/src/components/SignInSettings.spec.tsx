@@ -128,7 +128,7 @@ describe("SignInSettings", () => {
     render(<SignInSettings />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Connect GitHub" }));
-    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "link", returnTo: "/settings" });
+    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "link", returnTo: "/settings/security" });
     expect(screen.queryByLabelText(/password/i)).toBeNull();
   });
 
@@ -143,7 +143,7 @@ describe("SignInSettings", () => {
     await userEvent.type(within(dialog).getByLabelText("Password"), "correct horse battery");
     await userEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
     expect(reverifyPassword).toHaveBeenCalledWith("correct horse battery");
-    await waitFor(() => expect(beginFlow).toHaveBeenLastCalledWith("google", { purpose: "link", returnTo: "/settings" }));
+    await waitFor(() => expect(beginFlow).toHaveBeenLastCalledWith("google", { purpose: "link", returnTo: "/settings/security" }));
   });
 
   it("says beside the row why a connect couldn't start", async () => {
@@ -168,7 +168,7 @@ describe("SignInSettings", () => {
     await waitFor(() => expect(viaGoogle).toHaveFocus());
     expect(viaGoogle.querySelector("svg path[fill='#4285F4']")).not.toBeNull();
     await userEvent.click(viaGoogle);
-    expect(beginFlow).toHaveBeenLastCalledWith("google", { purpose: "reverify", returnTo: "/settings" });
+    expect(beginFlow).toHaveBeenLastCalledWith("google", { purpose: "reverify", returnTo: "/settings/security" });
   });
 
   it("shows who it is connected as, and disconnects after a confirm", async () => {

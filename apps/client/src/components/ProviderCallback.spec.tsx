@@ -156,10 +156,10 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
   });
 
   it("finishes a connect flow on the link route, never as a sign-in", async () => {
-    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings" }));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings/security" }));
     render(<ProviderCallback provider="oidc" />);
 
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/security"));
     expect(completeLink).toHaveBeenCalledWith("oidc", { code: "c-1", state: "st-1", binding: "bind-1" });
     expect(completeSignIn).not.toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith(
@@ -169,10 +169,10 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
   });
 
   it("finishes confirming it's you on the reverify route and goes back to what was waiting on it", async () => {
-    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings?delete=1" }));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings/security?delete=1" }));
     render(<ProviderCallback provider="oidc" />);
 
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings?delete=1"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/security?delete=1"));
     expect(completeReverify).toHaveBeenCalledWith("oidc", { code: "c-1", state: "st-1", binding: "bind-1" });
     expect(completeSignIn).not.toHaveBeenCalled();
     expect(completeLink).not.toHaveBeenCalled();
@@ -182,16 +182,30 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
     ["oidc_identity_mismatch", /someone other than the account connected to Sarati/],
     ["oidc_reauthentication_required", /refused/],
     ["oidc_state_invalid", /expired, was already used/],
-  ])("sends a failed confirmation (%s) back to Settings, never to a sign-in", async (code, body) => {
+  ])("sends a failed confirmation (%s) back to the Settings page it started on, never to a sign-in", async (code, body) => {
     completeReverify.mockRejectedValue(new api.ApiError("refused", 403, code));
-    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings" }));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings/keys" }));
     render(<ProviderCallback provider="oidc" />);
 
     expect(await screen.findByRole("heading", { name: "Couldn't confirm it's you" })).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(body);
     await userEvent.click(screen.getByRole("button", { name: "Back to Settings" }));
-    expect(router.replace).toHaveBeenCalledWith("/settings");
+    expect(router.replace).toHaveBeenCalledWith("/settings/keys");
     expect(beginFlow).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["/settings/security?delete=1", "/settings/security"],
+    ["/settings?delete=1", "/settings/security"],
+    ["/settings", "/settings/security"],
+    ["https://elsewhere.example/settings/keys", "/settings/security"],
+  ])("goes back from a failed confirmation that started at %s to %s, never resuming what it was for", async (returnTo, back) => {
+    completeReverify.mockRejectedValue(new api.ApiError("refused", 403, "oidc_identity_mismatch"));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: returnTo }));
+    render(<ProviderCallback provider="oidc" />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Back to Settings" }));
+    expect(router.replace).toHaveBeenCalledWith(back);
   });
 });
 
@@ -320,9 +334,9 @@ describe("ProviderCallback: the service refused", () => {
     arrive("?code=c-1&state=st-1", signIn());
     render(<ProviderCallback provider="oidc" />);
 
-    expect(await screen.findByText(/If it has none, ask an operator to connect single sign-on to it/)).toBeInTheDocument();
+    expect(await screen.findByText(/then connect single sign-on in Settings → Security\. If it has none, ask an operator/)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Sign in with password" }));
-    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fsettings");
+    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fsettings%2Fsecurity");
   });
 
   it("brings an invitee who signs in with their password back to the invite", async () => {
@@ -348,12 +362,12 @@ describe("ProviderCallback: the service refused", () => {
     "sends a failed connect (%s) back to Settings",
     async (code) => {
       completeLink.mockRejectedValue(new api.ApiError("That identity already signs in to another account.", 409, code));
-      arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings" }));
+      arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings/security" }));
       render(<ProviderCallback provider="oidc" />);
 
       expect(await screen.findByRole("heading", { name: "Single sign-on wasn't connected" })).toBeInTheDocument();
       await userEvent.click(screen.getByRole("button", { name: "Back to Settings" }));
-      expect(router.replace).toHaveBeenCalledWith("/settings");
+      expect(router.replace).toHaveBeenCalledWith("/settings/security");
       expect(beginFlow).not.toHaveBeenCalled();
     },
   );
@@ -391,7 +405,7 @@ describe("ProviderCallback: Google and GitHub", () => {
       "Sign in with your password or Google, then connect GitHub to sign in with it next time.",
     );
     await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fsettings");
+    expect(router.replace).toHaveBeenCalledWith("/login?redirect_url=%2Fsettings%2Fsecurity");
     expect(window.sessionStorage.getItem("sarati:connect-offer")).toBe("github");
   });
 
@@ -942,17 +956,17 @@ describe("ProviderCallback: a provider disconnected while signing in", () => {
 describe("ProviderCallback: a connect that finished", () => {
   it("forgets the offer to connect that provider, and only that one", async () => {
     window.sessionStorage.setItem("sarati:connect-offer", "oidc");
-    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings" }));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings/security" }));
     render(<ProviderCallback provider="oidc" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/security"));
     expect(window.sessionStorage.getItem("sarati:connect-offer")).toBeNull();
 
     cleanup();
     router.replace.mockReset();
     window.sessionStorage.setItem("sarati:connect-offer", "google");
-    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings" }));
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "link", return_to: "/settings/security" }));
     render(<ProviderCallback provider="oidc" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings"));
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/security"));
     expect(window.sessionStorage.getItem("sarati:connect-offer")).toBe("google");
   });
 });

@@ -8,7 +8,7 @@ every request.
 
 ## Mint one
 
-Settings → **API keys**. A key acts as you until it is revoked, so if you last signed in more than
+**Settings → Keys → API keys**. A key acts as you until it is revoked, so if you last signed in more than
 10 minutes ago, Sarati asks you to [confirm it's you](/operate/users/#confirming-its-you) first. Over
 the API it takes a signed-in session's token, never another key:
 
@@ -22,7 +22,7 @@ curl -X POST http://localhost:8080/api/api-keys \
 A session last confirmed more than 10 minutes ago is refused with `403` and `reauth_required`. It
 confirms first with `POST /api/auth/session/reverify` and `{"password": "…"}`, then mints with the
 token that answer returns, since a token from before the confirmation still counts as unconfirmed.
-An account without a password confirms through single sign-on, in Settings.
+An account without a password confirms through the provider it signs in with, in Settings.
 
 The plaintext key comes back **once**, prefixed `ork_`. It is never shown again — store it when you
 create it or mint a new one.
@@ -42,7 +42,7 @@ scope strings.
 | Call published workflows | `workflow:invoke` |
 | See connected accounts | `connection:read` |
 | Manage connected accounts | `connection:write` |
-| Manage your platform keys (Composio, Anthropic) | `org:manage` |
+| Manage your provider keys (Composio, Anthropic) | `org:manage` |
 
 <img class="shot shot-dark" src="/shots/api-keys-dark.webp" alt="The API keys panel: name, scope checkboxes, and existing keys showing only their prefix." />
 <img class="shot shot-light" src="/shots/api-keys-light.webp" alt="The API keys panel: name, scope checkboxes, and existing keys showing only their prefix." />
@@ -90,7 +90,7 @@ organization and accepting an invite into one:
 ```
 
 `GET /api/orgs` with a key lists only its workspace. So on a key, `org:manage` changes only your own
-keys under **Settings → Platform keys**. Work in a team organization signed in.
+keys under **Settings → Keys → Provider keys**. Work in a team organization signed in.
 
 An earlier version could leave a key with no workspace, reaching every one its owner belonged to.
 Upgrading to v0.2.27 gives each such key its owner's personal workspace —

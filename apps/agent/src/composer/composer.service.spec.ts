@@ -398,7 +398,7 @@ describe('ComposerService.stream', () => {
     const events = await collect(service.stream({ message: 'x' }, never, NO_CALLER));
     expect(events.map((e) => e.event)).toEqual(['session', 'error', 'done']);
     expect((events[1]!.data as { message: string }).message).toMatch(
-      /Anthropic rejected the API key.*Settings → Platform keys/,
+      /Anthropic rejected the API key.*under Provider keys in Settings/,
     );
   });
 

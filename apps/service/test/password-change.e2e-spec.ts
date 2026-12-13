@@ -64,7 +64,7 @@ async function bootApp(databaseUrl: string, env: Record<string, string>): Promis
   return app;
 }
 
-/** Settings → Password changes the signed-in account's password, or gives it a first one, ending every other session it has (constitution rows 20 and 30). */
+/** Settings → Security → Password changes the signed-in account's password, or gives it a first one, ending every other session it has (constitution rows 20 and 30). */
 describe('changing or adding a password (e2e, isolated DB)', () => {
   let databaseUrl = '';
   let db: Client;

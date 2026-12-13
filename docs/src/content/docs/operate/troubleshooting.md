@@ -389,9 +389,9 @@ Without an Anthropic key the composer is absent, not broken: **New workflow** op
 the editor has no Composer panel. An empty dashboard says which of the two reasons it is.
 
 **"AI composer needs an Anthropic API key — add one under Settings"** — the workspace you are in has
-no key. In an organization an owner or admin adds one in **Settings → Platform keys**; in your
-personal workspace you add your own there. It takes effect immediately; reload any other tab that
-was already open.
+no key. In an organization an owner or admin adds one under **Provider keys** on its page in Settings; in your
+personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
+other tab that was already open.
 
 **"AI composer isn't configured on this instance — see docs"** — the agent container is missing the
 shared secret, so it can neither verify your session nor read the stored key. `docker compose` passes
@@ -406,7 +406,7 @@ docker compose exec agent printenv SECRET_KEY
 When Anthropic refuses a message, the composer says which refusal it was.
 
 **"Anthropic rejected the API key saved for the composer."** — the key is mistyped, revoked or
-expired. Replace it in **Settings → Platform keys**; the new one takes effect straight away.
+expired. Replace it under **Provider keys** in Settings; the new one takes effect straight away.
 
 **"The Anthropic account behind the composer's API key is out of credit."** — add credit to that
 account, or replace the key.
@@ -428,8 +428,8 @@ own: [Behind another proxy](/operate/configuration/#behind-another-proxy) says w
 **"The AI composer needs an Anthropic API key. …"** while a key is saved — the agent could not read
 the key from the workflow service as the message started: the service was down, restarting, too slow
 or answered with an error. Check that it is up and read its log and the agent's
-([Reading the logs](#reading-the-logs)), then send the message again. With no key saved, add one in
-**Settings → Platform keys**.
+([Reading the logs](#reading-the-logs)), then send the message again. With no key saved, add one
+under **Provider keys** in Settings.
 
 Anything else reads **"The composer hit a problem — please try again."**, and the reason is in
 [the logs](#reading-the-logs).
@@ -513,7 +513,7 @@ The monthly limit of 500 app actions per person on this instance is used up for 
 This instance connects apps through
 [its own Composio account](/operate/configuration/#one-composio-account-for-the-whole-instance), and
 the person whose one-click account the step runs as has used every app action it allows them this
-calendar month. Nothing was sent. **Settings → Platform keys** shows how many are used and when the
+calendar month. Nothing was sent. **Provider keys** in Settings shows how many are used and when the
 count starts again. Until then, connect the app with your own credentials if it offers that, or ask
 the operator to raise `INSTANCE_COMPOSIO_MONTHLY_ACTIONS_PER_PERSON`. A step under an environment
 counts against the owner of the slot's account, so a teammate's limit can stop it too. For the same
@@ -581,7 +581,7 @@ slot holds only once an owner assigns it there.
 ## An AI Agent step says it has no Claude account
 
 ```json
-{"detail":"Step \"Agent\" has no Claude account to run as — connect one under Integrations → \"Use your own credentials\" → Claude. The Anthropic key in Settings → Platform keys powers the AI composer only, not agent steps"}
+{"detail":"Step \"Agent\" has no Claude account to run as — connect one under Integrations → \"Use your own credentials\" → Claude. The Anthropic provider key in Settings powers the AI composer only, not agent steps"}
 ```
 
 The two Anthropic credentials are separate on purpose: the Settings key builds workflows, a
@@ -762,7 +762,7 @@ account cannot be made:
 ## Single sign-on: "You already have an account"
 
 Another account already holds that email, confirmed, and an email never connects anyone to it. If
-it has a password, sign in with it and connect single sign-on in **Settings → Profile**. If it has
+it has a password, sign in with it and connect single sign-on in **Settings → Security**. If it has
 none — an account made through Clerk, or by the retired token sign-in — or password sign-in is off,
 an operator connects it from the server with `sarati-link-sso` — see
 [Connecting accounts from the server](/operate/users/#connecting-accounts-from-the-server).
@@ -811,7 +811,7 @@ invite to an address it has.
 ## Google or GitHub: "You already have an account"
 
 Another account holds the address Google or GitHub confirmed, and an address never connects anyone
-to it. The page names how that account signs in: sign in that way, and **Settings → Profile** offers
+to it. The page names how that account signs in: sign in that way, and **Settings → Security** offers
 to connect Google or GitHub. With no way in left — its only provider since removed from `.env` —
 **Forgot password?** emails it a code to set a password, or, without email, an operator sets one
 with `sarati-set-password`.
@@ -834,7 +834,7 @@ means it could not be reached, or that `AUTH_GITHUB_CLIENT_SECRET` is not the OA
 
 ## An invite says it couldn't be emailed
 
-The invite is made either way, and **Settings → Organization** shows its link to share. The service
+The invite is made either way, and **Settings → Organization → Members** shows its link to share. The service
 log says why it wasn't sent, naming the invite by its id:
 
 - **`Could not email invite <id>: MailUnavailable: Email could not be sent: the mail server refused SMTP_USERNAME and SMTP_PASSWORD (535 5.7.8)`**:

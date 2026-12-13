@@ -3,19 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import * as api from "@/api/client";
 import type { OrgSummary } from "@/api/client";
-import { Button } from "@/components/ui/button";
-import { toast } from "@/lib/toast";
-import { activeOrgOf, orgLabel, useOrgs } from "@/store/useOrgs";
+import { openIn, takeSwitchNote, type SwitchNote } from "@/lib/workspaceSwitch";
+import { useOrgs } from "@/store/useOrgs";
 import { SaratiLoader } from "./SaratiLogo";
+import { WorkspaceSwitchStuck } from "./WorkspaceSwitchStuck";
 
-const SWITCH_NOTE_KEY = "sarati:workspace-switch";
-
-interface SwitchNote {
-  workflowId: string;
-  orgId: string;
-}
-
-async function workflowWorkspace(workflowId: string): Promise<{ org: OrgSummary; active: boolean } | null> {
+async function workflowWorkspace(workflowId: string): Promise<OrgSummary | null> {
   await useOrgs.getState().fetchOrgs();
   if (!useOrgs.getState().loaded) return null;
   let orgId: string | null | undefined;
@@ -31,27 +24,7 @@ async function workflowWorkspace(workflowId: string): Promise<{ org: OrgSummary;
     await useOrgs.getState().fetchOrgs({ force: true });
     org = find();
   }
-  if (!org) return null;
-  return { org, active: activeOrgOf(useOrgs.getState())?.id === org.id };
-}
-
-function takeSwitchNote(): Partial<SwitchNote> | null {
-  try {
-    const raw = window.sessionStorage.getItem(SWITCH_NOTE_KEY);
-    window.sessionStorage.removeItem(SWITCH_NOTE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function leaveSwitchNote(note: SwitchNote): boolean {
-  try {
-    window.sessionStorage.setItem(SWITCH_NOTE_KEY, JSON.stringify(note));
-    return true;
-  } catch {
-    return false;
-  }
+  return org ?? null;
 }
 
 /** Holds a workflow's pages until it knows the workflow's workspace, switching to it when it is another of yours; opens them unswitched when it can't tell. */
@@ -70,24 +43,11 @@ export default function WorkflowWorkspaceGate({
     if (taken.current?.workflowId !== workflowId) taken.current = { workflowId, note: takeSwitchNote() };
     const { note } = taken.current;
     let live = true;
-    void workflowWorkspace(workflowId).then((entry) => {
+    void workflowWorkspace(workflowId).then((org) => {
       if (!live) return;
-      const open = () => setDecision({ workflowId, stuckOn: null });
-      if (!entry) return open();
-      const noted = note?.workflowId === workflowId && note.orgId === entry.org.id;
-      if (entry.active) {
-        if (noted) toast.info(`Switched to ${orgLabel(entry.org)}`);
-        return open();
-      }
-      const stuck = () => setDecision({ workflowId, stuckOn: entry.org });
-      // The note is the loop guard: a reload that comes back still in the other workspace stops here.
-      if (noted || !leaveSwitchNote({ workflowId, orgId: entry.org.id })) return stuck();
-      try {
-        useOrgs.getState().switchOrg(entry.org.id, { stay: true });
-      } catch {
-        takeSwitchNote();
-        stuck();
-      }
+      const outcome = org ? openIn(org, `workflow:${workflowId}`, note) : "open";
+      if (outcome === "open") setDecision({ workflowId, stuckOn: null });
+      else if (outcome === "stuck") setDecision({ workflowId, stuckOn: org });
     });
     return () => {
       live = false;
@@ -107,15 +67,7 @@ export default function WorkflowWorkspaceGate({
         className="min-h-screen flex flex-col items-center justify-center gap-3 px-4 text-center"
         style={{ background: "var(--orchestr-surface)" }}
       >
-        <h1 className="text-[15px] font-semibold m-0" style={{ color: "var(--orchestr-ink)" }}>
-          {`Couldn't switch to ${orgLabel(decision.stuckOn)}`}
-        </h1>
-        <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-          This workflow belongs to that workspace.
-        </p>
-        <Button variant="secondary" size="sm" className="mt-1" onClick={() => window.location.reload()}>
-          Try again
-        </Button>
+        <WorkspaceSwitchStuck org={decision.stuckOn} why="This workflow belongs to that workspace." />
       </div>
     );
   }

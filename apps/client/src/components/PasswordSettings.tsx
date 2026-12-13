@@ -7,16 +7,18 @@ import * as api from "@/api/client";
 import { AuthAlert } from "@/components/LocalAuthForm";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
+import { useFormPrimary } from "@/components/ui/primary-action";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { ROW_PADDING, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
 import { readLocalSession } from "@/lib/localSession";
 import { offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
 
-const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const ERROR_ID = "password-settings-error";
-const RESET_HREF = resetHrefFor("/settings");
+const RESET_HREF = resetHrefFor(SETTINGS_PAGE.security);
 
 interface Loaded {
   /** The address the account holds, offered to a reset. */
@@ -26,18 +28,6 @@ interface Loaded {
   followsProvider: boolean;
   /** Whether a forgotten password can be reset by an emailed code. */
   resettable: boolean;
-}
-
-function SkeletonRow() {
-  return (
-    <div role="status" aria-label="Loading your password" className="rounded-lg p-5 mt-2 flex items-center gap-4" style={ROW_STYLE}>
-      <div className="w-10 h-10 rounded-lg shrink-0 animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      <div className="flex-1 flex flex-col gap-2">
-        <div className="h-3 w-24 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-        <div className="h-2.5 w-52 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      </div>
-    </div>
-  );
 }
 
 /** The field a refusal is about, if it is about one. */
@@ -50,7 +40,7 @@ function RowHeader(props: Omit<ComponentProps<typeof SettingsRowHeader>, "icon" 
   return <SettingsRowHeader icon={<LockKeyhole size={16} />} label="Password" {...props} />;
 }
 
-/** Profile → Password: change the account's password with the current one, or add a first one after confirming it's you, read again at each new `version`. Hidden where passwords are off or the session isn't Sarati's. */
+/** Security → Password: change the account's password with the current one, or add a first one after confirming it's you, read again at each new `version`. Hidden where passwords are off or the session isn't Sarati's. */
 export default function PasswordSettings({ version = 0, onChanged }: { version?: number; onChanged?: () => void }) {
   // null until it is known whether this account has a password; undefined when the row is hidden.
   const [loaded, setLoaded] = useState<Loaded | null | undefined>(null);
@@ -64,6 +54,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
   const openButton = useRef<HTMLButtonElement>(null);
   const refocusOpen = useRef(false);
   const focusNext = useRef<string | null>(null);
+  const commit = useFormPrimary(open);
 
   const load = useCallback(async () => {
     setLoadFailed(false);
@@ -106,7 +97,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
 
   if (loadFailed) {
     return (
-      <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
+      <div className={ROW_PADDING}>
         <RowHeader detail="Couldn't load your password settings" failed>
           <Button variant="secondary" size="sm" onClick={() => void load()}>
             Retry
@@ -116,10 +107,10 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
     );
   }
   if (loaded === undefined) return null;
-  if (loaded === null) return <SkeletonRow />;
+  if (loaded === null) return <SettingsSkeletonRow label="Loading your password" />;
   if (loaded.followsProvider) {
     return (
-      <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
+      <div className={ROW_PADDING}>
         <RowHeader detail="You sign in through your organization's identity provider, so there's no password to set here" />
       </div>
     );
@@ -163,7 +154,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
   const offerReset = () => offerResetEmail(email);
 
   return (
-    <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
+    <div className={ROW_PADDING}>
       <RowHeader
         detail={hasPassword ? "You can sign in with your email and password" : "Not set — add one to also sign in with your email"}
       >
@@ -175,7 +166,15 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
       </RowHeader>
 
       {open && (
-        <form onSubmit={(e) => void save(e)} className="mt-4 flex flex-col gap-3" aria-busy={busy || undefined}>
+        <form
+          onSubmit={(e) => void save(e)}
+          onFocus={commit.onFocus}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !busy) close();
+          }}
+          className="mt-4 flex flex-col gap-3"
+          aria-busy={busy || undefined}
+        >
           {hasPassword && (
             <PasswordField
               id="current-password"
@@ -216,7 +215,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
             <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" variant="secondary" size="sm" disabled={Boolean(blocker) || busy}>
+            <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(blocker) || busy}>
               {busy ? "Saving..." : hasPassword ? "Change password" : "Set password"}
             </Button>
           </div>
@@ -231,7 +230,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
       <ReverifyDialog
         open={confirming}
         why="Setting a password needs you to confirm it's you."
-        returnTo="/settings"
+        returnTo={SETTINGS_PAGE.security}
         onConfirmed={() => {
           setConfirming(false);
           void save();

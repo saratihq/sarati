@@ -8,11 +8,11 @@ import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { ROW_PADDING, SettingsList, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { beginProviderFlow, useLeavingState } from "@/lib/providerFlow";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { dropConnectOffer, PROVIDER_NAME, PROVIDER_TITLE, readConnectOffer } from "@/lib/signInProviders";
 import { toast } from "@/lib/toast";
-
-const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 
 type Provider = api.SignInProvider;
 
@@ -33,20 +33,16 @@ function lastWayIn(loaded: Loaded, provider: Provider): string | null {
     : "It's your only way in, so connect another one before disconnecting it.";
 }
 
-function SkeletonRow() {
-  return (
-    <div role="status" aria-label="Loading how you sign in" className="rounded-lg p-5 mt-2 flex items-center gap-4" style={ROW_STYLE}>
-      <div className="w-10 h-10 rounded-lg shrink-0 animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      <div className="flex-1 flex flex-col gap-2">
-        <div className="h-3 w-28 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-        <div className="h-2.5 w-48 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      </div>
-    </div>
-  );
-}
-
-/** Profile → Sign-in methods: connect each provider the instance offers, or disconnect it — never the last way in — read again at each new `version`; `onChanged` hears of each connect or disconnect. */
-export default function SignInSettings({ version = 0, onChanged }: { version?: number; onChanged?: () => void }) {
+/** Security → How you sign in: `children` (the password row), then each provider the instance offers to connect or disconnect — never the last way in — read again at each new `version`; `onChanged` hears of each connect or disconnect. */
+export default function SignInSettings({
+  version = 0,
+  onChanged,
+  children,
+}: {
+  version?: number;
+  onChanged?: () => void;
+  children?: React.ReactNode;
+}) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [offered, setOffered] = useState<boolean | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -76,38 +72,46 @@ export default function SignInSettings({ version = 0, onChanged }: { version?: n
     setOffer(null);
   };
 
-  if (offered === false) return null;
-  if (loadFailed) {
-    return (
-      <div className="rounded-lg p-5 mt-2" style={ROW_STYLE}>
-        <SettingsRowHeader icon={<KeyRound size={16} />} label="Sign-in methods" detail="Couldn't load your sign-in methods" failed>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
-            Retry
-          </Button>
-        </SettingsRowHeader>
-      </div>
-    );
-  }
-  if (!loaded) return <SkeletonRow />;
-  const offering = offer && loaded.providers.includes(offer) && !isConnected(loaded, offer) ? offer : null;
+  if (offered === false && !children) return null;
+  const offering = loaded && offer && loaded.providers.includes(offer) && !isConnected(loaded, offer) ? offer : null;
+
+  const methods = () => {
+    if (loadFailed) {
+      return (
+        <div className={ROW_PADDING}>
+          <SettingsRowHeader icon={<KeyRound size={16} />} label="Sign-in methods" detail="Couldn't load your sign-in methods" failed>
+            <Button variant="secondary" size="sm" onClick={() => void load()}>
+              Retry
+            </Button>
+          </SettingsRowHeader>
+        </div>
+      );
+    }
+    if (offered === false) return null;
+    if (!loaded) return <SettingsSkeletonRow label="Loading how you sign in" />;
+    return loaded.providers.map((provider) => (
+      <MethodRow
+        key={provider}
+        provider={provider}
+        link={loaded.signIn.providers[provider] ?? { connected: false, email: null }}
+        lastWayIn={lastWayIn(loaded, provider)}
+        onChanged={() => {
+          if (provider === offer) dismissOffer();
+          void load();
+          onChanged?.();
+        }}
+      />
+    ));
+  };
 
   return (
-    <div className="mt-2 flex flex-col gap-2">
+    <>
       {offering && <ConnectBanner provider={offering} onDismiss={dismissOffer} />}
-      {loaded.providers.map((provider) => (
-        <MethodRow
-          key={provider}
-          provider={provider}
-          link={loaded.signIn.providers[provider] ?? { connected: false, email: null }}
-          lastWayIn={lastWayIn(loaded, provider)}
-          onChanged={() => {
-            if (provider === offer) dismissOffer();
-            void load();
-            onChanged?.();
-          }}
-        />
-      ))}
-    </div>
+      <SettingsList data-sign-in-methods="" className="empty:hidden">
+        {children}
+        {methods()}
+      </SettingsList>
+    </>
   );
 }
 
@@ -117,7 +121,7 @@ function ConnectBanner({ provider, onDismiss }: { provider: Provider; onDismiss:
     <div
       role="region"
       aria-label={`Connect ${PROVIDER_TITLE[provider]}`}
-      className="rounded-lg p-4 flex items-center gap-3"
+      className="rounded-lg p-4 mb-3 flex items-center gap-3"
       style={{ background: "var(--orchestr-ai-tint)", border: "1px solid var(--orchestr-line)" }}
     >
       <ProviderMark provider={provider} />
@@ -151,7 +155,7 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
     setError(null);
     setLeaving(true);
     try {
-      await beginProviderFlow(provider, { purpose: "link", returnTo: "/settings" });
+      await beginProviderFlow(provider, { purpose: "link", returnTo: SETTINGS_PAGE.security });
     } catch (err) {
       setLeaving(false);
       if (err instanceof api.ApiError && err.code === "reauth_required") return setReverifying("connect");
@@ -179,7 +183,7 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
   };
 
   return (
-    <div className="rounded-lg p-5" style={ROW_STYLE}>
+    <div className={ROW_PADDING}>
       <SettingsRowHeader
         icon={<ProviderMark provider={provider} className="size-5 text-[var(--orchestr-ink)]" />}
         label={title}
@@ -239,7 +243,7 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
       <ReverifyDialog
         open={reverifying !== null}
         why={reverifying === "connect" ? `Connecting ${title} needs you to confirm it's you.` : `Disconnecting ${title} needs you to confirm it's you.`}
-        returnTo="/settings"
+        returnTo={SETTINGS_PAGE.security}
         onConfirmed={afterReverify}
         onCancel={() => setReverifying(null)}
       />

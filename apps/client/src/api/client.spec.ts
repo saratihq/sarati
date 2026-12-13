@@ -135,6 +135,19 @@ describe("request: URL building and headers", () => {
     await request("/x");
     expect(headersOf(personal)["X-Org-Id"]).toBeUndefined();
   });
+
+  it("sends in the workspace a caller names instead of the active one", async () => {
+    setActiveOrgId("org_42");
+    const own = mockFetch(jsonResponse(200, {}));
+    await request("/x", undefined, { workspace: null });
+    expect(headersOf(own)["X-Org-Id"]).toBeUndefined();
+
+    setActiveOrgId(null);
+    const named = mockFetch(jsonResponse(200, {}));
+    await request("/x", undefined, { workspace: "org_7" });
+    expect(headersOf(named)["X-Org-Id"]).toBe("org_7");
+    expect(getActiveOrgId()).toBeNull();
+  });
 });
 
 describe("sendRunEvent", () => {
@@ -461,6 +474,27 @@ describe("signOut", () => {
 describe("request: a lapsed access token", () => {
   afterEach(() => {
     document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
+  });
+
+  it("is renewed for a request sent in another workspace, which stays in that workspace", async () => {
+    setActiveOrgId("org_active");
+    const stale = sessionToken({ sub: "u1", exp: inTenMinutes() });
+    const fresh = sessionToken({ sub: "u1", exp: inTenMinutes() + 1 });
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${stale}; Path=/`;
+    const answers = [
+      jsonResponse(401, { detail: "Token expired", code: "token_expired" }),
+      jsonResponse(200, { token: fresh, expires_at: "x", session_expires_at: new Date(Date.now() + 86_400_000).toISOString() }),
+      jsonResponse(200, { ok: true }),
+    ];
+    const fetchMock = vi.fn((_url: string, _init?: RequestInit) => Promise.resolve(answers.shift()!));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(request("/platform-keys", undefined, { workspace: null })).resolves.toEqual({ ok: true });
+    const sent = (call: number) => fetchMock.mock.calls[call][1]?.headers as Record<string, string>;
+    expect(sent(0)["X-Org-Id"]).toBeUndefined();
+    expect(sent(2)).toMatchObject({ Authorization: `Bearer ${fresh}` });
+    expect(sent(2)["X-Org-Id"]).toBeUndefined();
+    expect(navigatedTo).toEqual([]);
   });
 
   it("is renewed once through the refresh cookie and the request sent again with the new one", async () => {

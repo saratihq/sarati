@@ -81,6 +81,9 @@ describe("LocalAuthGate: Google and GitHub", () => {
     offer({ enabled: true, providers: ["google", "github"] });
     render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
     expect(screen.getByRole("heading", { name: "This instance is invite-only" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Ask an owner to invite you — they can send you a join link from their organization's page in Settings."),
+    ).toBeInTheDocument();
   });
 
   it("lets the first account be made with Google, and says everyone after joins by invite", () => {

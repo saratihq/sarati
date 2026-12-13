@@ -6,9 +6,13 @@ import * as api from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
+import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { SettingsCard, SettingsSection } from "@/components/ui/settings-section";
+import { keepInView } from "@/lib/keepInView";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { ReverifyDialog } from "./ReverifyDialog";
 
-const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const MUTED = { color: "var(--orchestr-ink-subtle)" } as const;
 
 type Stage =
@@ -43,11 +47,12 @@ function resumeAsked(): boolean {
   return true;
 }
 
-/** Settings → Delete account: shows what deletion erases and what stops it, confirms it's you in place and asks for the typed email, then signs out to the after page. */
+/** Security → Danger zone: shows what deletion erases and what stops it, confirms it's you in place and asks for the typed email, then signs out to the after page. */
 export default function DeleteAccountSettings() {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const opener = useRef<HTMLButtonElement>(null);
-  const section = useRef<HTMLElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const { retrying, run } = useRetryHandBack(stage.kind !== "failed", () => card.current);
 
   const load = useCallback(async () => {
     try {
@@ -67,7 +72,8 @@ export default function DeleteAccountSettings() {
 
   useEffect(() => {
     if (!resumeAsked()) return;
-    section.current?.scrollIntoView?.({ block: "start" });
+    // Never stopped here: React's development re-run would end it, and it ends at the person's first scroll, key or click.
+    keepInView("delete-account");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a resume after signing in shows the check it starts
     void check();
   }, [check]);
@@ -82,48 +88,41 @@ export default function DeleteAccountSettings() {
       if (e instanceof api.ApiError && e.code === "reauth_required") {
         setStage({ kind: "reauth" });
       } else if (e instanceof api.ApiError && e.code === "account_deletion_blocked") {
-        await check();
+        // Its confirm closed as the deletion was sent, handing focus to Delete account.
+        await run(check, opener.current);
       } else {
         setStage({ kind: "failed", message: e instanceof Error ? e.message : "Couldn't delete your account" });
       }
     }
   };
 
-  const busy = stage.kind === "checking" || stage.kind === "deleting";
+  const checking = stage.kind === "checking" || retrying;
+  const busy = checking || stage.kind === "deleting";
 
   return (
-    <section ref={section} className="mb-10" aria-labelledby="delete-account-heading">
-      <h2
-        id="delete-account-heading"
-        className="text-xs text-[var(--orchestr-ink-muted)] font-semibold uppercase tracking-wider mb-4"
-      >
-        Delete account
-      </h2>
-      <div className="rounded-lg p-5" style={ROW_STYLE}>
-        <div className="flex items-center gap-4">
-          <div
-            className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-            style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
+    <SettingsSection id="delete-account" title="Danger zone" danger>
+      <SettingsCard danger ref={card}>
+        <SettingsRowHeader
+          danger
+          icon={<UserX size={16} />}
+          label="Delete my account"
+          detail="Erases your personal workspace, any organization you're the only member of, and every connection and key you hold. In organizations you share, what you made stays, shown as Deleted user."
+        >
+          <Button
+            ref={opener}
+            variant="destructive"
+            size="sm"
+            aria-disabled={busy || undefined}
+            className="aria-disabled:opacity-50 aria-disabled:cursor-wait"
+            onClick={() => !busy && void run(check)}
           >
-            <UserX size={16} />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-medium m-0" style={{ color: "var(--orchestr-ink)" }}>
-              Delete my account
-            </p>
-            <p className="text-xs mt-0.5 m-0" style={MUTED}>
-              Erases your workflows, runs, connections and keys. What you made in shared workspaces stays, shown as
-              Deleted user.
-            </p>
-          </div>
-          <Button ref={opener} variant="destructive" size="sm" disabled={busy} onClick={() => void check()}>
-            {stage.kind === "checking" ? "Checking..." : stage.kind === "deleting" ? "Deleting..." : "Delete account"}
+            {checking ? "Checking..." : stage.kind === "deleting" ? "Deleting..." : "Delete account"}
           </Button>
-        </div>
+        </SettingsRowHeader>
 
         {stage.kind === "failed" && (
           <div className="mt-3">
-            <InlineError message={stage.message} onRetry={() => void check()} />
+            <InlineError message={stage.message} retrying={retrying} onRetry={() => void run(load)} />
           </div>
         )}
 
@@ -138,18 +137,25 @@ export default function DeleteAccountSettings() {
               ))}
             </ul>
             <div className="flex justify-end mt-3">
-              <Button variant="ghost" size="sm" onClick={() => setStage({ kind: "idle" })}>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setStage({ kind: "idle" });
+                  opener.current?.focus();
+                }}
+              >
                 Dismiss
               </Button>
             </div>
           </div>
         )}
-      </div>
+      </SettingsCard>
 
       <ReverifyDialog
         open={stage.kind === "reauth"}
         why="Deleting your account needs you to confirm it's you."
-        returnTo={`/settings?${RESUME}=1`}
+        returnTo={`${SETTINGS_PAGE.security}?${RESUME}=1`}
         onConfirmed={() => void check()}
         onCancel={() => setStage({ kind: "idle" })}
         returnFocusTo={() => opener.current}
@@ -189,6 +195,6 @@ export default function DeleteAccountSettings() {
           </div>
         )}
       </ConfirmDialog>
-    </section>
+    </SettingsSection>
   );
 }

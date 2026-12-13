@@ -1,0 +1,211 @@
+import { useRef } from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { create } from "zustand";
+import { RetryLink } from "@/components/ui/retry-link";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
+
+const useLoaded = create<{ ready: boolean }>(() => ({ ready: false }));
+const loadFromElsewhere = () => useLoaded.setState({ ready: true });
+const failures: unknown[] = [];
+const pressed = vi.fn();
+
+beforeEach(() => {
+  useLoaded.setState({ ready: false });
+  failures.splice(0);
+  pressed.mockClear();
+});
+
+function Section({ ask, handTo = "list" }: { ask: () => Promise<boolean>; handTo?: "list" | "its button" }) {
+  const ready = useLoaded((s) => s.ready);
+  const list = useRef<HTMLDivElement>(null);
+  const action = useRef<HTMLButtonElement>(null);
+  const { retrying, run } = useRetryHandBack(ready, () => (handTo === "list" ? list.current : action.current));
+  const load = async () => useLoaded.setState({ ready: await ask() });
+  return (
+    <>
+      {!ready && (
+        <RetryLink retrying={retrying} onRetry={() => void run(load).catch((e: unknown) => failures.push(e))} className="" />
+      )}
+      <div ref={list} data-testid="list">
+        <button ref={action} type="button" onClick={pressed}>
+          Revoke
+        </button>
+      </div>
+      <button type="button">Elsewhere</button>
+    </>
+  );
+}
+
+function Checker({ ask }: { ask: () => Promise<boolean> }) {
+  const ready = useLoaded((s) => s.ready);
+  const card = useRef<HTMLDivElement>(null);
+  const { retrying, run } = useRetryHandBack(ready, () => card.current);
+  const load = async () => useLoaded.setState({ ready: await ask() });
+  return (
+    <div ref={card} data-testid="card">
+      <button type="button" aria-disabled={retrying || undefined} onClick={() => !retrying && void run(load)}>
+        Check
+      </button>
+    </div>
+  );
+}
+
+function AfterAwait() {
+  const card = useRef<HTMLDivElement>(null);
+  const { run } = useRetryHandBack(true, () => card.current);
+  const later = async () => {
+    await Promise.resolve();
+    await run(() => Promise.resolve());
+  };
+  return (
+    <div ref={card} data-testid="card">
+      <button type="button" onClick={() => void later()}>
+        Delete
+      </button>
+    </div>
+  );
+}
+
+function asked() {
+  const answers: PromiseWithResolvers<boolean>[] = [];
+  const ask = () => {
+    const answer = Promise.withResolvers<boolean>();
+    answers.push(answer);
+    return answer.promise;
+  };
+  return { ask, answer: (ready: boolean) => act(async () => answers.shift()!.resolve(ready)) };
+}
+
+const list = () => screen.getByTestId("list");
+const revoke = () => screen.getByRole("button", { name: "Revoke" });
+
+describe("useRetryHandBack", () => {
+  it("keeps focus on Retry while it loads and when that fails, and hands it to its place once the page is ready, where Enter does nothing and Tab goes on in", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(<Section ask={ask} />);
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await answer(false);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await answer(true);
+    await user.keyboard("{Enter}{Enter} ");
+    expect(pressed).not.toHaveBeenCalled();
+    expect(list()).toHaveFocus();
+    expect(list()).toHaveAttribute("tabindex", "-1");
+
+    await user.tab();
+    expect(revoke()).toHaveFocus();
+    expect(list()).not.toHaveAttribute("tabindex");
+    await user.click(list());
+    expect(document.body).toHaveFocus();
+  });
+
+  it("never hands focus to a control, so a repeated Enter can't press it", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(<Section ask={ask} handTo="its button" />);
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    await answer(true);
+    await user.keyboard("{Enter}");
+    expect(pressed).not.toHaveBeenCalled();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("hands focus to its place when the control that ran the load still holds it, so another Enter can't run it again", async () => {
+    const { ask, answer } = asked();
+    const asks = vi.fn(ask);
+    const user = userEvent.setup();
+    render(<Checker ask={asks} />);
+    const check = screen.getByRole("button", { name: "Check" });
+
+    check.focus();
+    await user.keyboard("{Enter}");
+    await answer(false);
+    expect(check).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await answer(true);
+    await user.keyboard("{Enter}");
+    expect(asks).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("card")).toHaveFocus();
+    expect(screen.getByTestId("card")).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("hands focus back when a load run after an await settles before it ever shows as running, the page ready throughout", async () => {
+    const user = userEvent.setup();
+    render(<AfterAwait />);
+
+    screen.getByRole("button", { name: "Delete" }).focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByTestId("card")).toHaveFocus());
+  });
+
+  it("leaves focus where you moved it while Retry loaded", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(<Section ask={ask} />);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(screen.getByRole("button", { name: "Elsewhere" }));
+    await answer(true);
+
+    expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+  });
+
+  it("leaves focus on the page when a Retry fails after you clicked away, never handing it to a place that isn't ready", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(<Section ask={ask} />);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await user.click(document.body);
+    await answer(false);
+
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("after a Retry that failed, leaves focus alone when the page gets ready from elsewhere", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(<Section ask={ask} />);
+
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await answer(false);
+    screen.getByRole("button", { name: "Retry" }).blur();
+    act(() => loadFromElsewhere());
+
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("never takes focus when the page gets ready without a Retry", () => {
+    render(<Section ask={() => Promise.resolve(true)} />);
+
+    act(() => loadFromElsewhere());
+
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
+  it("stops retrying when the load throws, handing the error to the caller, so Retry can be used again", async () => {
+    const down = new Error("down");
+    const user = userEvent.setup();
+    render(<Section ask={() => Promise.reject(down)} />);
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("button", { name: "Retry" })).toHaveFocus();
+    expect(failures).toEqual([down]);
+  });
+});

@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import SettingsPage from "@/components/SettingsPage";
+import SecuritySettingsPage from "@/components/SecuritySettingsPage";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
@@ -15,17 +15,17 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listSessions: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock("./ApiKeysSettings", () => ({ default: () => null }));
 vi.mock("./DeleteAccountSettings", () => ({ default: () => null }));
-vi.mock("./PlatformKeysSettings", () => ({ default: () => null }));
 vi.mock("./SignInSettings", () => ({
-  default: ({ version, onChanged }: { version?: number; onChanged?: () => void }) => (
-    <button type="button" onClick={onChanged}>
-      Provider rows read at {version}
-    </button>
+  default: ({ version, onChanged, children }: { version?: number; onChanged?: () => void; children?: React.ReactNode }) => (
+    <>
+      {children}
+      <button type="button" onClick={onChanged}>
+        Provider rows read at {version}
+      </button>
+    </>
   ),
 }));
-vi.mock("./ThemePicker", () => ({ ThemePicker: () => null }));
 
 const listSessions = vi.mocked(api.listSessions);
 
@@ -65,11 +65,11 @@ afterEach(() => {
   clearLocalSession();
 });
 
-describe("SettingsPage: a password change and where you're signed in", () => {
+describe("SecuritySettingsPage: a password change and where you're signed in", () => {
   it("drops the devices a password change signed out from the list, without a reload", async () => {
     listSessions.mockResolvedValueOnce([device("s-here", true), device("s-other", false)]).mockResolvedValue([device("s-here", true)]);
     const user = userEvent.setup();
-    render(<SettingsPage />);
+    render(<SecuritySettingsPage />);
     const sessions = await screen.findByRole("region", { name: "Where you're signed in" });
     expect(await within(sessions).findByText("Firefox on Linux")).toBeInTheDocument();
 
@@ -84,7 +84,7 @@ describe("SettingsPage: a password change and where you're signed in", () => {
   });
 });
 
-describe("SettingsPage: the password row and the provider rows agree on the ways in", () => {
+describe("SecuritySettingsPage: the password row and the provider rows agree on the ways in", () => {
   const signsIn = (password: boolean, providers: api.SignInMethods["providers"]) =>
     vi.mocked(api.authMe).mockResolvedValue({ user: { id: "u1", email: "me@example.com", name: "Me" }, sign_in: { password, providers } });
 
@@ -92,7 +92,7 @@ describe("SettingsPage: the password row and the provider rows agree on the ways
     listSessions.mockResolvedValue([device("s-here", true)]);
     signsIn(false, { oidc: { connected: true, email: null }, github: { connected: true, email: null } });
     const user = userEvent.setup();
-    render(<SettingsPage />);
+    render(<SecuritySettingsPage />);
     expect(await screen.findByText(/organization's identity provider, so there's no password to set here/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Provider rows read at 0" })).toBeInTheDocument();
 
@@ -104,5 +104,18 @@ describe("SettingsPage: the password row and the provider rows agree on the ways
 
     expect(vi.mocked(api.changePassword)).toHaveBeenLastCalledWith({ new_password: "a-new-passphrase-nobody-guessed" });
     expect(await screen.findByRole("button", { name: "Provider rows read at 2" })).toBeInTheDocument();
+  });
+});
+
+describe("SecuritySettingsPage: one home for each part of signing in", () => {
+  it("holds how you sign in, where you're signed in and the danger zone, each at its own anchor", async () => {
+    listSessions.mockResolvedValue([device("s-here", true)]);
+    const { container } = render(<SecuritySettingsPage />);
+
+    expect(screen.getByRole("heading", { level: 2, name: "Security" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "How you sign in" })).toHaveAttribute("id", "sign-in");
+    expect(await screen.findByRole("region", { name: "Where you're signed in" })).toHaveAttribute("id", "sessions");
+    expect(within(screen.getByRole("region", { name: "How you sign in" })).getByText("Password")).toBeInTheDocument();
+    expect(container.querySelector("#sign-in #sessions")).toBeNull();
   });
 });

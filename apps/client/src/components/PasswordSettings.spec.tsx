@@ -56,7 +56,7 @@ afterEach(() => {
   clearLocalSession();
 });
 
-describe("PasswordSettings: Settings → Password", () => {
+describe("PasswordSettings: Settings → Security → Password", () => {
   it("changes the password with the current one, says every other device was signed out, and gives focus back", async () => {
     account({ password: true });
     changePassword.mockResolvedValue(undefined);
@@ -166,7 +166,7 @@ describe("PasswordSettings: Settings → Password", () => {
         expect(dialog).toHaveTextContent("We can email you a code to set your password instead");
         await user.click(screen.getByRole("button", { name: "Email me a code" }));
         expect(offeredResetEmail()).toBe("me@example.com");
-        expect(push).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fsettings");
+        expect(push).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fsettings%2Fsecurity");
       } else {
         expect(screen.queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
         expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
@@ -245,7 +245,7 @@ describe("PasswordSettings: Settings → Password", () => {
     const { unmount } = render(<PasswordSettings />);
     await user.click(await screen.findByRole("button", { name: "Change password" }));
     const forgot = screen.getByRole("link", { name: "Forgot password?" });
-    expect(forgot).toHaveAttribute("href", "/forgot-password?redirect_url=%2Fsettings");
+    expect(forgot).toHaveAttribute("href", "/forgot-password?redirect_url=%2Fsettings%2Fsecurity");
     forgot.addEventListener("click", (e) => e.preventDefault());
     await user.click(forgot);
     expect(offeredResetEmail()).toBe("me@example.com");

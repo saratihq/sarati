@@ -30,7 +30,7 @@ export function ThemePicker() {
         border: "1px solid var(--orchestr-line)",
       }}
     >
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div>
           <p className="text-sm font-medium text-[var(--orchestr-ink)]">Theme</p>
           <p className="text-xs mt-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>

@@ -2,7 +2,7 @@ import type { SDKAssistantMessageError } from '@anthropic-ai/claude-agent-sdk';
 
 const GENERIC_ERROR = 'The composer hit a problem — please try again.';
 
-const REPLACE_KEY = 'under Settings → Platform keys — a new key takes effect straight away';
+const REPLACE_KEY = 'under Provider keys in Settings — a new key takes effect straight away';
 const RETRY = 'Wait a minute, then send the message again.';
 
 /** What the person can do about each way the model provider refuses a turn. */

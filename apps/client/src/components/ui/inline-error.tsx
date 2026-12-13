@@ -1,7 +1,9 @@
 "use client";
 
-/** THE inline "this list failed to load" row — keeps a failure from reading as an empty collection. */
-export function InlineError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+import { RetryLink } from "@/components/ui/retry-link";
+
+/** THE inline "this list failed to load" row — keeps a failure from reading as an empty collection; `retrying` keeps its Retry in place while it runs. */
+export function InlineError({ message, onRetry, retrying = false }: { message: string; onRetry?: () => void; retrying?: boolean }) {
   return (
     <div
       role="alert"
@@ -11,15 +13,7 @@ export function InlineError({ message, onRetry }: { message: string; onRetry?: (
       <span className="text-xs" style={{ color: "var(--orchestr-danger)" }}>
         {message}
       </span>
-      {onRetry && (
-        <button
-          onClick={onRetry}
-          className="text-xs bg-transparent border-none cursor-pointer underline shrink-0"
-          style={{ color: "var(--orchestr-ink)" }}
-        >
-          Retry
-        </button>
-      )}
+      {onRetry && <RetryLink retrying={retrying} onRetry={onRetry} className="text-xs shrink-0" />}
     </div>
   );
 }

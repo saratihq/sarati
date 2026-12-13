@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { motion } from "framer-motion";
 import { Building2, Check, Plus } from "lucide-react";
 import { orgLabel, useOrgs } from "@/store/useOrgs";
 import { Button } from "@/components/ui/button";
+import { useDialogKeys } from "@/lib/useDialogKeys";
 
 // Organization affordances for the header user menu. CreateOrgModal lives
 // OUTSIDE the dropdown (state in Layout) so closing the menu doesn't unmount it.
@@ -76,27 +77,32 @@ export function OrgMenuSection({ onCreate }: { onCreate: () => void }) {
   );
 }
 
-export function CreateOrgModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+interface CreateOrgModalProps {
+  open: boolean;
+  onClose: () => void;
+  /** Where focus goes on close, when the control that opened it is gone. Defaults to the element focused at open. */
+  returnFocusTo?: RefObject<HTMLElement | null>;
+}
+
+export function CreateOrgModal({ open, ...body }: CreateOrgModalProps) {
   if (!open) return null;
-  return <CreateOrgModalBody onClose={onClose} />;
+  return <CreateOrgModalBody {...body} />;
 }
 
 // Body split out so the input state mounts fresh on every open.
-function CreateOrgModalBody({ onClose }: { onClose: () => void }) {
+function CreateOrgModalBody({ onClose, returnFocusTo }: Omit<CreateOrgModalProps, "open">) {
   const createAndSwitch = useOrgs((s) => s.createAndSwitch);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
 
-  useEffect(() => {
-    inputRef.current?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const close = () => {
+    (returnFocusTo?.current ?? opener)?.focus();
+    onClose();
+  };
+  useDialogKeys(dialogRef, close);
 
   const submit = async () => {
     const trimmed = name.trim();
@@ -116,9 +122,10 @@ function CreateOrgModalBody({ onClose }: { onClose: () => void }) {
     <div
       className="fixed inset-0 z-[300] flex items-center justify-center"
       style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
-      onClick={onClose}
+      onClick={close}
     >
       <motion.div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label="Create organization"
@@ -143,13 +150,13 @@ function CreateOrgModalBody({ onClose }: { onClose: () => void }) {
           A shared workspace for your team — workflows, branches, and reviews inside it are visible to every member.
         </p>
         <input
-          ref={inputRef}
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") submit();
           }}
           placeholder="Organization name"
+          autoFocus
           className="w-full mt-4 py-2 px-3 rounded-lg text-sm outline-none"
           style={{
             background: "var(--orchestr-accent-tint)",
@@ -163,10 +170,10 @@ function CreateOrgModalBody({ onClose }: { onClose: () => void }) {
           </p>
         )}
         <div className="flex justify-end gap-2 mt-5">
-          <Button variant="secondary" size="sm" onClick={onClose} disabled={busy}>
+          <Button variant="secondary" size="sm" onClick={close} disabled={busy}>
             Cancel
           </Button>
-          <Button size="sm" onClick={submit} disabled={busy || !name.trim()}>
+          <Button variant="ai" size="sm" onClick={submit} disabled={busy || !name.trim()}>
             {busy ? "Creating..." : "Create"}
           </Button>
         </div>

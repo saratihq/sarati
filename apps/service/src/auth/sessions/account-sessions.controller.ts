@@ -20,7 +20,7 @@ import { SessionCookieInterceptor } from './refresh-cookie';
 import { sessionPrincipal } from './session-principal';
 import { type SessionListing, SessionStore } from './session-store';
 
-/** Settings → Where you're signed in: the caller's live sessions, each of which it can end. */
+/** Settings → Security → Where you're signed in: the caller's live sessions, each of which it can end. */
 @Controller('api/account/sessions')
 @UseGuards(AuthGuard)
 @SessionOnly()

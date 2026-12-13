@@ -4,15 +4,17 @@ import { useCallback, useEffect, useState } from "react";
 import { Monitor, Smartphone } from "lucide-react";
 import * as api from "@/api/client";
 import { Button } from "@/components/ui/button";
-import { InlineError } from "@/components/ui/inline-error";
+import { RetryRegion } from "@/components/ui/retry-region";
+import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { ROW_PADDING, SettingsList, SettingsSection, SettingsSkeleton } from "@/components/ui/settings-section";
 import { describeDevice, isMobileDevice } from "@/lib/device";
 import { formatDate, timeAgo } from "@/lib/format";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { issuerTitle } from "@/lib/signInProviders";
 import { useSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
 
-const ROW_STYLE = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const SUBTLE = { color: "var(--orchestr-ink-subtle)" } as const;
 
 /** What waits on confirming it's you. */
@@ -24,24 +26,69 @@ function detailLine(s: api.DeviceSession): string {
   return [how, s.ip, `Signed in ${formatDate(s.created_at)}`, active].filter(Boolean).join(" · ");
 }
 
-function SkeletonRow() {
+function SessionRows({
+  sessions,
+  busy,
+  onSignOut,
+  onSignOutOthers,
+}: {
+  sessions: api.DeviceSession[];
+  busy: string | null;
+  onSignOut: (session: api.DeviceSession) => void;
+  onSignOutOthers: () => void;
+}) {
+  const others = sessions.filter((s) => !s.current).length;
   return (
-    <div
-      role="status"
-      aria-label="Loading where you're signed in"
-      className="rounded-lg p-5 flex items-center gap-4"
-      style={ROW_STYLE}
-    >
-      <div className="w-10 h-10 rounded-lg shrink-0 animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      <div className="flex-1 flex flex-col gap-2">
-        <div className="h-3 w-32 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-        <div className="h-2.5 w-56 rounded animate-pulse" style={{ background: "var(--orchestr-accent-tint)" }} />
-      </div>
-    </div>
+    <>
+      <SettingsList as="ul">
+        {sessions.map((s) => {
+          const Icon = isMobileDevice(s.user_agent) ? Smartphone : Monitor;
+          return (
+            <li key={s.id} className={ROW_PADDING}>
+              <SettingsRowHeader
+                icon={<Icon size={16} />}
+                label={
+                  <>
+                    {describeDevice(s.user_agent)}
+                    {s.current && (
+                      <span className="text-[10px] font-semibold uppercase ml-1" style={SUBTLE}>
+                        {" "}This device
+                      </span>
+                    )}
+                  </>
+                }
+                detail={detailLine(s)}
+              >
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy !== null}
+                  aria-label={s.current ? "Sign out of this device" : `Sign out ${describeDevice(s.user_agent)}`}
+                  onClick={() => onSignOut(s)}
+                >
+                  {busy === s.id ? "Signing out..." : "Sign out"}
+                </Button>
+              </SettingsRowHeader>
+            </li>
+          );
+        })}
+      </SettingsList>
+      {others === 0 ? (
+        <p className="text-xs m-0 mt-3" style={SUBTLE}>
+          You&apos;re signed in only on this device.
+        </p>
+      ) : (
+        <div className="flex justify-end mt-3">
+          <Button variant="secondary" size="sm" disabled={busy !== null} onClick={onSignOutOthers}>
+            {busy === "others" ? "Signing out..." : "Sign out of all other devices"}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }
 
-/** Settings → Where you're signed in: each device signed in to this account, read again at each new `version`; sign one out, or every other. Hidden for a session this instance did not issue. */
+/** Security → Where you're signed in: each device signed in to this account, read again at each new `version`; sign one out, or every other. Hidden for a session this instance did not issue. */
 export default function SessionsSettings({ version = 0 }: { version?: number }) {
   const [sessions, setSessions] = useState<api.DeviceSession[] | null>(null);
   const [hidden, setHidden] = useState(false);
@@ -97,75 +144,21 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
   };
 
   if (hidden) return null;
-  const others = sessions?.filter((s) => !s.current).length ?? 0;
 
   return (
-    <section className="mb-10" aria-labelledby="sessions-heading">
-      <h2
-        id="sessions-heading"
-        className="text-xs text-[var(--orchestr-ink-muted)] font-semibold uppercase tracking-wider mb-4"
-      >
-        Where you&apos;re signed in
-      </h2>
-      {error && <InlineError message={error} onRetry={() => void load()} />}
-      {!error && sessions === null && <SkeletonRow />}
-      {!error && sessions && (
-        <div className="flex flex-col gap-2">
-          <ul className="flex flex-col gap-2 m-0 p-0 list-none">
-            {sessions.map((s) => {
-              const Icon = isMobileDevice(s.user_agent) ? Smartphone : Monitor;
-              return (
-                <li key={s.id} className="rounded-lg p-5 flex items-center gap-4" style={ROW_STYLE}>
-                  <div
-                    className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-                    style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
-                  >
-                    <Icon size={16} />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-medium truncate m-0" style={{ color: "var(--orchestr-ink)" }}>
-                      {describeDevice(s.user_agent)}
-                      {s.current && (
-                        <span className="text-[10px] font-semibold uppercase ml-1" style={SUBTLE}>
-                          {" "}This device
-                        </span>
-                      )}
-                    </p>
-                    <p className="text-xs mt-0.5 m-0 truncate" style={SUBTLE}>
-                      {detailLine(s)}
-                    </p>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={busy !== null}
-                    aria-label={s.current ? "Sign out of this device" : `Sign out ${describeDevice(s.user_agent)}`}
-                    onClick={() => void (s.current ? signOutHere(s) : end({ kind: "one", session: s }))}
-                  >
-                    {busy === s.id ? "Signing out..." : "Sign out"}
-                  </Button>
-                </li>
-              );
-            })}
-          </ul>
-          {others === 0 ? (
-            <p className="text-xs m-0 mt-1" style={SUBTLE}>
-              You&apos;re signed in only on this device.
-            </p>
-          ) : (
-            <div className="flex justify-end mt-1">
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void end({ kind: "others" })}
-              >
-                {busy === "others" ? "Signing out..." : "Sign out of all other devices"}
-              </Button>
-            </div>
-          )}
-        </div>
-      )}
+    <SettingsSection id="sessions" title="Where you're signed in">
+      <RetryRegion error={error} onRetry={load}>
+        {sessions === null ? (
+          <SettingsSkeleton label="Loading where you're signed in" rows={1} />
+        ) : (
+          <SessionRows
+            sessions={sessions}
+            busy={busy}
+            onSignOut={(s) => void (s.current ? signOutHere(s) : end({ kind: "one", session: s }))}
+            onSignOutOthers={() => void end({ kind: "others" })}
+          />
+        )}
+      </RetryRegion>
 
       <ReverifyDialog
         open={waiting !== null}
@@ -174,7 +167,7 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
             ? "Signing another device out needs you to confirm it's you."
             : "Signing every other device out needs you to confirm it's you."
         }
-        returnTo="/settings"
+        returnTo={SETTINGS_PAGE.security}
         onConfirmed={() => {
           const ending = waiting;
           setWaiting(null);
@@ -182,6 +175,6 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
         }}
         onCancel={() => setWaiting(null)}
       />
-    </section>
+    </SettingsSection>
   );
 }
