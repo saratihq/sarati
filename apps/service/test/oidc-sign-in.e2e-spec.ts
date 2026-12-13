@@ -1055,22 +1055,33 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect((await run(['--list'])).out).not.toContain('sub-all-a');
     }, 60_000);
 
-    it('moves an identity a first sign-in gave a new account with --move: the old account then signs in and takes its address, which the new one gives up', async () => {
+    it('moves an identity a first sign-in gave a new account with --move: the new one is signed out wherever it signed in through it, the old account then signs in and takes its address, which the new one gives up', async () => {
       const old = await account('sub-early@oidc.local', 'sub-early');
       const early = await signIn('sub-early');
       expect(early.status).toBe(200);
       const made = early.body.user.id as string;
       expect(made).not.toBe(old);
+      await sessionFor(db, made, SSO_SECRET_KEY);
 
       expect(await run(['sub-early@oidc.local'])).toEqual({
         code: 1,
         out: expect.stringContaining('--move'),
       });
-      expect(await run(['sub-early@oidc.local', '--move'])).toEqual({
-        code: 0,
-        out: expect.stringContaining(`Moved sub-early at ${idp.issuer} from early@example.com`),
-      });
+      const moved = await run(['sub-early@oidc.local', '--move']);
+      expect(moved.code).toBe(0);
+      expect(moved.out).toContain(`Moved sub-early at ${idp.issuer} from early@example.com`);
+      expect(moved.out).toContain('1 session(s) it signed in through single sign-on ended.');
       expect([await subjectsOf(old), await subjectsOf(made)]).toEqual([[{ subject: 'sub-early' }], []]);
+      const meWith = (token: string) => from(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+      expect((await meWith(early.body.token as string)).status).toBe(401);
+      const sessions = await db.query(
+        `SELECT method, idp, revoked_reason FROM auth_sessions WHERE user_id = $1 ORDER BY method`,
+        [made],
+      );
+      expect(sessions.rows).toEqual([
+        { method: 'oidc', idp: idp.issuer, revoked_reason: 'provider_disconnected' },
+        { method: 'password', idp: null, revoked_reason: null },
+      ]);
 
       const back = await signIn('sub-early');
       expect(back.body.user).toMatchObject({ id: old, email: 'early@example.com' });

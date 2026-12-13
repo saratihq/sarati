@@ -6,6 +6,11 @@ export const RESET_KEY = "sarati.password-reset";
 /** Where a sign-in refused for a breached password keeps the reset it was sent. */
 export const BREACHED_RESET_KEY = "sarati.breached-reset";
 
+/** `/forgot-password`, coming back to `returnTo` once the reset signs in. */
+export function resetHrefFor(returnTo: string): string {
+  return returnTo === "/" ? "/forgot-password" : `/forgot-password?redirect_url=${encodeURIComponent(returnTo)}`;
+}
+
 /** Offer `email` to the next `/forgot-password` this tab opens, which takes it once, kept in this tab and never in the address bar; an empty one withdraws any offer. */
 export function offerResetEmail(email: string): void {
   const address = email.trim();

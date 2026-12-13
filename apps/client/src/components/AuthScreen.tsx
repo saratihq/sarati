@@ -10,7 +10,7 @@ import { keepReset, ResetCodeStep, resumableReset, SentTo } from "@/components/P
 import { ProviderButtons } from "@/components/ProviderButtons";
 import { SignUpCodeStep } from "@/components/SignUpCodeStep";
 import { beginProviderFlow } from "@/lib/providerFlow";
-import { BREACHED_RESET_KEY } from "@/lib/resetEmail";
+import { BREACHED_RESET_KEY, resetHrefFor } from "@/lib/resetEmail";
 
 const PENDING_KEY = "sarati.sign-up-code";
 
@@ -45,10 +45,6 @@ function keepSignUp(kept: StoredSignUp | null, inviteToken: string | undefined):
     window.sessionStorage.removeItem(PENDING_KEY);
   }
 }
-
-/** `/forgot-password`, coming back to `returnTo` once the reset signs in. */
-const resetHrefFor = (returnTo: string): string =>
-  returnTo === "/" ? "/forgot-password" : `/forgot-password?redirect_url=${encodeURIComponent(returnTo)}`;
 
 function OrDivider() {
   return (

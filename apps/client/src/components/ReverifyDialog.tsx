@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
@@ -8,38 +9,60 @@ import { ProviderButtons } from "@/components/ProviderButtons";
 import { ProviderMark } from "@/components/ProviderMarks";
 import { readLocalSession } from "@/lib/localSession";
 import { beginProviderFlow } from "@/lib/providerFlow";
+import { offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { continueWith } from "@/lib/signInProviders";
 
 interface ReverifyDialogProps {
   open: boolean;
   /** What is waiting on it, in one sentence. */
   why: string;
-  /** Where a provider round trip comes back to. */
+  /** Where a provider round trip, or an emailed reset, comes back to. */
   returnTo: string;
   onConfirmed: () => void;
   onCancel: () => void;
   /** Where focus goes on close, when the control that opened it is gone. */
   returnFocusTo?: () => HTMLElement | null | undefined;
-  /** Opens a password reset by emailed code, offered when this sign-in can't confirm it's you in place. */
-  onReset?: () => void;
 }
+
+type Otherwise = { via: "sign_in_again" } | { via: "reset"; email: string } | { via: "owner"; ask: string };
 
 /** The ways this account can confirm it's you here. */
 interface Ways {
   password: boolean;
   providers: api.SignInProvider[];
+  /** Where neither confirms it: a Clerk sign-in signs in again; a Sarati one takes an emailed reset, or an owner's help. */
+  otherwise: Otherwise;
 }
 
 type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; ways: Ways };
 
 async function waysToConfirm(): Promise<Ways> {
   // Only a Sarati session confirms in place; a Clerk sign-in is confirmed by signing in again.
-  if (!readLocalSession()) return { password: false, providers: [] };
+  if (!readLocalSession()) return { password: false, providers: [], otherwise: { via: "sign_in_again" } };
   const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
   return {
     password: status.enabled && me.sign_in.password,
     providers: status.providers.filter((provider) => me.sign_in.providers[provider]?.connected),
+    // A Sarati session signed out here may have no way back in, so it is never told to sign in again.
+    otherwise: status.password_reset
+      ? { via: "reset", email: me.user.email }
+      : { via: "owner", ask: ownerAsk(status.enabled, me.sign_in.password) },
   };
+}
+
+const SET_PASSWORD = "set a password for you with sarati-set-password";
+
+function ownerAsk(passwordsOn: boolean, hasPassword: boolean): string {
+  if (passwordsOn) return SET_PASSWORD;
+  return hasPassword ? "turn on password sign-in" : `turn on password sign-in and ${SET_PASSWORD}`;
+}
+
+const CANT_CONFIRM = "This sign-in can't confirm it's you in place.";
+
+function otherwiseCopy(otherwise: Otherwise): string {
+  if (otherwise.via === "sign_in_again") return `${CANT_CONFIRM} Sign out, sign in again, and try within 10 minutes.`;
+  if (otherwise.via === "reset") return `${CANT_CONFIRM} We can email you a code to set your password instead.`;
+  return `${CANT_CONFIRM} Ask an owner of this Sarati to ${otherwise.ask}.`;
 }
 
 function confirmLabelOf(viaProvider: api.SignInProvider | undefined, resets: boolean, busy: boolean): string {
@@ -55,7 +78,8 @@ export function ReverifyDialog(props: ReverifyDialogProps) {
   return <ReverifyBody {...props} />;
 }
 
-function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onReset }: ReverifyDialogProps) {
+function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: ReverifyDialogProps) {
+  const router = useRouter();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -88,7 +112,7 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
     } catch (e) {
       setError(
         e instanceof api.ApiError && e.code === "invalid_credentials"
-          ? "That password isn't right. After too many wrong tries, password checks pause for an hour."
+          ? "That isn't your password, or password checks are paused for an hour after too many wrong tries."
           : e instanceof Error
             ? e.message
             : "Couldn't confirm it's you",
@@ -113,10 +137,14 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
   const [first, ...others] = ways?.providers ?? [];
   const viaProvider = ways?.password ? undefined : first;
   const listed = ways?.password ? ways.providers : others;
-  const neither = ways !== null && !ways.password && first === undefined;
-  const resets = neither && onReset !== undefined;
+  const otherwise = ways !== null && !ways.password && first === undefined ? ways.otherwise : null;
+  const resets = otherwise?.via === "reset";
   const confirm = () => {
-    if (resets) return onReset?.();
+    if (otherwise?.via === "reset") {
+      offerResetEmail(otherwise.email);
+      router.push(resetHrefFor(returnTo));
+      return;
+    }
     void (viaProvider ? withProvider(viaProvider) : withPassword());
   };
 
@@ -127,7 +155,7 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
       message={`${why} Your last sign-in was more than 10 minutes ago.`}
       confirmLabel={confirmLabelOf(viaProvider, resets, busy)}
       confirmIcon={viaProvider && <ProviderMark provider={viaProvider} />}
-      confirmDisabled={busy || ways === null || (neither && !resets) || (ways.password && !password)}
+      confirmDisabled={busy || ways === null || (otherwise !== null && !resets) || (ways.password && !password)}
       onConfirm={confirm}
       onCancel={onCancel}
       returnFocusTo={returnFocusTo}
@@ -182,11 +210,9 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo, onR
             />
           </div>
         )}
-        {neither && (
+        {otherwise && (
           <p className="text-xs m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {resets
-              ? "This sign-in can't confirm it's you in place. We can email you a code to set your password instead, or sign out, sign in again, and try within 10 minutes."
-              : "This sign-in can't confirm it's you in place. Sign out, sign in again, and try within 10 minutes."}
+            {otherwiseCopy(otherwise)}
           </p>
         )}
         {error && (
