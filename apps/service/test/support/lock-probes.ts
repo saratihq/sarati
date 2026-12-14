@@ -106,6 +106,41 @@ export function holdResume(
   };
 }
 
+/** The pids of the backends waiting on a lock (one `behind` holds, if given) in a statement matching `sql`, its text read in a snapshot before the wait and the statement still running in one after; throws if none within `withinMs`. */
+export async function waitingIn(
+  db: Client,
+  sql: RegExp,
+  { behind, withinMs = 5_000 }: { behind?: number; withinMs?: number } = {},
+): Promise<number[]> {
+  const deadline = Date.now() + withinMs;
+  for (;;) {
+    const { rows } = await db.query<{ pid: number; query: string; started: string }>(
+      `SELECT pid, query, query_start::text AS started FROM pg_stat_activity
+        WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'
+          AND ($1::int IS NULL OR $1::int = ANY(pg_blocking_pids(pid)))`,
+      [behind ?? null],
+    );
+    const seen = rows.filter((row) => sql.test(row.query));
+    // A client in a transaction keeps one snapshot until it is cleared.
+    await db.query('SELECT pg_stat_clear_snapshot()');
+    if (seen.length > 0) {
+      const { rows: still } = await db.query<{ pid: number }>(
+        `SELECT a.pid FROM pg_stat_activity a
+           JOIN unnest($1::int[], $2::timestamptz[]) AS seen(pid, started) ON a.pid = seen.pid AND a.query_start = seen.started
+          WHERE a.state = 'active'`,
+        [seen.map((row) => row.pid), seen.map((row) => row.started)],
+      );
+      if (still.length > 0) return still.map((row) => row.pid);
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `nothing waited on a lock in ${String(sql)}${behind === undefined ? '' : ` behind backend ${behind}`}`,
+      );
+    }
+    await pause(25);
+  }
+}
+
 /** Holds on a suite's requests and reads of its database's locks, each read from the app and client when it runs. */
 export interface LockProbes {
   /** Holds each transaction that emits `type`, just before or just after that emit, the nth until `release(n)` or `restore()`. */

@@ -6,7 +6,7 @@ import type request from 'supertest';
 
 import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { type Account, insertAccount, sessionFor } from './support/accounts';
-import { lockProbes, pause } from './support/lock-probes';
+import { lockProbes, pause, waitingIn } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { OidcBrowser } from './support/oidc-browser';
 import { type RealIdp, startRealIdp } from './support/oidc-idp';
@@ -133,20 +133,6 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       user: { id: string; email: string };
       sign_in: { password: boolean; providers: Record<string, { connected: boolean; email: string | null }> };
     };
-
-  /** Resolves once a statement like `sql` waits on a lock. */
-  const waitingAt = async (sql: string): Promise<void> => {
-    for (let i = 0; i < 200; i++) {
-      const { rows } = await db.query(
-        `SELECT 1 FROM pg_stat_activity
-          WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`,
-        [sql],
-      );
-      if (rows.length > 0) return;
-      await pause(25);
-    }
-    throw new Error(`nothing ever waited at ${sql}`);
-  };
 
   async function owner(): Promise<{ id: string; token: string }> {
     const res = await from(app)
@@ -1146,18 +1132,18 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
           if (waitedAt === 'admission') {
             await side.query('SELECT 1 FROM users WHERE id = $1 FOR SHARE', [account.id]);
             settled = [disconnect(door, account)];
-            await waitingAt('%FOR NO KEY UPDATE%');
+            await waitingIn(db, /FOR NO KEY UPDATE/);
             settled.push(signingIn.complete());
-            await waitingAt('%pg_advisory_xact_lock%');
+            await waitingIn(db, /pg_advisory_xact_lock/);
           } else {
             const early = opening ? signingIn.complete() : null;
             if (opening) await opening.arrived;
             await side.query('LOCK TABLE domain_events IN SHARE MODE');
             settled = [disconnect(door, account)];
-            await waitingAt('%INSERT INTO "domain_events"%');
+            await waitingIn(db, /INSERT INTO "domain_events"/);
             opening?.release();
             settled.push(early ?? signingIn.complete());
-            await waitingAt(opening ? '%FOR SHARE' : '%UPDATE "user_identities"%');
+            await waitingIn(db, opening ? /FOR SHARE$/ : /UPDATE "user_identities"/);
           }
         } finally {
           await side.query('COMMIT');
@@ -1192,9 +1178,9 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       try {
         await side.query('LOCK TABLE auth_sessions IN SHARE MODE');
         settled = [signingIn.complete()];
-        await waitingAt('%INSERT INTO auth_sessions%');
+        await waitingIn(db, /INSERT INTO auth_sessions/);
         settled.push(disconnect('github', account));
-        await waitingAt('%FOR NO KEY UPDATE%');
+        await waitingIn(db, /FOR NO KEY UPDATE/);
       } finally {
         await side.query('COMMIT');
       }
@@ -1236,13 +1222,25 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         settled = [signingIn.complete()];
         await opening.arrived;
         await side.query('LOCK TABLE domain_events IN SHARE MODE');
-        settled.push(disconnect('oidc', account));
-        await probes.lockWaiters(1);
-        const waiting = await db.query<{ query: string }>(
-          `SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        const { rows: admitted } = await db.query<{ pid: number }>(
+          `SELECT pid FROM pg_locks
+            WHERE locktype = 'advisory' AND classid = $1 AND objid = 0 AND granted
+              AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+          [ADMISSION_LOCK_SPACE],
         );
-        disconnectWaited = waiting.rows.map((row) =>
-          row.query.includes('pg_advisory_xact_lock') ? 'the admission lock' : row.query,
+        expect(admitted).toHaveLength(1);
+        const admissionWaited = probes.queuedBehind(
+          /^SELECT pg_advisory_xact_lock\(\$1, 0\)$/,
+          (params) => params[0] === ADMISSION_LOCK_SPACE,
+          admitted[0]!.pid,
+        );
+        settled.push(disconnect('oidc', account));
+        const disconnecting = await admissionWaited;
+        const { rows: waiting } = await db.query<{ pid: number }>(
+          `SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+        );
+        disconnectWaited = waiting.map((row) =>
+          row.pid === disconnecting ? 'the admission lock' : `backend ${row.pid}`,
         );
         opening.release();
       } finally {
@@ -1339,7 +1337,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       try {
         await side.query('LOCK TABLE auth_sessions IN SHARE MODE');
         parked = opening.complete();
-        await waitingAt('%INSERT INTO auth_sessions%');
+        await waitingIn(db, /INSERT INTO auth_sessions/);
         await abandon(opening);
       } finally {
         await side.query('COMMIT');
@@ -1355,7 +1353,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         finished = recorded.complete();
         await holding.arrived;
         givenUp = abandon(recorded);
-        await waitingAt('%FROM oidc_login_states%FOR UPDATE');
+        await waitingIn(db, /FROM oidc_login_states.*FOR UPDATE$/s);
       } finally {
         holding.restore();
       }

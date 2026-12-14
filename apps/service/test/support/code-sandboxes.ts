@@ -1,3 +1,6 @@
+import { stop as stopEsbuild } from 'esbuild';
+
 import { stopDefaultCodeRunner } from '../../src/runtime/code-runner';
 
-afterAll(() => stopDefaultCodeRunner());
+// esbuild's first sync transpile starts a worker thread that outlives the suite, holding its realm, until stopped.
+afterAll(() => Promise.all([stopDefaultCodeRunner(), stopEsbuild()]));

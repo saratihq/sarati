@@ -269,9 +269,10 @@ describe('revocable sessions (e2e, isolated DB)', () => {
   it('a secret this session never issued is refused without ending it, however well it is shaped and whatever session it names', async () => {
     const jar = await signIn(await person('forged'));
     const victim = sessionIdOf(jar);
+    const secret = jar.cookie.split('.')[1]!;
     const forged = [
       `${victim}.${'A'.repeat(64)}`,
-      `${victim}.${jar.cookie.split('.')[1]!.slice(0, 63)}B`,
+      `${victim}.${secret.slice(0, -1)}${secret.endsWith('B') ? 'C' : 'B'}`,
       `${victim}.${refreshCookieOf(await refresh(await signIn(await person('other'))).expect(200))!.value.split('.')[1]}`,
     ];
     for (const cookie of forged) {

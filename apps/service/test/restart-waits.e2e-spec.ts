@@ -6,6 +6,7 @@ import { Client } from 'pg';
 import { ir, irEdge, irNode } from './support/golden-docs';
 import { LEGACY_BUILD, restoreGoldenHistory } from './support/golden-history';
 import { deploy } from './support/golden-outcome';
+import { waitingIn } from './support/lock-probes';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -55,6 +56,9 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
   }
 
   const crash = (): Promise<void> => service!.crash();
+
+  const pidOf = async (client: Client): Promise<number> =>
+    (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
 
   const parkedIn = async (runId: string): Promise<Parked[]> =>
     (
@@ -530,16 +534,11 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       await holder.query('BEGIN');
       await holder.query('LOCK TABLE dbos.operation_outputs IN EXCLUSIVE MODE');
       expect((await decide('held-take', 'x')).status).toBe(200);
-      await eventually(
-        () =>
-          dbos.query<{ query: string }>(
-            `SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-          ),
-        (res) =>
-          res.rows.some((r) => /INSERT INTO\s+"?dbos"?\.operation_outputs/i.test(r.query)) &&
-          res.rows.some((r) => /UPDATE\s+"?dbos"?\.notifications/i.test(r.query)),
-        'the take and the other receive both held',
-      );
+      const [take] = await waitingIn(dbos, /INSERT INTO\s+"?dbos"?\.operation_outputs/i, {
+        behind: await pidOf(holder),
+        withinMs: 30_000,
+      });
+      await waitingIn(dbos, /UPDATE\s+"?dbos"?\.notifications/i, { behind: take, withinMs: 30_000 });
     } finally {
       await holder.query('ROLLBACK');
       await holder.end();
@@ -1068,14 +1067,10 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       expect(
         (await post('/api/runs/never-resumed/events', { topic: 'approval', payload: { d: 'x' } })).status,
       ).toBe(200);
-      await eventually(
-        () =>
-          dbos.query<{ query: string }>(
-            `SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-          ),
-        (res) => res.rows.some((r) => /INSERT INTO\s+"?dbos"?\.operation_outputs/i.test(r.query)),
-        'the take held',
-      );
+      await waitingIn(dbos, /INSERT INTO\s+"?dbos"?\.operation_outputs/i, {
+        behind: await pidOf(holder),
+        withinMs: 30_000,
+      });
       expect((await post('/api/runs/never-resumed/cancel', {})).status).toBe(200);
       await crash();
     } finally {
