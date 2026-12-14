@@ -16,6 +16,7 @@ import {
   MOCK_USER_ID,
   until,
 } from './support/limits-fixture';
+import { lockProbes, waitingIn } from './support/lock-probes';
 
 const scoped = (runId: string): string => `${MOCK_USER_ID}:${runId}`;
 const say = (id: string) => irNode(id, 'text.concat', { texts: [id], separator: '' });
@@ -41,6 +42,12 @@ describe('run retention (e2e, DBOS on)', () => {
   let dbos: Client;
   const http = () => request(limits.app.getHttpServer());
   const db = () => limits.db;
+  const { queuedBehind } = lockProbes(
+    () => limits.app,
+    () => limits.db,
+  );
+  const pidOf = async (client: Client): Promise<number> =>
+    (await client.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
   const retention = () => limits.app.get(RunRetentionService);
   const prune = (signal = new AbortController().signal): Promise<RetentionResult> =>
     retention().prune(signal);
@@ -417,28 +424,23 @@ describe('run retention (e2e, DBOS on)', () => {
     await age(['t8']);
     const locker = new Client({ connectionString: limits.url });
     await locker.connect();
-    const waiters = (like: string) =>
-      until(
-        async () =>
-          (
-            await db().query(
-              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`,
-              [like],
-            )
-          ).rowCount === 1,
-        `a lock waiter on ${like}`,
-      );
     let pass: Promise<RetentionResult> | undefined;
     let deleted: Promise<request.Response> | undefined;
     try {
       await locker.query('BEGIN');
       await locker.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
+      const inTree = queuedBehind(
+        /^DELETE FROM runtime_blobs /,
+        (params) => (params[0] as string[]).includes(scoped('t8')),
+        await pidOf(locker),
+      );
       pass = prune();
-      await waiters('DELETE FROM runtime_blobs%');
+      const passing = await inTree;
+      const behindTree = queuedBehind(/^DELETE FROM workflows WHERE /, (params) => params[0] === wf, passing);
       deleted = http()
         .delete(`/api/workflows/${wf}`)
         .then((res) => res);
-      await waiters('DELETE FROM workflows WHERE%');
+      await behindTree;
     } finally {
       await locker.query('COMMIT');
       await locker.end();
@@ -488,11 +490,6 @@ describe('run retention (e2e, DBOS on)', () => {
     const realSetTimeout = global.setTimeout;
     // Each pass's budget runs out when the test spends it, so no load can spend it before the first pass is held.
     const budgets: Array<() => void> = [];
-    jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
-      if (ms !== 600_000) return realSetTimeout(fn, ms);
-      budgets.push(fn);
-      return realSetTimeout(() => undefined, 0);
-    });
     const locker = new Client({ connectionString: limits.url });
     await locker.connect();
     let first: Promise<RetentionResult> | undefined;
@@ -500,16 +497,18 @@ describe('run retention (e2e, DBOS on)', () => {
     try {
       await locker.query('BEGIN');
       await locker.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
-      first = prune();
-      await until(
-        async () =>
-          (
-            await db().query(
-              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM runtime_blobs%'`,
-            )
-          ).rowCount === 1,
-        'the first pass held inside the tree',
+      const inTree = queuedBehind(
+        /^DELETE FROM runtime_blobs /,
+        (params) => (params[0] as string[]).includes(scoped('t16')),
+        await pidOf(locker),
       );
+      jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
+        if (ms !== 600_000) return realSetTimeout(fn, ms);
+        budgets.push(fn);
+        return realSetTimeout(() => undefined, 0);
+      });
+      first = prune();
+      await inTree;
       queued = prune();
       expect(budgets).toHaveLength(2);
       budgets.forEach((spend) => spend());
@@ -554,15 +553,9 @@ describe('run retention (e2e, DBOS on)', () => {
         [root],
       );
       pass = prune(stop.signal);
-      await until(
-        async () =>
-          (
-            await db().query(
-              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM runtime_run_steps%'`,
-            )
-          ).rowCount === 1,
-        'the pass waiting on the held step',
-      );
+      expect(
+        await waitingIn(db(), /^DELETE FROM runtime_run_steps /, { behind: await pidOf(holder) }),
+      ).toHaveLength(1);
       stop.abort();
     } finally {
       await holder.query('ROLLBACK');

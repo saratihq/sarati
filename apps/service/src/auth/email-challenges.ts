@@ -390,9 +390,9 @@ export class EmailChallenges {
   async resend(em: EntityManager, challenge: WaitingChallenge): Promise<ChallengeSend> {
     const { id, purpose, email, mailbox, requester, userId } = challenge;
     await lockMailbox(em, mailbox);
-    const [row] = await rawQuery<{ sends: number; codes: boolean; wait_s: number }>(
+    const [row] = await rawQuery<{ sends: number; code_hash: string | null; wait_s: number }>(
       em,
-      `SELECT sends, code_hash IS NOT NULL AS codes,
+      `SELECT sends, code_hash,
               greatest(0, ceil(extract(epoch FROM last_sent_at + make_interval(secs => $3) - now())))::int AS wait_s
          FROM email_challenges
         WHERE id = $1 AND purpose = $2 AND consumed_at IS NULL AND attempts < $4
@@ -404,7 +404,7 @@ export class EmailChallenges {
     if (row.wait_s > 0) throw resendTooSoon(row.wait_s);
     if (row.sends >= SENDS_PER_CHALLENGE) throw tooManyCodes(await this.budgetWait(em, mailbox, requester));
     await this.assertBudget(em, mailbox, requester);
-    const code = row.codes ? newCode() : null;
+    const code = row.code_hash === null ? null : this.codeOtherThan(id, purpose, row.code_hash);
     const [renewed] = await rawMutateReturning<{ sends: number; expires_in_s: number }>(
       em,
       `UPDATE email_challenges
@@ -441,6 +441,15 @@ export class EmailChallenges {
 
   private hashOf(id: string, purpose: ChallengePurpose, code: string): string {
     return createHmac('sha256', this.key).update(`${id}.${purpose}.${code}`).digest('hex');
+  }
+
+  // Constitution row 31: each new code ends the one before, so a repeat is drawn again.
+  private codeOtherThan(id: string, purpose: ChallengePurpose, replacedHash: string): string {
+    let code: string;
+    do {
+      code = newCode();
+    } while (this.hashOf(id, purpose, code) === replacedHash);
+    return code;
   }
 
   // Asked holding the mailbox's lock, so two sends never both find the last one left.

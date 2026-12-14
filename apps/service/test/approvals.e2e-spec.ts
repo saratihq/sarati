@@ -9,6 +9,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { RunsService } from '../src/runs/runs.service';
 import { listenOnLoopback } from './support/listen';
+import { lockProbes } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -268,23 +269,21 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
     const holder = new Client({ connectionString: process.env.DATABASE_URL });
     const watcher = new Client({ connectionString: process.env.DATABASE_URL });
     await Promise.all([holder.connect(), watcher.connect()]);
+    const { queuedBehind } = lockProbes(
+      () => app,
+      () => watcher,
+    );
     let shown: Promise<request.Response> | undefined;
     try {
       // The read parks on its workflow's name, after it has read the run and before it reads the steps.
       await holder.query('BEGIN');
+      const held = (await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
       await holder.query('LOCK TABLE workflows IN ACCESS EXCLUSIVE MODE');
+      const parked = queuedBehind(/FROM "workflows"/, (params) => params[0] === wfId, held);
       shown = http()
         .get('/api/runs/appr-moment')
         .then((r) => r);
-      await until(
-        async () =>
-          (
-            await watcher.query<{ query: string }>(
-              `SELECT query FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-            )
-          ).rows.some((r) => /FROM "workflows"/.test(r.query)),
-        'the read held on the workflows table',
-      );
+      await parked;
       await http()
         .post('/api/runs/appr-moment/events')
         .send({ topic: 'approve', payload: { decision: 'approved' } })

@@ -1,4 +1,4 @@
-import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
+import crypto, { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -131,7 +131,13 @@ describe('email sign-up (e2e, isolated DB)', () => {
     const resend = (challengeId: string) =>
       http().post('/api/auth/local/register/resend').send({ challenge_id: challengeId });
     const codeFor = async (email: string): Promise<string> => codeIn(await catcher.to(email, CODE_SUBJECT));
-    const wrong = (code: string): string => String((Number(code) + 1) % 1_000_000).padStart(6, '0');
+    const wrong = (...codes: string[]): string => {
+      let guess = codes[0]!;
+      do {
+        guess = String((Number(guess) + 1) % 1_000_000).padStart(6, '0');
+      } while (codes.includes(guess));
+      return guess;
+    };
 
     const orgOf = async (session: string, name: string): Promise<string> =>
       (await http().post('/api/orgs').set('Authorization', `Bearer ${session}`).send({ name }).expect(201))
@@ -438,6 +444,27 @@ describe('email sign-up (e2e, isolated DB)', () => {
       expect(spent.body.retry_after_s).toBeLessThanOrEqual(3600 - 93);
       expect((await challengesOf(email)).rows[0]).toMatchObject({ sends: 3, attempts: 3 });
       await verify(challengeId, third).expect(201);
+    });
+
+    it('draws a resent code again when the draw repeats the code it replaces, so that code still ends', async () => {
+      const email = unique('redrawn');
+      const invite = await inviteTo(email, await insertAccount(db, 'redraw-inviter', SECRET_KEY));
+      const challengeId = (await register({ email, invite_token: invite.token }).expect(202)).body
+        .challenge_id as string;
+      const first = await codeFor(email);
+      await backdateSends(challengeId);
+
+      const draws = jest.spyOn(crypto, 'randomInt').mockImplementationOnce(() => Number(first));
+      try {
+        await resend(challengeId).expect(202);
+        expect(draws).toHaveBeenCalled();
+      } finally {
+        draws.mockRestore();
+      }
+      const second = await codeFor(email);
+      expect(second).not.toBe(first);
+      expect((await verify(challengeId, first).expect(400)).body.code).toBe('code_invalid');
+      await verify(challengeId, second).expect(201);
     });
 
     it('says how long a code sent late in its sign-up really works, in its answer and its email', async () => {
@@ -909,9 +936,10 @@ describe('email sign-up (e2e, isolated DB)', () => {
           [one.challengeId, two.challengeId],
         );
 
+        const guess = wrong(await codeFor(email), await codeFor(email));
         const answers = await atOnce([
-          () => verify(one.challengeId, '000000'),
-          () => verify(two.challengeId, '000000'),
+          () => verify(one.challengeId, guess),
+          () => verify(two.challengeId, guess),
         ]);
         expect(answers.map((res) => res.body.code as string).sort()).toEqual([
           'code_expired',

@@ -2,6 +2,7 @@ import { Client } from 'pg';
 
 import { ir, irNode } from './support/golden-docs';
 import { chain, MOCK_USER_ID, until } from './support/limits-fixture';
+import { waitingIn } from './support/lock-probes';
 import { bootService, STOP_BOUND_MS, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -113,17 +114,12 @@ describe('run retention in the service (e2e, DBOS on)', () => {
     let took = 0;
     try {
       await locker.query('BEGIN');
+      const held = (await locker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid;
       await locker.query('LOCK TABLE runtime_blobs IN ACCESS EXCLUSIVE MODE');
       await boot({ RUN_HISTORY_MAX_AGE_HOURS: '1' });
-      await until(
-        async () =>
-          (
-            await db.query(
-              `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'DELETE FROM runtime_blobs%'`,
-            )
-          ).rowCount === 1,
-        'the boot pass parked inside a tree',
-      );
+      expect(
+        await waitingIn(db, /^DELETE FROM runtime_blobs /, { behind: held, withinMs: 20_000 }),
+      ).toHaveLength(1);
       const signalled = Date.now();
       await service!.terminate();
       took = Date.now() - signalled;
