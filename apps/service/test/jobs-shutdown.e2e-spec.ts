@@ -7,7 +7,7 @@ import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontex
 import { Logger, type INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
-import type PgBoss from 'pg-boss';
+import PgBoss from 'pg-boss';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
@@ -26,7 +26,7 @@ import { SubWorkflowRunnerService } from '../src/sub-workflow/sub-workflow-runne
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { listenOnLoopback } from './support/listen';
-import { bootService, THIS_SERVICE } from './support/service-process';
+import { bootService, STOP_BOUND_MS, THIS_SERVICE } from './support/service-process';
 import { deferred, lockProbes, reached } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -252,15 +252,25 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       )
     ).rows[0];
 
-  // A job left waiting for the next boot: its queue's worker stops first, as a stop's does.
+  // A job left waiting for the next boot, sent once the service has stopped: a worker's fetch already in flight could take it.
   const leaveWaiting = async (queue: string): Promise<string> => {
-    const boss = app!.get<PgBoss>(PG_BOSS);
-    await boss.offWork(queue);
-    const left = (await boss.send(queue, {}))!;
     await app!.close();
     app = undefined;
-    expect(await jobOf(left)).toMatchObject({ state: 'created', started_on: null });
-    return left;
+    const boss = new PgBoss({
+      db: { executeSql: (text, values) => db.query(text, values) },
+      schema: 'pgboss',
+      supervise: false,
+      schedule: false,
+      migrate: false,
+    });
+    await boss.start();
+    try {
+      const left = (await boss.send(queue, {}))!;
+      expect(await jobOf(left)).toMatchObject({ state: 'created', started_on: null });
+      return left;
+    } finally {
+      await boss.stop({ graceful: false, close: false });
+    }
   };
 
   // A deferred the suite resolves after each test, so one that fails leaves nothing waiting on it.
@@ -967,7 +977,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     const took = Date.now() - began;
     app = undefined;
 
-    expect(took).toBeLessThan(8_500);
+    expect(took).toBeLessThan(STOP_BOUND_MS);
     expect(lines).toContain(
       `warn: Shutting down: stopped waiting for job(s) still running 8000 ms into the stop: ${HELD_QUEUE}`,
     );
@@ -1009,7 +1019,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     const closing = app.close().then(() => (closed = true));
     app = undefined;
     await reached(dbosStopping.promise, 'DBOS’s stop', 15_000);
-    expect(atDbosStop!.ms).toBeLessThan(8_500);
+    expect(atDbosStop!.ms).toBeLessThan(STOP_BOUND_MS);
     expect(atDbosStop!.job).toBe('retry');
     await new Promise((r) => setTimeout(r, 500));
     expect(closed).toBe(false);
@@ -1080,7 +1090,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     await service.terminate();
     const took = Date.now() - began;
 
-    expect(took).toBeLessThan(9_500);
+    expect(took).toBeLessThan(STOP_BOUND_MS);
     expect(await sync).toMatch(/fetch failed/);
     expect(service.log()).toMatch(
       /Shutting down: stopped waiting for in-process run\(s\) still going 8000 ms into the stop: /,

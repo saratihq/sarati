@@ -32,7 +32,7 @@ import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { listComposioTriggers } from './support/composio-trigger-listing';
 import { listenOnLoopback } from './support/listen';
-import { bounded, lockProbes, reached } from './support/lock-probes';
+import { bounded, lockProbes, orAfter, reached } from './support/lock-probes';
 import { seedPlatformKeyEverywhere, setPlatformKey } from './support/platform-keys';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -1759,10 +1759,11 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
         wfId,
         triggerDoc('orchestr:schedule', { interval_minutes: 5 }, 'retried beside a publish'),
       );
-      const converged = await Promise.race([
+      const converged = await orAfter(
         converge(wfId).then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 3000)),
-      ]);
+        3000,
+        false,
+      );
 
       expect(converged).toBe(true);
       expect(await activation(wfId)).toMatchObject({

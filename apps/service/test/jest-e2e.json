@@ -8,7 +8,7 @@
   "testEnvironment": "<rootDir>/test/support/no-egress-environment.ts",
   "globalSetup": "<rootDir>/test/support/global-setup.ts",
   "globalTeardown": "<rootDir>/test/support/global-teardown.ts",
-  "maxWorkers": 1,
+  "maxWorkers": 4,
   "setupFiles": ["<rootDir>/test/support/test-env.ts"],
   "setupFilesAfterEnv": ["<rootDir>/test/support/code-sandboxes.ts"],
   "testRegex": ".e2e-spec.ts$",

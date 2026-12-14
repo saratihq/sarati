@@ -553,7 +553,7 @@ describe('account admission takes turns (e2e, isolated DB)', () => {
         .then((res) => res);
       await gate.arrived(0);
       moving = linkSso('owner@example.com', 'moving-sub', '--move');
-      await lockWaiters(1, 1_200);
+      await lockWaiters(1, { tries: 1_200 });
     } finally {
       gate.restore();
     }

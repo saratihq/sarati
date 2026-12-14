@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { Client } from 'pg';
 
 import { ir, irEdge, irNode } from './support/golden-docs';
+import { orAfter } from './support/lock-probes';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -57,7 +58,11 @@ async function rssOf(pid: number): Promise<number> {
 /** Exits within `ms` of SIGTERM, or is killed and fails. */
 async function stopsWithin(service: ServiceProcess, ms: number): Promise<number> {
   const started = Date.now();
-  const exited = await Promise.race([service.terminate().then(() => true), sleep(ms).then(() => false)]);
+  const exited = await orAfter(
+    service.terminate().then(() => true),
+    ms,
+    false,
+  );
   if (!exited) {
     await service.crash();
     throw new Error(`the service had not exited ${ms} ms after SIGTERM\n${service.log().slice(-4_000)}`);
@@ -247,47 +252,59 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
       }
     }, 120_000);
 
-    it("a stop waits for a durable run's Code steps past the 8 s deadline, which complete, and then exits", async () => {
-      const service = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl });
-      try {
+    describe('a second service, unpinned', () => {
+      let stopping: ServiceProcess | undefined;
+
+      beforeAll(async () => {
+        stopping = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl });
+      }, 90_000);
+
+      afterAll(() => stopping?.crash(), 30_000);
+
+      it("a stop waits for a durable run's Code steps past the 8 s deadline, which complete, and then exits", async () => {
         const wf = await h.deploy(
-          service,
+          stopping!,
           chain('three long steps', code('a', BUSY_4S), code('b', BUSY_4S), code('c', BUSY_4S)),
         );
-        const fired = await h.fire(service, wf);
+        const fired = await h.fire(stopping!, wf);
         await sleep(300);
-        await stopsWithin(service, 15_000);
+        await stopsWithin(stopping!, 15_000);
         expect(await h.run(fired.key)).toMatchObject({ status: 'completed' });
         expect((await h.steps(fired.key)).map((s) => [s.node_id, s.status])).toEqual([
           ['a', 'completed'],
           ['b', 'completed'],
           ['c', 'completed'],
         ]);
-      } finally {
-        await service.crash();
-      }
-    }, 40_000);
+      }, 40_000);
+    });
   });
 
   describe('a service that stops, DBOS off', () => {
     const h = new Harness();
+    const off = { DBOS_ENABLED: 'false' };
+    let first: ServiceProcess | undefined;
 
-    beforeAll(() => h.open(), 30_000);
-    afterAll(() => h.close());
+    beforeAll(async () => {
+      await h.open();
+      first = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl, env: off });
+    }, 90_000);
+
+    afterAll(async () => {
+      await first?.crash();
+      await h.close();
+    }, 30_000);
 
     it('a stop that gives up on an in-process run leaves its Code step unfinished, never failed, for the next boot to end', async () => {
-      const off = { DBOS_ENABLED: 'false' };
-      const first = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl, env: off });
       let again: ServiceProcess | undefined;
       try {
         const wf = await h.deploy(
-          first,
+          first!,
           chain('three busy steps', code('a', BUSY_3S), code('b', BUSY_3S), code('c', BUSY_3S)),
         );
-        const fired = await h.fire(first, wf);
+        const fired = await h.fire(first!, wf);
         await sleep(300);
-        await stopsWithin(first, 10_000);
-        expect(first.log()).toContain(
+        await stopsWithin(first!, 10_000);
+        expect(first!.log()).toContain(
           `stopped waiting for in-process run(s) still going 8000 ms into the stop`,
         );
 
@@ -298,7 +315,6 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
         });
         expect((await h.steps(fired.key)).filter((s) => s.error?.startsWith('Code node'))).toEqual([]);
       } finally {
-        await first.crash();
         await again?.crash();
       }
     }, 60_000);

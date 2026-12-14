@@ -19,7 +19,8 @@ repository: it is published standalone and deliberately independent of this plat
 
 ## Getting set up
 
-You need **Node 24** (see `.nvmrc`), **pnpm**, and **PostgreSQL 16+**.
+You need **Node 24** (see `.nvmrc`), **pnpm**, **PostgreSQL 16+**, and **lsof**, which the service's
+e2e suites run to check which process holds a port.
 
 ### 1. Install, and copy the env files
 
@@ -128,12 +129,28 @@ The service's e2e suite talks to the Postgres database from step 2 — it has to
 nothing else: its test environment refuses every connection and DNS query the test process makes to
 anything but loopback and that database, and fails the test or suite that made it, so a suite serves
 its fixtures on `127.0.0.1` or injects a fake. Child processes and worker threads are outside that
-guard. The agent's `test:pg`, which its `check` runs after the unit tests, needs the same database;
-its plain `test` does not.
+guard. Run on jest workers, as the full run is, a suite that leaves a timer, socket, server or child
+process running past its end fails too, and a worker that anything still keeps running as the run
+ends fails the run, naming the suites it ran. A run of one suite, with `--runInBand` or
+`--maxWorkers=1`, or of up to 20 suites that last ran in under a second each, runs in band instead,
+where neither check applies: jest just does not exit while what a suite left is still running.
+The agent's `test:pg`, which its `check` runs after the unit tests, needs the same database; its
+plain `test` does not.
 
 Each of those suites builds its own throwaway `orchestr_e2e_*` database, and the run drops every one
-it made when it ends. A run killed before then leaves its databases behind, and each later run starts
-by dropping, oldest first, the ones over two hours old that nothing is connected to.
+it made when it ends. A run killed before then leaves its databases behind, and a service e2e run
+its own directory in the system temp directory too (`sarati-e2e-run-<pid>-*`, holding its egress
+spool and earlier builds, a few GB). Each later run starts by dropping, oldest first, the databases
+over two hours old that nothing is connected to, and removing the directories of runs whose process
+is gone.
+
+The service's e2e suites run on four jest workers, and one run holds up to about 60 of the server's
+connections at its peak. PostgreSQL's default `max_connections` of 100 fits one run, which is all CI
+has; two at once on one server (the gate in two worktrees, or beside a running service) can use it
+up, and whatever connects next is refused with `too many clients`. To run them side by side, raise
+it — `ALTER SYSTEM SET max_connections = 300;`, then restart Postgres — or give a run fewer workers,
+each of which holds only its own suite's connections:
+`pnpm --filter @sarati/service test:e2e --maxWorkers=2`.
 
 ## The vault
 

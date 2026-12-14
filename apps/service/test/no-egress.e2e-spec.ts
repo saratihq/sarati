@@ -2,10 +2,12 @@ import { spawnSync } from 'node:child_process';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
 import type { EventEmitter } from 'node:events';
+import { readdirSync } from 'node:fs';
 import http from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import tls from 'node:tls';
 import { promisify } from 'node:util';
@@ -183,6 +185,7 @@ describe('e2e egress guard (reporting, through a nested jest run)', () => {
     );
     expect(run.error).toBeUndefined();
     expect(run.signal).toBeNull();
+    expect(readdirSync(tmpdir()).filter((name) => name.startsWith(`sarati-e2e-run-${run.pid}-`))).toEqual([]);
     return run;
   };
 
@@ -238,7 +241,10 @@ describe('e2e egress guard (reporting, through a nested jest run)', () => {
   }, 120_000);
 
   it('fails the run, naming the suite, when a timer it leaked reaches out after it finished', () => {
-    const run = runFixtures(['a-leaks-a-timer.egress-fixture.ts', 'b-outlives-the-leak.egress-fixture.ts']);
+    const run = runFixtures(
+      ['a-leaks-a-timer.egress-fixture.ts', 'b-outlives-the-leak.egress-fixture.ts'],
+      ['--runInBand'],
+    );
     expect(run.status).toBe(1);
     expect(run.stderr).toMatch(/Tests:\s+2 passed, 2 total/);
     expect(run.stderr).toContain(
@@ -255,12 +261,53 @@ describe('e2e egress guard (reporting, through a nested jest run)', () => {
     );
   }, 120_000);
 
-  it('refuses to run out of band, where a leaked timer could reach out unreported', () => {
+  it('fails the run, naming the suite and its worker, when a timer it leaked in a worker reaches out after it finished', () => {
     const run = runFixtures(
       ['a-leaks-a-timer.egress-fixture.ts', 'b-outlives-the-leak.egress-fixture.ts'],
       ['--maxWorkers=2'],
     );
     expect(run.status).toBe(1);
-    expect(run.stderr).toContain('the e2e egress check needs the suites in band');
+    expect(run.stderr).toMatch(/Tests:\s+2 passed, 2 total/);
+    const reported = new RegExp(
+      `${OUTSIDE.replaceAll('.', '\\.')}:9 after test/support/egress-fixtures/a-leaks-a-timer\\.egress-fixture\\.ts finished \\(process (\\d+)\\)`,
+    ).exec(run.stderr);
+    expect(reported).not.toBeNull();
+    expect(Number(reported![1])).not.toBe(run.pid);
+  }, 120_000);
+
+  it("fails the suite that leaves a timer running past its end, naming it, though it is its worker's last and jest stops the worker before the timer fires", () => {
+    const run = runFixtures(
+      ['b-outlives-the-leak.egress-fixture.ts', 'leaks-a-timer-past-the-run.egress-fixture.ts'],
+      ['--maxWorkers=2'],
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/Test Suites:\s+1 failed, 1 passed, 2 total\nTests:\s+2 passed, 2 total/);
+    // jest adds the suite's time to its header once it runs past slowTestThreshold, as this one can.
+    expect(run.stderr).toMatch(
+      /FAIL test\/support\/egress-fixtures\/leaks-a-timer-past-the-run\.egress-fixture\.ts(?: \(\d+(?:\.\d+)? s\))?\s+● Test suite failed to run\s+left running past its end: Timeout/,
+    );
+    expect(run.stderr).not.toContain(`${OUTSIDE}:9`);
+  }, 120_000);
+
+  it("fails the run, naming the suites its worker ran, when one leaves running past the run what no suite's own check can count", () => {
+    const run = runFixtures(
+      ['b-outlives-the-leak.egress-fixture.ts', 'leaks-a-thread-past-the-run.egress-fixture.ts'],
+      ['--maxWorkers=2'],
+    );
+    expect(run.status).toBe(1);
+    expect(run.stderr).toMatch(/Tests:\s+2 passed, 2 total/);
+    expect(run.stderr).toMatch(
+      /e2e workers outlived the run, held by what a suite left running past its end: the worker that ran [^(]*test\/support\/egress-fixtures\/leaks-a-thread-past-the-run\.egress-fixture\.ts[^(]* \(process \d+\)/,
+    );
+  }, 120_000);
+
+  it("passes the suites whose only handles open at their end are jest's own fake clock and the stdin the process keeps", () => {
+    const run = runFixtures(
+      ['advances-fake-timers.egress-fixture.ts', 'reads-stdin.egress-fixture.ts'],
+      ['--maxWorkers=2'],
+    );
+    expect(run.stderr).toMatch(/Test Suites:\s+2 passed, 2 total/);
+    expect(run.stderr).not.toContain('e2e workers outlived the run');
+    expect(run.status).toBe(0);
   }, 120_000);
 });

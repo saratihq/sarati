@@ -6,7 +6,16 @@ import { promisify } from 'node:util';
 /** This build's `apps/service`. */
 export const THIS_SERVICE = join(__dirname, '..', '..');
 
-/** A loopback port nothing listens on. */
+/** A loopback port that refuses every connection: below every ephemeral range, privileged on Linux, and not one fetch blocks. */
+export const REFUSING_PORT = 2;
+
+/** How long a container stop gives the service to exit before it kills it: Docker's default, which a stop must end inside. */
+const STOP_GRACE_MS = 10_000;
+
+/** The longest a stop may take under test: a second inside the grace, so the work after its 8 s deadline keeps headroom under more load. */
+export const STOP_BOUND_MS = STOP_GRACE_MS - 1_000;
+
+/** A loopback port nothing listens on yet: another process can be given it before a child binds it. */
 export async function freePort(): Promise<number> {
   const probe = createServer();
   await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
@@ -15,17 +24,16 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
-// lsof exits non-zero, failing the read, when the process listens on nothing.
+/** lsof's exit status when it lists nothing, as for a process that listens on no port. */
+const LISTS_NOTHING = 1;
+
 async function tcpPortsListenedOnBy(pid: number | undefined): Promise<number[]> {
-  const { stdout } = await promisify(execFile)('lsof', [
-    '-nP',
-    '-a',
-    '-p',
-    String(pid),
-    '-iTCP',
-    '-sTCP:LISTEN',
-    '-Fn',
-  ]);
+  const { stdout } = await promisify(execFile)(
+    'lsof',
+    ['-nP', '-a', '-p', String(pid), '-iTCP', '-sTCP:LISTEN', '-Fn'],
+    // The suite's own environment, which jest keeps apart from the one node:child_process reads by default.
+    { env: process.env },
+  );
   const ports = stdout
     .split('\n')
     .filter((line) => line.startsWith('n'))
@@ -64,6 +72,8 @@ export interface ServiceProcess {
   logged(pattern: string | RegExp): Promise<void>;
   /** Every TCP port the process listens on, on any interface. */
   listeningPorts(): Promise<number[]>;
+  /** Its exit code once it has exited, null while it runs or when a signal ended it. */
+  exitCode(): number | null;
   /** Kill it with SIGKILL, as a crash would, and wait for it to be gone. */
   crash(): Promise<void>;
   /** Send it SIGTERM, as a container stop does; resolves once it has exited. */
@@ -115,6 +125,7 @@ export async function startService(
         DATABASE_URL: opts.databaseUrl,
         DBOS_SYSTEM_DATABASE_URL: '',
         PORT: String(port),
+        LISTEN_HOST: '127.0.0.1',
         MOCK_AUTH: 'true',
         PGBOSS_ENABLED: 'false',
         DBOS_ENABLED: 'true',
@@ -146,6 +157,7 @@ export async function startService(
       }
     },
     listeningPorts: () => tcpPortsListenedOnBy(run.child.pid),
+    exitCode: () => run.child.exitCode,
     crash: async () => {
       if (run.child.exitCode === null) run.child.kill('SIGKILL');
       await run.exited;
@@ -155,10 +167,19 @@ export async function startService(
       await run.exited;
     },
   };
+  // Another process can take the port before the child binds it, and answer for it.
+  const owned = (): Promise<boolean> =>
+    tcpPortsListenedOnBy(run.child.pid).then(
+      (ports) => ports.includes(run.port),
+      (err: unknown) => {
+        if ((err as { code?: unknown }).code === LISTS_NOTHING) return false;
+        throw err;
+      },
+    );
   const answered = (async () => {
     let attempts = 1;
     for (let i = 0; i < 900; i++) {
-      if (run.child.exitCode !== null) {
+      if (run.child.exitCode !== null || run.child.signalCode !== null) {
         await run.exited;
         if (!run.log.includes('EADDRINUSE') || attempts === BIND_ATTEMPTS) {
           throw new Error(`the service exited as it booted\n${run.log.slice(-4_000)}`);
@@ -168,12 +189,14 @@ export async function startService(
         Object.assign(service, { base: `http://127.0.0.1:${run.port}`, pid: run.child.pid! });
         continue;
       }
-      if (await answering(service.base)) return;
+      if ((await answering(service.base)) && (await owned())) return;
       await new Promise((r) => setTimeout(r, 100));
     }
-    await service.crash();
     throw new Error(`the service never answered\n${run.log.slice(-4_000)}`);
-  })();
+  })().catch(async (err: unknown) => {
+    await service.crash();
+    throw err;
+  });
   answered.catch(() => undefined);
   return Object.assign(service, { answered });
 }

@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 
 import { Client } from 'pg';
 
-import { unpackBuild, type EarlierBuild } from './earlier-build';
+import { runBuild } from './earlier-build';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './service-process';
 import { ADMIN_URL, createE2eDatabase } from './test-db';
 
@@ -57,7 +57,7 @@ export interface RollbackSuite {
 
 /** A {@link RollbackSuite} going back to the build at `sha`, its fixture answering with `onRequest`. */
 export function rollbackSuite(sha: string, onRequest: RequestListener): RollbackSuite {
-  let earlier: EarlierBuild | undefined;
+  let earlier = '';
   let databaseUrl = '';
   let db: Client | undefined;
   let dbos: Client | undefined;
@@ -65,7 +65,7 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
   const fixture = createServer(onRequest);
 
   beforeAll(async () => {
-    earlier = unpackBuild(sha);
+    earlier = await runBuild(sha);
     databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
@@ -78,7 +78,6 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
     await db?.end();
     fixture.closeAllConnections();
     await new Promise((r) => fixture.close(r));
-    earlier?.remove();
   }, 60_000);
 
   const eventually = async <T>(
@@ -97,15 +96,14 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
 
   return {
     boot: async (build, env) => {
-      const which =
-        build === 'this' ? { service: THIS_SERVICE } : { service: earlier!.service, earlier: true };
+      const which = build === 'this' ? { service: THIS_SERVICE } : { service: earlier, earlier: true };
       service = await bootService({ ...which, databaseUrl, env });
       dbos ??= await connectSystemDatabase(databaseUrl);
       return service;
     },
     migrate: async (build) => {
       const { stdout, stderr } = await promisify(execFile)(process.execPath, ['scripts/migrate-db.mjs'], {
-        cwd: build === 'this' ? THIS_SERVICE : earlier!.service,
+        cwd: build === 'this' ? THIS_SERVICE : earlier,
         env: { ...process.env, DATABASE_URL: databaseUrl },
       });
       return `${stdout}${stderr}`;
@@ -116,7 +114,7 @@ export function rollbackSuite(sha: string, onRequest: RequestListener): Rollback
           process.execPath,
           ['-r', 'ts-node/register/transpile-only', `src/scripts/${script}`, ...args],
           {
-            cwd: build === 'this' ? THIS_SERVICE : earlier!.service,
+            cwd: build === 'this' ? THIS_SERVICE : earlier,
             env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl, ...env },
           },
           (error, stdout, stderr) =>

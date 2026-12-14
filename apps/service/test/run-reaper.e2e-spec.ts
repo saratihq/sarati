@@ -12,6 +12,7 @@ import { configureApp } from '../src/bootstrap';
 import { RunReaperService } from '../src/runs/run-reaper.service';
 import { CLEAR_WAIT, RunRecorderService } from '../src/runtime/run-recorder.service';
 import { listenOnLoopback } from './support/listen';
+import { orAfter } from './support/lock-probes';
 import { expectLastWaitStartsTheClock, expectResumedRunFinishes } from './support/resumed-run';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -615,10 +616,11 @@ describe('run durability reaper (B8, e2e, isolated DB)', () => {
     });
     const second = await createApp();
     const settles = (promise: Promise<unknown>, ms: number): Promise<boolean> =>
-      Promise.race([
+      orAfter(
         promise.then(() => true),
-        new Promise<boolean>((resolve) => setTimeout(() => resolve(false), ms)),
-      ]);
+        ms,
+        false,
+      );
     let passRan = false;
     let closing: Promise<void> | undefined;
     try {

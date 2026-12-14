@@ -27,12 +27,18 @@ type Engine = 'sequenced' | 'unsequenced';
 interface Execution {
   ran: string[];
   pending: Set<Promise<unknown>>;
+  /** How many of its ops have settled. */
+  settled: number;
   /** Set at the crash instant: from then on the execution writes nothing, as if its process had died. */
   dead: boolean;
+  /** Rechecks a held body, as each op settles and at the crash. */
+  wake?: () => void;
   /** Concurrent branches started, and those that have ended. */
   lanes: number;
   lanesEnded: number;
   kill?: () => void;
+  /** The deadline each recv it issued on the sequenced substrate was given. */
+  recvDeadlines: number[];
   /** Settles once the workflow function has returned to DBOS, crashed or not. */
   returned?: Promise<void>;
   ended?: Promise<Outcome<RunResult>>;
@@ -47,6 +53,8 @@ interface Trial {
   executions: Execution[];
   /** Kills the first execution as it issues a recv: after a wait's head row, before its timeout row. */
   killOnRecv: boolean;
+  /** Kills the first execution as this many of its ops have settled: a crash point counted in the run's progress, not in time. */
+  crashAfter?: number;
 }
 
 interface Row {
@@ -54,9 +62,15 @@ interface Row {
   name: string;
 }
 
+/** A body held until this many ops have settled since it began, or its execution dies: later ops record while it runs, at any load. */
+const HELD_FOR_SETTLES = 3;
+const HELD = 'held';
+
+type Profile = Record<string, number | typeof HELD>;
+
 // Each execution of a trial times its step bodies by its own profile, so a resumed run settles in another order.
-const PROFILES: Array<Record<string, number>> = [
-  { start: 5, a1: 80, a2: 10, c1: 40, c2: 30, b2: 5, end: 5 },
+const PROFILES: Profile[] = [
+  { start: 5, a1: HELD, a2: 10, c1: 40, c2: 30, b2: 5, end: 5 },
   { start: 5, a1: 10, a2: 60, c1: 5, c2: 5, b2: 40, end: 5 },
 ];
 
@@ -114,11 +128,18 @@ const trials = new Map<string, Trial>();
 
 /** Counts each op an execution issues until it settles; once the execution is dead, a body that ends never returns. */
 class Tracker {
-  constructor(private readonly execution: Execution) {}
+  constructor(
+    private readonly execution: Execution,
+    private readonly crashAfter?: number,
+  ) {}
 
   track<T>(op: Promise<T>): Promise<T> {
     this.execution.pending.add(op);
-    const settled = (): void => void this.execution.pending.delete(op);
+    const settled = (): void => {
+      this.execution.pending.delete(op);
+      if (++this.execution.settled === this.crashAfter) this.execution.kill!();
+      this.execution.wake?.();
+    };
     op.then(settled, settled);
     return op;
   }
@@ -136,7 +157,8 @@ class Tracker {
     return op;
   }
 
-  recv<T>(killOnRecv: boolean, issue: () => Promise<T>): Promise<T> {
+  recv<T>(killOnRecv: boolean, issue: () => Promise<T>, deadline?: number): Promise<T> {
+    if (deadline !== undefined) this.execution.recvDeadlines.push(deadline);
     if (!killOnRecv) return this.track(issue());
     this.execution.kill!();
     return new Promise<never>(() => undefined);
@@ -160,7 +182,8 @@ class TrackedSequencedStep extends SequencedDurableStep {
     super({
       runStep: (fn, name) => tracker.step(fn, (body) => DBOS.runStep(body, { name })),
       sleepms: (ms) => tracker.track(DBOS.sleepms(ms)),
-      recv: (topic, options) => tracker.recv(killOnRecv, () => DBOS.recv(topic, options)),
+      recv: (topic, options) =>
+        tracker.recv(killOnRecv, () => DBOS.recv(topic, options), options.deadlineEpochMS),
       now: () => Date.now(),
     } satisfies SequencedOps);
   }
@@ -202,14 +225,27 @@ class TrialBodies implements ManagedIntegrationProvider {
 
   constructor(
     private readonly execution: Execution,
-    private readonly profile: Record<string, number>,
+    private readonly profile: Profile,
   ) {}
 
   async runAction(input: RunActionInput): Promise<RunActionResult> {
     const from = String(input.props.from);
     this.execution.ran.push(from);
-    await pause(this.profile[from] ?? 0);
+    const timing = this.profile[from] ?? 0;
+    await (timing === HELD ? this.held() : pause(timing));
     return { output: input.props };
+  }
+
+  // The other branches settle more ops than this without waiting on it, so the hold always ends.
+  private held(): Promise<void> {
+    const { execution } = this;
+    const until = execution.settled + HELD_FOR_SETTLES;
+    return new Promise((resolve) => {
+      execution.wake = () => {
+        if (execution.dead || execution.settled >= until) resolve();
+      };
+      execution.wake();
+    });
   }
 
   enableTrigger(): Promise<void> {
@@ -246,7 +282,7 @@ const NO_HISTORY: RunRecorder = {
 };
 
 function execute(trial: Trial, execution: Execution, n: number, id: string): Promise<RunResult> {
-  const tracker = new Tracker(execution);
+  const tracker = new Tracker(execution, n === 0 ? trial.crashAfter : undefined);
   const killOnRecv = trial.killOnRecv && n === 0;
   const substrate: DurableStep =
     trial.engine === 'sequenced'
@@ -266,11 +302,20 @@ const trialWorkflow = DBOS.registerWorkflow(
   async (): Promise<RunResult> => {
     const id = DBOS.workflowID ?? '';
     const trial = trials.get(id)!;
-    const execution: Execution = { ran: [], pending: new Set(), dead: false, lanes: 0, lanesEnded: 0 };
+    const execution: Execution = {
+      ran: [],
+      pending: new Set(),
+      settled: 0,
+      dead: false,
+      lanes: 0,
+      lanesEnded: 0,
+      recvDeadlines: [],
+    };
     const n = trial.executions.push(execution) - 1;
     const killed = new Promise<never>((_, reject) => {
       execution.kill = () => {
         execution.dead = true;
+        execution.wake?.();
         reject(new DbosErrors.DBOSWorkflowCancelledError(id));
       };
     });
@@ -330,24 +375,23 @@ describe('the interpreter on the sequenced substrate, DBOS 4.23.6 (e2e, real DBO
   const start = async (
     engine: Engine,
     trialPlan: DagPlan,
-    killOnRecv = false,
+    { killOnRecv = false, crashAfter }: { killOnRecv?: boolean; crashAfter?: number } = {},
   ): Promise<{ id: string; trial: Trial }> => {
     const id = `seq-${engine}-${randomBytes(4).toString('hex')}`;
-    const trial: Trial = { engine, plan: trialPlan, executions: [], killOnRecv };
+    const trial: Trial = { engine, plan: trialPlan, executions: [], killOnRecv, crashAfter };
     trials.set(id, trial);
     await DBOS.startWorkflow(trialWorkflow, { workflowID: id })();
     return { id, trial };
   };
 
-  /** Runs the crash plan, kills it `at` ms in, resumes it from the rows it left, and reports what the replay did. */
-  async function crashAt(engine: Engine, at: number) {
-    const { id, trial } = await start(engine, CRASH_PLAN);
+  /** Runs the crash plan, kills it as its `after`th op settles, resumes it from the rows it left, and reports what the replay did. */
+  async function crashAfter(engine: Engine, after: number) {
+    const { id, trial } = await start(engine, CRASH_PLAN, { crashAfter: after });
     const sends = [
       pause(60).then(() => DBOS.send(id, { for: 'w2' }, W2)),
       pause(120).then(() => DBOS.send(id, { for: 'w1' }, W1)),
     ];
-    await pause(at);
-    while (!trial.executions[0]) await pause(1);
+    while (!trial.executions[0]?.dead && trial.executions[0]?.endedAt === undefined) await pause(1);
     trial.executions[0].kill!();
     await DBOS.cancelWorkflow(id);
     await Promise.all(sends);
@@ -365,7 +409,7 @@ describe('the interpreter on the sequenced substrate, DBOS 4.23.6 (e2e, real DBO
     const crashIds = new Set(atCrash.map((r) => r.id));
     const highest = Math.max(-1, ...crashIds);
     return {
-      at,
+      after,
       resumed: replayed !== undefined,
       // A step recorded only after a later op was: the crash window a fork cannot reproduce.
       gapped: (await rows(id)).some((r) => stepOf(r.name) && !crashIds.has(r.id) && r.id < highest),
@@ -416,15 +460,19 @@ describe('the interpreter on the sequenced substrate, DBOS 4.23.6 (e2e, real DBO
   }, 30_000);
 
   it('replays a run killed anywhere and resumed under other timings with no mis-pair, where the same branches without it mis-pair', async () => {
-    const points = Array.from({ length: 31 }, (_, k) => k * 10);
-    const verdicts: Record<Engine, Array<Awaited<ReturnType<typeof crashAt>>>> = {
+    const uncrashed = await start('sequenced', CRASH_PLAN);
+    await pause(60).then(() => DBOS.send(uncrashed.id, { for: 'w2' }, W2));
+    await pause(60).then(() => DBOS.send(uncrashed.id, { for: 'w1' }, W1));
+    await DBOS.retrieveWorkflow(uncrashed.id).getResult();
+    const points = Array.from({ length: uncrashed.trial.executions[0]!.settled }, (_, k) => k + 1);
+    const verdicts: Record<Engine, Array<Awaited<ReturnType<typeof crashAfter>>>> = {
       sequenced: [],
       unsequenced: [],
     };
     for (let k = 0; k < points.length; k += 8) {
       const batch = points.slice(k, k + 8);
       const settled = await Promise.all(
-        batch.flatMap((at) => [crashAt('sequenced', at), crashAt('unsequenced', at)]),
+        batch.flatMap((after) => [crashAfter('sequenced', after), crashAfter('unsequenced', after)]),
       );
       settled.forEach((verdict, j) => verdicts[j % 2 === 0 ? 'sequenced' : 'unsequenced'].push(verdict));
     }
@@ -437,7 +485,7 @@ describe('the interpreter on the sequenced substrate, DBOS 4.23.6 (e2e, real DBO
         gapped: sequenced.filter((v) => v.gapped).length,
         schedReplayed: sequenced.filter((v) => v.schedReplayed).length,
         controlFailures: failures('unsequenced').map((v) => ({
-          at: v.at,
+          after: v.after,
           loud: v.loud,
           silent: v.silent,
           reruns: v.reruns,
@@ -453,19 +501,24 @@ describe('the interpreter on the sequenced substrate, DBOS 4.23.6 (e2e, real DBO
   }, 240_000);
 
   it('times a wait out at the deadline its head recorded, across a crash before its timeout row', async () => {
-    const { id, trial } = await start('sequenced', plan(wait('w', 3_000)), true);
+    const windowMs = 6_000;
+    const resumeAfterMs = 3_000;
+    const { id, trial } = await start('sequenced', plan(wait('w', windowMs)), { killOnRecv: true });
     while (!trial.executions[0]) await pause(1);
     await drained(trial.executions[0]);
     await DBOS.cancelWorkflow(id);
     expect((await rows(id)).map((r) => r.name)).toEqual(['wait|w']);
     const deadline = await recordedDeadline(id, 'wait|w');
-    await pause(1_500);
+    await pause(resumeAfterMs);
     await DBOS.resumeWorkflow(id);
     await DBOS.retrieveWorkflow(id).getResult();
     const resumed = trial.executions[1]!;
 
     expect(await resumed.ended).toMatchObject({ ok: true, value: { outputs: { w: null } } });
-    expect(Math.abs(resumed.endedAt! - deadline)).toBeLessThan(500);
+    expect(resumed.recvDeadlines).toEqual([deadline]);
+    expect(resumed.endedAt!).toBeGreaterThan(deadline - 500);
+    // Room for load, and short of the resumeAfterMs or more past it that a window counted again from the resume would end.
+    expect(resumed.endedAt!).toBeLessThan(deadline + resumeAfterMs / 2);
   }, 30_000);
 
   it('ends a run whose only op is a 30 s delay within one poll of a cancel', async () => {

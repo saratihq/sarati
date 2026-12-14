@@ -3,12 +3,13 @@ import { relative } from 'node:path';
 import type { Circus } from '@jest/types';
 import { TestEnvironment } from 'jest-environment-node';
 
-import { egressLedger, refusalReport, type SuiteEgress } from './no-egress';
+import { egressLedger, leftRunning, liveResources, refusalReport, type SuiteEgress } from './no-egress';
 import { assertEndedSuitesFreed, suiteEnded } from './suite-realms';
 
-/** The e2e environment: egress past loopback fails the test, or suite, that tried; ended suites left in memory fail the next. */
+/** The e2e environment: egress past loopback fails the test, or suite, that tried; a worker's suite that leaves anything running past its end fails; ended suites left in memory fail the next. */
 export default class NoEgressEnvironment extends TestEnvironment {
   private readonly egress: SuiteEgress;
+  private before = new Map<string, number>();
   private failed = false;
 
   constructor(...args: ConstructorParameters<typeof TestEnvironment>) {
@@ -17,9 +18,14 @@ export default class NoEgressEnvironment extends TestEnvironment {
   }
 
   override async setup(): Promise<void> {
+    const ledger = egressLedger();
     // Entered before the first await, so the runner's await carries it into every hook, test and timer of the suite.
-    egressLedger().suites.enterWith(this.egress);
+    ledger.suites.enterWith(this.egress);
+    ledger.ran.push(this.egress.testPath);
     await assertEndedSuitesFreed();
+    // Node opens stdin on first use and keeps it for the life of the process, so it is open before the count.
+    void process.stdin;
+    this.before = liveResources();
     return super.setup();
   }
 
@@ -31,15 +37,24 @@ export default class NoEgressEnvironment extends TestEnvironment {
     return super.teardown();
   }
 
-  handleTestEvent(event: Circus.Event, state: Circus.State): void {
+  async handleTestEvent(event: Circus.Event, state: Circus.State): Promise<void> {
     if (event.name === 'test_done') {
       this.report(event.test.errors);
       this.failed ||= event.test.errors.length > 0;
-    } else if (isSuiteHookEnd(event) || event.name === 'run_finish') {
+    } else if (isSuiteHookEnd(event)) {
       this.report(state.unhandledErrors);
-    }
-    if (event.name === 'run_finish') {
+    } else if (event.name === 'run_finish') {
+      this.report(state.unhandledErrors);
       this.egress.finished = true;
+      // Stopped now rather than at teardown, so the interval jest's advancing fake clock runs on is not counted.
+      this.fakeTimersModern?.useRealTimers();
+      // Only in a worker is what keeps the process alive the suite's alone; in band jest waits for it before exiting.
+      const left = process.send ? await leftRunning(this.before) : [];
+      if (left.length > 0) {
+        state.unhandledErrors.push(
+          new Error(`left running past its end: ${left.join(', ')} — clear or close what the suite opened`),
+        );
+      }
       this.failed ||= state.unhandledErrors.length > 0;
     }
   }

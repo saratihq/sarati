@@ -16,7 +16,7 @@ import { EventsService, type DomainEventInput } from '../src/events/events.servi
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { gmailFake } from './support/gmail-fake';
 import { listenOnLoopback } from './support/listen';
-import { bounded, lockProbes, pause, type Hold } from './support/lock-probes';
+import { bounded, lockProbes, orAfter, pause, type Hold } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -130,7 +130,7 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
   const answer = (r: request.Test): Promise<{ status: number; detail: unknown }> =>
     r.then((res) => ({ status: res.status, detail: res.body.detail }));
   const within = <T>(work: PromiseLike<T>): Promise<T | 'blocked'> =>
-    Promise.race([work, pause(3_000).then(() => 'blocked' as const)]);
+    orAfter(work, 3_000, 'blocked' as const);
   const deleteOrg = (org: string): request.Test => asOwner(http().delete(`/api/orgs/${org}`));
 
   // An org with a second member, a custom environment and a pending invite for the joiner, or for `inviteEmail`: one row of each kind its delete cascades into.

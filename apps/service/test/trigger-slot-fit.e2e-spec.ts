@@ -2115,6 +2115,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           id: live.id,
           connection_id: account,
           last_error: null,
+          materialized: { connection: { connectionId: account } },
         }),
       );
       expect(await standUpsAs(rail, account)).toBe(2);
@@ -2610,6 +2611,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           expect(await activation(wf, production)).toMatchObject({
             connection_id: account,
             last_error: null,
+            materialized: { connection: { connectionId: account } },
           }),
         );
         expect(await standUpsAs(rail, account)).toBe(1);
@@ -2649,14 +2651,18 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       return id;
     };
 
-    const listeningAs = (wf: string, production: string, as: string | null): Promise<void> =>
+    const listeningAs = (wf: string, production: string, account: string): Promise<void> =>
       eventually(async () =>
-        expect(await activation(wf, production)).toMatchObject({
-          connection_id: as,
-          last_error:
-            as === null
-              ? LAST_ERROR.empty('production', TRIGGERS.composio.app, TRIGGERS.composio.name, '')
-              : null,
+        expect(await activation(wf, production)).toMatchObject({ connection_id: account, last_error: null }),
+      );
+
+    const emptied = (wf: string, envId: string, env: string): Promise<void> =>
+      eventually(async () =>
+        expect(await activation(wf, envId)).toMatchObject({
+          connection_id: null,
+          held: false,
+          composio_trigger_instance_id: null,
+          last_error: LAST_ERROR.empty(env, TRIGGERS.composio.app, TRIGGERS.composio.name, ''),
         }),
       );
 
@@ -2671,7 +2677,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await asA(
         http().delete(`/api/orgs/${org}/clusters/connections/${account}`).set('X-Org-Id', org),
       ).expect(200);
-      await listeningAs(wf, production, null);
+      await emptied(wf, production, 'production');
     });
 
     it("deleting the org whose cluster account fills a live trigger's slot in another org's environment tears it down there and says its slot is empty", async () => {
@@ -2684,11 +2690,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await listeningAs(wf, production, account);
 
       await asA(http().delete(`/api/orgs/${owner.org}`)).expect(200);
-      await listeningAs(wf, production, null);
-      expect(await activation(wf, production)).toMatchObject({
-        held: false,
-        composio_trigger_instance_id: null,
-      });
+      await emptied(wf, production, 'production');
     });
 
     type Removal = 'its delete' | 'its cluster delete' | "its org's delete";
@@ -2736,16 +2738,6 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         },
       };
     };
-
-    const emptied = (wf: string, envId: string, env: string): Promise<void> =>
-      eventually(async () =>
-        expect(await activation(wf, envId)).toMatchObject({
-          connection_id: null,
-          held: false,
-          composio_trigger_instance_id: null,
-          last_error: LAST_ERROR.empty(env, TRIGGERS.composio.app, TRIGGERS.composio.name, ''),
-        }),
-      );
 
     it.each(
       (Object.keys(REMOVALS) as Removal[]).flatMap((removal) =>

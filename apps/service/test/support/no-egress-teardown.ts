@@ -1,17 +1,15 @@
-import type { Config } from '@jest/types';
+import { rmSync } from 'node:fs';
 
-import { installedLedger, strayReport } from './no-egress';
+import { EGRESS_SPOOL_ENV, readSpool, spooledReport } from './no-egress';
 
-/** Fails the run on egress no suite could report — a timer or poll that outlived the suite that started it. */
-export default function reportStrayEgress(globalConfig: Config.GlobalConfig): void {
-  const ledger = installedLedger();
-  if (!ledger) {
-    // Suites in worker processes keep their strays there, where nothing reads them.
-    if (globalConfig.maxWorkers > 1) {
-      throw new Error('the e2e egress check needs the suites in band — run with --runInBand or maxWorkers 1');
-    }
-    return;
+/** Fails the run on egress no suite could report — a timer or poll that outlived the suite that started it — and on a worker still running as the run ended, in any of its processes. */
+export default function reportStrayEgress(): void {
+  const spool = process.env[EGRESS_SPOOL_ENV];
+  if (!spool) throw new Error(`${EGRESS_SPOOL_ENV} is unset: the e2e global setup makes the run's spool`);
+  try {
+    const report = spooledReport(readSpool(spool));
+    if (report !== null) throw new Error(report);
+  } finally {
+    rmSync(spool, { recursive: true, force: true });
   }
-  const report = strayReport(ledger.strays.splice(0));
-  if (report !== null) throw new Error(report);
 }

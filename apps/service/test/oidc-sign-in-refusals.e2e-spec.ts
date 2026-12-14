@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { sessionFor } from './support/accounts';
 import { SignInConnectors } from '../src/auth/sign-in/sign-in-connectors';
 import { HostileIdp } from './support/hostile-idp';
-import { bootService, freePort, THIS_SERVICE } from './support/service-process';
+import { bootService, REFUSING_PORT, THIS_SERVICE } from './support/service-process';
 import {
   FRONTEND_URL,
   SSO_SECRET_KEY,
@@ -411,7 +411,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
     });
 
     it('answers 502 when the token endpoint refuses the connection', async () => {
-      idp.discovery.token_endpoint = `http://127.0.0.1:${await freePort()}/token`;
+      idp.discovery.token_endpoint = `http://127.0.0.1:${REFUSING_PORT}/token`;
       await refused(await begin(), 502, 'oidc_unavailable');
       expect(warned().at(-1)).toMatch(/could not be reached/);
     });
@@ -577,7 +577,7 @@ describe('single sign-on refusals against a hostile provider (e2e, isolated DB)'
     });
 
     it('reads a key set behind a closed port as the provider being unavailable', async () => {
-      idp.discovery.jwks_uri = `http://127.0.0.1:${await freePort()}/jwks`;
+      idp.discovery.jwks_uri = `http://127.0.0.1:${REFUSING_PORT}/jwks`;
       const flow = await begin();
       idp.answerWith(claimsFor(flow));
       await refused(flow, 502, 'oidc_unavailable');

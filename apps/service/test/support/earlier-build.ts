@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { runDir } from './run-dir';
 
 const REPO = join(__dirname, '..', '..', '..', '..');
 
@@ -41,22 +43,40 @@ export interface EarlierBuild {
   remove(): void;
 }
 
+// The store this checkout was installed from, so an earlier build installs from it whatever HOME the run is given.
+function installedStore(): string {
+  const modules = readFileSync(join(REPO, 'node_modules', '.modules.yaml'), 'utf8');
+  const store = /^storeDir: ['"]?(.+?)['"]?$/m.exec(modules)?.[1];
+  if (!store)
+    throw new Error(`no storeDir in ${join(REPO, 'node_modules', '.modules.yaml')}: run pnpm install`);
+  return store;
+}
+
+function unpackInto(dir: string, sha: string): void {
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha}" is not a full commit sha`);
+  const tar = join(dir, 'build.tar');
+  git('archive', '--format=tar', '-o', tar, sha);
+  execFileSync('tar', ['-x', '-f', tar, '-C', dir]);
+  execFileSync(
+    'pnpm',
+    [
+      'install',
+      '--frozen-lockfile',
+      '--prefer-offline',
+      '--store-dir',
+      installedStore(),
+      '--filter',
+      '@sarati/service...',
+    ],
+    { cwd: dir, stdio: 'ignore' },
+  );
+}
+
 /** Unpack the build at `sha` from this clone's history and install its service, from the local store when it can be. */
 export function unpackBuild(sha: string): EarlierBuild {
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error(`"${sha}" is not a full commit sha`);
   const dir = mkdtempSync(join(tmpdir(), 'sarati-earlier-'));
   try {
-    const tar = join(dir, 'build.tar');
-    git('archive', '--format=tar', '-o', tar, sha);
-    execFileSync('tar', ['-x', '-f', tar, '-C', dir]);
-    execFileSync(
-      'pnpm',
-      ['install', '--frozen-lockfile', '--prefer-offline', '--filter', '@sarati/service...'],
-      {
-        cwd: dir,
-        stdio: 'ignore',
-      },
-    );
+    unpackInto(dir, sha);
   } catch (err) {
     rmSync(dir, { recursive: true, force: true });
     throw err;
@@ -65,4 +85,39 @@ export function unpackBuild(sha: string): EarlierBuild {
     service: join(dir, 'apps', 'service'),
     remove: () => rmSync(dir, { recursive: true, force: true }),
   };
+}
+
+/** The `apps/service` of the build at `sha`, unpacked once for this e2e run into its directory: the first suite to ask unpacks it, the rest wait for it. */
+export async function runBuild(sha: string): Promise<string> {
+  const builds = join(runDir(), 'builds');
+  mkdirSync(builds, { recursive: true });
+  const dir = join(builds, sha);
+  const [ready, failed] = [`${dir}.ready`, `${dir}.failed`];
+  if (claimed(`${dir}.lock`)) {
+    try {
+      mkdirSync(dir);
+      unpackInto(dir, sha);
+    } catch (err) {
+      writeFileSync(`${failed}.part`, String(err));
+      renameSync(`${failed}.part`, failed);
+      throw err;
+    }
+    writeFileSync(ready, '');
+  }
+  while (!existsSync(ready)) {
+    if (existsSync(failed)) throw new Error(`unpacking ${sha} failed: ${readFileSync(failed, 'utf8')}`);
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  return join(dir, 'apps', 'service');
+}
+
+// Only one process of the run makes the lock directory.
+function claimed(lock: string): boolean {
+  try {
+    mkdirSync(lock);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
 }

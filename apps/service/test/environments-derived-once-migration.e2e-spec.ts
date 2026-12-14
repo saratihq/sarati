@@ -282,16 +282,21 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
           writeFileSync(schema, git('show', `${release}:apps/service/db/schema.sql`));
         }
         const url = await createE2eDatabase(ADMIN_URL, schema);
-        const db = await open(url);
-        const { org } = await seedOrg(db, ['ghost']);
+        // Closed as each release's case ends, so the suite holds one connection, not one per release ever cut.
+        const db = await connect(url);
+        try {
+          const { org } = await seedOrg(db, ['ghost']);
 
-        expect(await migrate(url)).toEqual(CLEAN);
-        const first = await rowsOf(db);
-        expect(await migrate(url)).toEqual(CLEAN);
+          expect(await migrate(url)).toEqual(CLEAN);
+          const first = await rowsOf(db);
+          expect(await migrate(url)).toEqual(CLEAN);
 
-        expect(await rowsOf(db)).toEqual(first);
-        expect(Object.keys(await environmentsOf(db, org))).toEqual(['production', 'staging', 'uat']);
-        expect(await shapeOf(db)).toEqual(freshShape);
+          expect(await rowsOf(db)).toEqual(first);
+          expect(Object.keys(await environmentsOf(db, org))).toEqual(['production', 'staging', 'uat']);
+          expect(await shapeOf(db)).toEqual(freshShape);
+        } finally {
+          await db.end();
+        }
       },
       60_000,
     );
