@@ -248,6 +248,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
           google: { connected: true, email: 'ada@example.com' },
           github: { connected: false, email: null },
         },
+        two_step: { on: false, backup_codes_left: 0 },
       });
       const stored = await db.query(
         `SELECT (SELECT issuer FROM user_identities WHERE user_id = $1) AS issuer,
@@ -633,6 +634,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
           google: { connected: true, email: 'ada@example.com' },
           github: { connected: true, email: 'octo@example.com' },
         },
+        two_step: { on: false, backup_codes_left: 0 },
       });
       await mail.to('owner@example.com', 'GitHub was connected to your Sarati account');
 
@@ -759,6 +761,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
           google: { connected: false, email: null },
           github: { connected: true, email: solo.email },
         },
+        two_step: { on: false, backup_codes_left: 0 },
       });
       await from(app)
         .post('/api/auth/local/login')
@@ -1113,28 +1116,27 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       (JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) as { sid: string }).sid;
 
     it('opens no session and writes nothing it judged, no address and no invite, for a sign-in through a provider disconnected while it signed in, whichever lock it waited at', async () => {
-      for (const [door, waitedAt] of [
-        ['github', 'identity'],
-        ['github', 'account'],
-        ['oidc', 'identity'],
-        ['oidc', 'admission'],
+      for (const [door, parked] of [
+        ['github', 'sign-in'],
+        ['github', 'event'],
+        ['oidc', 'event'],
+        ['oidc', 'account'],
       ] as const) {
-        const signingIn = await invitee(door, `mid-${door}-${waitedAt}`);
+        const signingIn = await invitee(door, `mid-${door}-${parked}`);
         const { account } = signingIn;
         const opening =
-          waitedAt === 'account'
+          parked === 'sign-in'
             ? probes.holdQuery(/SELECT u\.hashed_password FROM users u .* FOR SHARE$/s)
             : null;
+        const signInWaitsAt = door === 'github' ? /FOR SHARE$/ : /pg_advisory_xact_lock/;
 
         await side.query('BEGIN');
         let settled: Array<Promise<request.Response>> = [];
         try {
-          if (waitedAt === 'admission') {
+          if (parked === 'account') {
             await side.query('SELECT 1 FROM users WHERE id = $1 FOR SHARE', [account.id]);
             settled = [disconnect(door, account)];
             await waitingIn(db, /FOR NO KEY UPDATE/);
-            settled.push(signingIn.complete());
-            await waitingIn(db, /pg_advisory_xact_lock/);
           } else {
             const early = opening ? signingIn.complete() : null;
             if (opening) await opening.arrived;
@@ -1142,9 +1144,10 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
             settled = [disconnect(door, account)];
             await waitingIn(db, /INSERT INTO "domain_events"/);
             opening?.release();
-            settled.push(early ?? signingIn.complete());
-            await waitingIn(db, opening ? /FOR SHARE$/ : /UPDATE "user_identities"/);
+            if (early) settled.push(early);
           }
+          if (settled.length === 1) settled.push(signingIn.complete());
+          await waitingIn(db, signInWaitsAt);
         } finally {
           await side.query('COMMIT');
           opening?.restore();
@@ -1152,13 +1155,13 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         const [unlinked, signedIn] = await Promise.all(settled);
         expect({
           door,
-          waitedAt,
+          parked,
           unlinked: unlinked!.status,
           signedIn: [signedIn!.status, signedIn!.body.code],
           ...(await leftOn(account, signingIn.issuer)),
         }).toEqual({
           door,
-          waitedAt,
+          parked,
           unlinked: 204,
           signedIn: [401, 'oidc_not_linked'],
           liveSessions: 0,

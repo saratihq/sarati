@@ -15,6 +15,10 @@ export function sameOriginPath(raw: string | null | undefined, origin: string): 
   return url.origin === origin && isRootedPath(path) ? path : null;
 }
 
+/** The sign-in screen, coming back to `returnTo` once it signs in. */
+export const signInHrefFor = (returnTo: string): string =>
+  returnTo === "/" ? "/login" : `/login?redirect_url=${encodeURIComponent(returnTo)}`;
+
 /** Where to land after sign-in: `raw` (by default the `redirect_url` query parameter) when it stays on this origin, else the dashboard. */
 export function safeReturnTo(
   raw: string | null = typeof window === "undefined"

@@ -5,7 +5,9 @@ import {
   Injectable,
   Logger,
   NestInterceptor,
+  SetMetadata,
 } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { Request, Response } from 'express';
 import { Observable, from, of, switchMap, throwError } from 'rxjs';
@@ -27,6 +29,23 @@ const KEY_TTL_HOURS = 24;
 const GC_INTERVAL_MS = 10 * 60 * 1000;
 let lastGcAt = 0;
 
+/** The metadata key {@link AnswerShownOnce} sets on a route handler. */
+export const ANSWER_SHOWN_ONCE = 'sarati:answer-shown-once';
+
+// Kept as a failure, which every release, an earlier one too, replays as that failure; 060_two_step.sql writes the same refusal.
+const SHOWN_ONCE_REPLAY = {
+  status: 409,
+  body: {
+    detail:
+      'This request already ran, and its answer is shown only once — ' +
+      'use a fresh Idempotency-Key to run it again.',
+    code: 'answer_shown_once',
+  },
+};
+
+/** Marks a route whose answer shows a secret once — a key, a token, an authenticator secret, backup codes: an `Idempotency-Key` sent with it keeps, in place of that answer, the 409 `answer_shown_once` its replay gets. */
+export const AnswerShownOnce = (): MethodDecorator => SetMetadata(ANSWER_SHOWN_ONCE, true);
+
 /**
  * The outcome to store, shaped by the SAME function the exception filter uses — a replay must be
  * byte-identical to the original response. An unknown error only the 500 path can shape is stored
@@ -45,7 +64,10 @@ function outcomeOf(err: unknown): { status: number; body: unknown } {
 export class IdempotencyInterceptor implements NestInterceptor {
   private readonly logger = new Logger(IdempotencyInterceptor.name);
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly reflector: Reflector,
+  ) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest<Request>();
@@ -59,6 +81,8 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const principal = principalOf(req);
     if (!principal) return next.handle();
     const userId = principal.user.id;
+    const shownOnce =
+      this.reflector.get<boolean | undefined>(ANSWER_SHOWN_ONCE, context.getHandler()) === true;
 
     return from(this.reserve(userId, key, req.method, req.path)).pipe(
       switchMap((existing) => {
@@ -84,6 +108,8 @@ export class IdempotencyInterceptor implements NestInterceptor {
               existing.statusCode,
             );
           }
+          // An earlier release kept the answer itself.
+          if (shownOnce) throw new HttpException(SHOWN_ONCE_REPLAY.body, SHOWN_ONCE_REPLAY.status);
           if (existing.statusCode) res.status(existing.statusCode);
           return of(existing.responseBody);
         }
@@ -97,9 +123,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
         // Fresh reservation. BOTH outcomes are persisted: releasing the key on error would let a
         // retry re-run a request that already fired a side effect before it threw.
         return next.handle().pipe(
-          concatMap(async (body) => {
-            await this.settle(userId, key, res.statusCode, body);
-            return body as unknown;
+          concatMap(async (body: unknown) => {
+            const kept = shownOnce ? SHOWN_ONCE_REPLAY : { status: res.statusCode, body };
+            await this.settle(userId, key, kept.status, kept.body);
+            return body;
           }),
           catchError((err: unknown) =>
             from(this.settleFailure(userId, key, err)).pipe(concatMap(() => throwError(() => err))),

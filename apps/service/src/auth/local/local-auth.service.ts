@@ -23,7 +23,13 @@ import {
   tooManyCodes,
 } from '../email-challenges';
 import type { SessionMeta } from '../sessions/refresh-cookie';
-import { type IssuedSession, SessionStore } from '../sessions/session-store';
+import {
+  type IssuedSession,
+  isSecondFactorStep,
+  type Minted,
+  type SecondFactorStep,
+  SessionStore,
+} from '../sessions/session-store';
 import { holderAt } from '../ways-in';
 import { cleanName } from './account-name';
 import { type Admission, AdmissionService } from './admission.service';
@@ -39,6 +45,9 @@ export type SessionGrant = IssuedSession & {
   /** The org an invite carried through sign-in just joined, so the client can open it. */
   joined_org_id?: string;
 };
+
+/** What a sign-in answers: its session, or the second-factor step its account waits at. */
+export type SignInAnswer = SessionGrant | SecondFactorStep;
 
 /** The pages the sign-in screen links to; a key is present only when its setting is. */
 export interface SignInLinks {
@@ -134,7 +143,7 @@ export class LocalAuthService {
     inviteToken?: string;
     botToken?: string;
     meta: SessionMeta;
-  }): Promise<SessionGrant | PendingCode> {
+  }): Promise<SignInAnswer | PendingCode> {
     this.assertEnabled();
     const email = deliverableAddress(input.email);
     await assertNewPassword(input.password, this.breaches);
@@ -144,7 +153,7 @@ export class LocalAuthService {
     const inviteToken = input.inviteToken?.trim() || null;
 
     const outcome = await this.admission.admitting(
-      async (em): Promise<{ grant: SessionGrant } | { send: ChallengeSend }> => {
+      async (em): Promise<{ grant: SignInAnswer } | { send: ChallengeSend }> => {
         const admission = await this.admission.decide(em, { door: 'password', email, inviteToken });
         if (admission.via === 'first_account' || (admission.via === 'invite' && !this.mailer.delivers)) {
           return {
@@ -170,7 +179,7 @@ export class LocalAuthService {
   }
 
   /** Open the account a sign-up's emailed code proves, if the one admission rule still admits it and no account has taken its address meanwhile. */
-  async verify(input: { challengeId: string; code: string; meta: SessionMeta }): Promise<SessionGrant> {
+  async verify(input: { challengeId: string; code: string; meta: SessionMeta }): Promise<SignInAnswer> {
     this.assertEnabled();
     const proof = await this.challenges.judge(input.challengeId, 'sign_up', input.code);
     return this.admission.admitting(async (em) => {
@@ -204,8 +213,8 @@ export class LocalAuthService {
     return pendingOf(send);
   }
 
-  /** Sign in with a password, unless its address's password sign-in is paused, or the password turns out breached, which opens no session. */
-  async login(email: string, password: string, meta: SessionMeta): Promise<SessionGrant> {
+  /** Sign in with a password, unless its address's password sign-in is paused, or the password turns out breached, which opens no session; an account with two-step on gets its second-factor step instead. */
+  async login(email: string, password: string, meta: SessionMeta): Promise<SignInAnswer> {
     this.assertEnabled();
     const user = await this.dataSource.manager
       .createQueryBuilder(UserEntity, 'u')
@@ -226,10 +235,10 @@ export class LocalAuthService {
         },
       );
     }
-    return grantSession(opened, user, null);
+    return answerSignIn(opened, user, null);
   }
 
-  private async openAccount(em: EntityManager, signUp: SignUp, meta: SessionMeta): Promise<SessionGrant> {
+  private async openAccount(em: EntityManager, signUp: SignUp, meta: SessionMeta): Promise<SignInAnswer> {
     if (await this.admission.holds(em, signUp.email)) throw emailTaken();
     const user = await this.admission.createAccount(em, {
       email: signUp.email,
@@ -242,7 +251,7 @@ export class LocalAuthService {
     const invite = signUp.admission.invite;
     const joined = invite ? await this.orgManagement.redeemInvite(em, user.id, invite) : null;
     this.logger.log(`local account ${user.id} created`);
-    return grantSession(await this.sessions.create(em, user.id, { method: 'password' }, meta), user, joined);
+    return answerSignIn(await this.sessions.create(em, user.id, { method: 'password' }, meta), user, joined);
   }
 
   // An invite never emailed takes its place in its inviter's daily invite emails when a sign-up through it is first emailed.
@@ -293,6 +302,15 @@ export class LocalAuthService {
       });
     }
   }
+}
+
+/** A sign-in's answer for `user` from what it opened: its session, with the org an invite it carried joined, or its second-factor step, which names nothing about the account. */
+export function answerSignIn(
+  minted: Minted,
+  user: UserEntity,
+  joined: { org_id: string } | null,
+): SignInAnswer {
+  return isSecondFactorStep(minted) ? minted : grantSession(minted, user, joined);
 }
 
 /** A sign-in's answer for `user` from the session it opened, and the org an invite it carried joined. */

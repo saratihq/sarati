@@ -228,7 +228,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
 
       <ReverifyDialog
         open={confirming}
-        why="Setting a password needs you to confirm it's you."
+        why={hasPassword ? "Changing your password needs you to confirm it's you." : "Setting a password needs you to confirm it's you."}
         returnTo={SETTINGS_PAGE.security}
         onConfirmed={() => {
           setConfirming(false);

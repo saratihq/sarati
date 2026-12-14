@@ -22,10 +22,17 @@ curl -X POST http://localhost:8080/api/api-keys \
 A session last confirmed more than 10 minutes ago is refused with `403` and `reauth_required`. It
 confirms first with `POST /api/auth/session/reverify` and `{"password": "…"}`, then mints with the
 token that answer returns, since a token from before the confirmation still counts as unconfirmed.
-An account without a password confirms through the provider it signs in with, in Settings.
+An account without a password confirms through the provider it signs in with, in Settings. With
+[two-step verification](/operate/users/#two-step-verification) on, it confirms only with
+`{"totp": "123456"}` or `{"backup_code": "…"}`, and a password answers `409`
+`reverify_with_second_factor`.
+
+Keys made before two-step verification was turned on keep working, as every key does until it is
+revoked: turning it on signs devices out, not keys. Revoke any you no longer recognise.
 
 The plaintext key comes back **once**, prefixed `ork_`. It is never shown again — store it when you
-create it or mint a new one.
+create it or mint a new one. A retry sent with the same `Idempotency-Key` doesn't show it again
+either: it answers `409` `answer_shown_once`, so mint a new key and revoke the one you lost.
 
 ## Scopes
 

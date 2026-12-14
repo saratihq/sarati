@@ -43,7 +43,7 @@ function signsInWith({ password, sso }: { password: boolean; sso: boolean }) {
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: true,
-    sign_in: { password, providers: sso ? { oidc: { connected: true, email: "me@example.com" } } : {} },
+    sign_in: { password, providers: sso ? { oidc: { connected: true, email: "me@example.com" } } : {}, two_step: { on: false, backup_codes_left: 0 } },
   });
 }
 

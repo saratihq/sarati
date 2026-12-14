@@ -2,6 +2,7 @@ import { Body, Controller, HttpCode, Post, Req, UseGuards, UseInterceptors } fro
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
+import { AnswerShownOnce } from '../../common/idempotency.interceptor';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { AuthGuard } from '../auth.guard';
 import { SessionOnly } from '../scope.decorator';
@@ -33,6 +34,7 @@ export class SignInReverifyController {
 
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
+  @AnswerShownOnce()
   @Post('reverify/complete')
   complete(
     @RouteProvider() provider: SignInProviderId,

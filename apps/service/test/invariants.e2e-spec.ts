@@ -51,6 +51,7 @@ import { GithubFake, GoogleFake } from './support/provider-fakes';
 import { CODE_SUBJECT, codeIn } from './support/sign-up';
 import { bootSsoApp, newBinding, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+import { stepNow, totpNow } from './support/totp';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
@@ -2171,5 +2172,93 @@ describe('invariant 32: an identity is its issuer and subject, and an address ne
       { issuer: 'https://accounts.google.com', subject: google.accounts.get('held')!.sub },
       { issuer: 'https://github.com', subject: String(octo.id) },
     ]);
+  });
+});
+
+describe('invariant 33: an account with two-step on gets a session only through its second factor', () => {
+  const secret = 'invariants-two-step-e2e-secret-key-for-hs256';
+  let app: INestApplication;
+  let db: Client;
+  let agent: AgentProcess;
+
+  beforeAll(async () => {
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    process.env.DATABASE_URL = e2eUrl;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'false';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = secret;
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    app = await bootDeletionApp([]);
+    agent = await AgentProcess.start({ SECRET_KEY: secret, WORKFLOW_SERVICE_URL: await app.getUrl() });
+  }, 60_000);
+
+  afterAll(async () => {
+    await agent.stop();
+    await db.end();
+    await app.close();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 33: a first factor alone opens a step no guard, refresh, me or composer accepts; its code opens the session, and no code proves twice', async () => {
+    const person = await insertAccount(db, 'two-step', secret);
+    await app
+      .get(PlatformKeysService)
+      .set({ kind: 'user', userId: person.id }, 'anthropic_api_key', 'sk-test');
+    const http = () => request(app.getHttpServer());
+    const started = await http()
+      .post('/api/account/two-step/totp')
+      .set('Authorization', `Bearer ${person.session}`)
+      .send({})
+      .expect(200);
+    const totpSecret = started.body.secret as string;
+    const confirmed = await http()
+      .post('/api/account/two-step/totp/confirm')
+      .set('Authorization', `Bearer ${person.session}`)
+      .send({ code: totpNow(totpSecret) })
+      .expect(200);
+    const [backup] = confirmed.body.backup_codes as string[];
+    await db.query(`UPDATE user_totp SET last_step = $2 WHERE user_id = $1`, [person.id, stepNow() - 2]);
+
+    const step = async (): Promise<string> => {
+      const res = await http()
+        .post('/api/auth/local/login')
+        .send({ email: person.email, password: person.password })
+        .expect(200);
+      expect(res.body.token).toBeUndefined();
+      expect(res.headers['set-cookie']).toBeUndefined();
+      return res.body.second_factor_token as string;
+    };
+    const pass = (token: string, factor: Record<string, string>) =>
+      http()
+        .post('/api/auth/session/second-factor')
+        .send({ second_factor_token: token, ...factor });
+    const me = (token: string) => http().get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+    const composer = (token: string): Promise<number> =>
+      fetch(`${agent.base}/api/composer/token`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify({ session_id: randomUUID() }),
+      }).then((res) => res.status);
+
+    const waiting = await step();
+    expect((await me(waiting).expect(401)).body.code).toBe('token_rejected');
+    expect(await composer(waiting)).toBe(401);
+    await http()
+      .post('/api/auth/session/refresh')
+      .set('Cookie', `sarati_refresh=${waiting}`)
+      .set('Sec-Fetch-Site', 'same-origin')
+      .expect(401);
+    const code = totpNow(totpSecret);
+    const granted = await pass(waiting, { totp: code }).expect(200);
+    await me(granted.body.token as string).expect(200);
+    expect(await composer(granted.body.token as string)).toBe(404);
+
+    expect((await pass(await step(), { totp: code }).expect(400)).body.code).toBe('code_invalid');
+    await pass(await step(), { backup_code: backup! }).expect(200);
+    expect((await pass(await step(), { backup_code: backup! }).expect(400)).body.code).toBe('code_invalid');
   });
 });

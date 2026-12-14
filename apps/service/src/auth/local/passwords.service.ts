@@ -23,7 +23,8 @@ import { SessionStore } from '../sessions/session-store';
 import { followsProvider, followsProviderSql, providerIssuerOf } from '../ways-in';
 import { AdmissionService } from './admission.service';
 import { PasswordBreaches } from './password-breaches';
-import { grantSession, type SessionGrant } from './local-auth.service';
+import { isEnrolled } from '../two-step/second-factors';
+import { answerSignIn, type SignInAnswer } from './local-auth.service';
 import { assertNewPassword } from './new-password';
 import { hashPassword } from './password';
 import { ResetCodes } from './reset-codes';
@@ -84,13 +85,13 @@ export class PasswordsService {
     return pendingOf(send);
   }
 
-  /** Set the password a reset's emailed code allows, while its account still holds the address and may take one; every session it had ends, and the one it signs in with now begins. */
+  /** Set the password a reset's emailed code allows, while its account still holds the address and may take one; every session it had ends, and the one it signs in with now begins, after its second factor when it has two-step on. */
   async completeReset(input: {
     challengeId: string;
     code: string;
     newPassword: string;
     meta: SessionMeta;
-  }): Promise<SessionGrant> {
+  }): Promise<SignInAnswer> {
     this.assertResetAvailable();
     await assertNewPassword(input.newPassword, this.breaches);
     const proof = await this.challenges.judge(input.challengeId, 'password_reset', input.code);
@@ -112,17 +113,14 @@ export class PasswordsService {
         throw codeExpired();
       }
       const user = await em.findOneByOrFail(UserEntity, { id: holder.id });
-      return grantSession(
-        await this.sessions.create(em, user.id, { method: 'password' }, input.meta),
-        user,
-        null,
-      );
+      const minted = await this.sessions.create(em, user.id, { method: 'password' }, input.meta);
+      return { user, answer: answerSignIn(minted, user, null) };
     });
     this.mailChanged(grant.user, 'reset');
-    return grant;
+    return grant.answer;
   }
 
-  /** Change the signed-in account's password, proven by its current one, or give a first one, after a recent sign-in or re-verification, to an account that does not sign in only through the identity provider; every other session it has ends. */
+  /** Change the signed-in account's password, proven by its current one — and by a recent sign-in or re-verification too while it has two-step on — or give a first one, after a recent sign-in or re-verification, to an account that does not sign in only through the identity provider; every other session it has ends. */
   async change(
     principal: SessionPrincipal,
     input: { currentPassword?: string; newPassword: string },
@@ -149,12 +147,15 @@ export class PasswordsService {
         });
       }
       assertRecentlyVerified(principal);
-    } else if (!(await this.failures.check(user.email, input.currentPassword, user))) {
-      throw new DomainError(
-        "That isn't this account's current password, or password sign-in is paused after too many tries.",
-        400,
-        { code: 'current_password_invalid' },
-      );
+    } else {
+      if (await isEnrolled(sqlOver(this.dataSource.manager), user.id)) assertRecentlyVerified(principal);
+      if (!(await this.failures.check(user.email, input.currentPassword, user))) {
+        throw new DomainError(
+          "That isn't this account's current password, or password sign-in is paused after too many tries.",
+          400,
+          { code: 'current_password_invalid' },
+        );
+      }
     }
     const how: PasswordChange = user.hashedPassword ? 'change' : 'set';
     const hashedPassword = await hashPassword(input.newPassword);

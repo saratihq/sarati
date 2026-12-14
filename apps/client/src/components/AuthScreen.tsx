@@ -9,11 +9,16 @@ import { SignInTerms } from "@/components/SignInTerms";
 import { pendingFrom, restoredPending, type PendingCode } from "@/components/EmailedCode";
 import { keepReset, ResetCodeStep, resumableReset, SentTo } from "@/components/PasswordReset";
 import { ProviderButtons } from "@/components/ProviderButtons";
+import { SecondFactorStep } from "@/components/SecondFactorStep";
 import { SignUpCodeStep } from "@/components/SignUpCodeStep";
 import { beginProviderFlow } from "@/lib/providerFlow";
 import { BREACHED_RESET_KEY, resetHrefFor } from "@/lib/resetEmail";
+import { keepSecondFactorStep, keptSecondFactorStep, type KeptStep, type StepDoor } from "@/lib/secondFactor";
 
 const PENDING_KEY = "sarati.sign-up-code";
+
+// The doors this screen signs in through: a password, and the reset a breached one is sent.
+const OWN_DOORS: readonly StepDoor[] = ["password", "reset"];
 
 /** A sign-up waiting for its code as the tab keeps it, with the name it was made under. */
 interface StoredSignUp {
@@ -81,7 +86,8 @@ export interface AuthScreenProps {
   /** Where "Continue without the invite" goes when the invite refuses the address; set where sign-up is open. */
   withoutInviteHref?: string;
   footer?: ReactNode;
-  onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
+  /** Called once it signs in: with the grant, or null when a second step carried on in the session this browser already holds. */
+  onSignedIn: (grant: api.LocalSessionGrant | null) => void | Promise<void>;
 }
 
 /** The sign-in, sign-up and join screen: Google, GitHub and single sign-on, then the email form under an "or", then any emailed-code step. */
@@ -98,6 +104,12 @@ export function AuthScreen(props: AuthScreenProps) {
   );
   const [pending, setPending] = useState<PendingCode | null>(restored?.pending ?? null);
   const [breached, setBreached] = useState<PendingCode | null>(() => (kind === "signin" ? resumableReset(BREACHED_RESET_KEY) : null));
+  const [step, setStep] = useState<{ kept: KeptStep; restored: boolean } | null>(() => {
+    const kept = keptSecondFactorStep(OWN_DOORS);
+    return kept && { kept, restored: true };
+  });
+  const stepNow = (answer: api.SecondFactorRequired, door: "password" | "reset") =>
+    setStep({ kept: keepSecondFactorStep(answer, door), restored: false });
   const breachedNow = (next: PendingCode | null) => {
     keepReset(next, BREACHED_RESET_KEY);
     setBreached(next);
@@ -112,6 +124,20 @@ export function AuthScreen(props: AuthScreenProps) {
     await props.onSignedIn(grant);
   };
 
+  if (step) {
+    return (
+      <AuthShell title="Two-step verification">
+        <SecondFactorStep
+          key={step.kept.token}
+          step={step.kept}
+          restored={step.restored}
+          onSignedIn={props.onSignedIn}
+          onBack={() => setStep(null)}
+        />
+      </AuthShell>
+    );
+  }
+
   if (breached) {
     return (
       <AuthShell title="Choose a new password">
@@ -121,6 +147,10 @@ export function AuthScreen(props: AuthScreenProps) {
           onSignedIn={async (grant) => {
             keepReset(null, BREACHED_RESET_KEY);
             await props.onSignedIn(grant);
+          }}
+          onSecondFactor={(answer) => {
+            breachedNow(null);
+            stepNow(answer, "reset");
           }}
           onBack={() => breachedNow(null)}
           backLabel="Back to sign in"
@@ -144,6 +174,10 @@ export function AuthScreen(props: AuthScreenProps) {
           pending={pending}
           onPendingChange={pendingNow}
           onVerified={signedIn}
+          onSecondFactor={(answer) => {
+            pendingNow(null);
+            stepNow(answer, "password");
+          }}
           onBack={() => pendingNow(null)}
           signInHref={props.signInHref}
         />
@@ -174,6 +208,10 @@ export function AuthScreen(props: AuthScreenProps) {
           submitLabel={props.submitLabel}
           signInHref={props.signInHref}
           onSignedIn={signedIn}
+          onSecondFactor={(answer) => {
+            setFields({ ...fields, password: "" });
+            stepNow(answer, "password");
+          }}
           onPending={(answer, email) => {
             setFields({ ...fields, password: "" });
             pendingNow(pendingFrom(answer, email));

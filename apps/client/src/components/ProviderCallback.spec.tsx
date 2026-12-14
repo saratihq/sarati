@@ -19,6 +19,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   completeProviderReverify: vi.fn(),
   abandonProviderSignIn: vi.fn(),
   getLocalAuthStatus: vi.fn(),
+  completeSecondFactor: vi.fn(),
 }));
 vi.mock("@/api/session", async (importOriginal) => ({
   ...(await importOriginal<typeof session>()),
@@ -1015,5 +1016,100 @@ describe("ProviderCallback: a connect that finished", () => {
     render(<ProviderCallback provider="oidc" />);
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/security"));
     expect(window.sessionStorage.getItem("sarati:connect-offer")).toBe("google");
+  });
+});
+
+describe("ProviderCallback: an account with two-step verification on", () => {
+  const completeStep = vi.mocked(api.completeSecondFactor);
+  const STEP: api.SecondFactorRequired = {
+    second_factor_required: true,
+    second_factor_token: "sf-1",
+    expires_in: 300,
+    expires_at: "",
+  };
+
+  beforeEach(() => {
+    completeStep.mockReset();
+    completeSignIn.mockResolvedValue(STEP);
+  });
+
+  it("asks for the second step in place, forgetting the provider's answer, then lands where the flow was headed", async () => {
+    arrive("?code=c-1&state=st-1", signIn());
+    render(<ProviderCallback provider="oidc" />);
+
+    const heading = await screen.findByRole("heading", { name: "Two-step verification" });
+    expect(heading).toHaveFocus();
+    expect(keptAnswer()).toBeUndefined();
+    expect(window.sessionStorage.getItem("sarati:provider-callback")).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to sign in" })).toHaveAttribute("href", "/login?redirect_url=%2Fworkflows%2Fw1");
+    completeStep.mockResolvedValue(GRANT);
+    await userEvent.click(screen.getByLabelText("Authenticator code"));
+    await userEvent.keyboard("123456");
+
+    expect(completeStep).toHaveBeenCalledWith("sf-1", { totp: "123456" });
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("enters the org the invite it carried joined, by a full reload", async () => {
+    arrive("?code=c-1&state=st-1", signIn({ invite_token: "inv-1" }));
+    completeStep.mockResolvedValue({ ...GRANT, joined_org_id: "org-9" });
+    render(<ProviderCallback provider="oidc" />);
+    await userEvent.click(await screen.findByLabelText("Authenticator code"));
+    await userEvent.keyboard("123456");
+
+    await waitFor(() => expect(navigatedTo).toEqual(["/"]));
+    expect(api.getActiveOrgId()).toBe("org-9");
+  });
+
+  it("takes the step up again after a reload, landing in the session its code already opened", async () => {
+    arrive("?code=c-1&state=st-1", signIn());
+    render(<ProviderCallback provider="oidc" />);
+    await screen.findByLabelText("Authenticator code");
+    reload();
+    resumeSession.mockResolvedValue("held");
+    render(<ProviderCallback provider="oidc" />);
+
+    expect(screen.getByRole("heading", { name: "Two-step verification" })).toBeInTheDocument();
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
+    expect(completeStep).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem("sarati.second-factor")).toBeNull();
+  });
+
+  it("asks again for the code after a reload when it opened no session yet", async () => {
+    arrive("?code=c-1&state=st-1", signIn());
+    render(<ProviderCallback provider="oidc" />);
+    await screen.findByLabelText("Authenticator code");
+    reload();
+    render(<ProviderCallback provider="oidc" />);
+
+    expect(await screen.findByLabelText("Authenticator code")).toBeInTheDocument();
+    expect(resumeSession).toHaveBeenCalledTimes(1);
+    expect(completeSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves another provider's step alone", async () => {
+    arrive("?code=c-1&state=st-1", signIn());
+    render(<ProviderCallback provider="oidc" />);
+    await screen.findByLabelText("Authenticator code");
+    cleanup();
+    CALLBACK = "/auth/github/callback";
+    arrive("");
+    render(<ProviderCallback provider="github" />);
+
+    expect(screen.queryByRole("heading", { name: "Two-step verification" })).toBeNull();
+    expect(window.sessionStorage.getItem("sarati.second-factor")).not.toBeNull();
+  });
+
+  it("tells a confirm-it's-you round trip of an account with two-step on to use a code instead", async () => {
+    completeReverify.mockRejectedValue(
+      new api.ApiError("use your code", 409, "reverify_with_second_factor", { code: "reverify_with_second_factor" }),
+    );
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings/security" }));
+    render(<ProviderCallback provider="oidc" />);
+
+    expect(await screen.findByRole("heading", { name: "Couldn't confirm it's you" })).toBeInTheDocument();
+    expect(screen.getByText(/confirm it's you with a code from your authenticator app or a backup code instead/)).toBeInTheDocument();
   });
 });

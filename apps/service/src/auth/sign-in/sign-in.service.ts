@@ -26,12 +26,14 @@ import { OrgsService } from '../../orgs/orgs.service';
 import { BotCheck } from '../bot-check';
 import { AdmissionService } from '../local/admission.service';
 import { cleanName } from '../local/account-name';
-import { grantSession, type SessionGrant } from '../local/local-auth.service';
+import { answerSignIn, type SignInAnswer } from '../local/local-auth.service';
 import { assertRecentlyVerified } from '../reverification';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { revokeSessions } from '../sessions/session-rows';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
-import { type IssuedSession, SessionStore } from '../sessions/session-store';
+import { type IssuedSession, SessionStore, type StepCarry } from '../sessions/session-store';
+import { isEnrolled } from '../two-step/second-factors';
+import { reverifyWithSecondFactor } from '../two-step/two-step-errors';
 import { waysInAt } from '../ways-in';
 import { FlowBotChecks } from './flow-bot-checks';
 import {
@@ -186,10 +188,10 @@ function displayName(claims: IdpClaims, email: string): string {
 }
 
 // An account with a password keeps the address it signs in by; one without follows its provider's confirmed email.
-function addressToTake(user: UserEntity, claims: IdpClaims, email: string | null): string | null {
-  if (!claims.emailVerified || email === null) return null;
-  if (heldAddress(user.email) === email) return user.emailVerified ? null : user.email;
-  return user.hashedPassword ? null : email;
+function addressToTake(user: UserEntity, verifiedEmail: string | null): string | null {
+  if (verifiedEmail === null) return null;
+  if (heldAddress(user.email) === verifiedEmail) return user.emailVerified ? null : user.email;
+  return user.hashedPassword ? null : verifiedEmail;
 }
 
 /** Sign-in through an outside provider: an identity is keyed by (issuer, subject), an address never links or adopts an account, and org membership comes only from an invite (constitution row 32). */
@@ -234,7 +236,7 @@ export class SignInService {
     });
   }
 
-  async complete(provider: SignInProviderId, answer: FlowAnswer, meta: SessionMeta): Promise<SessionGrant> {
+  async complete(provider: SignInProviderId, answer: FlowAnswer, meta: SessionMeta): Promise<SignInAnswer> {
     const connector = this.connector(provider);
     const flow = await this.consume(provider, answer, SIGNING_IN);
     const claims = await this.redeem(connector, answer, flow);
@@ -244,31 +246,48 @@ export class SignInService {
         ? await this.enterDirectory(connector, claims, email, flow.invite_token)
         : await this.enterPublic(connector, claims, flow, meta.ip);
     const issuer = connector.provider.issuerKey;
-    const follows = !entered.made && addressToTake(entered.user, claims, email) !== null;
+    const verified = claims.emailVerified ? email : null;
+    const follows = !entered.made && addressToTake(entered.user, verified) !== null;
+    const carry: StepCarry = {
+      invite: entered.made ? null : flow.invite_token,
+      address: follows ? verified : null,
+    };
     const open = (within?: EntityManager) =>
       this.sessions.openWith(
         entered.user.id,
         { method: 'oidc', idp: issuer, subject: claims.subject },
         meta,
-        async (em, sessionId) => {
-          const user = follows
-            ? await this.followProvider(em, issuer, entered.user.id, claims, email)
-            : entered.user;
-          await this.recordOpened(em, answer.state, sessionId);
-          if (entered.made) return { user, joined: entered.joined };
-          const token = flow.invite_token;
-          return {
-            user,
-            joined: token ? await this.orgManagement.acceptInviteWith(em, user.id, token) : null,
-          };
+        async (em, opened) => {
+          await this.recordOpened(em, answer.state, opened.sessionId);
+          if (opened.pending) return { user: entered.user, joined: null };
+          if (entered.made) return { user: entered.user, joined: entered.joined };
+          return this.signedIn(em, { userId: entered.user.id, issuer, ...carry });
         },
         within,
+        carry,
       );
     // Under the admission lock a disconnect takes first, so an address moves with the session or not at all.
     const opened = follows ? await this.admission.admitting(open) : await open();
     if (opened === 'account_deleted') throw refusal(401, 'account_deleted', ACCOUNT_DELETED);
     if (opened === 'judged_lapsed') throw disconnectedMeanwhile(provider);
-    return grantSession(opened.session, opened.alongside.user, opened.alongside.joined);
+    return answerSignIn(opened.session, opened.alongside.user, opened.alongside.joined);
+  }
+
+  /** What a provider sign-in of an account it did not make does once its session begins, in that session's transaction: take the address it follows, record the sign-in on its identity, and accept the invite it carried. */
+  async signedIn(
+    em: EntityManager,
+    input: { userId: string; issuer: string } & StepCarry,
+  ): Promise<{ user: UserEntity; joined: { org_id: string } | null }> {
+    const user = input.address
+      ? await this.followAddress(em, input.issuer, input.userId, input.address)
+      : await this.liveAccount(em, input.userId);
+    await rawMutate(
+      em,
+      `UPDATE user_identities SET last_login_at = now() WHERE user_id = $1 AND issuer = $2`,
+      [user.id, input.issuer],
+    );
+    const joined = input.invite ? await this.orgManagement.acceptInviteWith(em, user.id, input.invite) : null;
+    return { user, joined };
   }
 
   /** End the session a sign-in this tab began opened for a browser that never got its answer, unless it is `keep`, the one this browser holds; a sign-in still under way then opens none. */
@@ -320,6 +339,8 @@ export class SignInService {
     if (!(await this.identityOf(this.dataSource.manager, principal.user.id, connector))) {
       throw notLinked(provider);
     }
+    if (await isEnrolled(sqlOver(this.dataSource.manager), principal.user.id))
+      throw reverifyWithSecondFactor();
     return this.begin(connector, {
       owner: { purpose: 'reverify', userId: principal.user.id, sessionId: principal.sessionId },
       inviteToken: null,
@@ -351,9 +372,11 @@ export class SignInService {
         'That sign-in is not the one connected to this account — sign in at your provider as this account, then try again.',
       );
     }
-    const stamped = await this.sessions.stamp(principal.user.id, principal.sessionId);
-    if (!stamped) throw sessionEnded();
-    return stamped;
+    const enrolled = () => isEnrolled(sqlOver(this.dataSource.manager), principal.user.id);
+    if (await enrolled()) throw reverifyWithSecondFactor();
+    const stamped = await this.sessions.stamp(principal.user.id, principal.sessionId, 'provider');
+    if (stamped) return stamped;
+    throw (await enrolled()) ? reverifyWithSecondFactor() : sessionEnded();
   }
 
   /** Connect a provider to the caller's account, once its session confirmed it's them within ten minutes. */
@@ -740,24 +763,22 @@ export class SignInService {
     );
   }
 
-  /** The account this subject signs in as at `issuer`, its last sign-in recorded. */
+  /** The account this subject signs in as at `issuer`. */
   private async userOf(em: EntityManager, issuer: string, subject: string): Promise<UserEntity | null> {
     const identity = await em.findOne(UserIdentityEntity, { where: { issuer, subject } });
     if (!identity) return null;
-    await em.update(UserIdentityEntity, { id: identity.id }, { lastLoginAt: now() });
     return em.findOneOrFail(UserEntity, { where: { id: identity.userId } });
   }
 
-  /** In the transaction that opens the sign-in's session, under the admission lock it took first, give the account the address {@link addressToTake} names unless another account holds it, keeping the one it moves away from in `former_emails` if it held it confirmed. */
-  private async followProvider(
+  /** In the transaction that opens the sign-in's session, under the admission lock it took first, give the account the address {@link addressToTake} names for the one its provider verified, unless another account holds it, keeping the one it moves away from in `former_emails` if it held it confirmed. */
+  private async followAddress(
     em: EntityManager,
     issuer: string,
     userId: string,
-    claims: IdpClaims,
-    email: string | null,
+    verifiedEmail: string,
   ): Promise<UserEntity> {
     const user = await this.liveAccount(em, userId);
-    const address = addressToTake(user, claims, email);
+    const address = addressToTake(user, verifiedEmail);
     if (!address || (await this.admission.addressHeld(em, address, user.id))) return user;
     const moved = address !== user.email;
     const formerEmails = moved

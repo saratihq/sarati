@@ -5,7 +5,7 @@ import { emitAccountEvent } from './account-events';
 import { endPasswordResets } from './email-challenges';
 import { BREACH_RECHECK_AFTER_MS } from './limits';
 import { clearSignInFailures, failureKeyOf } from './local/sign-in-failures';
-import { liveSessionOfSql, revokeSessions } from './sessions/session-rows';
+import { holdKeptSession, revokeSessions } from './sessions/session-rows';
 
 /** Who set a password, as its `user.password_changed` event records it (persisted): the operator's CLI, an emailed reset, a change from Settings, or a first password set there. */
 export type PasswordWriter = 'operator' | 'reset' | 'change' | 'set';
@@ -23,12 +23,12 @@ export interface PasswordWrite {
 export async function writePassword(sql: Sql, write: PasswordWrite): Promise<boolean> {
   const { userId, via, keepSessionId } = write;
   await sql('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
-  const [account] = await sql<{ email: string; kept: boolean }>(
-    `SELECT u.email, $2::uuid IS NULL OR ${liveSessionOfSql('u.id', '$2')} AS kept
-       FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
-    [userId, keepSessionId],
+  const [account] = await sql<{ email: string }>(
+    `SELECT u.email FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
+    [userId],
   );
-  if (!account?.kept) return false;
+  if (!account) return false;
+  if (keepSessionId !== null && !(await holdKeptSession(sql, userId, keepSessionId))) return false;
   await sql(
     `WITH written AS (
        UPDATE users SET hashed_password = $2, password_checked_at = now(), updated_at = now() WHERE id = $1 RETURNING id)

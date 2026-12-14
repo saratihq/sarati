@@ -38,6 +38,7 @@
     "data:breached-passwords": "ts-node --transpile-only test/breached-passwords/generate.ts",
     "data:disposable-domains": "ts-node --transpile-only test/disposable-domains/generate.ts",
     "auth:sign-out": "node dist/scripts/sign-out.cli.js",
+    "auth:reset-two-step": "node dist/scripts/reset-two-step.cli.js",
     "runs:legacy-report": "node dist/scripts/legacy-report.cli.js"
   },
   "dependencies": {

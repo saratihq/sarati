@@ -42,8 +42,8 @@ see [README.md](README.md#editions).
 If you run Sarati yourself, two operational notes matter more than anything else:
 
 - The container generates `SECRET_KEY` and `FERNET_KEY` on first boot and writes them to the data
-  volume. Back that volume up: **losing `FERNET_KEY` makes stored credentials unrecoverable**, and
-  rotating `SECRET_KEY` signs everyone out.
+  volume. Back that volume up: **losing `FERNET_KEY` makes stored credentials unrecoverable** and
+  stops two-step authenticator codes, and rotating `SECRET_KEY` signs everyone out.
 - `MOCK_AUTH` bypasses authentication entirely and exists for local development. `ENVIRONMENT=production`
   refuses to boot with it enabled, or with a placeholder `SECRET_KEY`. If you find a path where an
   unconfigured instance serves work unauthenticated instead of refusing it, that is a vulnerability

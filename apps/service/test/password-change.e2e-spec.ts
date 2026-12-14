@@ -14,7 +14,7 @@ import { sqlOverClient } from '../src/database/sql-port';
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
-import { lockProbes } from './support/lock-probes';
+import { lockProbes, pause, reached } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { breachedPassword, PASSWORD_CHANGED_SUBJECT, withoutPassword } from './support/passwords';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -81,6 +81,17 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
   });
 
   const person = (label: string): Promise<Account> => insertAccount(db, label, SECRET_KEY);
+  const backendWaiting = async (pid: number): Promise<void> => {
+    for (let i = 0; i < 200; i++) {
+      const { rows } = await db.query(
+        `SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock'`,
+        [pid],
+      );
+      if (rows.length > 0) return;
+      await pause(25);
+    }
+    throw new Error(`backend ${pid} never waited`);
+  };
   const hashOf = async (userId: string): Promise<string | null> =>
     (await db.query<{ h: string | null }>(`SELECT hashed_password AS h FROM users WHERE id = $1`, [userId]))
       .rows[0]!.h;
@@ -96,7 +107,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
     let app: INestApplication;
     let catcher: MailCatcher;
     const http = () => request(app.getHttpServer());
-    const { lockWaiters } = lockProbes(
+    const { lockWaiters, holdQuery } = lockProbes(
       () => app,
       () => db,
     );
@@ -278,6 +289,38 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
         await writer.end();
       }
       expect(await hashOf(gil.id)).toBe(operatorPassword);
+    });
+
+    it('holds the session that changes the password until it is written, so a sign-out of it meanwhile waits and then ends it', async () => {
+      const ivy = await person('change-holds-session');
+      const other = await sessionFor(db, ivy.id, SECRET_KEY);
+      const { sid } = JSON.parse(Buffer.from(ivy.session.split('.')[1]!, 'base64url').toString()) as {
+        sid: string;
+      };
+      const held = holdQuery(/FROM auth_sessions kept WHERE/, 'after');
+      const signOut = new Client({ connectionString: databaseUrl });
+      await signOut.connect();
+      try {
+        const changing = change(ivy.session, {
+          current_password: ivy.password,
+          new_password: NEW_PASSWORD,
+        }).then((res) => res);
+        await reached(held.arrived, 'the change holding its session');
+        const { pid } = (await signOut.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
+        const signingOut = signOut.query(
+          `UPDATE auth_sessions SET revoked_at = now(), revoked_reason = 'revoked' WHERE id = $1 AND revoked_at IS NULL`,
+          [sid],
+        );
+        await backendWaiting(pid);
+        held.release();
+        expect((await changing).status).toBe(204);
+        expect((await signingOut).rowCount).toBe(1);
+      } finally {
+        held.restore();
+        await signOut.end();
+      }
+      expect(await verifyPassword(NEW_PASSWORD, await hashOf(ivy.id))).toBe(true);
+      for (const ended of [ivy.session, other]) await me(ended).expect(401);
     });
 
     it('counts wrong re-verification passwords toward the pause, which then refuses the right one', async () => {

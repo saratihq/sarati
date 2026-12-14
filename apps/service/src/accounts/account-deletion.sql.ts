@@ -23,6 +23,8 @@ const byUser =
 export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'user_identities', column: 'user_id', held: byUser('user_identities') },
   { table: 'auth_sessions', column: 'user_id', held: byUser('auth_sessions') },
+  { table: 'user_totp', column: 'user_id', held: byUser('user_totp') },
+  { table: 'user_backup_codes', column: 'user_id', held: byUser('user_backup_codes') },
   { table: 'email_challenges', column: 'user_id', held: byUser('email_challenges') },
   { table: 'oidc_login_states', column: 'user_id', held: byUser('oidc_login_states') },
   { table: 'oauth_states', column: 'user_id', held: byUser('oauth_states') },
@@ -295,6 +297,8 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
   await sql(
     `WITH identities AS (DELETE FROM user_identities WHERE user_id = $1),
           sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
+          backup AS (DELETE FROM user_backup_codes WHERE user_id = $1),
+          totp AS (DELETE FROM user_totp WHERE user_id = $1),
           codes AS (DELETE FROM email_challenges c
                      WHERE c.mailbox = canonical_email($3) AND (c.user_id IS NULL OR c.user_id = $1)),
           asked AS (UPDATE email_challenges c

@@ -8,6 +8,7 @@ import { resumeSession } from "@/api/session";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { ClickCheckSlot, useClickCheck } from "@/components/BotCheck";
 import { SaratiLoader } from "@/components/SaratiLogo";
+import { SecondFactorStep } from "@/components/SecondFactorStep";
 import { Button } from "@/components/ui/button";
 import {
   beginProviderFlow,
@@ -21,7 +22,8 @@ import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
 import { localSessionId } from "@/lib/localSession";
 import { resetHrefFor } from "@/lib/resetEmail";
 import { toast } from "@/lib/toast";
-import { safeReturnTo, sameOriginPath } from "@/lib/returnTo";
+import { safeReturnTo, sameOriginPath, signInHrefFor } from "@/lib/returnTo";
+import { keepSecondFactorStep, keptSecondFactorStep, type KeptStep } from "@/lib/secondFactor";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import {
@@ -370,17 +372,34 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
       };
     case "oidc_not_linked":
       return { title: `${PROVIDER_TITLE[provider]} isn't connected`, body: detail, action: "login" };
+    case "reverify_with_second_factor":
+      return {
+        title: "Couldn't confirm it's you",
+        body: "This account has two-step verification on, so confirm it's you with a code from your authenticator app or a backup code instead.",
+        action: "settings",
+      };
     default:
       return { title: "Sign-in didn't finish", body: detail, action: "restart" };
   }
 }
 
-/** Send the provider's answer to the service and go where the flow was headed; the failure to show otherwise, kept for a reload to show again. */
+/** Where a sign-in lands once it has a session: the org an invite just joined, by a full reload, or where its flow was headed. */
+function landSignedIn(grant: api.LocalSessionGrant | null, returnTo: string, navigate: (path: string) => void): void {
+  if (grant?.joined_org_id) {
+    api.setActiveOrgId(grant.joined_org_id);
+    window.location.assign("/"); // scoping to a different org is a full reload (see useOrgs)
+    return;
+  }
+  navigate(safeReturnTo(returnTo));
+}
+
+/** Send the provider's answer to the service and go where the flow was headed, or to the second step its account waits at; the failure to show otherwise, kept for a reload to show again. */
 async function finish(
   provider: Provider,
   flow: PendingFlow | null,
   params: URLSearchParams,
   navigate: (path: string) => void,
+  onStep: (step: KeptStep) => void,
 ): Promise<Failure | null> {
   const state = params.get("state");
   if (!flow?.state || flow.state !== state || flow.provider !== provider) {
@@ -388,7 +407,7 @@ async function finish(
   }
   const kept = flow.purpose === "sign_in" ? { state: flow.state, binding: flow.binding } : undefined;
   keepTaken(flow, null, kept);
-  const ended = await answer(provider, flow, params, navigate);
+  const ended = await answer(provider, flow, params, navigate, onStep);
   if (!ended) return null;
   const shown = failureFor(flow.purpose, provider, ended.failure);
   if (ended.answered) keepTaken(flow, shown);
@@ -407,6 +426,7 @@ async function answer(
   flow: PendingFlow,
   params: URLSearchParams,
   navigate: (path: string) => void,
+  onStep: (step: KeptStep) => void,
 ): Promise<Ended | null> {
   const state = params.get("state") ?? "";
   const code = params.get("code");
@@ -433,14 +453,10 @@ async function answer(
       navigate(safeReturnTo(flow.return_to));
       return null;
     }
-    const grant = await api.completeProviderSignIn(provider, answer);
+    const signedIn = await api.completeProviderSignIn(provider, answer);
     forgetProviderCallback();
-    if (grant.joined_org_id) {
-      api.setActiveOrgId(grant.joined_org_id);
-      window.location.assign("/"); // scoping to a different org is a full reload (see useOrgs)
-      return null;
-    }
-    navigate(safeReturnTo(flow.return_to));
+    if (api.isSecondFactorRequired(signedIn)) onStep(keepSecondFactorStep(signedIn, provider, flow.return_to));
+    else landSignedIn(signedIn, flow.return_to, navigate);
     return null;
   } catch (err) {
     return { failure: await serviceFailure(provider, err), answered: err instanceof api.ApiError && err.code !== undefined };
@@ -482,6 +498,7 @@ async function giveUp(
 export default function ProviderCallback({ provider }: { provider: Provider }) {
   const router = useRouter();
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [step, setStep] = useState<{ kept: KeptStep; restored: boolean } | null>(null);
   // Each failure remounts its heading and message, so focus and the announcement follow a repeat of the same one.
   const [shown, setShown] = useState(0);
   const [restarting, setRestarting] = useLeavingState();
@@ -502,15 +519,22 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     started.current = true;
     const params = new URLSearchParams(window.location.search);
     window.history.replaceState(null, "", window.location.pathname);
+    const navigate = (path: string) => router.replace(path);
+    // A reload in the middle of a second step takes it up again, before any flow it might seem to have interrupted.
+    const kept = params.has("state") ? null : keptSecondFactorStep([provider]);
+    if (kept) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- read from this tab's storage, which the prerender has not got
+      setStep({ kept, restored: true });
+      return;
+    }
     const pending = takePending();
     const reloaded = params.has("state") ? null : readTaken(provider);
     flow.current = reloaded?.flow ?? pending;
-    const navigate = (path: string) => router.replace(path);
     const settled = reloaded
       ? reloaded.failure
         ? Promise.resolve(reloaded.failure)
         : resume(provider, reloaded, navigate)
-      : finish(provider, pending, params, navigate);
+      : finish(provider, pending, params, navigate, (answered) => setStep({ kept: answered, restored: false }));
     void settled.then((failed) => {
       if (failed) show(failed);
     });
@@ -558,6 +582,21 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
       setRestarting(false);
     }
   };
+
+  if (step) {
+    const returnTo = step.kept.returnTo ?? "/";
+    return (
+      <AuthShell title="Two-step verification">
+        <SecondFactorStep
+          key={step.kept.token}
+          step={step.kept}
+          restored={step.restored}
+          onSignedIn={(grant) => landSignedIn(grant, returnTo, (path) => router.replace(path))}
+          backHref={signInHrefFor(safeReturnTo(returnTo))}
+        />
+      </AuthShell>
+    );
+  }
 
   if (!failure) {
     return (

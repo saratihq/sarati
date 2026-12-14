@@ -1936,13 +1936,22 @@ CREATE TABLE public.auth_sessions (
     revoked_reason character varying(24),
     user_agent character varying(256),
     ip inet,
+    state character varying(24) DEFAULT 'earlier_release'::character varying NOT NULL,
+    second_factor_hash character varying(64),
+    second_factor_attempts smallint DEFAULT 0 NOT NULL,
+    pending_invite character varying(80),
+    pending_address character varying(320),
     CONSTRAINT auth_sessions_pkey PRIMARY KEY (id),
     CONSTRAINT auth_sessions_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
     CONSTRAINT auth_sessions_method_check CHECK (method IN ('password', 'oidc')),
     CONSTRAINT auth_sessions_idp_check CHECK ((method = 'oidc') = (idp IS NOT NULL)),
     CONSTRAINT auth_sessions_revoked_reason_check CHECK (revoked_reason IN ('signed_out', 'revoked', 'others_revoked', 'password_changed', 'password_reset', 'refresh_reuse', 'operator', 'provider_disconnected')),
     CONSTRAINT auth_sessions_revoked_check CHECK ((revoked_at IS NULL) = (revoked_reason IS NULL)),
-    CONSTRAINT auth_sessions_previous_check CHECK ((previous_refresh_hash IS NULL) = (previous_authenticated_at IS NULL))
+    CONSTRAINT auth_sessions_previous_check CHECK ((previous_refresh_hash IS NULL) = (previous_authenticated_at IS NULL)),
+    CONSTRAINT auth_sessions_state_check CHECK (state IN ('active', 'pending_second_factor', 'earlier_release')),
+    CONSTRAINT auth_sessions_second_factor_check CHECK ((state = 'pending_second_factor') = (second_factor_hash IS NOT NULL)),
+    CONSTRAINT auth_sessions_pending_carry_check CHECK (state = 'pending_second_factor' OR (pending_invite IS NULL AND pending_address IS NULL)),
+    CONSTRAINT auth_sessions_second_factor_attempts_check CHECK (second_factor_attempts >= 0)
 );
 
 CREATE INDEX ix_auth_sessions_user_live ON public.auth_sessions USING btree (user_id) WHERE revoked_at IS NULL;
@@ -2049,6 +2058,38 @@ CREATE TABLE public.sign_in_failures (
 );
 
 CREATE INDEX ix_sign_in_failures_updated_at ON public.sign_in_failures USING btree (updated_at);
+
+--
+-- Name: user_totp; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.user_totp (
+    user_id uuid NOT NULL,
+    secret_enc text NOT NULL,
+    confirmed_at timestamp with time zone,
+    last_step bigint DEFAULT 0 NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT user_totp_pkey PRIMARY KEY (user_id),
+    CONSTRAINT user_totp_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT user_totp_last_step_check CHECK (last_step >= 0)
+);
+
+--
+-- Name: user_backup_codes; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.user_backup_codes (
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    code_hash character varying(64) NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT user_backup_codes_pkey PRIMARY KEY (id),
+    CONSTRAINT user_backup_codes_user_code_key UNIQUE (user_id, code_hash),
+    CONSTRAINT user_backup_codes_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.user_totp(user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_user_backup_codes_unused ON public.user_backup_codes USING btree (user_id) WHERE used_at IS NULL;
 
 --
 -- PostgreSQL database dump complete

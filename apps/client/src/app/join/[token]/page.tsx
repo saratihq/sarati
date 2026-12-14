@@ -92,8 +92,8 @@ export default function JoinPage() {
   };
 
   // Registration already accepted the invite; scoping to its org is a full reload (see useOrgs).
-  const enterAsNewMember = (grant: api.LocalSessionGrant) => {
-    api.setActiveOrgId(grant.joined_org_id ?? null);
+  const enterAsNewMember = (grant: api.LocalSessionGrant | null) => {
+    api.setActiveOrgId(grant?.joined_org_id ?? null);
     window.location.assign("/");
   };
 

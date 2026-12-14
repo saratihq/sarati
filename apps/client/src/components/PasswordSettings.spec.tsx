@@ -12,6 +12,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
   changePassword: vi.fn(),
+  reverifySecondFactor: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const push = vi.fn();
@@ -26,12 +27,14 @@ function account({
   resettable = passwordsOn,
   connected = false,
   verified = true,
+  twoStep = false,
 }: {
   password: boolean;
   passwordsOn?: boolean;
   resettable?: boolean;
   connected?: boolean;
   verified?: boolean;
+  twoStep?: boolean;
 }) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: passwordsOn,
@@ -43,7 +46,7 @@ function account({
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: verified,
-    sign_in: { password, providers: { oidc: { connected, email: null } } },
+    sign_in: { password, providers: { oidc: { connected, email: null } }, two_step: { on: twoStep, backup_codes_left: twoStep ? 10 : 0 } },
   });
 }
 
@@ -193,6 +196,28 @@ describe("PasswordSettings: Settings → Security → Password", () => {
 
     expect(changePassword).toHaveBeenCalledWith({ new_password: NEW });
     expect(await screen.findByRole("dialog")).toHaveTextContent("Setting a password needs you to confirm it's you.");
+  });
+
+  it("changes the password of a two-step account once a code from the app confirms it's you, keeping what was typed", async () => {
+    account({ password: true, twoStep: true });
+    changePassword.mockRejectedValueOnce(new api.ApiError("stale", 403, "reauth_required", { code: "reauth_required" })).mockResolvedValueOnce(undefined);
+    vi.mocked(api.reverifySecondFactor).mockResolvedValue(undefined);
+    render(<PasswordSettings />);
+    await user.click(await screen.findByRole("button", { name: "Change password" }));
+    await user.type(screen.getByLabelText("Current password"), "the-old-passphrase");
+    await user.type(screen.getByLabelText("New password"), NEW);
+    await user.click(screen.getByRole("button", { name: "Change password" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("Changing your password needs you to confirm it's you.");
+    const code = await screen.findByLabelText("Authenticator code");
+    expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
+    await user.type(code, "123456");
+
+    expect(api.reverifySecondFactor).toHaveBeenCalledWith({ totp: "123456" });
+    await waitFor(() => expect(changePassword).toHaveBeenCalledTimes(2));
+    expect(changePassword).toHaveBeenLastCalledWith({ current_password: "the-old-passphrase", new_password: NEW });
+    expect(toast.success).toHaveBeenCalledWith("Password changed", "Every other device signed in to your account was signed out.");
   });
 
   it("holds the button until the new password is long enough, and no longer than the service takes", async () => {
