@@ -52,10 +52,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: [
-    // Skip Next.js internals, /fonts (cached immutable, so never a redirect) and all static files, unless found in search params
-    "/((?!_next|fonts(?:/|$)|[^?]*\\.(?:html?|css|js(?!on)|jpe?g|webp|png|gif|svg|ttf|woff2?|ico|csv|docx?|xlsx?|zip|webmanifest)).*)",
-    // Always run for API routes
-    "/(api|trpc)(.*)",
-  ],
+  // Skips only the files the app serves: Next's assets, /fonts (cached immutable, so never a redirect) and the app icons.
+  matcher: "/((?!_next/static/|_next/image$|fonts(?:/|$)|favicon\\.ico$|icon\\.svg$).*)",
 };
