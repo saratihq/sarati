@@ -7,6 +7,7 @@ import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import ApiKeysSettings from "./ApiKeysSettings";
 import DeleteAccountSettings from "./DeleteAccountSettings";
 import PasswordSettings from "./PasswordSettings";
+import ProfileSettingsPage from "./ProfileSettingsPage";
 import SessionsSettings from "./SessionsSettings";
 import SignInSettings from "./SignInSettings";
 
@@ -20,6 +21,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listApiKeys: vi.fn(),
   createApiKey: vi.fn(),
   previewAccountDeletion: vi.fn(),
+  requestEmailChange: vi.fn(),
 }));
 vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
@@ -42,6 +44,7 @@ function signsInWithoutPassword() {
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
+    email_verified: true,
     sign_in: { password: false, providers: { oidc: { connected: true, email: "me@idp.example" }, github: { connected: false, email: null } } },
   });
 }
@@ -66,6 +69,7 @@ describe("Settings: every round trip comes back to the page its section now live
   it("a first password comes back to Security", async () => {
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
+      email_verified: true,
       sign_in: { password: false, providers: { github: { connected: true, email: "me@users.example" } } },
     });
     vi.mocked(api.changePassword).mockRejectedValue(reauth());
@@ -118,6 +122,30 @@ describe("Settings: every round trip comes back to the page its section now live
     await confirmThroughProvider(user);
 
     expect(beginFlow).toHaveBeenCalledWith("oidc", { purpose: "reverify", returnTo: "/settings/security?delete=1" });
+  });
+
+  it("changing your email comes back to Profile, opening the change again", async () => {
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
+      enabled: true,
+      awaiting_bootstrap: false,
+      providers: ["github"],
+      email_delivery: true,
+      password_reset: true,
+    });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      email_verified: true,
+      sign_in: { password: false, providers: { github: { connected: true, email: "me@users.example" } } },
+    });
+    vi.mocked(api.requestEmailChange).mockRejectedValue(reauth());
+    const user = userEvent.setup();
+    render(<ProfileSettingsPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Change email" }));
+    await user.type(screen.getByLabelText("New email"), "me@new.example{Enter}");
+    await confirmThroughProvider(user, "GitHub");
+
+    expect(beginFlow).toHaveBeenCalledWith("github", { purpose: "reverify", returnTo: "/settings?change_email=1" });
   });
 
   it("creating an API key comes back to Keys", async () => {

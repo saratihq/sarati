@@ -16,6 +16,10 @@ import {
   requestPasswordReset,
   unlinkProvider,
   abandonProviderSignIn,
+  renameAccount,
+  requestEmailChange,
+  resendEmailChange,
+  verifyEmailChange,
 } from "@/api/client";
 import { LOCAL_SESSION_COOKIE, readLocalSession } from "@/lib/localSession";
 import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
@@ -659,6 +663,32 @@ describe("sign-in provider calls", () => {
     const again = mockFetch(jsonResponse(202, { challenge_id: "c", resend_after: 30, expires_in: 600, resends_left: 2 }));
     await requestPasswordReset("pat@example.com", "tok");
     expect(JSON.parse(again.mock.calls[0][1]?.body as string)).toEqual({ email: "pat@example.com", bot_token: "tok" });
+  });
+});
+
+describe("profile calls", () => {
+  it("sends a name and an email change to the account's own routes, as the signed-in session", async () => {
+    document.cookie = `${LOCAL_SESSION_COOKIE}=a-sarati-session; Path=/`;
+    const pending = { challenge_id: "c", resend_after: 30, expires_in: 600, resends_left: 2 };
+    const sent: Array<[string, string | undefined, unknown]> = [];
+    for (const [call, answer] of [
+      [() => renameAccount("Ada King"), { name: "Ada King" }],
+      [() => requestEmailChange("ada@new.example"), pending],
+      [() => resendEmailChange("c"), pending],
+      [() => verifyEmailChange("c", "123456"), { email: "ada@new.example" }],
+    ] as const) {
+      const fetchMock = mockFetch(jsonResponse(200, answer));
+      expect(await call()).toEqual(answer);
+      const init = fetchMock.mock.calls[0][1];
+      expect(headersOf(fetchMock).Authorization).toBe("Bearer a-sarati-session");
+      sent.push([requestedUrl(fetchMock), init?.method, JSON.parse(init?.body as string)]);
+    }
+    expect(sent).toEqual([
+      [`${API}/account/profile`, "PATCH", { name: "Ada King" }],
+      [`${API}/account/email`, "POST", { new_email: "ada@new.example" }],
+      [`${API}/account/email/resend`, "POST", { challenge_id: "c" }],
+      [`${API}/account/email/verify`, "POST", { challenge_id: "c", code: "123456" }],
+    ]);
   });
 });
 

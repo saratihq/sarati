@@ -16,7 +16,9 @@ export type MailPurpose =
   | 'password_changed'
   | 'sign_in_paused'
   | 'method_connected'
-  | 'method_disconnected';
+  | 'method_disconnected'
+  | 'email_change_code'
+  | 'email_changed';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

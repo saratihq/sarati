@@ -180,15 +180,24 @@ export function networkKeyOf(secretKey: string, network: string): Buffer {
   return createHmac('sha256', key).update(network).digest();
 }
 
-/** End every reset code `userId` has waiting, in the caller's transaction, so a password set any way leaves none working; spent rather than deleted, so its mailbox's budgets still count them. */
-export async function endPasswordResets(sql: Sql, userId: string): Promise<void> {
+/** End every code for one of `purposes` that `userId` has waiting, in the caller's transaction; spent rather than deleted, so its mailbox's budgets still count them. */
+export async function endWaitingCodes(
+  sql: Sql,
+  userId: string,
+  purposes: readonly ChallengePurpose[],
+): Promise<void> {
   await sql(
     `WITH ended AS (
        UPDATE email_challenges SET consumed_at = now(), code_hash = NULL
-        WHERE purpose = 'password_reset' AND user_id = $1 AND consumed_at IS NULL RETURNING 1)
+        WHERE purpose = ANY($2::text[]) AND user_id = $1 AND consumed_at IS NULL RETURNING 1)
      SELECT count(*) FROM ended`,
-    [userId],
+    [userId, purposes],
   );
+}
+
+/** End every reset code `userId` has waiting, so a password set any way leaves none working. */
+export function endPasswordResets(sql: Sql, userId: string): Promise<void> {
+  return endWaitingCodes(sql, userId, ['password_reset']);
 }
 
 /** Delete every challenge a day past its last possible send or guess; how many it deleted. */

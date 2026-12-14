@@ -57,6 +57,7 @@ interface OwnOrg {
 interface Tombstone {
   id: string;
   email: string;
+  email_held_at_mark: boolean | null;
   clerk_user_id: string | null;
   deleted_at: Date;
 }
@@ -171,7 +172,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
   private async finishPass(userId: string): Promise<boolean> {
     const [account] = await rawQuery<Tombstone>(
       this.dataSource.manager,
-      `SELECT id, email, clerk_user_id, deleted_at FROM users WHERE id = $1 AND deleted_at IS NOT NULL`,
+      `SELECT id, email, email_held_at_mark, clerk_user_id, deleted_at FROM users WHERE id = $1 AND deleted_at IS NOT NULL`,
       [userId],
     );
     if (!account) return false;
@@ -361,7 +362,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     });
   }
 
-  // F6: every address it held leaves the events recorded up to its deletion; the invites it accepted, or that expired addressed to it, go, and those it made forget it. Under each org's KEY SHARE in id order, then their invites FOR UPDATE in org and id order, as a mark takes them.
+  // F6: every address `addressesOf` names leaves the events recorded up to its deletion; the invites it accepted, or that expired addressed to it, go, and those it made forget it. Under each org's KEY SHARE in id order, then their invites FOR UPDATE in org and id order, as a mark takes them.
   private async scrub(account: Tombstone): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
       const emails = await this.addressesOf(tx, account);
@@ -411,7 +412,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     });
   }
 
-  /** Every address the account held: its own until the placeholder replaces it, each one its single sign-on was linked at, kept from its mark, and each one an invite it accepted was sent to, read from the invite or, once its workspace is deleted, from the events of that invite — each in every spelling an event recorded it under. */
+  /** The addresses its deletion takes out: its own until the placeholder replaces it, unless its mark found it unconfirmed, each one it moved away from while confirmed, and each one an invite it accepted was sent to, read from the invite or, once its workspace is deleted, from the events of that invite — each in every spelling an event recorded it under. */
   private async addressesOf(tx: EntityManager, account: Tombstone): Promise<string[]> {
     const held = await rawQuery<{ email: string }>(
       tx,
@@ -424,7 +425,10 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
        UNION SELECT lower(former) FROM users, unnest(former_emails) AS former WHERE id = $1`,
       [account.id],
     );
-    const own = account.email === placeholderEmail(account.id) ? [] : [account.email];
+    const own =
+      account.email === placeholderEmail(account.id) || account.email_held_at_mark === false
+        ? []
+        : [account.email];
     const addresses = [...own, ...held.map((row) => row.email)].flatMap(spellingsOf);
     const mailboxes = new Set(addresses.map(mailboxOf).filter((mailbox) => mailbox !== null));
     const recorded = await rawQuery<{ value: string }>(

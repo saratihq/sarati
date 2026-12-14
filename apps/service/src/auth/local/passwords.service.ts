@@ -20,6 +20,7 @@ import { assertRecentlyVerified } from '../reverification';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
 import { SessionStore } from '../sessions/session-store';
+import { followsProvider, followsProviderSql, providerIssuerOf } from '../ways-in';
 import { AdmissionService } from './admission.service';
 import { PasswordBreaches } from './password-breaches';
 import { grantSession, type SessionGrant } from './local-auth.service';
@@ -33,10 +34,6 @@ interface ResetHolder {
   id: string;
   follows_provider: boolean;
 }
-
-// No password and an identity at this instance's identity provider (`issuer`): a password beside it would outlive the provider's MFA and offboarding.
-const followsProviderSql = (u: string, issuer: string): string =>
-  `${u}.hashed_password IS NULL AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = ${u}.id AND i.issuer = ${issuer})`;
 
 /** A new password by an emailed code, or from Settings; each write ends the account's other sessions and is emailed to it. */
 @Injectable()
@@ -137,7 +134,8 @@ export class PasswordsService {
     }
     await assertNewPassword(input.newPassword, this.breaches);
     const { user, sessionId } = principal;
-    if (await this.followsProvider(user.id)) {
+    // A password beside the identity provider would outlive its MFA and offboarding.
+    if (await followsProvider(this.dataSource.manager, this.env, user.id)) {
       throw new DomainError(
         "This account signs in through your organization's identity provider, so it can't have a password here.",
         409,
@@ -183,26 +181,13 @@ export class PasswordsService {
     }
   }
 
-  private get providerIssuer(): string | null {
-    return this.env.signInProviders.find((provider) => provider.id === 'oidc')?.issuerKey ?? null;
-  }
-
-  private async followsProvider(userId: string): Promise<boolean> {
-    const [account] = await rawQuery<{ follows: boolean }>(
-      this.dataSource.manager,
-      `SELECT ${followsProviderSql('u', '$2')} AS follows FROM users u WHERE u.id = $1`,
-      [userId, this.providerIssuer],
-    );
-    return account?.follows === true;
-  }
-
   // The live account holding `email` confirmed; once a code names it, that account, its row held until commit.
   private async resetHolder(
     em: EntityManager,
     email: string,
     userId: string | null,
   ): Promise<ResetHolder | null> {
-    const params = [email, this.providerIssuer];
+    const params = [email, providerIssuerOf(this.env)];
     const [holder] = await rawQuery<ResetHolder>(
       em,
       `SELECT u.id, ${followsProviderSql('u', '$2')} AS follows_provider

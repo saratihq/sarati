@@ -276,6 +276,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       'SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM composer_threads t JOIN users u ON t.user_key = u.clerk_user_id)',
   },
+  {
+    migration: '061_email_held_at_mark.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_held_at_mark'",
+  },
 ];
 
 /**

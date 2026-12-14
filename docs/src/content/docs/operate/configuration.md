@@ -272,9 +272,11 @@ key.
 With a mail transport set, an invite is emailed to the address it names, and its link still shows
 in **Settings → Organization → Members** for you to share, and a password sign-up through an invite is
 confirmed by a code emailed to its address before the account is made
-([Confirming the address](/operate/users/#confirming-the-address)). Without one, nothing is emailed:
-copying that link is how an invite reaches someone, and the account is made as soon as the person
-signs up. Set one transport in `.env` and run `docker compose up -d`:
+([Confirming the address](/operate/users/#confirming-the-address)), as is a new address someone
+[changes their email](/operate/users/#name-and-email) to. Without one, nothing is emailed: copying
+that link is how an invite reaches someone, the account is made as soon as the person signs up, and
+no account's email can be changed, since nothing can prove the new address. Set one transport in
+`.env` and run `docker compose up -d`:
 
 ```bash
 # SMTP: your provider's relay. The port decides TLS — see below.
@@ -354,8 +356,10 @@ provider, for the domain in `EMAIL_FROM`:
 ### What is sent and logged
 
 An invite email names the organization, the person who invited them and the role, links to
-`<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up or reset code email holds
-the 6-digit code and how long it works. An address that already has an account is sent, instead of
+`<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up, reset or email change
+code email holds the 6-digit code and how long it works; an email change's goes to the new address,
+and once the change is made the old one, when the account had confirmed it, is told the account
+signs in with another address now, shown as its first character and domain. An address that already has an account is sent, instead of
 a sign-up code, an email saying so, with the ways that account signs in and a link to sign in; one
 with no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a
 reset code, how to sign in there. A password reset or change, and a pause after too many wrong
@@ -365,8 +369,9 @@ loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `in
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,
 `password_changed:<random id>`, `sign_in_paused:<user id>:<paused until>`,
-`method_connected:<identity id>` or `method_disconnected:<identity id>`, so a request it sees twice
-is sent once.
+`method_connected:<identity id>`, `method_disconnected:<identity id>`,
+`email_change_code:<challenge id>:<send>` or `email_changed:<challenge id>`, so a request it sees
+twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
 the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,

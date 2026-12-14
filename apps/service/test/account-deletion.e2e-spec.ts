@@ -8,7 +8,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { deletionFinished, OWN_ROWS } from '../src/accounts/account-deletion.sql';
+import { deletionFinished, markDeletion, OWN_ROWS } from '../src/accounts/account-deletion.sql';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { sqlOverClient } from '../src/database/sql-port';
 import { DbosRuntime } from '../src/dbos/dbos-runtime';
@@ -16,6 +16,7 @@ import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { addMember, insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
+import { columnsHolding as columnsHoldingIn } from './support/columns-holding';
 import { bootDeletionApp, deployAs } from './support/deletion-harness';
 import { THIS_SERVICE } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -118,25 +119,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     throw new Error(`run ${runId} never reached ${status}`);
   }
 
-  /** Every text, json, uuid and array column of `public` holding `needle`, as table.column. */
-  async function columnsHolding(needle: string): Promise<string[]> {
-    const { rows: columns } = await db.query<{ table_name: string; column_name: string }>(
-      `SELECT c.table_name, c.column_name FROM information_schema.columns c
-         JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name
-        WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE'
-          AND c.data_type IN ('text', 'character varying', 'json', 'jsonb', 'uuid', 'ARRAY')
-        ORDER BY 1, 2`,
-    );
-    const found: string[] = [];
-    for (const { table_name, column_name } of columns) {
-      const { rows } = await db.query(
-        `SELECT 1 FROM "${table_name}" WHERE position(lower($1) in lower("${column_name}"::text)) > 0 LIMIT 1`,
-        [needle],
-      );
-      if (rows.length > 0) found.push(`${table_name}.${column_name}`);
-    }
-    return found;
-  }
+  const columnsHolding = (needle: string): Promise<string[]> => columnsHoldingIn(db, needle);
 
   const cli = (
     args: string[],
@@ -644,30 +627,30 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect(await columnsHolding(other)).toEqual(['domain_events.payload']);
   });
 
-  it('1e: the address the person linked single sign-on at leaves the records, and an invite to it that expired goes, after their provider moved them to another', async () => {
-    const p = await person('linked-moved');
-    await db.query(
-      `INSERT INTO user_identities (id, user_id, issuer, subject, email_at_link, created_at)
-       VALUES (gen_random_uuid(), $1, 'https://idp.e2e.local', $2, $3, now())`,
-      [p.id, `sub-${p.id}`, p.email],
-    );
-    const elsewhere = await teamOrg(witness, 'Invited the linked address');
-    const invite = await as(witness, http().post(`/api/orgs/${elsewhere}/invites`))
+  it('1g: an address the person never confirmed leaves the records when an earlier version made the mark, as that version took it out', async () => {
+    const p = await person('legacy-unconfirmed');
+    await db.query(`UPDATE users SET email_verified = false WHERE id = $1`, [p.id]);
+    const team = await teamOrg(witness, 'Invited an unconfirmed address');
+    const invite = await as(witness, http().post(`/api/orgs/${team}/invites`))
       .send({ email: p.email, role: 'member' })
       .expect(201);
-    await db.query(
-      `UPDATE org_invites SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = $1`,
-      [invite.body.id],
-    );
-    const moved = `moved-${p.email}`;
-    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [p.id, moved]);
+    await as(witness, http().delete(`/api/orgs/${team}/invites/${invite.body.id as string}`)).expect(200);
+    expect(await columnsHolding(p.email)).toEqual(['domain_events.payload', 'users.email']);
 
-    await as(p, http().post('/api/account/deletion')).send({ confirm_email: moved }).expect(202);
+    const marker = new Client({ connectionString: databaseUrl });
+    await marker.connect();
+    try {
+      await marker.query('BEGIN');
+      expect((await markDeletion(sqlOverClient(marker), p.id)).blockers).toEqual([]);
+      await marker.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [p.id]);
+      await marker.query('COMMIT');
+    } finally {
+      await marker.end();
+    }
     await deletion().finish(p.id);
 
     expect(await finished(p.id)).toBe(true);
     expect(await columnsHolding(p.email)).toEqual([]);
-    expect(await columnsHolding(moved)).toEqual([]);
   });
 
   it("1c: of the records of workspaces deleted before, only those naming the person's address exactly go, never one naming an address that contains it", async () => {

@@ -9,7 +9,7 @@ import { ProviderButtons } from "@/components/ProviderButtons";
 import { ProviderMark } from "@/components/ProviderMarks";
 import { ownerAsk } from "@/lib/authErrors";
 import { beginProviderFlow } from "@/lib/providerFlow";
-import { offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
+import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { continueWith } from "@/lib/signInProviders";
 
 interface ReverifyDialogProps {
@@ -42,7 +42,7 @@ async function waysToConfirm(): Promise<Ways> {
     password: status.enabled && me.sign_in.password,
     providers: status.providers.filter((provider) => me.sign_in.providers[provider]?.connected),
     // A session signed out here may have no way back in, so it is never told to sign in again.
-    otherwise: status.password_reset
+    otherwise: canEmailReset(status, me)
       ? { via: "reset", email: me.user.email }
       : { via: "owner", ask: ownerAsk(status.enabled, me.sign_in.password) },
   };

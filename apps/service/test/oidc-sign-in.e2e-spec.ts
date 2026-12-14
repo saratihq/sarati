@@ -5,6 +5,7 @@ import { type INestApplication, Logger } from '@nestjs/common';
 import { decodeJwt, SignJWT } from 'jose';
 import { Client } from 'pg';
 
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { LOCAL_ISSUER } from '../src/auth/sessions/access-token';
 import { sessionFor } from './support/accounts';
 import { hashPassword } from '../src/auth/local/password';
@@ -195,7 +196,10 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     return id;
   }
 
-  async function invite(email: string, role = 'member'): Promise<{ orgId: string; token: string }> {
+  async function invite(
+    email: string,
+    role = 'member',
+  ): Promise<{ orgId: string; token: string; id: string }> {
     const org = await from(app)
       .post('/api/orgs')
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -208,7 +212,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       .set('X-Org-Id', orgId)
       .send({ email, role })
       .expect(201);
-    return { orgId, token: made.body.token as string };
+    return { orgId, token: made.body.token as string, id: made.body.id as string };
   }
 
   beforeAll(async () => {
@@ -592,6 +596,118 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         code: 1,
         out: expect.stringContaining('never confirmed'),
       });
+    }, 60_000);
+
+    /** Every record a workspace keeps of `email`: the events naming it, in a workspace or none, and the invites sent to it. */
+    async function recordsOf(email: string): Promise<{ events: unknown[]; invites: unknown[] }> {
+      const events = await db.query(
+        `SELECT id, org_id, type, payload::text AS payload FROM domain_events
+          WHERE lower(payload ->> 'email') = $1 ORDER BY id`,
+        [email],
+      );
+      const invites = await db.query(
+        `SELECT id, org_id, expires_at <= now() AS expired FROM org_invites WHERE lower(email) = $1 ORDER BY id`,
+        [email],
+      );
+      return { events: events.rows, invites: invites.rows };
+    }
+
+    /** The owner's records of `email` in three workspaces: an invite it revoked, one that expired, and one in a workspace it deleted since. */
+    async function recordsMadeOf(
+      email: string,
+    ): Promise<{ revokedIn: string; expired: string; deletedWith: string }> {
+      const revoked = await invite(email);
+      await from(app)
+        .delete(`/api/orgs/${revoked.orgId}/invites/${revoked.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(200);
+      const expired = await invite(email);
+      await db.query(
+        `UPDATE org_invites SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day' WHERE id = $1`,
+        [expired.id],
+      );
+      const deleted = await invite(email);
+      await from(app)
+        .delete(`/api/orgs/${deleted.orgId}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .expect(200);
+      return { revokedIn: revoked.orgId, expired: expired.id, deletedWith: deleted.id };
+    }
+
+    async function deleteAccount(token: string, userId: string, email: string): Promise<void> {
+      await from(app)
+        .post('/api/account/deletion')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ confirm_email: email })
+        .expect(202);
+      expect(await app.get(AccountDeletionService).finish(userId)).toBe(true);
+    }
+
+    const tombstone = async (id: string): Promise<unknown> =>
+      (await db.query(`SELECT email, email_held_at_mark FROM users WHERE id = $1`, [id])).rows[0];
+
+    it('deletes an account made from an address its provider did not confirm without touching any workspace’s records of it, and the person it confirms there takes it out of all of them', async () => {
+      const address = 'ceo@corp.example';
+      const made = await recordsMadeOf(address);
+      const before = await recordsOf(address);
+      expect(before.invites).toContainEqual({ id: made.expired, org_id: expect.any(String), expired: true });
+
+      const mallory = await signIn('sub-mallory');
+      expect(mallory.status).toBe(200);
+      const malloryId = mallory.body.user.id as string;
+      await deleteAccount(mallory.body.token as string, malloryId, address);
+      expect(await recordsOf(address)).toEqual(before);
+      expect(await tombstone(malloryId)).toEqual({
+        email: `deleted-${malloryId}@deleted.invalid`,
+        email_held_at_mark: false,
+      });
+
+      const ceo = await signIn('sub-ceo');
+      expect(ceo.status).toBe(200);
+      await deleteAccount(ceo.body.token as string, ceo.body.user.id as string, address);
+      expect(await tombstone(ceo.body.user.id as string)).toMatchObject({ email_held_at_mark: true });
+      const revoked = await db.query(
+        `SELECT type, payload ->> 'email' AS email FROM domain_events
+          WHERE org_id = $1 AND type IN ('org.member_invited', 'org.invite_revoked') ORDER BY type`,
+        [made.revokedIn],
+      );
+      expect(revoked.rows).toEqual([
+        { type: 'org.invite_revoked', email: null },
+        { type: 'org.member_invited', email: null },
+      ]);
+      expect((await db.query(`SELECT id FROM org_invites WHERE id = $1`, [made.expired])).rows).toEqual([]);
+      const orgless = await db.query(
+        `SELECT id FROM domain_events WHERE type = 'org.member_invited' AND subject_id = $1`,
+        [made.deletedWith],
+      );
+      expect(orgless.rows).toEqual([]);
+      expect(await recordsOf(address)).toEqual({ events: [], invites: [] });
+    }, 60_000);
+
+    it('keeps no address its provider did not confirm as one the account moved away from, so deleting it once its provider confirms another touches no workspace’s records of the first', async () => {
+      const address = 'ceo@corp.example';
+      await recordsMadeOf(address);
+      const before = await recordsOf(address);
+      const mallory = await signIn('sub-mallory');
+      expect(mallory.status).toBe(200);
+      const malloryId = mallory.body.user.id as string;
+      const moved = `mallory-${randomBytes(4).toString('hex')}@corp.example`;
+      idp.setAccounts({ ...ACCOUNTS, 'sub-mallory': { email: moved, email_verified: true } });
+      let token = '';
+      try {
+        const again = await signIn('sub-mallory');
+        expect(again.body.user).toMatchObject({ id: malloryId, email: moved });
+        token = again.body.token as string;
+      } finally {
+        idp.setAccounts(ACCOUNTS);
+      }
+      const row = await db.query(`SELECT email_verified, former_emails FROM users WHERE id = $1`, [
+        malloryId,
+      ]);
+      expect(row.rows).toEqual([{ email_verified: true, former_emails: null }]);
+
+      await deleteAccount(token, malloryId, moved);
+      expect(await recordsOf(address)).toEqual(before);
     }, 60_000);
   });
 

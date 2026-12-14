@@ -25,11 +25,13 @@ function account({
   passwordsOn = true,
   resettable = passwordsOn,
   connected = false,
+  verified = true,
 }: {
   password: boolean;
   passwordsOn?: boolean;
   resettable?: boolean;
   connected?: boolean;
+  verified?: boolean;
 }) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: passwordsOn,
@@ -40,6 +42,7 @@ function account({
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
+    email_verified: verified,
     sign_in: { password, providers: { oidc: { connected, email: null } } },
   });
 }
@@ -240,7 +243,7 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("offers a reset beside the current password, coming back to Settings, where one can be emailed", async () => {
+  it("offers a reset beside the current password, coming back to Settings, only where one can be emailed to a confirmed address", async () => {
     account({ password: true });
     const { unmount } = render(<PasswordSettings />);
     await user.click(await screen.findByRole("button", { name: "Change password" }));
@@ -252,8 +255,15 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     unmount();
 
     account({ password: true, resettable: false });
+    const { unmount: unmountOff } = render(<PasswordSettings />);
+    await user.click(await screen.findByRole("button", { name: "Change password" }));
+    expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
+    unmountOff();
+
+    account({ password: true, verified: false });
     render(<PasswordSettings />);
     await user.click(await screen.findByRole("button", { name: "Change password" }));
+    expect(screen.getByLabelText("Current password")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
   });
 });

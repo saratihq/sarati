@@ -80,12 +80,24 @@ export interface CodeStepRules {
   subject: CodeSubject;
   /** What a resend says once the sign-up or reset has lapsed. */
   lapsed: AuthErrorCopy;
+  /** The step's own copy for `err` in place of the sign-in screens', if it has one. */
+  explain?: (err: unknown) => AuthErrorCopy | undefined;
   /** Whether `err` leaves no code able to finish it. */
   ends: (err: unknown, during: "verify" | "resend") => boolean;
   /** Whether `err`, once it ends it, leaves starting again no use either. */
   final?: (err: unknown) => boolean;
   /** Send the code again. */
   send: (challengeId: string) => Promise<api.PendingSignUp>;
+}
+
+/** A code step's `ends`: one of the `ending` codes, the last wrong guess, or a resend once its code has lapsed. */
+export function endsOn(...ending: string[]): CodeStepRules["ends"] {
+  return (err, during) => {
+    const code = codeOf(err);
+    if (code !== undefined && ending.includes(code)) return true;
+    if (code === "code_invalid") return authErrorOf(err).action === "start_over";
+    return during === "resend" && code === "code_expired";
+  };
 }
 
 /** A code step's clock, its refusal and its resend: a refusal is shown until the wait it names is over; one about this address's codes holds Resend as long, and one that ends it is kept with `pending`. */
@@ -99,14 +111,14 @@ export function useCodeStep(
   const [now, takeNow] = useNow();
   const wait = Math.max(0, Math.ceil((pending.resendAt - now) / 1000));
   const errorWait = failure?.until == null ? null : Math.max(0, Math.ceil((failure.until - now) / 1000));
-  const error =
-    failure === null || errorWait === 0 ? null : authErrorOf(failure.err, errorWait ?? undefined, rules.subject);
+  const copyOf = (err: unknown, waitNow?: number) => rules.explain?.(err) ?? authErrorOf(err, waitNow, rules.subject);
+  const error = failure === null || errorWait === 0 ? null : copyOf(failure.err, errorWait ?? undefined);
 
   const refused = (err: unknown, during: "verify" | "resend") => {
     const waitS = retryAfterOf(err);
     const until = waitS === null ? null : Date.now() + waitS * 1000;
     const code = codeOf(err);
-    const copy = during === "resend" && code === "code_expired" ? rules.lapsed : authErrorOf(err, undefined, rules.subject);
+    const copy = during === "resend" && code === "code_expired" ? rules.lapsed : copyOf(err);
     const holdsResend = until !== null && (during === "resend" || code?.startsWith("code_") === true);
     const ended = rules.ends(err, during) ? { ...copy, startAt: until, ...(rules.final?.(err) ? { final: true } : {}) } : null;
     onPendingChange({
@@ -200,6 +212,14 @@ export function CodeErrorActions({
   );
 }
 
+/** The seconds from `now` until `ended` may start again, 0 once it may. */
+export const endedWait = (ended: EndedCode, now: number): number =>
+  ended.startAt === null ? 0 : Math.max(0, Math.ceil((ended.startAt - now) / 1000));
+
+/** What an ended step says under its title: why, and when it may start again, given the `wait` left. */
+export const endedBody = (ended: EndedCode, wait: number): string =>
+  wait > 0 && !ended.final ? `${ended.body} You can start again in ${waitText(wait)}.` : ended.body;
+
 /** A sign-up or reset no code can finish any more, heading first, saying when it may start again, or, when it can't, only the way back to sign in. */
 export function EndedStep({
   ended,
@@ -215,8 +235,8 @@ export function EndedStep({
   /** What the way back says while it can't start again yet, and, without `signInHref`, once it can't start again at all. */
   backLabel?: string;
 }) {
-  const wait = ended.startAt === null ? 0 : Math.max(0, Math.ceil((ended.startAt - now) / 1000));
-  const subtitle = wait > 0 && !ended.final ? `${ended.body} You can start again in ${waitText(wait)}.` : ended.body;
+  const wait = endedWait(ended, now);
+  const subtitle = endedBody(ended, wait);
   if (ended.final) {
     return (
       <div>

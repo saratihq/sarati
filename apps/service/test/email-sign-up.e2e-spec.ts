@@ -1182,7 +1182,7 @@ describe('email sign-up (e2e, isolated DB)', () => {
         expect((await verify(open.challengeId, '000000').expect(400)).body.code).toBe('code_expired');
       });
 
-      it('sweeps a challenge a day past the last send or guess it could take, and an account’s deletion takes every challenge naming its mailbox, under either spelling of its domain', async () => {
+      it('sweeps a challenge a day past the last send or guess it could take, and an account’s deletion takes every stranger’s challenge at its mailbox, under either spelling of its domain', async () => {
         const kept = unique('kept');
         const swept = unique('swept');
         for (const [email, ago] of [

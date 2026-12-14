@@ -514,7 +514,8 @@ CREATE TABLE public.users (
     email_verified boolean DEFAULT true NOT NULL,
     deleted_at timestamp with time zone,
     former_emails text[],
-    password_checked_at timestamp with time zone
+    password_checked_at timestamp with time zone,
+    email_held_at_mark boolean
 );
 
 

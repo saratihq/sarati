@@ -13,7 +13,7 @@ export interface AuthErrorCopy {
 type Details = Record<string, unknown>;
 
 /** What a code was sent for, as its errors name it. */
-export type CodeSubject = "sign-up" | "reset";
+export type CodeSubject = "sign-up" | "reset" | "email change";
 
 /** The codes that refuse a new password itself, so the screen shows them on its field. */
 export const NEW_PASSWORD_CODES: ReadonlySet<string> = new Set(["password_too_short", "password_too_long", "password_breached"]);
@@ -179,7 +179,7 @@ export function authErrorOf(err: unknown, waitNow?: number, subject: CodeSubject
   }
   const named = retryAfterOf(err);
   const wait = named === null ? null : (waitNow ?? named);
-  const known = err.code ? AUTH_ERROR_COPY[err.code] : undefined;
+  const known = err.code && Object.hasOwn(AUTH_ERROR_COPY, err.code) ? AUTH_ERROR_COPY[err.code] : undefined;
   if (known) return known(detailsOf(err), wait, subject);
   if (err.status === 429) {
     return {

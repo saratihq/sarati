@@ -7,6 +7,7 @@ import type { OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import type { PendingCode } from '../email-challenges';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
+import { IsAccountName } from './account-name';
 import { LocalAuthService, type SessionGrant, type SignInLinks } from './local-auth.service';
 import { MAX_PASSWORD_LENGTH } from './password';
 import { PasswordsService } from './passwords.service';
@@ -21,10 +22,8 @@ class RegisterDto {
   @IsString()
   password!: string;
 
-  // Counted in code points, as Postgres counts it; @MaxLength counts a character and its variation selector as one.
   @IsOptional()
-  @IsString()
-  @Matches(/^[\s\S]{0,80}$/u, { message: 'name must be at most 80 characters' })
+  @IsAccountName()
   name?: string;
 
   /** An org invite's token; required unless this is the instance's very first account or OPEN_SIGNUP admits it. */
@@ -40,13 +39,15 @@ class RegisterDto {
   bot_token?: string;
 }
 
-class ChallengeDto {
+/** A body naming an emailed code's challenge. */
+export class ChallengeDto {
   @IsString()
   @MaxLength(64)
   challenge_id!: string;
 }
 
-class CodeDto extends ChallengeDto {
+/** A body carrying a guess at an emailed code, and its challenge. */
+export class CodeDto extends ChallengeDto {
   /** Six digits; anything else is refused before a guess is spent. */
   @Matches(/^\d{6}$/)
   code!: string;

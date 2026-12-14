@@ -291,19 +291,32 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
       [left.org_id, userId],
     );
   }
+  // Only at the mailbox it holds does it delete codes; elsewhere its own are spent, not deleted, and no one else's is touched, so those budgets still count them (row 31).
   await sql(
-    `WITH identities AS (DELETE FROM user_identities WHERE user_id = $1 RETURNING email_at_link),
+    `WITH identities AS (DELETE FROM user_identities WHERE user_id = $1),
           sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
-          codes AS (DELETE FROM email_challenges WHERE user_id = $1 OR mailbox = canonical_email($3)),
+          codes AS (DELETE FROM email_challenges c
+                     WHERE c.mailbox = canonical_email($3) AND (c.user_id IS NULL OR c.user_id = $1)),
+          asked AS (UPDATE email_challenges c
+                       SET user_id = NULL, consumed_at = coalesce(c.consumed_at, now()), code_hash = NULL,
+                           name = NULL, hashed_password = NULL, invite_token = NULL
+                     WHERE c.user_id = $1 AND c.mailbox IS DISTINCT FROM canonical_email($3)),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
-     UPDATE users SET deleted_at = now(), name = $2, email_verified = false, hashed_password = NULL,
-            password_checked_at = NULL, created_at = NULL, updated_at = now(),
-            former_emails = ARRAY(SELECT DISTINCT lower(email_at_link) FROM identities WHERE email_at_link IS NOT NULL)
+     UPDATE users SET deleted_at = now(), name = $2, email_held_at_mark = email_verified, email_verified = false,
+            hashed_password = NULL, password_checked_at = NULL, created_at = NULL, updated_at = now()
       WHERE id = $1 RETURNING id`,
-    [userId, DELETED_USER_NAME, mailboxOf(plan.email)],
+    [userId, DELETED_USER_NAME, await heldMailbox(sql, userId)],
   );
   return plan;
+}
+
+// Its address while confirmed: one it never confirmed, or moved away from, may be anyone's.
+async function heldMailbox(sql: Sql, userId: string): Promise<string | null> {
+  const [held] = await sql<{ email: string }>(`SELECT email FROM users WHERE id = $1 AND email_verified`, [
+    userId,
+  ]);
+  return held ? mailboxOf(held.email) : null;
 }
 
 /** Whether the tombstone `userId` is finished: it holds the placeholder address and no own row. */

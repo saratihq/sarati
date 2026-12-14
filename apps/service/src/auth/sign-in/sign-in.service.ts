@@ -5,7 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
-import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
+import { ACCOUNT_DELETED, liveAccountSql, withFormerEmail } from '../../accounts/deleted-user';
 import { DomainError } from '../../common/domain-error';
 import { randomToken } from '../../common/pkce';
 import type { EnvConfig } from '../../config/env.config';
@@ -25,7 +25,8 @@ import { OrgManagementService } from '../../orgs/org-management.service';
 import { OrgsService } from '../../orgs/orgs.service';
 import { BotCheck } from '../bot-check';
 import { AdmissionService } from '../local/admission.service';
-import { cleanName, grantSession, type SessionGrant } from '../local/local-auth.service';
+import { cleanName } from '../local/account-name';
+import { grantSession, type SessionGrant } from '../local/local-auth.service';
 import { assertRecentlyVerified } from '../reverification';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { revokeSessions } from '../sessions/session-rows';
@@ -747,7 +748,7 @@ export class SignInService {
     return em.findOneOrFail(UserEntity, { where: { id: identity.userId } });
   }
 
-  /** In the transaction that opens the sign-in's session, under the admission lock it took first, give the account the address {@link addressToTake} names unless another account holds it. */
+  /** In the transaction that opens the sign-in's session, under the admission lock it took first, give the account the address {@link addressToTake} names unless another account holds it, keeping the one it moves away from in `former_emails` if it held it confirmed. */
   private async followProvider(
     em: EntityManager,
     issuer: string,
@@ -759,9 +760,16 @@ export class SignInService {
     const address = addressToTake(user, claims, email);
     if (!address || (await this.admission.addressHeld(em, address, user.id))) return user;
     const moved = address !== user.email;
-    await em.update(UserEntity, { id: user.id }, { email: address, emailVerified: true, updatedAt: now() });
+    const formerEmails = moved
+      ? withFormerEmail(user.formerEmails, { email: user.email, confirmed: user.emailVerified })
+      : user.formerEmails;
+    await em.update(
+      UserEntity,
+      { id: user.id },
+      { email: address, emailVerified: true, formerEmails, updatedAt: now() },
+    );
     if (moved) await this.emitFor(em, user.id, 'user.email_changed', { issuer });
-    return Object.assign(user, { email: address, emailVerified: true });
+    return Object.assign(user, { email: address, emailVerified: true, formerEmails });
   }
 
   /** The account `userId`, refused once a deletion has marked it — asked under the admission lock the mark takes first, so the two take turns. */
