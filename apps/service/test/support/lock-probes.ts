@@ -1,6 +1,7 @@
 import type { INestApplication } from '@nestjs/common';
 import type { Client } from 'pg';
 import { EntityManager } from 'typeorm';
+import { PostgresQueryRunner } from 'typeorm/driver/postgres/PostgresQueryRunner';
 
 import { EventsService, type DomainEventInput } from '../../src/events/events.service';
 import type { RunRecorderService } from '../../src/runtime/run-recorder.service';
@@ -124,6 +125,8 @@ export interface LockProbes {
   backendOf: (sql: RegExp, param: unknown) => Promise<number>;
   /** The tables of the rows backend `pid` waits on, once it waits on a lock; throws after 200 reads 25 ms apart (five seconds). */
   rowWaitsOf: (pid: number) => Promise<string[]>;
+  /** The pid of the connection running the first query matching `sql` whose parameters `accepts`, once that query, still running, waits on a lock backend `holder` holds; throws if it ends first, is not sent within five seconds, or is not held within 200 reads 25 ms apart. */
+  queuedBehind: (sql: RegExp, accepts: (params: unknown[]) => boolean, holder: number) => Promise<number>;
   /** The database's deadlock count. */
   deadlocks: () => Promise<number>;
   /** The deadlocks since `before`, read 1.5 s on: Postgres 14 counts one at once, 15+ as the deadlocked backend idles (it waited deadlock_timeout, past the second 15+ keeps between reports), or up to 10 s later if another backend is reporting at that instant. */
@@ -199,6 +202,49 @@ export function lockProbes(app: () => INestApplication, db: () => Client): LockP
     throw new Error(`backend ${pid} never waited on a lock`);
   };
 
+  const queuedBehind: LockProbes['queuedBehind'] = async (sql, accepts, holder) => {
+    const query = PostgresQueryRunner.prototype.query;
+    let sent: (pid: number) => void = () => undefined;
+    const backend = new Promise<number>((resolve) => (sent = resolve));
+    let seen = false;
+    let ended = false;
+    const spy = jest.spyOn(PostgresQueryRunner.prototype, 'query').mockImplementation(async function (
+      this: PostgresQueryRunner,
+      text: string,
+      params?: Parameters<PostgresQueryRunner['query']>[1],
+      structured?: boolean,
+    ) {
+      if (seen || !sql.test(text) || !Array.isArray(params) || !accepts(params)) {
+        return query.call(this, text, params, structured);
+      }
+      seen = true;
+      sent(((await this.connect()) as { processID: number }).processID);
+      try {
+        return await query.call(this, text, params, structured);
+      } finally {
+        ended = true;
+      }
+    });
+    try {
+      const pid = await orAfter(backend, 5_000, null);
+      if (pid === null) throw new Error(`no connection ran ${String(sql)} with the parameters asked for`);
+      for (let i = 0; i < 200 && !ended; i++) {
+        const { rows } = await db().query<{ held: boolean }>(
+          `SELECT $2::int = ANY(pg_blocking_pids($1)) AS held`,
+          [pid, holder],
+        );
+        // Still running once the read is back, so the statement it found held is this one.
+        if (rows[0]!.held && !ended) return pid;
+        await pause(25);
+      }
+      throw new Error(
+        `${String(sql)} ${ended ? 'ended' : 'never waited'} without queuing behind backend ${holder}`,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
   const gateEmits: LockProbes['gateEmits'] = (type, at = 'before') => {
     const events = app().get(EventsService);
     const emit = events.emit.bind(events);
@@ -251,5 +297,14 @@ export function lockProbes(app: () => INestApplication, db: () => Client): LockP
     };
   };
 
-  return { gateEmits, holdQuery, lockWaiters, backendOf, rowWaitsOf, deadlocks, deadlocksSince };
+  return {
+    gateEmits,
+    holdQuery,
+    lockWaiters,
+    backendOf,
+    rowWaitsOf,
+    queuedBehind,
+    deadlocks,
+    deadlocksSince,
+  };
 }

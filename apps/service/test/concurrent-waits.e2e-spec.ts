@@ -14,7 +14,7 @@ import { DECISION_MARGIN_SECONDS } from '../src/runs/run-waits';
 import { RunRecorderService } from '../src/runtime/run-recorder.service';
 import { PARK_DELAY_ABOVE_MS } from '../src/runtime/timer-wait';
 import { listenOnLoopback } from './support/listen';
-import { deferred, holdResume, pause, reached, type Deferred } from './support/lock-probes';
+import { deferred, holdResume, lockProbes, pause, reached, type Deferred } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** One wait in a run: on `topic` it waits on a person, without one it sleeps on its own clock. */
@@ -193,9 +193,12 @@ const durable: Rail = {
 describe.each([authored, durable])('waits parked at once: $name (e2e, isolated DB, mock auth)', (rail) => {
   let app: INestApplication;
   let db: Client;
-  let both: Promise<Response>;
 
   const http: Http = () => request(app.getHttpServer());
+  const { queuedBehind } = lockProbes(
+    () => app,
+    () => db,
+  );
   const BOTH: Wait[] = [{ id: 'pause' }, { id: 'approve', topic: 'approval' }];
   const pauseKey = rail.stepKey(BOTH, 'pause');
   const approveKey = rail.stepKey(BOTH, 'approve');
@@ -265,13 +268,6 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-
-    both = rail.start(http, 'both', BOTH);
-    await eventually(
-      () => parkedIn('both'),
-      (s) => Object.keys(s.parked).length === 2,
-      'the timer and the approval both parked',
-    );
   }, 60_000);
 
   afterAll(async () => {
@@ -282,82 +278,115 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
     process.env.DBOS_ENABLED = 'false';
   }, 60_000);
 
-  it('parks the timer and the approval side by side, and lists only the approval', async () => {
-    expect(await parkedIn('both')).toEqual({
-      status: 'waiting',
-      parked: { [pauseKey]: timerTopic, [approveKey]: 'approval' },
-    });
-
-    const listed = await inboxFor('both');
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toMatchObject({
-      step_key: approveKey,
-      node_id: 'approve',
-      topic: 'approval',
-      timeout_at: await deadlineOf('both', approveKey),
-    });
-
-    const detail = await http().get('/api/runs/both').expect(200);
-    expect(detail.body.status).toBe('waiting');
-    expect(detail.body.waiting).toEqual({ kind: 'event', until: await deadlineOf('both', approveKey) });
-    const waitingOf = (key: string): unknown =>
-      (detail.body.steps as Array<{ step_key: string; waiting: unknown }>).find((s) => s.step_key === key)
-        ?.waiting;
-    expect(waitingOf(pauseKey)).toEqual({ kind: 'timer', until: await deadlineOf('both', pauseKey) });
-    expect(waitingOf(approveKey)).toEqual({ kind: 'event', until: await deadlineOf('both', approveKey) });
-  });
-
-  it('refuses an event no parked wait is on, naming what the run does wait on, and parks on', async () => {
-    const toTimer = await answer('both', timerTopic, {});
-    expect(toTimer.status).toBe(409);
-    expect(toTimer.body).toMatchObject({
-      code: 'timer_wait',
-      detail: `Topic "${timerTopic}" belongs to a timed wait and can't be sent to`,
-    });
-
-    const elsewhere = await answer('both', 'nope', {});
-    expect(elsewhere.status).toBe(409);
-    expect(elsewhere.body.detail).toBe('Run both is waiting on topic "approval", not "nope"');
-
-    const wrongTopic = await answer('both', 'nope', {}, approveKey);
-    expect(wrongTopic.status).toBe(409);
-    expect(wrongTopic.body.detail).toBe(`Step "${approveKey}" of run both waits on "approval", not "nope"`);
-    const atTimer = await answer('both', 'approval', {}, pauseKey);
-    expect(atTimer.status).toBe(409);
-    expect(atTimer.body).toMatchObject({
-      code: 'timer_wait',
-      detail: `Step "${pauseKey}" of run both is a timed wait; it can't be sent to`,
-    });
-
-    expect(Object.keys((await parkedIn('both')).parked).sort()).toEqual([approveKey, pauseKey].sort());
-  });
-
-  it('takes the decision while the timer sleeps on, and then waits only on the timer', async () => {
-    await answer('both', 'approval', { decision: 'approved' }).expect(200);
-
-    const approvedIn = (body: Record<string, unknown>): Record<string, unknown> | undefined =>
-      (body.steps as Array<Record<string, unknown>>).find((s) => s.step_key === approveKey);
-    const detail = await eventually(
-      async () => (await http().get('/api/runs/both').expect(200)).body as Record<string, unknown>,
-      (body) => approvedIn(body)?.status !== 'running',
-      'the approval step finished',
+  afterEach(async () => {
+    const { rows } = await db.query<{ run_id: string }>(
+      `SELECT run_id FROM runtime_runs WHERE status IN ('running', 'waiting')`,
     );
-    expect(approvedIn(detail)).toMatchObject({
-      status: 'completed',
-      output: { decision: 'approved' },
-      waiting: null,
-    });
-    expect(detail.waiting).toEqual({ kind: 'timer', until: await deadlineOf('both', pauseKey) });
-    expect(await parkedIn('both')).toEqual({ status: 'waiting', parked: { [pauseKey]: timerTopic } });
-    expect(await inboxFor('both')).toEqual([]);
-
-    const again = await answer('both', 'approval', { decision: 'rejected' });
-    expect(again.status).toBe(409);
-    expect(again.body.code).toBe('timer_wait');
-    expect(again.body.detail).toMatch(
-      /^Run both is waiting until \d{4}-\d\d-\d\dT[\d:.]+Z, not for an event — it resumes on its own$/,
-    );
+    expect(rows).toEqual([]);
   });
+
+  it(
+    'parks a timer and an approval side by side, lists, refuses and takes only the approval while the timer sleeps on, then wakes the timer on its own and completes with the decision',
+    async () => {
+      const both = rail.start(http, 'both', BOTH);
+      await eventually(
+        () => parkedIn('both'),
+        (s) => Object.keys(s.parked).length === 2,
+        'the timer and the approval both parked',
+      );
+
+      expect(await parkedIn('both')).toEqual({
+        status: 'waiting',
+        parked: { [pauseKey]: timerTopic, [approveKey]: 'approval' },
+      });
+
+      const listed = await inboxFor('both');
+      expect(listed).toHaveLength(1);
+      expect(listed[0]).toMatchObject({
+        step_key: approveKey,
+        node_id: 'approve',
+        topic: 'approval',
+        timeout_at: await deadlineOf('both', approveKey),
+      });
+
+      const detail = await http().get('/api/runs/both').expect(200);
+      expect(detail.body.status).toBe('waiting');
+      expect(detail.body.waiting).toEqual({ kind: 'event', until: await deadlineOf('both', approveKey) });
+      const waitingOf = (key: string): unknown =>
+        (detail.body.steps as Array<{ step_key: string; waiting: unknown }>).find((s) => s.step_key === key)
+          ?.waiting;
+      expect(waitingOf(pauseKey)).toEqual({ kind: 'timer', until: await deadlineOf('both', pauseKey) });
+      expect(waitingOf(approveKey)).toEqual({ kind: 'event', until: await deadlineOf('both', approveKey) });
+
+      const toTimer = await answer('both', timerTopic, {});
+      expect(toTimer.status).toBe(409);
+      expect(toTimer.body).toMatchObject({
+        code: 'timer_wait',
+        detail: `Topic "${timerTopic}" belongs to a timed wait and can't be sent to`,
+      });
+
+      const elsewhere = await answer('both', 'nope', {});
+      expect(elsewhere.status).toBe(409);
+      expect(elsewhere.body.detail).toBe('Run both is waiting on topic "approval", not "nope"');
+
+      const wrongTopic = await answer('both', 'nope', {}, approveKey);
+      expect(wrongTopic.status).toBe(409);
+      expect(wrongTopic.body.detail).toBe(`Step "${approveKey}" of run both waits on "approval", not "nope"`);
+      const atTimer = await answer('both', 'approval', {}, pauseKey);
+      expect(atTimer.status).toBe(409);
+      expect(atTimer.body).toMatchObject({
+        code: 'timer_wait',
+        detail: `Step "${pauseKey}" of run both is a timed wait; it can't be sent to`,
+      });
+
+      expect(Object.keys((await parkedIn('both')).parked).sort()).toEqual([approveKey, pauseKey].sort());
+
+      await answer('both', 'approval', { decision: 'approved' }).expect(200);
+
+      const approvedIn = (body: Record<string, unknown>): Record<string, unknown> | undefined =>
+        (body.steps as Array<Record<string, unknown>>).find((s) => s.step_key === approveKey);
+      const decided = await eventually(
+        async () => (await http().get('/api/runs/both').expect(200)).body as Record<string, unknown>,
+        (body) => approvedIn(body)?.status !== 'running',
+        'the approval step finished',
+      );
+      expect(approvedIn(decided)).toMatchObject({
+        status: 'completed',
+        output: { decision: 'approved' },
+        waiting: null,
+      });
+      expect(decided.waiting).toEqual({ kind: 'timer', until: await deadlineOf('both', pauseKey) });
+      expect(await parkedIn('both')).toEqual({ status: 'waiting', parked: { [pauseKey]: timerTopic } });
+      expect(await inboxFor('both')).toEqual([]);
+
+      const again = await answer('both', 'approval', { decision: 'rejected' });
+      expect(again.status).toBe(409);
+      expect(again.body.code).toBe('timer_wait');
+      expect(again.body.detail).toMatch(
+        /^Run both is waiting until \d{4}-\d\d-\d\dT[\d:.]+Z, not for an event — it resumes on its own$/,
+      );
+
+      const woke = await both;
+      expect(woke.status).toBe(201);
+      expect(woke.body.outputs.approve).toEqual({ decision: 'approved' });
+
+      const completed = await eventually(
+        async () => (await http().get('/api/runs/both').expect(200)).body as Record<string, unknown>,
+        (d) => d.status === 'completed',
+        'the run completed',
+      );
+      expect(completed.waiting).toBeNull();
+      const paused = (completed.steps as Array<Record<string, unknown>>).find((s) => s.step_key === pauseKey);
+      expect(paused).toMatchObject({ kind: 'delay', status: 'completed', waiting: null });
+      const due = Date.parse((paused!.output as { slept_until: string }).slept_until);
+      const wokeAt = Date.parse(paused!.finished_at as string);
+      expect(wokeAt).toBeGreaterThanOrEqual(due);
+      // On an idle machine it lands within ~200ms; the margin is for a loaded one, far short of any 5-minute sweep.
+      expect(wokeAt - due).toBeLessThan(60_000);
+      expect(await parkedIn('both')).toEqual({ status: 'completed', parked: {} });
+    },
+    rail.timerMs + 120_000,
+  );
 
   it('lists two approvals on different topics apart, and answers each on its own', async () => {
     const waits: Wait[] = [
@@ -729,8 +758,16 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
 
       // The step's start is held by its foreign-key check, which a FOR UPDATE blocks; its park by the run's row lock, which a FOR SHARE blocks.
       const HOLDS = {
-        start: { lock: 'FOR UPDATE', blocked: /^\s*INSERT INTO runtime_run_steps/ },
-        park: { lock: 'FOR SHARE', blocked: /FROM runtime_runs WHERE id = \$1 FOR NO KEY UPDATE/ },
+        start: {
+          lock: 'FOR UPDATE',
+          sql: /^\s*INSERT INTO runtime_run_steps/,
+          of: (params: unknown[], scopedRunId: string) => params[1] === scopedRunId && params[2] === 'pause',
+        },
+        park: {
+          lock: 'FOR SHARE',
+          sql: /^SELECT 1 FROM runtime_runs WHERE id = \$1 FOR NO KEY UPDATE$/,
+          of: (params: unknown[], scopedRunId: string) => params[0] === scopedRunId,
+        },
       };
 
       // One of the step's history writes waits on a lock a second connection holds on its run row, and is then let through or cancelled.
@@ -764,26 +801,18 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
         await holder.connect();
         try {
           await holder.query('BEGIN');
-          const { rows: locked } = await holder.query<{ holder: number }>(
-            `SELECT pg_backend_pid() AS holder FROM runtime_runs WHERE run_id = $1 ${HOLDS[write].lock}`,
-            [runId],
-          );
+          const [locked] = (
+            await holder.query<{ holder: number; id: string }>(
+              `SELECT pg_backend_pid() AS holder, id FROM runtime_runs WHERE run_id = $1 ${HOLDS[write].lock}`,
+              [runId],
+            )
+          ).rows;
+          const { sql, of } = HOLDS[write];
+          const queued = queuedBehind(sql, (params) => of(params, locked!.id), locked!.holder);
           ask.answer.resolve();
-          // Read outside the holder's transaction, which would keep one snapshot of pg_stat_activity throughout.
-          const [blocked] = await eventually(
-            async () =>
-              (
-                await db.query<{ pid: number; query: string }>(
-                  `SELECT pid, query FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))`,
-                  [locked[0]!.holder],
-                )
-              ).rows,
-            (rows) => rows.length === 1,
-            `${runId}'s ${write} held on its row`,
-          );
-          expect(blocked!.query).toMatch(HOLDS[write].blocked);
+          const pid = await queued;
           await pause(PARK_HELD_MS);
-          if (lost) await holder.query(`SELECT pg_cancel_backend($1)`, [blocked!.pid]);
+          if (lost) await holder.query(`SELECT pg_cancel_backend($1)`, [pid]);
           await holder.query('COMMIT');
         } finally {
           await holder.end();
@@ -835,31 +864,5 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
       }
     },
     PARK_DELAY_ABOVE_MS + 90_000,
-  );
-
-  it(
-    'wakes the timer on its own, and the run completes with the decision',
-    async () => {
-      const woke = await both;
-      expect(woke.status).toBe(201);
-      expect(woke.body.outputs.approve).toEqual({ decision: 'approved' });
-
-      const detail = await eventually(
-        async () => (await http().get('/api/runs/both').expect(200)).body as Record<string, unknown>,
-        (d) => d.status === 'completed',
-        'the run completed',
-      );
-      expect(detail.waiting).toBeNull();
-      const paused = (detail.steps as Array<Record<string, unknown>>).find((s) => s.step_key === pauseKey);
-      expect(paused).toMatchObject({ kind: 'delay', status: 'completed', waiting: null });
-      const due = Date.parse((paused!.output as { slept_until: string }).slept_until);
-      const wokeAt = Date.parse(paused!.finished_at as string);
-      expect(wokeAt).toBeGreaterThanOrEqual(due);
-      // On an idle machine it lands within ~200ms; the margin is for a loaded one, far short of any 5-minute sweep.
-      expect(wokeAt - due).toBeLessThan(60_000);
-      expect(await parkedIn('both')).toEqual({ status: 'completed', parked: {} });
-    },
-    // The timer started in beforeAll; the budget only has to outlast it, and the wake is held to time above.
-    rail.timerMs + 120_000,
   );
 });
