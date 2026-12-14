@@ -187,11 +187,10 @@ for its code can't be finished, so ask an owner to run `sarati-set-password`. A 
 way comes back with you for the rest of its hour, which v0.2.30's `sarati-set-password` doesn't
 lift — this version's does. A password set there is checked at its first sign-in here. The
 `sign_in_failures` table and the `password_checked_at` column stay, unread. There, sign-up is
-invite-only again whatever `OPEN_SIGNUP` says, its other settings are ignored, and invites are
-capped only when emailed; accounts made here keep working. Two accounts made there can share a
+invite-only again whatever `OPEN_SIGNUP` says, its other settings are ignored, and invites are not
+capped; accounts made here keep working. Two accounts made there can share a
 mailbox, and both keep working when you come back. The `canonical_email` function, its index and
-the `bot_token`, `bot_check_key` and `bot_verdict` columns on sign-in flows stay, unread, and codes
-sent there count against the exact address again.
+the `bot_token`, `bot_check_key` and `bot_verdict` columns on sign-in flows stay, unread.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
