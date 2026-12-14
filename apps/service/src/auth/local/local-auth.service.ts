@@ -25,6 +25,7 @@ import {
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { type IssuedSession, SessionStore } from '../sessions/session-store';
 import { holderAt } from '../ways-in';
+import { cleanName } from './account-name';
 import { type Admission, AdmissionService } from './admission.service';
 import { PasswordBreaches } from './password-breaches';
 import { assertNewPassword } from './new-password';
@@ -305,9 +306,4 @@ export function grantSession(
     user: { id: user.id, email: user.email ?? '', name: user.name ?? '' },
     ...(joined ? { joined_org_id: joined.org_id } : {}),
   };
-}
-
-/** A display name without control or format characters, which would garble or reverse it wherever it is shown. */
-export function cleanName(raw: string): string {
-  return raw.replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
 }

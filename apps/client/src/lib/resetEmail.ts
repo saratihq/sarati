@@ -1,3 +1,5 @@
+import type { LocalAuthStatus, MeResponse } from "@/api/client";
+
 const RESET_EMAIL_KEY = "sarati.reset-email";
 
 /** Where `/forgot-password` keeps the reset this tab is waiting on. */
@@ -10,6 +12,9 @@ export const BREACHED_RESET_KEY = "sarati.breached-reset";
 export function resetHrefFor(returnTo: string): string {
   return returnTo === "/" ? "/forgot-password" : `/forgot-password?redirect_url=${encodeURIComponent(returnTo)}`;
 }
+
+/** Whether a reset can be emailed to the account `me`: this instance emails resets, and its address is confirmed, the only kind one is sent to. */
+export const canEmailReset = (status: LocalAuthStatus, me: MeResponse): boolean => status.password_reset && me.email_verified;
 
 /** Offer `email` to the next `/forgot-password` this tab opens, which takes it once, kept in this tab and never in the address bar; an empty one withdraws any offer. */
 export function offerResetEmail(email: string): void {

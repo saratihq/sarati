@@ -140,6 +140,11 @@ export class AdmissionService implements OnApplicationBootstrap {
 
   private assertOpenTo(door: OpenDoor, email: string, closed: DomainError): void {
     if (!this.env.openSignupDoors.includes(door)) throw closed;
+    this.assertOpenAddress(email);
+  }
+
+  /** The address rules OPEN_SIGNUP holds a stranger's sign-up to, with its answers: a domain SIGNUP_ALLOWED_DOMAINS admits (`email_domain_not_allowed`) and no throwaway one (`email_not_allowed`); nothing while OPEN_SIGNUP is off. */
+  assertOpenAddress(email: string): void {
     if (!this.domainAllowed(email)) throw emailDomainNotAllowed();
     this.assertNotThrowaway(email);
   }
@@ -197,14 +202,15 @@ export class AdmissionService implements OnApplicationBootstrap {
     return rows.length > 0;
   }
 
-  /** Whether an account holds `email`'s mailbox: {@link addressHeld}, or, where OPEN_SIGNUP is on, a live, confirmed account at the mailbox `canonical_email` reads it as, so a stranger gets one account per mailbox (constitution row 20); ask it under the admission lock. */
-  async holds(em: EntityManager, email: string): Promise<boolean> {
-    if (await this.addressHeld(em, email)) return true;
+  /** Whether an account other than `except` holds `email`'s mailbox: {@link addressHeld}, or, where OPEN_SIGNUP is on, a live, confirmed account at the mailbox `canonical_email` reads it as, so a stranger gets one account per mailbox (constitution row 20); ask it under the admission lock. */
+  async holds(em: EntityManager, email: string, except?: string): Promise<boolean> {
+    if (await this.addressHeld(em, email, except)) return true;
     if (!this.env.openSignup) return false;
     const rows = await rawQuery(
       em,
-      `SELECT 1 FROM users WHERE canonical_email(email) = canonical_email($1) AND deleted_at IS NULL AND email_verified`,
-      [email],
+      `SELECT 1 FROM users WHERE canonical_email(email) = canonical_email($1) AND deleted_at IS NULL AND email_verified
+          AND id IS DISTINCT FROM $2`,
+      [email, except ?? null],
     );
     return rows.length > 0;
   }

@@ -9,8 +9,8 @@ import {
   CodeErrorActions,
   CodeHint,
   CodeInput,
-  codeOf,
   EndedStep,
+  endsOn,
   ResendControls,
   useCodeStep,
   type CodeStepRules,
@@ -18,7 +18,7 @@ import {
 } from "@/components/EmailedCode";
 import { AuthAlert } from "@/components/LocalAuthForm";
 import { Button } from "@/components/ui/button";
-import { authErrorOf, type AuthErrorCopy } from "@/lib/authErrors";
+import type { AuthErrorCopy } from "@/lib/authErrors";
 
 const SIGN_UP_LAPSED: AuthErrorCopy = {
   title: "This sign-up has expired",
@@ -30,12 +30,7 @@ const SIGN_UP: CodeStepRules = {
   subject: "sign-up",
   lapsed: SIGN_UP_LAPSED,
   // A sign-up no code can open any more: its invite is gone, its address taken, its guesses or time spent.
-  ends: (err, during) => {
-    const code = codeOf(err);
-    if (code === "signup_closed" || code === "email_taken") return true;
-    if (code === "code_invalid") return authErrorOf(err).action === "start_over";
-    return during === "resend" && code === "code_expired";
-  },
+  ends: endsOn("signup_closed", "email_taken"),
   send: api.resendSignUpCode,
 };
 

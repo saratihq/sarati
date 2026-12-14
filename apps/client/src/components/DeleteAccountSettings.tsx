@@ -9,6 +9,7 @@ import { InlineError } from "@/components/ui/inline-error";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { SettingsCard, SettingsSection } from "@/components/ui/settings-section";
 import { keepInView } from "@/lib/keepInView";
+import { resumeHref, takeResumeFlag } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { ReverifyDialog } from "./ReverifyDialog";
@@ -39,14 +40,6 @@ function leaveLine(l: api.AccountDeletionPreview["leaves"][number]): string {
 const RESUME = "delete";
 const sameEmail = (typed: string, email: string): boolean => typed.trim().toLowerCase() === email.trim().toLowerCase();
 
-function resumeAsked(): boolean {
-  const url = new URL(window.location.href);
-  if (url.searchParams.get(RESUME) !== "1") return false;
-  url.searchParams.delete(RESUME);
-  window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
-  return true;
-}
-
 /** Security → Danger zone: shows what deletion erases and what stops it, confirms it's you in place and asks for the typed email, then signs out to the after page. */
 export default function DeleteAccountSettings() {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
@@ -71,7 +64,7 @@ export default function DeleteAccountSettings() {
   }, [load]);
 
   useEffect(() => {
-    if (!resumeAsked()) return;
+    if (!takeResumeFlag(RESUME)) return;
     // Never stopped here: React's development re-run would end it, and it ends at the person's first scroll, key or click.
     keepInView("delete-account");
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a resume after signing in shows the check it starts
@@ -155,7 +148,7 @@ export default function DeleteAccountSettings() {
       <ReverifyDialog
         open={stage.kind === "reauth"}
         why="Deleting your account needs you to confirm it's you."
-        returnTo={`${SETTINGS_PAGE.security}?${RESUME}=1`}
+        returnTo={resumeHref(SETTINGS_PAGE.security, RESUME)}
         onConfirmed={() => void check()}
         onCancel={() => setStage({ kind: "idle" })}
         returnFocusTo={() => opener.current}

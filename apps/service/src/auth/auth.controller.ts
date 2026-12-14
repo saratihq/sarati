@@ -27,6 +27,7 @@ export class AuthController {
     return {
       user: { id: user.id, email: user.email, name: user.name },
       settings: {},
+      email_verified: user.emailVerified,
       sign_in: {
         password: Boolean(user.hashedPassword),
         providers: await providerLinksOf(this.dataSource.manager, env, user.id),

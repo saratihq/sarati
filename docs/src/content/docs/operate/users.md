@@ -62,8 +62,9 @@ pending:
 
 So invite the email on the person's Sarati account, shown in **Settings → Profile**. For an account
 that signs in only through single sign-on, that is the confirmed address its provider releases,
-kept up to date at each sign-in. An account with a password keeps the address it was made with,
-even once single sign-on is connected to it, so it can differ from the provider's.
+kept up to date at each sign-in. An account with a password keeps the address it was made with, or
+the one it [changed to](#name-and-email), even once single sign-on is connected to it, so it can
+differ from the provider's.
 
 A first single sign-on carrying an invite that can still be used, but that was sent to another
 address or to one your provider did not confirm, is refused and makes no account. One carrying an
@@ -91,9 +92,10 @@ is right:
   twice — three codes in all — and each new code ends the one before. After 30 minutes the sign-up
   starts again, so a code sent late works only until then, and the screen says for how long.
 - From one network — one IP address, or one IPv6 /64 — an address gets at most 3 codes an hour and
-  10 a day, and 10 tries a day, whichever sign-up or reset they are for; from every network
-  together, 10 codes an hour, 30 a day and 30 tries a day. A right code is a try too. Each counts
-  from when it was sent or tried, against the network its sign-up or reset began on. Someone on one
+  10 a day, and 10 tries a day, whichever sign-up, reset or [email change](#name-and-email) they
+  are for; from every network together, 10 codes an hour, 30 a day and 30 tries a day. A right code
+  is a try too. Each counts from when it was sent or tried, against the network its sign-up, reset
+  or change began on. Someone on one
   or two other networks using up an address's codes and tries leaves its owner their own. Someone
   on three — three IPv6 /64s are easy to come by — can spend all 30 tries in minutes, and on four
   all 10 codes of an hour; until those run out, no code is sent to that address or checked, its
@@ -248,12 +250,15 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   confirm at that address — or a password sign-up for it — from getting an account of their own. So
   someone who signs in first with another person's address locks no one out on this version, and gains no
   organization, and the sign-in answers alike whether an account already has that address or not.
-  The address does show wherever their own account appears. For a provider that lets people set
-  their own address, set `OIDC_ALLOWED_DOMAINS` too, which also requires the address to be confirmed.
+  The address does show wherever their own account appears. Deleting such an account changes no one
+  else's records of the address: the invites sent to it and the events naming it stay as they were.
+  For a provider that lets people set their own address, set `OIDC_ALLOWED_DOMAINS` too, which also
+  requires the address to be confirmed.
 - **An account follows the person, not the email:** Sarati keys it by the provider's subject
   (`sub`), so someone whose email changes at the provider still lands in their own account. An
-  account that signs in only through single sign-on takes the address the provider confirms at each
-  sign-in, unless another account holds it; an account with a password keeps its own. An email never
+  account with no password takes the address the provider confirms at each sign-in, even with Google
+  or GitHub connected too, unless another account holds it, so it can't
+  [change its email](#name-and-email) in Sarati; an account with a password keeps its own. An email never
   connects anyone to an account that already exists: signing in with a confirmed address another
   account holds is refused with "You already have an account".
 - **Connecting an existing account:** sign in with its password, then **Settings → Security → Single
@@ -338,7 +343,8 @@ sign in with until it gets one; the boot log counts those accounts and says how 
   [`sarati-set-password`](#setting-a-password-from-the-server) and the account's address.
 - **An account at a `…@users.clerk.local` address** — what Clerk sign-in stored when Clerk didn't
   share the person's own — receives no mail, so even with email set up it takes
-  `sarati-set-password` with that address, which then stays its sign-in address.
+  `sarati-set-password` with that address. Signed in, its owner moves it to their own address under
+  [Settings → Profile](#name-and-email) with email set up; until then it stays the sign-in address.
 
 Both need email and password on, which it is unless `LOCAL_AUTH_ENABLED=false` or the three
 `OIDC_*` values are set. Signed in, **Settings → Security** connects Google or GitHub beside the
@@ -424,7 +430,8 @@ included.
 ### Confirming it's you
 
 Signing another device out, deleting the account, adding a first password, connecting or
-disconnecting Google, GitHub or single sign-on, and creating an [API key](/agents/api-keys/) ask the
+disconnecting Google, GitHub or single sign-on, [changing the email](#name-and-email) and creating
+an [API key](/agents/api-keys/) ask the
 person to confirm it's them when their last sign-in was more than 10 minutes ago: by their password,
 by signing in again at their identity provider (Google's account picker when it is Google), or by
 choosing the connected account at Google or GitHub — whichever the account is connected to. It
@@ -432,9 +439,10 @@ happens in place, and the 10 minutes start again from there. An API key can't do
 
 A device can be left with none of these: signed in through Google, GitHub or single sign-on, it
 disconnected that provider, and the account's other way in was then turned off or removed from
-`.env`. Signing out there can leave no way back in, so it is never told to. With passwords on and
-[email](/operate/configuration/#email) set up, it offers a code to set a password instead, which
-signs that device in afresh. Without email it asks an owner to set one with
+`.env`. Signing out there can leave no way back in, so it is never told to. With passwords on,
+[email](/operate/configuration/#email) set up and the account's address confirmed, it offers a code
+to set a password instead, which signs that device in afresh. Without email, or for an address the
+account never confirmed, which is sent no code, it asks an owner to set one with
 [`sarati-set-password`](#setting-a-password-from-the-server); with passwords off, to turn them on,
 and to set one if the account has none.
 
@@ -494,14 +502,15 @@ single sign-on this instance no longer uses — adds one there within 10 minutes
 [confirming it's you](#confirming-its-you), and can then disconnect Google or GitHub, since the
 password is a way in. Where
 this sign-in can't confirm it's you in place, Settings offers the reset instead on an instance that
-sends [email](/operate/configuration/#email), which sets a first password the same way; without
-email, an owner sets one with [`sarati-set-password`](#setting-a-password-from-the-server). An
+sends [email](/operate/configuration/#email), to an account whose address is confirmed, which sets
+a first password the same way; otherwise an owner sets one with
+[`sarati-set-password`](#setting-a-password-from-the-server). An
 account with no password and single sign-on connected follows your identity provider, even with
 Google or GitHub connected too: it can't have a password here, and Settings says there is none to
 set, until single sign-on is disconnected. Either way
-every other device is signed out, and this one stays signed in. With email set up, **Forgot
-password?** beside the current password opens the reset with your address filled in, and works
-from a device that is still signed in.
+every other device is signed out, and this one stays signed in. With email set up and your address
+confirmed, **Forgot password?** beside the current password opens the reset with your address
+filled in, and works from a device that is still signed in.
 
 ### Too many wrong passwords
 
@@ -534,6 +543,44 @@ lifts a pause. On a five-container install the service is its own container, so 
 With single sign-on on and passwords off, this is also the way in while the provider is down: set
 `LOCAL_AUTH_ENABLED=true`, run `docker compose up -d`, and sign in with the password you set.
 
+## Name and email
+
+**Settings → Profile** shows the name and the email the account signs in with. **Edit** beside the
+name changes it at once, without confirming it's you: up to 80 characters, never blank.
+
+**Change** beside the email moves the account to another address, once a code proves it reaches
+the person:
+
+1. Enter the new address and **Send code**. If you last signed in more than 10 minutes ago, you
+   [confirm it's you](#confirming-its-you) first, in place.
+2. Enter the 6-digit code emailed to the new address. It works for 10 minutes and takes 5 tries, a
+   new one can be sent 30 seconds after the last, twice, and the address's
+   [code limits](#confirming-the-address) count it as they count a sign-up's.
+
+From then on a password sign-in, a reset and every email use the new address, and the old one no
+longer reaches the account. Google, GitHub and single sign-on still sign it in, and every device
+already signed in stays signed in. A reset code or another change's code the account had waiting
+stops working.
+
+- **Every address is sent a code,** whether or not another account holds it, so the screen never
+  tells anyone which addresses have an account here. The code for an address another account holds
+  changes nothing, and the screen then says "Another account uses that email".
+- **The old address is told,** when the account had confirmed it: an email says the account signs
+  in with another address now, shown as its first character and domain (`s***@example.com`), that
+  its devices stay signed in, and to ask whoever runs this Sarati for help if it wasn't them. One
+  the account never confirmed may not be the person's, so it is told nothing.
+- **On an instance [open to sign-up](#open-sign-up),** the new address follows a sign-up's rules,
+  with the same answers: at one of your email domains when you set them, not a throwaway domain,
+  and not another spelling of a mailbox another account holds, like `J.Smith+news@googlemail.com`
+  for `jsmith@gmail.com` — which, like a taken address, is told only once its code is entered.
+- **An account that follows your identity provider** — no password, and single sign-on connected,
+  even with Google or GitHub too — takes its email from the provider at each sign-in, so Profile
+  shows it without **Change**.
+- **Without [email](/operate/configuration/#email),** nothing can prove a new address: Profile shows
+  the email without **Change** and says to ask whoever runs this Sarati to set up email.
+
+An API key can change neither.
+
 ## Deleting an account
 
 Anyone can delete their own account from **Settings → Security → Delete account**. Before anything happens it
@@ -551,8 +598,13 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
-its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for a new account at once. In the minute
-after, the service:
+its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for
+a new account at once. Every emailed code still waiting at its email, if it was confirmed, stops
+working unless another account asked for it. Anywhere else — an email it never confirmed, one it
+[changed from](#name-and-email), or one only its Google, GitHub or single sign-on account showed,
+any of which may be someone else's now — a code it was waiting on, such as one to move to a new
+address, stops working but still counts against that address's code limits, and nobody else's code
+is touched, so someone signing up there carries on. In the minute after, the service:
 
 - deletes its workflows, runs and run history, connections (revoking their accounts at Composio),
   API keys, provider keys and composer conversations. The composer's working copies of those
@@ -567,6 +619,16 @@ after, the service:
   shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));
+- takes these addresses out of every workspace's events, and deletes the invites it accepted and
+  those sent to one of them that expired: its last address, if it was confirmed when the deletion
+  began, each one it [changed from](#name-and-email) or single sign-on moved it from while it was
+  confirmed, and each one an invite it accepted was sent to. Its last address is not taken out
+  when it was not confirmed then — one it never confirmed, one it gave up to an account holding the
+  same mailbox under another spelling of its domain, or one
+  [`sarati-link-sso --move`](#connecting-accounts-from-the-server) released, the last two even if
+  confirmed until then — and neither is one only its single sign-on was linked at, since any of
+  these may be someone else's. Each is still taken out where an invite the account accepted was sent
+  to it;
 - keeps a record of each invite it emailed, naming no address, so the
   [daily invite emails](/operate/configuration/#email) it shared with the accounts its invites signed
   up are not given back.

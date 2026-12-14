@@ -63,3 +63,22 @@ export async function holderAt(
 export async function waysInAt(em: EntityManager, env: EnvConfig, email: string): Promise<WayIn[]> {
   return (await holderAt(em, env, email))?.ways ?? [];
 }
+
+/** The issuer this instance's own identity provider (the `OIDC_*` door) stores its identities under, or null where it has none. */
+export function providerIssuerOf(env: EnvConfig): string | null {
+  return env.signInProviders.find((provider) => provider.id === 'oidc')?.issuerKey ?? null;
+}
+
+/** SQL true while the account `u` has no password and an identity at `issuer`, the `OIDC_*` door's: it signs in only through that provider, which then stays its only way in and moves its address to the one it confirms at each sign-in. */
+export const followsProviderSql = (u: string, issuer: string): string =>
+  `${u}.hashed_password IS NULL AND EXISTS (SELECT 1 FROM user_identities i WHERE i.user_id = ${u}.id AND i.issuer = ${issuer})`;
+
+/** Whether the account `userId` follows this instance's identity provider, as {@link followsProviderSql} reads it. */
+export async function followsProvider(em: EntityManager, env: EnvConfig, userId: string): Promise<boolean> {
+  const [account] = await rawQuery<{ follows: boolean }>(
+    em,
+    `SELECT ${followsProviderSql('u', '$2')} AS follows FROM users u WHERE u.id = $1`,
+    [userId, providerIssuerOf(env)],
+  );
+  return account?.follows === true;
+}

@@ -279,8 +279,13 @@ export interface SignInMethods {
   providers: Partial<Record<SignInProvider, ProviderLink>>;
 }
 
+/** Signs in only through this instance's identity provider, which sets its address at each sign-in and stays its only way in, as the service's `followsProviderSql` reads it. */
+export const followsProvider = (signIn: SignInMethods): boolean => !signIn.password && signIn.providers.oidc?.connected === true;
+
 export interface MeResponse {
   user: AuthUser;
+  /** Whether the account's address is confirmed: only a confirmed one is ever emailed a reset. */
+  email_verified: boolean;
   sign_in: SignInMethods;
 }
 
@@ -288,6 +293,31 @@ export interface MeResponse {
 
 export async function authMe(): Promise<MeResponse> {
   return request("/auth/me");
+}
+
+// ─── Profile: the signed-in account's name and email ───
+
+/** Mirrors the service's longest name, so a form can refuse a longer one before submitting. */
+export const MAX_NAME_LENGTH = 80;
+
+/** Rename the signed-in account; answers the name as the service saved it. */
+export function renameAccount(name: string): Promise<{ name: string }> {
+  return request("/account/profile", { method: "PATCH", body: JSON.stringify({ name }) });
+}
+
+/** Email a code to `newEmail` that moves the signed-in account there, the same answer whether or not another account holds it; 403 `reauth_required` until it's confirmed it's you. */
+export function requestEmailChange(newEmail: string): Promise<PendingSignUp> {
+  return request("/account/email", { method: "POST", body: JSON.stringify({ new_email: newEmail }) });
+}
+
+/** Email an email change's code again; the one before it stops working. */
+export function resendEmailChange(challengeId: string): Promise<PendingSignUp> {
+  return request("/account/email/resend", { method: "POST", body: JSON.stringify({ challenge_id: challengeId }) });
+}
+
+/** Move the signed-in account to the address its emailed code proves; every device stays signed in. */
+export function verifyEmailChange(challengeId: string, code: string): Promise<{ email: string }> {
+  return request("/account/email/verify", { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code }) });
 }
 
 // ─── Account deletion ───
@@ -392,7 +422,7 @@ export async function localLogin(email: string, password: string): Promise<Local
   );
 }
 
-/** A sign-up or reset waiting for the 6-digit code emailed to its address — the same answer whether or not the address has an account. */
+/** A sign-up, reset or email change waiting for the 6-digit code emailed to its address — the same answer whether or not the address has an account. */
 export interface PendingSignUp {
   challenge_id: string;
   /** Seconds until the code may be sent again. */

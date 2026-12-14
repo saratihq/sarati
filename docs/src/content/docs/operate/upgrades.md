@@ -198,6 +198,19 @@ in, at the service and the composer. A composer conversation the upgrade moved t
 found under a Clerk sign-in there, which starts a new one; coming back, where an account then has
 two for one workflow, the one changed last stays, though never an empty one over one with
 messages, and the other is deleted. Deletion refuses an account Clerk made there again.
+There, nobody can change their name or email, and `GET /api/auth/me` has no `email_verified`. An
+account whose email was changed here signs in there with its new address, and the old one signs in
+nothing. An email change waiting for its code can't be finished there. A deletion there takes the
+account's last address out of every workspace's records whether or not it was confirmed, one begun
+here and finished there included. One begun there also replaces the addresses the account moved
+away from with the ones its single sign-on was linked at, so its finish, there or after you come
+back, leaves those older addresses in the events recorded under them and takes the linked ones out.
+The `email_held_at_mark` column stays, unread. It deletes no emailed code either:
+every code or notice sent to an address the account held, its last one included, stays until you
+come back, which deletes the account's own at once, wherever they are — so a code it asked for to
+move to an address it never held stops counting against that address's code limits — and the rest
+a day past the last send or guess each could take. Delete such an account after coming back.
+Single sign-on moving an account's address there doesn't keep the one it moved away from.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -478,7 +491,8 @@ service, the AI composer and the sign-in screen no longer offer Clerk. See
   with, so the boot log counts these accounts and names the way for them: **Forgot password?** with
   email set up, otherwise `sarati-set-password`, or `sarati-link-sso` where single sign-on is
   configured. An account at a `…@users.clerk.local` address, which receives no mail, is counted apart
-  and takes `sarati-set-password`, after which that address stays its sign-in address; where single
+  and takes `sarati-set-password`, after which that address stays its sign-in address until its
+  owner [changes it](#people-can-change-their-name-and-email) with email set up; where single
   sign-on is configured, it is counted with the rest and connected with `sarati-link-sso` like them.
 - **Google or GitHub at such an account's address** answers "You already have an account" and makes
   no second account: the page's **Set a password** opens the emailed-code reset, or, without email,
@@ -494,6 +508,59 @@ service, the AI composer and the sign-in screen no longer offer Clerk. See
 - **Run from source,** `next dev` without a Clerk key made a `.clerk/` folder in `apps/client`,
   holding the secret key of a Clerk instance it created, and added a `.clerk/` line to
   `apps/client/.gitignore`: delete the folder and that line.
+
+#### People can change their name and email
+
+**Settings → Profile** edits the account's name, and moves it to another email once the person
+enters a code sent to the new address — see [Name and email](/operate/users/#name-and-email). Without
+email set up, the name can still be edited, and the email shows without **Change**.
+
+- **New routes,** each for a session only — an API key is refused with `403` `session_required`:
+  - `PATCH /api/account/profile` with `name` answers `200` with the name it saved, and `422`
+    `name_required` for a blank one.
+  - `POST /api/account/email` with `new_email` answers `202` with `challenge_id`, `resend_after`,
+    `expires_in` and `resends_left`, the same for every address, whether or not another account
+    holds it. It refuses `400` `email_invalid` for an address mail can't be sent to, `422`
+    `email_unchanged` for the account's own address, `403` `reauth_required` when the last sign-in
+    was more than 10 minutes ago, `409` `email_follows_provider` for an account with no password and
+    single sign-on connected, `429` `too_many_codes` past the address's code limits, and, where
+    sign-up is open, an address a sign-up there would be refused, with the same answer.
+  - `POST /api/account/email/resend` with `challenge_id` sends a new code, as a sign-up's resend
+    does.
+  - `POST /api/account/email/verify` with `challenge_id` and `code` answers `200` with the new
+    `email`, or `409` `email_taken` when another account holds it.
+
+  Without email, the three email routes answer `404` `email_change_unavailable`.
+- **`GET /api/auth/me` adds `email_verified`,** whether the account's address is confirmed.
+  Confirming it's you and **Settings → Security** offer an emailed reset only when it is, since no
+  reset code goes to any other address.
+- **Deleting an account takes out of other workspaces' records only an address it held
+  confirmed:** its last one, if it was confirmed when the deletion began; each one it moved away
+  from while confirmed, by an email change or by single sign-on following the provider, kept in
+  `users.former_emails` until then; and each one an invite it accepted was sent to. Those leave the
+  events recorded under them, and an expired invite sent to one is deleted. An address it never
+  confirmed is matched nowhere, so deleting an account made from another person's address changes
+  no workspace's records of it. v0.2.30 took the last address out confirmed or not, and each one its
+  single sign-on was linked at, which a deletion no longer keeps.
+- **Deleting an account ends every emailed code still waiting at its last address,** if that was
+  confirmed, unless another account asked for it, and deletes no code anywhere else — not at an
+  address it moved away from, one it never confirmed, or one only its Google, GitHub or single
+  sign-on account showed: a code it was waiting on there, such as one to move to a new address, is
+  ended but kept for a day, so that address's code limits still count it, and nobody else's is
+  touched.
+- **A deletion begun before the upgrade** and not yet finished takes its addresses out as v0.2.30
+  did: the last one whether or not it was confirmed, and each one its single sign-on was linked at.
+- **An account single sign-on moved to another address before the upgrade** kept the old one only
+  as the address its single sign-on was linked at, and whether it was confirmed then can't be told,
+  so deleting the account no longer takes it out of any workspace's records unless an invite the
+  account accepted was sent to it: an address that may be someone else's is left alone.
+- **A `user.email_changed` event** records `{ "source": "change" }` for an email change, and still
+  `{ "issuer": … }` when single sign-on moves the address. Neither names an address.
+
+The first start adds one column, `users.email_held_at_mark`: whether the account's address was
+confirmed when its deletion began, unset on every account until then and on a deletion begun before
+the upgrade. An email change's codes are kept with the others in `email_challenges`, and the
+addresses an account moves away from in `users.former_emails`, which v0.2.30 added.
 
 ### v0.2.30
 

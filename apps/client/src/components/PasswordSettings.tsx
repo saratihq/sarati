@@ -12,7 +12,7 @@ import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
 import { readLocalSession } from "@/lib/localSession";
-import { offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
+import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
@@ -26,7 +26,7 @@ interface Loaded {
   hasPassword: boolean;
   /** Signs in only through this instance's identity provider, so it can't have a password here. */
   followsProvider: boolean;
-  /** Whether a forgotten password can be reset by an emailed code. */
+  /** Whether a forgotten password can be reset by a code emailed to the account. */
   resettable: boolean;
 }
 
@@ -61,14 +61,13 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
     try {
       if (!readLocalSession()) return setLoaded(undefined);
       const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
-      const { password, providers } = me.sign_in;
       setLoaded(
         status.enabled
           ? {
               email: me.user.email,
-              hasPassword: password,
-              followsProvider: !password && providers.oidc?.connected === true,
-              resettable: status.password_reset,
+              hasPassword: me.sign_in.password,
+              followsProvider: api.followsProvider(me.sign_in),
+              resettable: canEmailReset(status, me),
             }
           : undefined,
       );

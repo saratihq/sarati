@@ -55,6 +55,7 @@ beforeEach(() => {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
+    email_verified: true,
     sign_in: { password: true, providers: {} },
   });
   reverifyPassword.mockResolvedValue();

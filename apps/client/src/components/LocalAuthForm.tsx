@@ -17,7 +17,6 @@ const INPUT_STYLE = {
 } as const;
 const LABEL_STYLE = { color: "var(--orchestr-ink-muted)" } as const;
 const ERROR_ID = "local-auth-error";
-const NAME_MAX_LENGTH = 80;
 /** What a button says while the bot check it needs is still running. */
 export const BOT_CHECK_WAIT = "Waiting for the check that you're a person";
 /** What a button says once the bot check it needs couldn't finish. */
@@ -193,7 +192,7 @@ export function LocalAuthForm({
               value={name}
               onChange={set("name")}
               readOnly={busy}
-              maxLength={NAME_MAX_LENGTH}
+              maxLength={api.MAX_NAME_LENGTH}
               autoComplete="name"
               className="w-full py-2.5 px-3 rounded-lg text-sm outline-none read-only:opacity-60"
               style={INPUT_STYLE}

@@ -17,12 +17,12 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }
 
 const CANT_CONFIRM = "This sign-in can't confirm it's you in place.";
 
-/** An instance offering `offered`, with passwords on or off and sending mail or not — a reset is emailed only with both, as the service answers — and an account with or without a password connected to `connected`. */
+/** An instance offering `offered`, with passwords on or off and sending mail or not — a reset is emailed only with both, as the service answers — and an account with or without a password connected to `connected`, its address confirmed or not. */
 function signsInWith(
   password: boolean,
   offered: api.SignInProvider[],
   connected: api.SignInProvider[],
-  { passwordsOn = true, mail = passwordsOn }: { passwordsOn?: boolean; mail?: boolean } = {},
+  { passwordsOn = true, mail = passwordsOn, verified = true }: { passwordsOn?: boolean; mail?: boolean; verified?: boolean } = {},
 ) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: passwordsOn,
@@ -33,6 +33,7 @@ function signsInWith(
   });
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
+    email_verified: verified,
     sign_in: { password, providers: Object.fromEntries(offered.map((p) => [p, { connected: connected.includes(p), email: null }])) },
   });
 }
@@ -101,6 +102,18 @@ describe("ReverifyDialog: confirming it's you in place", () => {
     await userEvent.click(button);
     expect(offeredResetEmail()).toBe("me@example.com");
     expect(push).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fsettings%3Fdelete%3D1");
+  });
+
+  it("never offers a code to an address the account never confirmed, which no reset is sent to, asking an owner instead", async () => {
+    signsInWith(false, ["github"], [], { verified: false });
+    render(deleting());
+    const dialog = screen.getByRole("dialog");
+    expect(
+      await within(dialog).findByText(`${CANT_CONFIRM} Ask an owner of this Sarati to set a password for you with sarati-set-password.`),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    expect(offeredResetEmail()).toBe("");
   });
 
   it("asks an owner for what a Sarati sign-in neither confirms lacks where no reset can be emailed, mail or not, never telling it to sign out", async () => {

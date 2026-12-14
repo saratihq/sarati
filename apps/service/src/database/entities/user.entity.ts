@@ -37,6 +37,10 @@ export class UserEntity {
   @Column({ name: 'updated_at', type: 'timestamptz', nullable: true })
   updatedAt!: Date | null;
 
+  /** The addresses it moved away from while it held them confirmed, lower-cased, until its deletion's finish scrubs them (constitution row 29); null when none. */
+  @Column({ name: 'former_emails', type: 'text', array: true, nullable: true })
+  formerEmails!: string[] | null;
+
   /** When the account was deleted: from then on it is a tombstone every door refuses (constitution row 29). */
   @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
   deletedAt!: Date | null;

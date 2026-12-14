@@ -23,3 +23,12 @@ export function liveAccountSql(alias: string): string {
 
 /** The refusal a door gives a deleted account it reached by email or id. */
 export const ACCOUNT_DELETED = 'This account has been deleted.';
+
+/** `former` with the address an account moves away from added only if it held it confirmed: every one lower-cased and kept once, until its deletion's finish scrubs them (constitution row 29). */
+export function withFormerEmail(
+  former: string[] | null,
+  left: { email: string; confirmed: boolean },
+): string[] | null {
+  if (!left.confirmed) return former;
+  return [...new Set([...(former ?? []), left.email].map((email) => email.toLowerCase()))];
+}

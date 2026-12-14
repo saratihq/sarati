@@ -12,6 +12,7 @@ import {
   CodeInput,
   codeOf,
   EndedStep,
+  endsOn,
   pendingFrom,
   ResendControls,
   restoredPending,
@@ -58,12 +59,7 @@ const RESET: CodeStepRules = {
   subject: "reset",
   lapsed: RESET_LAPSED,
   // A reset no code can finish any more: the instance stopped sending mail, or its guesses or time are spent.
-  ends: (err, during) => {
-    const code = codeOf(err);
-    if (code === "password_reset_unavailable") return true;
-    if (code === "code_invalid") return authErrorOf(err, undefined, "reset").action === "start_over";
-    return during === "resend" && code === "code_expired";
-  },
+  ends: endsOn("password_reset_unavailable"),
   final: (err) => codeOf(err) === "password_reset_unavailable",
   send: api.resendPasswordReset,
 };
