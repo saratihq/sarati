@@ -120,6 +120,10 @@ export interface LockProbes {
   holdQuery: (sql: RegExp, at?: 'before' | 'after') => Hold;
   /** Resolves once `count` backends of the database wait on a lock, or `until` has settled; throws after `tries` reads 25 ms apart (five seconds). */
   lockWaiters: (count: number, opts?: { tries?: number; until?: Promise<unknown> }) => Promise<void>;
+  /** The pid of the backend whose transaction first runs a query matching `sql` with `param` as its first parameter, read on that connection just before the query; throws if none has within five seconds. */
+  backendOf: (sql: RegExp, param: unknown) => Promise<number>;
+  /** The tables of the rows backend `pid` waits on, once it waits on a lock; throws after 200 reads 25 ms apart (five seconds). */
+  rowWaitsOf: (pid: number) => Promise<string[]>;
   /** The database's deadlock count. */
   deadlocks: () => Promise<number>;
   /** The deadlocks since `before`, read 1.5 s on: Postgres 14 counts one at once, 15+ as the deadlocked backend idles (it waited deadlock_timeout, past the second 15+ keeps between reports), or up to 10 s later if another backend is reporting at that instant. */
@@ -153,6 +157,46 @@ export function lockProbes(app: () => INestApplication, db: () => Client): LockP
       await pause(25);
     }
     if (!settled) throw new Error(`never saw ${count} lock waiter(s)`);
+  };
+
+  const backendOf: LockProbes['backendOf'] = async (sql, param) => {
+    const query = EntityManager.prototype.query;
+    let found: (pid: number) => void = () => undefined;
+    const pid = new Promise<number>((resolve) => (found = resolve));
+    let seen = false;
+    const spy = jest.spyOn(EntityManager.prototype, 'query').mockImplementation(async function (
+      this: EntityManager,
+      text: string,
+      params?: Parameters<EntityManager['query']>[1],
+    ) {
+      if (!seen && sql.test(text) && Array.isArray(params) && params[0] === param) {
+        seen = true;
+        const [row] = (await query.call(this, 'SELECT pg_backend_pid() AS pid')) as Array<{ pid: number }>;
+        found(row!.pid);
+      }
+      return query.call(this, text, params);
+    });
+    try {
+      const read = await orAfter(pid, 5_000, null);
+      if (read === null) throw new Error(`no transaction ran ${String(sql)} for ${String(param)}`);
+      return read;
+    } finally {
+      spy.mockRestore();
+    }
+  };
+
+  const rowWaitsOf: LockProbes['rowWaitsOf'] = async (pid) => {
+    for (let i = 0; i < 200; i++) {
+      const { rows } = await db().query<{ tables: string[] }>(
+        `SELECT ARRAY(SELECT l.relation::regclass::text FROM pg_locks l
+                       WHERE l.pid = a.pid AND l.locktype = 'tuple' ORDER BY 1) AS tables
+           FROM pg_stat_activity a WHERE a.pid = $1 AND a.wait_event_type = 'Lock'`,
+        [pid],
+      );
+      if (rows[0]) return rows[0].tables;
+      await pause(25);
+    }
+    throw new Error(`backend ${pid} never waited on a lock`);
   };
 
   const gateEmits: LockProbes['gateEmits'] = (type, at = 'before') => {
@@ -207,5 +251,5 @@ export function lockProbes(app: () => INestApplication, db: () => Client): LockP
     };
   };
 
-  return { gateEmits, holdQuery, lockWaiters, deadlocks, deadlocksSince };
+  return { gateEmits, holdQuery, lockWaiters, backendOf, rowWaitsOf, deadlocks, deadlocksSince };
 }

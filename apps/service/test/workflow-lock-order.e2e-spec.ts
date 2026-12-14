@@ -159,7 +159,7 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
 
   const statusOf = (r: request.Test): Promise<number> => r.then((res) => res.status);
 
-  const { gateEmits, holdQuery, lockWaiters, deadlocks, deadlocksSince } = lockProbes(
+  const { gateEmits, holdQuery, lockWaiters, backendOf, rowWaitsOf, deadlocks, deadlocksSince } = lockProbes(
     () => app,
     () => db,
   );
@@ -2533,9 +2533,10 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
         try {
           const unpromoting = statusOf(unpromote(org, wfId, env));
           await unpromoted.arrived(0);
+          // Every write under an org locks its row first, and the rename is the only one started here.
+          const renamer = backendOf(/^SELECT 1 FROM organizations WHERE id = \$1 FOR KEY SHARE$/, org);
           const renaming = renameEnv(org, env);
-          await lockWaiters(1);
-          expect(await rowWaits()).toEqual(['environments']);
+          expect(await rowWaitsOf(await renamer)).toEqual(['environments']);
           unpromoted.release(0);
           unpromoted.release(1);
           expect({ unpromote: await unpromoting, rename: await renaming }).toEqual({
