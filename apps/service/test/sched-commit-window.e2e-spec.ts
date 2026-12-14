@@ -8,6 +8,9 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
 const HOLD = 4242;
+// pg_locks spans the cluster, so only this database's waiter on HOLD's single-key lock is counted, or killed.
+const HELD_HERE = `locktype = 'advisory' AND classid = 0 AND objid = ${HOLD} AND objsubid = 1
+  AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`;
 
 /** Design §5.4 on real DBOS: no op is issued on a settle order until its `sched` step commits (child process, SIGKILL). */
 describe('the sched commit window (e2e, real DBOS, child process)', () => {
@@ -107,11 +110,7 @@ describe('the sched commit window (e2e, real DBOS, child process)', () => {
       await eventually(
         'the sched record held, with both bodies recorded',
         async () => ({
-          held: (
-            await dbos.query(
-              `SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = ${HOLD}`,
-            )
-          ).rows.length,
+          held: (await dbos.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND ${HELD_HERE}`)).rows.length,
           ops: await opNames(runKey),
         }),
         ({ held, ops }) => held === 1 && ops.length === 2,
@@ -125,9 +124,7 @@ describe('the sched commit window (e2e, real DBOS, child process)', () => {
       expect([hits.get('/a2'), hits.get('/b2')]).toEqual([undefined, undefined]);
 
       await service!.crash();
-      await dbos.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND objid = ${HOLD}`,
-      );
+      await dbos.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE NOT granted AND ${HELD_HERE}`);
     } finally {
       await lock.query(`SELECT pg_advisory_unlock(${HOLD})`);
       await lock.end();

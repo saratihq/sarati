@@ -24,7 +24,7 @@ import { VersionsWriteService } from '../src/workflows/versions-write.service';
 import { WorkflowLifecycleService } from '../src/workflows/workflow-lifecycle.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
-import { deferred, lockProbes, pause } from './support/lock-probes';
+import { deferred, lockProbes, orAfter, pause } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -2076,7 +2076,7 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
           ...(confirm ? { confirm_url_changes: confirm } : {}),
         });
       const within = <T>(work: PromiseLike<T>): Promise<T | 'blocked'> =>
-        Promise.race([work, pause(3_000).then(() => 'blocked' as const)]);
+        orAfter(work, 3_000, 'blocked' as const);
       const held = holdQuery(/SET active_version_id = NULL, default_branch_id = NULL/);
       try {
         const deleting = statusOf(remove(org, wfId));

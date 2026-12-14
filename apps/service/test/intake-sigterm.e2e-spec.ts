@@ -1,4 +1,4 @@
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer, get, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import { Client } from 'pg';
@@ -80,11 +80,14 @@ describe('webhook deliveries across a SIGTERM (e2e, real DBOS, child process)', 
     expect(res.status).toBe(201);
     return ((await res.json()) as { workflow_id: string }).workflow_id;
   };
+  // A new connection over node:http: on macOS fetch throws uncaught when a stopping service resets one before its first write.
   const serving = (): Promise<boolean> =>
-    fetch(`${service!.base}/api/health`).then(
-      () => true,
-      () => false,
-    );
+    new Promise((resolve) => {
+      get(`${service!.base}/api/health`, { agent: false }, (res) => {
+        res.destroy();
+        resolve(true);
+      }).on('error', () => resolve(false));
+    });
   const runStatus = async (runId: string): Promise<string | undefined> =>
     (
       await db.query<{ status: string }>(`SELECT status FROM runtime_runs WHERE id = $1`, [

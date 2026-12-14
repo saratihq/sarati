@@ -22,7 +22,7 @@
     "format:check": "prettier --check \"{src,test}/**/*.ts\"",
     "typecheck": "tsc --noEmit",
     "test": "jest",
-    "test:e2e": "jest --config test/jest-e2e.json --runInBand",
+    "test:e2e": "jest --config test/jest-e2e.json",
     "db:init": "node scripts/init-db.mjs",
     "db:migrate": "node scripts/migrate-db.mjs",
     "db:release": "pnpm db:init && pnpm db:migrate",

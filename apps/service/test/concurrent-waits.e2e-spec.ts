@@ -10,6 +10,7 @@ import type { Response } from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { eventTopicFor } from '../src/runtime/event-wait';
+import { DECISION_MARGIN_SECONDS } from '../src/runs/run-waits';
 import { RunRecorderService } from '../src/runtime/run-recorder.service';
 import { PARK_DELAY_ABOVE_MS } from '../src/runtime/timer-wait';
 import { listenOnLoopback } from './support/listen';
@@ -70,6 +71,12 @@ const irLoop = {
 };
 
 const APPROVAL_WINDOW_MS = 10 * 60_000;
+const DECISION_MARGIN_MS = DECISION_MARGIN_SECONDS * 1_000;
+/** Listed for its first four seconds, then in the margin where it takes no decision. */
+const BRIEF_WINDOW_MS = DECISION_MARGIN_MS + 4_000;
+/** A quarter second into a wait's last margin, as far from either end of it as a timer that never fires early needs. */
+const intoMargin = (deadline: number): Promise<void> =>
+  pause(Math.max(0, deadline - DECISION_MARGIN_MS + 250 - Date.now()));
 const PARK_HELD_MS = 3_000;
 
 /** An authored workflow whose waits are unconnected roots — the shape the canvas saves — run through from-ir. */
@@ -479,15 +486,14 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
   });
 
   it('refuses a decision that could reach the run only after its wait times out', async () => {
-    const waits: Wait[] = [{ id: 'brief', topic: 'approval', windowMs: 3_000 }];
+    const waits: Wait[] = [{ id: 'brief', topic: 'approval', windowMs: BRIEF_WINDOW_MS }];
     const late = rail.start(http, 'late', waits);
     const [row] = await eventually(
       () => inboxFor('late'),
       (rows) => rows.length === 1,
       'the approval listed',
     );
-    const deadline = Date.parse(row!.timeout_at as string);
-    await new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now() - 1_000)));
+    await intoMargin(Date.parse(row!.timeout_at as string));
 
     const refused = await answer('late', 'approval', { decision: 'too late' }, rail.stepKey(waits, 'brief'));
     expect(refused.status).toBe(409);
@@ -502,7 +508,7 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
 
   it('passes a topic-only event over a wait in its last two seconds to the next one still open, and lists only that', async () => {
     const waits: Wait[] = [
-      { id: 'brief', topic: 'approval', windowMs: 3_000 },
+      { id: 'brief', topic: 'approval', windowMs: BRIEF_WINDOW_MS },
       { id: 'later', topic: 'approval' },
     ];
     const [briefKey, laterKey] = [rail.stepKey(waits, 'brief'), rail.stepKey(waits, 'later')];
@@ -512,8 +518,7 @@ describe.each([authored, durable])('waits parked at once: $name (e2e, isolated D
       (listed) => listed.length === 2,
       'both approvals listed',
     );
-    const deadline = Date.parse(rows.find((r) => r.step_key === briefKey)!.timeout_at as string);
-    await new Promise((r) => setTimeout(r, Math.max(0, deadline - Date.now() - 1_000)));
+    await intoMargin(Date.parse(rows.find((r) => r.step_key === briefKey)!.timeout_at as string));
 
     expect((await inboxFor('passover')).map((r) => r.step_key)).toEqual([laterKey]);
     expect((await answer('passover', 'approval', { d: 'next' }).expect(200)).body).toEqual({

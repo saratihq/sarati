@@ -9,6 +9,7 @@ import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { networkKeyOf, sweepChallenges } from '../src/auth/email-challenges';
+import { SENDS_PER_NETWORK_PER_HOUR } from '../src/auth/limits';
 import { configureApp } from '../src/bootstrap';
 import {
   INVITE_EMAILED_EVENT,
@@ -314,34 +315,42 @@ describe('email sign-up (e2e, isolated DB)', () => {
 
     it('takes as long to answer a sign-up for an address with an account as for a new one', async () => {
       const inviter = await insertAccount(db, 'timing-inviter', SECRET_KEY);
-      const held = (await Promise.all([1, 2, 3].map(() => insertAccount(db, 'timing-held', SECRET_KEY)))).map(
-        (account) => account.email,
+      const addresses = 6;
+      const held = (
+        await Promise.all(
+          Array.from({ length: addresses }, () => insertAccount(db, 'timing-held', SECRET_KEY)),
+        )
+      ).map((account) => account.email);
+      const fresh = Array.from({ length: addresses }, () => unique('timing-fresh'));
+      const tokens = new Map(
+        await Promise.all(
+          [...held, ...fresh].map(async (email) => [email, (await inviteTo(email, inviter)).token] as const),
+        ),
       );
-      const fresh = [1, 2, 3].map(() => unique('timing-fresh'));
-      const tokens = new Map<string, string>();
-      for (const email of [...held, ...fresh]) tokens.set(email, (await inviteTo(email, inviter)).token);
-      const timed = async (email: string, into: number[]): Promise<void> => {
+      const timed = async (email: string): Promise<number> => {
         const started = process.hrtime.bigint();
         const res = await register({ email, invite_token: tokens.get(email) });
-        into.push(Number(process.hrtime.bigint() - started) / 1e6);
         expect(res.status).toBe(202);
+        return Number(process.hrtime.bigint() - started) / 1e6;
       };
 
-      const heldMs: number[] = [];
-      const freshMs: number[] = [];
-      for (let round = 0; round < 3; round++) {
-        for (let i = 0; i < 3; i++) {
-          const pair: Array<[string, number[]]> = [
-            [held[i]!, heldMs],
-            [fresh[i]!, freshMs],
-          ];
-          if ((round + i) % 2 === 1) pair.reverse();
-          for (const [email, into] of pair) await timed(email, into);
+      // Each pair asks at once, either side first in turn, so whatever load there is weighs on both alike.
+      const fasterBy20Percent = { held: 0, fresh: 0 };
+      for (let round = 0; round < SENDS_PER_NETWORK_PER_HOUR; round++) {
+        for (let i = 0; i < addresses; i++) {
+          const heldFirst = (round + i) % 2 === 0;
+          const [firstMs, secondMs] = await Promise.all(
+            (heldFirst ? [held[i]!, fresh[i]!] : [fresh[i]!, held[i]!]).map(timed),
+          );
+          const [heldMs, freshMs] = heldFirst ? [firstMs!, secondMs!] : [secondMs!, firstMs!];
+          if (heldMs < 0.8 * freshMs) fasterBy20Percent.held++;
+          if (freshMs < 0.8 * heldMs) fasterBy20Percent.fresh++;
         }
       }
-      const median = (ms: number[]): number => [...ms].sort((a, b) => a - b)[Math.floor(ms.length / 2)]!;
-      const [heldMedian, freshMedian] = [median(heldMs), median(freshMs)];
-      expect(Math.abs(heldMedian - freshMedian)).toBeLessThan(0.2 * Math.max(heldMedian, freshMedian));
+      // Noise wins pairs for either side alike; a path that skips work wins nearly every one.
+      expect(Math.abs(fasterBy20Percent.held - fasterBy20Percent.fresh)).toBeLessThan(
+        0.7 * addresses * SENDS_PER_NETWORK_PER_HOUR,
+      );
     });
 
     it('counts a wrong code against five guesses, refuses an expired code until a new one is sent and a challenge past 30 minutes for good, and never spends a guess on a malformed code', async () => {
@@ -567,11 +576,21 @@ describe('email sign-up (e2e, isolated DB)', () => {
       await catcher.to(early, CODE_SUBJECT);
       expect(await grants(emailedInvite.id)).toBe(1);
 
+      const askedAt = Date.now();
       const [heldRefused, freshRefused] = [
         await register({ email: taken.email, invite_token: heldInvite.token }),
         await register({ email: fresh, invite_token: freshInvite.token }),
       ];
-      expect(shapeOf(heldRefused)).toEqual(shapeOf(freshRefused));
+      const apartS = Math.ceil((Date.now() - askedAt) / 1000);
+      // Each refusal counts down to the same moment from when it was asked, so only the time between them may tell them apart.
+      const waitOf = (res: request.Response) => {
+        const shape = shapeOf(res);
+        return { ...shape, body: shape.body.replace(/"retry_after_s":\d+/, '"retry_after_s":<s>') };
+      };
+      expect(waitOf(heldRefused)).toEqual(waitOf(freshRefused));
+      expect(
+        Math.abs(Number(heldRefused.body.retry_after_s) - Number(freshRefused.body.retry_after_s)),
+      ).toBeLessThanOrEqual(apartS);
       expect(freshRefused.body.code).toBe('too_many_codes');
       expect(Number(freshRefused.headers['retry-after'])).toBeGreaterThan(3500);
       expect(Number(freshRefused.headers['retry-after'])).toBeLessThanOrEqual(3600);
@@ -1066,7 +1085,7 @@ describe('email sign-up (e2e, isolated DB)', () => {
           const signUp = register({ email, invite_token: unemailed.body.token as string }).then((res) => res);
           await lockWaiters(1);
           const invited = inviteAs(first, unique('org-racing-invitee')).then((res) => res);
-          await Promise.race([lockWaiters(2), invited]);
+          await lockWaiters(2, { until: invited });
           await holder.query('COMMIT');
           const [signedUp, created] = await Promise.all([signUp, invited]);
           expect([signedUp.status, created.status, created.body.emailed]).toEqual([202, 201, false]);

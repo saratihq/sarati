@@ -1,8 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import dgram from 'node:dgram';
 import dns from 'node:dns';
-import { writeSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeSync } from 'node:fs';
 import net from 'node:net';
+import { join } from 'node:path';
 
 import { ADMIN_URL } from './test-db';
 
@@ -17,9 +18,25 @@ export interface SuiteEgress {
 export interface EgressLedger {
   /** The suite whose async context made the call, so a leaked timer is charged to the suite that leaked it. */
   suites: AsyncLocalStorage<SuiteEgress>;
-  /** Refusals no suite can report any more: made after their suite finished, or outside every suite. */
+  /** Refusals no suite can report any more, made once the run's spool was read: this process reports them as it exits. */
   strays: string[];
+  /** The suites this process ran, in order, so a worker that outlives the run names the suites that could have left it running. */
+  ran: string[];
 }
+
+/** What the run's processes spooled for its global teardown: egress no suite could report, and workers still running as the run ended. */
+export interface Spooled {
+  strays: string[];
+  held: string[];
+}
+
+/** The env var naming the run's spool directory, which its global setup makes and every process of the run inherits. */
+export const EGRESS_SPOOL_ENV = 'E2E_EGRESS_SPOOL';
+
+/** How long a suite's handles may take to close once its last hook is done, before what is still open fails it. */
+const LEFT_RUNNING_GRACE_MS = 2_000;
+
+const HELD = '.held';
 
 type Fn = (...args: unknown[]) => unknown;
 type Check = (self: unknown, args: unknown[]) => string | null;
@@ -41,9 +58,48 @@ export function egressLedger(): EgressLedger {
   return (holder[LEDGER] ??= install());
 }
 
-/** The guard's state if a suite in this process installed it — absent when the suites ran in other processes. */
-export function installedLedger(): EgressLedger | undefined {
-  return (net as unknown as Record<symbol, EgressLedger | undefined>)[LEDGER];
+/** Everything the run's processes spooled into `spool`, each entry naming the process that left it. */
+export function readSpool(spool: string): Spooled {
+  const spooled: Spooled = { strays: [], held: [] };
+  for (const file of readdirSync(spool).sort()) {
+    const pid = file.replace(HELD, '');
+    const entries = readFileSync(join(spool, file), 'utf8')
+      .split('\n')
+      .filter((line) => line !== '')
+      .map((line) => `${line} (process ${pid})`);
+    (file.endsWith(HELD) ? spooled.held : spooled.strays).push(...entries);
+  }
+  return spooled;
+}
+
+/** The report for what the run's processes left behind, or null when they left nothing. */
+export function spooledReport({ strays, held }: Spooled): string | null {
+  const parts = [
+    strayReport(strays),
+    held.length === 0
+      ? null
+      : `e2e workers outlived the run, held by what a suite left running past its end: ${held.join('; ')}`,
+  ].filter((part) => part !== null);
+  return parts.length === 0 ? null : parts.join('\n');
+}
+
+/** How many of each kind of resource keep this process alive: its timers, sockets, servers and child processes among them. */
+export function liveResources(): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const kind of process.getActiveResourcesInfo()) counts.set(kind, (counts.get(kind) ?? 0) + 1);
+  return counts;
+}
+
+/** What keeps this process alive beyond `before` once its handles have had {@link LEFT_RUNNING_GRACE_MS} to close, or nothing as soon as they have. */
+export async function leftRunning(before: Map<string, number>): Promise<string[]> {
+  const giveUp = Date.now() + LEFT_RUNNING_GRACE_MS;
+  for (;;) {
+    const left = [...liveResources()].flatMap(([kind, n]) =>
+      Array<string>(Math.max(0, n - (before.get(kind) ?? 0))).fill(kind),
+    );
+    if (left.length === 0 || Date.now() >= giveUp) return left;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
 }
 
 /** The report for refusals no suite could carry, or null when there were none. */
@@ -88,11 +144,21 @@ function isLocalName(host: string): boolean {
 }
 
 function install(): EgressLedger {
-  const ledger: EgressLedger = { suites: new AsyncLocalStorage(), strays: [] };
+  const ledger: EgressLedger = { suites: new AsyncLocalStorage(), strays: [], ran: [] };
+  const spool = process.env[EGRESS_SPOOL_ENV];
+  // Synchronous, so an entry is on disk even if the process is killed the moment after.
+  const spooled = (suffix: string, entry: string): boolean => {
+    if (!spool || !existsSync(spool)) return false;
+    appendFileSync(join(spool, `${process.pid}${suffix}`), `${entry}\n`);
+    return true;
+  };
   const refuse: Refuse = (target) => {
     const suite = ledger.suites.getStore();
     if (suite && !suite.finished) suite.unreported.push(target);
-    else ledger.strays.push(`${target} ${suite ? `after ${suite.testPath} finished` : 'outside any suite'}`);
+    else {
+      const stray = `${target} ${suite ? `after ${suite.testPath} finished` : 'outside any suite'}`;
+      if (!spooled('', stray)) ledger.strays.push(stray);
+    }
     return Object.assign(
       new Error(`e2e egress refused: ${target} is not loopback — serve a 127.0.0.1 fixture or inject a fake`),
       { code: 'E2E_EGRESS_REFUSED' },
@@ -101,13 +167,20 @@ function install(): EgressLedger {
   guardSockets(refuse);
   guardDatagrams(refuse);
   guardDns(refuse);
-  // A stray can land after the global teardown read the ledger; stderr is async for a pipe, so it is written synchronously.
+  // A stray can land after the global teardown read the spool; stderr is async for a pipe, so it is written synchronously.
   process.once('exit', () => {
     const report = strayReport(ledger.strays.splice(0));
     if (report === null) return;
     writeSync(2, `\n${report}\n`);
     process.exitCode = 1;
   });
+  // jest SIGTERMs a worker still alive half a second after the run, held by what a suite's own check may not count.
+  if (process.send) {
+    process.once('SIGTERM', () => {
+      spooled(HELD, `the worker that ran ${ledger.ran.join(', ')}`);
+      process.exit(1);
+    });
+  }
   return ledger;
 }
 

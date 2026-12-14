@@ -854,7 +854,8 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         }
         const parked = await side.query<{ n: number }>(
           `SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
-            WHERE c.relname = 'oidc_login_states' AND NOT l.granted`,
+            WHERE c.relname = 'oidc_login_states' AND NOT l.granted
+              AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
         );
         expect(parked.rows[0]!.n).toBe(2);
         await side.query('COMMIT');

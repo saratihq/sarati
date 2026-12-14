@@ -1,7 +1,12 @@
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, utimesSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, join } from 'node:path';
 
 import { Client } from 'pg';
 
+import { makeRunDir, reapOrphanedRunDirs } from './support/run-dir';
 import {
   ADMIN_URL,
   dropRunDatabases,
@@ -55,6 +60,28 @@ describe('e2e database cleanup (real Postgres)', () => {
       await holder.end();
       for (const name of names) await admin.query(`DROP DATABASE IF EXISTS ${name} WITH (FORCE)`);
       await admin.end();
+    }
+  });
+});
+
+describe('e2e run directory cleanup', () => {
+  it("removes the directory of a run whose process is gone, however new, and keeps a running run's, however old", () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sarati-reap-'));
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    try {
+      const running = basename(makeRunDir(dir));
+      const hoursAgo = (Date.now() - REAP_AFTER_MS - 60_000) / 1000;
+      utimesSync(join(dir, running), hoursAgo, hoursAgo);
+      const orphan = basename(makeRunDir(dir));
+      const killed = orphan.replace(`-${process.pid}-`, `-${gone}-`);
+      renameSync(join(dir, orphan), join(dir, killed));
+      mkdirSync(join(dir, killed, 'builds'));
+      mkdirSync(join(dir, 'sarati-earlier-unrelated'));
+
+      expect(reapOrphanedRunDirs(dir)).toEqual([killed]);
+      expect(readdirSync(dir).sort()).toEqual([running, 'sarati-earlier-unrelated'].sort());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

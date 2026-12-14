@@ -22,8 +22,6 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
-/** How long the stub server holds the "slow" response — comfortably past the bounded wait below. */
-const SLOW_STEP_MS = 1_200;
 const BOUNDED_WAIT_MS = 150;
 
 const node = (id: string, node_type: string, parameters: Record<string, unknown>) => ({
@@ -67,6 +65,7 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
   let app: INestApplication;
   let stub: Server;
   let stubUrl: string;
+  const slowReplies: Array<() => void> = [];
 
   beforeAll(async () => {
     const e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -76,8 +75,8 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
         res.end(JSON.stringify({ path: req.url }));
       };
       if (req.url?.startsWith('/slow')) {
-        // The SERVER is what makes the run slow — the test never sleeps in place of a real step.
-        setTimeout(reply, SLOW_STEP_MS);
+        // The SERVER keeps the run going until the test lets it answer — the test never sleeps in place of a real step.
+        slowReplies.push(reply);
       } else if (req.url?.startsWith('/boom')) {
         res.destroy(); // a transport failure, so the step throws a plain error rather than refusing
       } else {
@@ -103,6 +102,7 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
   }, 30_000);
 
   afterAll(async () => {
+    slowReplies.splice(0).forEach((reply) => reply());
     await app.close();
     await new Promise<void>((resolve, reject) => stub.close((e) => (e ? reject(e) : resolve())));
     process.env.DATABASE_URL = ADMIN_URL;
@@ -164,6 +164,9 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
     expect(inFlight.body.status).toBe('running');
 
     // …and the same id reports completion once the slow step lands.
+    for (let i = 0; slowReplies.length === 0 && i < 200; i++) await new Promise((r) => setTimeout(r, 25));
+    expect(slowReplies).toHaveLength(1);
+    slowReplies.pop()!();
     const settled = await pollUntilSettled(res.body.run_id as string);
     expect(settled.status).toBe('completed');
     expect((settled.outputs as { wait: { status: number } }).wait.status).toBe(200);

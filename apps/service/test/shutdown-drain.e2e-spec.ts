@@ -213,11 +213,21 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
       expect(service!.log()).not.toMatch(/Shutting down: (waiting up to|stopped waiting)/);
     }, 60_000);
 
-    it('stops waiting for a run still in flight once 8 s are up, names it, and exits', async () => {
-      const again = await bootService({ service: THIS_SERVICE, databaseUrl, env: { DBOS_ENABLED: 'false' } });
-      try {
+    describe('booted again', () => {
+      let again: ServiceProcess | undefined;
+
+      beforeAll(async () => {
+        again = await bootService({ service: THIS_SERVICE, databaseUrl, env: { DBOS_ENABLED: 'false' } });
+      }, 90_000);
+
+      afterAll(async () => {
+        await again?.crash();
+        for (const res of held.splice(0)) res.end();
+      }, 30_000);
+
+      it('stops waiting for a run still in flight once 8 s are up, names it, and exits', async () => {
         const post = (path: string, body: unknown) =>
-          fetch(`${again.base}${path}`, {
+          fetch(`${again!.base}${path}`, {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify(body),
@@ -237,14 +247,11 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
           () => held.length,
           (n) => n === 1,
         );
-        await again.terminate();
-        expect(again.log()).toContain(
+        await again!.terminate();
+        expect(again!.log()).toContain(
           `stopped waiting for in-process run(s) still going 8000 ms into the stop: ${MOCK_USER_ID}:${runId}`,
         );
-      } finally {
-        await again.crash();
-        for (const res of held.splice(0)) res.end();
-      }
-    }, 30_000);
+      }, 30_000);
+    });
   });
 });

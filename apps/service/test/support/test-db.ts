@@ -70,7 +70,7 @@ export function e2eRunId(): string {
   const runId = process.env[E2E_RUN_ID_ENV];
   if (!runId || !/^[0-9a-f]+$/.test(runId)) {
     throw new Error(
-      `${E2E_RUN_ID_ENV} is unset: run this suite under a jest config whose globalSetup is test/support/global-setup.ts`,
+      `${E2E_RUN_ID_ENV} is unset: run this suite under a jest config whose globalSetup runs test/support/database-setup.ts`,
     );
   }
   return runId;

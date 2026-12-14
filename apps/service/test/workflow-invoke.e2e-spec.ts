@@ -15,7 +15,6 @@ import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** The stub holds the "slow" reply well past the bounded wait below, so the handle path is real. */
-const SLOW_STEP_MS = 1_200;
 const BOUNDED_WAIT_MS = 150;
 
 const toolTrigger = {
@@ -148,6 +147,13 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
   let db: Client;
   let stub: Server;
   let stubUrl = '';
+  const slowReplies: Array<() => void> = [];
+  // Lets the slow step's request answer once it has reached the stub.
+  const answerSlow = async (): Promise<void> => {
+    for (let i = 0; slowReplies.length === 0 && i < 200; i++) await new Promise((r) => setTimeout(r, 25));
+    expect(slowReplies).toHaveLength(1);
+    slowReplies.pop()!();
+  };
 
   const userA = randomUUID();
   const userB = randomUUID();
@@ -180,8 +186,8 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ path: req.url }));
       };
-      // The SERVER is what makes the run slow — the test never sleeps in place of a real step.
-      if (req.url?.startsWith('/slow')) setTimeout(reply, SLOW_STEP_MS);
+      // The SERVER keeps the run going until the test lets it answer — the test never sleeps in place of a real step.
+      if (req.url?.startsWith('/slow')) slowReplies.push(reply);
       else reply();
     });
     await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
@@ -219,6 +225,7 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
   }, 30_000);
 
   afterAll(async () => {
+    slowReplies.splice(0).forEach((reply) => reply());
     await app.close();
     await db.end();
     await new Promise<void>((resolve, reject) => stub.close((e) => (e ? reject(e) : resolve())));
@@ -385,6 +392,7 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
       poll_with: `/api/runs/${res.body.run_id}`,
     });
     expect(res.body.output).toBeUndefined();
+    await answerSlow();
 
     const deadline = Date.now() + 15_000;
     let detail = await asA(http().get(`/api/runs/${res.body.run_id}`)).expect(200);
@@ -418,6 +426,7 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
     });
     // The pointer would have been a dead end: this key cannot read the run it just started.
     await asInvokeOnly(http().get(`/api/runs/${res.body.run_id}`)).expect(403);
+    await answerSlow();
 
     const deadline = Date.now() + 15_000;
     let detail = await asA(http().get(`/api/runs/${res.body.run_id}`)).expect(200);

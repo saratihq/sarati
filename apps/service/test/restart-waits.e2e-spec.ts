@@ -1,18 +1,18 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer as createHttpServer } from 'node:http';
-import { createServer, type AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import type { AddressInfo } from 'node:net';
 
 import { Client } from 'pg';
 
 import { ir, irEdge, irNode } from './support/golden-docs';
 import { LEGACY_BUILD, restoreGoldenHistory } from './support/golden-history';
 import { deploy } from './support/golden-outcome';
+import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
 const WINDOW_MS = 10 * 60_000;
 const PARKED_WAIT_MINUTES = 1.0625;
+const HERE = 'database = (SELECT oid FROM pg_database WHERE datname = current_database())';
 
 interface Parked {
   step_key: string;
@@ -25,11 +25,9 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
   let db: Client;
   let dbos: Client;
   let databaseUrl: string;
-  let port: number;
-  let service: ChildProcess | undefined;
-  let log = '';
+  let service: ServiceProcess | undefined;
 
-  const url = (path: string): string => `http://127.0.0.1:${port}${path}`;
+  const url = (path: string): string => `${service!.base}${path}`;
   const post = (path: string, body: unknown): Promise<Response> =>
     fetch(url(path), {
       method: 'POST',
@@ -49,40 +47,14 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       if (value !== undefined && done(value)) return value;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`never saw ${what}\n${log.slice(-4_000)}`);
+    throw new Error(`never saw ${what}\n${service?.log().slice(-4_000) ?? ''}`);
   }
 
   async function boot(env: Record<string, string> = {}): Promise<void> {
-    log = '';
-    service = spawn(process.execPath, ['-r', 'ts-node/register/transpile-only', 'src/main.ts'], {
-      cwd: join(__dirname, '..'),
-      env: {
-        ...process.env,
-        DATABASE_URL: databaseUrl,
-        DBOS_SYSTEM_DATABASE_URL: '',
-        PORT: String(port),
-        MOCK_AUTH: 'true',
-        PGBOSS_ENABLED: 'false',
-        DBOS_ENABLED: 'true',
-        THROTTLE_LIMIT: '10000',
-        ...env,
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    service.stdout?.on('data', (chunk: Buffer) => (log += chunk.toString()));
-    service.stderr?.on('data', (chunk: Buffer) => (log += chunk.toString()));
-    await eventually(
-      () => fetch(url('/api/health')),
-      (res) => res.ok,
-      'the service answering',
-    );
+    service = await bootService({ service: THIS_SERVICE, databaseUrl, env });
   }
 
-  async function crash(): Promise<void> {
-    const dead = new Promise((r) => service!.once('close', r));
-    service!.kill('SIGKILL');
-    await dead;
-  }
+  const crash = (): Promise<void> => service!.crash();
 
   const parkedIn = async (runId: string): Promise<Parked[]> =>
     (
@@ -112,10 +84,6 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
-    const probe = createServer();
-    await new Promise<void>((r) => probe.listen(0, '127.0.0.1', r));
-    port = (probe.address() as AddressInfo).port;
-    await new Promise((r) => probe.close(r));
     await boot();
     const sysUrl = new URL(databaseUrl);
     sysUrl.pathname = `${sysUrl.pathname}_dbos`;
@@ -124,7 +92,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
   }, 90_000);
 
   afterAll(async () => {
-    if (service && service.exitCode === null) await crash();
+    await service?.crash();
     await dbos?.end();
     await db.end();
   }, 30_000);
@@ -188,7 +156,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       first: { decision: 'one' },
       second: { decision: 'two' },
     });
-    expect(service!.exitCode).toBeNull();
+    expect(service!.exitCode()).toBeNull();
     expect((await fetch(url('/api/health'))).ok).toBe(true);
   }, 120_000);
 
@@ -363,7 +331,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       await eventually(
         () =>
           dbos.query<{ n: string }>(
-            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.operation_outputs'::regclass`,
+            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.operation_outputs'::regclass AND ${HERE}`,
           ),
         (res) => Number(res.rows[0]!.n) > 0,
         'the replay held at its recorded recv',
@@ -430,15 +398,15 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       await eventually(
         () =>
           dbos.query<{ n: string }>(
-            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.notifications'::regclass`,
+            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.notifications'::regclass AND ${HERE}`,
           ),
         (res) => Number(res.rows[0]!.n) > 0,
         'the send held',
       );
       await crash();
       await dbos.query(
-        `SELECT pg_terminate_backend(l.pid) FROM pg_locks l
-          WHERE NOT l.granted AND l.relation = 'dbos.notifications'::regclass`,
+        `SELECT pg_terminate_backend(pid) FROM pg_locks
+          WHERE NOT granted AND relation = 'dbos.notifications'::regclass AND ${HERE}`,
       );
     } finally {
       await dbos.query('ROLLBACK');
@@ -453,10 +421,9 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     ).toEqual([]);
 
     await boot();
-    const bootedAt = Date.now();
     expect((await completed('claimed')).outputs).toMatchObject({ approve: { d: 'before the crash' } });
-    // Sent at boot, well inside the resender's own 30s interval.
-    expect(Date.now() - bootedAt).toBeLessThan(10_000);
+    await service!.logged(/boot: sent 1 decision\(s\) again that their runs had not taken/);
+    expect(service!.log()).not.toMatch(/retry: sent/);
     expect((await json('/api/runs/claimed')).decided_by).toMatchObject({ id: MOCK_USER_ID });
   }, 120_000);
 
@@ -621,15 +588,15 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       await eventually(
         () =>
           dbos.query<{ n: string }>(
-            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.notifications'::regclass`,
+            `SELECT count(*) AS n FROM pg_locks WHERE NOT granted AND relation = 'dbos.notifications'::regclass AND ${HERE}`,
           ),
         (res) => Number(res.rows[0]!.n) > 0,
         'the send held',
       );
       await crash();
       await dbos.query(
-        `SELECT pg_terminate_backend(l.pid) FROM pg_locks l
-          WHERE NOT l.granted AND l.relation = 'dbos.notifications'::regclass`,
+        `SELECT pg_terminate_backend(pid) FROM pg_locks
+          WHERE NOT granted AND relation = 'dbos.notifications'::regclass AND ${HERE}`,
       );
     } finally {
       await dbos.query('ROLLBACK');
@@ -659,14 +626,18 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
 
   it('ends in error a run whose recovery finds another op beside an error lane that finished, running nothing after it', async () => {
     const hits = new Map<string, number>();
+    let handlerRan = (): void => undefined;
+    const handled = new Promise<void>((resolve) => (handlerRan = resolve));
     const fixture = createHttpServer((req, res) => {
       hits.set(req.url ?? '', (hits.get(req.url ?? '') ?? 0) + 1);
       const answer = (): void => {
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{"ok":true}');
       };
-      if (req.url === '/slow') setTimeout(answer, 500);
+      // The sibling lane goes on only once the error lane's handler has run, so the handler's op is recorded first.
+      if (req.url === '/slow') void handled.then(answer);
       else answer();
+      if (req.url === '/handled') handlerRan();
     });
     await new Promise<void>((r) => fixture.listen(0, '127.0.0.1', r));
     const base = `http://127.0.0.1:${(fixture.address() as AddressInfo).port}`;
@@ -686,7 +657,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
           )
         ).rows.map((r) => [r.function_name, r.function_id]),
       );
-    const handled = 'step|plan-lane-beside:fork|0/boom#error/handled';
+    const handledOp = 'step|plan-lane-beside:fork|0/boom#error/handled';
     const nap = 'deadline|fork|1/nap';
     try {
       const boom = {
@@ -708,11 +679,11 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       ).toBe(201);
       const recorded = await eventually(
         ops,
-        (now) => now.has(handled) && now.has(nap),
+        (now) => now.has(handledOp) && now.has(nap),
         'the lane and the nap recorded',
       );
       // A replay meets its ops in recorded order, so the sibling's next op comes after the lane's.
-      expect(recorded.get(nap)!).toBeGreaterThan(recorded.get(handled)!);
+      expect(recorded.get(nap)!).toBeGreaterThan(recorded.get(handledOp)!);
       await crash();
       const moved = await dbos.query(
         `UPDATE dbos.operation_outputs SET function_name = 'deadline|elsewhere'
@@ -746,6 +717,7 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       expect(workflow.rows[0]!.status).toBe('ERROR');
       expect(Object.fromEntries(hits)).toEqual({ '/handled': 1, '/slow': 1 });
     } finally {
+      handlerRan();
       await new Promise((r) => fixture.close(r));
     }
   }, 120_000);

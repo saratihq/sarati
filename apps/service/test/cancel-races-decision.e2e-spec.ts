@@ -10,6 +10,7 @@ import { DbosRuntime } from '../src/dbos/dbos-runtime';
 import { ClaimResender } from '../src/runs/claim-resender';
 import { RunsService } from '../src/runs/runs.service';
 import { listenOnLoopback } from './support/listen';
+import { orAfter } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
@@ -99,7 +100,7 @@ describe('a cancel racing a decision (e2e, isolated DB, DBOS on, mock auth)', ()
         .post('/api/runs/doomed/events')
         .send({ topic: 'approval', payload: { decision: 'approved' } })
         .then((res) => res);
-      await Promise.race([late, new Promise((r) => setTimeout(r, 1_000))]);
+      await orAfter(late, 1_000, undefined);
     });
 
     const cancelled = await http().post('/api/runs/doomed/cancel').expect(200);

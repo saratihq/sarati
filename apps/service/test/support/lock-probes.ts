@@ -19,6 +19,16 @@ export function deferred(): Deferred {
 
 export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** What `work` settles to, or `late` if `ms` pass first; its timer is cleared either way, so none outlives the race. */
+export async function orAfter<T, L>(work: PromiseLike<T>, ms: number, late: L): Promise<T | L> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<L>((resolve) => (timer = setTimeout(resolve, ms, late)))]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** A hold on a request at one point, until it is released or restored. */
 export interface Hold {
   arrived: Promise<void>;
@@ -108,8 +118,8 @@ export interface LockProbes {
   };
   /** Holds the first query whose SQL matches `sql`, just before or just after it runs. */
   holdQuery: (sql: RegExp, at?: 'before' | 'after') => Hold;
-  /** Resolves once `count` backends of the database wait on a lock; throws after `tries` reads 25 ms apart (five seconds). */
-  lockWaiters: (count: number, tries?: number) => Promise<void>;
+  /** Resolves once `count` backends of the database wait on a lock, or `until` has settled; throws after `tries` reads 25 ms apart (five seconds). */
+  lockWaiters: (count: number, opts?: { tries?: number; until?: Promise<unknown> }) => Promise<void>;
   /** The database's deadlock count. */
   deadlocks: () => Promise<number>;
   /** The deadlocks since `before`, read 1.5 s on: Postgres 14 counts one at once, 15+ as the deadlocked backend idles (it waited deadlock_timeout, past the second 15+ keeps between reports), or up to 10 s later if another backend is reporting at that instant. */
@@ -129,15 +139,20 @@ export function lockProbes(app: () => INestApplication, db: () => Client): LockP
     return (await deadlocks()) - before;
   };
 
-  const lockWaiters = async (count: number, tries = 200): Promise<void> => {
-    for (let i = 0; i < tries; i++) {
+  const lockWaiters: LockProbes['lockWaiters'] = async (count, { tries = 200, until } = {}) => {
+    let settled = false;
+    void until?.then(
+      () => (settled = true),
+      () => (settled = true),
+    );
+    for (let i = 0; i < tries && !settled; i++) {
       const { rows } = await db().query(
         `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
       );
       if (rows.length >= count) return;
       await pause(25);
     }
-    throw new Error(`never saw ${count} lock waiter(s)`);
+    if (!settled) throw new Error(`never saw ${count} lock waiter(s)`);
   };
 
   const gateEmits: LockProbes['gateEmits'] = (type, at = 'before') => {

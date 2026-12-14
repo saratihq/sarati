@@ -5,7 +5,6 @@ import { Client } from 'pg';
 import type request from 'supertest';
 
 import { SENDS_PER_ADDRESS_PER_HOUR } from '../src/auth/limits';
-import { SHUTDOWN_WAIT_MS } from '../src/common/shutdown-deadline';
 import { heldAddress } from '../src/mail/recipient';
 import {
   INVITES_MAILED_PER_ORG_PER_DAY,
@@ -16,6 +15,7 @@ import { lockProbes, pause, reached } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { breachedPassword, RESET_CODE_SUBJECT } from './support/passwords';
 import { GithubFake, GoogleFake } from './support/provider-fakes';
+import { STOP_BOUND_MS } from './support/service-process';
 import { ACCOUNT_EXISTS_SUBJECT, CODE_SUBJECT, codeIn } from './support/sign-up';
 import { bootSsoApp, clientAddress, from, newBinding, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -1013,7 +1013,7 @@ describe('open sign-up (e2e, isolated DB)', () => {
         await reached(held.arrived, 'the check a sign-in began with');
         const began = Date.now();
         await (stopped = stopping.close());
-        expect(Date.now() - began).toBeLessThan(SHUTDOWN_WAIT_MS + 500);
+        expect(Date.now() - began).toBeLessThan(STOP_BOUND_MS);
       } finally {
         held.release();
         await (stopped ?? stopping.close());

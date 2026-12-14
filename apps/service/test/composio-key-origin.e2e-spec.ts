@@ -19,6 +19,7 @@ import { ConnectionsService } from '../src/connections/connections.service';
 import { ComposioProxyTransport } from '../src/providers/composio-proxy-transport';
 import { listenOnLoopback } from './support/listen';
 import { seedPlatformKeyEverywhere } from './support/platform-keys';
+import { REFUSING_PORT, startService } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const KEY = 'composio-key-that-stays-home';
@@ -102,18 +103,11 @@ function listen(server: Server): Promise<string> {
   );
 }
 
-async function freePort(): Promise<number> {
-  const probe = createServer();
-  const origin = await listen(probe);
-  await new Promise((resolve) => probe.close(resolve));
-  return Number(new URL(origin).port);
-}
-
 function run(
   file: string,
   args: string[],
   env: Record<string, string>,
-): { exited: Promise<number | null>; output: () => string; kill: () => void } {
+): { exited: Promise<number | null>; output: () => string } {
   const child = spawn(process.execPath, [...args, file], {
     cwd: SERVICE,
     env: { ...process.env, ...env },
@@ -125,7 +119,6 @@ function run(
   return {
     exited: new Promise((resolve) => child.once('close', resolve)),
     output: () => output,
-    kill: () => child.kill('SIGKILL'),
   };
 }
 
@@ -509,7 +502,7 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
 
   describe('the managed transport under the SDK’s HTTP client', () => {
     it('sends a write again when Composio refuses the connection, since nothing was sent', async () => {
-      const closed = `http://127.0.0.1:${await freePort()}`;
+      const closed = `http://127.0.0.1:${REFUSING_PORT}`;
       const dialled: string[] = [];
       const counting: FetchLike = (input, init) => {
         dialled.push(String(input));
@@ -630,31 +623,17 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
     async function boot(
       env: Record<string, string>,
     ): Promise<{ outcome: number | null | 'served'; output: string }> {
-      const port = await freePort();
-      const service = run('src/main.ts', ['-r', 'ts-node/register/transpile-only'], {
-        DATABASE_URL: databaseUrl,
-        PORT: String(port),
-        MOCK_AUTH: 'true',
-        PGBOSS_ENABLED: 'false',
-        DBOS_ENABLED: 'false',
-        ...env,
+      const service = await startService({
+        service: SERVICE,
+        databaseUrl,
+        env: { DBOS_ENABLED: 'false', ...env },
       });
-      for (;;) {
-        const code = await Promise.race([
-          service.exited,
-          new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 250)),
-        ]);
-        if (code !== undefined) return { outcome: code, output: service.output() };
-        const up = await fetch(`http://127.0.0.1:${port}/api/health`).then(
-          (res) => res.ok,
-          () => false,
-        );
-        if (up) {
-          service.kill();
-          await service.exited;
-          return { outcome: 'served', output: service.output() };
-        }
-      }
+      const outcome = await service.answered.then(
+        () => 'served' as const,
+        () => service.exitCode(),
+      );
+      await service.crash();
+      return { outcome, output: service.log() };
     }
 
     it.each(['COMPOSIO_BASE_URL', 'CLERK_API_URL'])(

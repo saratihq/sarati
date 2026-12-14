@@ -446,7 +446,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
         await marker.query('BEGIN');
         expect((await markDeletion(sqlOverClient(marker), dee.id)).blockers).toEqual([]);
         const asked = requestReset(dee.email).then((res) => res);
-        await Promise.race([asked, lockWaiters(1).catch(() => undefined)]);
+        await lockWaiters(1, { until: asked });
         await marker.query('COMMIT');
         expect((await asked).status).toBe(202);
       } finally {
@@ -616,7 +616,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
           await marker.query('BEGIN');
           expect((await markDeletion(sqlOverClient(marker), eli.id)).blockers).toEqual([]);
           const signIn = login(eli.email, eli.password).then((answer) => answer);
-          await Promise.race([signIn, lockWaiters(1).catch(() => undefined)]);
+          await lockWaiters(1, { until: signIn });
           await marker.query('COMMIT');
           res = await signIn;
         } finally {

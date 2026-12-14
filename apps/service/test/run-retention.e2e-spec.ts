@@ -486,9 +486,13 @@ describe('run retention (e2e, DBOS on)', () => {
     await run('t16', ir([say('a')], [])).expect(201);
     await age(['t16']);
     const realSetTimeout = global.setTimeout;
-    jest
-      .spyOn(global, 'setTimeout')
-      .mockImplementation((fn: () => void, ms?: number) => realSetTimeout(fn, ms === 600_000 ? 300 : ms));
+    // Each pass's budget runs out when the test spends it, so no load can spend it before the first pass is held.
+    const budgets: Array<() => void> = [];
+    jest.spyOn(global, 'setTimeout').mockImplementation((fn: () => void, ms?: number) => {
+      if (ms !== 600_000) return realSetTimeout(fn, ms);
+      budgets.push(fn);
+      return realSetTimeout(() => undefined, 0);
+    });
     const locker = new Client({ connectionString: limits.url });
     await locker.connect();
     let first: Promise<RetentionResult> | undefined;
@@ -507,7 +511,8 @@ describe('run retention (e2e, DBOS on)', () => {
         'the first pass held inside the tree',
       );
       queued = prune();
-      await new Promise((r) => setTimeout(r, 600));
+      expect(budgets).toHaveLength(2);
+      budgets.forEach((spend) => spend());
     } finally {
       await locker.query('COMMIT');
       await locker.end();

@@ -2,7 +2,7 @@ import { Client } from 'pg';
 
 import { ir, irNode } from './support/golden-docs';
 import { chain, MOCK_USER_ID, until } from './support/limits-fixture';
-import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { bootService, STOP_BOUND_MS, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 // Enough trees that a pass ignoring its stop, each held 2 s by its lock_timeout, could not end inside the grace.
@@ -132,7 +132,7 @@ describe('run retention in the service (e2e, DBOS on)', () => {
       await locker.end();
     }
 
-    expect(took).toBeLessThan(8_500);
+    expect(took).toBeLessThan(STOP_BOUND_MS);
     const ended = /run retention: deleted 0 run\(s\)[^\n]*skipped (\d+) busy/.exec(service!.log());
     expect(Number(ended?.[1])).toBeLessThanOrEqual(2);
     expect(await remaining(AGED)).toHaveLength(AGED.length);
