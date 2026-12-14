@@ -205,7 +205,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
         <AuthNotice
           title="This instance is invite-only"
           subtitle="Its first account already exists"
-          body="Ask an owner to invite you — they can send you a join link from Settings → Organization."
+          body="Ask an owner to invite you — they can send you a join link from their organization's page in Settings."
         />
       );
     }

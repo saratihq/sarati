@@ -118,6 +118,8 @@
      text — legible-but-wrong, so light tints faintly instead. */
   --orchestr-field: rgba(9, 9, 11, 0.04);
   --orchestr-field-strong: rgba(9, 9, 11, 0.06);
+
+  --orchestr-page-header-height: calc(3rem + 1px);
 }
 
 .dark {
@@ -260,6 +262,11 @@ body {
 
 #root {
   min-height: 100vh;
+}
+
+/* What focus or a #link scrolls to lands clear of the sticky page header, with room for a focus ring. */
+html:has([data-page-header]) {
+  scroll-padding-top: calc(var(--orchestr-page-header-height) + 4px);
 }
 
 /* Custom scrollbar */
@@ -470,6 +477,7 @@ body {
   .ai-sweep-bar,
   .animate-blink,
   .animate-ping,
+  .animate-pulse,
   .animate-pulse-slow,
   .animate-spin-slow {
     animation: none;

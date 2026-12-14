@@ -228,11 +228,13 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.31
 
+**Settings** has a page for each job — Profile, Security, Keys, Preferences, and the page of the organization you're working in — and an old link lands where its section moved; `/settings` is still Profile.
+
 #### Invites can be emailed
 
 Set `SMTP_HOST`, or `RESEND_API_KEY`, with `EMAIL_FROM`, and an invite is emailed to the address it
 names — see [Email](/operate/configuration/#email). With neither set, nothing changes: the link under
-**Settings → Organization** is how an invite arrives. Either way:
+**Settings → Organization → Members** is how an invite arrives. Either way:
 
 - **The invite's answer carries `emailed`,** `true` once its email was handed to the provider.
 - **Invites are emailed 50 a day per organization, and 50 a day per person** across every
@@ -300,14 +302,14 @@ screen — see [Sign in with Google and GitHub](/operate/configuration/#sign-in-
 With neither set, nothing changes. They admit whom a password admits: the first account, then only
 people with an invite — see [Users](/operate/users/#google-and-github).
 
-- **Connecting a provider moved:** **Settings → Profile** has a row for each provider the instance
+- **Connecting a provider moved:** **Settings → Security** has a row for each provider the instance
   offers, single sign-on's included. Connecting no longer asks for the password: like disconnecting,
   it asks you to confirm it's you when you last signed in more than 10 minutes ago, and
   `POST /api/auth/<provider>/link/start` ignores `current_password`. Disconnecting works while the
   account keeps another way in, Google or GitHub included, and signs out the other devices that
   signed in with that provider. Either change is emailed to the account's confirmed address.
 - **An account that signs in only with Google or GitHub may take a password:** **Forgot password?**
-  emails it a code, and **Settings → Password** sets one once it confirms it's you through Google or
+  emails it a code, and **Settings → Security → Password** sets one once it confirms it's you through Google or
   GitHub. The password is then a way in beside them, so the last of them can be disconnected. Only an
   account with no password and single sign-on connected, even beside Google or GitHub, is told to
   sign in there instead (`password_follows_provider`).
@@ -332,7 +334,7 @@ people with an invite — see [Users](/operate/users/#google-and-github).
 
 Going back to v0.2.30 leaves Google and GitHub accounts in place, but only those with a password or
 single sign-on connected can sign in there: before going back, have the rest set a password with
-**Forgot password?** or **Settings → Password**, or give them one with `sarati-set-password`, or come
+**Forgot password?** or **Settings → Security → Password**, or give them one with `sarati-set-password`, or come
 back to this version. A Google or GitHub sign-in
 started before going back can't be finished there.
 
@@ -342,7 +344,7 @@ After the upgrade, everyone signs in again once: the browser goes back to the si
 because a sign-in from an earlier version is refused. From then on each sign-in is a [session](/operate/users/#sessions) on its device
 that lasts 7 days and can be ended at any time.
 
-- **Where you're signed in:** **Settings** lists each device signed in to the account, and signs one
+- **Where you're signed in:** **Settings → Security** lists each device signed in to the account, and signs one
   out, or every other. It is refused on its next request, the AI composer included.
 - **Confirming it's you:** signing another device out, deleting the account and creating an API key
   ask for the password, or a fresh sign-in at single sign-on, Google or GitHub, when the last sign-in
@@ -369,7 +371,7 @@ that lasts 7 days and can be ended at any time.
 
 With email set up, **Forgot password?** emails a 6-digit code that sets a new password and signs the
 account out everywhere else — see [Resetting a password](/operate/users/#resetting-a-password).
-**Settings → Password** changes the password, or adds a first one to an account that has none.
+**Settings → Security → Password** changes the password, or adds a first one to an account that has none.
 
 - **New routes:** `POST /api/auth/local/password-reset` (`202`, the same for every address),
   `…/password-reset/resend` and `…/password-reset/complete`, which signs in like a password
@@ -451,7 +453,7 @@ password, Google or GitHub, and:
 
 #### People can delete their own accounts
 
-**Settings → Delete account** deletes an account, and `sarati-delete-account` does it from the
+**Settings → Security → Delete account** deletes an account, and `sarati-delete-account` does it from the
 server. See [Deleting an account](/operate/users/#deleting-an-account).
 
 - **The first start adds three columns** — when an account was deleted, the addresses its single
@@ -889,7 +891,7 @@ value, and the secret part of an invite, webhook, catch or chat address, as `[RE
 referring page as its origin alone; a request line no longer has `query` or `params` fields. A new
 invite no longer logs its link and the invitee's address, only
 `No mail provider is configured, so the <role> invite to "<org>" was not emailed; its link is in the organization's settings`.
-Sarati sends no invite email, so copy the link under **Settings → Organization**. The error of a
+Sarati sends no invite email, so copy the link under **Settings → Organization → Members**. The error of a
 failed delete of an app trigger's webhook, which the log prints, now has the account's credential
 taken out, as every other call to an app already did. See [Reading the logs](/operate/troubleshooting/#reading-the-logs).
 Lines the service wrote before go with the container it replaces, unless Docker sends its logs

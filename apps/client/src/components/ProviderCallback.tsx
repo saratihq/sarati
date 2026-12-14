@@ -20,7 +20,8 @@ import {
 import { ownAccountOf } from "@/lib/authErrors";
 import { localSessionId } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
-import { safeReturnTo } from "@/lib/returnTo";
+import { safeReturnTo, sameOriginPath } from "@/lib/returnTo";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import {
   dropConnectOffer,
@@ -95,6 +96,12 @@ const notThisTab = (provider: Provider): Failure => ({
   body: `Signing in with ${PROVIDER_NAME[provider]} finishes only in the tab that started it. Sign in again from this tab.`,
   action: "login",
 });
+
+// The query is dropped: it would resume the flow that just failed.
+function settingsPageOf(returnTo: string | undefined): string {
+  const path = sameOriginPath(returnTo, window.location.origin)?.split(/[?#]/)[0];
+  return path?.startsWith("/settings/") ? path : SETTINGS_PAGE.security;
+}
 
 /** How a failure reads for the flow it ended: one started from Settings goes back there. */
 function failureFor(purpose: PendingFlow["purpose"] | undefined, provider: Provider, failed: Failure): Failure {
@@ -211,7 +218,7 @@ async function accountExists(provider: Provider, err: api.ApiError): Promise<Fai
     return {
       title: "You already have an account",
       body: passwords
-        ? "An account with this email exists. If it has a password, sign in with it, then connect single sign-on in Settings. If it has none, ask an operator to connect single sign-on to it."
+        ? "An account with this email exists. If it has a password, sign in with it, then connect single sign-on in Settings → Security. If it has none, ask an operator to connect single sign-on to it."
         : "An account with this email exists, and this instance has password sign-in off. Ask an operator to connect single sign-on to it.",
       action: passwords ? "password" : "login",
     };
@@ -503,12 +510,12 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     const returnTo = flow.current?.return_to ?? "/";
     const invite = flow.current?.invite_token;
     if (action !== "restart" && action !== "choose_account") forgetProviderCallback();
-    if (action === "settings") return router.replace("/settings");
+    if (action === "settings") return router.replace(settingsPageOf(flow.current?.return_to));
     if (action === "login") return router.replace("/login");
     if (action === "bot_check") return router.replace(invite ? returnTo : "/login");
     if (action === "sign_in_to_connect" || action === "password") {
       if (action === "sign_in_to_connect") offerConnect(provider);
-      const next = invite ? returnTo : "/settings";
+      const next = invite ? returnTo : SETTINGS_PAGE.security;
       return router.replace(`/login?redirect_url=${encodeURIComponent(next)}`);
     }
     setRestarting(true);

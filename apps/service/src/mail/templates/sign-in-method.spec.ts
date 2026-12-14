@@ -11,7 +11,7 @@ describe('the sign-in method emails', () => {
     });
     expect(mail.subject).toBe('GitHub was connected to your Sarati account');
     expect(mail.text).toContain('You can now sign in to Sarati with GitHub as octo@example.com.');
-    expect(mail.text).toContain('Review how you sign in: https://sarati.example.com/settings');
+    expect(mail.text).toContain('Review how you sign in: https://sarati.example.com/settings/security');
     expect(mail.text).toContain("If this wasn't you, sign in, disconnect it in Settings");
     expect(methodConnectedMail({ provider: 'oidc', as: null, frontendUrl: FRONTEND_URL }).text).toContain(
       'You can now sign in to Sarati with single sign-on.',

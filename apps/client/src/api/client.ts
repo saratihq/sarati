@@ -88,6 +88,11 @@ export async function currentSender(): Promise<Sender> {
   return { token: await getAuthToken(), orgId };
 }
 
+async function senderIn(workspace: string | null | undefined): Promise<Sender> {
+  const sender = await currentSender();
+  return workspace === undefined ? sender : { ...sender, orgId: workspace };
+}
+
 function senderHeaders({ token, orgId }: Sender): Record<string, string> {
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -245,9 +250,11 @@ export async function request<T>(
     redirectOn401?: boolean;
     /** Sends as this sender instead of the live session and workspace; its 401 says nothing about the live session. */
     as?: Sender;
+    /** Sends in this workspace instead of the active one, null for personal, still renewing the live session. */
+    workspace?: string | null;
   },
 ): Promise<T> {
-  const sender = config?.as ?? (await currentSender());
+  const sender = config?.as ?? (await senderIn(config?.workspace));
   const ownsSession = config?.redirectOn401 !== false && !config?.as;
   let res = await send(path, options, sender);
   if (res.status === 401 && ownsSession && sender.token) {
@@ -2293,8 +2300,7 @@ export async function listTriggerActivations(
 }
 
 // ─── Platform API keys (per user, or per organization) ───
-// The two optional platform credentials for the ACTIVE context: a real org's keys when acting in
-// one, your own otherwise. Write-only: the API reports presence, never the value.
+// The optional platform credentials of one workspace: a real org's keys when sent in one, your own otherwise. Write-only: the API reports presence, never the value.
 
 /** The two names the server accepts; anything else is a 404 by design. */
 export type PlatformKeyName = "composio_api_key" | "composio_webhook_secret" | "anthropic_api_key";
@@ -2317,27 +2323,32 @@ export interface ComposioUsage {
 
 export interface PlatformKeysResponse {
   keys: Record<PlatformKeyName, PlatformKeyState>;
-  /** Whose keys these are: the active organization's, or the caller's own. */
+  /** Whose keys these are: the organization's, or the caller's own. */
   scope: "user" | "org";
-  /** Whether THIS caller may change them — false for a plain member of the active org. */
+  /** Whether THIS caller may change them — false for a plain member of the org. */
   can_manage: boolean;
   /** Null unless this instance provides its own Composio account. */
   composio_usage: ComposioUsage | null;
 }
 
-export async function listPlatformKeys(): Promise<PlatformKeysResponse> {
-  return request("/platform-keys");
+/** `workspace` is the organization whose keys these are, null for your own. */
+export async function listPlatformKeys(workspace: string | null): Promise<PlatformKeysResponse> {
+  return request("/platform-keys", undefined, { workspace });
 }
 
 export async function setPlatformKey(
   name: PlatformKeyName,
   value: string,
+  workspace: string | null,
 ): Promise<{ secret_present: boolean }> {
-  return request(`/platform-keys/${name}`, { method: "PUT", body: JSON.stringify({ value }) });
+  return request(`/platform-keys/${name}`, { method: "PUT", body: JSON.stringify({ value }) }, { workspace });
 }
 
-export async function clearPlatformKey(name: PlatformKeyName): Promise<{ secret_present: boolean }> {
-  return request(`/platform-keys/${name}`, { method: "DELETE" });
+export async function clearPlatformKey(
+  name: PlatformKeyName,
+  workspace: string | null,
+): Promise<{ secret_present: boolean }> {
+  return request(`/platform-keys/${name}`, { method: "DELETE" }, { workspace });
 }
 
 // ─── Webhook signing secret (native HMAC verification) ───

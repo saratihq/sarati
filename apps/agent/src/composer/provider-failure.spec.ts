@@ -5,8 +5,8 @@ const GENERIC = providerFailureMessage(null, MODEL);
 
 describe('providerFailureMessage', () => {
   it.each([
-    ['authentication_failed', /rejected the API key.*Settings → Platform keys/],
-    ['billing_error', /out of credit.*Settings → Platform keys/],
+    ['authentication_failed', /rejected the API key.*under Provider keys in Settings/],
+    ['billing_error', /out of credit.*under Provider keys in Settings/],
     ['rate_limit', /rate-limiting.*Wait a minute/],
     ['overloaded', /overloaded.*Wait a minute/],
     ['server_error', /server error.*Wait a minute/],

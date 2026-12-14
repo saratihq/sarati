@@ -22,7 +22,7 @@ class ChangePasswordDto {
   new_password!: string;
 }
 
-/** Settings → Password: change the signed-in account's password, or give it a first one. */
+/** Settings → Security → Password: change the signed-in account's password, or give it a first one. */
 @Controller('api/account/password')
 @UseGuards(AuthGuard)
 @SessionOnly()

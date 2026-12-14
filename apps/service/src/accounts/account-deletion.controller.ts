@@ -14,7 +14,7 @@ class DeleteAccountDto {
   confirm_email!: string;
 }
 
-/** Settings → Delete account: a signed-in session only, never a key. */
+/** Settings → Security → Delete account: a signed-in session only, never a key. */
 @Controller('api/account')
 @UseGuards(AuthGuard)
 export class AccountDeletionController {

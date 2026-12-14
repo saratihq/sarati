@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { LogOut, Settings, ChevronDown } from "lucide-react";
@@ -8,6 +8,7 @@ import * as api from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
+import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
 import { OrgMenuSection, CreateOrgModal } from "@/components/OrgSwitcher";
 import { SaratiLockup } from "@/components/SaratiLogo";
@@ -26,6 +27,7 @@ export default function Layout({ children }: LayoutProps) {
   const router = useRouter();
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [showCreateOrg, setShowCreateOrg] = useState(false);
+  const userMenuButton = useRef<HTMLButtonElement>(null);
   const fetchOrgs = useOrgs((s) => s.fetchOrgs);
 
   // Warm the org list and the signed-in profile once per page load (both deduped in their
@@ -95,6 +97,7 @@ export default function Layout({ children }: LayoutProps) {
           {/* User menu */}
           <div className="relative">
             <button
+              ref={userMenuButton}
               onClick={() => setShowUserMenu(!showUserMenu)}
               className="flex items-center gap-2 bg-transparent border-none cursor-pointer p-0"
               aria-label="User menu"
@@ -136,7 +139,7 @@ export default function Layout({ children }: LayoutProps) {
                   <button
                     onClick={() => {
                       setShowUserMenu(false);
-                      router.push("/settings");
+                      router.push(SETTINGS_PAGE.profile);
                     }}
                     className="w-full flex items-center gap-2 px-3 py-2 text-xs bg-transparent border-none cursor-pointer text-left"
                     style={{ color: "var(--orchestr-ink-muted)" }}
@@ -184,7 +187,7 @@ export default function Layout({ children }: LayoutProps) {
       )}
 
       {/* Create-organization modal — sibling of the menu (survives its close) */}
-      <CreateOrgModal open={showCreateOrg} onClose={() => setShowCreateOrg(false)} />
+      <CreateOrgModal open={showCreateOrg} onClose={() => setShowCreateOrg(false)} returnFocusTo={userMenuButton} />
 
     </div>
   );

@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ApiKeysSettings from "@/components/ApiKeysSettings";
+import { PrimaryActionScope } from "@/components/ui/primary-action";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -35,7 +36,13 @@ const key = (over: Partial<api.ApiKeySummary> = {}): api.ApiKeySummary => ({
   ...over,
 });
 
-const createButton = () => screen.getByRole("button", { name: /Create key/ });
+const createButton = () => screen.getByRole("button", { name: /Create key|Creating/ });
+
+/** Opens the create form from the section's Create key, once the keys are in. */
+async function openForm() {
+  await userEvent.click(await screen.findByRole("button", { name: "Create key" }));
+  await screen.findByRole("textbox", { name: "Name" });
+}
 
 beforeEach(() => {
   writeLocalSession("a-sarati-session", new Date(Date.now() + 86_400_000).toISOString());
@@ -51,20 +58,22 @@ describe("ApiKeysSettings", () => {
   it("offers the scopes the server grants, not a list of its own", async () => {
     listApiKeys.mockResolvedValue({ api_keys: [], grantable_scopes: ["workflow:read", "some:future:scope"] });
     render(<ApiKeysSettings />);
+    await openForm();
 
     expect(await screen.findByRole("checkbox", { name: "Read workflows" })).toBeInTheDocument();
     // An unlabelled scope still renders, so a server addition is never silently unofferable.
     expect(screen.getByRole("checkbox", { name: "some:future:scope" })).toBeInTheDocument();
     expect(
-      screen.queryByRole("checkbox", { name: "Manage your platform keys (Composio, Anthropic)" }),
+      screen.queryByRole("checkbox", { name: "Manage your provider keys (Composio, Anthropic)" }),
     ).not.toBeInTheDocument();
   });
 
-  it("names what org:manage reaches on a pinned key, its holder's platform keys, never an organization", async () => {
+  it("names what org:manage reaches on a pinned key, its holder's provider keys, never an organization", async () => {
     render(<ApiKeysSettings />);
+    await openForm();
 
     expect(
-      await screen.findByRole("checkbox", { name: "Manage your platform keys (Composio, Anthropic)" }),
+      await screen.findByRole("checkbox", { name: "Manage your provider keys (Composio, Anthropic)" }),
     ).toBeInTheDocument();
     expect(screen.queryByText(/organization/i)).not.toBeInTheDocument();
   });
@@ -72,6 +81,7 @@ describe("ApiKeysSettings", () => {
   it("says a dry-run key's reads are real, never that it changes nothing", async () => {
     listApiKeys.mockResolvedValue({ api_keys: [], grantable_scopes: ["run:dry", "run:execute"] });
     render(<ApiKeysSettings />);
+    await openForm();
 
     expect(await screen.findByRole("checkbox", { name: "Dry runs — reads run for real" })).toBeInTheDocument();
     expect(screen.queryByText(/nothing outside/)).not.toBeInTheDocument();
@@ -79,12 +89,12 @@ describe("ApiKeysSettings", () => {
 
   it("refuses to create until the key is named and given at least one power", async () => {
     render(<ApiKeysSettings />);
-    await screen.findByRole("checkbox", { name: "Read workflows" });
+    await openForm();
 
     expect(createButton()).toBeDisabled();
     expect(screen.getByText("Name the key")).toBeInTheDocument();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
     expect(createButton()).toBeDisabled();
     expect(screen.getByText("Pick at least one thing it may do")).toBeInTheDocument();
 
@@ -94,9 +104,9 @@ describe("ApiKeysSettings", () => {
 
   it("sends exactly the scopes that were ticked", async () => {
     render(<ApiKeysSettings />);
-    await screen.findByRole("checkbox", { name: "Read workflows" });
+    await openForm();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
     await userEvent.click(screen.getByRole("checkbox", { name: "Publish, promote and merge" }));
     await userEvent.click(createButton());
@@ -112,21 +122,88 @@ describe("ApiKeysSettings", () => {
     });
     render(<ApiKeysSettings />);
 
-    // Scoped to the list: the picker renders the same wording in its checkbox labels.
-    expect(await screen.findByText("Read workflows", { selector: "p" })).toBeInTheDocument();
+    const list = await screen.findByRole("list");
+    expect(within(list).getByText("Read workflows")).toBeInTheDocument();
     expect(screen.getByText(/Full access — issued before keys carried scopes/)).toBeInTheDocument();
   });
 
   it("clears the picker after a key is issued, so the next key starts from nothing", async () => {
     render(<ApiKeysSettings />);
-    await screen.findByRole("checkbox", { name: "Read workflows" });
+    await openForm();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
     await userEvent.click(createButton());
 
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: "Read workflows" })).not.toBeChecked());
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Copy" })).toHaveFocus();
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    await openForm();
+    expect(screen.getByRole("checkbox", { name: "Read workflows" })).not.toBeChecked();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("");
     expect(createButton()).toBeDisabled();
+  });
+
+  it("holds its Retry, reading Retrying…, while the keys load, then hands focus to the list they load into", async () => {
+    listApiKeys.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.listApiKeys>>>();
+    const user = userEvent.setup();
+    render(<ApiKeysSettings />);
+
+    listApiKeys.mockReturnValueOnce(answer.promise);
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listApiKeys).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer.resolve({ api_keys: [key()], grantable_scopes: GRANTABLE }));
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toContainElement(screen.getByRole("button", { name: "Revoke CI deploy" }));
+  });
+
+  it("hands focus to the empty list when a Retry finds no keys", async () => {
+    listApiKeys.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const user = userEvent.setup();
+    render(<ApiKeysSettings />);
+
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+    await user.keyboard("{Enter}");
+
+    const none = await screen.findByText("No API keys yet. Create one to call Sarati from CI or a script.");
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toContainElement(none);
+  });
+
+  it("says there are none yet, and how to start", async () => {
+    render(<ApiKeysSettings />);
+
+    expect(await screen.findByText("No API keys yet. Create one to call Sarati from CI or a script.")).toBeInTheDocument();
+  });
+
+  it("closes the form on Escape, handing focus back to Create key, and keeps nothing typed", async () => {
+    render(<ApiKeysSettings />);
+    await openForm();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveFocus();
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "half-typed");
+    await userEvent.keyboard("{Escape}");
+
+    expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create key" })).toHaveFocus();
+    await openForm();
+    expect(screen.getByRole("textbox", { name: "Name" })).toHaveValue("");
+  });
+
+  it("revokes a key only once it is confirmed", async () => {
+    listApiKeys.mockResolvedValue({ api_keys: [key()], grantable_scopes: GRANTABLE });
+    vi.mocked(api.revokeApiKey).mockResolvedValue();
+    render(<ApiKeysSettings />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Revoke CI deploy" }));
+    const dialog = await screen.findByRole("dialog", { name: "Revoke API key?" });
+    expect(api.revokeApiKey).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
+    await waitFor(() => expect(api.revokeApiKey).toHaveBeenCalledWith("k1"));
   });
 
   it("confirms it's you in place when the last sign-in is stale, then creates the key it was asked for", async () => {
@@ -138,9 +215,9 @@ describe("ApiKeysSettings", () => {
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
     reverifyPassword.mockResolvedValue();
     render(<ApiKeysSettings />);
-    await screen.findByRole("checkbox", { name: "Read workflows" });
+    await openForm();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
     await userEvent.click(createButton());
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
@@ -155,6 +232,30 @@ describe("ApiKeysSettings", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("gives the blue back to Create key once a key issued after confirming it's you closes its form", async () => {
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      sign_in: { password: true, providers: {} },
+    });
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    reverifyPassword.mockResolvedValue();
+    render(
+      <PrimaryActionScope>
+        <ApiKeysSettings />
+      </PrimaryActionScope>,
+    );
+    await openForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+    await userEvent.click(createButton());
+    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await userEvent.type(await within(confirm).findByLabelText("Password"), "pw{Enter}");
+
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Create key" })).toHaveAttribute("data-variant", "ai"));
+  });
+
   it("tells a sign-in with no Sarati session here to sign in again, never offering a password it could not confirm with", async () => {
     clearLocalSession();
     vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: ["oidc"], email_delivery: false, password_reset: false });
@@ -164,9 +265,9 @@ describe("ApiKeysSettings", () => {
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
     render(<ApiKeysSettings />);
-    await screen.findByRole("checkbox", { name: "Read workflows" });
+    await openForm();
 
-    await userEvent.type(screen.getByRole("textbox", { name: "Key name" }), "CI deploy");
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
     await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
     await userEvent.click(createButton());
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });

@@ -8,7 +8,7 @@ const NAMED: Record<SignInProviderId, { title: string; within: string }> = {
 };
 
 function reviewAction(frontendUrl: string): { label: string; url: string } {
-  return { label: 'Review how you sign in', url: `${frontendUrl.replace(/\/+$/, '')}/settings` };
+  return { label: 'Review how you sign in', url: `${frontendUrl.replace(/\/+$/, '')}/settings/security` };
 }
 
 /** The email telling an account that a provider now signs in to it, as which of the provider's accounts, and what to do if that wasn't its holder. */

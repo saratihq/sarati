@@ -31,9 +31,9 @@ You complete the sign-in there. The connection polls `pending` until you do, the
 {"id":"3207defd-…","provider":"slack","auth_type":"managed","status":"active"}
 ```
 
-Set it up by adding a Composio API key in **Settings → Platform keys**. Working inside an
-organization that is the organization's key, set by an owner or admin and used by every member;
-working outside one it is your own. Managed connections turn on the moment it is saved. Get a key
+Set it up by adding a Composio API key under **Provider keys** in Settings. Working inside an
+organization that is the organization's key, on its page, set by an owner or admin and used by every
+member; working outside one it is your own, under **Settings → Keys**. Managed connections turn on the moment it is saved. Get a key
 from the [Composio dashboard](https://app.composio.dev/developers).
 
 A key belongs to one Composio project, and so does every account connected through it. Switch to a
@@ -47,7 +47,7 @@ exactly as before.
 
 Some instances — a public one to try Sarati on, say — connect everyone's apps through
 [one Composio account of their own](/operate/configuration/#one-composio-account-for-the-whole-instance).
-There is no Composio key to add: **Settings → Platform keys** shows *Provided by this instance*, and
+There is no Composio key to add: **Provider keys** in Settings shows *Provided by this instance*, and
 one-click sign-in is simply there.
 
 Each person may run a set number of **app actions** a month on it, shown in Settings with the date
@@ -115,7 +115,7 @@ as that account exactly as any step does — your only active one for the provid
 pick on the step's model. An [environment](/run/environments/) run resolves it from that
 environment's slot for the provider instead.
 
-The Anthropic key in **Settings → Platform keys** is a different credential: it powers the
+The Anthropic key under **Provider keys** in Settings is a different credential: it powers the
 [AI composer](/agents/ai-composer/) — the thing that builds workflows for you — and is never used to
 run a step. Setting it does not give agent steps a model, which is why an agent step can fail for a
 missing Claude connection on an instance whose composer works.
@@ -165,7 +165,7 @@ app triggers do not fire on a laptop instance without a tunnel.
 
 To receive them, expose the instance (`cloudflared` needs no signup) and point `PUBLIC_BASE_URL` at
 the public URL — that one is the instance's address, so it stays in `.env`. Then add your **Composio
-webhook secret** in **Settings → Platform keys**, beside the API key and scoped the same way, and
+webhook secret** under **Provider keys** in Settings, beside the API key and scoped the same way, and
 register `<public URL>/api/hooks/composio` as the project's webhook in the Composio dashboard under
 **Settings → Webhooks**, sending trigger messages in the V3 payload (Composio's default).
 

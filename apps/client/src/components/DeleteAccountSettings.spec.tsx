@@ -1,8 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { renderInApp } from "@/components/AppProviders.testing";
 import DeleteAccountSettings from "@/components/DeleteAccountSettings";
+import { holdEnter } from "@/lib/heldEnter.testing";
+import { keepInView } from "@/lib/keepInView";
 import * as flow from "@/lib/providerFlow";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
@@ -20,6 +23,7 @@ vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   beginProviderFlow: vi.fn(),
 }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock("@/lib/keepInView", () => ({ keepInView: vi.fn(() => vi.fn()) }));
 
 const previewAccountDeletion = vi.mocked(api.previewAccountDeletion);
 const deleteAccount = vi.mocked(api.deleteAccount);
@@ -50,7 +54,7 @@ const atSettings = (search = "") =>
     configurable: true,
     value: {
       origin: realLocation.origin,
-      href: `${realLocation.origin}/settings${search}`,
+      href: `${realLocation.origin}/settings/security${search}`,
       assign: (url: string) => void navigatedTo.push(url),
     },
   });
@@ -78,6 +82,18 @@ afterEach(() => {
 });
 
 describe("DeleteAccountSettings", () => {
+  it("sits in Security's danger zone at #delete-account, saying what deletion erases and what stays", () => {
+    render(<DeleteAccountSettings />);
+
+    const zone = screen.getByRole("region", { name: "Danger zone" });
+    expect(zone).toHaveAttribute("id", "delete-account");
+    expect(
+      within(zone).getByText(
+        "Erases your personal workspace, any organization you're the only member of, and every connection and key you hold. In organizations you share, what you made stays, shown as Deleted user.",
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("lists what is erased and left, deletes only on the typed email, then signs out to the after page", async () => {
     previewAccountDeletion.mockResolvedValue(preview());
     const user = userEvent.setup();
@@ -118,6 +134,39 @@ describe("DeleteAccountSettings", () => {
     ]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(deleteAccount).not.toHaveBeenCalled();
+  });
+
+  it("hands focus back to Delete account when the blockers are dismissed", async () => {
+    previewAccountDeletion.mockResolvedValue(
+      preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: 'You are the last owner of "Acme".' }] }),
+    );
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete account" })).toHaveFocus();
+  });
+
+  it("checks nothing more when Enter held on Dismiss hands focus to Delete account, on a page no dialog has opened on", async () => {
+    previewAccountDeletion.mockResolvedValue(
+      preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: 'You are the last owner of "Acme".' }] }),
+    );
+    const user = userEvent.setup();
+    renderInApp(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    (await screen.findByRole("button", { name: "Dismiss" })).focus();
+    await user.keyboard("{Enter>}");
+    holdEnter(6);
+    await user.keyboard("{/Enter}");
+    await act(async () => {});
+
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete account" })).toHaveFocus();
   });
 
   it("deletes on the typed email whatever its case and spacing, sending what was typed, and Enter submits it", async () => {
@@ -184,7 +233,7 @@ describe("DeleteAccountSettings", () => {
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
     await user.click(await within(confirm).findByRole("button", { name: "Continue with single sign-on" }));
 
-    expect(beginFlow).toHaveBeenCalledWith("oidc", { purpose: "reverify", returnTo: "/settings?delete=1" });
+    expect(beginFlow).toHaveBeenCalledWith("oidc", { purpose: "reverify", returnTo: "/settings/security?delete=1" });
     expect(within(confirm).queryByLabelText("Password")).not.toBeInTheDocument();
   });
 
@@ -205,7 +254,7 @@ describe("DeleteAccountSettings", () => {
     expect(forgetDeletedSession).not.toHaveBeenCalled();
   });
 
-  it("opens the deletion again on the return from signing in, once", async () => {
+  it("opens the deletion again on the return from signing in, once, holding the danger zone in view while the page loads", async () => {
     previewAccountDeletion.mockResolvedValue(preview());
     atSettings("?delete=1");
     const replaced = vi.spyOn(window.history, "replaceState");
@@ -213,7 +262,8 @@ describe("DeleteAccountSettings", () => {
 
     expect(await screen.findByRole("dialog", { name: "Delete your account?" })).toBeInTheDocument();
     expect(previewAccountDeletion).toHaveBeenCalledTimes(1);
-    expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]);
+    expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings/security"]);
+    expect(keepInView).toHaveBeenCalledWith("delete-account");
     replaced.mockRestore();
   });
 
@@ -224,7 +274,8 @@ describe("DeleteAccountSettings", () => {
     render(<DeleteAccountSettings />);
 
     const button = await screen.findByRole("button", { name: "Checking..." });
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(button);
     answer(preview());
     expect(await screen.findByRole("dialog", { name: "Delete your account?" })).toBeInTheDocument();
     expect(previewAccountDeletion).toHaveBeenCalledTimes(1);
@@ -235,6 +286,136 @@ describe("DeleteAccountSettings", () => {
     await Promise.resolve();
     expect(previewAccountDeletion).not.toHaveBeenCalled();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(keepInView).not.toHaveBeenCalled();
+  });
+
+  it("holds its Retry, reading Retrying…, and Delete account while the check runs again, then hands focus to the card, where more Enters check nothing", async () => {
+    previewAccountDeletion.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const answer = Promise.withResolvers<api.AccountDeletionPreview>();
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    previewAccountDeletion.mockReturnValueOnce(answer.promise);
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Checking..." })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer.resolve(preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: "Hand Acme to someone first." }] })));
+    const card = document.activeElement;
+    await user.keyboard("{Enter}{Enter}");
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(2);
+    expect(card).toHaveFocus();
+    expect(card).toHaveAttribute("tabindex", "-1");
+    expect(card).toContainElement(screen.getByText("Hand Acme to someone first."));
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Delete account" })).toHaveFocus();
+    expect(card).not.toHaveAttribute("tabindex");
+  });
+
+  it("keeps focus on Delete account while it checks, taking no second press, then hands it to the card when blockers come back, where more Enters check nothing", async () => {
+    const answer = Promise.withResolvers<api.AccountDeletionPreview>();
+    previewAccountDeletion.mockReturnValueOnce(answer.promise);
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    screen.getByRole("button", { name: "Delete account" }).focus();
+    await user.keyboard("{Enter}");
+    const opener = screen.getByRole("button", { name: "Checking..." });
+    expect(opener).toHaveFocus();
+    expect(opener).toBeEnabled();
+    expect(opener).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(1);
+
+    await act(async () => answer.resolve(preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: "Hand Acme to someone first." }] })));
+    const card = document.activeElement;
+    await user.keyboard("{Enter}{Enter}");
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(1);
+    expect(card).toHaveFocus();
+    expect(card).toHaveAttribute("tabindex", "-1");
+    expect(card).toContainElement(screen.getByText("Hand Acme to someone first."));
+
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Delete account" })).toHaveFocus();
+  });
+
+  it("keeps focus on Delete account when its check fails, with Retry next", async () => {
+    previewAccountDeletion.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    screen.getByRole("button", { name: "Delete account" }).focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Can't reach the Sarati server.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete account" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+  });
+
+  it("hands focus to the card when the deletion meets a blocker that came up after the check", async () => {
+    previewAccountDeletion.mockResolvedValueOnce(preview());
+    previewAccountDeletion.mockResolvedValueOnce(preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: "Hand Acme to someone first." }] }));
+    deleteAccount.mockRejectedValueOnce(new api.ApiError("Your account can't be deleted yet.", 409, "account_deletion_blocked"));
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    screen.getByRole("button", { name: "Delete account" }).focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Delete your account?" });
+    await user.type(within(dialog).getByPlaceholderText("me@example.com"), "me@example.com{Enter}");
+
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("tabindex", "-1"));
+    expect(document.activeElement).toContainElement(screen.getByText("Hand Acme to someone first."));
+    await user.keyboard("{Enter}");
+    expect(previewAccountDeletion).toHaveBeenCalledTimes(2);
+    expect(navigatedTo).toEqual([]);
+  });
+
+  it("leaves focus where you moved it while the deletion was sent, when it meets a blocker", async () => {
+    previewAccountDeletion.mockResolvedValueOnce(preview());
+    previewAccountDeletion.mockResolvedValueOnce(preview({ blockers: [{ code: "last_owner", org_id: "t1", org_name: "Acme", message: "Hand Acme to someone first." }] }));
+    const sent = Promise.withResolvers<void>();
+    deleteAccount.mockReturnValueOnce(sent.promise);
+    const user = userEvent.setup();
+    render(
+      <>
+        <DeleteAccountSettings />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+
+    screen.getByRole("button", { name: "Delete account" }).focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: "Delete your account?" });
+    await user.type(within(dialog).getByPlaceholderText("me@example.com"), "me@example.com{Enter}");
+    expect(screen.getByRole("button", { name: "Deleting..." })).toHaveFocus();
+    await user.tab();
+    await act(async () => sent.reject(new api.ApiError("Your account can't be deleted yet.", 409, "account_deletion_blocked")));
+
+    expect(await screen.findByRole("button", { name: "Delete account" })).toBeInTheDocument();
+    expect(screen.getByText("Hand Acme to someone first.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+  });
+
+  it("leaves focus on the page when a Retry fails after you click away", async () => {
+    previewAccountDeletion.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const answer = Promise.withResolvers<api.AccountDeletionPreview>();
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    previewAccountDeletion.mockReturnValueOnce(answer.promise);
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await user.click(document.body);
+    await act(async () => answer.reject(new Error("Still can't reach the Sarati server.")));
+
+    expect(await screen.findByText("Still can't reach the Sarati server.")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
   });
 
   it("shows a failed check with a retry, not an empty dialog", async () => {
@@ -246,6 +427,7 @@ describe("DeleteAccountSettings", () => {
     await user.click(screen.getByRole("button", { name: "Delete account" }));
     expect(await screen.findByText("Can't reach the Sarati server.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByRole("dialog", { name: "Delete your account?" })).toBeInTheDocument();
+    const dialog = await screen.findByRole("dialog", { name: "Delete your account?" });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
   });
 });

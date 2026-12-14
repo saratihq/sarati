@@ -176,6 +176,50 @@ describe("SessionsSettings", () => {
     expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
   });
 
+  it("holds its Retry, reading Retrying…, while the devices load, then hands focus to the list, so a second Enter signs nothing out", async () => {
+    listSessions.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const answer = Promise.withResolvers<api.DeviceSession[]>();
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    listSessions.mockReturnValueOnce(answer.promise);
+    (await screen.findByRole("button", { name: "Retry" })).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listSessions).toHaveBeenCalledTimes(2);
+
+    await act(async () => answer.resolve([HERE, PHONE]));
+    const signOutHere = screen.getByRole("button", { name: "Sign out of this device" });
+    const region = document.activeElement;
+    expect(region).toHaveAttribute("tabindex", "-1");
+    expect(region).toContainElement(signOutHere);
+    expect(screen.getByRole("region", { name: "Where you're signed in" })).not.toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(api.signOut).not.toHaveBeenCalled();
+    expect(endSession).not.toHaveBeenCalled();
+    await user.tab();
+    expect(signOutHere).toHaveFocus();
+    expect(region).not.toHaveAttribute("tabindex");
+    await user.click(screen.getByText(/198\.51\.100\.4/));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("leaves focus on the page when a Retry fails after you click away", async () => {
+    listSessions.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const answer = Promise.withResolvers<api.DeviceSession[]>();
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    listSessions.mockReturnValueOnce(answer.promise);
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    await user.click(document.body);
+    await act(async () => answer.reject(new Error("Still can't reach the Sarati server.")));
+
+    expect(await screen.findByText("Still can't reach the Sarati server.")).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  });
+
   it("stays hidden for a session this instance did not issue", async () => {
     listSessions.mockRejectedValue(new api.ApiError("This needs a signed-in session.", 403, "session_required"));
     const { container } = render(<SessionsSettings />);

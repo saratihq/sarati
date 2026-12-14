@@ -35,7 +35,7 @@ workflow in a workspace you are not in does not open, the same as a link to one 
 
 ## Invite someone
 
-Settings → Organization → invite, or:
+**Settings → Organization → Members → Invite by email**, or:
 
 ```bash
 curl -X POST http://localhost:8080/api/orgs/<org-id>/invites \
@@ -46,7 +46,7 @@ curl -X POST http://localhost:8080/api/orgs/<org-id>/invites \
 That returns the invite with its token and `emailed`. With [email](/operate/configuration/#email)
 set up, the invite is emailed to that address and `emailed` is `true`. Without it, or when the mail
 server refused it, `emailed` is `false`, and you send the link yourself: `<SARATI_URL>/join/<token>`,
-also under **Settings → Organization**. The new person opens it, sets a password or continues with
+also under **Settings → Organization → Members**. The new person opens it, sets a password or continues with
 single sign-on, and lands in the organization.
 
 An invite admits only the account at the address it was sent to. A new password account is created
@@ -118,8 +118,8 @@ is right:
 Without email, the account opens as soon as the form is sent. The instance's first account never
 needs a code.
 
-<img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
-<img class="shot shot-light" src="/shots/org-members-light.webp" alt="Organization settings: members with their roles, the invite form, and the danger zone." />
+<img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="An organization's page in Settings: its name and your role, the invite form and its members, its provider keys, environments, and the danger zone." />
+<img class="shot shot-light" src="/shots/org-members-light.webp" alt="An organization's page in Settings: its name and your role, the invite form and its members, its provider keys, environments, and the danger zone." />
 
 ## Open sign-up
 
@@ -183,7 +183,7 @@ What keeps strangers honest:
   Google or GitHub account or a reset is refused with `503` `bot_check_unavailable` instead of
   letting it through.
 - **Breached passwords, checked online:** a new password is also checked against
-  [Have I Been Pwned](https://haveibeenpwned.com/Passwords) — at sign-up, a reset, **Settings**, the
+  [Have I Been Pwned](https://haveibeenpwned.com/Passwords) — at sign-up, a reset, **Settings → Security**, the
   weekly sign-in check and `sarati-set-password`. Only the first 5 characters of the password's
   SHA-1 hash leave the instance, padded so the answer's size tells nothing; the password never
   does. When the service hasn't answered in full within 2 seconds the password is let through, the
@@ -217,11 +217,11 @@ its button sits beside email and password on the sign-in, sign-up and invite pag
   in the same account. An address never connects anyone to an account that already exists: a Google or
   GitHub account whose address another account holds is refused with "You already have an account",
   naming how that account signs in. Sign in that way, and Settings offers to connect it.
-- **Connecting and disconnecting:** **Settings → Profile** has a row for each provider the instance
+- **Connecting and disconnecting:** **Settings → Security** has a row for each provider the instance
   offers. **Connect** sends you to Google or GitHub to pick the account; if you last signed in more
   than 10 minutes ago, it first asks you to confirm it's you, with your password or a provider the
   account already uses. **Disconnect** asks the same, and is unavailable while that provider is the
-  account's only way in — a password [added under **Settings → Password**](#changing-a-password) is
+  account's only way in — a password [added under **Settings → Security → Password**](#changing-a-password) is
   another. Disconnecting signs out every other device that signed in with that provider.
   Either change is emailed to the account's address, when it is confirmed and the instance sends mail.
 - **What Sarati keeps:** the account's id at Google or GitHub and the address confirmed when it was
@@ -256,7 +256,7 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   sign-in, unless another account holds it; an account with a password keeps its own. An email never
   connects anyone to an account that already exists: signing in with a confirmed address another
   account holds is refused with "You already have an account".
-- **Connecting an existing account:** sign in with its password, then **Settings → Profile → Single
+- **Connecting an existing account:** sign in with its password, then **Settings → Security → Single
   sign-on → Connect**. If you signed in more than 10 minutes ago it asks you to confirm it's you, then
   sends you to the provider, which signs you in again even if it already has you signed in (`max_age=0`, with `prompt=login` where the provider
   lists it), so the identity connected is the one that just signed in — never one someone left signed
@@ -275,10 +275,10 @@ Once single sign-on is [configured](/operate/configuration/#single-sign-on):
   Signing out of Sarati leaves the provider signed in, and the sign-in screen says so — on a shared
   computer, sign out there too.
 - **Offboarding:** removing someone at the provider does not touch what they already hold here. To
-  end their access to an organization at once, remove them from it in Settings → Organization: that
+  end their access to an organization at once, remove them from it in Settings → Organization → Members: that
   covers a session still open. Their [API keys](/agents/api-keys/) act only in their personal
   workspace, never in an organization, and keep working there until revoked; only their owner sees
-  them, in Settings → API keys.
+  them, in Settings → Keys → API keys.
 
 ### Connecting accounts from the server
 
@@ -398,7 +398,7 @@ Each sign-in, by password, Google, GitHub or single sign-on, is a session on tha
 sign-in and ends early when it is signed out; using Sarati keeps it going without signing in again,
 but never past the 7 days.
 
-**Settings → Where you're signed in** lists every device signed in to the account — its browser and
+**Settings → Security → Where you're signed in** lists every device signed in to the account — its browser and
 system, its address, when it signed in and when it was last active, with **This device** marking the
 one in use. **Sign out** on a row ends that device's session, and **Sign out of all other devices**
 ends every one but this. The device signed out is refused on its next request, the AI composer
@@ -435,7 +435,7 @@ cd sarati && docker compose exec sarati sarati-sign-out someone@example.com
 ```
 
 It takes the account's email or id, says how many sessions it ended, and each device signs in again
-on its next request. Their API keys are not touched: revoke those in **Settings → API keys**, which
+on its next request. Their API keys are not touched: revoke those in **Settings → Keys → API keys**, which
 only their owner sees. On a five-container install it is `docker compose exec service` instead;
 running it by hand, `docker exec -it sarati`.
 
@@ -443,7 +443,7 @@ running it by hand, `docker exec -it sarati`.
 
 Passwords are at least 12 characters — length beats symbols — and can't be one of the passwords
 known from data breaches, which Sarati carries a list of, and on an instance
-[open to sign-up](#open-sign-up) checks online too: signing up, a reset, **Settings** and
+[open to sign-up](#open-sign-up) checks online too: signing up, a reset, **Settings → Security** and
 `sarati-set-password` all refuse one. A password set before this check is checked at its next
 sign-in, and again at the first sign-in a week after each check. A breached one doesn't sign in:
 with [email](/operate/configuration/#email) set up, the person is emailed a code and chooses a new
@@ -471,7 +471,7 @@ wasn't them.
 
 ### Changing a password
 
-**Settings → Password** changes the password given the current one, however recently you signed
+**Settings → Security → Password** changes the password given the current one, however recently you signed
 in. An account without one — one that signs in only with Google or GitHub, or connected only to a
 single sign-on this instance no longer uses — adds one there within 10 minutes of signing in or
 [confirming it's you](#confirming-its-you), and can then disconnect Google or GitHub, since the
@@ -519,7 +519,7 @@ With single sign-on on and passwords off, this is also the way in while the prov
 
 ## Deleting an account
 
-Anyone can delete their own account from **Settings → Delete account**. Before anything happens it
+Anyone can delete their own account from **Settings → Security → Delete account**. Before anything happens it
 shows what goes: their personal workspace's workflows and connections, each workspace where they are
 the only member, and each workspace they will leave, with who its workflows pass to. If their last
 sign-in was more than 10 minutes ago, they [confirm it's them](#confirming-its-you) first, in place.
@@ -539,7 +539,7 @@ its API keys (MCP included), its password, Google, GitHub and single sign-on. It
 after, the service:
 
 - deletes its workflows, runs and run history, connections (revoking their accounts at Composio),
-  API keys, platform keys and composer conversations. The composer's working copies of those
+  API keys, provider keys and composer conversations. The composer's working copies of those
   conversations, files on its disk, go within the hour, or when it next starts. Run from source, a
   copy in the folder of another checkout or another spelling of the database address goes the next
   time a composer runs with that checkout and address, or when any composer starts once that

@@ -192,7 +192,8 @@ the one-container image binds both to `127.0.0.1`.
 
 Three settings are **not** environment variables — the Composio API key and its webhook signing
 secret (managed connections), and the Anthropic key (the AI composer). They belong to a **user or an
-organization** and are set in **Settings → Platform keys** in the running app, where each takes effect
+organization** and are set under **Provider keys** in Settings in the running app — **Settings → Keys**
+for your own, the organization's page for an organization's — where each takes effect
 immediately — no restart, no redeploy. The one exception is an instance that gives everyone
 [its own Composio account](#one-composio-account-for-the-whole-instance).
 
@@ -269,7 +270,7 @@ key.
 ## Email
 
 With a mail transport set, an invite is emailed to the address it names, and its link still shows
-in **Settings → Organization** for you to share, and a password sign-up through an invite is
+in **Settings → Organization → Members** for you to share, and a password sign-up through an invite is
 confirmed by a code emailed to its address before the account is made
 ([Confirming the address](/operate/users/#confirming-the-address)). Without one, nothing is emailed:
 copying that link is how an invite reaches someone, and the account is made as soon as the person
