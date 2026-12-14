@@ -10,11 +10,12 @@ import { SignInLinkController } from './sign-in-link.controller';
 import { SignInReverifyController } from './sign-in-reverify.controller';
 import { SignInController } from './sign-in.controller';
 import { SignInService } from './sign-in.service';
+import { UnconnectedAccountsNotice } from './unconnected-accounts.notice';
 
 /** Sign-in through an outside provider — the `OIDC_*` door, Google and GitHub; it admits accounts through LocalAuthModule's seam and joins orgs through OrgsModule's. */
 @Module({
   imports: [AuthModule, OrgsModule, LocalAuthModule, MailModule],
   controllers: [SignInController, SignInLinkController, SignInReverifyController],
-  providers: [SignInConnectors, FlowBotChecks, SignInService],
+  providers: [SignInConnectors, FlowBotChecks, SignInService, UnconnectedAccountsNotice],
 })
 export class SignInModule {}

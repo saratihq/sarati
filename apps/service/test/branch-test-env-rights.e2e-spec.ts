@@ -112,7 +112,7 @@ describe('a branch test under an environment takes the right to promote there (e
       )
     ).rows;
 
-  const before = { secret: process.env.SECRET_KEY, clerk: process.env.CLERK_ISSUER };
+  const secretBefore = process.env.SECRET_KEY;
 
   beforeAll(async () => {
     const e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -156,7 +156,6 @@ describe('a branch test under an environment takes the right to promote there (e
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.SECRET_KEY = SECRET;
     asOwner = await sessionFor(db, owner, SECRET);
     asMember = await sessionFor(db, member, SECRET);
@@ -194,13 +193,8 @@ describe('a branch test under an environment takes the right to promote there (e
     await app?.close();
     await db?.end();
     process.env.DATABASE_URL = ADMIN_URL;
-    for (const [key, value] of [
-      ['SECRET_KEY', before.secret],
-      ['CLERK_ISSUER', before.clerk],
-    ] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    if (secretBefore === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = secretBefore;
   });
 
   it('a writer without promote rights is refused under production and staging alike, naming each — nothing runs', async () => {

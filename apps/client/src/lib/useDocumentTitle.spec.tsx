@@ -1,10 +1,8 @@
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { DocumentTitle } from "@/components/DocumentTitle";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
-
-vi.mock("@clerk/nextjs", () => ({ ClerkProvider: ({ children }: { children: ReactNode }) => children }));
 
 function Page({ parts }: { parts: Array<string | null | undefined> }) {
   useDocumentTitle(...parts);

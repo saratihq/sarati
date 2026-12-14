@@ -9,10 +9,6 @@ import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 const router = { replace: vi.fn(), push: vi.fn() };
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
-vi.mock("@/lib/config", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/config")>()),
-  clerkEnabled: false,
-}));
 vi.mock("@/lib/useLocalAuthStatus", () => ({ useLocalAuthStatus: vi.fn() }));
 
 const statusHook = vi.mocked(useLocalAuthStatus);
@@ -47,7 +43,7 @@ describe("LocalAuthGate: exactly one primary action on every screen", () => {
         const label = `password ${password ? "on" : "off"}, providers [${providers.join(", ")}], ${bootstrap ? "first run" : "after"}, ${variant}`;
         it(label, () => {
           offer({ enabled: password, providers, awaiting_bootstrap: bootstrap });
-          render(<LocalAuthGate variant={variant}>clerk</LocalAuthGate>);
+          render(<LocalAuthGate variant={variant} />);
           const notice = variant === "reset" || (variant === "signup" && !bootstrap && !providers.includes("oidc"));
           expect(primaries()).toHaveLength(notice ? 0 : 1);
           if (notice) expect(screen.getByRole("button", { name: "Back to sign in" })).toBeInTheDocument();
@@ -58,18 +54,33 @@ describe("LocalAuthGate: exactly one primary action on every screen", () => {
 
   it("neither method: names the variables to set, Google's, GitHub's and single sign-on's included", () => {
     offer({});
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByText(/AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET for Google/)).toBeInTheDocument();
     expect(screen.getByText(/AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET for GitHub/)).toBeInTheDocument();
     expect(screen.getByText(/OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET/)).toBeInTheDocument();
     expect(primaries()).toHaveLength(0);
+  });
+
+  it.each(variants)("%s: says it is checking while the instance has not answered, and offers nothing to act on yet", (variant) => {
+    statusHook.mockReturnValue({ status: null, error: null, retry: vi.fn() });
+    render(<LocalAuthGate variant={variant} />);
+    expect(screen.getByText("Checking how this instance signs you in...")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
+  it.each(variants)("%s: names the settings when the instance offers no way in", (variant) => {
+    offer({});
+    render(<LocalAuthGate variant={variant} />);
+    expect(screen.getByRole("heading", { name: "No sign-in configured" })).toBeInTheDocument();
+    expect(screen.getByText(/Set LOCAL_AUTH_ENABLED=true on the service/)).toBeInTheDocument();
   });
 });
 
 describe("LocalAuthGate: Google and GitHub", () => {
   it("shows only the providers the instance offers, in Google, GitHub order, above the form", () => {
     offer({ enabled: true, providers: ["google", "github"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent)).toEqual([
       "Continue with Google",
       "Continue with GitHub",
@@ -79,7 +90,7 @@ describe("LocalAuthGate: Google and GitHub", () => {
 
   it("keeps sign-up invite-only when only Google and GitHub are offered, since neither admits a stranger", () => {
     offer({ enabled: true, providers: ["google", "github"] });
-    render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signup" />);
     expect(screen.getByRole("heading", { name: "This instance is invite-only" })).toBeInTheDocument();
     expect(
       screen.getByText("Ask an owner to invite you — they can send you a join link from their organization's page in Settings."),
@@ -88,7 +99,7 @@ describe("LocalAuthGate: Google and GitHub", () => {
 
   it("lets the first account be made with Google, and says everyone after joins by invite", () => {
     offer({ providers: ["google"], awaiting_bootstrap: true });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByRole("button", { name: "Continue with Google" })).toBeInTheDocument();
     expect(screen.getByText(/the account you sign in with becomes this instance's owner/)).toBeInTheDocument();
     expect(screen.getByText(/Everyone after you joins through an invite link/)).toBeInTheDocument();
@@ -96,7 +107,7 @@ describe("LocalAuthGate: Google and GitHub", () => {
 
   it("points a password reset at Google or GitHub when passwords are off", () => {
     offer({ providers: ["google", "github"] });
-    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="reset" />);
     expect(screen.getByRole("heading", { name: "Reset it at Google or GitHub" })).toBeInTheDocument();
   });
 });
@@ -104,7 +115,7 @@ describe("LocalAuthGate: Google and GitHub", () => {
 describe("LocalAuthGate: an instance open to sign-up", () => {
   it("offers a stranger the open doors on sign-up, with the form's button the one primary and a way back to sign in", () => {
     offer({ enabled: true, providers: ["google", "github"], open_signup: ["password", "google"] });
-    render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signup" />);
     expect(screen.getByRole("heading", { name: "Create your account" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /^Continue with / }).map((b) => b.textContent)).toEqual(["Continue with Google"]);
     expect(screen.getByLabelText("Name")).toBeInTheDocument();
@@ -115,7 +126,7 @@ describe("LocalAuthGate: an instance open to sign-up", () => {
 
   it("offers sign-up through a provider alone where passwords can't confirm an address", () => {
     offer({ enabled: true, providers: ["github"], open_signup: ["github"] });
-    render(<LocalAuthGate variant="signup">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signup" />);
     expect(screen.queryByLabelText("Password")).toBeNull();
     expect(primaries()).toHaveLength(1);
     expect(primaries()[0]).toHaveTextContent("Continue with GitHub");
@@ -124,14 +135,14 @@ describe("LocalAuthGate: an instance open to sign-up", () => {
   it("points sign-in at sign-up, carrying where it was going, and keeps it invite-only where nothing is open", () => {
     window.history.replaceState(null, "", "/login?redirect_url=%2Fworkflows%2Fw1");
     offer({ enabled: true, providers: [], open_signup: ["password"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByRole("link", { name: "Create an account" })).toHaveAttribute("href", "/signup?redirect_url=%2Fworkflows%2Fw1");
     expect(screen.queryByText(/Have an invite\?/)).toBeNull();
   });
 
   it("tells the first account that anyone may follow it", () => {
     offer({ enabled: true, awaiting_bootstrap: true, open_signup: ["password"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByText(/After you, others can create an account here too/)).toBeInTheDocument();
   });
 });
@@ -139,7 +150,7 @@ describe("LocalAuthGate: an instance open to sign-up", () => {
 describe("LocalAuthGate: single sign-on", () => {
   it("offers single sign-on beside the password form, under an or, with the form's button the one primary", () => {
     offer({ enabled: true, providers: ["oidc"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
 
     const sso = screen.getByRole("button", { name: "Continue with single sign-on" });
     expect(sso).toHaveAttribute("data-variant", "secondary");
@@ -152,7 +163,7 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("offers no password form when passwords are off", () => {
     offer({ providers: ["oidc"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.queryByLabelText("Password")).not.toBeInTheDocument();
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toHaveAttribute("data-variant", "ai");
@@ -160,7 +171,7 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("says the first sign-in becomes the owner, and that everyone after gets an account but no org", () => {
     offer({ providers: ["oidc"], awaiting_bootstrap: true });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByText(/the account you sign in with becomes this instance's owner/)).toBeInTheDocument();
     expect(screen.getByText(/Joining an organization still takes an invite/)).toBeInTheDocument();
   });
@@ -168,7 +179,7 @@ describe("LocalAuthGate: single sign-on", () => {
   it("asks the service again when it could not be reached", async () => {
     const retry = vi.fn();
     statusHook.mockReturnValue({ status: null, error: "Can't reach the Sarati server.", retry });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledTimes(1);
   });
@@ -176,19 +187,19 @@ describe("LocalAuthGate: single sign-on", () => {
   it("says honestly that signing out of Sarati leaves the identity provider signed in", () => {
     window.history.replaceState(null, "", "/login?signed_out=1");
     offer({ providers: ["oidc"] });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByText("Signed out of Sarati — your identity provider may still be signed in.")).toBeInTheDocument();
   });
 
   it("points a password reset at the identity provider when passwords are off", () => {
     offer({ providers: ["oidc"] });
-    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="reset" />);
     expect(screen.getByRole("heading", { name: "Reset it at your identity provider" })).toBeInTheDocument();
   });
 
   it("tells a password account on an instance that sends no mail that an owner resets it", () => {
     offer({ enabled: true });
-    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="reset" />);
     expect(
       screen.getByText("Sarati can't email you a code here, so ask an owner of this Sarati to set a new password for you."),
     ).toBeInTheDocument();
@@ -196,7 +207,7 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("asks for the address to email a reset code to where one can be sent, as the one primary action", () => {
     offer({ enabled: true, password_reset: true });
-    render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="reset" />);
     expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveFocus();
     expect(primaries()).toHaveLength(1);
@@ -208,12 +219,12 @@ describe("LocalAuthGate: single sign-on", () => {
     writeLocalSession("token", new Date(Date.now() + 3_600_000).toISOString());
     try {
       offer({ enabled: true, password_reset: true });
-      const { unmount } = render(<LocalAuthGate variant="reset">clerk</LocalAuthGate>);
+      const { unmount } = render(<LocalAuthGate variant="reset" />);
       expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
       expect(router.replace).not.toHaveBeenCalled();
       unmount();
 
-      render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+      render(<LocalAuthGate variant="signin" />);
       expect(router.replace).toHaveBeenCalledWith("/");
     } finally {
       clearLocalSession();
@@ -222,17 +233,17 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("offers Forgot password? beside the password only where a reset can be emailed", () => {
     offer({ enabled: true });
-    const { unmount } = render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    const { unmount } = render(<LocalAuthGate variant="signin" />);
     expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
     unmount();
     offer({ enabled: true, password_reset: true });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(screen.getByRole("link", { name: "Forgot password?" })).toHaveAttribute("href", "/forgot-password");
   });
 
   it("tabs from the email straight to the password, with Forgot password? after it", async () => {
     offer({ enabled: true, password_reset: true });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     const user = userEvent.setup();
     expect(screen.getByLabelText("Email")).toHaveFocus();
     await user.tab();
@@ -258,7 +269,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
   for (const { label, variant, status } of surfaces) {
     it(`${label}: one line under the primary action, each link opening in a new tab`, () => {
       offer({ ...status, terms_url: TERMS, privacy_policy_url: PRIVACY });
-      render(<LocalAuthGate variant={variant}>clerk</LocalAuthGate>);
+      render(<LocalAuthGate variant={variant} />);
 
       const p = termsLine();
       expect(visibleText(p)).toBe(
@@ -278,7 +289,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
 
     it(`${label}: nothing when the instance links neither`, () => {
       offer(status);
-      render(<LocalAuthGate variant={variant}>clerk</LocalAuthGate>);
+      render(<LocalAuthGate variant={variant} />);
       expect(termsLine()).toBeNull();
       expect(screen.queryAllByRole("link")).toHaveLength(0);
     });
@@ -286,14 +297,14 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
 
   it("links only the terms when only the terms are set", () => {
     offer({ enabled: true, terms_url: TERMS });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(visibleText(termsLine())).toBe("By continuing, you agree to the Terms of use.");
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
   it("links only the privacy policy when only it is set", () => {
     offer({ providers: ["oidc"], privacy_policy_url: PRIVACY });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     expect(visibleText(termsLine())).toBe("By continuing, you agree to the Privacy policy.");
     expect(screen.getByRole("link", { name: "Privacy policy, opens in a new tab" })).toHaveAttribute("href", PRIVACY);
     expect(screen.getAllByRole("link")).toHaveLength(1);
@@ -301,7 +312,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
 
   it("is reachable from the keyboard, after the primary action", async () => {
     offer({ providers: ["oidc"], terms_url: TERMS, privacy_policy_url: PRIVACY });
-    render(<LocalAuthGate variant="signin">clerk</LocalAuthGate>);
+    render(<LocalAuthGate variant="signin" />);
     await userEvent.tab();
     expect(screen.getByRole("button", { name: "Continue with single sign-on" })).toHaveFocus();
     await userEvent.tab();

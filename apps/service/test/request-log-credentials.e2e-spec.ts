@@ -124,7 +124,6 @@ describe('the service log never prints a credential a request carried in its URL
       databaseUrl,
       env: {
         MOCK_AUTH: 'false',
-        CLERK_ISSUER: '',
         LOG_LEVEL: 'info',
         LOCAL_AUTH_ENABLED: 'true',
         SECRET_KEY,

@@ -376,7 +376,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
     }
   };
 
-  const before = { secret: process.env.SECRET_KEY, clerk: process.env.CLERK_ISSUER };
+  const secretBefore = process.env.SECRET_KEY;
 
   beforeAll(async () => {
     process.env.DATABASE_URL = await createE2eDatabase(ADMIN_URL);
@@ -386,7 +386,6 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
     process.env.THROTTLE_LIMIT = '10000';
     // A signed-in session, not MOCK_AUTH: the run-as rule decides for the person signed in.
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.SECRET_KEY = SESSION_SECRET;
     process.env.FERNET_KEY = TEST_FERNET_KEY;
     process.env.DBOS_ENABLED = 'true';
@@ -465,13 +464,8 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
     process.env.DATABASE_URL = ADMIN_URL;
     process.env.MOCK_AUTH = 'false';
     process.env.DBOS_ENABLED = 'false';
-    for (const [key, value] of [
-      ['SECRET_KEY', before.secret],
-      ['CLERK_ISSUER', before.clerk],
-    ] as const) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    if (secretBefore === undefined) delete process.env.SECRET_KEY;
+    else process.env.SECRET_KEY = secretBefore;
   }, 60_000);
 
   it.each(ROWS.map((row) => [row.name, row] as const))(

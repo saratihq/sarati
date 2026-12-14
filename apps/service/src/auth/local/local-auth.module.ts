@@ -34,6 +34,6 @@ import { ResetCodes } from './reset-codes';
         config.get('env', { infer: true }).openSignup ? DisposableDomains.load() : DisposableDomains.none(),
     },
   ],
-  exports: [AdmissionService],
+  exports: [AdmissionService, ResetCodes],
 })
 export class LocalAuthModule {}

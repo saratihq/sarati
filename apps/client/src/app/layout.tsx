@@ -1,8 +1,6 @@
 import type { Metadata } from "next";
 import { preload } from "react-dom";
-import { ClerkProvider } from "@clerk/nextjs";
 import { AppProviders } from "@/components/AppProviders";
-import { clerkEnabled, clerkPublishableKey } from "@/lib/config";
 import "./globals.css";
 
 // No `title` here: <DocumentTitle /> owns the tab title.
@@ -17,24 +15,11 @@ export default function RootLayout({
 }>) {
   preload("/fonts/inter/v20/latin.woff2", { as: "font", type: "font/woff2" });
   return (
-    // Headless Clerk only — the auth UI is hand-built; no Clerk-rendered components anywhere.
-    <ClerkProvider
-      publishableKey={clerkPublishableKey}
-      afterSignOutUrl="/login"
-      // Self-host runs with no Clerk at all; the provider still mounts so Clerk's hooks
-      // keep a context and report signed-out instead of throwing.
-      __internal_bypassMissingPublishableKey={!clerkEnabled}
-    >
-      {/*
-        No theme class here — ThemeProvider writes `.dark` onto <html> before first paint, and
-        hardcoding it would pin every visitor to dark. That pre-hydration mutation is why
-        `suppressHydrationWarning` is required.
-      */}
-      <html lang="en" suppressHydrationWarning>
-        <body>
-          <AppProviders>{children}</AppProviders>
-        </body>
-      </html>
-    </ClerkProvider>
+    // No theme class: ThemeProvider writes `.dark` onto <html> before first paint, hence suppressHydrationWarning.
+    <html lang="en" suppressHydrationWarning>
+      <body>
+        <AppProviders>{children}</AppProviders>
+      </body>
+    </html>
   );
 }

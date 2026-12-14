@@ -93,7 +93,6 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
     process.env.COMPOSIO_BASE_URL = `http://127.0.0.1:${(composioStub.address() as AddressInfo).port}`;
 

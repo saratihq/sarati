@@ -125,7 +125,6 @@ describe('SDK registered-webhook fire path (e2e, stubbed provider fetch)', () =>
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
 

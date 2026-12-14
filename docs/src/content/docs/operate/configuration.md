@@ -392,8 +392,10 @@ On a five-container install the service is `service` instead of `sarati`.
 ## Integrations and auth
 
 Sign-in (`AUTH_GOOGLE_*` and `AUTH_GITHUB_*` beside email and password, `OIDC_*` for your own
-identity provider, `CLERK_*` for Clerk) and operator OAuth apps (`OAUTH_<PROVIDER>_CLIENT_ID` /
-`_CLIENT_SECRET`) are set here too. With every auth variable empty, email and password is the way in.
+identity provider) and operator OAuth apps (`OAUTH_<PROVIDER>_CLIENT_ID` / `_CLIENT_SECRET`) are set
+here too. With every auth variable empty, email and password is the way in. With
+`LOCAL_AUTH_ENABLED=false` and no provider set, no one can sign in through the browser: the boot log
+says so and names what to set, and scheduled runs, triggers and API keys keep working.
 
 ### Sign in with Google and GitHub
 
@@ -456,8 +458,6 @@ verified addresses once, then revokes the token.
 - **`SARATI_URL` is the address people use:** both redirect URIs are built from it, so a sign-in
   started at any other address cannot finish. In production it must be `https://`, or `http://` to
   this machine.
-- **Clerk or Sarati's own sign-in, not both:** `CLERK_ISSUER` with either pair stops the service at
-  boot.
 
 ### Open sign-up
 
@@ -496,9 +496,9 @@ passed is checked.
 
 - **Stops at boot,** naming the variable: `OPEN_SIGNUP` with no way in open, `SIGNUP_ALLOWED_DOMAINS`
   without `OPEN_SIGNUP` or with an entry that isn't a domain (by its place in the list, never its
-  value), one Turnstile key without the other, a Cloudflare
+  value), one Turnstile key without the other, and a Cloudflare
   [test key](https://developers.cloudflare.com/turnstile/troubleshooting/testing/) in production or
-  beside a real one, and `OPEN_SIGNUP` with `CLERK_ISSUER`.
+  beside a real one.
 - **Warns at boot:** email and password on with no email set up, as that way in stays closed, to
   invited people too, and an open instance in production without Turnstile.
 - **Breached passwords are checked online** at `api.pwnedpasswords.com` while `OPEN_SIGNUP` is on,
@@ -557,8 +557,6 @@ people already on the instance move over, is in [Users](/operate/users/#single-s
   `https://`, or `http://` to this machine; anything else stops the service at boot.
 - **A provider behind a private certificate authority:** mount the authority's certificate into the
   container and point `NODE_EXTRA_CA_CERTS` at it — see below.
-- **Clerk or your own provider, not both:** `CLERK_ISSUER` with `OIDC_CLIENT_ID` stops the service
-  at boot.
 - **Email and password turns off:** once the three are set, `LOCAL_AUTH_ENABLED` defaults to off,
   and a password session already issued stops working. Set `LOCAL_AUTH_ENABLED=true` to keep
   passwords beside single sign-on while people move over, or as a way in while the provider is down.
@@ -655,12 +653,12 @@ to a private address is refused, and every redirect is checked again.
   own credentials is refused. Turn that mode off for this server, or allowlist the hostnames you
   call.
 
-`COMPOSIO_BASE_URL` and `CLERK_API_URL` point the service at a proxy or a self-hosted API instead of
-the provider's own. Requests to them carry an API secret, so in production each has to be
-`https://`, or `http://` to the same machine (`localhost`, `127.0.0.1`, `::1`); anything else stops
-the service at boot — `CLERK_API_URL` only once `CLERK_SECRET_KEY` is set. Neither may carry a
-username, a password, a query string or a fragment, in any environment: the service stops at boot
-and names only the address and path. Every request that carries the Composio API key — to
+`COMPOSIO_BASE_URL`, and `RESEND_API_URL` once `RESEND_API_KEY` is set, point the service at a proxy
+or a self-hosted API instead of the provider's own. Requests to them carry an API secret, so in
+production each has to be `https://`, or `http://` to the same machine (`localhost`, `127.0.0.1`,
+`::1`); anything else stops the service at boot. Neither may carry a username, a password, a query
+string or a fragment, in any environment: the service stops at boot and names only the address and
+path. Every request that carries the Composio API key — to
 Composio's own API or to `COMPOSIO_BASE_URL`, from a managed step or from the service itself —
 follows a redirect only while it stays on the same origin. One to any other origin fails the call
 without retrying and names where it pointed, so neither the key nor the request leaves that origin

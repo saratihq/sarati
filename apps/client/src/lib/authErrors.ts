@@ -32,6 +32,14 @@ const detailsOf = (err: ApiError): Details => (err.body && typeof err.body === "
 const secondsIn = (details: Details): number | null =>
   typeof details.retry_after_s === "number" ? details.retry_after_s : null;
 
+const SET_PASSWORD = "set a password for you with sarati-set-password";
+
+/** What to ask an owner of this Sarati for where no reset can be emailed: password sign-in turned on, a password, or both. */
+export function ownerAsk(passwordsOn: boolean, hasPassword: boolean): string {
+  if (passwordsOn) return SET_PASSWORD;
+  return hasPassword ? "turn on password sign-in" : `turn on password sign-in and ${SET_PASSWORD}`;
+}
+
 /** Whether an invite's refusal says this address may still make an account of its own here (`own_account`). */
 export const ownAccountOf = (err: unknown): boolean => err instanceof ApiError && detailsOf(err).own_account === true;
 

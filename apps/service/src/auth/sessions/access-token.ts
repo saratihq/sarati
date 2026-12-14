@@ -4,7 +4,7 @@ import { isIdShape } from '../../database/ids';
 import { ACCESS_TTL_SECONDS } from '../limits';
 import { methodOf, type SessionMethod } from './session-method';
 
-/** Only this verifier accepts this issuer, so a local session can never be mistaken for a Clerk one. */
+/** The issuer of every session's access token; only the local session verifier accepts it. */
 export const LOCAL_ISSUER = 'orchestr:local';
 
 /** What an access token names: its session row, the account, and how it was signed in. */

@@ -409,6 +409,53 @@ describe("ProviderCallback: Google and GitHub", () => {
     expect(window.sessionStorage.getItem("sarati:connect-offer")).toBe("github");
   });
 
+  describe("an account that holds the address but has no way in", () => {
+    const noWayIn = () =>
+      new api.ApiError("exists", 409, "oidc_account_exists", { code: "oidc_account_exists", ways_in: [] });
+
+    it("sends it to set a password by emailed code, then offers to connect Google once signed in", async () => {
+      CALLBACK = "/auth/google/callback";
+      getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: ["google"], email_delivery: true, password_reset: true });
+      completeSignIn.mockRejectedValue(noWayIn());
+      arrive("?code=c-1&state=st-1", signIn({ provider: "google" }));
+      render(<ProviderCallback provider="google" />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "An account with this Google account's email address exists, with no way to sign in yet. Set its password with a code we email you, then connect Google to sign in with it next time.",
+      );
+      expect(screen.queryByText(/Sign in to it/)).not.toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: "Set a password" }));
+      expect(router.replace).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fsettings%2Fsecurity");
+      expect(window.sessionStorage.getItem("sarati:connect-offer")).toBe("google");
+    });
+
+    it("brings an invitee back to the invite once the password is set", async () => {
+      getLocalAuthStatus.mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: ["github"], email_delivery: true, password_reset: true });
+      completeSignIn.mockRejectedValue(noWayIn());
+      arrive("?code=c-1&state=st-1", atGithub({ return_to: "/join/inv-1", invite_token: "inv-1" }));
+      render(<ProviderCallback provider="github" />);
+
+      await userEvent.click(await screen.findByRole("button", { name: "Set a password" }));
+      expect(router.replace).toHaveBeenCalledWith("/forgot-password?redirect_url=%2Fjoin%2Finv-1");
+    });
+
+    it.each([
+      [true, "set a password for you with sarati-set-password"],
+      [false, "turn on password sign-in and set a password for you with sarati-set-password"],
+    ])("asks an owner where no code can be emailed (passwords on: %s)", async (enabled, ask) => {
+      getLocalAuthStatus.mockResolvedValue({ enabled, awaiting_bootstrap: false, providers: ["github"], email_delivery: false, password_reset: false });
+      completeSignIn.mockRejectedValue(noWayIn());
+      arrive("?code=c-1&state=st-1", atGithub());
+      render(<ProviderCallback provider="github" />);
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        `An account with this GitHub account's email address exists, with no way to sign in yet. Ask an owner of this Sarati to ${ask}, then connect GitHub to sign in with it next time.`,
+      );
+      await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+      expect(router.replace).toHaveBeenCalledWith("/login");
+    });
+  });
+
   it("lets an invitee choose another Google account when this one is not the invite's", async () => {
     CALLBACK = "/auth/google/callback";
     completeSignIn.mockRejectedValue(new api.ApiError("The invite was sent to someone else.", 403, "invite_email_mismatch"));

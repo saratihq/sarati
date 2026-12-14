@@ -9,7 +9,7 @@ export interface AuthUser {
   name: string;
 }
 
-// Clerk owns the session lifecycle; this store holds only the backend-side profile (the local user row).
+// The service owns the session lifecycle; this store holds only the signed-in account's profile.
 interface AuthState {
   user: AuthUser | null;
   isProfileLoading: boolean;

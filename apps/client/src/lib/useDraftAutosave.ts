@@ -4,7 +4,7 @@ import { useEffect, useRef } from "react";
 import { saveDraft, type WorkflowDraft } from "@/lib/drafts";
 
 interface AutosaveParams {
-  /** Namespaces the draft per user (Clerk id). Nullish ⇒ nothing is written. */
+  /** Namespaces the draft per user (the session's user id). Nullish ⇒ nothing is written. */
   userId: string | null | undefined;
   /** null ⇒ the per-user scratch draft (build-from-scratch). */
   workflowId: string | null;

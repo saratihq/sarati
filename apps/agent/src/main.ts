@@ -15,8 +15,6 @@ async function bootstrap(): Promise<void> {
 
   const env = app.get(ConfigService<{ env: EnvConfig }, true>).get('env', { infer: true });
 
-  // Callers are Clerk-verified (A2); MOCK_AUTH is the dev-only bypass and
-  // refuses to boot in production (env validation).
   if (env.mockAuth) {
     logger.warn(
       'MOCK_AUTH is enabled — caller authentication is bypassed and tool calls use the fallback ork_ key. Development only.',
@@ -24,12 +22,10 @@ async function bootstrap(): Promise<void> {
     );
   }
 
-  // A typo'd CLERK_ISSUER looks exactly like a deliberately keyless self-host, so say it
-  // loudly at boot rather than leaving it to whoever reads the probe. The Anthropic key is
-  // NOT checked here: it is set from Settings at runtime, so its absence is not a boot fact.
-  if (!env.callerAuthConfigured || !env.serviceSharedSecret) {
+  // The Anthropic key is not a boot fact: it is set from Settings at runtime.
+  if (!env.serviceSharedSecret) {
     logger.warn(
-      'The AI composer is DISABLED (caller_auth_unconfigured) — /api/composer/* answers 503 and /api/composer/status reports why. Set SECRET_KEY (with CLERK_ISSUER for Clerk) and restart.',
+      'The AI composer is DISABLED (caller_auth_unconfigured) — /api/composer/* answers 503 and /api/composer/status reports why. Set SECRET_KEY to the value the workflow service uses and restart.',
       'Bootstrap',
     );
   }

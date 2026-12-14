@@ -337,7 +337,6 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
       process.env.DATABASE_URL = url;
       process.env.PGBOSS_ENABLED = 'false';
       process.env.MOCK_AUTH = 'false';
-      process.env.CLERK_ISSUER = '';
       process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     }, 60_000);
 

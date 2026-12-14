@@ -166,7 +166,7 @@ function assertSignedInSince(payload: JWTPayload, since: Date): void {
   }
 }
 
-/** The confidential relying party for ONE OpenID provider, the `oidc` door's or Google; its calls reach operator configuration, so they bypass the step SSRF guard as CLERK_API_URL does. */
+/** The confidential relying party for ONE OpenID provider, the `oidc` door's or Google; its calls reach operator configuration, so they bypass the step SSRF guard. */
 export class OidcRelyingParty implements IdentityConnector {
   private cached: { discovery: LoadedDiscovery; fetchedAt: number } | null = null;
   /** The `iss` values its ID tokens and authorization responses may carry: Google's come in two forms. */

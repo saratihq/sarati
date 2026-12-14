@@ -16,10 +16,8 @@ COPY apps/client apps/client
 # whatever sits in front decide where they land; override per-build for a fixed deployment.
 ARG NEXT_PUBLIC_API_URL=same-origin
 ARG NEXT_PUBLIC_AGENT_URL=same-origin
-ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
     NEXT_PUBLIC_AGENT_URL=$NEXT_PUBLIC_AGENT_URL \
-    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=$NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY \
     NEXT_TELEMETRY_DISABLED=1
 RUN pnpm --filter @sarati/client build
 

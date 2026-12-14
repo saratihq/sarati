@@ -3,7 +3,7 @@ import { join, relative } from 'node:path';
 
 import ts from 'typescript';
 
-/** VAULT CANARY (constitution row 29) — a log line never carries a person's address, a mail recipient, a Clerk subject or a second-factor or refresh secret, so a deleted account's survives in no log the instance writes. */
+/** VAULT CANARY (constitution row 29) — a log line never carries a person's address, a mail recipient, a provider subject or a second-factor or refresh secret, so a deleted account's survives in no log the instance writes. */
 const ROOTS: Array<[string, string]> = [
   ['service', join(__dirname, '..')],
   ['agent', join(__dirname, '..', '..', '..', 'agent', 'src')],
@@ -56,7 +56,7 @@ function identifyingLogLines(name: string, text: string): string[] {
   return found;
 }
 
-describe('log lines carry no address or Clerk subject', () => {
+describe('log lines carry no address or provider subject', () => {
   it.each(ROOTS)('in the %s sources', (_label, root) => {
     expect(
       sources(root).flatMap((path) => identifyingLogLines(relative(root, path), readFileSync(path, 'utf8'))),

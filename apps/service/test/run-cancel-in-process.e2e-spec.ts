@@ -910,7 +910,6 @@ describe('a cancel landing mid-decision (e2e, isolated DB, DBOS off, local sessi
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DBOS_ENABLED = 'false';
     process.env.SECRET_KEY = SECRET;
     asOwner = await sessionFor(db, owner, SECRET);

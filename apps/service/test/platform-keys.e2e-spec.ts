@@ -92,7 +92,6 @@ describe('platform keys (e2e, isolated DB)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.SECRET_KEY = SECRET;
     // The whole point: these must be inert. If either still reached a consumer, the

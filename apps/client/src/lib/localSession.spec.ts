@@ -38,7 +38,7 @@ function fakeJwt(claims: unknown): string {
 }
 
 describe("localSession: the cookie", () => {
-  it("is the name the Next middleware gates on — renaming it signs everyone out", () => {
+  it("is the name the route gate checks for — renaming it signs everyone out", () => {
     expect(LOCAL_SESSION_COOKIE).toBe("orchestr_local_session");
   });
 

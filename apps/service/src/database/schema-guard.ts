@@ -270,6 +270,12 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM pg_constraint WHERE conname='oidc_login_states_provider_check' AND conrelid='public.oidc_login_states'::regclass AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='auth_sessions_revoked_reason_check' AND pg_get_constraintdef(oid) LIKE '%provider_disconnected%' AND pg_get_constraintdef(oid) LIKE '%password_reset%') AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='oidc_login_states' AND column_name IN ('spent_at', 'opened_session_id')) = 2",
   },
+  {
+    migration: '059_clerk_threads_rekey.sql',
+    // Data canary: a thread keyed by the subject an account stored means 059 never ran; one no account names never stops boot.
+    probe:
+      'SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM composer_threads t JOIN users u ON t.user_key = u.clerk_user_id)',
+  },
 ];
 
 /**

@@ -123,15 +123,6 @@ describe("ReverifyDialog: confirming it's you in place", () => {
     }
   });
 
-  it("tells a Clerk sign-in, which confirms only by signing in afresh, to sign out and sign in again", async () => {
-    clearLocalSession();
-    render(deleting());
-    const dialog = screen.getByRole("dialog");
-    expect(await within(dialog).findByText(`${CANT_CONFIRM} Sign out, sign in again, and try within 10 minutes.`)).toBeInTheDocument();
-    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
-    expect(within(dialog).queryByRole("button", { name: "Email me a code" })).not.toBeInTheDocument();
-  });
-
   it("says a refused password might be the pause, which refuses the right one too", async () => {
     signsInWith(true, [], []);
     vi.mocked(api.reverifyPassword).mockRejectedValueOnce(

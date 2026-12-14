@@ -182,7 +182,6 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.LOCAL_AUTH_ENABLED = 'true';
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
@@ -297,7 +296,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect((await app.get(DbosRuntime).workflowStates([scoped])).size).toBe(0);
   });
 
-  it('3: refuses while the person is the last owner of an org with other members, owns connections its environments use, or signs in through Clerk, naming every blocker and changing nothing', async () => {
+  it('3: refuses while the person is the last owner of an org with other members or owns connections its environments use, naming every blocker and changing nothing, and never because Clerk made the account', async () => {
     const p = await person('blocked');
     const org = await teamOrg(p, 'Owned by blocked');
     await addMember(db, org, witness.id, 'member');
@@ -320,7 +319,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
       .expect(409);
 
     const codes = (refused.body.blockers as Array<{ code: string }>).map((b) => b.code).sort();
-    expect(codes).toEqual(['clerk_account', 'last_owner', 'stranded_connections']);
+    expect(codes).toEqual(['last_owner', 'stranded_connections']);
     expect((preview.body.blockers as Array<{ code: string }>).map((b) => b.code).sort()).toEqual(codes);
     const { rows } = await db.query(
       `SELECT u.deleted_at, (SELECT count(*)::int FROM org_members WHERE user_id = u.id) AS memberships

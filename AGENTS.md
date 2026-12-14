@@ -72,7 +72,11 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in
   the database and its check constraints.
 - The `method` a `user.provisioned` event records (`password`, `oidc`, `google`, `github`) — in
-  `domain_events.payload` of every account's first event.
+  `domain_events.payload` of every account's first event — and the `user.adopted` event type, which
+  nothing writes now but older instances' `domain_events` still hold.
+- The `users.clerk_user_id` column and its `ix_users_clerk_user_id` index — the subject Clerk or the
+  retired token sign-in stored, which `sarati-link-sso`, account deletion and migration 059 read — and
+  the `…@users.clerk.local` placeholder addresses Clerk-made accounts hold, which the boot notice counts.
 - The `email_challenges.purpose` values (`sign_up`, `password_reset`, `email_change`) — in the
   database and its check constraint — and the HKDF info `sarati:email-code`, which keys every code
   stored there; renaming it fails every code already sent.

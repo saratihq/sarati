@@ -1,5 +1,5 @@
 import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
-import { apiBaseUrl, clerkEnabled } from "@/lib/config";
+import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
@@ -32,39 +32,12 @@ export function setActiveOrgId(id: string | null): void {
   activeOrgId = id;
 }
 
-// Structural type for the ClerkProvider-managed window global.
-type ClerkGlobal = {
-  loaded?: boolean;
-  session?: { getToken(): Promise<string | null> } | null;
-  signOut?: () => Promise<void>;
-};
-
-// ClerkJS hydrates after the first render — reading the session before it loads makes a
-// signed-in cold navigation look signed-out, so wait (bounded) for `loaded`.
-async function clerkWhenLoaded(): Promise<ClerkGlobal | null> {
-  const deadline = Date.now() + 5_000;
-  for (;;) {
-    const clerk = (window as { Clerk?: ClerkGlobal }).Clerk;
-    if (clerk?.loaded) return clerk;
-    if (Date.now() > deadline) return clerk ?? null;
-    await new Promise((r) => setTimeout(r, 50));
-  }
-}
-
-/** The bearer token for this request: the local session (password or single sign-on), else a fresh Clerk JWT. */
+/** The bearer token for this request: this browser's session, renewed when it is about to lapse, or null when signed out. */
 export async function getAuthToken(): Promise<string | null> {
   if (typeof window === "undefined") return null;
   const local = readLocalSession();
-  if (local) return dueForRefresh() ? renewedOr(local) : local;
-  // Without a key ClerkJS never loads, so waiting for it would stall every call for the full timeout.
-  if (!clerkEnabled) return null;
-  const clerk = await clerkWhenLoaded();
-  if (!clerk?.session) return null;
-  try {
-    return await clerk.session.getToken();
-  } catch {
-    return null;
-  }
+  if (!local) return null;
+  return dueForRefresh() ? renewedOr(local) : local;
 }
 
 // Renewed ahead of its lapse: until the service can answer, the token still in hand is used.
@@ -115,23 +88,18 @@ async function endThisSession(token: string): Promise<void> {
   throw new ApiError(SIGN_OUT_UNCONFIRMED, res.status, errorCodeOf(body), body);
 }
 
-/** End the session — the local one if there is one, else Clerk's; rejects, keeping it, when the service did not confirm it ended. */
+/** End this browser's session and go to sign-in; rejects, keeping it, when the service did not confirm it ended. */
 export async function signOut(): Promise<void> {
   if (typeof window === "undefined") return;
   const local = readLocalSession();
-  if (local) {
-    const viaSso = localSessionMethod() === "oidc";
-    await endThisSession(local);
-    forgetThisAccount();
-    window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
-    return;
-  }
-  const clerk = clerkEnabled ? await clerkWhenLoaded() : null;
-  if (!clerk?.signOut) {
+  if (!local) {
     window.location.assign("/login");
     return;
   }
-  await clerk.signOut();
+  const viaSso = localSessionMethod() === "oidc";
+  await endThisSession(local);
+  forgetThisAccount();
+  window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
 }
 
 // Human-readable message out of any backend/proxy error shape: `detail` string or array, `message`, `error`.
@@ -179,11 +147,11 @@ const retryAfterIn = (res: Response): number | undefined => {
  * A 401 answers "this request was not authenticated" — which is not the same as "your session is
  * dead". Signing the user out is destructive and unrecoverable-in-place, so it is reserved for the
  * codes that actually say the stored credential will never work again. A 401 we caused (no token
- * attached) or the server caused (provisioning race, misconfiguration) must leave the session alone:
- * clearing it would destroy a working credential, and /login could not sign them back in anyway.
+ * attached) or the server caused (a misconfiguration) must leave the session alone: clearing it
+ * would destroy a working credential, and /login could not sign them back in anyway.
  *
  * When the credential IS dead the session is dropped BEFORE the redirect, or /login re-authenticates
- * with the dead token and bounces straight back; Clerk's own state decides that for the Clerk path.
+ * with the dead token and bounces straight back.
  */
 function handleUnauthorized(code: string | undefined): void {
   // `no_credentials` with a session in hand means we failed to attach it — our bug, not their
@@ -326,7 +294,7 @@ export async function authMe(): Promise<MeResponse> {
 
 /** Why the account cannot be deleted yet. */
 export interface DeletionBlocker {
-  code: "last_owner" | "stranded_connections" | "clerk_account" | "last_account";
+  code: "last_owner" | "stranded_connections" | "last_account";
   org_id: string | null;
   org_name: string | null;
   message: string;

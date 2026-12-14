@@ -15,7 +15,6 @@ describe('sign-in links to the terms and privacy policy (e2e, isolated DB)', () 
     process.env.DATABASE_URL = await createE2eDatabase(ADMIN_URL);
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DBOS_ENABLED = 'false';
     process.env.SECRET_KEY = 'a-test-secret-key-for-local-sessions';
     process.env.TERMS_URL = 'https://example.com/legal/terms';

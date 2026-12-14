@@ -11,7 +11,7 @@ export function sessionEnded(): DomainError {
   return new DomainError('Your session has ended — sign in again.', 401, { code: 'session_ended' });
 }
 
-/** The caller as a session; refused for an API key, or a Clerk or mock caller no session row backs. */
+/** The caller as a session; refused for an API key, or a MOCK_AUTH caller no session row backs. */
 export function sessionPrincipal(req: Request): SessionPrincipal {
   const principal = requirePrincipal(req);
   if (principal.kind !== 'user' || principal.sessionId === null) {

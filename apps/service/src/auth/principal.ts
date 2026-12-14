@@ -11,7 +11,7 @@ type PrincipalBase = {
   activeOrgRole: OrgRole | null;
 };
 
-/** A signed-in human — full authority; `signedInAt` is when they signed in or re-verified, null when nothing says; `sessionId` is their session's row, null for a Clerk or mock caller. */
+/** A signed-in human — full authority; `signedInAt` is when they signed in or re-verified, null when nothing says; `sessionId` is their session's row, null under MOCK_AUTH. */
 export type UserPrincipal = PrincipalBase & {
   kind: 'user';
   signedInAt: Date | null;

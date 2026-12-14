@@ -8,7 +8,6 @@ import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { PasswordReset } from "@/components/PasswordReset";
 import { Button } from "@/components/ui/button";
 import { SaratiLoader } from "@/components/SaratiLogo";
-import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
 import { safeReturnTo } from "@/lib/returnTo";
 import { placeList, providerList } from "@/lib/signInProviders";
@@ -72,11 +71,8 @@ function SwitchLink({ lead, href, label }: { lead: string; href: string; label: 
 const queryParam = (name: string) =>
   typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get(name);
 
-/**
- * Picks the sign-in surface: Google, GitHub, single sign-on and email + password as the service offers them,
- * otherwise `children` — today's Clerk flow, untouched.
- */
-export default function LocalAuthGate({ variant, children }: { variant: LocalAuthVariant; children: ReactNode }) {
+/** Picks the sign-in surface: Google, GitHub, single sign-on and email + password as the service offers them. */
+export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }) {
   const { status, error, retry } = useLocalAuthStatus();
   const router = useRouter();
   const password = status?.enabled === true;
@@ -93,10 +89,7 @@ export default function LocalAuthGate({ variant, children }: { variant: LocalAut
     if (variant !== "reset" && local && readLocalSession()) router.replace(safeReturnTo());
   }, [local, router, variant]);
 
-  // Not local: a Clerk build shows its own screens for all three cases, including while the answer is
-  // still in flight — waiting would put a loader in front of a flow that has none today.
   if (!local || !status) {
-    if (clerkEnabled) return <>{children}</>;
     if (!status && !error) {
       return (
         <div className="min-h-screen flex flex-col items-center justify-center gap-4" style={{ background: "var(--orchestr-surface)" }}>

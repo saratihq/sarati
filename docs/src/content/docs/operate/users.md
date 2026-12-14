@@ -324,12 +324,30 @@ the provider, keeps what it holds but no longer signs in through it, and, with n
 gives up its address — which the old account, when it has no password of its own, takes at that
 sign-in.
 
-### Switching from Clerk
+<div id="switching-from-clerk"></div>
 
-Clerk and your own provider cannot both be set, and an email never connects an account, so each
-person's Clerk account is connected to their subject at the new provider by an operator. Do it while
-Clerk is still on, naming the new issuer for each command, so everyone's first sign-in through the
-provider already lands in their account:
+### Upgrading from Clerk
+
+Clerk is removed in [v0.2.31](/operate/upgrades/#clerk-is-removed): Sarati signs everyone in itself,
+and everyone Clerk signed in is signed out. An account Clerk made has no password and nothing else to
+sign in with until it gets one; the boot log counts those accounts and says how each gets in:
+
+- **With email set up,** its owner uses **Forgot password?** on the sign-in screen: a code emailed
+  to the account's address sets its first password — see [Resetting a password](#resetting-a-password).
+- **Without email,** an owner sets one from the server with
+  [`sarati-set-password`](#setting-a-password-from-the-server) and the account's address.
+- **An account at a `…@users.clerk.local` address** — what Clerk sign-in stored when Clerk didn't
+  share the person's own — receives no mail, so even with email set up it takes
+  `sarati-set-password` with that address, which then stays its sign-in address.
+
+Both need email and password on, which it is unless `LOCAL_AUTH_ENABLED=false` or the three
+`OIDC_*` values are set. Signed in, **Settings → Security** connects Google or GitHub beside the
+password.
+
+With single sign-on, connect each account Clerk made to the person's subject at your provider
+instead, so their first sign-in through it lands in their account. Do it before upgrading, on
+v0.2.30 with Clerk still on and the new issuer named for each command as below, or after upgrading,
+once the three `OIDC_*` values are set, without the `-e OIDC_ISSUER=…`:
 
 1. List the accounts, then connect each to the person's subject at the new provider — its admin
    console shows it — from a file of `email,sub` lines:
@@ -341,9 +359,8 @@ provider already lands in their account:
    done < subjects.csv
    ```
 
-2. Remove `CLERK_ISSUER` and `CLERK_SECRET_KEY`, set the three `OIDC_*` values, and run
-   `docker compose up -d`. Clerk sessions stop working, and the boot log counts any account still
-   not connected.
+2. Remove the `CLERK_*` values, set the three `OIDC_*` values, and run `docker compose up -d`. The
+   boot log counts any account still not connected.
 
 Someone not connected yet who signs in with an email their Clerk account holds, confirmed by the
 provider, is refused until it is connected; otherwise they get a new account, which `--move` sets
@@ -353,7 +370,7 @@ right.
 
 Accounts are connected per issuer, so a new `OIDC_ISSUER` — another provider, or the same one at a
 new address — connects nobody, and every single sign-on session from the old one stops working.
-Connect everyone at the new issuer first, as for Clerk above:
+Connect everyone at the new issuer first, as in [Upgrading from Clerk](#upgrading-from-clerk):
 `docker compose exec -e OIDC_ISSUER=<the new issuer> sarati sarati-link-sso --list` shows each
 account with the subject it has at the old one. For the same provider at a new address, whose
 subjects stayed the same, connect each account to that subject; for another provider, to the
@@ -531,7 +548,6 @@ Deleting is refused, naming each reason and changing nothing, while the account:
   first;
 - owns connections a workspace's environments use — they remove them, or an owner or admin
   reconnects or reassigns those slots;
-- signs in through Clerk;
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,

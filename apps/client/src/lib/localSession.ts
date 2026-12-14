@@ -1,6 +1,6 @@
 import { dropConnectOffer } from "@/lib/signInProviders";
 
-// The local session's access token (password or single sign-on), a cookie so the middleware can gate routes; it lives as long as the session, the token inside renewing itself.
+// The session's access token, a cookie so src/proxy.ts can gate routes; it lives as long as the session, the token inside renewing itself.
 export const LOCAL_SESSION_COOKIE = "orchestr_local_session";
 
 /** The stored local session token, or null when this instance signs in another way. */

@@ -1,7 +1,5 @@
 /** The pluggable-auth seam: each verifier turns a bearer token into an identity claim, tried in order. */
 export interface VerifiedIdentity {
-  /** Clerk's `sub` → users.clerk_user_id. */
-  clerkUserId?: string;
   /** A pre-resolved local user id (e.g. an API key already identifies its owner). */
   userId?: string;
   /** Set only by the API-key verifier — its presence marks the caller as a key, not a session. */
