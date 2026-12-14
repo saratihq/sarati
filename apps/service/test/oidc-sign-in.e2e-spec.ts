@@ -1216,6 +1216,106 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       ]);
     }, 60_000);
 
+    /** An invite the owner sends `email` from a new workspace, revoked unless `keep`, expired too with `expire`: the workspace and the invite's token. */
+    async function sentTo(
+      email: string,
+      { keep = false, expire = false }: { keep?: boolean; expire?: boolean } = {},
+    ): Promise<{ org: string; token: string }> {
+      const owner = await sessionFor(db, ownerId, SSO_SECRET_KEY, {
+        via: { method: 'oidc', idp: idp.issuer },
+      });
+      const as = (path: string) => from(app).post(path).set('Authorization', `Bearer ${owner}`);
+      const org = (
+        await as('/api/orgs')
+          .send({ name: `Team ${randomBytes(3).toString('hex')}` })
+          .expect(201)
+      ).body.id as string;
+      const made = await as(`/api/orgs/${org}/invites`).send({ email, role: 'member' }).expect(201);
+      if (expire)
+        await db.query(`UPDATE org_invites SET expires_at = now() - interval '1 second' WHERE id = $1`, [
+          made.body.id,
+        ]);
+      if (!keep && !expire) {
+        await from(app)
+          .delete(`/api/orgs/${org}/invites/${made.body.id as string}`)
+          .set('Authorization', `Bearer ${owner}`)
+          .expect(200);
+      }
+      return { org, token: made.body.token as string };
+    }
+
+    /** For each workspace, whether one of its events names `email` or an invite there is sent to it. */
+    async function naming(email: string, orgs: string[]): Promise<boolean[]> {
+      const { rows } = await db.query<{ org: string }>(
+        `SELECT org_id::text AS org FROM domain_events WHERE org_id = ANY($1::uuid[]) AND lower(payload ->> 'email') = $2
+         UNION SELECT org_id::text FROM org_invites WHERE org_id = ANY($1::uuid[]) AND lower(email) = $2`,
+        [orgs, email],
+      );
+      return orgs.map((org) => rows.some((row) => row.org === org));
+    }
+
+    async function deleteAndFinish(userId: string): Promise<void> {
+      await app.get(AccountDeletionService).mark(userId);
+      expect(await app.get(AccountDeletionService).finish(userId)).toBe(true);
+    }
+
+    it('takes an address --move took from an account out only of the records made before the move, with the invite it accepted there and that invite’s events; the account that signs in and takes it keeps every record made since', async () => {
+      const subject = `sub-moved-${randomBytes(4).toString('hex')}`;
+      const address = `${subject}@example.com`;
+      const legacy = await account(`${subject}@oidc.local`, subject);
+      idp.setAccounts({ ...ACCOUNTS, [subject]: { email: address, email_verified: true } });
+      try {
+        const first = await signIn(subject);
+        const mistaken = first.body.user.id as string;
+        const joined = await sentTo(address, { keep: true });
+        await from(app)
+          .post(`/api/orgs/invites/${joined.token}/accept`)
+          .set('Authorization', `Bearer ${first.body.token as string}`)
+          .expect(200);
+        const before = await sentTo(address, { expire: true });
+        expect((await run([`${subject}@oidc.local`, '--move'])).code).toBe(0);
+        expect((await signIn(subject)).body.user).toMatchObject({ id: legacy, email: address });
+        const since = await sentTo(address);
+
+        await deleteAndFinish(mistaken);
+        expect(await naming(address, [joined.org, before.org, since.org])).toEqual([false, false, true]);
+      } finally {
+        idp.setAccounts(ACCOUNTS);
+      }
+    }, 60_000);
+
+    it('takes an address single sign-on moved an account from and back to, which --move then took, out of the records of both its stints and the time between, and of none made once another account confirmed it', async () => {
+      const subject = `sub-stints-${randomBytes(4).toString('hex')}`;
+      const address = `${subject}@example.com`;
+      const legacy = await account(`${subject}@oidc.local`, subject);
+      const claiming = (email: string) =>
+        idp.setAccounts({ ...ACCOUNTS, [subject]: { email, email_verified: true } });
+      try {
+        claiming(address);
+        const moved = (await signIn(subject)).body.user.id as string;
+        const first = await sentTo(address);
+        claiming(`${subject}.between@example.com`);
+        expect((await signIn(subject)).body.user.id).toBe(moved);
+        const between = await sentTo(address);
+        claiming(address);
+        expect((await signIn(subject)).body.user).toMatchObject({ id: moved, email: address });
+        const second = await sentTo(address);
+        expect((await run([`${subject}@oidc.local`, '--move'])).code).toBe(0);
+        expect((await signIn(subject)).body.user).toMatchObject({ id: legacy, email: address });
+        const since = await sentTo(address);
+
+        await deleteAndFinish(moved);
+        expect(await naming(address, [first.org, between.org, second.org, since.org])).toEqual([
+          false,
+          false,
+          false,
+          true,
+        ]);
+      } finally {
+        idp.setAccounts(ACCOUNTS);
+      }
+    }, 60_000);
+
     it('takes the account that holds an address over one using it unconfirmed in other letter case, and an account by its id', async () => {
       const suffix = randomBytes(6).toString('hex');
       const loose = await account(

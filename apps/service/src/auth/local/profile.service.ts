@@ -3,7 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
-import { ACCOUNT_DELETED, liveAccountSql, withFormerEmail } from '../../accounts/deleted-user';
+import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
+import { recordLeaving } from '../../accounts/held-addresses';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { UserEntity } from '../../database/entities/user.entity';
@@ -34,7 +35,6 @@ import { AdmissionService } from './admission.service';
 interface HeldAccount {
   email: string;
   email_verified: boolean;
-  former_emails: string[] | null;
 }
 
 const accountDeleted = (): DomainError => new DomainError(ACCOUNT_DELETED, 401, { code: 'account_deleted' });
@@ -119,7 +119,7 @@ export class ProfileService {
     return pendingOf(send);
   }
 
-  /** Move the caller's live account to the address its code proves, unless another account holds it meanwhile, ending every reset and other change code it has waiting; the old address, if it was confirmed, keeps a place in `former_emails` until a deletion scrubs it, and is told where the account went. */
+  /** Move the caller's live account to the address its code proves, unless another account holds it meanwhile, ending every reset and other change code it has waiting; the old address, if it was confirmed, is kept as one it left (`recordLeaving`) and told where the account went. */
   async verifyChange(userId: string, challengeId: string, code: string): Promise<{ email: string }> {
     this.assertAvailable();
     await this.ownChallenge(userId, challengeId);
@@ -133,18 +133,11 @@ export class ProfileService {
       const { affected } = await em.update(
         UserEntity,
         { id: userId, deletedAt: IsNull() },
-        {
-          email: spent.email,
-          emailVerified: true,
-          formerEmails: withFormerEmail(account.former_emails, {
-            email: account.email,
-            confirmed: account.email_verified,
-          }),
-          updatedAt: now(),
-        },
+        { email: spent.email, emailVerified: true, updatedAt: now() },
       );
       if (!affected) throw accountDeleted();
       const sql = sqlOver(em);
+      await recordLeaving(sql, userId, { email: account.email, confirmed: account.email_verified });
       await endWaitingCodes(sql, userId, ['password_reset', 'email_change']);
       await emitAccountEvent(sql, userId, 'user.email_changed', { source: 'change' });
       return { from: account, to: spent.email };
@@ -203,7 +196,7 @@ export class ProfileService {
 async function liveAccount(em: EntityManager, userId: string): Promise<HeldAccount> {
   const [account] = await rawQuery<HeldAccount>(
     em,
-    `SELECT u.email, u.email_verified, u.former_emails FROM users u
+    `SELECT u.email, u.email_verified FROM users u
       WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE`,
     [userId],
   );

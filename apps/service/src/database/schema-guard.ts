@@ -286,6 +286,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_held_at_mark'",
   },
+  {
+    migration: '062_held_addresses.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='held_addresses' AND column_name='succeeded'",
+  },
 ];
 
 /**

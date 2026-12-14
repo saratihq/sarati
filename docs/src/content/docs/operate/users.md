@@ -713,16 +713,59 @@ minute after, the service:
   shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));
-- takes these addresses out of every workspace's events, and deletes the invites it accepted and
-  those sent to one of them that expired: its last address, if it was confirmed when the deletion
-  began, each one it [changed from](#name-and-email) or single sign-on moved it from while it was
-  confirmed, and each one an invite it accepted was sent to. Its last address is not taken out
-  when it was not confirmed then — one it never confirmed, one it gave up to an account holding the
-  same mailbox under another spelling of its domain, or one
-  [`sarati-link-sso --move`](#connecting-accounts-from-the-server) released, the last two even if
-  confirmed until then — and neither is one only its single sign-on was linked at, since any of
-  these may be someone else's. Each is still taken out where an invite the account accepted was sent
-  to it;
+- takes each address it had out of the workspaces' records made while the address was its own, and
+  deletes the invites it accepted and those sent to one of its addresses in that time that expired.
+  An address is someone's while they hold it confirmed; a record made while nobody does goes with
+  whoever confirms it next or, until someone does, with whoever held it last, unless that one was
+  deleted before the record was made. So once another
+  account confirms an address this one [changed from](#name-and-email), single sign-on moved it
+  from, or [`sarati-link-sso --move`](#connecting-accounts-from-the-server) took from it, that
+  account's records of it stay — and deleting that account leaves this one's, unless this one left
+  it before the upgrade to v0.2.31 or while the instance ran v0.2.30 again, which kept no record of
+  when: a later holder's deletion can then take the address out of this one's records too, as
+  v0.2.30's did. Likewise, once that account leaves the address while the instance runs v0.2.30
+  again, and no account has held it here since, a deletion of this one begun on this version can
+  take the address out of that account's records too, finished here or there. Its last address
+  counts only if it was confirmed when the deletion began. An address it never confirmed is taken
+  out nowhere, nor one only its single sign-on was linked at, since either may be someone else's.
+  One it gave up to an account holding the same mailbox under another spelling of its domain was
+  never recorded as its own, as no earlier version kept who held the mailbox when. If this one was
+  made before the one that kept the mailbox took its address — when that one was made or, if later,
+  last changed its address — or at a time unknown, deleting this one takes the address out only of
+  the invites it accepted there, and the one that kept the mailbox takes the records made since it
+  took its address; the rest go only with that one's deletion, and only once every one that gave the
+  mailbox up as this one did is deleted before it. None of this holds if the one that kept the
+  mailbox took its address at a time unknown, or no later than this one was made: that one's
+  deletion then takes the records of this one's holding too, and this one's takes the address out of
+  the invites it accepted there and, if it accepted one, out of the records made before that
+  account, and every other one known to have held the address confirmed, was made — no account holds
+  an address before it exists. One of those already being deleted counts for none of this, as its
+  own deletion takes the address out of its records, unless v0.2.30 marked or finished it after
+  going back, as below; if one of the others has no recorded creation time, the address is taken out
+  of none of those records, as any of them may be that account's. All of this is for a deletion
+  begun and finished on this version; one finished on v0.2.30 after going back takes what that
+  version takes, as [Going back](/operate/upgrades/#going-back) says. A deletion begun on v0.2.30
+  after going back reads none of the addresses the account left here, whose record that version's
+  mark replaced: finished here, it takes out its last address, confirmed or not, each one its single
+  sign-on was linked at and each one an invite it accepted was sent to, as that version did, but,
+  beyond the invites it accepted and their events, which go whenever they were sent, each only out
+  of the records made before the first other account known to hold it confirmed, or to have left it
+  here, was made, one already being deleted aside, and out of none if one of those has no recorded
+  creation time. So, begun there, the deletion of one that kept a mailbox takes the address out only
+  of records made before the first account that gave the mailbox up as above was made, and none made
+  since it took it, while one of those is not deleted; and that of one that gave the mailbox up
+  takes it out, beyond the invites it accepted there, only of records made before the one that kept
+  it was made. Coming back, a deletion v0.2.30 finished, begun there or here, is finished again here
+  if the account left an address here, taking nothing more out. Either way, until it is finished
+  here, the record that this one left an address here keeps the records of its holding that its
+  deletion leaves naming that address out of what the deletion, begun on this version, of an
+  account that took the address after this one, and holds it or left it here, takes; once it is
+  finished, that record is gone, so such a deletion finishing after it can take the address out of
+  them, and out of the records of an account that left the address unseen before this one, as
+  v0.2.30's did.
+  An invite belongs to the account that accepted it: deleting that account deletes the invite and
+  takes the address out of its events, whenever it was sent, and deleting the account that held the
+  address when it was sent leaves both;
 - keeps a record of each invite it emailed, naming no address, so the
   [daily invite emails](/operate/configuration/#email) it shared with the accounts its invites signed
   up are not given back.

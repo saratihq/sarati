@@ -9,6 +9,7 @@ import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { deletionFinished, markDeletion, OWN_ROWS } from '../src/accounts/account-deletion.sql';
+import { recordLeaving } from '../src/accounts/held-addresses';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { sqlOverClient } from '../src/database/sql-port';
 import { DbosRuntime } from '../src/dbos/dbos-runtime';
@@ -686,6 +687,573 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
 
     expect(await finished(p.id)).toBe(true);
     expect(await columnsHolding(p.email)).toEqual([]);
+  });
+
+  /** An invite `owner` sent `email` from a new workspace, revoked: the workspace. */
+  async function revokedIn(owner: Account, email: string): Promise<string> {
+    const org = await teamOrg(owner, `Revoked ${randomUUID().slice(0, 8)}`);
+    const sent = await as(owner, http().post(`/api/orgs/${org}/invites`))
+      .send({ email, role: 'member' })
+      .expect(201);
+    await as(owner, http().delete(`/api/orgs/${org}/invites/${sent.body.id as string}`)).expect(200);
+    return org;
+  }
+
+  /** The address each event of `org` names, in its order. */
+  async function eventEmails(org: string): Promise<Array<string | null>> {
+    const { rows } = await db.query<{ email: string | null }>(
+      `SELECT payload ->> 'email' AS email FROM domain_events
+        WHERE org_id = $1 AND type IN ('org.member_invited', 'org.invite_revoked') ORDER BY type`,
+      [org],
+    );
+    return rows.map((row) => row.email);
+  }
+
+  it('1h: a mark an earlier version made of an account using an address another account holds confirmed takes that address out only of the records made before the holder was made, none of the holder’s', async () => {
+    const holder = await person('legacy-holder');
+    const holders = await revokedIn(witness, holder.email);
+    const edge = await teamOrg(witness, 'Recorded as the holder was made');
+    await db.query(
+      `WITH made AS (UPDATE users SET created_at = date_trunc('milliseconds', created_at) WHERE id = $3 RETURNING created_at)
+       INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+       SELECT gen_random_uuid(), $1, $2, t.type, 'org_invite', gen_random_uuid()::text,
+              json_build_object('email', $4::text, 'role', 'member'), made.created_at - t.ago
+         FROM made, (VALUES ('org.member_invited', interval '1 millisecond'), ('org.invite_revoked', interval '0')) AS t(type, ago)`,
+      [edge, witness.id, holder.id, holder.email],
+    );
+    const p = await person('legacy-planted');
+    await db.query(`UPDATE users SET email = $2, email_verified = false WHERE id = $1`, [p.id, holder.email]);
+
+    const marker = new Client({ connectionString: databaseUrl });
+    await marker.connect();
+    try {
+      await marker.query('BEGIN');
+      expect((await markDeletion(sqlOverClient(marker), p.id)).blockers).toEqual([]);
+      await marker.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [p.id]);
+      await marker.query('COMMIT');
+    } finally {
+      await marker.end();
+    }
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    expect(await eventEmails(holders)).toEqual([holder.email, holder.email]);
+    expect(await eventEmails(edge)).toEqual([holder.email, null]);
+  });
+
+  it('1l: a mark an earlier version made of an account using an address another account was marked holding, which cleared when that account was made, takes it out of that account’s records too, as that account’s own finish does', async () => {
+    const holder = await person('marked-holder');
+    const holders = await revokedIn(witness, holder.email);
+    const p = await person('legacy-planted-marked');
+    await db.query(`UPDATE users SET email = $2, email_verified = false WHERE id = $1`, [p.id, holder.email]);
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    const marker = new Client({ connectionString: databaseUrl });
+    await marker.connect();
+    try {
+      await deletion().mark(holder.id);
+      await marker.query('BEGIN');
+      expect((await markDeletion(sqlOverClient(marker), p.id)).blockers).toEqual([]);
+      await marker.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [p.id]);
+      await marker.query('COMMIT');
+
+      expect(await deletion().finish(p.id)).toBe(true);
+      expect(await eventEmails(holders)).toEqual([null, null]);
+      expect(await deletion().finish(holder.id)).toBe(true);
+      expect(await finished(holder.id)).toBe(true);
+    } finally {
+      sweep.mockRestore();
+      await marker.end();
+    }
+  });
+
+  it('1m: a mark an earlier version made of an account using an address a live account holds confirmed, made at a time unknown, takes that address out of none of the records, as any of them may be that account’s', async () => {
+    const holder = await person('undated-holder');
+    const holders = await revokedIn(witness, holder.email);
+    await db.query(`UPDATE users SET created_at = NULL WHERE id = $1`, [holder.id]);
+    const p = await person('legacy-planted-undated');
+    await db.query(`UPDATE users SET email = $2, email_verified = false WHERE id = $1`, [p.id, holder.email]);
+
+    const marker = new Client({ connectionString: databaseUrl });
+    await marker.connect();
+    try {
+      await marker.query('BEGIN');
+      expect((await markDeletion(sqlOverClient(marker), p.id)).blockers).toEqual([]);
+      await marker.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [p.id]);
+      await marker.query('COMMIT');
+    } finally {
+      await marker.end();
+    }
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    expect(
+      (await db.query(`SELECT deleted_at, email_verified, created_at FROM users WHERE id = $1`, [holder.id]))
+        .rows,
+    ).toEqual([{ deleted_at: null, email_verified: true, created_at: null }]);
+    expect(await eventEmails(holders)).toEqual([holder.email, holder.email]);
+  });
+
+  it('1n: a mark an earlier version made of an account using an address a live account left since, made at a time unknown, takes that address out of none of the records, as any of them may be that account’s', async () => {
+    const holder = await person('undated-leaver');
+    const holders = await revokedIn(witness, holder.email);
+    await db.query(`UPDATE users SET created_at = NULL WHERE id = $1`, [holder.id]);
+    await recordLeaving(sqlOverClient(db), holder.id, { email: holder.email, confirmed: true });
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [holder.id, `moved-${holder.email}`]);
+    const p = await person('legacy-planted-undated-leaver');
+    await db.query(`UPDATE users SET email = $2, email_verified = false WHERE id = $1`, [p.id, holder.email]);
+
+    const marker = new Client({ connectionString: databaseUrl });
+    await marker.connect();
+    try {
+      await marker.query('BEGIN');
+      expect((await markDeletion(sqlOverClient(marker), p.id)).blockers).toEqual([]);
+      await marker.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [p.id]);
+      await marker.query('COMMIT');
+    } finally {
+      await marker.end();
+    }
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    expect(
+      (await db.query(`SELECT deleted_at, created_at FROM users WHERE id = $1`, [holder.id])).rows,
+    ).toEqual([{ deleted_at: null, created_at: null }]);
+    expect(await eventEmails(holders)).toEqual([holder.email, holder.email]);
+  });
+
+  /** The address each `org.invite_revoked` event of `org` names, oldest first. */
+  async function revokedByAge(org: string): Promise<Array<string | null>> {
+    const { rows } = await db.query<{ email: string | null }>(
+      `SELECT payload ->> 'email' AS email FROM domain_events
+        WHERE org_id = $1 AND type = 'org.invite_revoked' ORDER BY created_at`,
+      [org],
+    );
+    return rows.map((row) => row.email);
+  }
+
+  /** Gives the account `id` the address `email`, as if it was made `ago` (an interval) with it. */
+  async function madeAgo(id: string, email: string, ago: string): Promise<void> {
+    await db.query(
+      `UPDATE users SET email = $2, created_at = date_trunc('milliseconds', now() - $3::interval) WHERE id = $1`,
+      [id, email, ago],
+    );
+  }
+
+  /** An invite to `email` the witness revoked in `team`, recorded `ago` (an interval). */
+  async function revokedAgo(team: string, email: string, ago: string): Promise<void> {
+    await db.query(
+      `INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+       VALUES (gen_random_uuid(), $1, $2, 'org.invite_revoked', 'org_invite', gen_random_uuid()::text,
+               json_build_object('email', $3::text, 'role', 'member'), now() - $4::interval)`,
+      [team, witness.id, email, ago],
+    );
+  }
+
+  /** Moves the account `who` off its address `ago` (an interval) as v0.2.30's single sign-on did: an issuer `user.email_changed` event naming no address, and no leaving kept. */
+  async function movedBySsoAgo(who: Account, ago: string): Promise<void> {
+    await db.query(
+      `WITH moved AS (UPDATE users SET email = $2 WHERE id = $1)
+       INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+       VALUES (gen_random_uuid(), $3, $1, 'user.email_changed', 'user', $1::text,
+               json_build_object('issuer', 'https://idp.e2e.local'),
+               date_trunc('milliseconds', now() - $4::interval))`,
+      [who.id, `moved-${who.email}`, who.personalOrg, ago],
+    );
+  }
+
+  /** The 1 ms before the account `id` was made. */
+  async function beforeMade(id: string): Promise<Date> {
+    const { rows } = await db.query<{ at: Date }>(
+      `SELECT created_at - interval '1 millisecond' AS at FROM users WHERE id = $1`,
+      [id],
+    );
+    return rows[0]!.at;
+  }
+
+  /** Each `held_addresses` row of the accounts `named`, as [its account's name, held_from, held_until], by name and then held_until. */
+  async function spansOf(named: Record<string, string>): Promise<Array<[string, Date | null, Date]>> {
+    const { rows } = await db.query<{ user_id: string; held_from: Date | null; held_until: Date }>(
+      `SELECT user_id, held_from, held_until FROM held_addresses WHERE user_id = ANY($1::uuid[])`,
+      [Object.values(named)],
+    );
+    const name = new Map(Object.entries(named).map(([label, id]) => [id, label]));
+    return rows
+      .map((row): [string, Date | null, Date] => [name.get(row.user_id)!, row.held_from, row.held_until])
+      .sort(([a, , x], [b, , y]) => a.localeCompare(b) || x.getTime() - y.getTime());
+  }
+
+  /** One account confirmed at a mailbox's ASCII spelling an hour ago, another made half an hour ago at its Unicode spelling, records naming it the millisecond before and the millisecond the second was made and since, then a boot, where the first gives the mailbox up to the second. */
+  async function mailboxGivenUp(label: string) {
+    const yields = await person(`${label}-yields`);
+    const holds = await person(`${label}-holds`);
+    const local = `${label}-${randomUUID().slice(0, 8)}`;
+    const ascii = `${local}@xn--bcher-kva.example`;
+    const unicode = `${local}@bücher.example`;
+    const team = await teamOrg(witness, `Knew ${label} in both spellings`);
+    const recorded = (email: string, at: string) =>
+      db.query(
+        `INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+         SELECT gen_random_uuid(), $1, $2, 'org.invite_revoked', 'org_invite', gen_random_uuid()::text,
+                json_build_object('email', $3::text, 'role', 'member'), ${at}
+           FROM users h WHERE h.id = $4`,
+        [team, witness.id, email, holds.id],
+      );
+    await madeAgo(yields.id, ascii, '60 minutes');
+    await madeAgo(holds.id, unicode, '30 minutes');
+    await recorded(ascii, `h.created_at - interval '1 millisecond'`);
+    await recorded(ascii, 'h.created_at');
+    await recorded(unicode, `h.created_at + interval '10 minutes'`);
+    await app.close();
+    await boot();
+    expect(
+      (await db.query(`SELECT email, email_verified FROM users WHERE id = $1`, [yields.id])).rows,
+    ).toEqual([{ email: unicode, email_verified: false }]);
+    return { yields, holds, ascii, unicode, team };
+  }
+
+  it('1i: an account that gave up its mailbox at boot to one made after it, holding it in another spelling, takes none of the records naming it when deleted, and the holder deleted after it takes them all', async () => {
+    const { yields, holds, ascii, unicode, team } = await mailboxGivenUp('yields-first');
+
+    await deletion().mark(yields.id);
+    await deletion().finish(yields.id);
+    expect(await finished(yields.id)).toBe(true);
+    expect(await revokedByAge(team)).toEqual([ascii, ascii, unicode]);
+
+    await deletion().mark(holds.id);
+    await deletion().finish(holds.id);
+    expect(await revokedByAge(team)).toEqual([null, null, null]);
+  });
+
+  it('1o: deleting the account a mailbox was given up to at boot takes none of the records made before it was made, which the account that gave it up may have held, and deleting that account after it takes none either', async () => {
+    const { yields, holds, ascii, team } = await mailboxGivenUp('holds-first');
+
+    await deletion().mark(holds.id);
+    await deletion().finish(holds.id);
+    expect(await finished(holds.id)).toBe(true);
+    expect(await revokedByAge(team)).toEqual([ascii, null, null]);
+
+    await deletion().mark(yields.id);
+    await deletion().finish(yields.id);
+    expect(await finished(yields.id)).toBe(true);
+    expect(await revokedByAge(team)).toEqual([ascii, null, null]);
+  });
+
+  it('1p: an account made at a time unknown that gave up its mailbox at boot keeps an end that holds nothing the moment before the holder was made, and one that gave it up to a holder made at a time unknown keeps none', async () => {
+    const pairs: Array<{ yields: Account; holds: Account; unicode: string }> = [];
+    for (const undated of ['holds', 'yields'] as const) {
+      const local = `undated-${undated}-${randomUUID().slice(0, 8)}`;
+      const pair = {
+        yields: await person(`undated-${undated}-yields`),
+        holds: await person(`undated-${undated}-holds`),
+        unicode: `${local}@bücher.example`,
+      };
+      await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [
+        pair.yields.id,
+        `${local}@xn--bcher-kva.example`,
+      ]);
+      await db.query(
+        `UPDATE users SET email = $2, created_at = date_trunc('milliseconds', created_at) WHERE id = $1`,
+        [pair.holds.id, pair.unicode],
+      );
+      await db.query(`UPDATE users SET created_at = NULL WHERE id = $1`, [pair[undated].id]);
+      pairs.push(pair);
+    }
+    const yielders = pairs.map((pair) => pair.yields.id);
+    await app.close();
+    await boot();
+
+    expect(
+      (await db.query(`SELECT email_verified FROM users WHERE id = ANY($1::uuid[])`, [yielders])).rows,
+    ).toEqual([{ email_verified: false }, { email_verified: false }]);
+    const { rows } = await db.query<{ email: string; before_holder: boolean; empty: boolean }>(
+      `SELECT h.email, h.held_until = k.created_at - interval '1 millisecond' AS before_holder,
+              h.held_from IS NOT DISTINCT FROM h.held_until AS empty
+         FROM held_addresses h, users k WHERE h.user_id = ANY($1::uuid[]) AND k.id = $2`,
+      [yielders, pairs[1]!.holds.id],
+    );
+    expect(rows).toEqual([{ email: pairs[1]!.unicode, before_holder: true, empty: true }]);
+  });
+
+  /** Accounts confirmed at a mailbox's ASCII, soft-hyphened and Unicode spellings, made 90, 60 and 30 minutes ago, and a record naming each one's spelling 10 minutes after it was made; the Unicode one keeps the mailbox at the next boot. */
+  async function mailboxHeldThrice(label: string) {
+    const first = await person(`${label}-first`);
+    const second = await person(`${label}-second`);
+    const keeper = await person(`${label}-keeper`);
+    const local = `${label}-${randomUUID().slice(0, 8)}`;
+    const spelled = [`${local}@xn--bcher-kva.example`, `${local}@bü­cher.example`, `${local}@bücher.example`];
+    const team = await teamOrg(witness, `Knew ${label} in three spellings`);
+    for (const [i, who] of [first, second, keeper].entries()) {
+      await madeAgo(who.id, spelled[i]!, `${90 - 30 * i} minutes`);
+      await revokedAgo(team, spelled[i]!, `${80 - 30 * i} minutes`);
+    }
+    return { first, second, keeper, spelled, team };
+  }
+
+  it('1q: of three accounts holding one mailbox under three spellings at boot, each that gave it up takes none of the records naming it when deleted and keeps an end that holds nothing the moment before the one keeping it was made, which takes those made since while either remains and every one once both are gone', async () => {
+    const secondGoes = await mailboxHeldThrice('second-goes');
+    const firstGoes = await mailboxHeldThrice('first-goes');
+    await app.close();
+    await boot();
+    const spans = [];
+    for (const { first, second, keeper } of [secondGoes, firstGoes]) {
+      const kept = await beforeMade(keeper.id);
+      spans.push({
+        found: await spansOf({ first: first.id, second: second.id, keeper: keeper.id }),
+        expected: [
+          ['first', kept, kept],
+          ['second', kept, kept],
+        ],
+      });
+    }
+
+    const [ascii, hidden, unicode] = secondGoes.spelled;
+    await deletion().mark(secondGoes.second.id);
+    await deletion().finish(secondGoes.second.id);
+    expect(await revokedByAge(secondGoes.team)).toEqual([ascii, hidden, unicode]);
+    await deletion().mark(secondGoes.first.id);
+    await deletion().finish(secondGoes.first.id);
+    expect(await revokedByAge(secondGoes.team)).toEqual([ascii, hidden, unicode]);
+    await deletion().mark(secondGoes.keeper.id);
+    await deletion().finish(secondGoes.keeper.id);
+    expect(await revokedByAge(secondGoes.team)).toEqual([null, null, null]);
+
+    await deletion().mark(firstGoes.first.id);
+    await deletion().finish(firstGoes.first.id);
+    expect(await revokedByAge(firstGoes.team)).toEqual(firstGoes.spelled);
+    await deletion().mark(firstGoes.keeper.id);
+    await deletion().finish(firstGoes.keeper.id);
+    expect(await revokedByAge(firstGoes.team)).toEqual([...firstGoes.spelled.slice(0, 2), null]);
+    expect(spans.map((s) => s.found)).toEqual(spans.map((s) => s.expected));
+  });
+
+  it('1r: an account that gave up its mailbox at boot, to one holding it in a spelling no earlier version kept apart, takes when deleted none of the records naming it, those an earlier account that left its spelling without a record held among them', async () => {
+    const earlier = await person('held-it-earlier');
+    const yields = await person('yields-later');
+    const holds = await person('holds-it-now');
+    const local = `held-earlier-${randomUUID().slice(0, 8)}`;
+    const hidden = `${local}@ex\u00adample.example`;
+    const plain = `${local}@example.example`;
+    const team = await teamOrg(witness, 'Knew it before the account that gave it up');
+    await madeAgo(earlier.id, hidden, '120 minutes');
+    await revokedAgo(team, hidden, '110 minutes');
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [earlier.id, `moved-${earlier.email}`]);
+    await madeAgo(yields.id, hidden, '90 minutes');
+    await revokedAgo(team, hidden, '80 minutes');
+    await madeAgo(holds.id, plain, '30 minutes');
+    await revokedAgo(team, plain, '20 minutes');
+    await app.close();
+    await boot();
+
+    await deletion().mark(yields.id);
+    await deletion().finish(yields.id);
+
+    expect(await finished(yields.id)).toBe(true);
+    expect(await revokedByAge(team)).toEqual([hidden, hidden, plain]);
+    expect(
+      (await db.query(`SELECT deleted_at, email_verified FROM users WHERE id = $1`, [earlier.id])).rows,
+    ).toEqual([{ deleted_at: null, email_verified: true }]);
+  });
+
+  it('1s: of two accounts on a mailbox at boot, the one keeping it moved to it by single sign-on on an earlier version after it was made, deleting that one takes none of the records made before the move, and deleting the other none naming it, whichever of the two was made first', async () => {
+    const cases = [];
+    for (const [label, yieldsFirst, deleted] of [
+      ['yields-first', true, 'holds'],
+      ['holds-first', false, 'holds'],
+      ['yields-deleted', true, 'yields'],
+    ] as const) {
+      const yields = await person(`moved-to-${label}-yields`);
+      const holds = await person(`moved-to-${label}-holds`);
+      const local = `moved-to-${label}-${randomUUID().slice(0, 8)}`;
+      const ascii = `${local}@xn--bcher-kva.example`;
+      const unicode = `${local}@bücher.example`;
+      const team = await teamOrg(witness, `Knew ${label} before the move`);
+      await madeAgo(yields.id, ascii, yieldsFirst ? '60 minutes' : '50 minutes');
+      await madeAgo(holds.id, holds.email, yieldsFirst ? '50 minutes' : '60 minutes');
+      await revokedAgo(team, ascii, '55 minutes');
+      await revokedAgo(team, ascii, '40 minutes');
+      const { rows } = await db.query<{ at: Date }>(
+        `WITH moved AS (UPDATE users SET email = $2 WHERE id = $1)
+         INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+         VALUES (gen_random_uuid(), $3, $1, 'user.email_changed', 'user', $1::text,
+                 json_build_object('issuer', 'https://idp.e2e.local'),
+                 date_trunc('milliseconds', now() - interval '30 minutes'))
+         RETURNING created_at - interval '1 millisecond' AS at`,
+        [holds.id, unicode, holds.personalOrg],
+      );
+      await revokedAgo(team, unicode, '20 minutes');
+      const left = deleted === 'holds' ? [ascii, ascii, null] : [ascii, ascii, unicode];
+      cases.push({ yields, holds, deleted, team, left, spans: [['yields', rows[0]!.at, rows[0]!.at]] });
+    }
+    await app.close();
+    await boot();
+
+    for (const { yields, holds, deleted, team, left, spans } of cases) {
+      const found = await spansOf({ yields: yields.id });
+      const [goes, stays] = deleted === 'holds' ? [holds, yields] : [yields, holds];
+      await deletion().mark(goes.id);
+      await deletion().finish(goes.id);
+      expect(await revokedByAge(team)).toEqual(left);
+      expect((await db.query(`SELECT deleted_at FROM users WHERE id = $1`, [stays.id])).rows).toEqual([
+        { deleted_at: null },
+      ]);
+      expect(found).toEqual(spans);
+    }
+  });
+
+  it('1t: an account that gave up its mailbox at boot takes, when deleted, none of the records of the one that kept it once that one left it without a record', async () => {
+    const trio = await mailboxHeldThrice('kept-then-left');
+    const pair = await mailboxGivenUp('kept-then-left');
+    for (const keeper of [pair.holds, trio.keeper]) {
+      await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [keeper.id, `moved-${keeper.email}`]);
+    }
+
+    await deletion().mark(pair.yields.id);
+    await deletion().finish(pair.yields.id);
+    await deletion().mark(trio.second.id);
+    await deletion().finish(trio.second.id);
+
+    expect([await finished(pair.yields.id), await finished(trio.second.id)]).toEqual([true, true]);
+    expect([await revokedByAge(pair.team), await revokedByAge(trio.team)]).toEqual([
+      [pair.ascii, pair.ascii, pair.unicode],
+      trio.spelled,
+    ]);
+    expect(
+      (
+        await db.query(
+          `SELECT count(*)::int AS live FROM users WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND email_verified`,
+          [[pair.holds.id, trio.keeper.id]],
+        )
+      ).rows,
+    ).toEqual([{ live: 2 }]);
+  });
+
+  it('1u: an account that gave up its mailbox at boot takes, when deleted, none of the records of one that held the mailbox beside it in another spelling, or before it in its own, and left without a record, nor of the holder before that was made, whether or not its own making is known', async () => {
+    const cases: Array<{ yields: Account; others: Account[]; team: string; left: string[] }> = [];
+    for (const how of ['sso', 'move'] as const) {
+      const local = `beside-${how}-${randomUUID().slice(0, 8)}`;
+      const [ascii, hidden, unicode] = [
+        `${local}@xn--bcher-kva.example`,
+        `${local}@bü\u00adcher.example`,
+        `${local}@bücher.example`,
+      ];
+      const team = await teamOrg(witness, `Knew ${local}`);
+      const [yields, beside, holds] = [
+        await person(`beside-${how}-yields`),
+        await person(`beside-${how}-beside`),
+        await person(`beside-${how}-holds`),
+      ];
+      await madeAgo(yields.id, ascii, '120 minutes');
+      await revokedAgo(team, ascii, '110 minutes');
+      await madeAgo(beside.id, hidden, '90 minutes');
+      await revokedAgo(team, hidden, '80 minutes');
+      if (how === 'sso') await movedBySsoAgo(beside, '70 minutes');
+      else await db.query(`UPDATE users SET email_verified = false WHERE id = $1`, [beside.id]);
+      await madeAgo(holds.id, unicode, '30 minutes');
+      await revokedAgo(team, unicode, '20 minutes');
+      cases.push({ yields, others: [beside, holds], team, left: [ascii, hidden, unicode] });
+    }
+    const undated: string[] = [];
+    {
+      const local = `before-undated-${randomUUID().slice(0, 8)}`;
+      const [ascii, unicode] = [`${local}@xn--bcher-kva.example`, `${local}@bücher.example`];
+      const team = await teamOrg(witness, `Knew ${local}`);
+      const [earlier, yields, holds] = [
+        await person('before-undated-earlier'),
+        await person('before-undated-yields'),
+        await person('before-undated-holds'),
+      ];
+      await madeAgo(earlier.id, ascii, '120 minutes');
+      await revokedAgo(team, ascii, '110 minutes');
+      await movedBySsoAgo(earlier, '100 minutes');
+      await madeAgo(yields.id, ascii, '90 minutes');
+      await revokedAgo(team, ascii, '80 minutes');
+      await madeAgo(holds.id, unicode, '30 minutes');
+      await revokedAgo(team, unicode, '20 minutes');
+      undated.push(yields.id);
+      cases.push({ yields, others: [earlier, holds], team, left: [ascii, ascii, unicode] });
+    }
+    {
+      const local = `after-undated-${randomUUID().slice(0, 8)}`;
+      const [ascii, unicode] = [`${local}@xn--bcher-kva.example`, `${local}@bücher.example`];
+      const team = await teamOrg(witness, `Knew ${local}`);
+      const [holds, yields] = [await person('after-undated-holds'), await person('after-undated-yields')];
+      await revokedAgo(team, unicode, '40 minutes');
+      await madeAgo(holds.id, unicode, '30 minutes');
+      await revokedAgo(team, unicode, '20 minutes');
+      await madeAgo(yields.id, ascii, '10 minutes');
+      await revokedAgo(team, ascii, '5 minutes');
+      undated.push(yields.id);
+      cases.push({ yields, others: [holds], team, left: [unicode, unicode, ascii] });
+    }
+    await db.query(`UPDATE users SET created_at = NULL WHERE id = ANY($1::uuid[])`, [undated]);
+    await app.close();
+    await boot();
+
+    const found = [];
+    for (const { yields, others, team } of cases) {
+      await deletion().mark(yields.id);
+      await deletion().finish(yields.id);
+      const { rows } = await db.query<{ live: number }>(
+        `SELECT count(*)::int AS live FROM users WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL`,
+        [others.map((other) => other.id)],
+      );
+      found.push([await finished(yields.id), await revokedByAge(team), rows[0]!.live]);
+    }
+    expect(found).toEqual(cases.map(({ others, left }) => [true, left, others.length]));
+  });
+
+  it('1j: an address the person left before leavings were kept, known only by an invite they accepted, leaves the records made before the account holding it confirmed now was made, and none of that account’s', async () => {
+    const p = await person('left-unkept');
+    const team = await teamOrg(witness, 'Accepted before the move');
+    const sent = await as(witness, http().post(`/api/orgs/${team}/invites`))
+      .send({ email: p.email, role: 'member' })
+      .expect(201);
+    await as(p, http().post(`/api/orgs/invites/${sent.body.token as string}/accept`)).expect(200);
+    const theirs = await revokedIn(witness, p.email);
+    const moved = `moved-${p.email}`;
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [p.id, moved]);
+    const holder = await person('holds-it-now');
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [holder.id, p.email]);
+    const holders = await revokedIn(witness, p.email);
+
+    await as(p, http().post('/api/account/deletion')).send({ confirm_email: moved }).expect(202);
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    expect(await eventEmails(team)).toEqual([null]);
+    expect((await db.query(`SELECT 1 FROM org_invites WHERE id = $1`, [sent.body.id])).rows).toEqual([]);
+    expect(await eventEmails(theirs)).toEqual([null, null]);
+    expect(await eventEmails(holders)).toEqual([p.email, p.email]);
+  });
+
+  it('1k: an address the person left takes none of the records made since another account holds it, whichever spelling of its domain that account holds it under', async () => {
+    const p = await person('left-spelled');
+    const holder = await person('holds-spelled');
+    const local = `spelled-${randomUUID().slice(0, 8)}`;
+    const unicode = `${local}@bücher.example`;
+    const ascii = `${local}@xn--bcher-kva.example`;
+    const team = await teamOrg(witness, 'Recorded both spellings');
+    await db.query(
+      `INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+       VALUES (gen_random_uuid(), $1, $2, 'org.member_invited', 'org_invite', gen_random_uuid()::text,
+               json_build_object('email', $3::text, 'role', 'member'), now() - interval '1 second')`,
+      [team, witness.id, unicode],
+    );
+    await recordLeaving(sqlOverClient(db), p.id, { email: unicode, confirmed: true });
+    await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [holder.id, ascii]);
+    await db.query(
+      `INSERT INTO domain_events (id, org_id, actor_user_id, type, subject_type, subject_id, payload, created_at)
+       SELECT gen_random_uuid(), $1, $2, 'org.invite_revoked', 'org_invite', gen_random_uuid()::text,
+              json_build_object('email', $3::text, 'role', 'member'), h.held_until + interval '1 microsecond'
+         FROM held_addresses h WHERE h.user_id = $4`,
+      [team, witness.id, ascii, p.id],
+    );
+
+    await deletion().mark(p.id);
+    await deletion().finish(p.id);
+
+    expect(await finished(p.id)).toBe(true);
+    expect(await eventEmails(team)).toEqual([ascii, null]);
   });
 
   it("1c: of the records of workspaces deleted before, only those naming the person's address exactly go, never one naming an address that contains it", async () => {

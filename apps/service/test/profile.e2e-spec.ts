@@ -101,7 +101,12 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     restoreEnv();
   });
 
-  const call = (method: 'get' | 'post' | 'patch', path: string, token?: string, from = clientAddress()) => {
+  const call = (
+    method: 'get' | 'post' | 'patch' | 'delete',
+    path: string,
+    token?: string,
+    from = clientAddress(),
+  ) => {
     const req = request(app.getHttpServer())[method](path).set('X-Forwarded-For', from);
     return token ? req.set('Authorization', `Bearer ${token}`) : req;
   };
@@ -237,6 +242,79 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const done = await throughIdp(subject, { email, email_verified: true, name: 'Follow' });
       expect(done.body.user).toMatchObject({ id, email: email.toLowerCase() });
     };
+    /** An invite `owner` sends `email` from a new workspace of its own: the workspace, the invite and its token. */
+    const invited = async (owner: Account, email: string) => {
+      const org = await call('post', '/api/orgs', owner.session)
+        .send({ name: `Team ${randomBytes(3).toString('hex')}` })
+        .expect(201);
+      const id = org.body.id as string;
+      const res = await call('post', `/api/orgs/${id}/invites`, owner.session)
+        .send({ email, role: 'member' })
+        .expect(201);
+      return { org: id, invite: res.body.id as string, token: res.body.token as string };
+    };
+    /** A workspace whose only records of `email` are an invite `owner` sent it and then revoked. */
+    const revokedIn = async (owner: Account, email: string): Promise<string> => {
+      const { org, invite } = await invited(owner, email);
+      await call('delete', `/api/orgs/${org}/invites/${invite}`, owner.session).expect(200);
+      return org;
+    };
+    /** A workspace whose only records of `email` are an invite `owner` sent it, expired since, and its event. */
+    const expiredIn = async (owner: Account, email: string): Promise<string> => {
+      const { org, invite } = await invited(owner, email);
+      await db.query(`UPDATE org_invites SET expires_at = now() - interval '1 second' WHERE id = $1`, [
+        invite,
+      ]);
+      return org;
+    };
+    /** For each workspace, whether one of its events still names `email`. */
+    const eventsNaming = async (email: string, orgs: string[]): Promise<boolean[]> => {
+      const { rows } = await db.query<{ org: string }>(
+        `SELECT DISTINCT org_id::text AS org FROM domain_events
+          WHERE org_id = ANY($1::uuid[]) AND lower(payload ->> 'email') = $2`,
+        [orgs, email],
+      );
+      return orgs.map((org) => rows.some((row) => row.org === org));
+    };
+    /** For each workspace, whether one of its events still names `email` or an invite there is still sent to it. */
+    const naming = async (email: string, orgs: string[]): Promise<boolean[]> => {
+      const { rows } = await db.query<{ org: string }>(
+        `SELECT DISTINCT org_id::text AS org FROM org_invites WHERE org_id = ANY($1::uuid[]) AND lower(email) = $2`,
+        [orgs, email],
+      );
+      return (await eventsNaming(email, orgs)).map(
+        (named, i) => named || rows.some((row) => row.org === orgs[i]),
+      );
+    };
+    /** Deletes the account through its route, confirmed by the address it holds now, and waits for its finish. */
+    const deleted = async (who: { id: string; session: string }): Promise<void> => {
+      await call('post', '/api/account/deletion', who.session)
+        .send({ confirm_email: (await userRow(who.id)).email })
+        .expect(202);
+      expect(await app.get(AccountDeletionService).finish(who.id)).toBe(true);
+    };
+    /** The leavings `held_addresses` keeps for the account. */
+    const leavings = async (id: string): Promise<string[]> =>
+      (
+        await db.query<{ email: string }>(
+          `SELECT email FROM held_addresses WHERE user_id = $1 ORDER BY held_until`,
+          [id],
+        )
+      ).rows.map((row) => row.email);
+    /** Ana holds an address, changes away from it, and Bob confirms it: the workspaces recording it in Ana's time, between, and in Bob's. */
+    const handedOver = async (label: string) => {
+      const witness = await person(`${label}-witness`);
+      const ana = await person(`${label}-ana`);
+      const bob = await person(`${label}-bob`);
+      const address = ana.email;
+      const anas = [await revokedIn(witness, address), await expiredIn(witness, address)];
+      await changeTo(ana, unique(`${label}-ana-now`));
+      const between = [await revokedIn(witness, address)];
+      await changeTo(bob, address);
+      const bobs = [await revokedIn(witness, address), await expiredIn(witness, address)];
+      return { witness, ana, bob, address, anas, between, bobs };
+    };
+    type Handover = Awaited<ReturnType<typeof handedOver>>;
 
     it('edits the name by the rules a sign-up names one by, with no fresh confirmation, and refuses one that is empty or too long', async () => {
       const ada = await person('rename-ada');
@@ -565,6 +643,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         email_verified: false,
         former_emails: null,
       });
+      expect(await leavings(mo.id)).toEqual([]);
       expect(await changeEvents(mo.id)).toEqual([]);
     });
 
@@ -596,6 +675,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         email_verified: false,
         former_emails: [ned.email],
       });
+      expect(await leavings(ned.id)).toEqual([ned.email]);
     });
 
     it('refuses a name edit a deletion mark reached the account before, leaving the tombstone its deleted name', async () => {
@@ -818,6 +898,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         null,
         null,
       ]);
+      expect([await leavings(una.id), await leavings(otto)]).toEqual([[], []]);
 
       await call('post', '/api/account/deletion', una.session).send({ confirm_email: unaNow }).expect(202);
       await app.get(AccountDeletionService).mark(otto);
@@ -906,6 +987,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect(moved.body.user).toMatchObject({ id: otto, email: now });
       expect(await columnsHolding(db, old)).toEqual([
         'domain_events.payload',
+        'held_addresses.email',
         'org_invites.email',
         'user_identities.email_at_link',
         'users.former_emails',
@@ -918,6 +1000,387 @@ describe('profile: name and email (e2e, isolated DB)', () => {
 
       expect(await columnsHolding(db, old)).toEqual([]);
       expect(await columnsHolding(db, now)).toEqual([]);
+    });
+
+    it('takes an address an email change left out only of the records made while the account held it, and once another account confirms it, that account’s deletion takes the records made since the change', async () => {
+      const { ana, bob, address, anas, between, bobs } = await handedOver('held-left');
+
+      await deleted(ana);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([false, false, true, true, true]);
+      expect(await columnsHolding(db, address)).not.toContain('held_addresses.email');
+
+      await deleted(bob);
+      expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
+      expect(await columnsHolding(db, address)).toEqual([]);
+    });
+
+    it('leaves the records of a later holder whose deletion is begun but not finished, which its own finish then takes', async () => {
+      const { ana, bob, address, anas, between, bobs } = await handedOver('held-marked');
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        await deletion.mark(bob.id);
+        await deleted(ana);
+        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([
+          false,
+          false,
+          true,
+          true,
+          true,
+        ]);
+
+        expect(await deletion.finish(bob.id)).toBe(true);
+        expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('keeps that a later holder confirmed an address once its deletion finishes, so the earlier holder’s deletion finished after it leaves a record made since for whoever confirms the address next', async () => {
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      const sentAfterBob = async (
+        label: string,
+        order: (h: Handover, sent: () => Promise<void>) => Promise<void>,
+      ) => {
+        const h = await handedOver(label);
+        let sent = { org: '', token: '' };
+        await order(h, async () => {
+          sent = await invited(h.witness, h.address);
+        });
+        expect([
+          ...(await naming(h.address, [...h.anas, ...h.between, ...h.bobs])),
+          ...(await eventsNaming(h.address, [sent.org])),
+        ]).toEqual([false, false, false, false, false, true]);
+        const nora = await person(`${label}-nora`);
+        await changeTo(nora, h.address);
+        await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
+        expect(await eventsNaming(h.address, [sent.org])).toEqual([true]);
+        await deleted(nora);
+        expect(await naming(h.address, [sent.org])).toEqual([false]);
+      };
+      try {
+        await sentAfterBob('succeeded-live', async ({ ana, bob }, send) => {
+          await deleted(bob);
+          await send();
+          await deleted(ana);
+        });
+        await sentAfterBob('succeeded-left', async ({ ana, bob }, send) => {
+          await changeTo(bob, unique('succeeded-left-bob-now'));
+          await deleted(bob);
+          await send();
+          await deleted(ana);
+        });
+        await sentAfterBob('succeeded-marked', async ({ ana, bob }, send) => {
+          await deletion.mark(bob.id);
+          await send();
+          await deletion.mark(ana.id);
+          expect(await deletion.finish(bob.id)).toBe(true);
+          expect(await deletion.finish(ana.id)).toBe(true);
+        });
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('keeps that a later holder confirmed an address it left here once its deletion, which an earlier version marked, finishes, so the earlier holder’s deletion finished after it leaves that holding’s records and one made since for whoever confirms the address next', async () => {
+      const { witness, ana, bob, address, anas, between, bobs } = await handedOver('succeeded-legacy');
+      await changeTo(bob, unique('succeeded-legacy-bob-now'));
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        await deletion.mark(bob.id);
+        await db.query(`UPDATE users SET email_held_at_mark = NULL, former_emails = '{}' WHERE id = $1`, [
+          bob.id,
+        ]);
+        expect(await deletion.finish(bob.id)).toBe(true);
+        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([true, true, true, true, true]);
+        const sent = await invited(witness, address);
+
+        await deleted(ana);
+        expect([
+          ...(await naming(address, [...anas, ...between, ...bobs])),
+          ...(await eventsNaming(address, [sent.org])),
+        ]).toEqual([false, false, true, true, true, true]);
+        const nora = await person('succeeded-legacy-nora');
+        await changeTo(nora, address);
+        await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
+        expect(await eventsNaming(address, [sent.org])).toEqual([true]);
+        await deleted(nora);
+        expect(await naming(address, [sent.org])).toEqual([false]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('finishes a deletion an earlier version marked by taking its address out of every record made before the account that confirmed it since was made, and out of none of that account’s', async () => {
+      const witness = await person('legacy-next-witness');
+      const tee = await person('legacy-next-tee');
+      const address = tee.email;
+      const tees = await revokedIn(witness, address);
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        await deletion.mark(tee.id);
+        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+        const nora = await person('legacy-next-nora');
+        await changeTo(nora, address);
+        const noras = await revokedIn(witness, address);
+        await changeTo(nora, unique('legacy-next-nora-now'));
+        expect(await leavings(nora.id)).toEqual([nora.email, address]);
+        const { rows } = await db.query<{ after: boolean }>(
+          `SELECT n.created_at > t.deleted_at AS after FROM users n, users t WHERE n.id = $1 AND t.id = $2`,
+          [nora.id, tee.id],
+        );
+        expect(rows).toEqual([{ after: true }]);
+
+        expect(await deletion.finish(tee.id)).toBe(true);
+        expect(await naming(address, [tees, noras])).toEqual([false, true]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    /** Nora confirms `address`, a record names it, and she changes away; then Pat confirms it, a record names it, Pat changes away too when `patLeaves`, and Pat's deletion is begun: the workspaces recording it in each one's time. */
+    const laterHolders = async (
+      label: string,
+      witness: Account,
+      address: string,
+      { patLeaves = false } = {},
+    ) => {
+      const nora = await person(`${label}-nora`);
+      await changeTo(nora, address);
+      const noras = await revokedIn(witness, address);
+      await changeTo(nora, unique(`${label}-nora-now`));
+      const pat = await person(`${label}-pat`);
+      await changeTo(pat, address);
+      const pats = await revokedIn(witness, address);
+      if (patLeaves) await changeTo(pat, unique(`${label}-pat-now`));
+      await app.get(AccountDeletionService).mark(pat.id);
+      return { pat, noras, pats };
+    };
+
+    it('finishes a deletion an earlier version marked before the deletion of a later holder of its address, taking that address out of its own records and out of none of a live holder’s', async () => {
+      const witness = await person('legacy-first-witness');
+      const tee = await person('legacy-first-tee');
+      const address = tee.email;
+      const tees = await revokedIn(witness, address);
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        await deletion.mark(tee.id);
+        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+        const { pat, noras, pats } = await laterHolders('legacy-first', witness, address);
+
+        expect(await deletion.finish(tee.id)).toBe(true);
+        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+        expect(await deletion.finish(pat.id)).toBe(true);
+        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('finishes a deletion an earlier version marked before the deletion of a later holder that had left its address, taking that address out of its own records and out of none of a live holder’s', async () => {
+      const witness = await person('legacy-left-witness');
+      const tee = await person('legacy-left-tee');
+      const address = tee.email;
+      const tees = await revokedIn(witness, address);
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        await deletion.mark(tee.id);
+        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+        const { pat, noras, pats } = await laterHolders('legacy-left', witness, address, { patLeaves: true });
+        expect(await leavings(pat.id)).toEqual([pat.email, address]);
+        expect(
+          (await db.query(`SELECT lower(email) = $2 AS holds FROM users WHERE id = $1`, [pat.id, address]))
+            .rows,
+        ).toEqual([{ holds: false }]);
+
+        expect(await deletion.finish(tee.id)).toBe(true);
+        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+        expect(await deletion.finish(pat.id)).toBe(true);
+        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('takes an address the account left before leavings were kept, known by an invite it accepted, out of its own records when its deletion finishes before a later holder’s, and out of none of a live holder’s', async () => {
+      const witness = await person('unkept-first-witness');
+      const ana = await person('unkept-first-ana');
+      const address = ana.email;
+      const sent = await invited(witness, address);
+      await call('post', `/api/orgs/invites/${sent.token}/accept`, ana.session).expect(200);
+      const anas = await revokedIn(witness, address);
+      await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [ana.id, unique('unkept-first-ana-now')]);
+      const deletion = app.get(AccountDeletionService);
+      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
+      try {
+        const { pat, noras, pats } = await laterHolders('unkept-first', witness, address);
+        await deletion.mark(ana.id);
+
+        expect(await deletion.finish(ana.id)).toBe(true);
+        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, true]);
+        expect(await deletion.finish(pat.id)).toBe(true);
+        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, false]);
+      } finally {
+        sweep.mockRestore();
+      }
+    });
+
+    it('takes the address an account holds out of none of the records made while an earlier account held it', async () => {
+      const { ana, bob, address, anas, between, bobs } = await handedOver('held-now');
+
+      await deleted(bob);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([
+        true,
+        true,
+        false,
+        false,
+        false,
+      ]);
+
+      await deleted(ana);
+      expect(await naming(address, anas)).toEqual([false, false]);
+    });
+
+    it('takes an address single sign-on moved the account from out only of the records made before another account confirmed it', async () => {
+      const witness = await person('held-moved-witness');
+      const bob = await person('held-moved-bob');
+      const subject = `sub-${randomUUID()}`;
+      const old = unique('held-moved-old');
+      const otto = await followingAccount(subject, old);
+      const ottos = [await expiredIn(witness, old), await revokedIn(witness, old)];
+      const moved = await throughIdp(subject, {
+        email: unique('held-moved-now'),
+        email_verified: true,
+        name: 'Follow',
+      });
+      await changeTo(bob, old);
+      const bobs = [await revokedIn(witness, old), await expiredIn(witness, old)];
+
+      await deleted({ id: otto, session: moved.body.token as string });
+      expect(await naming(old, [...ottos, ...bobs])).toEqual([false, false, true, true]);
+    });
+
+    it('gives an invite one account accepted, and its events, to that account alone: deleting the account that held the address when it was sent leaves them, and deleting the one that accepted it takes them and none of the first account’s other records', async () => {
+      const acceptedAcross = async (label: string) => {
+        const witness = await person(`${label}-witness`);
+        const carol = await person(`${label}-carol`);
+        const acceptor = await person(`${label}-acceptor`);
+        const address = carol.email;
+        const sent = await invited(witness, address);
+        const carols = await revokedIn(witness, address);
+        await changeTo(carol, unique(`${label}-carol-now`));
+        await changeTo(acceptor, address);
+        await call('post', `/api/orgs/invites/${sent.token}/accept`, acceptor.session).expect(200);
+        return { carol, acceptor, address, accepted: sent.org, carols };
+      };
+
+      const first = await acceptedAcross('accepted-first');
+      await deleted(first.carol);
+      expect(await eventsNaming(first.address, [first.accepted, first.carols])).toEqual([true, false]);
+      expect(await naming(first.address, [first.accepted])).toEqual([true]);
+
+      const second = await acceptedAcross('accepted-second');
+      await deleted(second.acceptor);
+      expect(await naming(second.address, [second.accepted, second.carols])).toEqual([false, true]);
+    });
+
+    it('gives an invite another account accepted to that account once its workspace is deleted too: deleting the account that held the address when it was sent leaves the invite’s events, and deleting the one that accepted it takes them', async () => {
+      const witness = await person('accepted-gone-witness');
+      const carol = await person('accepted-gone-carol');
+      const acceptor = await person('accepted-gone-acceptor');
+      const address = carol.email;
+      const sent = await invited(witness, address);
+      const carols = await revokedIn(witness, address);
+      await changeTo(carol, unique('accepted-gone-carol-now'));
+      await changeTo(acceptor, address);
+      await call('post', `/api/orgs/invites/${sent.token}/accept`, acceptor.session).expect(200);
+      await call('delete', `/api/orgs/${sent.org}`, witness.session).expect(200);
+      const orphaned = async (): Promise<Array<string | null>> =>
+        (
+          await db.query<{ email: string | null }>(
+            `SELECT payload ->> 'email' AS email FROM domain_events
+              WHERE org_id IS NULL AND type = 'org.member_invited' AND subject_id = $1`,
+            [sent.invite],
+          )
+        ).rows.map((row) => row.email);
+      expect(await orphaned()).toEqual([address]);
+
+      await deleted(carol);
+      expect(await eventsNaming(address, [carols])).toEqual([false]);
+      expect(await orphaned()).toEqual([address]);
+
+      await deleted(acceptor);
+      expect(await orphaned()).toEqual([]);
+    });
+
+    it('dates an email change’s leaving when the change takes the admission lock, by the clock records are made by, so a record made while the change waited for it is the leaving account’s and never the next holder’s', async () => {
+      const witness = await person('held-clock-witness');
+      const ana = await person('held-clock-ana');
+      const bob = await person('held-clock-bob');
+      const address = ana.email;
+      const pending = await changeCode(ana.session, unique('held-clock-ana-now'));
+      const parked = probes.holdQuery(/pg_advisory_xact_lock\(\$1, 0\)/);
+      let waited = '';
+      try {
+        const verify = verifyChange(ana.session, pending.id, pending.code).then((res) => res);
+        await reached(parked.arrived, 'the verify about to take the admission lock');
+        waited = await revokedIn(witness, address);
+        parked.release();
+        expect((await verify).status).toBe(200);
+      } finally {
+        parked.restore();
+      }
+      await changeTo(bob, address);
+
+      await deleted(bob);
+      expect(await eventsNaming(address, [waited])).toEqual([true]);
+      await deleted(ana);
+      expect(await eventsNaming(address, [waited])).toEqual([false]);
+    });
+
+    it('dates a deletion’s mark when the mark takes the admission lock, by the clock records are made by, so an address the account took while the mark waited for it leaves none of the previous holder’s records', async () => {
+      const witness = await person('mark-clock-witness');
+      const eve = await person('mark-clock-eve');
+      const dee = await person('mark-clock-dee');
+      const address = eve.email;
+      const eves = await revokedIn(witness, address);
+      const leaving = await changeCode(eve.session, unique('mark-clock-eve-now'));
+      const taking = await changeCode(dee.session, address);
+      const before = await probes.deadlocks();
+      const parked = probes.holdQuery(/FOR NO KEY UPDATE/, 'after');
+      const marker = new Client({ connectionString: databaseUrl });
+      await marker.connect();
+      try {
+        const left = verifyChange(eve.session, leaving.id, leaving.code).then((res) => res);
+        await reached(parked.arrived, 'the leaving verify holding the admission lock');
+        const taken = verifyChange(dee.session, taking.id, taking.code).then((res) => res);
+        await probes.lockWaiters(1);
+        await marker.query('BEGIN');
+        const mark = markDeletion(sqlOverClient(marker), dee.id);
+        await probes.lockWaiters(2);
+        parked.release();
+        expect((await left).status).toBe(200);
+        expect((await taken).status).toBe(200);
+        expect((await mark).blockers).toEqual([]);
+        await marker.query('COMMIT');
+      } finally {
+        parked.restore();
+        await marker.end();
+      }
+      expect(await probes.deadlocksSince(before)).toBe(0);
+      const marked = await db.query(`SELECT email, email_held_at_mark FROM users WHERE id = $1`, [dee.id]);
+      expect(marked.rows).toEqual([{ email: address, email_held_at_mark: true }]);
+      expect(await leavings(eve.id)).toEqual([address]);
+
+      expect(await app.get(AccountDeletionService).finish(dee.id)).toBe(true);
+      expect(await eventsNaming(address, [eves])).toEqual([true]);
+      await deleted(eve);
+      expect(await eventsNaming(address, [eves])).toEqual([false]);
     });
   });
 

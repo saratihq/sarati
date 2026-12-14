@@ -86,6 +86,11 @@ const SINGLE_DEFINITION = [
   { symbol: 'heldAddress', definedIn: 'mail/recipient.ts' },
   { symbol: 'mailboxOf', definedIn: 'mail/recipient.ts' },
   { symbol: 'spellingsOf', definedIn: 'mail/recipient.ts' },
+  // Constitution #29 — when an account stopped holding a confirmed address, and which records of an address its deletion takes out.
+  { symbol: 'recordLeaving', definedIn: 'accounts/held-addresses.ts' },
+  { symbol: 'keepSuccession', definedIn: 'accounts/held-addresses.ts' },
+  { symbol: 'heldWindows', definedIn: 'accounts/held-addresses.ts' },
+  { symbol: 'heldBySql', definedIn: 'accounts/held-addresses.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -460,6 +465,8 @@ const CHALLENGE_ROWS =
 const FACTOR_ROWS =
   /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?user_(?:totp|backup_codes)\b|^user_(?:totp|backup_codes)$/i;
 const SESSION_INSERT = /\binsert\s+into\s+(?:"?public"?\.)?"?auth_sessions\b/gi;
+const HELD_ROWS = /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?held_addresses\b|^held_addresses$/i;
+const HELD_WRITE = /\b(?:update|into)\s+(?:"?public"?\.)?"?held_addresses\b/i;
 
 const RUN_HISTORY_DELETE =
   /\b(?:delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?public"?\.)?"?runtime_run(?:s|_steps)\b|\.(?:delete|remove|clear)\(\s*RuntimeRun(?:Step)?Entity\b|getRepository\(\s*RuntimeRun(?:Step)?Entity\b[^;]*\.(?:delete|remove|clear)\(/i;
@@ -614,6 +621,48 @@ describe('vault: one definition site per load-bearing question', () => {
       'accounts/account-deletion.sql.ts',
       'auth/email-challenges.ts',
     ]);
+  });
+
+  /** Constitution #29: a leaving is kept only by `recordLeaving`, called by the four changes that end a live account's confirmed holding, which alone writes the `former_emails` mirror; only the deletion reads the rows, marks them succeeded (`keepSuccession`, called by its finish alone) or deletes them. */
+  it('held_addresses rows are added only by recordLeaving, where a live account stops holding a confirmed address, and read, marked succeeded or deleted only by the deletion', () => {
+    const spelling = (pattern: RegExp): string[] =>
+      sources()
+        .filter((f) => spelledStrings(f.text).some((text) => pattern.test(text)))
+        .map((f) => f.rel)
+        .sort();
+    expect(spelling(HELD_ROWS)).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'accounts/held-addresses.ts',
+    ]);
+    expect(spelling(HELD_WRITE)).toEqual(['accounts/held-addresses.ts']);
+    expect(
+      sources()
+        .filter((f) => f.rel !== 'accounts/held-addresses.ts' && callsTo(f.text, 'recordLeaving') > 0)
+        .map((f) => f.rel)
+        .sort(),
+    ).toEqual([
+      'auth/local/admission.service.ts',
+      'auth/local/profile.service.ts',
+      'auth/sign-in/sign-in.service.ts',
+      'scripts/link-sso.cli.ts',
+    ]);
+    expect(
+      sources()
+        .filter((f) => f.rel !== 'accounts/held-addresses.ts' && callsTo(f.text, 'keepSuccession') > 0)
+        .map((f) => f.rel),
+    ).toEqual(['accounts/account-deletion.service.ts']);
+    expect(spelling(/\bformer_emails\b/)).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/held-addresses.ts',
+      'database/entities/user.entity.ts',
+      'database/schema-guard.ts',
+    ]);
+    expect(
+      sources()
+        .filter((f) => /\bformerEmails\b/.test(f.text))
+        .map((f) => f.rel),
+    ).toEqual(['database/entities/user.entity.ts']);
   });
 
   it('only mail/recipient.ts judges an address and spells its domain', () => {
