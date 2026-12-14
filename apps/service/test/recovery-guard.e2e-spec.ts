@@ -705,10 +705,18 @@ describe('the recovery guard (e2e)', () => {
     );
     expect(await runOf('live')).toMatchObject({ status: 'waiting' });
     expect((await decide('live', 'approve')).status).toBe(200);
+    // A request arrives before its step is recorded: the crash waits for the record a recovery replays in its place.
+    const fastRecorded = async (): Promise<boolean> =>
+      (
+        await dbos.query(
+          `SELECT 1 FROM dbos.operation_outputs WHERE workflow_uuid = $1 AND function_name = $2`,
+          [`${MOCK_USER_ID}:live`, 'step|plan-live:fork|1/fast'],
+        )
+      ).rows.length === 1;
     await eventually(
-      () => Promise.resolve([hits.get('/slow'), hits.get('/fast')]),
-      ([slow, fast]) => slow === 1 && fast === 1,
-      'the fan-out under way',
+      async () => hits.get('/slow') === 1 && (await fastRecorded()),
+      (ready) => ready,
+      'the fast branch recorded while the slow one is under way',
     );
 
     await reboot(() => {
