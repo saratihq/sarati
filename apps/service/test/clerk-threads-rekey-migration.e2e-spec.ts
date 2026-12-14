@@ -15,15 +15,15 @@ interface Thread {
   workflow_id: string | null;
 }
 
-describe("migration 059: composer threads move to the account's own id (scratch DB)", () => {
+describe("migration 059: composer threads move to the account's own id (a scratch DB per case)", () => {
   let db: Client;
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     db = new Client({ connectionString: await createE2eDatabase(ADMIN_URL) });
     await db.connect();
   }, 30_000);
 
-  afterAll(() => db.end());
+  afterEach(() => db.end());
 
   const account = async (stored: string | null): Promise<string> => {
     const id = randomUUID();

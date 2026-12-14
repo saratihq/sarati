@@ -17,6 +17,7 @@ import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const CANCELLED_STEP = 'Cancelled before it finished';
+const SLOW_ANSWER_MS = 1_000;
 
 let server: Server;
 let base = '';
@@ -41,7 +42,7 @@ const openGate = (status = 200): void => {
   }
 };
 
-/** A local endpoint counting hits per path: `/gate…` holds its answer, `/flaky` always fails. */
+/** A local endpoint counting hits per path: `/gate…` holds its answer, `/flaky` always fails, `/slow` answers a second late. */
 beforeAll(async () => {
   server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://local').pathname;
@@ -50,8 +51,13 @@ beforeAll(async () => {
       held.push(res);
       return;
     }
-    res.writeHead(path === '/flaky' ? 500 : 200, { 'content-type': 'application/json' });
-    res.end('{"ok":true}');
+    const answer = (): void => {
+      res.writeHead(path === '/flaky' ? 500 : 200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    };
+    // A cancel sent before a `/slow` step is recorded finished lands while that step is still in flight.
+    if (path === '/slow') setTimeout(answer, SLOW_ANSWER_MS);
+    else answer();
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -136,8 +142,9 @@ describe('cancel an in-process run (e2e, isolated DB, DBOS off, mock auth)', () 
   }
   const untilStatus = (runId: string, status: string) =>
     until(async () => (await detail(runId)).body.status === status, `${runId} ${status}`);
-  const untilStepRunning = (runId: string, nodeId: string) =>
-    until(async () => (await detail(runId)).steps.get(nodeId)?.status === 'running', `${nodeId} running`);
+  const untilStep = (runId: string, nodeId: string, status: string) =>
+    until(async () => (await detail(runId)).steps.get(nodeId)?.status === status, `${nodeId} ${status}`);
+  const untilStepRunning = (runId: string, nodeId: string) => untilStep(runId, nodeId, 'running');
   const untilHit = (path: string) => until(() => hitsOn(path) > 0, `a request on ${path}`);
 
   const cancel = (runId: string) => http().post(`/api/runs/${runId}/cancel`);
@@ -301,20 +308,33 @@ describe('cancel an in-process run (e2e, isolated DB, DBOS off, mock auth)', () 
     const answer = start(
       'lane-then-cancel',
       ir(
-        [post('laned', '/flaky'), post('handler', '/handler'), waitFor('approval', 120_000)],
+        [post('laned', '/flaky'), post('handler', '/slow'), waitFor('approval', 120_000)],
         [edge('laned', 'handler', 'error')],
       ),
     );
-    await untilHit('/handler');
-    await untilStepRunning('lane-then-cancel', 'approval');
+    await untilHit('/slow');
+    await untilStep('lane-then-cancel', 'handler', 'completed');
+    await untilStatus('lane-then-cancel', 'waiting');
     await cancel('lane-then-cancel').expect(200);
     const res = await answer;
 
     const { body, steps } = await detail('lane-then-cancel');
-    expect({ answer: res.status, status: body.status, approval: steps.get('approval')?.error }).toEqual({
+    const order = await db.query<{ handler_first: boolean }>(
+      `SELECT s.finished_at < r.finished_at AS handler_first
+         FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id
+        WHERE r.run_id = $1 AND s.node_id = 'handler'`,
+      ['lane-then-cancel'],
+    );
+    expect({
+      answer: res.status,
+      status: body.status,
+      approval: steps.get('approval')?.error,
+      handlerEndedBeforeTheCancel: order.rows[0]?.handler_first,
+    }).toEqual({
       answer: 409,
       status: 'cancelled',
       approval: CANCELLED_STEP,
+      handlerEndedBeforeTheCancel: true,
     });
   }, 30_000);
 
