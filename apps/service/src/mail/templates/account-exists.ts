@@ -8,8 +8,9 @@ const SIGN_IN_WITH: Record<WayIn, string> = {
   oidc: 'single sign-on',
 };
 
-function signInWith(ways: readonly WayIn[], as: string): string {
-  if (ways.length === 0) return `Sign in${as} the way you did before.`;
+// Sent only where passwords are on and mail goes out, so a code can always set the first password.
+function signInWith(ways: readonly WayIn[], as: string, setByCode: string): string {
+  if (ways.length === 0) return `It has no way to sign in yet: set its password${setByCode}`;
   return `Sign in${as} with ${ways.map((way) => SIGN_IN_WITH[way]).join(' or with ')}.`;
 }
 
@@ -22,8 +23,9 @@ export function accountExistsMail(mail: {
 }): MailContent {
   const base = mail.frontendUrl.replace(/\/+$/, '');
   const as = mail.heldAs ? ` as ${mail.heldAs}` : '';
+  const setByCode = `${mail.heldAs ? ` for ${mail.heldAs}` : ''} with a code sent here: ${base}/forgot-password`;
   const forgotten = mail.ways.includes('password')
-    ? ` If you have forgotten your password, reset it${mail.heldAs ? ` for ${mail.heldAs}` : ''} with a code sent here: ${base}/forgot-password`
+    ? ` If you have forgotten your password, reset it${setByCode}`
     : '';
   return render(
     {
@@ -33,7 +35,7 @@ export function accountExistsMail(mail: {
         mail.heldAs
           ? `Someone, perhaps you, tried to create a Sarati account with this email address. Its mailbox already has one, as ${mail.heldAs}, so no new account was made.`
           : 'Someone, perhaps you, tried to create a Sarati account with this email address. It already has one, so no new account was made.',
-        signInWith(mail.ways, as),
+        signInWith(mail.ways, as, setByCode),
       ],
       action: mail.inviteToken
         ? {

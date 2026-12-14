@@ -7,7 +7,7 @@ const SRC_ROOT = join(__dirname, '..');
 const CREATION_SITES = [
   // Password registration and single sign-on, under the one advisory-locked admission.
   'auth/local/admission.service.ts',
-  // Clerk's managed sign-up, and the fixed MOCK_AUTH user (refused in production).
+  // The fixed MOCK_AUTH user (refused in production).
   'auth/user-provisioning.service.ts',
 ];
 

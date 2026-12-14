@@ -10,7 +10,6 @@ import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
 import { BotCheck } from './bot-check';
-import { ClerkVerifier } from './clerk.verifier';
 import { BreachedPasswords } from './local/breached-passwords';
 import { PasswordBreaches } from './local/password-breaches';
 import { PwnedPasswords } from './local/pwned-passwords';
@@ -39,7 +38,6 @@ import { UserProvisioningService } from './user-provisioning.service';
     SignInFailures,
     BotCheck,
     AccountsService,
-    ClerkVerifier,
     LocalSessionVerifier,
     SessionStore,
     AuthSweeper,
@@ -48,16 +46,11 @@ import { UserProvisioningService } from './user-provisioning.service';
     UserProvisioningService,
     ScopeEnforcer,
     AuthGuard,
-    // The pluggable-auth seam, tried in order: API key → local session → Clerk. Each is inert
-    // unless configured, and each owns a distinct token shape or issuer.
+    // Tried in order; each owns a distinct token shape or issuer.
     {
       provide: TOKEN_VERIFIERS,
-      inject: [ApiKeyVerifier, LocalSessionVerifier, ClerkVerifier],
-      useFactory: (apiKey: ApiKeyVerifier, local: LocalSessionVerifier, clerk: ClerkVerifier) => [
-        apiKey,
-        local,
-        clerk,
-      ],
+      inject: [ApiKeyVerifier, LocalSessionVerifier],
+      useFactory: (apiKey: ApiKeyVerifier, local: LocalSessionVerifier) => [apiKey, local],
     },
   ],
   // ScopeEnforcer and SessionStore must stay exported — AuthGuard depends on them in every module that guards a controller.

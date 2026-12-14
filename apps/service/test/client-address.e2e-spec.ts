@@ -19,7 +19,6 @@ describe('client address behind proxies (e2e, isolated DB)', () => {
       process.env.DATABASE_URL = await createE2eDatabase(ADMIN_URL);
       process.env.PGBOSS_ENABLED = 'false';
       process.env.MOCK_AUTH = 'false';
-      process.env.CLERK_ISSUER = '';
       Object.assign(process.env, env);
       warn = jest.spyOn(Logger.prototype, 'warn');
       const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();

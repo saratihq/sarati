@@ -41,7 +41,6 @@ async function bootApp(databaseUrl: string, env: Record<string, string>): Promis
     PGBOSS_ENABLED: 'false',
     DBOS_ENABLED: 'false',
     MOCK_AUTH: 'false',
-    CLERK_ISSUER: '',
     SECRET_KEY,
     FRONTEND_URL,
     DRIFT_POLL_INTERVAL_SECONDS: '0',

@@ -93,7 +93,6 @@ describe('self-approval (e2e, isolated DB, two real users)', () => {
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();

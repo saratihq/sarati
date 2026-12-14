@@ -192,7 +192,6 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.LOCAL_AUTH_ENABLED = 'true';
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';

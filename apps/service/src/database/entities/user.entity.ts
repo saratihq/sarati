@@ -12,7 +12,7 @@ export class UserEntity {
   @Column({ type: 'varchar', length: 255 })
   email!: string;
 
-  /** The Clerk user id — an OIDC `sub` on accounts the retired bearer sign-in created; null otherwise. */
+  /** The subject a retired sign-in stored: Clerk's user id, or an OIDC `sub` from the retired bearer sign-in; nothing writes it now. */
   @Column({ name: 'clerk_user_id', type: 'varchar', length: 64, unique: true, nullable: true })
   clerkUserId!: string | null;
 

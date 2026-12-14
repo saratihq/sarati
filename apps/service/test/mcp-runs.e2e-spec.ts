@@ -226,7 +226,6 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     secretBefore = process.env.SECRET_KEY;

@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
         destination: "/settings/security",
         permanent: false,
       },
+      // A stale link to Clerk's old sign-in landing page opens the app rather than a 404.
+      { source: "/sso-callback", destination: "/", permanent: false },
     ];
   },
   // A sign-in callback URL carries the provider's one-time code.

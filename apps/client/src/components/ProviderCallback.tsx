@@ -17,8 +17,9 @@ import {
   type FlowPurpose,
   type PendingFlow,
 } from "@/lib/providerFlow";
-import { ownAccountOf } from "@/lib/authErrors";
+import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
 import { localSessionId } from "@/lib/localSession";
+import { resetHrefFor } from "@/lib/resetEmail";
 import { toast } from "@/lib/toast";
 import { safeReturnTo, sameOriginPath } from "@/lib/returnTo";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
@@ -35,7 +36,7 @@ import {
   PROVIDER_TITLE,
 } from "@/lib/signInProviders";
 
-const ACTIONS = ["restart", "choose_account", "login", "sign_in_to_connect", "password", "settings", "bot_check"] as const;
+const ACTIONS = ["restart", "choose_account", "login", "sign_in_to_connect", "password", "set_password", "settings", "bot_check"] as const;
 
 type Action = (typeof ACTIONS)[number];
 
@@ -58,6 +59,7 @@ const actionLabel = (action: Action, provider: Provider): string =>
     login: "Back to sign in",
     sign_in_to_connect: "Sign in",
     password: "Sign in with password",
+    set_password: "Set a password",
     settings: "Back to Settings",
     bot_check: "Try again",
   })[action];
@@ -226,11 +228,27 @@ async function accountExists(provider: Provider, err: api.ApiError): Promise<Fai
   const named = (Array.isArray(ways) ? ways : []).flatMap((way) =>
     way === "password" ? ["your password"] : isSignInProvider(way) ? [PROVIDER_NAME[way]] : [],
   );
-  const signIn = named.length > 0 ? `Sign in with ${orList(named)}` : "Sign in to it";
+  const exists = `An account with this ${PROVIDER_TITLE[provider]} account's email address exists`;
+  const thenConnect = `then connect ${PROVIDER_TITLE[provider]} to sign in with it next time.`;
+  if (named.length > 0) {
+    return {
+      title: "You already have an account",
+      body: `${exists}. Sign in with ${orList(named)}, ${thenConnect}`,
+      action: "sign_in_to_connect",
+    };
+  }
+  const status = await api.getLocalAuthStatus().catch(() => null);
+  if (status?.password_reset) {
+    return {
+      title: "You already have an account",
+      body: `${exists}, with no way to sign in yet. Set its password with a code we email you, ${thenConnect}`,
+      action: "set_password",
+    };
+  }
   return {
     title: "You already have an account",
-    body: `An account with this ${PROVIDER_TITLE[provider]} account's email address exists. ${signIn}, then connect ${PROVIDER_TITLE[provider]} to sign in with it next time.`,
-    action: "sign_in_to_connect",
+    body: `${exists}, with no way to sign in yet. Ask an owner of this Sarati to ${ownerAsk(status?.enabled !== false, false)}, ${thenConnect}`,
+    action: "login",
   };
 }
 
@@ -513,10 +531,10 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     if (action === "settings") return router.replace(settingsPageOf(flow.current?.return_to));
     if (action === "login") return router.replace("/login");
     if (action === "bot_check") return router.replace(invite ? returnTo : "/login");
-    if (action === "sign_in_to_connect" || action === "password") {
-      if (action === "sign_in_to_connect") offerConnect(provider);
+    if (action === "sign_in_to_connect" || action === "password" || action === "set_password") {
+      if (action !== "password") offerConnect(provider);
       const next = invite ? returnTo : SETTINGS_PAGE.security;
-      return router.replace(`/login?redirect_url=${encodeURIComponent(next)}`);
+      return router.replace(action === "set_password" ? resetHrefFor(next) : `/login?redirect_url=${encodeURIComponent(next)}`);
     }
     setRestarting(true);
     // As on the screen that began it: only a sign-in that could make an account passes the check.

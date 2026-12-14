@@ -332,7 +332,6 @@ async function boot(pgBoss: boolean): Promise<void> {
   process.env.PGBOSS_ENABLED = String(pgBoss);
   process.env.THROTTLE_LIMIT = '10000';
   process.env.MOCK_AUTH = 'false';
-  process.env.CLERK_ISSUER = '';
   process.env.LOCAL_AUTH_ENABLED = 'true';
   process.env.SECRET_KEY = SECRET_KEY;
   process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';

@@ -21,7 +21,7 @@ describe('local password hashing', () => {
     expect([Number(r), Number(p)]).toEqual([8, 1]);
   }, 20_000);
 
-  /** A user with no password (Clerk/OIDC-provisioned) must never be loggable-in by any input. */
+  /** A user with no password (made by single sign-on, or by Clerk before it was removed) must never be loggable-in by any input. */
   it('treats a missing or foreign hash as a mismatch rather than throwing', async () => {
     expect(await verifyPassword('anything', null)).toBe(false);
     expect(await verifyPassword('anything', '')).toBe(false);

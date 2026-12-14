@@ -204,24 +204,9 @@ export class EnvConfig {
   publicBaseUrl = '';
 
   // ── Auth ──
-  /** e.g. https://your-app.clerk.accounts.dev — empty disables the Clerk verifier. */
-  @IsString()
-  clerkIssuer = '';
-
-  @IsString()
-  clerkSecretKey = '';
-
-  /** Clerk Backend API base URL — overridable so tests can point at a stub. */
-  @IsString()
-  clerkApiUrl = 'https://api.clerk.com';
-
-  /** Comma-separated azp allow-list; empty skips the azp check. */
-  @IsString()
-  clerkAuthorizedParties = DEFAULT_CLIENT_ORIGIN;
-
   /**
    * Email + password sign-in. Defaults ON so a self-hoster can reach their own instance,
-   * and OFF where Clerk or OIDC sign-in is configured so that door gains no second one beside it.
+   * and OFF where OIDC sign-in is configured so that door gains no second one beside it.
    */
   @IsBoolean()
   localAuthEnabled = true;
@@ -360,6 +345,24 @@ export function warnRetiredEnv(raw: Record<string, string | undefined>): void {
   if (raw.OIDC_ISSUER?.trim() && !raw.OIDC_CLIENT_ID?.trim() && !raw.OIDC_CLIENT_SECRET?.trim()) {
     logger.warn(
       'OIDC_ISSUER alone no longer does anything — add OIDC_CLIENT_ID and OIDC_CLIENT_SECRET for browser sign-in. An identity-provider token is not accepted as an API bearer; use an API key.',
+    );
+  }
+  warnRetiredClerk(raw, logger);
+}
+
+const RETIRED_CLERK = ['CLERK_ISSUER', 'CLERK_SECRET_KEY', 'CLERK_API_URL', 'CLERK_AUTHORIZED_PARTIES'];
+
+function warnRetiredClerk(raw: Record<string, string | undefined>, logger: Logger): void {
+  const set = RETIRED_CLERK.filter((name) => raw[name]?.trim());
+  if (set.length === 0) return;
+  const them = set.length === 1 ? 'it' : 'them';
+  logger.warn(
+    `${set.join(', ')} ${set.length === 1 ? 'is' : 'are'} no longer read — Clerk is removed, and Sarati signs people in itself. Remove ${them} from .env.`,
+  );
+  const passwordsByDefault = (raw.LOCAL_AUTH_ENABLED ?? '') === '' && !oidcTrioSet(raw);
+  if (raw.CLERK_ISSUER?.trim() && passwordsByDefault) {
+    logger.warn(
+      `Email and password sign-in is now on: Clerk no longer turns it off, and LOCAL_AUTH_ENABLED is unset.${asBool(raw.OPEN_SIGNUP, false) ? '' : ' Sign-up is invite-only once this instance has an account.'}`,
     );
   }
 }
@@ -521,12 +524,6 @@ function assertOneGoogle(cfg: EnvConfig, outside: readonly SignInProviderConfig[
       'Google is configured twice — OIDC_ISSUER is Google and AUTH_GOOGLE_CLIENT_ID is set. Keep AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET, and unset OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET.',
     );
   }
-  const clerkBeside = outside[0];
-  if (cfg.clerkIssuer && clerkBeside) {
-    throw new Error(
-      `Configure one external sign-in: Clerk or Sarati's own — CLERK_ISSUER and AUTH_${clerkBeside.id.toUpperCase()}_CLIENT_ID are both set.`,
-    );
-  }
 }
 
 // OAUTH_<X>_* registers an app connection, which sign-in never reads.
@@ -558,11 +555,6 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
   if ((cfg.oidcClientId || cfg.oidcClientSecret) && missing.length > 0) {
     throw new Error(
       `OIDC sign-in needs OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET together — missing: ${missing.join(', ')}`,
-    );
-  }
-  if (cfg.clerkIssuer && cfg.oidcClientId) {
-    throw new Error(
-      'Configure one external sign-in: Clerk or OIDC — CLERK_ISSUER and OIDC_CLIENT_ID are both set.',
     );
   }
   const oidcOn = missing.length === 0;
@@ -601,6 +593,14 @@ function applySignInDoors(cfg: EnvConfig, raw: Record<string, string | undefined
     }
   }
   if (oidcOn) warnBesideSingleSignOn(cfg, raw);
+}
+
+// Fail-open on purpose: refusing would also stop the scheduled runs, triggers and API keys that need no browser sign-in.
+function warnDoorless(cfg: EnvConfig): void {
+  if (cfg.mockAuth || cfg.localAuthEnabled || cfg.signInProviders.length > 0) return;
+  new Logger('EnvConfig').warn(
+    'No one can sign in through the browser: LOCAL_AUTH_ENABLED=false and no sign-in provider is configured. Scheduled runs, triggers and API keys keep working. Set LOCAL_AUTH_ENABLED=true, or configure OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET, AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET, or AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET.',
+  );
 }
 
 function warnBesideSingleSignOn(cfg: EnvConfig, raw: Record<string, string | undefined>): void {
@@ -866,11 +866,6 @@ function applyOpenSignup(cfg: EnvConfig, raw: Record<string, string | undefined>
     }
     return;
   }
-  if (cfg.clerkIssuer) {
-    throw new Error(
-      "OPEN_SIGNUP opens Sarati's own sign-up, which Clerk's sign-in never reaches — CLERK_ISSUER and OPEN_SIGNUP are both set.",
-    );
-  }
   const mail = cfg.mailTransport.kind !== 'none';
   const doors: OpenDoor[] = [
     ...(cfg.localAuthEnabled && mail ? (['password'] as const) : []),
@@ -967,11 +962,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
         DEFAULT_STEP_OUTPUT_MAX_BYTES,
       ),
       publicBaseUrl: raw.PUBLIC_BASE_URL ?? '',
-      clerkIssuer: raw.CLERK_ISSUER ?? '',
-      clerkSecretKey: raw.CLERK_SECRET_KEY ?? '',
-      clerkApiUrl: raw.CLERK_API_URL ? parseApiBaseUrl('CLERK_API_URL', raw.CLERK_API_URL) : undefined,
-      clerkAuthorizedParties: raw.CLERK_AUTHORIZED_PARTIES ?? undefined,
-      localAuthEnabled: asBool(raw.LOCAL_AUTH_ENABLED, !raw.CLERK_ISSUER && !oidcTrioSet(raw)),
+      localAuthEnabled: asBool(raw.LOCAL_AUTH_ENABLED, !oidcTrioSet(raw)),
       oidcIssuer: raw.OIDC_ISSUER?.trim() ?? '',
       oidcClientId: raw.OIDC_CLIENT_ID?.trim() ?? '',
       oidcClientSecret: raw.OIDC_CLIENT_SECRET?.trim() ?? '',
@@ -1018,7 +1009,6 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
           'crashed or redeployed worker orphans every in-flight run (no durable crash-resume).',
       );
     }
-    if (cfg.clerkSecretKey) assertSecretStaysOffPlaintext('CLERK_API_URL', cfg.clerkApiUrl);
     assertSecretStaysOffPlaintext('COMPOSIO_BASE_URL', cfg.composioBaseUrl);
     if (!cfg.dbosAppVersion) {
       throw new Error(
@@ -1032,6 +1022,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
   }
 
   applySignInDoors(cfg, raw);
+  warnDoorless(cfg);
 
   // Dev mode boots with insecure defaults, so fail closed rather than run it against a real database.
   if (cfg.environment !== 'production' && !isLocalDatabaseHost(cfg.databaseUrl)) {

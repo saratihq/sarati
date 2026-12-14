@@ -225,7 +225,7 @@ async function* sse(
   }
 }
 
-/** Long-turn token refresh: hand the session a fresh Clerk JWT while a turn streams. */
+/** Long-turn token refresh: hand the session the renewed access token while a turn streams. */
 export async function refreshSessionToken(sessionId: string): Promise<void> {
   const headers = await agentHeaders({ "Content-Type": "application/json" });
   if (!headers.Authorization) return;

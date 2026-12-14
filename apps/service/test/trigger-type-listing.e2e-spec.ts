@@ -324,7 +324,6 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
       PGBOSS_ENABLED: 'false',
       THROTTLE_LIMIT: '10000',
       MOCK_AUTH: 'false',
-      CLERK_ISSUER: '',
       DRIFT_POLL_INTERVAL_SECONDS: '0',
       COMPOSIO_BASE_URL: `http://127.0.0.1:${(composio.address() as AddressInfo).port}`,
     });

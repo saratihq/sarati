@@ -47,7 +47,7 @@ describe('the account-exists email', () => {
     expect(mail.text).not.toMatch(/\d{6}/);
   });
 
-  it('links to sign-in without an invite, and asks after no password the account does not have', () => {
+  it('links to sign-in without an invite, asks after no password the account does not have, and sends one with no way in to set its first', () => {
     const sso = accountExistsMail({
       ways: ['oidc'],
       inviteToken: null,
@@ -61,7 +61,9 @@ describe('the account-exists email', () => {
       inviteToken: null,
       frontendUrl: FRONTEND_URL,
     });
-    expect(unknown.text).toContain('Sign in the way you did before.');
+    expect(unknown.text).toContain(
+      'It has no way to sign in yet: set its password with a code sent here: https://sarati.example.com/forgot-password',
+    );
     const providers = accountExistsMail({
       ways: ['google', 'github'],
       inviteToken: null,

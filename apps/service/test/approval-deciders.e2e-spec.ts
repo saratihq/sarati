@@ -172,7 +172,6 @@ describe.each([
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     secretBefore = process.env.SECRET_KEY;
     process.env.SECRET_KEY = SECRET;

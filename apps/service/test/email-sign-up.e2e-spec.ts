@@ -37,7 +37,6 @@ async function bootApp(databaseUrl: string, mail: Record<string, string>): Promi
     PGBOSS_ENABLED: 'false',
     DBOS_ENABLED: 'false',
     MOCK_AUTH: 'false',
-    CLERK_ISSUER: '',
     LOCAL_AUTH_ENABLED: 'true',
     SECRET_KEY,
     FRONTEND_URL,

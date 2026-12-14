@@ -765,7 +765,9 @@ Another account already holds that email, confirmed, and an email never connects
 it has a password, sign in with it and connect single sign-on in **Settings → Security**. If it has
 none — an account made through Clerk, or by the retired token sign-in — or password sign-in is off,
 an operator connects it from the server with `sarati-link-sso` — see
-[Connecting accounts from the server](/operate/users/#connecting-accounts-from-the-server).
+[Connecting accounts from the server](/operate/users/#connecting-accounts-from-the-server). With
+password sign-in on and [email](/operate/configuration/#email) set up, such an account can instead
+set a first password with **Forgot password?**, sign in, and connect single sign-on itself.
 
 ## Single sign-on: "This invite can't be matched to you"
 
@@ -812,9 +814,10 @@ invite to an address it has.
 
 Another account holds the address Google or GitHub confirmed, and an address never connects anyone
 to it. The page names how that account signs in: sign in that way, and **Settings → Security** offers
-to connect Google or GitHub. With no way in left — its only provider since removed from `.env` —
-**Forgot password?** emails it a code to set a password, or, without email, an operator sets one
-with `sarati-set-password`.
+to connect Google or GitHub. With no way in yet — an account Clerk made, or one whose only provider
+was since removed from `.env` — the page offers **Set a password**, which emails it a code to set
+one, or, without email, asks an operator to set one with `sarati-set-password`. Signed in, connect
+Google or GitHub to sign in with it next time.
 
 ## Google or GitHub: "Mail can't be delivered to" the address
 

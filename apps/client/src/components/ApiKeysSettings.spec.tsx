@@ -255,30 +255,4 @@ describe("ApiKeysSettings", () => {
     expect(await screen.findByText("ork_secret")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Create key" })).toHaveAttribute("data-variant", "ai"));
   });
-
-  it("tells a sign-in with no Sarati session here to sign in again, never offering a password it could not confirm with", async () => {
-    clearLocalSession();
-    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: ["oidc"], email_delivery: false, password_reset: false });
-    vi.mocked(api.authMe).mockResolvedValue({
-      user: { id: "u1", email: "me@example.com", name: "Me" },
-      sign_in: { password: true, providers: { oidc: { connected: true, email: "me@example.com" } } },
-    });
-    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
-    render(<ApiKeysSettings />);
-    await openForm();
-
-    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
-    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
-    await userEvent.click(createButton());
-    const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
-
-    expect(
-      await within(confirm).findByText(
-        "This sign-in can't confirm it's you in place. Sign out, sign in again, and try within 10 minutes.",
-      ),
-    ).toBeInTheDocument();
-    expect(within(confirm).queryByLabelText("Password")).not.toBeInTheDocument();
-    expect(within(confirm).queryByRole("button", { name: "Use single sign-on" })).not.toBeInTheDocument();
-    expect(reverifyPassword).not.toHaveBeenCalled();
-  });
 });

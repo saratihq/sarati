@@ -13,6 +13,13 @@ const PROD = {
   DBOS_ENABLED: 'true',
   DBOS_APP_VERSION: 'orchestr-1',
 };
+const RESEND = { RESEND_API_KEY: 're_resend-key-value', EMAIL_FROM: 'Sarati <no-reply@example.com>' };
+const CLERK = {
+  CLERK_ISSUER: 'https://clerk.example.com',
+  CLERK_SECRET_KEY: 'sk_test_clerk-secret-value',
+  CLERK_API_URL: 'http://clerk-mock:8080',
+  CLERK_AUTHORIZED_PARTIES: 'http://localhost:3100',
+};
 
 describe('env config', () => {
   it('applies defaults', () => {
@@ -22,7 +29,6 @@ describe('env config', () => {
     expect(cfg.maxRequestBodyBytes).toBe(2_097_152);
     expect(cfg.corsOriginList).toContain('http://localhost:3100');
     expect(cfg.frontendUrl).toBe('http://localhost:3100');
-    expect(cfg.clerkAuthorizedParties).toBe('http://localhost:3100');
   });
 
   it('refuses a FRONTEND_URL that is not an http(s) URL with no sign-in door or mail on, never echoing it', () => {
@@ -103,15 +109,17 @@ describe('env config', () => {
   });
 
   it('parses provider API base URLs at boot: http(s) with a hostname, trailing slashes dropped', () => {
-    expect(validateEnv({}).clerkApiUrl).toBe('https://api.clerk.com');
+    expect(validateEnv(RESEND).mailTransport).toMatchObject({ apiUrl: 'https://api.resend.com' });
     expect(validateEnv({}).composioBaseUrl).toBe('https://backend.composio.dev');
-    expect(validateEnv({ CLERK_API_URL: 'http://127.0.0.1:9/' }).clerkApiUrl).toBe('http://127.0.0.1:9');
+    expect(validateEnv({ ...RESEND, RESEND_API_URL: 'http://127.0.0.1:9/' }).mailTransport).toMatchObject({
+      apiUrl: 'http://127.0.0.1:9',
+    });
     expect(validateEnv({ COMPOSIO_BASE_URL: 'https://proxy.example.com/composio//' }).composioBaseUrl).toBe(
       'https://proxy.example.com/composio',
     );
-    for (const bad of ['api.clerk.com', 'not a url', 'ftp://api.clerk.com']) {
-      expect(() => validateEnv({ CLERK_API_URL: bad })).toThrow(
-        /CLERK_API_URL .* must be an http\(s\) URL with a hostname/,
+    for (const bad of ['api.resend.com', 'not a url', 'ftp://api.resend.com']) {
+      expect(() => validateEnv({ ...RESEND, RESEND_API_URL: bad })).toThrow(
+        /RESEND_API_URL .* must be an http\(s\) URL with a hostname/,
       );
       expect(() => validateEnv({ COMPOSIO_BASE_URL: bad })).toThrow(
         /COMPOSIO_BASE_URL .* must be an http\(s\) URL with a hostname/,
@@ -135,31 +143,34 @@ describe('env config', () => {
   });
 
   it('refuses a base URL carrying a username or password, naming only its origin and path', () => {
-    for (const name of ['COMPOSIO_BASE_URL', 'CLERK_API_URL']) {
+    for (const [name, beside] of [
+      ['COMPOSIO_BASE_URL', {}],
+      ['RESEND_API_URL', RESEND],
+    ] as const) {
       for (const bad of [
         'https://proxyuser:SEKRET@proxy.example.com/c',
         'https://proxyuser@proxy.example.com/c',
       ]) {
-        expect(() => validateEnv({ [name]: bad })).toThrow(
+        expect(() => validateEnv({ ...beside, [name]: bad })).toThrow(
           `${name} (https://proxy.example.com/c) must not carry a username or password`,
         );
-        expect(() => validateEnv({ [name]: bad })).not.toThrow(/proxyuser|SEKRET/);
+        expect(() => validateEnv({ ...beside, [name]: bad })).not.toThrow(/proxyuser|SEKRET/);
       }
     }
   });
 
-  it('production keeps an API secret off plaintext: http only to this machine, and Clerk only once it holds a secret', () => {
+  it('production keeps an API secret off plaintext: http only to this machine', () => {
+    const PROD_MAIL = { ...PROD, ...RESEND, FRONTEND_URL: 'https://sarati.example.com' };
     for (const local of ['http://localhost:15001', 'http://127.0.0.1:15001', 'http://[::1]:15001']) {
       expect(() => validateEnv({ ...PROD, COMPOSIO_BASE_URL: local })).not.toThrow();
-      expect(() => validateEnv({ ...PROD, CLERK_SECRET_KEY: 'sk', CLERK_API_URL: local })).not.toThrow();
+      expect(() => validateEnv({ ...PROD_MAIL, RESEND_API_URL: local })).not.toThrow();
     }
     expect(() => validateEnv({ ...PROD, COMPOSIO_BASE_URL: 'http://composio.internal:9900' })).toThrow(
       /COMPOSIO_BASE_URL must be https in production/,
     );
-    expect(() =>
-      validateEnv({ ...PROD, CLERK_SECRET_KEY: 'sk', CLERK_API_URL: 'http://clerk-mock:8080' }),
-    ).toThrow(/CLERK_API_URL must be https in production/);
-    expect(() => validateEnv({ ...PROD, CLERK_API_URL: 'http://clerk-mock:8080' })).not.toThrow();
+    expect(() => validateEnv({ ...PROD_MAIL, RESEND_API_URL: 'http://resend.internal:9900' })).toThrow(
+      /RESEND_API_URL must be https in production/,
+    );
   });
 
   it('reads TERMS_URL and PRIVACY_POLICY_URL as https, or http only to this machine; empty links none', () => {
@@ -385,6 +396,87 @@ describe('env config', () => {
     }
   });
 
+  describe('Clerk, which is removed', () => {
+    let warn: jest.SpyInstance;
+    const warned = (): string[] => warn.mock.calls.map((call) => String(call[0]));
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+    afterEach(() => warn.mockRestore());
+
+    it('warns that each CLERK_* variable set is no longer read, and that passwords are now on where Clerk kept them off', () => {
+      warnRetiredEnv(CLERK);
+      expect(warned()).toEqual([
+        'CLERK_ISSUER, CLERK_SECRET_KEY, CLERK_API_URL, CLERK_AUTHORIZED_PARTIES are no longer read — Clerk is removed, and Sarati signs people in itself. Remove them from .env.',
+        'Email and password sign-in is now on: Clerk no longer turns it off, and LOCAL_AUTH_ENABLED is unset. Sign-up is invite-only once this instance has an account.',
+      ]);
+      warn.mockClear();
+      warnRetiredEnv({ CLERK_ISSUER: CLERK.CLERK_ISSUER, LOCAL_AUTH_ENABLED: '', OPEN_SIGNUP: 'true' });
+      expect(warned()).toEqual([
+        expect.stringMatching(/^CLERK_ISSUER is no longer read — .* Remove it from \.env\.$/),
+        'Email and password sign-in is now on: Clerk no longer turns it off, and LOCAL_AUTH_ENABLED is unset.',
+      ]);
+      warn.mockClear();
+      warnRetiredEnv({ CLERK_SECRET_KEY: CLERK.CLERK_SECRET_KEY });
+      expect(warned()).toEqual([expect.stringMatching(/^CLERK_SECRET_KEY is no longer read/)]);
+      warn.mockClear();
+      warnRetiredEnv({ ...CLERK, LOCAL_AUTH_ENABLED: 'false' });
+      warnRetiredEnv({
+        ...CLERK,
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+        OIDC_CLIENT_SECRET: 'client-secret-value',
+      });
+      expect(warned().filter((line) => line.startsWith('Email and password'))).toEqual([]);
+      warn.mockClear();
+      warnRetiredEnv({});
+      warnRetiredEnv({ CLERK_ISSUER: ' ', CLERK_SECRET_KEY: '' });
+      expect(warned()).toEqual([]);
+    });
+
+    it('never refuses a boot for them, and CLERK_ISSUER no longer turns passwords off', () => {
+      const GITHUB = { AUTH_GITHUB_CLIENT_ID: 'github-id', AUTH_GITHUB_CLIENT_SECRET: 'github-secret-value' };
+      const SSO = {
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+        OIDC_CLIENT_SECRET: 'client-secret-value',
+      };
+      expect(validateEnv(CLERK).localAuthEnabled).toBe(true);
+      expect(validateEnv({ ...CLERK, ...SSO }).localAuthEnabled).toBe(false);
+      expect(validateEnv({ ...CLERK, ...GITHUB }).signInProviders.map((p) => p.id)).toEqual(['github']);
+      expect(validateEnv({ ...CLERK, ...GITHUB, OPEN_SIGNUP: 'true' }).openSignupDoors).toEqual(['github']);
+      expect(() => validateEnv({ ...PROD, ...CLERK, CLERK_API_URL: 'not a url' })).not.toThrow();
+    });
+  });
+
+  it('warns loudly when no one can sign in through the browser, and names the fix', () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const doorless = (): string[] =>
+      warn.mock.calls.map((call) => String(call[0])).filter((line) => line.startsWith('No one can sign in'));
+    try {
+      validateEnv({ LOCAL_AUTH_ENABLED: 'false' });
+      expect(doorless()).toEqual([
+        'No one can sign in through the browser: LOCAL_AUTH_ENABLED=false and no sign-in provider is configured. Scheduled runs, triggers and API keys keep working. Set LOCAL_AUTH_ENABLED=true, or configure OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET, AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET, or AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET.',
+      ]);
+      warn.mockClear();
+      validateEnv({});
+      validateEnv({ LOCAL_AUTH_ENABLED: 'false', MOCK_AUTH: 'true' });
+      validateEnv({
+        LOCAL_AUTH_ENABLED: 'false',
+        AUTH_GITHUB_CLIENT_ID: 'id',
+        AUTH_GITHUB_CLIENT_SECRET: 'secret',
+      });
+      validateEnv({
+        OIDC_ISSUER: 'https://login.example.com/',
+        OIDC_CLIENT_ID: 'sarati',
+        OIDC_CLIENT_SECRET: 'client-secret-value',
+      });
+      expect(doorless()).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   describe('single sign-on (OIDC)', () => {
     const SSO = {
       OIDC_ISSUER: 'https://login.example.com/',
@@ -423,18 +515,11 @@ describe('env config', () => {
       expect(() => validateEnv({ ...SSO, OIDC_ISSUER: '' })).not.toThrow(/client-secret-value/);
     });
 
-    it('refuses Clerk and OIDC together — one external sign-in', () => {
-      expect(() => validateEnv({ ...SSO, CLERK_ISSUER: 'https://clerk.example.com' })).toThrow(
-        /Configure one external sign-in: Clerk or OIDC/,
-      );
-    });
-
     it('turns password sign-in off by default, and an explicit LOCAL_AUTH_ENABLED=true keeps it', () => {
       expect(validateEnv(SSO).localAuthEnabled).toBe(false);
       expect(validateEnv({ ...SSO, LOCAL_AUTH_ENABLED: 'true' }).localAuthEnabled).toBe(true);
       expect(validateEnv({ OIDC_ISSUER: SSO.OIDC_ISSUER }).localAuthEnabled).toBe(true);
       expect(validateEnv({}).localAuthEnabled).toBe(true);
-      expect(validateEnv({ CLERK_ISSUER: 'https://clerk.example.com' }).localAuthEnabled).toBe(false);
     });
 
     it('refuses an issuer that is not a bare http(s) URL', () => {
@@ -563,7 +648,7 @@ describe('env config', () => {
       );
     });
 
-    it('refuses Google twice, and Clerk beside either', () => {
+    it('refuses Google twice', () => {
       for (const issuer of ['https://accounts.google.com', 'https://accounts.google.com/']) {
         expect(() =>
           validateEnv({ ...GOOGLE, OIDC_ISSUER: issuer, OIDC_CLIENT_ID: 'x', OIDC_CLIENT_SECRET: 'y' }),
@@ -577,9 +662,6 @@ describe('env config', () => {
           OIDC_CLIENT_SECRET: 'y',
         }),
       ).not.toThrow();
-      expect(() => validateEnv({ ...GITHUB, CLERK_ISSUER: 'https://clerk.example.com' })).toThrow(
-        "Configure one external sign-in: Clerk or Sarati's own — CLERK_ISSUER and AUTH_GITHUB_CLIENT_ID are both set.",
-      );
     });
 
     it('reads the test seams only as bare http(s) bases, and in production only to a stand-in on this machine', () => {
@@ -731,12 +813,6 @@ describe('env config', () => {
         testKeys: false,
       });
       expect(warned()).toEqual([]);
-    });
-
-    it('refuses Clerk beside it', () => {
-      expect(() =>
-        validateEnv({ ...GITHUB, OPEN_SIGNUP: 'true', CLERK_ISSUER: 'https://clerk.example.com' }),
-      ).toThrow();
     });
 
     it('reads SIGNUP_ALLOWED_DOMAINS in ASCII whatever form or case each is written in, and only beside OPEN_SIGNUP', () => {

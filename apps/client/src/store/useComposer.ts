@@ -100,7 +100,7 @@ let tokenTimer: ReturnType<typeof setInterval> | null = null;
 
 function startTokenRefresh(sessionId: string): void {
   stopTokenRefresh();
-  // An access token lives 10 minutes (Clerk's about one), so an unattended build would otherwise outlive the one it began with.
+  // An access token lives 10 minutes, so an unattended build would otherwise outlive the one it began with.
   tokenTimer = setInterval(() => void agent.refreshSessionToken(sessionId), 45_000);
 }
 

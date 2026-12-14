@@ -35,18 +35,8 @@ export interface EnvConfig {
   readonly databaseUrl: string | null;
   /** Dev/test only: bypass caller auth (parity with workflow-service's MOCK_AUTH). */
   readonly mockAuth: boolean;
-  /**
-   * Clerk instance issuer — callers are verified against its JWKS. One of the
-   * caller-auth paths, not the only one: with none of them configured the
-   * composer is OFF, but it is never left open.
-   */
-  readonly clerkIssuer: string | null;
-  /** Comma-separated azp allow-list (browser origins); empty = azp not checked. */
-  readonly clerkAuthorizedParties: string;
-  /** workflow-service's SECRET_KEY: verifies its access tokens' signatures and signs this process's key reads. */
+  /** workflow-service's SECRET_KEY: verifies its access tokens' signatures and signs this process's key reads; unset leaves the composer off. */
   readonly serviceSharedSecret: string | null;
-  /** Whether ANY caller-auth path is configured — a boot fact, unlike the Anthropic key. */
-  readonly callerAuthConfigured: boolean;
   /** Proxy hops in front whose X-Forwarded-For entry names the visitor; 0 = the connecting peer is the visitor. */
   readonly trustProxyHops: number;
   /** The interface to listen on; null = every interface. */
@@ -72,6 +62,16 @@ function proxyHops(raw: string | undefined, errors: string[]): number {
   return 0;
 }
 
+const RETIRED_CLERK = ['CLERK_ISSUER', 'CLERK_AUTHORIZED_PARTIES'];
+
+function warnRetiredClerk(raw: NodeJS.ProcessEnv): void {
+  const set = RETIRED_CLERK.filter((name) => raw[name]?.trim());
+  if (set.length === 0) return;
+  new Logger('EnvConfig').warn(
+    `${set.join(', ')} ${set.length === 1 ? 'is' : 'are'} no longer read — Clerk is removed, and composer callers are verified with SECRET_KEY alone. Remove ${set.length === 1 ? 'it' : 'them'} from .env.`,
+  );
+}
+
 export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
   const errors: string[] = [];
 
@@ -85,7 +85,6 @@ export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
     errors.push('WORKFLOW_SERVICE_API_KEY must be an ork_ API key (create one via POST /api/api-keys)');
   }
   const mockAuth = (raw.MOCK_AUTH ?? '').trim().toLowerCase() === 'true';
-  const clerkIssuer = raw.CLERK_ISSUER?.trim().replace(/\/+$/, '') || null;
   if (mockAuth && environment === 'production') {
     errors.push('MOCK_AUTH must not be enabled in production — it bypasses caller authentication entirely.');
   }
@@ -99,6 +98,7 @@ export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
   if (errors.length > 0) {
     throw new Error(`Invalid environment:\n  - ${errors.join('\n  - ')}`);
   }
+  warnRetiredClerk(raw);
 
   return {
     environment,
@@ -113,10 +113,7 @@ export function validateEnv(raw: NodeJS.ProcessEnv): EnvConfig {
     paramModel: raw.PARAM_MODEL?.trim() || null,
     databaseUrl: raw.DATABASE_URL?.trim() || null,
     mockAuth,
-    clerkIssuer,
-    clerkAuthorizedParties: raw.CLERK_AUTHORIZED_PARTIES ?? '',
     serviceSharedSecret,
-    callerAuthConfigured: mockAuth || Boolean(clerkIssuer) || Boolean(serviceSharedSecret),
     trustProxyHops,
     listenHost: raw.LISTEN_HOST?.trim() || null,
   };

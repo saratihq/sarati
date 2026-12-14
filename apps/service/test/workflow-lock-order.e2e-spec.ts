@@ -244,7 +244,6 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.LOCAL_AUTH_ENABLED = 'true';
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';

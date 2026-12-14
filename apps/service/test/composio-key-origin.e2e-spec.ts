@@ -636,10 +636,14 @@ describe('Composio key stays on its origin (e2e, isolated DB, loopback Composio,
       return { outcome, output: service.log() };
     }
 
-    it.each(['COMPOSIO_BASE_URL', 'CLERK_API_URL'])(
+    it.each([
+      ['COMPOSIO_BASE_URL', {}],
+      ['RESEND_API_URL', { RESEND_API_KEY: 're_e2e-resend-key', EMAIL_FROM: 'Sarati <no-reply@e2e.local>' }],
+    ])(
       '%s stops the service at boot, naming only its origin and path',
-      async (name) => {
+      async (name, beside) => {
         const booted = await boot({
+          ...beside,
           [name]: `${composioOrigin.replace('//', '//proxyuser:proxy-secret@')}/c`,
         });
         expect(booted.outcome).toBe(1);

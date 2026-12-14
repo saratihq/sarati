@@ -28,7 +28,7 @@ export interface ComposerSession {
   workflowId: string | null;
   /** The durable composer_threads row this session writes through to (null = memory-only). */
   threadId: string | null;
-  /** The verified caller identity (Clerk `sub`) the thread is keyed by. */
+  /** The verified caller identity (the session's `sub`, the account id) the thread is keyed by. */
   userKey: string | null;
   /** Write-through hook (armed when a thread is bound): every emitted event is persisted. */
   persist: ((event: SequencedComposerEvent) => void) | null;

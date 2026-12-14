@@ -145,7 +145,6 @@ describe('orchestr_test_workflow (e2e, real MCP client, isolated DB)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DBOS_ENABLED = 'false';
     process.env.SECRET_KEY = secretKey;
 

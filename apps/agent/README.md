@@ -45,9 +45,9 @@ restarts. Memory-only (no `DATABASE_URL`): gap-free `last_event_seq` (still cove
 When a turn is live — including one paused on a question — the stream continues; an idle session's
 response ends after the replay.
 
-`POST /api/composer/token` `{ session_id }` refreshes the session's caller token mid-turn (Clerk
-rotates roughly every minute; the client calls this while a turn streams) so long unattended turns
-do not outlive their credentials.
+`POST /api/composer/token` `{ session_id }` refreshes the session's caller token mid-turn (access
+tokens are short-lived; the client calls this while a turn streams) so long unattended turns do not
+outlive their credentials.
 
 `POST /api/composer/answer` `{ session_id, question_id, answer }` resolves a pending question —
 thread chip or canvas chip, first answer wins; expired or answered questions are a 404. A question
@@ -86,7 +86,7 @@ step and then an honest stop.
 
 ## Availability — the self-host capability probe
 
-The composer boots with no Anthropic key stored and without `CLERK_ISSUER`, so a one-command stack
+The composer boots with no Anthropic key stored and without `SECRET_KEY`, so a one-command stack
 that ships it by default is still usable without an Anthropic account. It refuses to *pretend*,
 though.
 
@@ -97,9 +97,8 @@ though.
 { "status": "disabled", "reason": "anthropic_api_key_missing", "message": "…", "docs": "…" }
 ```
 
-`reason` is `caller_auth_unconfigured` (no `SECRET_KEY`, which the stored key is read with, or no
-caller-auth path at all — no local sessions, no `CLERK_ISSUER`, no `MOCK_AUTH`; unconfigured caller
-auth turns the feature OFF, it never leaves it open), `anthropic_api_key_missing` (no key stored for
+`reason` is `caller_auth_unconfigured` (no `SECRET_KEY`, which both verifies callers and reads the
+stored key; unconfigured caller auth turns the feature OFF, it never leaves it open), `anthropic_api_key_missing` (no key stored for
 the caller, nor for their organization) or `rate_limited` (the service turned this visitor's key read
 away for asking too often — it passes in a minute, and is never reported as a missing key). An
 install missing both of the first two is told about caller auth first: without it nobody can sign in
@@ -121,38 +120,31 @@ Two deliberate choices worth keeping:
 
 On a self-host the auth wall is cleared by `SECRET_KEY`: sign-in there is a **password or single
 sign-on**, either way ending in a session the service signs with that value, so sharing it lets this
-service verify the session. So the self-host path to a working composer is `SECRET_KEY` + an Anthropic
-key stored in Settings, with no Clerk account anywhere.
+service verify the session. So the path to a working composer is `SECRET_KEY` + an Anthropic key
+stored in Settings.
 
 ## Caller auth
 
-`/api/composer/*` accepts callers over **two independent paths**:
-
-| path              | token                            | verified with                                          | enabled when |
-| ----------------- | -------------------------------- | ------------------------------------------------------ | ------------ |
-| Clerk             | Clerk session JWT (RS256)        | networkless against the instance JWKS (`CLERK_ISSUER`)  | `CLERK_ISSUER` is set |
-| Local session     | the service's access token (HS256) | shared `SECRET_KEY`, issuer `orchestr:local`          | `SECRET_KEY` is set |
-
-Each path pins **its own issuer and algorithm**, so a token minted for one can never be accepted by
-the other — holding `SECRET_KEY` does not let anyone forge a Clerk caller, and vice versa. Local is
-tried first: it is networkless, and on a self-host it is the only path there is. A local token is
-accepted here on its signature alone, from a password or a single sign-on sign-in alike; whether its
-session is still live, and whether its sign-in method is on, is the service's to say. So after the
-signature check, every call but `/status` asks the service who its caller is (`GET /api/auth/me`, the
-`LiveAccountGuard`): a session the service has ended, or an account it has deleted, is refused here
-on its next request with 401, and while the service cannot answer the call gets 503.
+`/api/composer/*` accepts one kind of caller: a session the service issued, an HS256 access token
+signed with the shared `SECRET_KEY` under the issuer `orchestr:local`. Holding `SECRET_KEY` is not
+enough to mint one here — a token under any other issuer is refused, the one this service signs its
+own key reads with included. A session is accepted here on its signature alone, from a password or a
+single sign-on sign-in alike; whether it is still live, and whether its sign-in method is on, is the
+service's to say. So after the signature check, every call but `/status` asks the service who its
+caller is (`GET /api/auth/me`, the `LiveAccountGuard`): a session the service has ended, or an
+account it has deleted, is refused here on its next request with 401, and while the service cannot
+answer the call gets 503.
 
 `SECRET_KEY` must be **the same value `apps/service` uses** — its `docker/entrypoint.sh` generates
 one onto the shared data volume on first run, so a compose file has to pass that same value here.
 Rotating it signs everyone out of both services.
 
-The Clerk path checks issuer + exp + optional `azp` allow-list (`CLERK_AUTHORIZED_PARTIES`); the
-local path checks issuer + exp and takes `sub` as the caller identity. The verified bearer is
-**forwarded to the service on every tool call**, so ops, reads and runs execute — and are attributed
-— AS the person, not a service key. Both token families are accepted there too. The freshest token
+The check is issuer + exp, and `sub` — the account id — is the caller identity and the key of their
+composer threads. The verified bearer is **forwarded to the service on every tool call**, so ops,
+reads and runs execute — and are attributed — AS the person, not a service key. The freshest token
 wins, so a token can still expire inside a very long unattended turn: the tool call surfaces a
-friendly error and the next interaction refreshes it. An expired token of either kind 401s as
-`Token expired` rather than `Invalid token`, so the client can tell "re-login" from "something is
+friendly error and the next interaction refreshes it. An expired token 401s as `Token expired`
+rather than `Invalid token`, so the client can tell "re-login" from "something is
 wrong". `MOCK_AUTH=true` bypasses verification for local dev (refused in production) and falls back
 to the configured `ork_` key for tool calls.
 
@@ -215,9 +207,7 @@ Required environment (**never commit secrets**; `apps/agent/.env.example` is the
 | `PORT`                     | platform-injected   | HTTP listen port. Leave unset locally to default to `8010`.                                       |
 | `WORKFLOW_SERVICE_URL`     | yes                 | Base URL of `apps/service` (the tools' backend). Defaults to `http://localhost:8001`.             |
 | `WORKFLOW_SERVICE_API_KEY` | recommended         | `ork_` fallback key for tool calls. In authed mode each call forwards the caller's own token; this is the `MOCK_AUTH`/no-token fallback. |
-| `CLERK_ISSUER`             | Clerk deploys       | Clerk instance issuer. Callers' session JWTs are verified **networklessly against its JWKS** (RS256, iss/exp) — this is **not** `CLERK_SECRET_KEY`; this service holds no Clerk secret. Unset with no other caller-auth path boots with the composer **disabled**, never unauthenticated. |
-| `SECRET_KEY`               | yes                 | The **same value `apps/service` uses** (its `docker/entrypoint.sh` generates one onto the shared data volume). Every deployment needs it, Clerk ones included: it is how this service reads the Anthropic key stored in Settings, which is not an environment variable. On a self-host it is also the caller-auth path, in place of `CLERK_ISSUER`: it verifies the service's own sessions, from a password or single sign-on, and rotating it signs everyone out. Without it `/api/composer/status` reports `caller_auth_unconfigured`; with it but no key stored for the caller, `anthropic_api_key_missing`, and the composer's endpoints answer **503** with that reason — the service still boots. See "Availability". |
-| `CLERK_AUTHORIZED_PARTIES` | recommended         | Comma-separated `azp` allow-list (the client origin[s]). Empty = `azp` not checked.               |
+| `SECRET_KEY`               | yes                 | The **same value `apps/service` uses** (its `docker/entrypoint.sh` generates one onto the shared data volume). Every deployment needs it: it verifies the service's sessions, from a password or single sign-on, and it is how this service reads the Anthropic key stored in Settings, which is not an environment variable. Rotating it signs everyone out. Without it `/api/composer/status` reports `caller_auth_unconfigured`; with it but no key stored for the caller, `anthropic_api_key_missing`, and the composer's endpoints answer **503** with that reason — the service still boots. See "Availability". |
 | `CORS_ORIGINS`             | yes                 | Comma-separated browser origins allowed to open composer streams. Defaults to `http://localhost:3100`. |
 | `DATABASE_URL`             | optional            | Postgres for durable composer threads (the service's database). Unset = memory-only sessions.     |
 | `PARAM_MODEL`              | optional            | Model for the focused param-filling sub-chain. Unset drops the `fill_params` tool entirely.       |

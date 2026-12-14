@@ -9,7 +9,6 @@ import type { OrgRole } from "@/api/client";
 import { useOrgs } from "@/store/useOrgs";
 import { AuthScreen } from "@/components/AuthScreen";
 import { Button } from "@/components/ui/button";
-import { clerkEnabled } from "@/lib/config";
 import { readLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
@@ -51,14 +50,13 @@ export default function JoinPage() {
   // StrictMode double-mounts in dev; the GET is idempotent, so this only avoids a duplicate request.
   const previewed = useRef(false);
 
-  // A Clerk build gates this route in middleware, so the visitor always has a session there. Until the
-  // status lands we cannot tell "accept" from "register", so neither card may render yet.
-  const resolving = !clerkEnabled && !status && !statusError;
+  // Until the status lands we cannot tell "accept" from "register", so neither card may render yet.
+  const resolving = !status && !statusError;
   const open = (status?.open_signup?.length ?? 0) > 0;
   // Open to sign-up without mail, anyone can make an invite to any address, so a password through one proves nothing.
   const password = status?.enabled === true && !(open && status?.email_delivery === false);
   const providers = status?.providers ?? [];
-  const needsAccount = !clerkEnabled && (password || providers.length > 0) && !signedIn;
+  const needsAccount = (password || providers.length > 0) && !signedIn;
   // Where sign-up is open, an invite that can't be used is not the end: the visitor can make an account of their own.
   const withoutInvite = needsAccount && open ? "/signup" : undefined;
   // A dead link names no address, so it offers an account of their own only where no allow-list narrows who may make one.

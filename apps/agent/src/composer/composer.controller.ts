@@ -88,7 +88,7 @@ class AttachDto {
 }
 
 /**
- * The composer session endpoints (Clerk-authenticated; MOCK_AUTH bypass for
+ * The composer session endpoints (session-authenticated; MOCK_AUTH bypass for
  * dev): POST /stream sends a message and receives sequenced SSE; POST /attach
  * replays the caller's thread — by live session id, or by (user, workflow)
  * identity from the durable event log (page refresh, service restart) — and
@@ -148,7 +148,7 @@ export class ComposerController {
     );
   }
 
-  /** Refresh the session's caller token mid-turn (Clerk rotates ~every minute). */
+  /** Refresh the session's caller token mid-turn, as the client's access token rotates. */
   @HttpCode(200)
   @Post('token')
   token(@Req() req: Request, @Body() body: TokenDto): { status: string } {

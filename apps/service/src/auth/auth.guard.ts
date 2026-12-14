@@ -87,17 +87,13 @@ export class AuthGuard implements CanActivate {
     }
   }
 
-  /** The account a verified token names: a session only while its row is live, a key or a Clerk subject by its user. */
+  /** The account a verified token names: a session only while its row is live, a key by its user. */
   private async resolve(identity: VerifiedIdentity): Promise<Resolved | null> {
     if (identity.sessionId && identity.userId) {
       const user = await this.sessions.liveUser(identity.sessionId, identity.userId);
       return user && { user, sessionId: identity.sessionId };
     }
-    const user = identity.userId
-      ? await this.provisioning.getById(identity.userId)
-      : identity.clerkUserId
-        ? await this.provisioning.getOrProvision(identity.clerkUserId)
-        : null;
+    const user = identity.userId ? await this.provisioning.getById(identity.userId) : null;
     return user && { user, apiKey: identity.apiKey, sessionId: null };
   }
 

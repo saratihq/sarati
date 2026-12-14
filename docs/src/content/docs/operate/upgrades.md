@@ -191,6 +191,13 @@ invite-only again whatever `OPEN_SIGNUP` says, its other settings are ignored, a
 capped; accounts made here keep working. Two accounts made there can share a
 mailbox, and both keep working when you come back. The `canonical_email` function, its index and
 the `bot_token`, `bot_check_key` and `bot_verdict` columns on sign-in flows stay, unread.
+Clerk signs people in there again only while the `CLERK_*` values are still set, and in the browser
+only from a client built with a Clerk key. With `CLERK_ISSUER` set it turns email and password off
+unless `LOCAL_AUTH_ENABLED=true`, so add that to keep the accounts that set a password here signing
+in, at the service and the composer. A composer conversation the upgrade moved to its account isn't
+found under a Clerk sign-in there, which starts a new one; coming back, where an account then has
+two for one workflow, the one changed last stays, though never an empty one over one with
+messages, and the other is deleted. Deletion refuses an account Clerk made there again.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -448,6 +455,45 @@ password, Google or GitHub, and:
 - **Emailed codes count against the mailbox, on every instance:** every `+tag` and Gmail spelling of
   one address shares its hourly and daily budget, and the first start rekeys the codes already
   sent.
+
+#### Clerk is removed
+
+Sarati signs everyone in itself — email and password, Google, GitHub and single sign-on — and the
+service, the AI composer and the sign-in screen no longer offer Clerk. See
+[Upgrading from Clerk](/operate/users/#upgrading-from-clerk).
+
+- **Everyone Clerk signed in is signed out.** The browser goes to the sign-in screen, and a Clerk
+  token is refused with `401`, `token_rejected` at the service. A saved link to `/sso-callback`, the
+  page Clerk came back to, opens the dashboard, or the sign-in screen when signed out.
+- **`CLERK_ISSUER`, `CLERK_SECRET_KEY`, `CLERK_API_URL` and `CLERK_AUTHORIZED_PARTIES` are no longer
+  read.** The service and the composer start with them set, and warn at boot, naming them, until you
+  remove them from `.env`. A client built from source no longer reads
+  `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`; the published images never set it.
+- **Email and password turns on** where `CLERK_ISSUER` kept it off, with `LOCAL_AUTH_ENABLED` and the
+  three `OIDC_*` values unset, and the boot log says so. Sign-up stays invite-only once the instance
+  has an account, unless `OPEN_SIGNUP` is on. Set `LOCAL_AUTH_ENABLED=false` to keep it off; with no
+  other way in configured, the boot log then warns that no one can sign in through the browser, and
+  scheduled runs, triggers and API keys keep working.
+- **An account Clerk made gets in by setting a password.** It has none and nothing else to sign in
+  with, so the boot log counts these accounts and names the way for them: **Forgot password?** with
+  email set up, otherwise `sarati-set-password`, or `sarati-link-sso` where single sign-on is
+  configured. An account at a `…@users.clerk.local` address, which receives no mail, is counted apart
+  and takes `sarati-set-password`, after which that address stays its sign-in address; where single
+  sign-on is configured, it is counted with the rest and connected with `sarati-link-sso` like them.
+- **Google or GitHub at such an account's address** answers "You already have an account" and makes
+  no second account: the page's **Set a password** opens the emailed-code reset, or, without email,
+  it asks an owner for `sarati-set-password`. A password sign-up at that address is emailed that the
+  account exists, with the link to set its password.
+- **An account Clerk made can delete itself:** deletion no longer refuses it, and `clerk_account` is
+  gone from the reasons it can give.
+- **The first start moves the AI composer's conversations to their accounts:** one kept under the
+  user id Clerk issued, or under the subject the retired token sign-in stored, is kept under its
+  account's id, so its owner finds it again once signed in. Where the account already had one for the
+  same workflow, or for a new, unsaved one, the one changed last stays, though never an empty one over
+  one with messages, and the other is deleted. A conversation no account names is left as it is.
+- **Run from source,** `next dev` without a Clerk key made a `.clerk/` folder in `apps/client`,
+  holding the secret key of a Clerk instance it created, and added a `.clerk/` line to
+  `apps/client/.gitignore`: delete the folder and that line.
 
 ### v0.2.30
 
@@ -1652,11 +1698,10 @@ another host stops the service at boot: every request to it carries the Composio
 to be `https://`, or `http://` to the same machine. A value that isn't an http(s) URL, or that
 carries a `?` or `#`, now stops it at boot too — neither ever sent a request to the right path.
 
-**Upgrading from v0.2.25 or earlier** with a username or password in `COMPOSIO_BASE_URL` or
-`CLERK_API_URL` stops the service at boot, and the message names only the address and path. Take
-them out of the URL: neither was ever sent. Requests to the Clerk API and to the Composio API
-dropped them, and with them in `COMPOSIO_BASE_URL` every managed step failed with an error that
-repeated them.
+**Upgrading from v0.2.25 or earlier** with a username or password in `COMPOSIO_BASE_URL` stops the
+service at boot, and the message names only the address and path. Take them out of the URL: they
+were never sent. Requests to the Composio API dropped them, and every managed step failed with an
+error that repeated them.
 
 ## Back up
 

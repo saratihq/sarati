@@ -1,4 +1,3 @@
-import { isClerkUserId } from '../auth/sign-in/unconnected-accounts';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import type { Sql } from '../database/sql-port';
@@ -70,7 +69,7 @@ export function unfinishedTombstone(alias: string): string {
 
 /** Why an account cannot be deleted yet; every one is listed, never only the first. */
 export interface Blocker {
-  code: 'last_owner' | 'stranded_connections' | 'clerk_account' | 'last_account';
+  code: 'last_owner' | 'stranded_connections' | 'last_account';
   org_id: string | null;
   org_name: string | null;
   message: string;
@@ -185,31 +184,20 @@ async function leaveBlockers(sql: Sql, org: OrgRow, rows: LeaveRow[], userId: st
 }
 
 async function accountBlockers(sql: Sql, account: AccountRow): Promise<Blocker[]> {
-  const blockers: Blocker[] = [];
-  if (account.clerk_user_id && isClerkUserId(account.clerk_user_id)) {
-    blockers.push(
-      blocker(
-        'clerk_account',
-        null,
-        'This account signs in through Clerk, and Clerk accounts cannot be deleted here.',
-      ),
-    );
-  }
   const live = await count(
     sql,
     'SELECT count(*)::int AS n FROM users WHERE deleted_at IS NULL AND id <> $1',
     [account.id],
   );
-  if (live === 0) {
-    blockers.push(
-      blocker(
-        'last_account',
-        null,
-        'This is the only account on this instance, so deleting it would leave no one able to sign in.',
-      ),
-    );
-  }
-  return blockers;
+  return live > 0
+    ? []
+    : [
+        blocker(
+          'last_account',
+          null,
+          'This is the only account on this instance, so deleting it would leave no one able to sign in.',
+        ),
+      ];
 }
 
 /** Judges one shared org into `plan`: erased with the account when it is that org's only member, else left, with what stops the leave. */

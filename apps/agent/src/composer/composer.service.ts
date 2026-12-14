@@ -535,7 +535,7 @@ export class ComposerService {
     });
   }
 
-  /** Long-turn token refresh (A3): the client calls this when Clerk rotates the token mid-stream. */
+  /** Long-turn token refresh (A3): the client calls this when its access token rotates mid-stream. */
   refreshToken(sessionId: string, caller: CallerContext, sub: string | null = null): boolean {
     const session = this.sessions.get(sessionId);
     if (!session || !ownedBy(session, sub)) return false;
@@ -555,7 +555,7 @@ export class ComposerService {
     if (!session || !ownedBy(session, sub)) return false;
     if (!this.answers.answer(sessionId, questionId, answer)) return false;
     // An answer often arrives after a long pause — its fresh token unblocks
-    // the tool calls that follow (Clerk session JWTs are short-lived).
+    // the tool calls that follow (access tokens are short-lived).
     refreshCaller(session, caller);
     return true;
   }

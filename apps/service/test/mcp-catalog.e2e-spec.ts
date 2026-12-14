@@ -87,7 +87,6 @@ describe('Platform MCP catalog tools (e2e, real client, isolated DB)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     // Composio trigger projection OFF: the catalog stays deterministic and makes no live call.
 

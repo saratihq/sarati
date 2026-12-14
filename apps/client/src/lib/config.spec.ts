@@ -109,31 +109,3 @@ describe("config: the production fail-loud throw", () => {
     expect(config.apiBaseUrl).toBe("http://localhost:8001");
   });
 });
-
-describe("config: the Clerk publishable key", () => {
-  it("is OPTIONAL — a self-host production build with no key must not throw", async () => {
-    const config = await loadConfig({
-      NODE_ENV: "production",
-      NEXT_PUBLIC_API_URL: "https://api.example.com",
-      NEXT_PUBLIC_AGENT_URL: "https://agent.example.com",
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: undefined,
-    });
-    expect(config.clerkPublishableKey).toBe("");
-    expect(config.clerkEnabled).toBe(false);
-  });
-
-  it("enables the Clerk flows only when a non-blank key is present", async () => {
-    const blank = await loadConfig({
-      NODE_ENV: "development",
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "   ",
-    });
-    expect(blank.clerkEnabled).toBe(false);
-
-    const set = await loadConfig({
-      NODE_ENV: "development",
-      NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: "  pk_test_abc  ",
-    });
-    expect(set.clerkPublishableKey).toBe("pk_test_abc");
-    expect(set.clerkEnabled).toBe(true);
-  });
-});

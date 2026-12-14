@@ -119,7 +119,7 @@ describe("DeleteAccountSettings", () => {
       preview({
         blockers: [
           { code: "last_owner", org_id: "t1", org_name: "Acme", message: 'You are the last owner of "Acme".' },
-          { code: "clerk_account", org_id: null, org_name: null, message: "This account signs in through Clerk." },
+          { code: "stranded_connections", org_id: "t2", org_name: "Beta", message: `You own 2 connection(s) that "Beta"'s environments rely on.` },
         ],
       }),
     );
@@ -130,7 +130,7 @@ describe("DeleteAccountSettings", () => {
     const alert = await screen.findByRole("alert");
     expect(within(alert).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
       'You are the last owner of "Acme".',
-      "This account signs in through Clerk.",
+      `You own 2 connection(s) that "Beta"'s environments rely on.`,
     ]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(deleteAccount).not.toHaveBeenCalled();

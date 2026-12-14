@@ -80,7 +80,6 @@ async function boot(
     DATABASE_URL: url,
     PGBOSS_ENABLED: 'false',
     MOCK_AUTH: 'false',
-    CLERK_ISSUER: '',
     THROTTLE_LIMIT: '10000',
     COMPOSIO_BASE_URL: fixture.origin,
     ...env,

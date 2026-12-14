@@ -1,10 +1,8 @@
 "use client";
 
-import { useAuth } from "@clerk/nextjs";
 import { localSessionUserId } from "@/lib/localSession";
 
-/** The signed-in user id for per-user client storage (drafts): the local session's, else Clerk's. */
+/** The signed-in user id for per-user client storage (drafts), read off this browser's session. */
 export function useSessionUserId(): string | null {
-  const { userId } = useAuth();
-  return localSessionUserId() ?? userId ?? null;
+  return localSessionUserId();
 }

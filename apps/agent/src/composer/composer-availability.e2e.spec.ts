@@ -24,8 +24,8 @@ import { SDK_HOME } from './sdk-home';
  * comes from that service's store rather than this process's environment.
  *
  * Three regressions it guards, all of which made the composer unreachable on a
- * self-host: a crash-loop without a key, a guard that only spoke Clerk so every
- * local-session caller 401'd, and a key that only took effect after a restart.
+ * self-host: a crash-loop without a key, a guard that refused every
+ * local-session caller, and a key that only took effect after a restart.
  */
 
 /** Stands in for the value entrypoint.sh generates onto the shared data volume. */
@@ -216,14 +216,14 @@ describe('composer availability', () => {
       expect(res.body).toMatchObject({
         status: 'disabled',
         reason: 'caller_auth_unconfigured',
-        message: expect.stringContaining('CLERK_ISSUER'),
+        message: expect.stringContaining('SECRET_KEY'),
       });
       await asCaller(request(app.getHttpServer()).post('/api/composer/stream'))
         .send({ message: 'hi' })
         .expect(503);
     });
 
-    it('Clerk without the shared secret is still disabled — the store is unreadable', async () => {
+    it('a retired CLERK_ISSUER without the shared secret is still disabled — the store is unreadable', async () => {
       storedKey = 'sk-test';
       app = await boot({ CLERK_ISSUER: 'https://clerk.example' });
 
@@ -235,7 +235,7 @@ describe('composer availability', () => {
 
   describe('caller auth configured, no key stored', () => {
     it('is the OTHER reason, and points at Settings rather than at an env var', async () => {
-      app = await boot({ SECRET_KEY: SECRET, CLERK_ISSUER: 'https://clerk.example' });
+      app = await boot({ SECRET_KEY: SECRET });
 
       const res = await asCaller(request(app.getHttpServer()).get('/api/composer/status')).expect(200);
 
@@ -248,7 +248,7 @@ describe('composer availability', () => {
   });
 
   describe('fully configured', () => {
-    const CONFIGURED = { SECRET_KEY: SECRET, CLERK_ISSUER: 'https://clerk.example' };
+    const CONFIGURED = { SECRET_KEY: SECRET };
 
     it('reports ok, unauthenticated and without leaking config', async () => {
       storedKey = 'sk-test';
@@ -315,7 +315,7 @@ describe('composer availability', () => {
   });
 
   describe('MOCK_AUTH', () => {
-    it('counts as configured caller auth without Clerk', async () => {
+    it('serves with the shared secret and the fallback key', async () => {
       storedKey = 'sk-test';
       app = await boot({
         SECRET_KEY: SECRET,
@@ -348,7 +348,7 @@ describe('composer availability', () => {
       return req.send({ session_id: randomUUID() });
     }
 
-    it('the shared SECRET_KEY plus a stored key enables the composer — no Clerk anywhere', async () => {
+    it('the shared SECRET_KEY plus a stored key enables the composer', async () => {
       storedKey = 'sk-test';
       app = await boot(SELF_HOST);
 
@@ -424,9 +424,8 @@ describe('composer availability', () => {
     it('rejects a foreign issuer even when it is signed with the right secret', async () => {
       app = await boot(SELF_HOST);
 
-      // The core property: holding SECRET_KEY is not enough — a token has
-      // to be a local session, so one path can never mint for another.
-      await callToken(await localToken({ issuer: 'https://clerk.example' })).expect(401);
+      // Holding SECRET_KEY is not enough: a token has to be a workflow-service session.
+      await callToken(await localToken({ issuer: 'orchestr:internal' })).expect(401);
     });
 
     it('rejects a subject-less token rather than admitting an unkeyed caller', async () => {
@@ -443,7 +442,7 @@ describe('composer availability', () => {
       expect(res.body).toMatchObject({ message: 'Token expired' });
     });
 
-    it('reports caller auth unconfigured when SECRET_KEY is absent, naming both fixes', async () => {
+    it('reports caller auth unconfigured when SECRET_KEY is absent, naming the fix', async () => {
       storedKey = 'sk-test';
       app = await boot({});
 
@@ -451,7 +450,7 @@ describe('composer availability', () => {
 
       expect(res.body.reason).toBe('caller_auth_unconfigured');
       expect(res.body.message).toContain('SECRET_KEY');
-      expect(res.body.message).toContain('CLERK_ISSUER');
+      expect(res.body.message).not.toContain('CLERK');
     });
 
     it('refuses a well-signed session the service no longer takes on every route, as unauthenticated, never as "no key"', async () => {

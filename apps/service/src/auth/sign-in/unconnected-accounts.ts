@@ -19,7 +19,13 @@ export const UNCONNECTED_ACCOUNTS_SQL = `
    GROUP BY u.id
    ORDER BY u.created_at NULLS FIRST, u.id`;
 
+/** The shape of a user id Clerk issued, as a regular expression both JavaScript and Postgres read alike. */
+export const CLERK_USER_ID_PATTERN = '^user_[A-Za-z0-9]{20,}$';
+
+/** The domain of the address Clerk sign-in stored when it could not read a person's own. */
+export const CLERK_PLACEHOLDER_DOMAIN = 'users.clerk.local';
+
 /** Whether a stored `clerk_user_id` was issued by Clerk rather than stored by the retired token sign-in as a provider's subject. */
 export function isClerkUserId(id: string): boolean {
-  return /^user_[A-Za-z0-9]{20,}$/.test(id);
+  return new RegExp(CLERK_USER_ID_PATTERN).test(id);
 }

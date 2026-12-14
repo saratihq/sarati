@@ -1,6 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 
-import { Injectable, Logger, type OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, type DataSource, type EntityManager } from 'typeorm';
@@ -43,7 +43,6 @@ import {
   OidcUnavailableError,
 } from './identity-connector';
 import { SignInConnectors } from './sign-in-connectors';
-import { UNCONNECTED_ACCOUNTS_SQL } from './unconnected-accounts';
 
 const STATE_TTL_MS = 10 * 60_000;
 const MAX_NAME_LENGTH = 80;
@@ -194,7 +193,7 @@ function addressToTake(user: UserEntity, claims: IdpClaims, email: string | null
 
 /** Sign-in through an outside provider: an identity is keyed by (issuer, subject), an address never links or adopts an account, and org membership comes only from an invite (constitution row 32). */
 @Injectable()
-export class SignInService implements OnApplicationBootstrap {
+export class SignInService {
   private readonly logger = new Logger(SignInService.name);
 
   constructor(
@@ -213,23 +212,6 @@ export class SignInService implements OnApplicationBootstrap {
 
   private get env(): EnvConfig {
     return this.config.get('env', { infer: true });
-  }
-
-  /** Point the operator at the accounts from before single sign-on that a first sign-in would duplicate. */
-  async onApplicationBootstrap(): Promise<void> {
-    const oidc = this.connectors.of('oidc');
-    if (!oidc) return;
-    const [row] = await rawQuery<{ n: number }>(
-      this.dataSource.manager,
-      `SELECT count(*)::int AS n FROM (${UNCONNECTED_ACCOUNTS_SQL}) AS waiting`,
-      [oidc.provider.issuerKey],
-    );
-    const n = row?.n ?? 0;
-    if (n === 0) return;
-    const one = n === 1;
-    this.logger.warn(
-      `${n} ${one ? 'account' : 'accounts'} from before single sign-on ${one ? 'is' : 'are'} not connected to it — a first sign-in by ${one ? 'its owner' : 'one of their owners'} makes a new, empty account. Connect ${one ? 'it' : 'them'} with sarati-link-sso; sarati-link-sso --list names ${one ? 'it' : 'them'}.`,
-    );
   }
 
   /** Begin a sign-in, asking Cloudflare about a Google or GitHub sign-in's bot check while its token lives, without waiting for the answer: only a sign-in that would make an account reads it, so an account that exists never waits on Cloudflare. */

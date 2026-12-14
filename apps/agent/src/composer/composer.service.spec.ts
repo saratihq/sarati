@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
-import { errors as joseErrors, SignJWT } from 'jose';
+import { SignJWT } from 'jose';
 
 import {
   runApplyOps,
@@ -29,7 +29,6 @@ import {
   callerTokenOf,
   LOCAL_ISSUER,
   MOCK_USER_KEY,
-  type TokenVerifyFn,
 } from './composer-auth.guard';
 import { PlatformKeysClient } from '../config/platform-keys.client';
 import { NO_SDK_HOME } from '../testing/transcripts';
@@ -58,8 +57,6 @@ const ENV = {
   composerModel: 'claude-opus-4-8',
   paramModel: null,
   mockAuth: false,
-  clerkIssuer: 'https://clerk.example',
-  clerkAuthorizedParties: 'http://localhost:3100,http://localhost:3101',
   serviceSharedSecret: null as string | null,
 };
 
@@ -350,7 +347,7 @@ describe('ComposerService.stream', () => {
     expect(sessions.get(id)!.callerToken).toBe('jwt-old');
     await collect(service.stream({ message: 'b', session_id: id }, never, { token: 'jwt-new' }));
     expect(sessions.get(id)!.callerToken).toBe('jwt-new');
-    // An accepted answer refreshes it too (long pauses outlive Clerk tokens); one nobody asked for does not.
+    // An accepted answer refreshes it too (long pauses outlive access tokens); one nobody asked for does not.
     expect(service.answerQuestion(id, crypto.randomUUID(), 'x', { token: 'jwt-stray' })).toBe(false);
     expect(sessions.get(id)!.callerToken).toBe('jwt-new');
     const { questionId, outcome } = answers.create(id, 1000);
@@ -1843,9 +1840,12 @@ describe('WorkflowServiceClient credentials', () => {
 });
 
 describe('ComposerAuthGuard', () => {
-  function guardWith(verify: TokenVerifyFn, env = ENV): ComposerAuthGuard {
+  const SECRET = 'shared-secret';
+  const SIGNED_IN = { ...ENV, serviceSharedSecret: SECRET };
+
+  function guardWith(env: typeof ENV = SIGNED_IN): ComposerAuthGuard {
     const config = { get: () => env } as unknown as ConstructorParameters<typeof ComposerAuthGuard>[0];
-    return new ComposerAuthGuard(config, verify);
+    return new ComposerAuthGuard(config);
   }
   function httpContext(authorization?: string): { ctx: ExecutionContext; req: Record<string, unknown> } {
     const req: Record<string, unknown> = { headers: authorization ? { authorization } : {} };
@@ -1854,94 +1854,59 @@ describe('ComposerAuthGuard', () => {
     } as unknown as ExecutionContext;
     return { ctx, req };
   }
+  const mint = (
+    over: { secret?: string; issuer?: string; sub?: string | null; expiresAt?: number } = {},
+  ): Promise<string> => {
+    const jwt = new SignJWT({})
+      .setProtectedHeader({ alg: 'HS256' })
+      .setIssuer(over.issuer ?? LOCAL_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime(over.expiresAt ?? '1h');
+    if (over.sub !== null) jwt.setSubject(over.sub ?? 'user_local_1');
+    return jwt.sign(new TextEncoder().encode(over.secret ?? SECRET));
+  };
+  const refusal = async (guard: ComposerAuthGuard, authorization?: string): Promise<unknown> =>
+    guard.canActivate(httpContext(authorization).ctx).then(
+      () => 'accepted',
+      (err: UnauthorizedException) => err.getResponse(),
+    );
 
   it('MOCK_AUTH bypasses and attaches a null caller token + the shared mock user key', async () => {
     const { ctx, req } = httpContext();
-    const guard = guardWith(() => Promise.reject(new Error('should not verify')), { ...ENV, mockAuth: true });
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
+    await expect(guardWith({ ...ENV, mockAuth: true }).canActivate(ctx)).resolves.toBe(true);
     expect(callerTokenOf(req as never)).toBeNull();
     expect(callerSubOf(req as never)).toBe(MOCK_USER_KEY);
   });
 
-  it('rejects a missing bearer and a bad token; attaches the raw token on success', async () => {
-    const verify: TokenVerifyFn = (token) =>
-      token === 'good'
-        ? Promise.resolve({ sub: 'user_1', azp: 'http://localhost:3100' })
-        : Promise.reject(new Error('nope'));
-    const guard = guardWith(verify);
-
-    await expect(guard.canActivate(httpContext().ctx)).rejects.toThrow(UnauthorizedException);
-    await expect(guard.canActivate(httpContext('Bearer bad').ctx)).rejects.toThrow(UnauthorizedException);
-
-    const { ctx, req } = httpContext('Bearer good');
-    await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(callerTokenOf(req as never)).toBe('good');
-    expect(callerSubOf(req as never)).toBe('user_1'); // the durable thread key
+  it('attaches the raw session token and its sub, the durable thread key', async () => {
+    const token = await mint();
+    const { ctx, req } = httpContext(`Bearer ${token}`);
+    await expect(guardWith().canActivate(ctx)).resolves.toBe(true);
+    expect(callerTokenOf(req as never)).toBe(token);
+    expect(callerSubOf(req as never)).toBe('user_local_1');
   });
 
-  it('rejects an azp outside the allow-list', async () => {
-    const guard = guardWith(() => Promise.resolve({ sub: 'user_1', azp: 'http://evil.example' }));
-    await expect(guard.canActivate(httpContext('Bearer t').ctx)).rejects.toThrow(UnauthorizedException);
+  it('answers no token, a garbage one and a lapsed session 401, each saying which', async () => {
+    const lapsed = await mint({ expiresAt: Math.floor(Date.now() / 1000) - 60 });
+    expect([
+      await refusal(guardWith()),
+      await refusal(guardWith(), 'Bearer not-a-token'),
+      await refusal(guardWith(), `Bearer ${lapsed}`),
+    ]).toEqual([
+      { message: 'Not authenticated' },
+      { message: 'Invalid token' },
+      { message: 'Token expired' },
+    ]);
   });
 
-  it('reports an expired Clerk token as expired, not merely invalid', async () => {
-    const guard = guardWith(() => Promise.reject(new joseErrors.JWTExpired('exp', {})));
-    await expect(guard.canActivate(httpContext('Bearer t').ctx)).rejects.toThrow(/Token expired/);
-  });
-
-  // Both paths configured at once. Each pins its own issuer, so neither can accept the other's token.
-  describe('with local sessions alongside Clerk', () => {
-    const SECRET = 'shared-secret';
-    const BOTH = { ...ENV, serviceSharedSecret: SECRET };
-
-    const mint = (over: { secret?: string; issuer?: string } = {}): Promise<string> =>
-      new SignJWT({})
-        .setProtectedHeader({ alg: 'HS256' })
-        .setIssuer(over.issuer ?? LOCAL_ISSUER)
-        .setSubject('user_local_1')
-        .setIssuedAt()
-        .setExpirationTime('1h')
-        .sign(new TextEncoder().encode(over.secret ?? SECRET));
-
-    it('authenticates a local token without ever consulting the JWKS', async () => {
-      let consulted = false;
-      const guard = guardWith(() => {
-        consulted = true;
-        return Promise.reject(new Error('JWKS must not be reached for a local token'));
-      }, BOTH);
-
-      const { ctx, req } = httpContext(`Bearer ${await mint()}`);
-      await expect(guard.canActivate(ctx)).resolves.toBe(true);
-      expect(callerSubOf(req as never)).toBe('user_local_1');
-      expect(consulted).toBe(false);
-    });
-
-    it('still falls through to Clerk for a Clerk token', async () => {
-      const guard = guardWith(() => Promise.resolve({ sub: 'user_clerk_1' }), BOTH);
-
-      const { ctx, req } = httpContext('Bearer clerk-token');
-      await expect(guard.canActivate(ctx)).resolves.toBe(true);
-      expect(callerSubOf(req as never)).toBe('user_clerk_1');
-    });
-
-    it('refuses a local token signed with another secret, or carrying another issuer', async () => {
-      const guard = guardWith(() => Promise.reject(new Error('not a Clerk token')), BOTH);
-      for (const token of [
-        await mint({ secret: 'another-secret' }),
-        await mint({ issuer: 'orchestr:internal' }),
-      ]) {
-        await expect(guard.canActivate(httpContext(`Bearer ${token}`).ctx)).rejects.toThrow(
-          UnauthorizedException,
-        );
-      }
-    });
-
-    it('refuses a local token where the stack shares no secret', async () => {
-      const guard = guardWith(() => Promise.reject(new Error('not a Clerk token')), ENV);
-      await expect(guard.canActivate(httpContext(`Bearer ${await mint()}`).ctx)).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
+  it('refuses a token signed with another secret, under another issuer, naming no one, or where the stack shares no secret', async () => {
+    const refused = [
+      await refusal(guardWith(), `Bearer ${await mint({ secret: 'another-secret' })}`),
+      await refusal(guardWith(), `Bearer ${await mint({ issuer: 'https://issuer.example' })}`),
+      await refusal(guardWith(), `Bearer ${await mint({ sub: null })}`),
+      await refusal(guardWith(ENV), `Bearer ${await mint()}`),
+    ];
+    expect(refused).toEqual(Array(4).fill({ message: 'Invalid token' }));
   });
 });
 

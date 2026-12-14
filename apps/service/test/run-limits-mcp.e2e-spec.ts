@@ -109,7 +109,6 @@ describe('run limits over MCP: a refused live run spends nothing (e2e, real clie
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
-    process.env.CLERK_ISSUER = '';
     process.env.DBOS_ENABLED = 'false';
     process.env.WORKSPACE_MAX_RUNNING_RUNS = '1';
 

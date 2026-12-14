@@ -1,15 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-
 import type { INestApplication } from '@nestjs/common';
-import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { Client } from 'pg';
-import { EntityManager } from 'typeorm';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { deletionFinished, markDeletion } from '../src/accounts/account-deletion.sql';
-import { UserEntity } from '../src/database/entities/user.entity';
 import { sqlOverClient } from '../src/database/sql-port';
 import { insertAccount, type Account } from './support/accounts';
 import { bounded, lockProbes } from './support/lock-probes';
@@ -40,50 +33,8 @@ interface Flow {
   address: string;
 }
 
-/** A Clerk instance on loopback: its JWKS, and the profile its backend API answers for each subject. */
-async function fakeClerk(): Promise<{
-  issuer: string;
-  profiles: Map<string, string>;
-  token: (sub: string) => Promise<string>;
-  close: () => Promise<void>;
-}> {
-  const { publicKey, privateKey } = await generateKeyPair('RS256');
-  const jwk = { ...(await exportJWK(publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
-  const profiles = new Map<string, string>();
-  const server: Server = createServer((req, res) => {
-    const user = /^\/v1\/users\/([^/]+)$/.exec(req.url ?? '')?.[1];
-    const email = user ? profiles.get(user) : undefined;
-    const body =
-      req.url === '/.well-known/jwks.json'
-        ? { keys: [jwk] }
-        : email
-          ? { primary_email_address_id: 'e1', email_addresses: [{ id: 'e1', email_address: email }] }
-          : null;
-    res.writeHead(body ? 200 : 404, { 'content-type': 'application/json' });
-    res.end(JSON.stringify(body ?? {}));
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const issuer = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const sign = (sub: string): Promise<string> =>
-    new SignJWT({})
-      .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
-      .setIssuer(issuer)
-      .setSubject(sub)
-      .setIssuedAt()
-      .setExpirationTime('10m')
-      .sign(privateKey);
-  return {
-    issuer,
-    profiles,
-    token: sign,
-    close: () => new Promise((resolve) => server.close(() => resolve())),
-  };
-}
-
-const clerkId = (): string => `user_${randomBytes(12).toString('hex')}`;
-
-/** Every sign-in door but a session's, across a deletion: single sign-on through a real OpenID provider, then Clerk (e2e, isolated DB). */
-describe('a deleted account at the single sign-on and Clerk doors (e2e, isolated DB)', () => {
+/** Every sign-in door but a session's, across a deletion: single sign-on through a real OpenID provider (e2e, isolated DB). */
+describe('a deleted account at the single sign-on door (e2e, isolated DB)', () => {
   let idp: RealIdp;
   let app: INestApplication;
   let db: Client;
@@ -136,8 +87,6 @@ describe('a deleted account at the single sign-on and Clerk doors (e2e, isolated
     await app?.close();
     await db?.end();
     await idp?.stop();
-    delete process.env.CLERK_API_URL;
-    delete process.env.CLERK_SECRET_KEY;
     restoreEnv();
   });
 
@@ -243,100 +192,6 @@ describe('a deleted account at the single sign-on and Clerk doors (e2e, isolated
       expect((await db.query(`SELECT 1 FROM user_identities WHERE user_id = $1`, [p.id])).rows).toEqual([]);
       await deletion().finish(p.id);
       expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
-    });
-  });
-
-  describe('Clerk', () => {
-    let clerk: Awaited<ReturnType<typeof fakeClerk>>;
-    const me = async (sub: string) =>
-      from(app)
-        .get('/api/auth/me')
-        .set('Authorization', `Bearer ${await clerk.token(sub)}`);
-
-    beforeAll(async () => {
-      clerk = await fakeClerk();
-      await app.close();
-      process.env.CLERK_API_URL = clerk.issuer;
-      process.env.CLERK_SECRET_KEY = 'sk_test_loopback';
-      app = await bootSsoApp(databaseUrl, { CLERK_ISSUER: clerk.issuer, LOCAL_AUTH_ENABLED: 'true' });
-    }, 60_000);
-
-    afterAll(async () => {
-      await clerk?.close();
-    });
-
-    it('6: a Clerk sign-in at a deleted account’s address provisions a fresh account and never reaches it', async () => {
-      const p = await person('clerk-old-address');
-      await deletion().mark(p.id);
-      const sub = clerkId();
-      clerk.profiles.set(sub, p.email);
-
-      const res = await me(sub);
-
-      expect(res.status).toBe(200);
-      expect(res.body.user.id).not.toBe(p.id);
-      expect(res.body.user.email).toBe(p.email);
-      expect((await rowOf(p.id))?.clerk_user_id).toBeNull();
-      await deletion().finish(p.id);
-    });
-
-    it('a Clerk adopt that read the account before a deletion marked it adopts nothing, and provisions a fresh account', async () => {
-      const p = await person('clerk-adopt-race');
-      const sub = clerkId();
-      clerk.profiles.set(sub, p.email);
-      const findOne = EntityManager.prototype.findOne;
-      let resolveArrived = (): void => undefined;
-      let release = (): void => undefined;
-      const arrived = new Promise<void>((resolve) => (resolveArrived = resolve));
-      const released = new Promise<void>((resolve) => (release = resolve));
-      let held = false;
-      const spy = jest.spyOn(EntityManager.prototype, 'findOne').mockImplementation(async function (
-        this: EntityManager,
-        ...args: Parameters<EntityManager['findOne']>
-      ) {
-        const found: unknown = await findOne.apply(this, args);
-        const where = (args[1] as { where?: Record<string, unknown> } | undefined)?.where;
-        if (!held && args[0] === UserEntity && where && 'clerkUserId' in where && 'email' in where) {
-          held = true;
-          resolveArrived();
-          await released;
-        }
-        return found as never;
-      });
-      try {
-        const signingIn = me(sub).then((res) => res);
-        await arrived;
-        await markElsewhere(p.id);
-        release();
-        const res = await signingIn;
-        expect(res.status).toBe(200);
-        expect(res.body.user.id).not.toBe(p.id);
-      } finally {
-        release();
-        spy.mockRestore();
-      }
-      expect(await rowOf(p.id)).toEqual({
-        email: p.email,
-        name: 'Deleted user',
-        email_verified: false,
-        clerk_user_id: null,
-        deleted: true,
-      });
-      await deletion().finish(p.id);
-      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
-    });
-
-    it('a Clerk sign-in never signs in as a deleted account that holds its Clerk id', async () => {
-      const p = await person('clerk-held');
-      await deletion().mark(p.id);
-      const sub = clerkId();
-      await db.query(`UPDATE users SET clerk_user_id = $2 WHERE id = $1`, [p.id, sub]);
-
-      const res = await me(sub);
-
-      expect(res.status).toBe(401);
-      await db.query(`UPDATE users SET clerk_user_id = NULL WHERE id = $1`, [p.id]);
-      await deletion().finish(p.id);
     });
   });
 });
