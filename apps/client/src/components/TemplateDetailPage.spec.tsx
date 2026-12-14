@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import * as templatesApi from "@/api/templates";
@@ -56,7 +56,8 @@ describe("TemplateDetailPage", () => {
     getTemplate.mockResolvedValue(detail());
     render(<TemplateDetailPage />);
 
-    expect(await screen.findByRole("heading", { name: "Daily digest" })).toHaveFocus();
+    const heading = await screen.findByRole("heading", { name: "Daily digest" });
+    await waitFor(() => expect(heading).toHaveFocus());
     expect(screen.getByTestId("canvas")).toBeInTheDocument();
     expect(screen.getByText("Claude")).toBeInTheDocument();
     expect(screen.getByText("Slack")).toBeInTheDocument();

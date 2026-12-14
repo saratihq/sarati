@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { extname, join } from 'node:path';
+import { debuglog } from 'node:util';
 import { Worker } from 'node:worker_threads';
 
 import { Injectable, Logger, Optional, type OnModuleInit } from '@nestjs/common';
@@ -72,7 +73,11 @@ export type SandboxOutcome = { json: string } | { error: string };
 /** A sandbox thread's answer: the outcome, its memory size, and any engine fault. */
 export type SandboxReply = SandboxOutcome & { wasmBytes: number; fault?: string };
 
+/** What a sandbox thread posts: `ready` once it can take a snippet, `started` as it starts one, then that snippet's reply. */
+export type SandboxMessage = 'ready' | 'started' | SandboxReply;
+
 const logger = new Logger('CodeRunner');
+const trace = debuglog('code-sandbox');
 
 // Left unfinished for the next boot, as a crash leaves it.
 const unfinished = (): Promise<never> => new Promise<never>(() => undefined);
@@ -143,7 +148,7 @@ class Sandbox {
     this.worker = new Worker(WORKER_FILE, { workerData: data, env: {}, execArgv: workerExecArgv() });
     let markExited!: () => void;
     this.exited = new Promise((resolve) => (markExited = resolve));
-    this.worker.on('message', (message: 'ready' | SandboxReply) => this.onMessage(message));
+    this.worker.on('message', (message: SandboxMessage) => this.onMessage(message));
     this.worker.on('messageerror', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
     this.worker.on('error', (err) => this.fail(`Code node failed: ${errorMessage(err)}`));
     this.worker.on('exit', (code) => {
@@ -198,11 +203,15 @@ class Sandbox {
     this.worker.postMessage(pending.job);
   }
 
-  private onMessage(message: 'ready' | SandboxReply): void {
+  private onMessage(message: SandboxMessage): void {
     if (message === 'ready') {
       this.ready = true;
       clearTimeout(this.startTimer);
       this.post();
+      return;
+    }
+    if (message === 'started') {
+      trace('started a step');
       return;
     }
     if (message.fault !== undefined) {

@@ -18,6 +18,8 @@ import { RunRecorderService } from '../src/runtime/run-recorder.service';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
+const SLOW_ANSWER_MS = 1_000;
+
 /** Cancel as the containers run it — DBOS on AND run history on, the pairing no other suite boots. */
 describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
   let app: INestApplication;
@@ -126,6 +128,19 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
         s,
       ]),
     );
+  async function untilStepCompleted(runId: string, nodeId: string): Promise<void> {
+    for (let i = 0; i < 200; i++) {
+      const res = await http().get(`/api/runs/${runId}`);
+      if (
+        res.status === 200 &&
+        stepsOf(res.body as Record<string, unknown>).get(nodeId)?.status === 'completed'
+      ) {
+        return;
+      }
+      await pause(25);
+    }
+    throw new Error(`step ${nodeId} of ${runId} was never recorded completed`);
+  }
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -135,8 +150,13 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
         held.push(res);
         return;
       }
-      res.writeHead(path === '/flaky' ? 500 : 200, { 'content-type': 'application/json' });
-      res.end('{"ok":true}');
+      const answer = (): void => {
+        res.writeHead(path === '/flaky' ? 500 : 200, { 'content-type': 'application/json' });
+        res.end('{"ok":true}');
+      };
+      // A cancel sent before a `/slow` step is recorded finished lands while that step is still in flight.
+      if (path === '/slow') setTimeout(answer, SLOW_ANSWER_MS);
+      else answer();
     });
     process.on('unhandledRejection', collectUnhandled);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', () => r()));
@@ -207,21 +227,28 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
         kind: 'parallel',
         id: 'fork',
         branches: [
-          [post('laned', '/flaky', { onErrorBranch: [post('handler', '/handler')] })],
+          [post('laned', '/flaky', { onErrorBranch: [post('handler', '/slow')] })],
           [{ kind: 'waitForEvent', id: 'approval', topic: 'approval', timeoutMs: 120_000 }],
         ],
       },
     ]);
-    await untilHit('/handler');
+    await untilStepCompleted('lane-then-cancel', 'handler');
     await until('lane-then-cancel', 'waiting');
     await cancel('lane-then-cancel').expect(200);
     const res = await answer;
 
     const steps = stepsOf(await until('lane-then-cancel', 'cancelled'));
-    expect({ answer: res.status, approval: steps.get('approval')?.error }).toEqual({
-      answer: 409,
-      approval: 'Cancelled before it finished',
-    });
+    const order = await db.query<{ handler_first: boolean }>(
+      `SELECT s.finished_at < r.finished_at AS handler_first
+         FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id
+        WHERE r.run_id = $1 AND s.node_id = 'handler'`,
+      ['lane-then-cancel'],
+    );
+    expect({
+      answer: res.status,
+      approval: steps.get('approval')?.error,
+      handlerEndedBeforeTheCancel: order.rows[0]?.handler_first,
+    }).toEqual({ answer: 409, approval: 'Cancelled before it finished', handlerEndedBeforeTheCancel: true });
   }, 60_000);
 
   it('a run cancelled mid-step finishes that step, then starts no other', async () => {

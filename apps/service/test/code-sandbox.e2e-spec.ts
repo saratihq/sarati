@@ -12,6 +12,8 @@ const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
 const MiB = 1024 * 1024;
 const BUSY_4S = 'const end = Date.now() + 4000; while (Date.now() < end) {}';
 const BUSY_3S = 'const end = Date.now() + 3000; while (Date.now() < end) {}';
+const SANDBOX_TRACE = { NODE_DEBUG: 'code-sandbox' };
+const SANDBOX_STARTED = /^CODE-SANDBOX \d+: started a step$/m;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -48,6 +50,14 @@ async function eventually<T>(what: string, read: () => Promise<T>, done: (value:
     await sleep(25);
   }
   throw new Error(`never saw ${what}`);
+}
+
+async function untilSandboxStarts(service: ServiceProcess, logFrom: number): Promise<void> {
+  await eventually(
+    'a Code step start on a sandbox thread',
+    () => Promise.resolve(service.log().slice(logFrom)),
+    (log) => SANDBOX_STARTED.test(log),
+  );
 }
 
 async function rssOf(pid: number): Promise<number> {
@@ -141,7 +151,12 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
 
     beforeAll(async () => {
       await h.open();
-      service = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl, oneCpu: true });
+      service = await bootService({
+        service: THIS_SERVICE,
+        databaseUrl: h.databaseUrl,
+        oneCpu: true,
+        env: SANDBOX_TRACE,
+      });
     }, 90_000);
 
     afterAll(async () => {
@@ -152,12 +167,14 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
     it('a Code step that never stops leaves the service answering, and another Code step running, until its 5 s limit ends it', async () => {
       const looping = await h.deploy(service!, chain('loops', code('code', 'while (true) {}')));
       const quick = await h.deploy(service!, chain('quick', code('code', 'return { v: trigger.n * 2 };')));
+      const logFrom = service!.log().length;
       const loop = await h.fire(service!, looping);
-      const firedAt = Date.now();
+      await untilSandboxStarts(service!, logFrom);
+      const loopingAt = Date.now();
 
       const answers: { status: number; ms: number }[] = [];
       const probing = (async () => {
-        while (Date.now() - firedAt < 3_500) {
+        while (Date.now() - loopingAt < 3_500) {
           const sent = Date.now();
           const res = await fetch(`${service!.base}/api/health`);
           answers.push({ status: res.status, ms: Date.now() - sent });
@@ -165,7 +182,6 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
         }
       })();
 
-      await sleep(300);
       const quickAt = Date.now();
       const second = await h.fire(service!, quick, { n: 21 });
       expect(await h.ended(second.key)).toMatchObject({ status: 'completed' });
@@ -256,7 +272,11 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
       let stopping: ServiceProcess | undefined;
 
       beforeAll(async () => {
-        stopping = await bootService({ service: THIS_SERVICE, databaseUrl: h.databaseUrl });
+        stopping = await bootService({
+          service: THIS_SERVICE,
+          databaseUrl: h.databaseUrl,
+          env: SANDBOX_TRACE,
+        });
       }, 90_000);
 
       afterAll(() => stopping?.crash(), 30_000);
@@ -266,8 +286,9 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
           stopping!,
           chain('three long steps', code('a', BUSY_4S), code('b', BUSY_4S), code('c', BUSY_4S)),
         );
+        const logFrom = stopping!.log().length;
         const fired = await h.fire(stopping!, wf);
-        await sleep(300);
+        await untilSandboxStarts(stopping!, logFrom);
         await stopsWithin(stopping!, 15_000);
         expect(await h.run(fired.key)).toMatchObject({ status: 'completed' });
         expect((await h.steps(fired.key)).map((s) => [s.node_id, s.status])).toEqual([
@@ -281,7 +302,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
 
   describe('a service that stops, DBOS off', () => {
     const h = new Harness();
-    const off = { DBOS_ENABLED: 'false' };
+    const off = { DBOS_ENABLED: 'false', ...SANDBOX_TRACE };
     let first: ServiceProcess | undefined;
 
     beforeAll(async () => {
@@ -301,8 +322,9 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
           first!,
           chain('three busy steps', code('a', BUSY_3S), code('b', BUSY_3S), code('c', BUSY_3S)),
         );
+        const logFrom = first!.log().length;
         const fired = await h.fire(first!, wf);
-        await sleep(300);
+        await untilSandboxStarts(first!, logFrom);
         await stopsWithin(first!, 10_000);
         expect(first!.log()).toContain(
           `stopped waiting for in-process run(s) still going 8000 ms into the stop`,

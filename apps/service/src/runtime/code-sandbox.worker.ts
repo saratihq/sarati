@@ -216,6 +216,7 @@ async function serve(
   const sandbox = new Sandbox(engine, memory, errorTextLimitChars);
   await sandbox.execute({ code: 'return 1', inputJson: '{}', outputLimitBytes: 64 });
   port.on('message', (job: SandboxJob) => {
+    port.postMessage('started');
     void sandbox.execute(job).then((reply) => {
       if (reply) port.postMessage(reply);
     });
