@@ -73,6 +73,12 @@ const SINGLE_DEFINITION = [
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
+  // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
+  { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
+  { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },
+  { symbol: 'proveSecondFactor', definedIn: 'auth/two-step/second-factors.ts' },
+  { symbol: 'matchingTotpStep', definedIn: 'auth/two-step/totp.ts' },
+  { symbol: 'backupCodeHash', definedIn: 'auth/two-step/backup-codes.ts' },
   // Constitution #31 — which emailed-code challenges are kept, which addresses an account or invite may hold, and the one spelling and the mailbox each names.
   { symbol: 'sweepChallenges', definedIn: 'auth/email-challenges.ts' },
   { symbol: 'deliverableAddress', definedIn: 'mail/recipient.ts' },
@@ -451,6 +457,9 @@ function substrateBuilders(text: string): string[] {
 const SESSION_ROWS = /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?auth_sessions\b|^auth_sessions$/i;
 const CHALLENGE_ROWS =
   /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?email_challenges\b|^email_challenges$/i;
+const FACTOR_ROWS =
+  /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?user_(?:totp|backup_codes)\b|^user_(?:totp|backup_codes)$/i;
+const SESSION_INSERT = /\binsert\s+into\s+(?:"?public"?\.)?"?auth_sessions\b/gi;
 
 const RUN_HISTORY_DELETE =
   /\b(?:delete\s+from|truncate(?:\s+table)?)\s+(?:only\s+)?(?:"?public"?\.)?"?runtime_run(?:s|_steps)\b|\.(?:delete|remove|clear)\(\s*RuntimeRun(?:Step)?Entity\b|getRepository\(\s*RuntimeRun(?:Step)?Entity\b[^;]*\.(?:delete|remove|clear)\(/i;
@@ -555,6 +564,29 @@ describe('vault: one definition site per load-bearing question', () => {
       'auth/sessions/auth-sweeper.ts',
       'auth/sessions/session-rows.ts',
       'auth/sessions/session-store.ts',
+    ]);
+  });
+
+  /** Constitution #33: one statement opens every session row, deciding there whether it waits for a second factor; a code is judged only in `second-factors.ts`, which with the deletion alone reads or writes an account's factors. */
+  it('every session row is opened by one INSERT, and second factors are judged only in second-factors.ts', () => {
+    const inserts = sources().flatMap((f) =>
+      spelledStrings(f.text).flatMap((text) => [...text.matchAll(SESSION_INSERT)].map(() => f.rel)),
+    );
+    expect(inserts).toEqual(['auth/sessions/session-store.ts']);
+
+    const judging = sources()
+      .filter((f) => f.rel !== 'auth/two-step/totp.ts' && callsTo(f.text, 'matchingTotpStep') > 0)
+      .map((f) => f.rel);
+    expect(judging).toEqual(['auth/two-step/second-factors.ts']);
+
+    const touching = sources()
+      .filter((f) => spelledStrings(f.text).some((text) => FACTOR_ROWS.test(text)))
+      .map((f) => f.rel)
+      .sort();
+    expect(touching).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'auth/two-step/second-factors.ts',
     ]);
   });
 

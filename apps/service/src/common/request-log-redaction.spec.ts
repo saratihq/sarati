@@ -130,6 +130,40 @@ describe('the request log', () => {
     expect(Object.keys(res.headers)).toEqual([...LOGGED_RESPONSE_HEADERS]);
   });
 
+  it('prints no body either way: no code a request gives, and no authenticator secret or backup code an answer shows', async () => {
+    const lines: string[] = [];
+    const sink = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        lines.push(chunk.toString());
+        done();
+      },
+    });
+    const logger = pinoHttp({ serializers: REQUEST_LOG_SERIALIZERS }, sink);
+    const app = express();
+    app.use(express.json());
+    app.use((req, res) => {
+      logger(req, res);
+      res.json({
+        otpauth_uri: 'otpauth://totp/Sarati:a%40example.com?secret=SECRETCREDENTIAL',
+        secret: 'SECRETCREDENTIAL',
+        backup_codes: ['BACK-UPCO-DECR-EDNT'],
+        second_factor_token: 'step-credential',
+      });
+    });
+    await request(app).post('/api/account/two-step/totp/confirm').send({
+      code: '123456',
+      totp: '654321',
+      backup_code: 'GIVE-NCOD-ECRE-DENT',
+      password: 'pw-credential',
+    });
+
+    const line = lines.join('');
+    expect(JSON.parse(line).req.url).toBe('/api/account/two-step/totp/confirm');
+    expect(line).not.toMatch(
+      /SECRETCREDENTIAL|BACK-UPCO|step-credential|123456|654321|GIVE-NCOD|pw-credential/,
+    );
+  });
+
   it('prints a capability URL with its credential replaced, and no query or params copy of it', async () => {
     const logged = await loggedRequest(
       '/api/orgs/invites/invite-credential/accept?session_id=stream-credential',

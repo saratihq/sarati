@@ -23,9 +23,11 @@ import {
 import { useBotCheck } from "@/components/BotCheck";
 import { AuthAlert, botCheckBlocker, WAITING_BUTTON } from "@/components/LocalAuthForm";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
+import { SecondFactorStep } from "@/components/SecondFactorStep";
 import { Button } from "@/components/ui/button";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
 import { offerResetEmail, offeredResetEmail, RESET_KEY } from "@/lib/resetEmail";
+import { keepSecondFactorStep, keptSecondFactorStep, type KeptStep } from "@/lib/secondFactor";
 
 const ERROR_ID = "reset-error";
 
@@ -68,6 +70,8 @@ export interface ResetCodeStepProps {
   pending: PendingCode;
   onPendingChange: (pending: PendingCode) => void;
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
+  /** Runs when the reset's account waits for a second factor, the reset spent. */
+  onSecondFactor: (step: api.SecondFactorRequired) => void;
   onBack: () => void;
   /** What the way back says. */
   backLabel: string;
@@ -82,6 +86,7 @@ export function ResetCodeStep({
   pending,
   onPendingChange,
   onSignedIn,
+  onSecondFactor,
   onBack,
   backLabel,
   signInHref,
@@ -105,7 +110,10 @@ export function ResetCodeStep({
     setBusy("reset");
     step.clear();
     try {
-      await onSignedIn(await api.completePasswordReset(pending.challengeId, code, password));
+      const answer = await api.completePasswordReset(pending.challengeId, code, password);
+      if (!api.isSecondFactorRequired(answer)) return await onSignedIn(answer);
+      setBusy(null);
+      onSecondFactor(answer);
     } catch (err) {
       step.refused(err, "verify");
       setBusy(null);
@@ -221,9 +229,14 @@ export function PasswordReset({
   /** The bot check the request passes, as the instance's status names it. */
   status?: Pick<api.LocalAuthStatus, "bot_check">;
   signInHref: string;
-  onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
+  /** Called once it signs in: with the grant, or null when a second step carried on in the session this browser already holds. */
+  onSignedIn: (grant: api.LocalSessionGrant | null) => void | Promise<void>;
 }) {
   const check = useBotCheck(status, "password_reset");
+  const [step, setStep] = useState<{ kept: KeptStep; restored: boolean } | null>(() => {
+    const kept = keptSecondFactorStep(["reset"]);
+    return kept && { kept, restored: true };
+  });
   const [pending, setPending] = useState<PendingCode | null>(resumableReset);
   const [email, setEmail] = useState(() => pending?.email ?? offeredResetEmail());
   const [busy, setBusy] = useState(false);
@@ -237,6 +250,21 @@ export function PasswordReset({
     setPending(next);
   };
 
+  if (step) {
+    return (
+      <AuthShell title="Two-step verification">
+        <SecondFactorStep
+          key={step.kept.token}
+          step={step.kept}
+          restored={step.restored}
+          onSignedIn={onSignedIn}
+          onBack={() => setStep(null)}
+          backHref={signInHref}
+        />
+      </AuthShell>
+    );
+  }
+
   if (pending) {
     return (
       <AuthShell title="Check your email">
@@ -246,6 +274,10 @@ export function PasswordReset({
           onSignedIn={async (grant) => {
             keepReset(null);
             await onSignedIn(grant);
+          }}
+          onSecondFactor={(answer) => {
+            pendingNow(null);
+            setStep({ kept: keepSecondFactorStep(answer, "reset"), restored: false });
           }}
           onBack={() => pendingNow(null)}
           backLabel="Use a different email"

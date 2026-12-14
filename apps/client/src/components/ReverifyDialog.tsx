@@ -1,15 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
+import { codeOf } from "@/components/EmailedCode";
+import { AuthAlert } from "@/components/LocalAuthForm";
+import { SecondFactorField } from "@/components/SecondFactorField";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
 import { ProviderButtons } from "@/components/ProviderButtons";
 import { ProviderMark } from "@/components/ProviderMarks";
-import { ownerAsk } from "@/lib/authErrors";
+import { codeRefusalOf, ownerAsk, type AuthErrorCopy } from "@/lib/authErrors";
 import { beginProviderFlow } from "@/lib/providerFlow";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
+import { factorOf, factorReady, type FactorDraft } from "@/lib/secondFactor";
 import { continueWith } from "@/lib/signInProviders";
 
 interface ReverifyDialogProps {
@@ -34,10 +38,16 @@ interface Ways {
   otherwise: Otherwise;
 }
 
-type Load = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; ways: Ways };
+type Load =
+  | { kind: "loading" }
+  | { kind: "failed"; message: string }
+  | { kind: "ready"; ways: Ways }
+  | { kind: "two-step" };
 
-async function waysToConfirm(): Promise<Ways> {
+/** How this account confirms it's you: once two-step verification is on, only by a code. */
+async function waysToConfirm(): Promise<Ways | null> {
   const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
+  if (me.sign_in.two_step.on) return null;
   return {
     password: status.enabled && me.sign_in.password,
     providers: status.providers.filter((provider) => me.sign_in.providers[provider]?.connected),
@@ -55,13 +65,43 @@ function otherwiseCopy(otherwise: Otherwise): string {
   return `${CANT_CONFIRM} Ask an owner of this Sarati to ${otherwise.ask}.`;
 }
 
+const CODE_ID = "reverify-code";
+const CODE_ERROR_ID = "reverify-code-error";
+
+/** Confirming it's you by a code from the authenticator app, or a backup code. */
+function useCodeWay(onConfirmed: () => void) {
+  const [draft, setDraft] = useState<FactorDraft>({ mode: "totp", value: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<AuthErrorCopy | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const submit = async (typed: FactorDraft) => {
+    if (busy || !factorReady(typed)) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.reverifySecondFactor(factorOf(typed));
+      return onConfirmed();
+    } catch (e) {
+      const refused = codeOf(e);
+      setError(codeRefusalOf(e));
+      if (refused === "authenticator_unreadable") setDraft({ mode: "backup", value: "" });
+      else if (refused === "code_invalid") setDraft({ ...typed, value: "" });
+    }
+    setBusy(false);
+    inputRef.current?.focus();
+  };
+
+  return { draft, setDraft, busy, error, inputRef, submit };
+}
+
 function confirmLabelOf(viaProvider: api.SignInProvider | undefined, resets: boolean, busy: boolean): string {
   if (resets) return "Email me a code";
   if (viaProvider) return busy ? "Redirecting..." : continueWith(viaProvider);
   return busy ? "Confirming..." : "Confirm";
 }
 
-/** Confirms it's you in place, by password or a round trip to a connected provider, when the last sign-in was over 10 minutes ago. */
+/** Confirms it's you in place when the last sign-in was over 10 minutes ago: by a code from the authenticator app or a backup code once two-step verification is on, otherwise by password or a round trip to a connected provider. */
 export function ReverifyDialog(props: ReverifyDialogProps) {
   // Its state mounts fresh on every open, as the dialog's does.
   if (!props.open) return null;
@@ -74,11 +114,13 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const code = useCodeWay(onConfirmed);
 
   const read = useCallback(async () => {
     setLoad({ kind: "loading" });
     try {
-      setLoad({ kind: "ready", ways: await waysToConfirm() });
+      const ways = await waysToConfirm();
+      setLoad(ways ? { kind: "ready", ways } : { kind: "two-step" });
     } catch (e) {
       setLoad({ kind: "failed", message: e instanceof Error ? e.message : "Couldn't check how you sign in" });
     }
@@ -100,6 +142,8 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
       await api.reverifyPassword(password);
       onConfirmed();
     } catch (e) {
+      setBusy(false);
+      if (codeOf(e) === "reverify_with_second_factor") return void read();
       setError(
         e instanceof api.ApiError && e.code === "invalid_credentials"
           ? "That isn't your password, or password checks are paused for an hour after too many wrong tries."
@@ -107,7 +151,6 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
             ? e.message
             : "Couldn't confirm it's you",
       );
-      setBusy(false);
     }
   };
 
@@ -138,6 +181,36 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
     void (viaProvider ? withProvider(viaProvider) : withPassword());
   };
 
+  if (load.kind === "two-step") {
+    return (
+      <ConfirmDialog
+        open
+        title="Confirm it's you"
+        message={`${why} Your last sign-in was more than 10 minutes ago, so enter a code from your authenticator app or a backup code.`}
+        confirmLabel={code.busy ? "Confirming..." : "Confirm"}
+        confirmDisabled={code.busy || !factorReady(code.draft)}
+        onConfirm={() => void code.submit(code.draft)}
+        onCancel={() => !code.busy && onCancel()}
+        returnFocusTo={returnFocusTo}
+      >
+        <div className="mt-4 flex flex-col gap-3">
+          <SecondFactorField
+            id={CODE_ID}
+            inputRef={code.inputRef}
+            draft={code.draft}
+            onDraftChange={code.setDraft}
+            onSubmit={(typed) => void code.submit(typed)}
+            busy={code.busy}
+            invalid={code.error !== null}
+            describedBy={code.error ? CODE_ERROR_ID : undefined}
+            autoFocus
+          />
+          {code.error && <AuthAlert error={code.error} id={CODE_ERROR_ID} />}
+        </div>
+      </ConfirmDialog>
+    );
+  }
+
   return (
     <ConfirmDialog
       open
@@ -147,7 +220,7 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
       confirmIcon={viaProvider && <ProviderMark provider={viaProvider} />}
       confirmDisabled={busy || ways === null || (otherwise !== null && !resets) || (ways.password && !password)}
       onConfirm={confirm}
-      onCancel={onCancel}
+      onCancel={() => !busy && onCancel()}
       returnFocusTo={returnFocusTo}
     >
       <div className="mt-4 flex flex-col gap-2">

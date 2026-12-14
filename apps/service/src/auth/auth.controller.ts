@@ -7,6 +7,7 @@ import type { DataSource } from 'typeorm';
 import type { EnvConfig } from '../config/env.config';
 import { AuthGuard } from './auth.guard';
 import { requirePrincipal } from './principal';
+import { TwoStepService } from './two-step/two-step.service';
 import { providerLinksOf } from './ways-in';
 import { Scope } from '../auth/scope.decorator';
 
@@ -17,6 +18,7 @@ export class AuthController {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
+    private readonly twoStep: TwoStepService,
   ) {}
 
   @Scope('workflow:read')
@@ -31,6 +33,7 @@ export class AuthController {
       sign_in: {
         password: Boolean(user.hashedPassword),
         providers: await providerLinksOf(this.dataSource.manager, env, user.id),
+        two_step: await this.twoStep.status(user.id),
       },
     };
   }

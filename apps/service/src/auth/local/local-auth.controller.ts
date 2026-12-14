@@ -8,7 +8,7 @@ import type { SignInProviderId } from '../../config/sign-in-providers';
 import type { PendingCode } from '../email-challenges';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { IsAccountName } from './account-name';
-import { LocalAuthService, type SessionGrant, type SignInLinks } from './local-auth.service';
+import { LocalAuthService, type SignInAnswer, type SignInLinks } from './local-auth.service';
 import { MAX_PASSWORD_LENGTH } from './password';
 import { PasswordsService } from './passwords.service';
 import { ResetCodes } from './reset-codes';
@@ -134,7 +134,7 @@ export class LocalAuthController {
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
     @Body() body: RegisterDto,
-  ): Promise<SessionGrant | PendingCode> {
+  ): Promise<SignInAnswer | PendingCode> {
     const answer = await this.local.register({
       email: body.email,
       password: body.password,
@@ -150,7 +150,7 @@ export class LocalAuthController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(201)
   @Post('register/verify')
-  verify(@Req() req: Request, @Body() body: CodeDto): Promise<SessionGrant> {
+  verify(@Req() req: Request, @Body() body: CodeDto): Promise<SignInAnswer> {
     return this.local.verify({ challengeId: body.challenge_id, code: body.code, meta: sessionMetaOf(req) });
   }
 
@@ -165,7 +165,7 @@ export class LocalAuthController {
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
   @HttpCode(200)
   @Post('login')
-  login(@Req() req: Request, @Body() body: LoginDto): Promise<SessionGrant> {
+  login(@Req() req: Request, @Body() body: LoginDto): Promise<SignInAnswer> {
     return this.local.login(body.email, body.password, sessionMetaOf(req));
   }
 
@@ -187,7 +187,7 @@ export class LocalAuthController {
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @HttpCode(200)
   @Post('password-reset/complete')
-  completeReset(@Req() req: Request, @Body() body: ResetCompleteDto): Promise<SessionGrant> {
+  completeReset(@Req() req: Request, @Body() body: ResetCompleteDto): Promise<SignInAnswer> {
     return this.passwords.completeReset({
       challengeId: body.challenge_id,
       code: body.code,

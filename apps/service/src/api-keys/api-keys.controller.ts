@@ -3,6 +3,7 @@ import { IsArray, IsOptional, IsString, MaxLength, MinLength } from 'class-valid
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
+import { AnswerShownOnce } from '../common/idempotency.interceptor';
 import { requirePrincipal } from '../auth/principal';
 import { assertRecentlyVerified } from '../auth/reverification';
 import { GRANTABLE_SCOPES } from '../auth/scopes';
@@ -40,6 +41,7 @@ export class ApiKeysController {
   }
 
   @Scope('key:manage')
+  @AnswerShownOnce()
   @Post()
   async create(@Req() req: Request, @Body() body: CreateKeyDto): Promise<IssuedKey> {
     const principal = requirePrincipal(req);

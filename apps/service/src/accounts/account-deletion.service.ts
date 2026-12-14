@@ -550,6 +550,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
               identities AS (DELETE FROM user_identities WHERE user_id = $1),
               sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),
+              backup AS (DELETE FROM user_backup_codes WHERE user_id = $1),
+              totp AS (DELETE FROM user_totp WHERE user_id = $1),
               codes AS (DELETE FROM email_challenges WHERE user_id = $1),
               oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
               oauth AS (DELETE FROM oauth_states WHERE user_id = $1)

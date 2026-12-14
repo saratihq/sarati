@@ -20,8 +20,20 @@ import {
   requestEmailChange,
   resendEmailChange,
   verifyEmailChange,
+  localLogin,
+  verifySignUp,
+  completePasswordReset,
+  completeSecondFactor,
+  reverifySecondFactor,
+  startTwoStep,
+  confirmTwoStep,
+  regenerateBackupCodes,
+  turnOffTwoStep,
+  isSecondFactorRequired,
+  type SecondFactorRequired,
 } from "@/api/client";
 import { LOCAL_SESSION_COOKIE, readLocalSession } from "@/lib/localSession";
+import { SECOND_FACTOR_KEY, keepSecondFactorStep } from "@/lib/secondFactor";
 import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
 import { getEnvironmentReadiness } from "@/api/environments";
 import { getTemplate, listTemplates } from "@/api/templates";
@@ -742,5 +754,128 @@ describe("the template and draft requests", () => {
     const ready = mockFetch(jsonResponse(200, {}));
     await getEnvironmentReadiness("wf-1", "env-1");
     expect(requestedUrl(ready)).toBe(`${API}/workflows/wf-1/environments/env-1/readiness`);
+  });
+});
+
+describe("two-step verification calls", () => {
+  const STEP: SecondFactorRequired = {
+    second_factor_required: true,
+    second_factor_token: "sf-1",
+    expires_in: 300,
+    expires_at: new Date(Date.now() + 300_000).toISOString(),
+  };
+  const grant = (token: string) => ({
+    token,
+    expires_at: new Date(Date.now() + 60_000).toISOString(),
+    session_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    user: {},
+  });
+  const bodyOf = (fetchMock: ReturnType<typeof mockFetch>) => JSON.parse(fetchMock.mock.calls[0][1]?.body as string);
+
+  afterEach(() => {
+    document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
+    window.sessionStorage.clear();
+  });
+
+  it.each([
+    ["a password", () => localLogin("me@example.com", "pw")],
+    ["a sign-up's code", () => verifySignUp("ch-1", "123456")],
+    ["a reset's new password", () => completePasswordReset("ch-1", "123456", "a-new-passphrase")],
+    ["a provider", () => completeProviderSignIn("github", { code: "c", state: "s", binding: "b" })],
+  ])("store no session when %s answers with a second step, so no route takes it as signed in", async (_, door) => {
+    mockFetch(jsonResponse(200, STEP));
+    const answer = await door();
+    expect(isSecondFactorRequired(answer)).toBe(true);
+    expect(readLocalSession()).toBeNull();
+    expect(document.cookie).not.toContain(LOCAL_SESSION_COOKIE);
+    expect(navigatedTo).toEqual([]);
+  });
+
+  it("finishes a step with an authenticator code or a backup code, storing its session and forgetting the step", async () => {
+    keepSecondFactorStep(STEP, "password");
+    const fetchMock = mockFetch(jsonResponse(200, grant("tok-2")));
+    await completeSecondFactor("sf-1", { totp: "123456" });
+
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/session/second-factor`);
+    expect(fetchMock.mock.calls[0][1]?.credentials).toBe("include");
+    expect(bodyOf(fetchMock)).toEqual({ second_factor_token: "sf-1", totp: "123456" });
+    expect(document.cookie).toContain(`${LOCAL_SESSION_COOKIE}=tok-2`);
+    expect(window.sessionStorage.getItem(SECOND_FACTOR_KEY)).toBeNull();
+
+    const again = mockFetch(jsonResponse(200, grant("tok-3")));
+    await completeSecondFactor("sf-2", { backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(bodyOf(again)).toEqual({ second_factor_token: "sf-2", backup_code: "ABCDEFGHIJKLMNOP" });
+  });
+
+  it("never bounces a refused code to /login — the step shows the refusal", async () => {
+    mockFetch(jsonResponse(401, { code: "session_required", detail: "no" }));
+    await expect(completeSecondFactor("sf-1", { totp: "123456" })).rejects.toMatchObject({ status: 401 });
+    expect(navigatedTo).toEqual([]);
+  });
+
+  it("forgets a step any other sign-in in this tab finished", async () => {
+    keepSecondFactorStep(STEP, "github", "/workflows");
+    mockFetch(jsonResponse(200, grant("tok-4")));
+    await localLogin("me@example.com", "pw");
+    expect(window.sessionStorage.getItem(SECOND_FACTOR_KEY)).toBeNull();
+  });
+
+  it("forgets a step on sign-out and on a deleted account, so the next account here never takes it up", async () => {
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() })}; Path=/`;
+    keepSecondFactorStep(STEP, "password");
+    await signOut();
+    expect(window.sessionStorage.getItem(SECOND_FACTOR_KEY)).toBeNull();
+
+    keepSecondFactorStep(STEP, "password");
+    forgetDeletedSession();
+    expect(window.sessionStorage.getItem(SECOND_FACTOR_KEY)).toBeNull();
+  });
+
+  it("confirms it's you by a code, storing the renewed session", async () => {
+    const fetchMock = mockFetch(jsonResponse(200, grant("tok-5")));
+    await reverifySecondFactor({ backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(fetchMock.mock.calls[0][0]).toBe(`${API}/auth/session/reverify`);
+    expect(bodyOf(fetchMock)).toEqual({ backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(document.cookie).toContain(`${LOCAL_SESSION_COOKIE}=tok-5`);
+  });
+
+  it("sets up, turns on, renews codes and turns off at the account's two-step routes", async () => {
+    const begun = mockFetch(jsonResponse(200, { otpauth_uri: "otpauth://totp/x?secret=ABC", secret: "ABC" }));
+    await expect(startTwoStep()).resolves.toEqual({ otpauth_uri: "otpauth://totp/x?secret=ABC", secret: "ABC" });
+    expect(begun.mock.calls[0][0]).toBe(`${API}/account/two-step/totp`);
+    expect(begun.mock.calls[0][1]?.method).toBe("POST");
+
+    const renewed = mockFetch(jsonResponse(200, { backup_codes: ["AAAA-BBBB-CCCC-DDDD"] }));
+    await regenerateBackupCodes({ totp: "123456" });
+    expect(renewed.mock.calls[0][0]).toBe(`${API}/account/two-step/backup-codes`);
+    expect(bodyOf(renewed)).toEqual({ totp: "123456" });
+
+    const off = mockFetch(new Response(null, { status: 204 }));
+    await turnOffTwoStep({ backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(off.mock.calls[0][0]).toBe(`${API}/account/two-step`);
+    expect(off.mock.calls[0][1]?.method).toBe("DELETE");
+    expect(bodyOf(off)).toEqual({ backup_code: "ABCDEFGHIJKLMNOP" });
+
+    const discarded = mockFetch(new Response(null, { status: 204 }));
+    await turnOffTwoStep(null);
+    expect(bodyOf(discarded)).toEqual({});
+  });
+
+  it("tells every list of sessions once turning on ended the others, and only then", async () => {
+    const heard = vi.fn();
+    window.addEventListener("sarati:sessions-changed", heard);
+    try {
+      mockFetch(jsonResponse(400, { code: "code_invalid", detail: "wrong" }));
+      await expect(confirmTwoStep("000000")).rejects.toMatchObject({ code: "code_invalid" });
+      expect(heard).not.toHaveBeenCalled();
+      const fetchMock = mockFetch(jsonResponse(200, { backup_codes: ["AAAA-BBBB-CCCC-DDDD"] }));
+      await expect(confirmTwoStep("123456")).resolves.toEqual({ backup_codes: ["AAAA-BBBB-CCCC-DDDD"] });
+      expect(fetchMock.mock.calls[0][0]).toBe(`${API}/account/two-step/totp/confirm`);
+      expect(bodyOf(fetchMock)).toEqual({ code: "123456" });
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("sarati:sessions-changed", heard);
+    }
   });
 });

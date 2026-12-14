@@ -18,7 +18,11 @@ export type MailPurpose =
   | 'method_connected'
   | 'method_disconnected'
   | 'email_change_code'
-  | 'email_changed';
+  | 'email_changed'
+  | 'two_step_enabled'
+  | 'two_step_disabled'
+  | 'backup_codes_regenerated'
+  | 'two_step_paused';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

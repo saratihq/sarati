@@ -9,7 +9,8 @@ const ROOTS: Array<[string, string]> = [
   ['agent', join(__dirname, '..', '..', '..', 'agent', 'src')],
 ];
 const LOG_METHODS = new Set(['log', 'warn', 'error', 'debug', 'verbose', 'info', 'fatal']);
-const IDENTIFYING = /email|clerk|\bsub\b|subject|recipient|\bto\b|totp|refresh/i;
+const IDENTIFYING =
+  /email|clerk|\bsub\b|subject|recipient|\bto\b|totp|refresh|backup|second_?factor|otpauth|\bsecret\b|\bcodes?\b/i;
 
 function sources(dir: string): string[] {
   return readdirSync(dir).flatMap((entry) => {
@@ -32,7 +33,7 @@ const isValue = (node: ts.Node): boolean =>
   ts.isElementAccessExpression(node) ||
   ts.isCallExpression(node);
 
-/** Each logged value that interpolates or concatenates something named like an address or a subject, as `file:line`. */
+/** Each logged value that interpolates or concatenates something named like an address, a subject or a secret, as `file:line`. */
 function identifyingLogLines(name: string, text: string): string[] {
   const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
   const found: string[] = [];
@@ -56,7 +57,7 @@ function identifyingLogLines(name: string, text: string): string[] {
   return found;
 }
 
-describe('log lines carry no address or provider subject', () => {
+describe('log lines carry no address, provider subject or secret', () => {
   it.each(ROOTS)('in the %s sources', (_label, root) => {
     expect(
       sources(root).flatMap((path) => identifyingLogLines(relative(root, path), readFileSync(path, 'utf8'))),
@@ -77,6 +78,14 @@ describe('log lines carry no address or provider subject', () => {
       "    this.logger.log('sent to ' + recipient);",
       '    this.logger.log(`sent invite ${message.ref}`);',
       '  }',
+      '  h(step: { second_factor_token: string }, backupCode: string, started: { secret: string }, sent: { code: string }) {',
+      '    this.logger.warn(`step ${step.second_factor_token} lapsed`);',
+      "    this.logger.log('spent ' + backupCode);",
+      '    this.logger.log(`enrolled with ${started.secret}`);',
+      '    this.logger.warn(`SECRET_KEY is the default (${INSECURE_SECRET_KEY})`);',
+      '    this.logger.log(`emailed ${sent.code}`);',
+      "    this.logger.error(`refused (${reasons.join(', ')})`);",
+      '  }',
       '}',
     ].join('\n');
     expect(identifyingLogLines('probe.ts', text)).toEqual([
@@ -84,6 +93,10 @@ describe('log lines carry no address or provider subject', () => {
       'probe.ts:6',
       'probe.ts:11',
       'probe.ts:12',
+      'probe.ts:16',
+      'probe.ts:17',
+      'probe.ts:18',
+      'probe.ts:20',
     ]);
   });
 });

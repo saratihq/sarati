@@ -9,7 +9,7 @@ import { PasswordReset } from "@/components/PasswordReset";
 import { Button } from "@/components/ui/button";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { readLocalSession } from "@/lib/localSession";
-import { safeReturnTo } from "@/lib/returnTo";
+import { safeReturnTo, signInHrefFor } from "@/lib/returnTo";
 import { placeList, providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
@@ -48,10 +48,6 @@ function FinePrint({ children }: { children: ReactNode }) {
     </p>
   );
 }
-
-/** The sign-in screen, coming back to `returnTo` once it signs in. */
-const signInHrefFor = (returnTo: string): string =>
-  returnTo === "/" ? "/login" : `/login?redirect_url=${encodeURIComponent(returnTo)}`;
 
 /** The sign-up screen, coming back to `returnTo` once the account is made. */
 const signUpHrefFor = (returnTo: string): string =>

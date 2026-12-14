@@ -926,6 +926,24 @@ devices already signed in, Google, GitHub and single sign-on keep working meanwh
 A password found in a data breach is refused with its own message instead: the person is emailed a
 code to choose a new one, or, without email, an owner sets one from the server.
 
+## Signing in: a two-step code "isn't right"
+
+- **The clocks.** A code from the authenticator app is taken 30 seconds either side of the server's
+  clock, so the phone's date and time must be set automatically, and so must the server's.
+- **A code works once.** A second sign-in, or confirming it's you, within the same 30 seconds waits
+  for the app's next code.
+- **Each sign-in takes 5 codes,** then asks to sign in again; ten wrong codes for one account within
+  an hour pause its codes for an hour, even the right one, and the screen says how long to wait. The
+  account is emailed — the log says `Emailed two_step_paused <user id>`. A password reset doesn't
+  lift it; see [Too many wrong codes](/operate/users/#too-many-wrong-codes).
+- **"Your authenticator can't be checked here"**: `FERNET_KEY` changed or was lost since two-step
+  was turned on, so the app's key can't be read. Backup codes still work: sign in with one, turn
+  two-step off with another and set it up again — or
+  [`sarati-reset-two-step`](/operate/users/#turning-off-someones-two-step-from-the-server) turns it
+  off.
+- **"Two-step verification isn't available"**: the service has no `FERNET_KEY`, which only a source
+  checkout can run without. Set one, and restart the service.
+
 ## A setting is not taking effect
 
 ```bash

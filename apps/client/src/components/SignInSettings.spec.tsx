@@ -32,8 +32,15 @@ const beginFlow = vi.mocked(flow.beginProviderFlow);
 
 const NOT_CONNECTED = { connected: false, email: null };
 
-function account(signIn: api.SignInMethods, { passwordsOn = true, providers = Object.keys(signIn.providers) } = {}) {
-  authMe.mockResolvedValue({ user: { id: "u1", email: "a@example.com", name: "A" }, email_verified: true, sign_in: signIn });
+function account(
+  signIn: Omit<api.SignInMethods, "two_step">,
+  { passwordsOn = true, providers = Object.keys(signIn.providers) } = {},
+) {
+  authMe.mockResolvedValue({
+    user: { id: "u1", email: "a@example.com", name: "A" },
+    email_verified: true,
+    sign_in: { ...signIn, two_step: { on: false, backup_codes_left: 0 } },
+  });
   getLocalAuthStatus.mockResolvedValue({
     enabled: passwordsOn,
     awaiting_bootstrap: false,
@@ -86,7 +93,7 @@ describe("SignInSettings", () => {
     render(<SignInSettings />);
 
     expect(await screen.findByRole("status", { name: "Loading how you sign in" })).toBeInTheDocument();
-    answer({ user: { id: "u1", email: "a@example.com", name: "A" }, email_verified: true, sign_in: { password: true, providers: { oidc: NOT_CONNECTED } } });
+    answer({ user: { id: "u1", email: "a@example.com", name: "A" }, email_verified: true, sign_in: { password: true, providers: { oidc: NOT_CONNECTED }, two_step: { on: false, backup_codes_left: 0 } } });
     expect(await screen.findByRole("button", { name: "Connect Single sign-on" })).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

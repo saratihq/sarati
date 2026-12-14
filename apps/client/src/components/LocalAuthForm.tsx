@@ -59,6 +59,8 @@ export interface LocalAuthFormProps {
   signInHref: string;
   /** Runs after the session is stored — navigate from here. */
   onSignedIn: (grant: api.LocalSessionGrant) => void | Promise<void>;
+  /** Runs when the account has two-step on, so its sign-in waits for a second factor. */
+  onSecondFactor: (step: api.SecondFactorRequired) => void;
   /** Runs when the sign-up waits for the code emailed to `email`. */
   onPending: (pending: api.PendingSignUp, email: string) => void;
   /** Where "Forgot password?" goes, beside a sign-in's password; omitted where no reset can be emailed. */
@@ -120,6 +122,7 @@ export function LocalAuthForm({
   submitLabel,
   signInHref,
   onSignedIn,
+  onSecondFactor,
   onPending,
   resetHref,
   onBreached,
@@ -143,13 +146,19 @@ export function LocalAuthForm({
   const checkBlocker = registering ? botCheckBlocker(botCheck) : null;
   const blocker = fieldBlocker ?? checkBlocker;
 
+  const landed = async (answer: api.SignInAnswer) => {
+    if (!api.isSecondFactorRequired(answer)) return onSignedIn(answer);
+    setBusy(false);
+    onSecondFactor(answer);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (blocker || busy) return;
     setError(null);
     setBusy(true);
     try {
-      if (!registering) return await onSignedIn(await api.localLogin(email.trim(), password));
+      if (!registering) return await landed(await api.localLogin(email.trim(), password));
       const answer = await api.localRegister({
         email: email.trim(),
         password,
@@ -161,7 +170,7 @@ export function LocalAuthForm({
         setBusy(false);
         return onPending(answer, email.trim());
       }
-      await onSignedIn(answer);
+      await landed(answer);
     } catch (err) {
       const reset = registering ? null : breachedReset(err);
       setBusy(false);

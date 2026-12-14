@@ -417,7 +417,8 @@ merge.
 
 ## Sessions
 
-Each sign-in, by password, Google, GitHub or single sign-on, is a session on that device. It lasts 7 days from the
+Each sign-in, by password, Google, GitHub or single sign-on, is a session on that device — with
+[two-step verification](#two-step-verification) on, once its code is entered. It lasts 7 days from the
 sign-in and ends early when it is signed out; using Sarati keeps it going without signing in again,
 but never past the 7 days.
 
@@ -425,7 +426,8 @@ but never past the 7 days.
 system, its address, when it signed in and when it was last active, with **This device** marking the
 one in use. **Sign out** on a row ends that device's session, and **Sign out of all other devices**
 ends every one but this. The device signed out is refused on its next request, the AI composer
-included.
+included. A sign-in still waiting for its two-step code isn't listed, and turning two-step
+verification on signs out every other device.
 
 ### Confirming it's you
 
@@ -436,6 +438,12 @@ person to confirm it's them when their last sign-in was more than 10 minutes ago
 by signing in again at their identity provider (Google's account picker when it is Google), or by
 choosing the connected account at Google or GitHub — whichever the account is connected to. It
 happens in place, and the 10 minutes start again from there. An API key can't do any of these.
+
+Once [two-step verification](#two-step-verification) is on, confirming it's you takes a code from
+the authenticator app or a backup code, and nothing else: the password, Google, GitHub and single
+sign-on are refused, so someone holding a signed-in browser and the password still can't turn
+two-step off, make an API key or move the account to their own email. Changing the password then
+needs this confirmation too, within the same 10 minutes, beside the current password.
 
 A device can be left with none of these: signed in through Google, GitHub or single sign-on, it
 disconnected that provider, and the account's other way in was then turned off or removed from
@@ -497,7 +505,8 @@ wasn't them.
 ### Changing a password
 
 **Settings → Security → Password** changes the password given the current one, however recently you signed
-in. An account without one — one that signs in only with Google or GitHub, or connected only to a
+in — with [two-step verification](#two-step-verification) on, after
+[confirming it's you](#confirming-its-you) by a code as well. An account without one — one that signs in only with Google or GitHub, or connected only to a
 single sign-on this instance no longer uses — adds one there within 10 minutes of signing in or
 [confirming it's you](#confirming-its-you), and can then disconnect Google or GitHub, since the
 password is a way in. Where
@@ -520,7 +529,8 @@ there for an hour, whether or not the address has an account. Each is counted be
 past ten. An account with a password is emailed that it happened. While it lasts even the right
 password is refused, and the screen says it might be the pause. Devices already signed in stay
 signed in, Google, GitHub and single sign-on still work, and a reset or `sarati-set-password` lifts
-the pause at once.
+the pause at once. Wrong [two-step codes](#too-many-wrong-codes) are counted apart, per account,
+and neither lifts their pause.
 Renewing the pause every hour and spending an address's [code limits](#confirming-the-address),
 someone on three networks can keep an account with a password out of both password sign-in and a
 reset for a day; then `sarati-set-password` is the way back in.
@@ -535,13 +545,95 @@ cd sarati && docker compose exec sarati sarati-set-password someone@example.com
 ```
 
 It refuses a password on the breached list, and setting one signs the account out everywhere and
-lifts a pause. On a five-container install the service is its own container, so it is
+lifts a pause. It leaves [two-step verification](#two-step-verification) on: the next sign-in still
+asks for a code, and [`sarati-reset-two-step`](#turning-off-someones-two-step-from-the-server) turns
+it off. On a five-container install the service is its own container, so it is
 `docker compose exec service` instead. Running it by hand without the installer, it is
 `docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
 `SECRET_KEY` in its environment.
 
 With single sign-on on and passwords off, this is also the way in while the provider is down: set
 `LOCAL_AUTH_ENABLED=true`, run `docker compose up -d`, and sign in with the password you set.
+
+## Two-step verification
+
+With two-step verification on, signing in asks for one more thing after the password, Google,
+GitHub or single sign-on: the 6-digit code an authenticator app on the person's phone shows, or one
+of their backup codes. Someone who learns the password, or gets into the Google account, still
+can't sign in. Anyone can turn it on for their own account; the instance needs its
+[`FERNET_KEY`](/operate/configuration/#what-the-installer-writes), which every install has.
+
+### Turning it on
+
+**Settings → Security → Two-step verification → Set up**. If your last sign-in was more than 10
+minutes ago, you [confirm it's you](#confirming-its-you) first, in place.
+
+1. Scan the QR code with an authenticator app — most password managers are one — or type the setup
+   key shown under it. The set-up works for 30 minutes; **Start again** gives a new one.
+2. Enter the code the app shows, and **Turn on**.
+3. Save the 10 backup codes it shows, with **Copy all** or **Download**. They are shown this once.
+
+Turning it on signs out every other device, and the account is emailed that it happened, at an
+address it confirmed. A device someone else holds, signed in or confirmed within the last 10
+minutes, can turn it on with their own phone and so keep the account's owner out; the email says
+to ask whoever runs this Sarati to
+[turn it off](#turning-off-someones-two-step-from-the-server) and then reset the password.
+
+An account that signs in through single sign-on may already be asked for a second step by the
+identity provider; this one comes after it.
+
+### Signing in with a code
+
+After the password — or Google, GitHub, single sign-on, a reset's new password, or a password sign-in
+through an invite — the screen asks for the app's current code. Nothing is signed in until it is
+right: no session begins, an invite is not accepted, and single sign-on doesn't move the account to
+a new address. The step lasts 5 minutes and takes 5 codes; after that, sign in again. Each code from
+the app works once, so a second sign-in within the same 30 seconds waits for the next code.
+**Use a backup code instead** takes a backup code, which signs in once.
+
+### Backup codes
+
+Each of the 10 backup codes works once in place of a code from the app — the way in when the phone
+is lost — written in any case, with or without its hyphens. **Settings → Security → Two-step
+verification** shows how many are left. **New backup codes** makes another 10 and the old ones stop
+working; like **Turn off**, it asks for a code from the app or a backup code. The account is emailed
+each time.
+
+**Turn off** deletes the app's key and the backup codes; devices stay signed in. Set it up again to
+move to another phone.
+
+A lost phone: sign in with a backup code, then turn two-step off with another and set it up on the
+new phone. With neither the phone nor a backup code, ask whoever runs this Sarati to turn it off
+from the server.
+
+### Too many wrong codes
+
+Ten wrong codes for one account within an hour — signing in, confirming it's you, new backup codes
+or turning it off — pause its codes for an hour: the tenth is answered with the pause, even the right
+code is refused until it ends, and the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
+The account is emailed when a pause starts, at an address it confirmed, since whoever typed them got
+past its password or another way in. Devices already signed in stay signed in.
+
+The count is the account's own, apart from its address's
+[wrong passwords](#too-many-wrong-passwords): a password reset and `sarati-set-password` leave it,
+so someone who holds the mailbox gets no fresh guesses. A right code, turning two-step off, or
+`sarati-reset-two-step` clears it.
+
+### Turning off someone's two-step from the server
+
+When someone has lost both their phone and their backup codes, check the request came from them,
+then:
+
+```bash
+cd sarati && docker compose exec sarati sarati-reset-two-step someone@example.com
+```
+
+It takes the account's email or id, deletes its authenticator key and backup codes, signs it out on
+every device, clears its wrong codes and emails it that two-step verification is off. They then sign
+in without a code, and can set it up again in Settings. An account with it off is left as it is. On a
+five-container install it is `docker compose exec service` instead; running it by hand,
+`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
+`SECRET_KEY` in its environment.
 
 ## Name and email
 
@@ -604,7 +696,9 @@ working unless another account asked for it. Anywhere else — an email it never
 [changed from](#name-and-email), or one only its Google, GitHub or single sign-on account showed,
 any of which may be someone else's now — a code it was waiting on, such as one to move to a new
 address, stops working but still counts against that address's code limits, and nobody else's code
-is touched, so someone signing up there carries on. In the minute after, the service:
+is touched, so someone signing up there carries on. Its
+[two-step verification](#two-step-verification) key and backup codes are deleted then too. In the
+minute after, the service:
 
 - deletes its workflows, runs and run history, connections (revoking their accounts at Composio),
   API keys, provider keys and composer conversations. The composer's working copies of those

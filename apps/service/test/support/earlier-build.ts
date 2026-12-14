@@ -13,8 +13,10 @@ export interface Release {
   sha: string;
 }
 
+const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+
 const git = (...args: string[]): string =>
-  execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8' }).trim();
+  execFileSync('git', ['-C', REPO, ...args], { encoding: 'utf8', env: gitEnv }).trim();
 
 function newestRelease(fits: (tag: string) => boolean): Release {
   const onHead = new Set(git('tag', '--points-at', 'HEAD').split('\n'));

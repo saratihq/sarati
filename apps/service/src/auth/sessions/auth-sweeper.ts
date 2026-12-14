@@ -5,13 +5,15 @@ import type { DataSource } from 'typeorm';
 import { errorMessage } from '../../common/error-message';
 import { ShutdownDeadline, settlesWithin } from '../../common/shutdown-deadline';
 import { rawMutate } from '../../database/raw-query';
+import { sqlOver } from '../../database/sql-port';
 import { sweepChallenges } from '../email-challenges';
 import { ENDED_SESSION_KEPT_MS } from '../limits';
 import { sweepSignInFailures } from '../local/sign-in-failures';
+import { sweepTwoStepSetUps } from '../two-step/second-factors';
 
 const SWEEP_EVERY_MS = 60_000;
 
-/** Deletes session rows a day after they ended or expired, emailed-code challenges a day past the last send or guess they can take, and failure counts a day after their last wrong password, at boot and every minute. */
+/** Deletes session rows a day after they ended or expired, emailed-code challenges a day past the last send or guess they can take, failure counts a day after their last wrong guess, and two-step set-ups never confirmed, at boot and every minute. */
 @Injectable()
 export class AuthSweeper implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(AuthSweeper.name);
@@ -51,6 +53,7 @@ export class AuthSweeper implements OnApplicationBootstrap, OnModuleDestroy {
           this.sweep(),
           sweepChallenges(this.dataSource.manager),
           sweepSignInFailures(this.dataSource.manager),
+          sweepTwoStepSetUps(sqlOver(this.dataSource.manager)),
         ]),
       )
       .then(() => undefined)

@@ -5,12 +5,14 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { liveAccountSql } from '../../accounts/deleted-user';
 import type { EnvConfig } from '../../config/env.config';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { heldMailboxOf } from '../../mail/recipient';
 import { signInPausedMail } from '../../mail/templates/password';
+import { twoStepPausedMail } from '../../mail/templates/two-step';
 import { FAILURE_WINDOW_MS, FAILURES_BEFORE_PAUSE, FAILURES_KEPT_MS, SIGN_IN_PAUSE_MS } from '../limits';
 import { verifyPassword } from './password';
 
@@ -34,6 +36,28 @@ const COUNTED = `CASE WHEN ${FRESH} THEN 1 ELSE f.failures + 1 END`;
 export function failureKeyOf(secretKey: string, email: string): Buffer {
   const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:sign-in-failures', 32));
   return createHmac('sha256', key).update(heldMailboxOf(email)).digest();
+}
+
+const SECOND_FACTOR_TURN: unique symbol = Symbol('sarati.second-factor-turn');
+
+/** A turn at judging one second-factor code of an account, counted against it before it is judged; only {@link SignInFailures.takeSecondFactorTurn} mints one. */
+export interface SecondFactorTurn {
+  readonly userId: string;
+  /** The key the account's wrong codes are counted under, which a code that proves it clears. */
+  readonly key: Buffer;
+  /** The codes the account may still try before its second factor pauses, should this one be wrong. */
+  readonly codesLeft: number;
+  /** How long the account's second factor pauses should this code — the one that pauses it — be wrong; null for every other code. */
+  readonly pausesForS: number | null;
+  /** Where to tell the account its second factor paused, should this code — the one that paused it — be wrong; null for every other code, and for an address the account never confirmed. */
+  readonly pauseNotice: { to: string; pausedUntil: Date } | null;
+  readonly [SECOND_FACTOR_TURN]: true;
+}
+
+/** The key the wrong second-factor codes of `userId` are counted under: an HMAC keyed from `SECRET_KEY` of the account's id, so the count is the account's alone, apart from its address's wrong passwords. */
+export function secondFactorKeyOf(secretKey: string, userId: string): Buffer {
+  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:second-factor-failures', 32));
+  return createHmac('sha256', key).update(userId).digest();
 }
 
 /** Forget the failures counted under `key`, in the caller's transaction, so that address's password sign-in is no longer paused. */
@@ -88,9 +112,59 @@ export class SignInFailures {
     return false;
   }
 
-  // One statement under the address's row lock, so of guesses at once each counts every one before it; none while it is paused.
-  private async take(key: Buffer): Promise<{ pausedUntil: Date | null } | null> {
-    const [row] = await rawQuery<{ paused_until: Date | null }>(
+  /** Count a second-factor code of `userId` before it is judged (constitution row 33): a turn to judge it, or how long the account's second factor stays paused, 10 wrong codes within an hour having paused it for an hour; never its address's password count. */
+  async takeSecondFactorTurn(userId: string): Promise<SecondFactorTurn | { pausedForS: number }> {
+    const key = secondFactorKeyOf(this.config.get('env', { infer: true }).secretKey, userId);
+    const turn = await this.take(key);
+    if (turn) {
+      return {
+        userId,
+        key,
+        codesLeft: Math.max(0, FAILURES_BEFORE_PAUSE - turn.failures),
+        pausesForS: turn.pausedUntil && seconds(SIGN_IN_PAUSE_MS),
+        pauseNotice: turn.pausedUntil && (await this.noticeOf(userId, turn.pausedUntil)),
+        [SECOND_FACTOR_TURN]: true,
+      };
+    }
+    const [paused] = await rawQuery<{ for_s: number }>(
+      this.dataSource.manager,
+      `SELECT ceil(extract(epoch FROM paused_until - now()))::int AS for_s FROM sign_in_failures WHERE key_hash = $1`,
+      [key],
+    );
+    return { pausedForS: Math.max(1, paused?.for_s ?? 1) };
+  }
+
+  /** Email the account of `turn` that its second factor is paused, when the wrong code `turn` counted is the one that paused it; once a pause. */
+  secondFactorWrong(turn: SecondFactorTurn): void {
+    const notice = turn.pauseNotice;
+    if (!notice) return;
+    const { frontendUrl } = this.config.get('env', { infer: true });
+    this.dispatcher.dispatch(
+      {
+        purpose: 'two_step_paused',
+        ref: turn.userId,
+        to: notice.to,
+        idempotencyKey: `two_step_paused:${turn.userId}:${notice.pausedUntil.getTime()}`,
+      },
+      () => Promise.resolve(twoStepPausedMail({ pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl })),
+    );
+  }
+
+  private async noticeOf(
+    userId: string,
+    pausedUntil: Date,
+  ): Promise<{ to: string; pausedUntil: Date } | null> {
+    const [account] = await rawQuery<{ email: string }>(
+      this.dataSource.manager,
+      `SELECT u.email FROM users u WHERE u.id = $1 AND u.email_verified AND ${liveAccountSql('u')}`,
+      [userId],
+    );
+    return account ? { to: account.email, pausedUntil } : null;
+  }
+
+  // One statement under its key's row lock, so of guesses at once each counts every one before it; none while it is paused.
+  private async take(key: Buffer): Promise<{ pausedUntil: Date | null; failures: number } | null> {
+    const [row] = await rawQuery<{ paused_until: Date | null; failures: number }>(
       this.dataSource.manager,
       `INSERT INTO sign_in_failures AS f (key_hash, failures, window_started_at, paused_until)
        VALUES ($1, 1, now(), CASE WHEN $3 <= 1 THEN now() + make_interval(secs => $4) END)
@@ -100,9 +174,9 @@ export class SignInFailures {
          paused_until = CASE WHEN ${COUNTED} >= $3 THEN now() + make_interval(secs => $4) END,
          updated_at = now()
        WHERE f.paused_until IS NULL OR f.paused_until <= now()
-       RETURNING f.paused_until`,
+       RETURNING f.paused_until, f.failures`,
       [key, seconds(FAILURE_WINDOW_MS), FAILURES_BEFORE_PAUSE, seconds(SIGN_IN_PAUSE_MS)],
     );
-    return row ? { pausedUntil: row.paused_until } : null;
+    return row ? { pausedUntil: row.paused_until, failures: row.failures } : null;
   }
 }

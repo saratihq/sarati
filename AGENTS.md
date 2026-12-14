@@ -67,6 +67,16 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The `--orchestr-*` CSS custom properties — the client's token names.
 - The `{{$account.*}}` reference and its field names (`email`, `handle`, `id`, `name`) — in every
   saved workflow that uses them.
+- The `auth_sessions.state` values `active`, `pending_second_factor` and `earlier_release`, and the
+  column default `earlier_release` — in every session row; a default this build accepts lets a
+  rolled-back release's sessions skip two-step.
+- The TOTP parameters (SHA-1, 6 digits, 30 seconds, an RFC 4648 base32 secret) — in every enrolled
+  authenticator app.
+- The backup-code format (16 base32 characters, read upper case without spaces or hyphens) and its
+  stored hash input `sha256('backup.' + user_id + '.' + code)` — changing either voids every code.
+- The HKDF info string `sarati:second-factor-failures` — the key of every account's wrong-code count.
+- The events `user.two_step_enabled`, `user.two_step_disabled` (with `via` `user` or `operator`)
+  and `user.backup_codes_regenerated` — in `domain_events`.
 - The `sarati_refresh` cookie, its value format `<session id>.<secret>` and its path
   `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in

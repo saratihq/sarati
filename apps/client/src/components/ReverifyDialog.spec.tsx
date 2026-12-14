@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -11,6 +11,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
+  reverifySecondFactor: vi.fn(),
 }));
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
@@ -34,7 +35,7 @@ function signsInWith(
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: verified,
-    sign_in: { password, providers: Object.fromEntries(offered.map((p) => [p, { connected: connected.includes(p), email: null }])) },
+    sign_in: { password, providers: Object.fromEntries(offered.map((p) => [p, { connected: connected.includes(p), email: null }])), two_step: { on: false, backup_codes_left: 0 } },
   });
 }
 
@@ -149,5 +150,146 @@ describe("ReverifyDialog: confirming it's you in place", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "That isn't your password, or password checks are paused for an hour after too many wrong tries.",
     );
+  });
+});
+
+describe("ReverifyDialog: an account with two-step verification on", () => {
+  const reverifyCode = vi.mocked(api.reverifySecondFactor);
+  const enrolled = (password = true) => {
+    signsInWith(password, ["google"], ["google"]);
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      email_verified: true,
+      sign_in: { password, providers: { google: { connected: true, email: null } }, two_step: { on: true, backup_codes_left: 8 } },
+    });
+  };
+  const refusal = (code: string, status: number, details: Record<string, unknown> = {}) =>
+    new api.ApiError(code, status, code, { code, ...details });
+
+  function open() {
+    const onConfirmed = vi.fn();
+    const onCancel = vi.fn();
+    render(
+      <ReverifyDialog open why="Deleting your account needs you to confirm it's you." returnTo="/settings" onConfirmed={onConfirmed} onCancel={onCancel} />,
+    );
+    return { onConfirmed, onCancel };
+  }
+
+  beforeEach(() => {
+    reverifyCode.mockReset();
+  });
+
+  it("asks only for a code, never the password or a provider, and confirms as its last digit lands", async () => {
+    enrolled();
+    reverifyCode.mockResolvedValue(undefined);
+    const { onConfirmed } = open();
+    const dialog = screen.getByRole("dialog");
+    const box = await within(dialog).findByLabelText("Authenticator code");
+
+    expect(box).toHaveFocus();
+    expect(within(dialog).queryByLabelText("Password")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Google/ })).toBeNull();
+    expect(dialog).toHaveTextContent("so enter a code from your authenticator app or a backup code.");
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
+    await userEvent.keyboard("123456");
+
+    expect(reverifyCode).toHaveBeenCalledWith({ totp: "123456" });
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
+  });
+
+  it("takes a backup code instead, on Confirm", async () => {
+    enrolled();
+    reverifyCode.mockResolvedValue(undefined);
+    const { onConfirmed } = open();
+    await userEvent.click(await screen.findByRole("button", { name: "Use a backup code instead" }));
+    await userEvent.keyboard("abcd-efgh-ijkl-mnop");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(reverifyCode).toHaveBeenCalledWith({ backup_code: "ABCDEFGHIJKLMNOP" });
+    await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
+  });
+
+  it("says a wrong code is wrong, and that the last try was the last for now, clearing the box each time", async () => {
+    enrolled();
+    reverifyCode.mockRejectedValueOnce(refusal("code_invalid", 400, { attempts_left: 1 }));
+    reverifyCode.mockRejectedValueOnce(refusal("code_invalid", 400, { attempts_left: 0 }));
+    open();
+    const box = await screen.findByLabelText("Authenticator code");
+    await userEvent.keyboard("111111");
+    expect(await screen.findByRole("alert")).toHaveTextContent("That code isn't right1 try left.");
+    expect(box).toHaveValue("");
+    expect(box).toHaveFocus();
+
+    await userEvent.keyboard("222222");
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That was the last try for now."));
+  });
+
+  it("moves to a backup code when the authenticator can't be checked here", async () => {
+    enrolled();
+    reverifyCode.mockRejectedValue(refusal("authenticator_unreadable", 409));
+    open();
+    await screen.findByLabelText("Authenticator code");
+    await userEvent.keyboard("333333");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your authenticator can't be checked here");
+    expect(screen.getByLabelText("Backup code")).toHaveFocus();
+  });
+
+  it("can't be cancelled while a code is being checked, so what it guards runs only as asked", async () => {
+    enrolled();
+    const checking = Promise.withResolvers<void>();
+    reverifyCode.mockReturnValue(checking.promise);
+    const { onConfirmed, onCancel } = open();
+    await screen.findByLabelText("Authenticator code");
+    await userEvent.keyboard("123456");
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toBeDisabled();
+
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(onCancel).not.toHaveBeenCalled();
+    await act(async () => checking.resolve());
+    expect(onConfirmed).toHaveBeenCalledTimes(1);
+  });
+
+  it("can't be cancelled while a password is being checked, and can be once it was refused", async () => {
+    signsInWith(true, [], []);
+    const checking = Promise.withResolvers<void>();
+    vi.mocked(api.reverifyPassword).mockReturnValue(checking.promise);
+    const { onConfirmed, onCancel } = open();
+    await userEvent.type(await screen.findByLabelText("Password"), "my-password{Enter}");
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toBeDisabled();
+
+    await userEvent.keyboard("{Escape}");
+    expect(onCancel).not.toHaveBeenCalled();
+    await act(async () => checking.reject(refusal("invalid_credentials", 401)));
+    expect(onConfirmed).not.toHaveBeenCalled();
+    await userEvent.keyboard("{Escape}");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("can be cancelled once a password it sent finds two-step on and can't read how to confirm", async () => {
+    signsInWith(true, [], []);
+    vi.mocked(api.reverifyPassword).mockRejectedValue(refusal("reverify_with_second_factor", 409));
+    const { onCancel } = open();
+    await userEvent.type(await screen.findByLabelText("Password"), "my-password");
+    vi.mocked(api.authMe).mockRejectedValue(new Error("Couldn't check how you sign in"));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByText("Couldn't check how you sign in")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for a code once two-step turned on while it asked for the password", async () => {
+    signsInWith(true, [], []);
+    vi.mocked(api.reverifyPassword).mockRejectedValue(refusal("reverify_with_second_factor", 409));
+    open();
+    await userEvent.type(await screen.findByLabelText("Password"), "my-password");
+    enrolled();
+    await userEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+    expect(await screen.findByLabelText("Authenticator code")).toHaveFocus();
+    expect(screen.queryByLabelText("Password")).toBeNull();
   });
 });

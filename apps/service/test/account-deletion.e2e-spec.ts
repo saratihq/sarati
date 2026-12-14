@@ -185,7 +185,7 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     revoked.length = 0;
   });
 
-  it('1: deletes a person with a promoted workflow, a run, a composer thread, a managed connection, an API key, platform keys and an identity, and leaves their id only in shared history and their email and name nowhere', async () => {
+  it('1: deletes a person with a promoted workflow, a run, a composer thread, a managed connection, an API key, platform keys, an identity and two-step verification, and leaves their id only in shared history and their email and name nowhere', async () => {
     const p = await person('whole');
     const shared = await teamOrg(witness, 'Shared for whole');
     const invite = await as(witness, http().post(`/api/orgs/${shared}/invites`))
@@ -217,6 +217,13 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     await db.query(
       `INSERT INTO user_settings (id, user_id, github_repo) VALUES (gen_random_uuid(), $1, $2)`,
       [p.id, p.email],
+    );
+    await db.query(`INSERT INTO user_totp (user_id, secret_enc, confirmed_at) VALUES ($1, 'sealed', now())`, [
+      p.id,
+    ]);
+    await db.query(
+      `INSERT INTO user_backup_codes (id, user_id, code_hash) VALUES (gen_random_uuid(), $1, repeat('a', 64))`,
+      [p.id],
     );
     await db.query(
       `INSERT INTO idempotency_keys (id, user_id, idempotency_key, method, path, response_body)
@@ -553,6 +560,34 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     expect(
       (await db.query(`SELECT created_by FROM org_invites WHERE id = $1`, [invite.rows[0]!.id])).rows,
     ).toEqual([{ created_by: null }]);
+    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+  });
+
+  it('G5: an authenticator and backup codes a straggling request wrote after the finish keep the deletion unfinished until the next pass deletes them', async () => {
+    const p = await person('straggling-two-step');
+    await deleteAccount(p);
+    expect(await finished(p.id)).toBe(true);
+
+    await db.query(`INSERT INTO user_totp (user_id, secret_enc, confirmed_at) VALUES ($1, 'sealed', now())`, [
+      p.id,
+    ]);
+    await db.query(
+      `INSERT INTO user_backup_codes (id, user_id, code_hash) VALUES (gen_random_uuid(), $1, repeat('b', 64))`,
+      [p.id],
+    );
+    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
+
+    await deletion().sweep();
+
+    expect(
+      (
+        await db.query(
+          `SELECT (SELECT count(*)::int FROM user_totp WHERE user_id = $1) AS totp,
+                  (SELECT count(*)::int FROM user_backup_codes WHERE user_id = $1) AS codes`,
+          [p.id],
+        )
+      ).rows,
+    ).toEqual([{ totp: 0, codes: 0 }]);
     expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
   });
 

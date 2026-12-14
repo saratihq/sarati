@@ -38,6 +38,8 @@ export interface SignUpCodeStepProps {
   pending: PendingCode;
   onPendingChange: (pending: PendingCode) => void;
   onVerified: (grant: api.LocalSessionGrant) => void | Promise<void>;
+  /** Runs when the account it opened waits for a second factor. */
+  onSecondFactor: (step: api.SecondFactorRequired) => void;
   /** Back to the form, as it was left, to use another address or start again. */
   onBack: () => void;
   /** Where "Sign in instead" goes when the address turned out to have an account. */
@@ -45,7 +47,7 @@ export interface SignUpCodeStepProps {
 }
 
 /** "Check your email": the 6-digit code sent to the sign-up's address, sending it again after its countdown, and the way back. */
-export function SignUpCodeStep({ pending, onPendingChange, onVerified, onBack, signInHref }: SignUpCodeStepProps) {
+export function SignUpCodeStep({ pending, onPendingChange, onVerified, onSecondFactor, onBack, signInHref }: SignUpCodeStepProps) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"verify" | "resend" | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
@@ -57,7 +59,10 @@ export function SignUpCodeStep({ pending, onPendingChange, onVerified, onBack, s
     setBusy("verify");
     step.clear();
     try {
-      await onVerified(await api.verifySignUp(pending.challengeId, digits));
+      const answer = await api.verifySignUp(pending.challengeId, digits);
+      if (!api.isSecondFactorRequired(answer)) return await onVerified(answer);
+      setBusy(null);
+      onSecondFactor(answer);
     } catch (err) {
       step.refused(err, "verify");
       setCode("");

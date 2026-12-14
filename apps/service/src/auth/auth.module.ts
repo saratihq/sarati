@@ -21,11 +21,19 @@ import { SessionStore } from './sessions/session-store';
 import { LocalSessionVerifier } from './sessions/session.verifier';
 import { SessionsController } from './sessions/sessions.controller';
 import { TOKEN_VERIFIERS } from './token-verifier';
+import { TwoStepController } from './two-step/two-step.controller';
+import { TwoStepService } from './two-step/two-step.service';
 import { UserProvisioningService } from './user-provisioning.service';
 
 @Module({
   imports: [MailModule],
-  controllers: [AuthController, SessionRefreshController, SessionsController, AccountSessionsController],
+  controllers: [
+    AuthController,
+    SessionRefreshController,
+    SessionsController,
+    AccountSessionsController,
+    TwoStepController,
+  ],
   providers: [
     // Read once at boot: a missing or damaged list stops the service rather than let a password go unchecked.
     { provide: BreachedPasswords, useFactory: () => BreachedPasswords.load() },
@@ -40,6 +48,7 @@ import { UserProvisioningService } from './user-provisioning.service';
     AccountsService,
     LocalSessionVerifier,
     SessionStore,
+    TwoStepService,
     AuthSweeper,
     ApiKeysService,
     ApiKeyVerifier,
@@ -58,6 +67,7 @@ import { UserProvisioningService } from './user-provisioning.service';
     AuthGuard,
     ScopeEnforcer,
     SessionStore,
+    TwoStepService,
     PasswordBreaches,
     SignInFailures,
     BotCheck,

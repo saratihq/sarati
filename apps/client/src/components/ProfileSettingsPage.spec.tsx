@@ -36,7 +36,7 @@ const ACME: OrgSummary = { id: "org_acme", name: "Acme Robotics", is_personal: f
 const ME: api.MeResponse = {
   user: { id: "u1", email: "ada@example.com", name: "Ada Lovelace" },
   email_verified: true,
-  sign_in: { password: true, providers: {} },
+  sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
 };
 const SENDS_MAIL: api.LocalAuthStatus = {
   enabled: true,
@@ -335,7 +335,7 @@ describe("ProfileSettingsPage: your email", () => {
   });
 
   it("shows your address read-only for an account its identity provider sets", async () => {
-    authMe.mockResolvedValue({ ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: "ada@example.com" } } } });
+    authMe.mockResolvedValue({ ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: "ada@example.com" } }, two_step: { on: false, backup_codes_left: 0 } } });
     render(<ProfileSettingsPage />);
 
     expect(
@@ -345,7 +345,7 @@ describe("ProfileSettingsPage: your email", () => {
   });
 
   it("offers Change to an account with a password beside single sign-on", async () => {
-    authMe.mockResolvedValue({ ...ME, sign_in: { password: true, providers: { oidc: { connected: true, email: "ada@example.com" } } } });
+    authMe.mockResolvedValue({ ...ME, sign_in: { password: true, providers: { oidc: { connected: true, email: "ada@example.com" } }, two_step: { on: false, backup_codes_left: 0 } } });
     render(<ProfileSettingsPage />);
     expect(await screen.findByRole("button", { name: "Change email" })).toBeInTheDocument();
   });
@@ -547,7 +547,7 @@ describe("ProfileSettingsPage: changing your email", () => {
     [
       "email_follows_provider",
       409,
-      { me: { ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: "ada@example.com" } } } } },
+      { me: { ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: "ada@example.com" } }, two_step: { on: false, backup_codes_left: 0 } } } },
       "Your organization's identity provider sets it each time you sign in. Change it there.",
     ],
   ] as const)("reads the row again on closing after %s refused the new address, offering no Change", async (code, httpStatus, now, note) => {
@@ -578,7 +578,7 @@ describe("ProfileSettingsPage: changing your email", () => {
     await user.type(address, `${ME.user.email}{Enter}`);
     await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("That's already your email"));
 
-    authMe.mockResolvedValue({ ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: ME.user.email } } } });
+    authMe.mockResolvedValue({ ...ME, sign_in: { password: false, providers: { oidc: { connected: true, email: ME.user.email } }, two_step: { on: false, backup_codes_left: 0 } } });
     await user.keyboard("{Escape}");
     const note = await screen.findByText("Your organization's identity provider sets it each time you sign in. Change it there.");
     expect(screen.queryByRole("button", { name: "Change email" })).not.toBeInTheDocument();

@@ -1,8 +1,9 @@
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import { GUARDS_METADATA, METHOD_METADATA, PATH_METADATA } from '@nestjs/common/constants';
 
+import { ANSWER_SHOWN_ONCE } from '../common/idempotency.interceptor';
 import { loggedUrl } from '../common/request-log-redaction';
 import { AuthGuard } from './auth.guard';
 import { SCOPE_METADATA } from './scope.decorator';
@@ -18,6 +19,9 @@ const PUBLIC_CONTROLLERS = [
   // only for this site's own origin; a refresh is rate-limited, a reused secret ends the session, and a
   // sign-out without the cookie goes through AuthGuard as a session.
   'auth/sessions/session-refresh.controller.ts',
+  // A sign-in's second step is authenticated by its step token alone, a secret only its first step's
+  // answer carried: rate-limited, five codes a step, ten wrong codes an hour an account, five minutes long.
+  'auth/sign-in/second-factor.controller.ts',
   // Each provider's start and completion are the same way in: rate-limited, and completing one
   // needs a live single-use state bound to the tab that started it.
   'auth/sign-in/sign-in.controller.ts',
@@ -77,12 +81,15 @@ function guardedByAuth(controller: Ctor, handler: object): boolean {
   return guards.includes(AuthGuard);
 }
 
-function routePath(controller: Ctor, handler: object): string {
-  const parts = [Reflect.getMetadata(PATH_METADATA, controller), Reflect.getMetadata(PATH_METADATA, handler)];
-  return `/${parts
-    .map((part) => String(part).replace(/^\/+|\/+$/g, ''))
-    .filter(Boolean)
-    .join('/')}`;
+function routePaths(controller: Ctor, handler: object): string[] {
+  const bases = [Reflect.getMetadata(PATH_METADATA, controller) as string | string[]].flat();
+  return bases.map(
+    (base) =>
+      `/${[base, Reflect.getMetadata(PATH_METADATA, handler)]
+        .map((part) => String(part).replace(/^\/+|\/+$/g, ''))
+        .filter(Boolean)
+        .join('/')}`,
+  );
 }
 
 function declaredScope(controller: Ctor, handler: object): unknown {
@@ -97,6 +104,7 @@ describe('API-key scope coverage', () => {
   const publicControllers: string[] = [];
   const routes: string[] = [];
   const publicRoutes: string[] = [];
+  const shownOnce: string[] = [];
 
   beforeAll(() => {
     for (const file of files) {
@@ -107,8 +115,10 @@ describe('API-key scope coverage', () => {
         const handlers = routeHandlers(controller);
         if (handlers.length === 0) continue;
         for (const { handler } of handlers) {
-          routes.push(routePath(controller, handler));
-          if (!guardedByAuth(controller, handler)) publicRoutes.push(routePath(controller, handler));
+          const paths = routePaths(controller, handler);
+          routes.push(...paths);
+          if (!guardedByAuth(controller, handler)) publicRoutes.push(...paths);
+          if (Reflect.getMetadata(ANSWER_SHOWN_ONCE, handler) === true) shownOnce.push(...paths);
         }
         if (!handlers.some((h) => guardedByAuth(controller, h.handler))) {
           publicControllers.push(relativePath);
@@ -146,5 +156,14 @@ describe('API-key scope coverage', () => {
     const replaced = [...new Set(routes.filter((route) => loggedRoute(route).includes('[REDACTED]')))];
     expect(replaced.sort()).toEqual(CAPABILITY_ROUTES);
     expect(CAPABILITY_ROUTES.filter((route) => loggedRoute(route).includes(PLACEHOLDER))).toEqual([]);
+  });
+
+  it('the routes whose answer is shown once are exactly those whose kept answers migration 060 turns into the refusal', () => {
+    const migration = readFileSync(join(SRC_ROOT, '..', 'db', 'migrations', '060_two_step.sql'), 'utf8');
+    const rewritten =
+      /UPDATE public\.idempotency_keys[\s\S]*? IN \(([^)]*)\)/.exec(migration)?.[1]?.match(/'[^']+'/g) ?? [];
+    expect(shownOnce.length).toBeGreaterThan(5);
+    expect([...new Set(shownOnce)].sort()).toEqual(rewritten.map((path) => path.slice(1, -1)).sort());
+    expect(rewritten.filter((path) => path !== path.toLowerCase())).toEqual([]);
   });
 });

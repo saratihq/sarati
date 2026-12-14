@@ -13,7 +13,7 @@ export interface AuthErrorCopy {
 type Details = Record<string, unknown>;
 
 /** What a code was sent for, as its errors name it. */
-export type CodeSubject = "sign-up" | "reset" | "email change";
+export type CodeSubject = "sign-up" | "reset" | "email change" | "sign-in";
 
 /** The codes that refuse a new password itself, so the screen shows them on its field. */
 export const NEW_PASSWORD_CODES: ReadonlySet<string> = new Set(["password_too_short", "password_too_long", "password_breached"]);
@@ -47,7 +47,7 @@ export const ownAccountOf = (err: unknown): boolean => err instanceof ApiError &
 export const retryAfterOf = (err: unknown): number | null =>
   err instanceof ApiError ? (err.retryAfterS ?? secondsIn(detailsOf(err))) : null;
 
-/** The copy for every code the service's password door answers with (`AUTH_ERROR_CODES` in auth/local/auth-error-codes.ts), given the seconds it says to wait, if it names any, and what its code was sent for. */
+/** The copy for every code the service's password door, two-step verification and confirming it's you answer with (`AUTH_ERROR_CODES` in auth/local/auth-error-codes.ts), given the seconds it says to wait, if it names any, and what its code was sent for. */
 export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | null, subject: CodeSubject) => AuthErrorCopy> = {
   local_auth_disabled: () => ({
     title: "Passwords are off here",
@@ -140,7 +140,10 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     action: "none",
   }),
   code_invalid: (details, _, subject) => {
-    const left = typeof details.attempts_left === "number" ? details.attempts_left : 0;
+    const left = details.attempts_left;
+    if (typeof left !== "number") {
+      return { title: "That code isn't right", body: "Check it, or use the newest code, and try again.", action: "none" };
+    }
     return left > 0
       ? { title: "That code isn't right", body: `${count(left, "try", "tries")} left.`, action: "none" }
       : { title: "That code isn't right", body: `That was the last try for this ${subject}.`, action: "start_over" };
@@ -158,6 +161,71 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     body: `Wait ${waitText(wait ?? 30)} before asking for another.`,
     action: "none",
   }),
+  second_factor_expired: () => ({
+    title: "This sign-in has expired",
+    body: "Sign in again to get a fresh code step.",
+    action: "start_over",
+  }),
+  two_step_paused: (_, wait) => ({
+    title: "Too many wrong codes",
+    body: `Two-step verification is paused for this account. Try again ${wait === null ? "later" : `in ${waitText(wait)}`}.`,
+    action: "none",
+  }),
+  authenticator_unreadable: () => ({
+    title: "Your authenticator can't be checked here",
+    body: "Use one of your backup codes, or ask an owner of this Sarati to reset two-step verification for you.",
+    action: "none",
+  }),
+  two_step_already_on: () => ({
+    title: "Two-step verification is already on",
+    body: "Reload to see its settings.",
+    action: "none",
+  }),
+  two_step_off: () => ({
+    title: "Two-step verification is off",
+    body: "Turn it on first, or start setting it up again.",
+    action: "none",
+  }),
+  two_step_unavailable: () => ({
+    title: "Two-step verification isn't available",
+    body: "This instance has no encryption key to keep an authenticator with. Ask an owner of this Sarati to set FERNET_KEY.",
+    action: "none",
+  }),
+  reverify_with_second_factor: () => ({
+    title: "Use your authenticator",
+    body: "This account has two-step verification on, so confirm it's you with a code from your authenticator app or a backup code.",
+    action: "none",
+  }),
+  reverify_one_method: () => ({
+    title: "Confirm one way at a time",
+    body: "Enter a password, an authenticator code or a backup code — just one.",
+    action: "none",
+  }),
+  password_unavailable: () => ({
+    title: "This account has no password here",
+    body: "It signs in through single sign-on, so confirm it's you there instead.",
+    action: "none",
+  }),
+  reauth_required: () => ({
+    title: "Confirm it's you",
+    body: "This needs you to have confirmed it's you in the last 10 minutes.",
+    action: "none",
+  }),
+  session_ended: () => ({
+    title: "You've been signed out",
+    body: "Your session on this device ended. Sign in again to carry on.",
+    action: "sign_in",
+  }),
+  session_required: () => ({
+    title: "Sign in to do this",
+    body: "Only someone signed in can do this — an API key can't.",
+    action: "none",
+  }),
+  account_deleted: () => ({
+    title: "This account was deleted",
+    body: "Sign in with another account.",
+    action: "sign_in",
+  }),
   too_many_codes: (_, wait, subject) =>
     wait === null
       ? {
@@ -171,6 +239,13 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
           action: "none",
         },
 };
+
+/** How a confirm-it's-you or a Settings dialog shows a refused second factor: the last counted try says so, since starting again is no way out there. */
+export function codeRefusalOf(err: unknown): AuthErrorCopy {
+  const copy = authErrorOf(err);
+  if (copy.action !== "start_over" || !(err instanceof ApiError) || err.code !== "code_invalid") return copy;
+  return { title: copy.title, body: "That was the last try for now.", action: "none" };
+}
 
 /** How the sign-in screens show `err`: its code's copy, a rate limit, a network failure, or the service's own words; `waitNow` is what is left of the wait it named, for a screen that counts it down, and `subject` what its code was sent for. */
 export function authErrorOf(err: unknown, waitNow?: number, subject: CodeSubject = "sign-up"): AuthErrorCopy {

@@ -3,7 +3,7 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
 import type { SignInProviderId } from '../../config/sign-in-providers';
-import type { SessionGrant } from '../local/local-auth.service';
+import type { SignInAnswer } from '../local/local-auth.service';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { PROVIDER_ROUTES, RouteProvider } from './provider-route';
 import { SignInAbandonDto, SignInCompleteDto, SignInStartDto } from './sign-in-flow.dto';
@@ -42,7 +42,7 @@ export class SignInController {
     @RouteProvider() provider: SignInProviderId,
     @Req() req: Request,
     @Body() body: SignInCompleteDto,
-  ): Promise<SessionGrant> {
+  ): Promise<SignInAnswer> {
     return this.signIn.complete(provider, body, sessionMetaOf(req));
   }
 

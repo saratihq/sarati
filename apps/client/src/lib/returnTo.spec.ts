@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { safeReturnTo, sameOriginPath } from "@/lib/returnTo";
+import { safeReturnTo, sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 
 const ORIGIN = "https://app.sarati.test";
 
@@ -112,5 +112,12 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("/\\evil.com")).toBe("/");
     expect(safeReturnTo("/.//evil.com")).toBe("/");
     expect(safeReturnTo(null)).toBe("/");
+  });
+});
+
+describe("signInHrefFor", () => {
+  it("is the bare sign-in screen for the dashboard, and carries any other page to come back to", () => {
+    expect(signInHrefFor("/")).toBe("/login");
+    expect(signInHrefFor("/join/a b?x=1")).toBe("/login?redirect_url=%2Fjoin%2Fa%20b%3Fx%3D1");
   });
 });

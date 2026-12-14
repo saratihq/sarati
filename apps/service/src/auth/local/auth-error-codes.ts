@@ -1,4 +1,4 @@
-/** Every code the password door's sign-up, sign-in, reset and change, the admission rule every door shares, its bot check, and the invite cap an instance open to sign-up holds its workspaces to, answer with; the client explains each one (`lib/authErrors.ts`). */
+/** Every code the password door's sign-up, sign-in, reset and change, two-step verification and confirming it's you, the admission rule every door shares, its bot check, and the invite cap an instance open to sign-up holds its workspaces to, answer with; the client explains each one (`lib/authErrors.ts`). */
 export const AUTH_ERROR_CODES = [
   'local_auth_disabled',
   'signup_closed',
@@ -22,4 +22,17 @@ export const AUTH_ERROR_CODES = [
   'bot_check_failed',
   'bot_check_unavailable',
   'invite_limit',
+  'second_factor_expired',
+  'two_step_paused',
+  'authenticator_unreadable',
+  'two_step_already_on',
+  'two_step_off',
+  'two_step_unavailable',
+  'reverify_with_second_factor',
+  'reverify_one_method',
+  'password_unavailable',
+  'reauth_required',
+  'session_ended',
+  'session_required',
+  'account_deleted',
 ] as const;

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { AUTH_ERROR_COPY, authErrorOf, waitText } from "@/lib/authErrors";
+import { AUTH_ERROR_COPY, authErrorOf, codeRefusalOf, waitText } from "@/lib/authErrors";
 
 const SERVICE_CODES = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -40,6 +40,38 @@ describe("authErrors", () => {
       body: "That was the last try for this sign-up.",
       action: "start_over",
     });
+  });
+
+  it("names a sign-in's last try, and asks for another try where no count of tries is given", () => {
+    expect(authErrorOf(new ApiError("x", 400, "code_invalid", { attempts_left: 0 }), undefined, "sign-in").body).toBe(
+      "That was the last try for this sign-in.",
+    );
+    expect(authErrorOf(new ApiError("x", 400, "code_invalid", { code: "code_invalid" }))).toEqual({
+      title: "That code isn't right",
+      body: "Check it, or use the newest code, and try again.",
+      action: "none",
+    });
+  });
+
+  it("never sends a dialog's last wrong code to start again, where there is nothing to start", () => {
+    expect(codeRefusalOf(new ApiError("x", 400, "code_invalid", { attempts_left: 0 }))).toEqual({
+      title: "That code isn't right",
+      body: "That was the last try for now.",
+      action: "none",
+    });
+    expect(codeRefusalOf(new ApiError("x", 400, "code_invalid", { attempts_left: 2 })).body).toBe("2 tries left.");
+    expect(codeRefusalOf(new ApiError("x", 429, "two_step_paused", { retry_after_s: 900 })).body).toBe(
+      "Two-step verification is paused for this account. Try again in 15 minutes.",
+    );
+  });
+
+  it("says what each two-step refusal means and where to go from it", () => {
+    const copy = (code: string, status: number) => authErrorOf(new ApiError("x", status, code, { code }));
+    expect(copy("second_factor_expired", 400)).toMatchObject({ title: "This sign-in has expired", action: "start_over" });
+    expect(copy("two_step_paused", 429).body).toBe("Two-step verification is paused for this account. Try again later.");
+    expect(copy("authenticator_unreadable", 409).body).toContain("Use one of your backup codes");
+    expect(copy("two_step_unavailable", 503).body).toContain("FERNET_KEY");
+    expect(copy("reverify_with_second_factor", 409).body).toContain("a code from your authenticator app or a backup code");
   });
 
   it("says when to come back from the wait the service gives, and starts over when it gives none", () => {

@@ -9,7 +9,7 @@ import { newRefreshSecret } from '../../src/auth/sessions/refresh-cookie';
 import type { SessionMethod } from '../../src/auth/sessions/session-method';
 import { insertPersonalOrgs } from './personal-org';
 
-/** Opens a session row for `userId`, its holder verified `verifiedAgoMs` ago, and returns an access token for it, as a sign-in would. */
+/** Opens an active session row for `userId`, its holder verified `verifiedAgoMs` ago, and returns an access token for it, as a sign-in would. */
 export async function sessionFor(
   db: Pick<Client, 'query'>,
   userId: string,
@@ -19,8 +19,8 @@ export async function sessionFor(
   const sessionId = randomUUID();
   const authenticatedAt = new Date(Date.now() - verifiedAgoMs);
   await db.query(
-    `INSERT INTO auth_sessions (id, user_id, method, idp, refresh_hash, authenticated_at, expires_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $6::timestamptz + make_interval(secs => $7))`,
+    `INSERT INTO auth_sessions (id, user_id, method, idp, refresh_hash, authenticated_at, expires_at, state)
+     VALUES ($1, $2, $3, $4, $5, $6, $6::timestamptz + make_interval(secs => $7), 'active')`,
     [
       sessionId,
       userId,

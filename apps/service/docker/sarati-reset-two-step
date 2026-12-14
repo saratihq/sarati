@@ -1,0 +1,21 @@
+#!/bin/sh
+# Turn off an account's two-step verification from inside the container:
+#   docker exec -it sarati sarati-reset-two-step owner@example.com
+# `docker exec` starts from the IMAGE environment, not the boot process's, so the one-container
+# image leaves what it computed in /data/runtime.env; a value the operator set is kept over it.
+RUNTIME_ENV="${SARATI_RUNTIME_ENV:-/data/runtime.env}"
+if [ -f "$RUNTIME_ENV" ]; then
+  given_database_url=$DATABASE_URL
+  given_frontend_url=$FRONTEND_URL
+  . "$RUNTIME_ENV"
+  DATABASE_URL=${given_database_url:-$DATABASE_URL}
+  FRONTEND_URL=${given_frontend_url:-$FRONTEND_URL}
+  export DATABASE_URL FRONTEND_URL
+fi
+# A generated SECRET_KEY lives only in the secrets file; the reset clears the account's wrong-code count keyed by it.
+SECRETS_FILE="${SARATI_SECRETS_FILE:-/data/secrets.env}"
+if [ -z "$SECRET_KEY" ] && [ -r "$SECRETS_FILE" ]; then
+  SECRET_KEY=$(sed -n '/^SECRET_KEY=/{s/^SECRET_KEY=//p;q;}' "$SECRETS_FILE")
+  export SECRET_KEY
+fi
+exec node "${SARATI_SERVICE_DIR:-/app}/dist/scripts/reset-two-step.cli.js" "$@"

@@ -2,6 +2,7 @@ import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
+import { forgetSecondFactorStep } from "@/lib/secondFactor";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
 
@@ -273,10 +274,17 @@ export interface ProviderLink {
   email: string | null;
 }
 
-/** How this account can sign in: its password, and each provider the instance offers. */
+/** Whether the account asks for a code from an authenticator app after its first factor, and how many of its backup codes are unused. */
+export interface TwoStepState {
+  on: boolean;
+  backup_codes_left: number;
+}
+
+/** How this account can sign in: its password, each provider the instance offers, and its two-step verification. */
 export interface SignInMethods {
   password: boolean;
   providers: Partial<Record<SignInProvider, ProviderLink>>;
+  two_step: TwoStepState;
 }
 
 /** Signs in only through this instance's identity provider, which sets its address at each sign-in and stays its only way in, as the service's `followsProviderSql` reads it. */
@@ -348,12 +356,13 @@ export function deleteAccount(confirmEmail: string): Promise<void> {
   return request("/account/deletion", { method: "POST", body: JSON.stringify({ confirm_email: confirmEmail }) });
 }
 
-// The next account on this browser must inherit neither an org it can't read, an address this one began a reset for, nor a provider flow it began.
+// The next account on this browser must inherit neither an org it can't read, an address this one began a reset for, nor a provider flow or second step it began.
 function forgetThisAccount(): void {
   clearLocalSession();
   setActiveOrgId(null);
   forgetResets();
   forgetProviderCallback();
+  forgetSecondFactorStep();
 }
 
 /** Ends this browser's session after its account is deleted, without the sign-in redirect. */
@@ -406,17 +415,51 @@ export interface LocalSessionGrant extends SessionGrant {
   joined_org_id?: string;
 }
 
+/** A sign-in of an account with two-step verification on, waiting for its second factor: no session yet, and nothing about the account. */
+export interface SecondFactorRequired {
+  second_factor_required: true;
+  second_factor_token: string;
+  /** Seconds the step can still be finished in. */
+  expires_in: number;
+  expires_at: string;
+}
+
+/** What a door that signs in answers: the session it opened, or the second-factor step its account waits at. */
+export type SignInAnswer = LocalSessionGrant | SecondFactorRequired;
+
+export const isSecondFactorRequired = (answer: SignInAnswer | PendingSignUp): answer is SecondFactorRequired =>
+  "second_factor_required" in answer;
+
+/** A second factor: a code from the account's authenticator app, or one of its backup codes. */
+export type SecondFactor = { totp: string } | { backup_code: string };
+
+// A step sets no session here: a stored placeholder would pass the presence-only route gate.
+function landSignIn(answer: SignInAnswer): SignInAnswer {
+  return isSecondFactorRequired(answer) ? answer : persistGrant(answer);
+}
+
 /** Unauthenticated: what sign-in this instance offers. */
 export async function getLocalAuthStatus(): Promise<LocalAuthStatus> {
   return request("/auth/local/status", undefined, { redirectOn401: false });
 }
 
-/** Sign in with email + password. Persists the session on success. */
-export async function localLogin(email: string, password: string): Promise<LocalSessionGrant> {
-  return persistGrant(
-    await request<LocalSessionGrant>(
+/** Sign in with email + password. Persists the session it opens; an account with two-step on answers its second-factor step instead. */
+export async function localLogin(email: string, password: string): Promise<SignInAnswer> {
+  return landSignIn(
+    await request<SignInAnswer>(
       "/auth/local/login",
       { method: "POST", body: JSON.stringify({ email, password }) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+/** Finish a sign-in waiting at its second-factor step with `factor`. Persists the session. */
+export async function completeSecondFactor(token: string, factor: SecondFactor): Promise<LocalSessionGrant> {
+  return persistGrant(
+    await request<LocalSessionGrant>(
+      "/auth/session/second-factor",
+      { method: "POST", body: JSON.stringify({ second_factor_token: token, ...factor }) },
       { redirectOn401: false },
     ),
   );
@@ -433,7 +476,7 @@ export interface PendingSignUp {
   resends_left: number;
 }
 
-export const isPendingSignUp = (answer: LocalSessionGrant | PendingSignUp): answer is PendingSignUp =>
+export const isPendingSignUp = (answer: SignInAnswer | PendingSignUp): answer is PendingSignUp =>
   "challenge_id" in answer;
 
 /** Create an account — first-run bootstrap, or against an invite token. Persists the session it opens; an instance that sends mail answers an invite sign-up with the code step instead. */
@@ -443,19 +486,19 @@ export async function localRegister(body: {
   name?: string;
   invite_token?: string;
   bot_token?: string;
-}): Promise<LocalSessionGrant | PendingSignUp> {
-  const answer = await request<LocalSessionGrant | PendingSignUp>(
+}): Promise<SignInAnswer | PendingSignUp> {
+  const answer = await request<SignInAnswer | PendingSignUp>(
     "/auth/local/register",
     { method: "POST", body: JSON.stringify(body) },
     { redirectOn401: false },
   );
-  return isPendingSignUp(answer) ? answer : persistGrant(answer);
+  return isPendingSignUp(answer) ? answer : landSignIn(answer);
 }
 
 /** Open the account a sign-up's emailed code proves. Persists the session. */
-export async function verifySignUp(challengeId: string, code: string): Promise<LocalSessionGrant> {
-  return persistGrant(
-    await request<LocalSessionGrant>(
+export async function verifySignUp(challengeId: string, code: string): Promise<SignInAnswer> {
+  return landSignIn(
+    await request<SignInAnswer>(
       "/auth/local/register/verify",
       { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code }) },
       { redirectOn401: false },
@@ -490,14 +533,14 @@ export async function resendPasswordReset(challengeId: string): Promise<PendingS
   );
 }
 
-/** Set the new password a reset's emailed code allows, signing out every other device. Persists the session it opens. */
+/** Set the new password a reset's emailed code allows, signing out every other device. Persists the session it opens; an account with two-step on answers its second-factor step instead. */
 export async function completePasswordReset(
   challengeId: string,
   code: string,
   newPassword: string,
-): Promise<LocalSessionGrant> {
-  return persistGrant(
-    await request<LocalSessionGrant>(
+): Promise<SignInAnswer> {
+  return landSignIn(
+    await request<SignInAnswer>(
       "/auth/local/password-reset/complete",
       { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code, new_password: newPassword }) },
       { redirectOn401: false },
@@ -510,8 +553,10 @@ export async function changePassword(body: { current_password?: string; new_pass
   await request("/account/password", { method: "POST", body: JSON.stringify(body) });
 }
 
+// A session in this tab finishes any sign-in step it was waiting at.
 function persistGrant<G extends SessionGrant>(grant: G): G {
   writeLocalSession(grant.token, grant.session_expires_at);
+  forgetSecondFactorStep();
   return grant;
 }
 
@@ -553,13 +598,13 @@ export async function startProviderSignIn(
   );
 }
 
-/** Finish signing in. Persists the session on success. */
+/** Finish signing in. Persists the session it opens; an account with two-step on answers its second-factor step instead. */
 export async function completeProviderSignIn(
   provider: SignInProvider,
   answer: ProviderAnswer,
-): Promise<LocalSessionGrant> {
-  return persistGrant(
-    await request<LocalSessionGrant>(
+): Promise<SignInAnswer> {
+  return landSignIn(
+    await request<SignInAnswer>(
       providerPath(provider, "complete"),
       { method: "POST", body: JSON.stringify(answer) },
       { redirectOn401: false },
@@ -620,6 +665,50 @@ export async function reverifyPassword(password: string): Promise<void> {
       { redirectOn401: false },
     ),
   );
+}
+
+/** Confirm it's you by a second factor, the only way an account with two-step on can. Persists the renewed session. */
+export async function reverifySecondFactor(factor: SecondFactor): Promise<void> {
+  persistGrant(
+    await request<SessionGrant>(
+      "/auth/session/reverify",
+      { method: "POST", body: JSON.stringify(factor) },
+      { redirectOn401: false },
+    ),
+  );
+}
+
+// ─── Two-step verification: an authenticator app and backup codes ───
+
+/** A set-up begun: the authenticator secret, and the otpauth link an app reads it from as a QR code. */
+export interface TwoStepSetUp {
+  otpauth_uri: string;
+  secret: string;
+}
+
+/** Begin turning two-step on; 403 `reauth_required` until it's confirmed it's you. */
+export function startTwoStep(): Promise<TwoStepSetUp> {
+  return request("/account/two-step/totp", { method: "POST" });
+}
+
+/** Turn two-step on with the set-up's first code: its backup codes, shown once, and every other device signed out. */
+export async function confirmTwoStep(code: string): Promise<{ backup_codes: string[] }> {
+  const turnedOn = await request<{ backup_codes: string[] }>("/account/two-step/totp/confirm", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+  announceSessionsChanged();
+  return turnedOn;
+}
+
+/** New backup codes once `factor` proves the account; the old ones stop working. */
+export function regenerateBackupCodes(factor: SecondFactor): Promise<{ backup_codes: string[] }> {
+  return request("/account/two-step/backup-codes", { method: "POST", body: JSON.stringify(factor) });
+}
+
+/** Turn two-step off once `factor` proves the account; with none, discard a set-up never confirmed. */
+export async function turnOffTwoStep(factor: SecondFactor | null): Promise<void> {
+  await request("/account/two-step", { method: "DELETE", body: JSON.stringify(factor ?? {}) });
 }
 
 export async function startProviderReverify(provider: SignInProvider, bindingHash: string): Promise<ProviderFlowStart> {

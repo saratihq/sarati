@@ -35,8 +35,8 @@ below.
 | `SARATI_URL` | The one origin everything is reached through. |
 | `SARATI_PORT` | Host port for the proxy, 1 to 65535, optionally after an IP address to listen on, like `127.0.0.1:8080`. Default `8080`. |
 | `SARATI_VERSION` | Image tag. Default `latest`. |
-| `SECRET_KEY` | Signs sessions. Rotating it signs everyone out. |
-| `FERNET_KEY` | Encrypts stored credentials. **Lose it and they are unrecoverable.** |
+| `SECRET_KEY` | Signs sessions. Rotating it signs everyone out; two-step backup codes keep working. |
+| `FERNET_KEY` | Encrypts stored credentials and two-step authenticator keys. **Lose it and they are unrecoverable:** people with two-step on then sign in with a backup code, turn two-step off with another and set it up again. |
 | `POSTGRES_PASSWORD` | The bundled database's password. |
 
 ## Commonly set
@@ -364,14 +364,17 @@ a sign-up code, an email saying so, with the ways that account signs in and a li
 with no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a
 reset code, how to sign in there. A password reset or change, and a pause after too many wrong
 passwords, are each emailed to the account, with a link to reset the password, and so is connecting
-or disconnecting Google, GitHub or single sign-on, at an address the account confirmed. None of them
-loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
+or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
+new backup codes and a pause after too many wrong codes, at an address the account confirmed. None
+of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,
 `password_changed:<random id>`, `sign_in_paused:<user id>:<paused until>`,
 `method_connected:<identity id>`, `method_disconnected:<identity id>`,
-`email_change_code:<challenge id>:<send>` or `email_changed:<challenge id>`, so a request it sees
-twice is sent once.
+`email_change_code:<challenge id>:<send>`, `email_changed:<challenge id>`,
+`two_step_enabled:<random id>`, `two_step_disabled:<random id>`,
+`backup_codes_regenerated:<random id>` or `two_step_paused:<user id>:<paused until>`, so a request
+it sees twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
 the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,

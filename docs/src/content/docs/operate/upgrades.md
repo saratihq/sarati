@@ -211,6 +211,17 @@ come back, which deletes the account's own at once, wherever they are — so a c
 move to an address it never held stops counting against that address's code limits — and the rest
 a day past the last send or guess each could take. Delete such an account after coming back.
 Single sign-on moving an account's address there doesn't keep the one it moved away from.
+There, two-step verification is never asked: an account with it on signs in with its password or
+single sign-on alone, and deleting it there takes only a fresh sign-in, until you come back — so go
+back only for as long as you must. Nothing there turns two-step on or off or makes backup codes, and
+`sarati-reset-two-step` isn't there. The `user_totp` and `user_backup_codes` tables and the new
+`auth_sessions` columns stay, unread, so coming back every account keeps the two-step it had, and
+every sign-in made there is refused, as above: the next one asks for the code again. An account
+deleted there keeps its authenticator key and backup codes until this version, coming back,
+finishes the deletion. A request whose answer is shown once, sent here with an `Idempotency-Key`
+and retried there with the same key within 24 hours, is refused there the same way. One sent there
+shows its answer again on a retry there, as that version always did, until you come back, which
+turns the answer it kept into that refusal.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -561,6 +572,58 @@ The first start adds one column, `users.email_held_at_mark`: whether the account
 confirmed when its deletion began, unset on every account until then and on a deletion begun before
 the upgrade. An email change's codes are kept with the others in `email_challenges`, and the
 addresses an account moves away from in `users.former_emails`, which v0.2.30 added.
+
+#### Two-step verification with an authenticator app
+
+Anyone can turn on two-step verification for their own account in **Settings → Security**: signing
+in then asks for a code from an authenticator app, or a backup code, after the password, Google,
+GitHub or single sign-on — see [Two-step verification](/operate/users/#two-step-verification).
+Nothing changes for an account until its owner turns it on.
+
+- **A sign-in of an account with two-step on answers a step, not a session.** A password sign-in, a
+  reset's new password, and single sign-on, Google and GitHub answer `200` with
+  `second_factor_required: true`, `second_factor_token`, `expires_in` and `expires_at`, and set no
+  cookie. `POST /api/auth/session/second-factor` with `second_factor_token` and `totp` or
+  `backup_code` answers the session. A wrong code is `400` `code_invalid` with `attempts_left`; a
+  step past its 5 minutes or 5 codes, `400` `second_factor_expired`; the tenth wrong code in an hour,
+  and every code for the hour after it, `429` `two_step_paused` with `retry_after_s`. A script that signs in with a password
+  to such an account needs the code too — give it an [API key](/agents/api-keys/) instead.
+- **Confirming it's you takes a code once two-step is on.** `POST /api/auth/session/reverify` takes
+  exactly one of `password`, `totp` and `backup_code` (`400` `reverify_one_method` otherwise). With
+  two-step on, a password, Google, GitHub or single sign-on answers `409`
+  `reverify_with_second_factor`, and changing the password needs a recent confirmation too
+  (`403` `reauth_required`).
+- **New routes,** each for a session only — an API key is refused with `403` `session_required`:
+  - `POST /api/account/two-step/totp`, within 10 minutes of signing in or confirming it's you,
+    answers `200` with `otpauth_uri` and `secret`; `409` `two_step_already_on`, or `503`
+    `two_step_unavailable` on a service without `FERNET_KEY`.
+  - `POST /api/account/two-step/totp/confirm` with `code` turns it on within 30 minutes of the start:
+    `200` with ten `backup_codes`, shown once, and every other session ends. A wrong code is `400`
+    `code_invalid`, and a set-up past its 30 minutes `409` `two_step_off`.
+  - `POST /api/account/two-step/backup-codes` with `totp` or `backup_code` answers `200` with new
+    `backup_codes`, and the old ones stop working.
+  - `DELETE /api/account/two-step` with `totp` or `backup_code` turns it off, `204`; with neither, it
+    only discards a set-up not yet confirmed.
+
+  An authenticator code the service's `FERNET_KEY` can't check, because the key changed since it was
+  set up, answers `409` `authenticator_unreadable`; backup codes still work.
+- **`GET /api/auth/me` adds `sign_in.two_step`,** `{ "on": …, "backup_codes_left": … }`.
+- **An answer that shows a secret once is never kept for an `Idempotency-Key`.** Sent with one,
+  starting and confirming two-step, new backup codes, confirming it's you and creating an API key
+  keep, in place of their answer, only the refusal the same key then gets: `409`
+  `answer_shown_once`. Creating an API key used to show the key again there, and the upgrade turns
+  every such answer an earlier version kept into that refusal, so no key stays stored with it.
+- **`sarati-reset-two-step someone@example.com`** turns it off from the server, signing the account
+  out everywhere — see
+  [Turning off someone's two-step from the server](/operate/users/#turning-off-someones-two-step-from-the-server).
+- **Events:** `user.two_step_enabled`, `user.backup_codes_regenerated` and
+  `user.two_step_disabled`, whose `via` is `user` or `operator`. None names an address, a key or a
+  code.
+- **The first start adds the `user_totp` and `user_backup_codes` tables, and `state`,
+  `second_factor_hash`, `second_factor_attempts`, `pending_invite` and `pending_address` columns on
+  `auth_sessions`.** Every session already signed in stays signed in. An authenticator's key is
+  encrypted with `FERNET_KEY`, and a backup code is kept only as a hash. A set-up not confirmed
+  within 30 minutes is deleted.
 
 ### v0.2.30
 

@@ -115,10 +115,10 @@ export class BotCheck {
     const answer = await this.siteverify(turnstile, token, remoteIp, key);
     if (answer === null) return 'unavailable';
     if (answer.success === true) return this.vouches(answer, action) ? 'passed' : 'failed';
-    const codes = Array.isArray(answer['error-codes']) ? answer['error-codes'].map(String) : [];
-    if (codes.length > 0 && codes.every((code) => VISITOR_FAULTS.has(code))) return 'failed';
+    const reasons = Array.isArray(answer['error-codes']) ? answer['error-codes'].map(String) : [];
+    if (reasons.length > 0 && reasons.every((reason) => VISITOR_FAULTS.has(reason))) return 'failed';
     this.logger.error(
-      `Turnstile refused the check itself (${codes.join(', ') || 'no reason given'}) — check TURNSTILE_SECRET_KEY`,
+      `Turnstile refused the check itself (${reasons.join(', ') || 'no reason given'}) — check TURNSTILE_SECRET_KEY`,
     );
     return 'unavailable';
   }

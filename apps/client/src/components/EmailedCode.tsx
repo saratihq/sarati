@@ -66,7 +66,7 @@ const lifeOf = (minutes: number): string =>
 export const codeOf = (err: unknown): string | undefined => (err instanceof api.ApiError ? err.code : undefined);
 
 /** Now, in epoch milliseconds, taken again each second, and a way to take it at once. */
-function useNow(): [number, () => void] {
+export function useNow(): [number, () => void] {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -336,6 +336,7 @@ export function CodeInput({
   inputRef,
   value,
   onChange,
+  onLetters,
   busy,
   invalid,
   describedBy,
@@ -344,6 +345,8 @@ export function CodeInput({
   inputRef: RefObject<HTMLInputElement | null>;
   value: string;
   onChange: (digits: string) => void;
+  /** Given what was typed or pasted when it holds a letter, in place of its digits; without it, letters are dropped. */
+  onLetters?: (typed: string) => void;
   /** Read-only while the code is checked, so focus stays put for the next try. */
   busy: boolean;
   invalid: boolean;
@@ -356,7 +359,11 @@ export function CodeInput({
         ref={inputRef}
         id={id}
         value={value}
-        onChange={(e) => onChange(digitsOf(e.target.value))}
+        onChange={(e) => {
+          const typed = e.target.value;
+          if (onLetters && /[a-z]/i.test(typed)) onLetters(typed);
+          else onChange(digitsOf(typed));
+        }}
         onFocus={() => setFocused(true)}
         onBlur={() => setFocused(false)}
         inputMode="numeric"

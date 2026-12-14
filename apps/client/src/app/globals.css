@@ -119,6 +119,10 @@
   --orchestr-field: rgba(9, 9, 11, 0.04);
   --orchestr-field-strong: rgba(9, 9, 11, 0.06);
 
+  /* A QR code's modules and tile, the same in both themes: a camera reads dark on light. */
+  --orchestr-qr-ink: #000000;
+  --orchestr-qr-ground: #ffffff;
+
   --orchestr-page-header-height: calc(3rem + 1px);
 }
 
@@ -207,6 +211,9 @@
   /* The exact well fills these were before they became tokens. */
   --orchestr-field: rgba(0, 0, 0, 0.25);
   --orchestr-field-strong: rgba(0, 0, 0, 0.3);
+
+  --orchestr-qr-ink: #000000;
+  --orchestr-qr-ground: #ffffff;
 }
 
 @theme inline {

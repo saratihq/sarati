@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import * as session from "@/api/session";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
 import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
 import * as flow from "@/lib/providerFlow";
@@ -14,6 +15,12 @@ vi.mock("@/api/client", async (importOriginal) => ({
   resendSignUpCode: vi.fn(),
   localLogin: vi.fn(),
   completePasswordReset: vi.fn(),
+  completeSecondFactor: vi.fn(),
+}));
+
+vi.mock("@/api/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof session>()),
+  resumeSession: vi.fn(),
 }));
 
 vi.mock("@/lib/providerFlow", async (importOriginal) => ({
@@ -824,5 +831,117 @@ describe("AuthScreen: a sign-in whose password turned out breached", () => {
     expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveValue("");
     expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
+  });
+});
+
+describe("AuthScreen: an account with two-step verification on", () => {
+  const login = vi.mocked(api.localLogin);
+  const completeReset = vi.mocked(api.completePasswordReset);
+  const completeStep = vi.mocked(api.completeSecondFactor);
+  const resume = vi.mocked(session.resumeSession);
+  const STEP: api.SecondFactorRequired = { second_factor_required: true, second_factor_token: "sf-1", expires_in: 300, expires_at: "" };
+
+  function renderSignIn() {
+    const onSignedIn = vi.fn();
+    const view = render(
+      <AuthScreen
+        password
+        providers={[]}
+        kind="signin"
+        documentTitle="Sign in"
+        title="Welcome back"
+        subtitle="Sign in."
+        submitLabel="Sign in"
+        status={{ password_reset: true }}
+        returnTo="/"
+        signInHref="/login"
+        onSignedIn={onSignedIn}
+      />,
+    );
+    return { onSignedIn, view };
+  }
+
+  async function signIn() {
+    await user.type(screen.getByLabelText("Email"), "pat@example.com");
+    await user.type(screen.getByLabelText("Password"), "password1234");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  beforeEach(() => {
+    completeStep.mockReset();
+    resume.mockReset().mockResolvedValue("none");
+  });
+
+  it("asks for the app's code after the password, keeping the password nowhere, and signs in with it", async () => {
+    login.mockResolvedValue(STEP);
+    completeStep.mockResolvedValue(GRANT);
+    const { onSignedIn } = renderSignIn();
+    await signIn();
+
+    const heading = await screen.findByRole("heading", { name: "Two-step verification" });
+    expect(heading).toHaveFocus();
+    expect(primaries()).toHaveLength(1);
+    expect(JSON.stringify({ ...window.sessionStorage })).not.toContain("password1234");
+    expect(onSignedIn).not.toHaveBeenCalled();
+    await user.click(screen.getByLabelText("Authenticator code"));
+    await user.paste("123456");
+
+    expect(completeStep).toHaveBeenCalledWith("sf-1", { totp: "123456" });
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(GRANT));
+  });
+
+  it("goes back to sign in with the address kept and the password cleared, the step forgotten", async () => {
+    login.mockResolvedValue(STEP);
+    const { view } = renderSignIn();
+    await signIn();
+    await user.click(await screen.findByRole("button", { name: "Back to sign in" }));
+
+    expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
+    expect(screen.getByLabelText("Password")).toHaveValue("");
+    view.unmount();
+    renderSignIn();
+    expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  });
+
+  it("takes the step up again after a reload, first looking for a session a code already opened", async () => {
+    login.mockResolvedValue(STEP);
+    const { view } = renderSignIn();
+    await signIn();
+    await screen.findByRole("heading", { name: "Two-step verification" });
+    view.unmount();
+
+    resume.mockResolvedValue("held");
+    const { onSignedIn } = renderSignIn();
+    expect(screen.getByRole("status")).toHaveTextContent("Checking your sign-in...");
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(null));
+    expect(completeStep).not.toHaveBeenCalled();
+  });
+
+  it("asks for the code after a breached password's reset sets the new one", async () => {
+    login.mockRejectedValue(new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...PENDING }));
+    completeReset.mockResolvedValue(STEP);
+    renderSignIn();
+    await signIn();
+    await screen.findByRole("heading", { name: "Choose a new password" });
+    await user.click(screen.getByLabelText("Verification code"));
+    await user.keyboard("123456");
+    await user.type(screen.getByLabelText("New password"), PASSWORD);
+    await user.click(screen.getByRole("button", { name: "Reset password" }));
+
+    expect(await screen.findByRole("heading", { name: "Two-step verification" })).toBeInTheDocument();
+    expect(screen.getByText(/^Your new password is set\./)).toBeInTheDocument();
+    expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
+  });
+
+  it("asks for the code where a sign-up's emailed code opens an account that has it on", async () => {
+    verify.mockResolvedValue(STEP);
+    const { onSignedIn } = renderJoin();
+    await reachCodeStep();
+    await user.click(codeBox());
+    await user.keyboard("123456");
+
+    expect(await screen.findByRole("heading", { name: "Two-step verification" })).toBeInTheDocument();
+    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(window.sessionStorage.getItem("sarati.sign-up-code")).toBeNull();
   });
 });

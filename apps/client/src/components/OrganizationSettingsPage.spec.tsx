@@ -90,7 +90,7 @@ beforeEach(() => {
   inWorkspace("org-a");
   useAuth.setState({ user: null, isProfileLoading: false });
   listOrgs.mockReset().mockResolvedValue({ orgs: [P, A, G] });
-  authMe.mockReset().mockResolvedValue({ user: ME, email_verified: true, sign_in: { password: true, providers: {} } });
+  authMe.mockReset().mockResolvedValue({ user: ME, email_verified: true, sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } } });
   listOrgMembers.mockResolvedValue({
     members: [{ user_id: ME.id, email: ME.email, name: ME.name, role: "owner", joined_at: "2026-10-01T00:00:00Z" }],
   });
@@ -437,7 +437,7 @@ describe("OrganizationSettingsPage: Leave waits until it knows you may", () => {
 
     const working = askAgain();
     await user.keyboard("{Enter}");
-    await act(async () => working.resolve({ user: ME, email_verified: true, sign_in: { password: true, providers: {} } }));
+    await act(async () => working.resolve({ user: ME, email_verified: true, sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } } }));
     expect(leave).not.toHaveAttribute("aria-disabled");
     const row = document.activeElement;
     await user.keyboard("{Enter}{Enter}{Enter}");
@@ -466,7 +466,7 @@ describe("OrganizationSettingsPage: Leave waits until it knows you may", () => {
     await user.click(within(zone).getByRole("button", { name: "Retry" }));
     const email = screen.getByRole("textbox", { name: "Invite by email" });
     await user.type(email, "pat@acme.test");
-    await act(async () => answer.resolve({ user: ME, email_verified: true, sign_in: { password: true, providers: {} } }));
+    await act(async () => answer.resolve({ user: ME, email_verified: true, sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } } }));
 
     expect(leave).not.toHaveAttribute("aria-disabled");
     expect(email).toHaveFocus();

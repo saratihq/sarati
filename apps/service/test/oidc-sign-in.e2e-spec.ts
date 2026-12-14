@@ -273,6 +273,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(me.body.sign_in).toEqual({
         password: false,
         providers: { oidc: { connected: true, email: 'ada@example.com' } },
+        two_step: { on: false, backup_codes_left: 0 },
       });
 
       const user = await db.query(`SELECT hashed_password, clerk_user_id FROM users WHERE id = $1`, [
@@ -782,6 +783,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(me.body.sign_in).toEqual({
         password: true,
         providers: { oidc: { connected: true, email: 'carol.sso@example.com' } },
+        two_step: { on: false, backup_codes_left: 0 },
       });
     });
 

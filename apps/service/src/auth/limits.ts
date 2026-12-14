@@ -54,3 +54,24 @@ export const FAILURES_KEPT_MS = 24 * 60 * 60_000;
 
 /** How long a password stays checked against the breached list before a sign-in checks it again. */
 export const BREACH_RECHECK_AFTER_MS = 7 * 24 * 60 * 60_000;
+
+/** How long a sign-in's second-factor step waits for its code, from the first factor. */
+export const SECOND_FACTOR_TTL_MS = 5 * 60_000;
+
+/** Codes one second-factor step judges. */
+export const SECOND_FACTOR_ATTEMPTS = 5;
+
+/** An authenticator code's step, its length and how many steps either side of now it may be from (persisted: every enrolled authenticator app holds them). */
+export const TOTP_PERIOD_S = 30;
+export const TOTP_DIGITS = 6;
+export const TOTP_WINDOW_STEPS = 1;
+
+/** The random bytes of an authenticator secret (persisted: RFC 4648 base32 in every enrolled authenticator app). */
+export const TOTP_SECRET_BYTES = 20;
+
+/** How long a two-step set-up waits for its first code before it is swept. */
+export const TWO_STEP_SETUP_TTL_MS = 30 * 60_000;
+
+/** Backup codes one set holds, and the random bytes of each (persisted: their format and hash). */
+export const BACKUP_CODE_COUNT = 10;
+export const BACKUP_CODE_BYTES = 10;
