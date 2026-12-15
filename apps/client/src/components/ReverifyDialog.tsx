@@ -15,6 +15,7 @@ import { beginProviderFlow } from "@/lib/providerFlow";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { factorOf, factorReady, type FactorDraft } from "@/lib/secondFactor";
 import { continueWith } from "@/lib/signInProviders";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 interface ReverifyDialogProps {
   open: boolean;
@@ -115,9 +116,11 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const code = useCodeWay(onConfirmed);
+  const body = useRef<HTMLDivElement>(null);
+  const dialog = useRef<HTMLElement | null>(null);
+  const retry = useRetryHandBack(load.kind !== "failed", () => dialog.current);
 
   const read = useCallback(async () => {
-    setLoad({ kind: "loading" });
     try {
       const ways = await waysToConfirm();
       setLoad(ways ? { kind: "ready", ways } : { kind: "two-step" });
@@ -143,7 +146,10 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
       onConfirmed();
     } catch (e) {
       setBusy(false);
-      if (codeOf(e) === "reverify_with_second_factor") return void read();
+      if (codeOf(e) === "reverify_with_second_factor") {
+        setLoad({ kind: "loading" });
+        return void read();
+      }
       setError(
         e instanceof api.ApiError && e.code === "invalid_credentials"
           ? "That isn't your password, or password checks are paused for an hour after too many wrong tries."
@@ -188,9 +194,10 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
         title="Confirm it's you"
         message={`${why} Your last sign-in was more than 10 minutes ago, so enter a code from your authenticator app or a backup code.`}
         confirmLabel={code.busy ? "Confirming..." : "Confirm"}
-        confirmDisabled={code.busy || !factorReady(code.draft)}
+        confirmDisabled={!factorReady(code.draft)}
+        busy={code.busy}
         onConfirm={() => void code.submit(code.draft)}
-        onCancel={() => !code.busy && onCancel()}
+        onCancel={onCancel}
         returnFocusTo={returnFocusTo}
       >
         <div className="mt-4 flex flex-col gap-3">
@@ -218,18 +225,28 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
       message={`${why} Your last sign-in was more than 10 minutes ago.`}
       confirmLabel={confirmLabelOf(viaProvider, resets, busy)}
       confirmIcon={viaProvider && <ProviderMark provider={viaProvider} />}
-      confirmDisabled={busy || ways === null || (otherwise !== null && !resets) || (ways.password && !password)}
+      confirmDisabled={ways === null || (otherwise !== null && !resets) || (ways.password && !password)}
+      busy={busy}
       onConfirm={confirm}
-      onCancel={() => !busy && onCancel()}
+      onCancel={onCancel}
       returnFocusTo={returnFocusTo}
     >
-      <div className="mt-4 flex flex-col gap-2">
+      <div ref={body} className="mt-4 flex flex-col gap-2">
         {load.kind === "loading" && (
           <p role="status" className="text-xs m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
             Checking how you sign in...
           </p>
         )}
-        {load.kind === "failed" && <InlineError message={load.message} onRetry={() => void read()} />}
+        {load.kind === "failed" && (
+          <InlineError
+            message={load.message}
+            retrying={retry.retrying}
+            onRetry={() => {
+              dialog.current = body.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+              void retry.run(read);
+            }}
+          />
+        )}
         {ways?.password && (
           <div>
             <label

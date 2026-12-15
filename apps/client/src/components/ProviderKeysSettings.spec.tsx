@@ -70,7 +70,7 @@ describe("ProviderKeysSettings", () => {
     expect(screen.queryByText("Composio API key")).not.toBeInTheDocument();
     expect(screen.queryByText("Composio webhook secret")).not.toBeInTheDocument();
     expect(screen.getByText("Anthropic API key")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add key" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add key for the Anthropic API key" })).toBeInTheDocument();
   });
 
   it("warns once the month's actions are used up, naming when they come back", async () => {
@@ -101,8 +101,8 @@ describe("ProviderKeysSettings", () => {
     expect(screen.getByText("Composio webhook secret")).toBeInTheDocument();
     expect(screen.queryByText("Managed connections (Composio)")).not.toBeInTheDocument();
     expect(screen.queryByText(/app actions/)).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace" })).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Add key" })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Replace the Composio API key" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /^Add key/ })).toHaveLength(2);
   });
 
   it("offers a retry when the keys can't be read, and shows them once they can", async () => {
@@ -129,7 +129,39 @@ describe("ProviderKeysSettings", () => {
 
     await act(async () => answer.resolve(perPerson()));
     expect(document.activeElement).toHaveAttribute("tabindex", "-1");
-    expect(document.activeElement).toContainElement(screen.getByRole("button", { name: "Replace" }));
+    expect(document.activeElement).toContainElement(screen.getByRole("button", { name: "Replace the Composio API key" }));
+  });
+
+  it("names each row's controls by its key, so no two share a name", async () => {
+    listPlatformKeys.mockResolvedValue({
+      ...perPerson(),
+      keys: { composio_api_key: own(true), composio_webhook_secret: own(true), anthropic_api_key: own() },
+    });
+    render(own_keys());
+
+    const section = await screen.findByRole("region", { name: "Provider keys" });
+    await within(section).findByRole("button", { name: "Replace the Composio API key" });
+    expect(within(section).getByRole("button", { name: "Remove the Composio API key" })).toHaveTextContent(/^Remove/);
+    expect(within(section).getByRole("button", { name: "Replace the Composio webhook secret" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Remove the Composio webhook secret" })).toBeInTheDocument();
+    expect(within(section).getByRole("button", { name: "Add key for the Anthropic API key" })).toHaveTextContent(/^Add key/);
+    const names = within(section)
+      .getAllByRole("button")
+      .map((b) => b.getAttribute("aria-label") ?? b.textContent);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
+  it("hands focus to the key's Add key once it is removed from the keyboard", async () => {
+    listPlatformKeys.mockResolvedValueOnce(perPerson()).mockResolvedValueOnce({ ...perPerson(), keys: { ...perPerson().keys, composio_api_key: own() } });
+    clearPlatformKey.mockResolvedValue({ secret_present: false });
+    const user = userEvent.setup();
+    render(own_keys());
+
+    (await screen.findByRole("button", { name: "Remove the Composio API key" })).focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Remove the Composio API key" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Add key for the Composio API key" })).toHaveFocus();
   });
 
   it("shows a skeleton while the keys load, never an empty list", async () => {
@@ -154,9 +186,9 @@ describe("ProviderKeysSettings: whose keys", () => {
     const user = userEvent.setup();
     render(own_keys());
 
-    await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Add key for the Composio webhook secret" }));
     await user.type(screen.getByLabelText("Composio webhook secret"), "whsec_1{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Remove" }));
+    await user.click(await screen.findByRole("button", { name: "Remove the Composio API key" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
 
     await waitFor(() => expect(clearPlatformKey).toHaveBeenCalledWith("composio_api_key", null));
@@ -194,14 +226,14 @@ describe("ProviderKeysSettings: one blue button", () => {
     const page = screen.getByRole("button", { name: "Create key" });
     expect(page).toHaveAttribute("data-variant", "ai");
 
-    await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Add key for the Composio webhook secret" }));
     expect(page).toHaveAttribute("data-variant", "secondary");
     expect(screen.getByRole("button", { name: "Save" })).toHaveAttribute("data-variant", "ai");
 
     await user.keyboard("{Escape}");
     expect(page).toHaveAttribute("data-variant", "ai");
     expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Add key" })[0]).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Add key for the Composio webhook secret" })).toHaveFocus();
   });
 });
 
@@ -211,11 +243,10 @@ describe("ProviderKeysSettings: focus", () => {
     const user = userEvent.setup();
     render(own_keys());
 
-    const adds = await screen.findAllByRole("button", { name: "Add key" });
-    await user.click(adds[0]);
+    await user.click(await screen.findByRole("button", { name: "Add key for the Composio API key" }));
     expect(screen.getByLabelText("Composio API key")).toHaveFocus();
 
-    await user.click(screen.getAllByRole("button", { name: "Add key" })[1]);
+    await user.click(screen.getByRole("button", { name: "Add key for the Anthropic API key" }));
     const anthropic = screen.getByLabelText("Anthropic API key");
     expect(anthropic).toHaveFocus();
     expect(screen.queryByLabelText("Composio API key")).not.toBeInTheDocument();
@@ -223,7 +254,34 @@ describe("ProviderKeysSettings: focus", () => {
     expect(anthropic).toHaveValue("sk-ant-x");
 
     await user.keyboard("{Escape}");
-    expect(screen.getAllByRole("button", { name: "Add key" })[2]).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Add key for the Anthropic API key" })).toHaveFocus();
+  });
+
+  it("keeps focus on Save while the key saves and once that fails, holding Cancel too, so Escape still closes it", async () => {
+    listPlatformKeys.mockResolvedValue(perPerson());
+    const saving = Promise.withResolvers<{ secret_present: boolean }>();
+    setPlatformKey.mockReturnValueOnce(saving.promise);
+    const user = userEvent.setup();
+    render(own_keys());
+
+    await user.click(await screen.findByRole("button", { name: "Add key for the Anthropic API key" }));
+    await user.keyboard("sk-ant-x");
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    const busy = screen.getByRole("button", { name: "Saving…" });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+    await user.keyboard("{Escape}");
+    expect(screen.getByLabelText("Anthropic API key")).toBeInTheDocument();
+
+    await act(async () => saving.reject(new Error("Service unavailable")));
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Anthropic API key")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add key for the Anthropic API key" })).toHaveFocus();
   });
 
   it("leaves the key you opened while another was saving open, with focus and your typing in it, when that save finishes", async () => {
@@ -233,10 +291,10 @@ describe("ProviderKeysSettings: focus", () => {
     const user = userEvent.setup();
     render(own_keys());
 
-    await user.click((await screen.findAllByRole("button", { name: "Add key" }))[0]);
+    await user.click(await screen.findByRole("button", { name: "Add key for the Composio API key" }));
     await user.type(screen.getByLabelText("Composio API key"), "ak_1{Enter}");
-    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
-    await user.click(screen.getAllByRole("button", { name: "Add key" })[1]);
+    expect(screen.getByRole("button", { name: "Saving…" })).toHaveAttribute("aria-busy", "true");
+    await user.click(screen.getByRole("button", { name: "Add key for the Anthropic API key" }));
     await user.keyboard("sk-ant-x");
 
     await act(async () => saving.resolve({ secret_present: true }));

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type ConflictInfo, type MergeResultResponse } from "@/api/client";
@@ -126,6 +126,48 @@ describe("ConflictResolver", () => {
     await userEvent.click(completeButton());
 
     expect((await screen.findByText(refusal)).tagName).toBe("SPAN");
+  });
+
+  it("offers Complete merge as its one blue primary", () => {
+    setup([fieldConflict()]);
+    expect(completeButton()).toHaveAttribute("data-variant", "ai");
+  });
+
+  it("keeps Tab inside it, never reaching what's behind", async () => {
+    const user = userEvent.setup();
+    setup([fieldConflict()]);
+    const dialog = screen.getByRole("dialog");
+
+    for (let i = 0; i < 8; i++) {
+      await user.tab();
+      expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    }
+    await user.tab({ shift: true });
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+  });
+
+  it("holds Cancel, Complete merge and Escape while it merges, keeping focus on Merging…", async () => {
+    const merging = Promise.withResolvers<MergeResultResponse>();
+    const user = userEvent.setup();
+    const { onResolve, onCancel, onMerged } = setup([fieldConflict()], vi.fn(() => merging.promise));
+    await user.click(screen.getByRole("radio", { name: /Use theirs/ }));
+
+    const complete = completeButton();
+    act(() => complete.focus());
+    await user.keyboard("{Enter}");
+    expect(complete).toHaveTextContent("Merging…");
+    expect(complete).toHaveFocus();
+    expect(complete).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onResolve).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await act(async () => merging.resolve(merged));
+    expect(onMerged).toHaveBeenCalledWith(merged);
   });
 
   it("escape cancels without merging", async () => {

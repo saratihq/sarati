@@ -54,9 +54,9 @@ describe("KeysSettingsPage", () => {
     expect(within(section).getByText(/^Optional keys of your own/)).toBeInTheDocument();
     expect(within(section).queryByText(/Acme/)).not.toBeInTheDocument();
 
-    await user.click((await within(section).findAllByRole("button", { name: "Add key" }))[0]);
+    await user.click(await within(section).findByRole("button", { name: "Add key for the Composio webhook secret" }));
     await user.type(within(section).getByLabelText("Composio webhook secret"), "whsec_1{Enter}");
-    await user.click(await within(section).findByRole("button", { name: "Remove" }));
+    await user.click(await within(section).findByRole("button", { name: "Remove the Composio API key" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Remove" }));
 
     await waitFor(() => expect(api.clearPlatformKey).toHaveBeenCalledWith("composio_api_key", null));

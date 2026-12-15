@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -153,6 +153,22 @@ describe("SignInSettings", () => {
     await waitFor(() => expect(beginFlow).toHaveBeenLastCalledWith("google", { purpose: "link", returnTo: "/settings/security" }));
   });
 
+  it("gives focus back to Connect when the confirm it asked for is cancelled", async () => {
+    beginFlow.mockRejectedValueOnce(new api.ApiError("Confirm it's you.", 403, "reauth_required"));
+    account({ password: true, providers: { google: NOT_CONNECTED } });
+    const user = userEvent.setup();
+    render(<SignInSettings />);
+
+    const connect = await screen.findByRole("button", { name: "Connect Google" });
+    act(() => connect.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect Google" })).toHaveFocus();
+  });
+
   it("says beside the row why a connect couldn't start", async () => {
     beginFlow.mockRejectedValue(new api.ApiError("Google sign-in isn't set up here.", 404, "oidc_not_configured"));
     account({ password: true, providers: { google: NOT_CONNECTED } });
@@ -275,5 +291,37 @@ describe("SignInSettings", () => {
     expect(screen.queryByText("Service Unavailable")).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Connect Single sign-on" })).toBeInTheDocument();
+  });
+
+  it("holds its Retry, reading Retrying…, while it loads again, keeps focus there when that fails, and hands it to the rows once they load", async () => {
+    account({ password: true, providers: { oidc: NOT_CONNECTED } });
+    authMe.mockRejectedValueOnce(new api.ApiError("Service Unavailable", 503));
+    const user = userEvent.setup();
+    render(<SignInSettings />);
+
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof api.authMe>>>();
+    authMe.mockReturnValueOnce(failing.promise);
+    const failed = await screen.findByRole("alert");
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(screen.getByText("Couldn't load your sign-in methods")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading how you sign in" })).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(authMe).toHaveBeenCalledTimes(2);
+
+    await act(async () => failing.reject(new api.ApiError("Service Unavailable", 503)));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load your sign-in methods");
+    expect(screen.getByRole("alert")).not.toBe(failed);
+
+    await user.keyboard("{Enter}");
+    const connect = await screen.findByRole("button", { name: "Connect Single sign-on" });
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toContainElement(connect);
+    await user.keyboard("{Enter}");
+    expect(beginFlow).not.toHaveBeenCalled();
+    await user.tab();
+    expect(connect).toHaveFocus();
   });
 });

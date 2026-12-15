@@ -92,10 +92,10 @@ export function OrgDangerZone({
             <Button
               variant="destructive"
               size="sm"
-              aria-disabled={hold ? true : undefined}
+              disabled={Boolean(hold)}
+              focusableWhenDisabled
               aria-describedby={hold ? holdNote : undefined}
-              className="aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
-              onClick={() => !hold && myUserId && setLeaving(myUserId)}
+              onClick={() => myUserId && setLeaving(myUserId)}
             >
               Leave
             </Button>

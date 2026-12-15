@@ -22,6 +22,23 @@ for (const name of ["localStorage", "sessionStorage"] as const) {
   Object.defineProperty(globalThis, name, { configurable: true, value: createStorage() });
 }
 
+// Chromium drops focus to the page from a control the moment it is disabled; jsdom keeps it, and blurs only what can take focus.
+new MutationObserver(() => {
+  const focused = document.activeElement as (HTMLElement & { disabled?: boolean }) | null;
+  if (!focused?.disabled) return;
+  focused.disabled = false;
+  focused.blur();
+  focused.disabled = true;
+}).observe(document, { attributes: true, attributeFilter: ["disabled"], subtree: true });
+
+// Chromium blurs the focused control, firing focusout, as the node holding it is taken out; jsdom fires nothing.
+const removeChild = Node.prototype.removeChild;
+Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T {
+  const focused = document.activeElement;
+  if (focused instanceof HTMLElement && focused !== document.body && child.contains(focused)) focused.blur();
+  return removeChild.call(this, child) as T;
+};
+
 // `globals` is off, so RTL's own auto-cleanup never registers.
 afterEach(cleanup);
 

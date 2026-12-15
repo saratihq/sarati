@@ -17,11 +17,16 @@ beforeEach(() => {
   pressed.mockClear();
 });
 
-function Section({ ask, handTo = "list" }: { ask: () => Promise<boolean>; handTo?: "list" | "its button" }) {
+const PLACES = { list: "list", "its button": "action", nothing: null } as const;
+
+function Section({ ask, handTo = "list" }: { ask: () => Promise<boolean>; handTo?: keyof typeof PLACES }) {
   const ready = useLoaded((s) => s.ready);
   const list = useRef<HTMLDivElement>(null);
   const action = useRef<HTMLButtonElement>(null);
-  const { retrying, run } = useRetryHandBack(ready, () => (handTo === "list" ? list.current : action.current));
+  const { retrying, run } = useRetryHandBack(ready, () => {
+    const place = PLACES[handTo];
+    return place && { list, action }[place].current;
+  });
   const load = async () => useLoaded.setState({ ready: await ask() });
   return (
     <>
@@ -105,6 +110,24 @@ describe("useRetryHandBack", () => {
     expect(list()).not.toHaveAttribute("tabindex");
     await user.click(list());
     expect(document.body).toHaveFocus();
+  });
+
+  it("hands focus to the section it ran in when its place has nothing to take it", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(
+      <section aria-label="Keys">
+        <Section ask={ask} handTo="nothing" />
+      </section>,
+    );
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    await answer(true);
+    expect(screen.getByRole("region", { name: "Keys" })).toHaveFocus();
+    await user.tab();
+    expect(revoke()).toHaveFocus();
+    expect(screen.getByRole("region", { name: "Keys" })).not.toHaveAttribute("tabindex");
   });
 
   it("never hands focus to a control, so a repeated Enter can't press it", async () => {

@@ -13,8 +13,8 @@ interface OrgState {
   /** Mirror of the persisted selection. null = personal (no X-Org-Id sent). */
   activeOrgId: string | null;
 
-  /** Never rejects: resolves when the load ends, waiting for one already in flight; `loaded` turns true on the first load that works and stays true. */
-  fetchOrgs: (opts?: { force?: boolean }) => Promise<void>;
+  /** Never rejects: resolves when the load ends, waiting for one already in flight; `loaded` turns true on the first load that works and stays true. A stale selection is cleared and the page reloaded out of it, unless `held`: nothing on the page has loaded before this. */
+  fetchOrgs: (opts?: { force?: boolean; held?: boolean }) => Promise<void>;
   /** `stay` reloads the current address instead of going to the dashboard. */
   switchOrg: (id: string, opts?: { stay?: boolean }) => void;
   createAndSwitch: (name: string) => Promise<void>;
@@ -53,22 +53,24 @@ export const ENV_POINTER_GATE = {
 
 let pending: Promise<void> | null = null;
 
-async function loadOrgs(set: (partial: Partial<OrgState>) => void): Promise<void> {
+async function loadOrgs(set: (partial: Partial<OrgState>) => void, held: boolean): Promise<void> {
+  // Self-heal a stale selection, or every request 403s forever; what the page loaded under it was refused, so it reloads.
+  const leaveStale = () => {
+    api.setActiveOrgId(null);
+    set({ activeOrgId: null });
+    if (!held) window.location.reload();
+  };
   try {
     const { orgs } = await api.listOrgs();
-    // Self-heal a stale selection, or every request 403s forever.
-    let active = api.getActiveOrgId();
-    if (active && !orgs.some((o) => o.id === active)) {
-      api.setActiveOrgId(null);
-      active = null;
-    }
-    set({ orgs, loaded: true, activeOrgId: active });
+    const active = api.getActiveOrgId();
+    const stale = active !== null && !orgs.some((o) => o.id === active);
+    set({ orgs, loaded: true, activeOrgId: stale ? null : active });
+    if (stale) leaveStale();
   } catch (e) {
-    // A stale X-Org-Id can 403 even this call — clear it and retry once.
+    // A stale X-Org-Id 403s even this call — clear it and retry once.
     if (e instanceof api.ApiError && e.status === 403 && api.getActiveOrgId()) {
-      api.setActiveOrgId(null);
-      set({ activeOrgId: null });
-      return loadOrgs(set);
+      leaveStale();
+      return loadOrgs(set, true);
     }
     // Anything else: degrade quietly — the switcher just won't list orgs.
   }
@@ -82,7 +84,7 @@ export const useOrgs = create<OrgState>((set, get) => ({
   fetchOrgs: (opts) => {
     if (pending) return opts?.force ? pending.then(() => get().fetchOrgs(opts)) : pending;
     if (get().loaded && !opts?.force) return Promise.resolve();
-    pending = loadOrgs(set).finally(() => {
+    pending = loadOrgs(set, opts?.held ?? false).finally(() => {
       pending = null;
     });
     return pending;

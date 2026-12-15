@@ -183,7 +183,7 @@ export function InviteForm({
             <option value="member">member</option>
             <option value="admin">admin</option>
           </select>
-          <Button type="submit" variant={primary} size="sm" className="h-9" disabled={inviting || !email.trim()}>
+          <Button type="submit" variant={primary} size="sm" className="h-9" disabled={!email.trim()} focusableWhenDisabled pending={inviting}>
             {inviteButtonLabel(emailDelivery, inviting)}
           </Button>
         </div>

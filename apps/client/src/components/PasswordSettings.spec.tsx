@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -198,6 +198,34 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     expect(await screen.findByRole("dialog")).toHaveTextContent("Setting a password needs you to confirm it's you.");
   });
 
+  it("keeps focus on Set password while it saves, and gives it back there when Confirm it's you is cancelled", async () => {
+    account({ password: false });
+    const saving = Promise.withResolvers<void>();
+    changePassword.mockReturnValueOnce(saving.promise);
+    render(<PasswordSettings />);
+    await user.click(await screen.findByRole("button", { name: "Set a password" }));
+    await user.type(screen.getByLabelText("New password"), NEW);
+
+    const submit = screen.getByRole("button", { name: "Set password" });
+    submit.focus();
+    await user.keyboard("{Enter}");
+    const pending = screen.getByRole("button", { name: "Saving..." });
+    expect(pending).toHaveAttribute("aria-disabled", "true");
+    expect(pending).toHaveAttribute("aria-busy", "true");
+    expect(pending).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+    await user.keyboard("{Enter}");
+    expect(changePassword).toHaveBeenCalledTimes(1);
+
+    await act(async () => saving.reject(new api.ApiError("stale", 403, "reauth_required", { code: "reauth_required" })));
+    await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set password" })).toHaveFocus();
+  });
+
   it("changes the password of a two-step account once a code from the app confirms it's you, keeping what was typed", async () => {
     account({ password: true, twoStep: true });
     changePassword.mockRejectedValueOnce(new api.ApiError("stale", 403, "reauth_required", { code: "reauth_required" })).mockResolvedValueOnce(undefined);
@@ -257,6 +285,38 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     expect(screen.queryByText("Service Unavailable")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Change password" })).toBeInTheDocument();
+  });
+
+  it("holds its Retry, reading Retrying…, while it loads again, keeps focus there when that fails, and hands it to the row once it loads", async () => {
+    account({ password: true });
+    const status = vi.mocked(api.getLocalAuthStatus);
+    status.mockRejectedValueOnce(new api.ApiError("Service Unavailable", 503));
+    render(<PasswordSettings />);
+
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof api.getLocalAuthStatus>>>();
+    status.mockReturnValueOnce(failing.promise);
+    const failed = await screen.findByRole("alert");
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(screen.getByText("Couldn't load your password settings")).toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "Loading your password" })).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(status).toHaveBeenCalledTimes(2);
+
+    await act(async () => failing.reject(new api.ApiError("Service Unavailable", 503)));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load your password settings");
+    expect(screen.getByRole("alert")).not.toBe(failed);
+
+    await user.keyboard("{Enter}");
+    const open = await screen.findByRole("button", { name: "Change password" });
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toContainElement(open);
+    await user.keyboard("{Enter}");
+    expect(screen.queryByLabelText("Current password")).not.toBeInTheDocument();
+    await user.tab();
+    expect(open).toHaveFocus();
   });
 
   it("offers no password to an account that signs in through the identity provider, and says why", async () => {

@@ -101,14 +101,7 @@ export default function DeleteAccountSettings() {
           label="Delete my account"
           detail="Erases your personal workspace, any organization you're the only member of, and every connection and key you hold. In organizations you share, what you made stays, shown as Deleted user."
         >
-          <Button
-            ref={opener}
-            variant="destructive"
-            size="sm"
-            aria-disabled={busy || undefined}
-            className="aria-disabled:opacity-50 aria-disabled:cursor-wait"
-            onClick={() => !busy && void run(check)}
-          >
+          <Button ref={opener} variant="destructive" size="sm" pending={busy} onClick={() => void run(check)}>
             {checking ? "Checking..." : stage.kind === "deleting" ? "Deleting..." : "Delete account"}
           </Button>
         </SettingsRowHeader>

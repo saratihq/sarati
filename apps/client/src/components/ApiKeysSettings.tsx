@@ -137,10 +137,10 @@ function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCre
               {why}
             </span>
           )}
-          <Button type="button" variant="ghost" size="sm" disabled={creating} onClick={onCancel}>
+          <Button type="button" variant="ghost" size="sm" disabled={creating} focusableWhenDisabled onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="submit" variant={commit.variant} size="sm" disabled={creating || Boolean(why)}>
+          <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(why)} pending={creating}>
             {creating ? "Creating…" : "Create key"}
           </Button>
         </div>

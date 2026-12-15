@@ -18,6 +18,8 @@ const assign = vi.fn();
 
 beforeEach(() => {
   Object.defineProperty(globalThis, "location", { configurable: true, value: { reload, assign } });
+  reload.mockReset();
+  assign.mockReset();
   listOrgs.mockReset();
   api.setActiveOrgId(null);
   useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
@@ -61,7 +63,7 @@ describe("useOrgs.fetchOrgs", () => {
     expect(useOrgs.getState().orgs.map((o) => o.id)).toEqual(["org-p", "org-a", "org-b"]);
   });
 
-  it("a stale selection the service refuses is cleared, and the list still loads", async () => {
+  it("a stale selection the service refuses is cleared, the list still loads, and the page reloads once, out of it", async () => {
     api.setActiveOrgId("org-gone");
     useOrgs.setState({ activeOrgId: "org-gone" });
     listOrgs
@@ -74,6 +76,42 @@ describe("useOrgs.fetchOrgs", () => {
     expect(window.localStorage.getItem("orchestr:active-org")).toBeNull();
     expect(useOrgs.getState()).toMatchObject({ loaded: true, activeOrgId: null });
     expect(useOrgs.getState().orgs).toHaveLength(2);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a selection missing from a list that loads is cleared, and the page reloads once, out of it", async () => {
+    api.setActiveOrgId("org-gone");
+    useOrgs.setState({ activeOrgId: "org-gone" });
+    listOrgs.mockResolvedValueOnce({ orgs: [P, A] });
+
+    await useOrgs.getState().fetchOrgs();
+
+    expect(window.localStorage.getItem("orchestr:active-org")).toBeNull();
+    expect(useOrgs.getState()).toMatchObject({ loaded: true, activeOrgId: null });
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stale selection cleared for a page held until the list loads needs no reload", async () => {
+    api.setActiveOrgId("org-gone");
+    listOrgs
+      .mockRejectedValueOnce(new api.ApiError("Not a member of this organization", 403))
+      .mockResolvedValueOnce({ orgs: [P, A] });
+
+    await useOrgs.getState().fetchOrgs({ held: true });
+
+    expect(api.getActiveOrgId()).toBeNull();
+    expect(useOrgs.getState()).toMatchObject({ loaded: true, activeOrgId: null });
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("a selection that is one of yours never reloads the page", async () => {
+    api.setActiveOrgId("org-a");
+    listOrgs.mockResolvedValueOnce({ orgs: [P, A] });
+
+    await useOrgs.getState().fetchOrgs();
+
+    expect(useOrgs.getState()).toMatchObject({ loaded: true, activeOrgId: "org-a" });
+    expect(reload).not.toHaveBeenCalled();
   });
 });
 

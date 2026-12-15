@@ -177,14 +177,14 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
       {/* Backdrop — dims canvas but keeps it visible so the reviewer doesn't
           lose spatial context while reading the drawer. */}
       <div
-        className="fixed inset-0 z-40 transition-opacity"
+        className="fixed inset-0 z-[300] transition-opacity"
         style={{ background: "rgba(0,0,0,0.45)" }}
         onClick={onClose}
         aria-hidden
       />
       {/* Drawer panel */}
       <aside
-        className="fixed top-0 right-0 z-50 flex flex-col"
+        className="fixed top-0 right-0 z-[300] flex flex-col"
         style={{
           width: "min(420px, 100vw)",
           height: "100vh",

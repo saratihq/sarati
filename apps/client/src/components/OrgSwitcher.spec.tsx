@@ -2,7 +2,6 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CreateOrgModal } from "@/components/OrgSwitcher";
-import { blurAsDisabled } from "@/lib/disabledBlur.testing";
 import { useOrgs } from "@/store/useOrgs";
 
 function openModal() {
@@ -59,7 +58,7 @@ describe("CreateOrgModal: Tab stays inside", () => {
     await user.keyboard("{Enter}");
     const creating = screen.getByRole<HTMLButtonElement>("button", { name: "Creating..." });
     expect(creating).toBeDisabled();
-    blurAsDisabled(creating);
+    expect(document.body).toHaveFocus();
     if (fails) {
       await act(async () => fail(new Error("Service unavailable")));
       expect(screen.getByText("Service unavailable")).toBeInTheDocument();

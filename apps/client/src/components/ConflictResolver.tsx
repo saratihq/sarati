@@ -5,7 +5,8 @@ import { motion } from "framer-motion";
 import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react";
 import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
 import { ApiError } from "@/api/client";
-import { Button } from "@/components/ui/button";
+import { DialogActions } from "@/components/ui/dialog-actions";
+import { useDialogKeys } from "@/lib/useDialogKeys";
 
 // The in-app three-way merge conflict resolver, one decision per card. Endpoint-agnostic: the caller's
 // `onResolve` re-POSTs its own merge endpoint, so nothing merges until "Complete merge" succeeds.
@@ -316,13 +317,7 @@ export default function ConflictResolver({
   }, []);
 
   // Escape cancels (nothing merged) unless a merge is already in flight.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !submitting) onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel, submitting]);
+  useDialogKeys(panelRef, () => !submitting && onCancel());
 
   const setDecision = (i: number, next: Decision) =>
     setDecisions((prev) => prev.map((d, idx) => (idx === i ? next : d)));
@@ -465,20 +460,16 @@ export default function ConflictResolver({
               {allResolved && <Check size={12} className="inline mr-1" strokeWidth={3} />}
               {resolvedCount} of {conflicts.length} resolved
             </span>
-            <div className="ml-auto flex items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={onCancel} disabled={submitting}>
-                Cancel
-              </Button>
-              <Button
-                size="sm"
-                onClick={complete}
-                disabled={!allResolved || submitting}
-                title={allResolved ? undefined : "Choose how to resolve every conflict first"}
-              >
-                <GitMerge size={13} />
-                {submitting ? "Merging…" : "Complete merge"}
-              </Button>
-            </div>
+            <DialogActions
+              className="ml-auto"
+              confirmLabel={submitting ? "Merging…" : "Complete merge"}
+              confirmIcon={<GitMerge size={13} />}
+              confirmDisabled={!allResolved}
+              confirmTitle={allResolved ? undefined : "Choose how to resolve every conflict first"}
+              onConfirm={() => void complete()}
+              onCancel={onCancel}
+              busy={submitting}
+            />
           </div>
         </div>
       </motion.div>

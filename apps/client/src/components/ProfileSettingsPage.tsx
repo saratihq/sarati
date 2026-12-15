@@ -9,7 +9,7 @@ import { AuthAlert } from "@/components/LocalAuthForm";
 import { Button } from "@/components/ui/button";
 import { useFormPrimary } from "@/components/ui/primary-action";
 import { RetryRegion } from "@/components/ui/retry-region";
-import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { SettingsRowHeader, SettingsRowLine } from "@/components/ui/settings-row";
 import {
   ROW_PADDING,
   SETTINGS_INPUT,
@@ -72,6 +72,7 @@ function IdentityRow({
   value,
   note,
   failed,
+  retrying,
   action,
 }: {
   ref?: Ref<HTMLDivElement>;
@@ -79,9 +80,10 @@ function IdentityRow({
   strong?: boolean;
   label: string;
   value: string;
-  /** One line under the value; an alert in the danger color when `failed`. */
+  /** One line under the value; an alert in the danger color when `failed`, quiet while `retrying`. */
   note?: string;
   failed?: boolean;
+  retrying?: boolean;
   action?: ReactNode;
 }) {
   return (
@@ -95,13 +97,9 @@ function IdentityRow({
           {value}
         </p>
         {note && (
-          <p
-            role={failed ? "alert" : undefined}
-            className="text-[11px] mt-1 mb-0"
-            style={failed ? { color: "var(--orchestr-danger)" } : SUBTLE}
-          >
+          <SettingsRowLine failed={failed} retrying={retrying} className="text-[11px] mt-1 mb-0">
             {note}
-          </p>
+          </SettingsRowLine>
         )}
       </div>
       {action}
@@ -164,10 +162,10 @@ function NameForm({ name, tile, onDone }: { name: string; tile: string; onDone: 
         />
         {error && <AuthAlert error={error} id={NAME_ERROR_ID} />}
         <div className="flex items-center justify-end gap-2">
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onDone}>
+          <Button type="button" variant="ghost" size="sm" disabled={saving} focusableWhenDisabled onClick={onDone}>
             Cancel
           </Button>
-          <Button type="submit" variant={commit.variant} size="sm" disabled={!typed || saving}>
+          <Button type="submit" variant={commit.variant} size="sm" disabled={!typed} pending={saving}>
             {saving ? "Saving..." : "Save"}
           </Button>
         </div>
@@ -254,14 +252,9 @@ function EmailRow({
         {...shared}
         note="Couldn't check whether you can change it"
         failed
+        retrying={recheck.retrying}
         action={
-          <Button
-            variant="secondary"
-            size="sm"
-            aria-disabled={recheck.retrying || undefined}
-            className="aria-disabled:opacity-50 aria-disabled:cursor-wait"
-            onClick={() => !recheck.retrying && void recheck.run(onRecheck)}
-          >
+          <Button variant="secondary" size="sm" pending={recheck.retrying} onClick={() => void recheck.run(onRecheck)}>
             {recheck.retrying ? "Retrying…" : "Retry"}
           </Button>
         }

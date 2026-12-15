@@ -1,6 +1,7 @@
 "use client";
 
-import { useId, type HTMLAttributes, type ReactNode, type Ref } from "react";
+import { useId, useRef, type HTMLAttributes, type ReactNode, type Ref } from "react";
+import { FOCUS_ROWS, useKeepFocus } from "@/lib/useKeepFocus";
 
 const CARD = { background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" } as const;
 const DANGER_CARD = { ...CARD, border: "1px solid var(--orchestr-danger)" } as const;
@@ -33,7 +34,7 @@ export function SettingsPageHead({
   );
 }
 
-/** One titled section of a Settings page, reachable at `#id`; a danger section sits apart, in the danger colour. */
+/** One titled section of a Settings page, reachable at `#id`; a danger section sits apart, in the danger colour. Focus on a control that goes stays in it. */
 export function SettingsSection({
   id,
   title,
@@ -52,8 +53,10 @@ export function SettingsSection({
   children: ReactNode;
 }) {
   const headingId = useId();
+  const section = useRef<HTMLElement>(null);
+  useKeepFocus(section);
   return (
-    <section id={id} aria-labelledby={headingId} className={`${danger ? "mt-16 " : ""}mb-10 scroll-mt-7 ${className ?? ""}`}>
+    <section ref={section} id={id} aria-labelledby={headingId} className={`${danger ? "mt-16 " : ""}mb-10 scroll-mt-7 ${className ?? ""}`}>
       <div className="flex items-center justify-between gap-3 mb-4 min-h-8">
         <h3
           id={headingId}
@@ -74,7 +77,7 @@ export function SettingsSection({
   );
 }
 
-/** Rows in one bordered card, a line between each; `as="ul"` for a list of like things. */
+/** Rows in one bordered card, a line between each; `as="ul"` for a list of like things. Focus on a control that goes with its row moves to the row now in its place. */
 export function SettingsList({
   danger,
   as: Tag = "div",
@@ -84,6 +87,7 @@ export function SettingsList({
 }: { danger?: boolean; as?: "div" | "ul" } & HTMLAttributes<HTMLElement>) {
   return (
     <Tag
+      {...{ [FOCUS_ROWS]: "" }}
       className={`rounded-lg m-0 p-0 list-none [&>*+*]:border-t [&>*+*]:border-[var(--orchestr-line)] ${className ?? ""}`}
       style={danger ? DANGER_CARD : CARD}
       {...rest}
