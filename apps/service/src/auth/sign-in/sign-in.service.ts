@@ -7,6 +7,7 @@ import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
 import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
 import { recordLeaving } from '../../accounts/held-addresses';
+import { ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import { randomToken } from '../../common/pkce';
 import type { EnvConfig } from '../../config/env.config';
@@ -88,6 +89,12 @@ interface FlowOwner {
 /** The account a sign-in enters: one it made, with the org its invite joined, or one it already had, whose invite is accepted with its session. */
 type Entered =
   { user: UserEntity; made: true; joined: { org_id: string } | null } | { user: UserEntity; made: false };
+
+/** An account held under its row for a link or unlink, and whether its address is its own, so it is emailed there. */
+interface LockedAccount {
+  user: UserEntity;
+  ownsAddress: boolean;
+}
 
 const SIGNING_IN: FlowOwner = { purpose: 'sign_in', userId: null, sessionId: null };
 
@@ -267,8 +274,8 @@ export class SignInService {
         within,
         carry,
       );
-    // Under the admission lock a disconnect takes first, so an address moves with the session or not at all.
-    const opened = follows ? await this.admission.admitting(open) : await open();
+    // Under the admission lock a disconnect and every confirmation take first, so an address moves, and an invite is judged, with the session or not at all.
+    const opened = follows || carry.invite !== null ? await this.admission.admitting(open) : await open();
     if (opened === 'account_deleted') throw refusal(401, 'account_deleted', ACCOUNT_DELETED);
     if (opened === 'judged_lapsed') throw disconnectedMeanwhile(provider);
     return answerSignIn(opened.session, opened.alongside.user, opened.alongside.joined);
@@ -447,7 +454,8 @@ export class SignInService {
     const userId = principal.user.id;
     const issuer = connector.provider.issuerKey;
     const unlinked = await this.admission.admitting(async (em) => {
-      const user = await this.lockedAccount(em, userId);
+      const account = await this.lockedAccount(em, userId);
+      const { user } = account;
       const identities = await em.find(UserIdentityEntity, { where: { userId } });
       const held = identities.find((identity) => identity.issuer === issuer);
       if (!held) throw notLinked(provider);
@@ -465,24 +473,24 @@ export class SignInService {
       await em.delete(UserIdentityEntity, { id: held.id });
       await revokeSessions(sqlOver(em), userId, 'provider_disconnected', principal.sessionId, issuer);
       await this.emitFor(em, userId, 'user.identity_unlinked', { issuer });
-      return { account: user, identityId: held.id };
+      return { account, identityId: held.id };
     });
     this.notify(unlinked.account, 'method_disconnected', unlinked.identityId, (frontendUrl) =>
       methodDisconnectedMail({ provider, frontendUrl }),
     );
   }
 
-  // Sent after the change commits, never under the admission lock, and only to an address the account confirmed.
+  // Sent after the change commits, never under the admission lock, and only to an address that is the account's own.
   private notify(
-    account: UserEntity,
+    account: LockedAccount,
     purpose: 'method_connected' | 'method_disconnected',
     identityId: string,
     compose: (frontendUrl: string) => MailContent,
   ): void {
-    if (!account.emailVerified) return;
+    if (!account.ownsAddress) return;
     const { frontendUrl } = this.env;
     this.dispatcher.dispatch(
-      { purpose, ref: identityId, to: account.email, idempotencyKey: `${purpose}:${identityId}` },
+      { purpose, ref: identityId, to: account.user.email, idempotencyKey: `${purpose}:${identityId}` },
       () => Promise.resolve(compose(frontendUrl)),
     );
   }
@@ -687,6 +695,7 @@ export class SignInService {
         name: displayName(claims, email),
         hashedPassword: null,
         emailVerified: claims.emailVerified,
+        emailVouched: false,
         identity: { provider: 'oidc', issuer, subject: claims.subject, emailAtLink: email },
         admission: await this.admission.decide(em, { door: 'oidc' }),
       });
@@ -740,6 +749,7 @@ export class SignInService {
         name: displayName(claims, email),
         hashedPassword: null,
         emailVerified: true,
+        emailVouched: false,
         identity: { provider, issuer, subject: claims.subject, emailAtLink: email },
         admission,
       });
@@ -784,9 +794,13 @@ export class SignInService {
     const moved = address !== user.email;
     if (moved)
       await recordLeaving(sqlOver(em), user.id, { email: user.email, confirmed: user.emailVerified });
-    await em.update(UserEntity, { id: user.id }, { email: address, emailVerified: true, updatedAt: now() });
+    await em.update(
+      UserEntity,
+      { id: user.id },
+      { email: address, emailVerified: true, emailVouched: false, updatedAt: now() },
+    );
     if (moved) await this.emitFor(em, user.id, 'user.email_changed', { issuer });
-    return Object.assign(user, { email: address, emailVerified: true });
+    return Object.assign(user, { email: address, emailVerified: true, emailVouched: false });
   }
 
   /** The account `userId`, refused once a deletion has marked it — asked under the admission lock the mark takes first, so the two take turns. */
@@ -796,14 +810,15 @@ export class SignInService {
     return user;
   }
 
-  /** {@link liveAccount}, its row held until the caller's transaction ends. */
-  private async lockedAccount(em: EntityManager, userId: string): Promise<UserEntity> {
-    await rawQuery(
+  /** {@link liveAccount}, its row held until the caller's transaction ends, and whether its address is its own. */
+  private async lockedAccount(em: EntityManager, userId: string): Promise<LockedAccount> {
+    const [row] = await rawQuery<{ owns_address: boolean }>(
       em,
-      `SELECT u.id FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE`,
-      [userId],
+      `SELECT ${ownAddressSql('u', '$2')} AS owns_address FROM users u
+        WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
+      [userId, this.env.openSignup],
     );
-    return this.liveAccount(em, userId);
+    return { user: await this.liveAccount(em, userId), ownsAddress: row?.owns_address === true };
   }
 
   private identityOf(

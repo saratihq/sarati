@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
@@ -6,6 +7,7 @@ import type { Principal } from '../auth/principal';
 import { assertRecentlyVerified, recentlyVerified } from '../auth/reverification';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import type { EnvConfig } from '../config/env.config';
 import { ShutdownDeadline, settlesWithin } from '../common/shutdown-deadline';
 import { ConnectionsService, type ConnectionRemoval } from '../connections/connections.service';
 import { ENDED_RUN_STATUSES } from '../database/entities/runtime-run.entity';
@@ -82,6 +84,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     private readonly orgs: OrgsService,
     private readonly usage: ComposioUsageService,
     private readonly deadline: ShutdownDeadline,
+    private readonly config: ConfigService<{ env: EnvConfig }, true>,
   ) {}
 
   onApplicationBootstrap(): void {
@@ -124,7 +127,11 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
   async mark(userId: string): Promise<void> {
     const plan = await this.dataSource
       .transaction(async (tx) => {
-        const judged = await markDeletion(sqlOver(tx), userId);
+        const judged = await markDeletion(
+          sqlOver(tx),
+          userId,
+          this.config.get('env', { infer: true }).openSignup,
+        );
         if (judged.blockers.length > 0) throw this.blocked(judged);
         return judged;
       })
@@ -530,8 +537,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       await this.usage.forget(tx, account.id);
       await rawMutate(
         tx,
-        `UPDATE users u SET email = ${placeholderEmailSql('u')}, name = $2, email_verified = false, hashed_password = NULL,
-                clerk_user_id = NULL, former_emails = NULL
+        `UPDATE users u SET email = ${placeholderEmailSql('u')}, name = $2, email_verified = false, email_vouched = false,
+                hashed_password = NULL, clerk_user_id = NULL, former_emails = NULL
           WHERE u.id = $1`,
         [account.id, DELETED_USER_NAME],
       );

@@ -45,6 +45,7 @@ function signsInWithoutPassword() {
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: true,
+    email_vouched: false,
     sign_in: { password: false, providers: { oidc: { connected: true, email: "me@idp.example" }, github: { connected: false, email: null } }, two_step: { on: false, backup_codes_left: 0 } },
   });
 }
@@ -70,6 +71,7 @@ describe("Settings: every round trip comes back to the page its section now live
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password: false, providers: { github: { connected: true, email: "me@users.example" } }, two_step: { on: false, backup_codes_left: 0 } },
     });
     vi.mocked(api.changePassword).mockRejectedValue(reauth());
@@ -135,6 +137,7 @@ describe("Settings: every round trip comes back to the page its section now live
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password: false, providers: { github: { connected: true, email: "me@users.example" } }, two_step: { on: false, backup_codes_left: 0 } },
     });
     vi.mocked(api.requestEmailChange).mockRejectedValue(reauth());

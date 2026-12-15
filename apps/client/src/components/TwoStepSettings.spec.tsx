@@ -39,6 +39,7 @@ let clipboard: ReturnType<typeof vi.fn>;
 const meWith = (twoStep: api.TwoStepState, signIn: Partial<api.SignInMethods> = {}) => ({
   user: { id: "u1", email: "me@example.com", name: "Me" },
   email_verified: true,
+  email_vouched: false,
   sign_in: { password: true, providers: {}, ...signIn, two_step: twoStep },
 });
 

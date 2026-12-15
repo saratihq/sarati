@@ -6,6 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { liveAccountSql } from '../../accounts/deleted-user';
+import { ownAddressSql } from '../../accounts/own-address';
 import type { EnvConfig } from '../../config/env.config';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
@@ -156,8 +157,8 @@ export class SignInFailures {
   ): Promise<{ to: string; pausedUntil: Date } | null> {
     const [account] = await rawQuery<{ email: string }>(
       this.dataSource.manager,
-      `SELECT u.email FROM users u WHERE u.id = $1 AND u.email_verified AND ${liveAccountSql('u')}`,
-      [userId],
+      `SELECT u.email FROM users u WHERE u.id = $1 AND ${ownAddressSql('u', '$2')} AND ${liveAccountSql('u')}`,
+      [userId, this.config.get('env', { infer: true }).openSignup],
     );
     return account ? { to: account.email, pausedUntil } : null;
   }

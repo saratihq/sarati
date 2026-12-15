@@ -15,6 +15,7 @@ import {
   endsOn,
   pendingFrom,
   ResendControls,
+  stepCopyOf,
   useCodeStep,
   type CodeStepRules,
   type EndedCode,
@@ -25,7 +26,7 @@ import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { SETTINGS_INPUT } from "@/components/ui/settings-section";
 import type { AuthErrorCopy } from "@/lib/authErrors";
-import { profileCopyOf, profileErrorOf } from "@/lib/profileErrors";
+import { profileCopyOf } from "@/lib/profileErrors";
 import { resumeHref } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { useDialogKeys } from "@/lib/useDialogKeys";
@@ -52,18 +53,76 @@ const EMAIL_CHANGE: CodeStepRules = {
   send: api.resendEmailChange,
 };
 
+const CONFIRM_COPY: Record<string, AuthErrorCopy> = {
+  email_taken: {
+    title: "Another account has confirmed this address",
+    body: "So this one can't. You can change this account's email instead.",
+    action: "none",
+  },
+  email_change_unavailable: {
+    title: "This Sarati can't send email",
+    body: "Confirming your email needs it to. Ask whoever runs this Sarati to set up email.",
+    action: "none",
+  },
+};
+
+const EMAIL_CONFIRM: CodeStepRules = {
+  ...EMAIL_CHANGE,
+  subject: "confirmation",
+  lapsed: { title: "This code has expired", body: "Its codes can't be used any more.", action: "start_over" },
+  explain: (err) => {
+    const code = codeOf(err);
+    return code !== undefined && Object.hasOwn(CONFIRM_COPY, code) ? CONFIRM_COPY[code] : profileCopyOf(err);
+  },
+  final: (err) => codeOf(err) === "email_change_unavailable" || codeOf(err) === "email_taken",
+};
+
+/** What the dialog says and sends for a change, or for confirming the address the account has. */
+interface Mode {
+  title: string;
+  reverify: string;
+  rules: CodeStepRules;
+  submit: string;
+  lastCode: string;
+  /** The way on while the address waits for another code: another address, or none, which closes. */
+  whileWaiting: string | null;
+}
+
+const CHANGE_MODE: Mode = {
+  title: "Change your email",
+  reverify: "Changing your email needs you to confirm it's you.",
+  rules: EMAIL_CHANGE,
+  submit: "Change email",
+  lastCode: "That was the last code for this change.",
+  whileWaiting: "Use a different email",
+};
+
+const CONFIRM_MODE: Mode = {
+  title: "Confirm your email",
+  reverify: "Confirming your email needs you to confirm it's you.",
+  rules: EMAIL_CONFIRM,
+  submit: "Confirm email",
+  lastCode: "That was the last code for now.",
+  whileWaiting: null,
+};
+
 type Busy = "send" | "verify" | "resend" | null;
 
 const CANT_CHANGE_HERE: readonly (string | undefined)[] = ["email_change_unavailable", "email_follows_provider"];
 
-// The way on from a change no code can finish: closing once none can start, another address while this one waits.
-function endedAction(ended: EndedCode, wait: number): string {
-  if (ended.final) return "Close";
-  return wait > 0 ? "Use a different email" : "Start again";
+const CLOSES = { label: "Close", closes: true } as const;
+
+// The way on from a code step no code can finish: closing once none can start, else starting again, or while its address waits, the mode's way on.
+function endedWay(ended: EndedCode, wait: number, mode: Mode): { label: string; closes: boolean } {
+  if (ended.final) return CLOSES;
+  if (wait === 0) return { label: "Start again", closes: false };
+  return mode.whileWaiting === null ? CLOSES : { label: mode.whileWaiting, closes: false };
 }
 
 interface ChangeEmailDialogProps {
   open: boolean;
+  /** Confirm this address, the account's own, instead of changing it; `returnTo` is where a confirm-it's-you round trip comes back to. */
+  confirming?: { email: string; returnTo: string };
   /** Called with the address the account signs in with now. */
   onChanged: (email: string) => void;
   onClose: () => void;
@@ -73,14 +132,15 @@ interface ChangeEmailDialogProps {
   returnFocusTo: RefObject<HTMLElement | null>;
 }
 
-/** Settings → Profile → Change email: the new address, confirming it's you if the sign-in isn't recent, then the code sent there. */
+/** Settings → Profile → Change email: the new address, confirming it's you if the sign-in isn't recent, then the code sent there; or Confirm, the same code sent to the address the account has. */
 export function ChangeEmailDialog({ open, ...body }: ChangeEmailDialogProps) {
   // Its state mounts fresh on every open.
   if (!open) return null;
   return <ChangeEmailBody {...body} />;
 }
 
-function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: Omit<ChangeEmailDialogProps, "open">) {
+function ChangeEmailBody({ confirming, onChanged, onClose, onUnavailable, returnFocusTo }: Omit<ChangeEmailDialogProps, "open">) {
+  const mode = confirming ? CONFIRM_MODE : CHANGE_MODE;
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState<PendingCode | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
@@ -88,14 +148,15 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
   const [reverifying, setReverifying] = useState(false);
   const dialogRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const sendRef = useRef<HTMLButtonElement>(null);
   const unavailable = useRef(false);
   const titleId = useId();
 
   useEffect(() => () => returnFocusTo.current?.focus(), [returnFocusTo]);
 
   useEffect(() => {
-    if (!pending) addressRef.current?.focus();
-  }, [pending]);
+    if (!pending) (confirming ? sendRef : addressRef).current?.focus();
+  }, [pending, confirming]);
 
   const close = () => {
     if (busy !== null || reverifying) return;
@@ -105,7 +166,7 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
   useDialogKeys(dialogRef, close);
 
   const send = async () => {
-    const address = draft.trim();
+    const address = confirming ? confirming.email : draft.trim();
     if (!address || busy !== null) return;
     setBusy("send");
     setError(null);
@@ -117,7 +178,7 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
         setReverifying(true);
       } else {
         unavailable.current ||= CANT_CHANGE_HERE.includes(code);
-        setError(profileErrorOf(err));
+        setError(stepCopyOf(mode.rules, err));
       }
     } finally {
       setBusy(null);
@@ -148,7 +209,7 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
           onClick={(e) => e.stopPropagation()}
         >
           <h2 id={titleId} className="text-[15px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
-            Change your email
+            {mode.title}
           </h2>
           {pending ? (
             <CodeStep
@@ -156,10 +217,37 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
               onPendingChange={setPending}
               busy={busy}
               setBusy={setBusy}
+              mode={mode}
               onChanged={onChanged}
               onBack={() => setPending(null)}
               onClose={close}
             />
+          ) : confirming ? (
+            <form
+              className="flex flex-col gap-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void send();
+              }}
+            >
+              <p className="text-[13px] m-0 leading-relaxed" style={MUTED}>
+                {"We'll send a code to "}
+                <span className="font-medium break-words" style={{ color: "var(--orchestr-ink)" }}>
+                  {confirming.email}
+                </span>
+                {"."}
+              </p>
+              {error && <AuthAlert error={error} id={ADDRESS_ERROR_ID} />}
+              <div className="flex flex-col items-center gap-2">
+                <Button ref={sendRef} type="submit" variant="ai" className="w-full" pending={busy === "send"}>
+                  {busy === "send" && <Loader2 className="animate-spin" aria-hidden />}
+                  {busy === "send" ? "Sending code..." : "Send code"}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" disabled={busy !== null} focusableWhenDisabled onClick={close}>
+                  Cancel
+                </Button>
+              </div>
+            </form>
           ) : (
             <form
               className="flex flex-col gap-4"
@@ -207,14 +295,14 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
       </div>
       <ReverifyDialog
         open={reverifying}
-        why="Changing your email needs you to confirm it's you."
-        returnTo={resumeHref(SETTINGS_PAGE.profile, CHANGE_EMAIL_FLAG)}
+        why={mode.reverify}
+        returnTo={confirming?.returnTo ?? resumeHref(SETTINGS_PAGE.profile, CHANGE_EMAIL_FLAG)}
         onConfirmed={() => {
           setReverifying(false);
           void send();
         }}
         onCancel={() => setReverifying(false)}
-        returnFocusTo={() => addressRef.current}
+        returnFocusTo={() => (confirming ? sendRef : addressRef).current}
       />
     </>
   );
@@ -225,17 +313,18 @@ interface CodeStepProps {
   onPendingChange: (pending: PendingCode) => void;
   busy: Busy;
   setBusy: (busy: Busy) => void;
+  mode: Mode;
   onChanged: (email: string) => void;
   onBack: () => void;
   onClose: () => void;
 }
 
-/** The code sent to the new address, sending it again after its countdown, and Back to the address. */
-function CodeStep({ pending, onPendingChange, busy, setBusy, onChanged, onBack, onClose }: CodeStepProps) {
+/** The code sent to the address, sending it again after its countdown, and Back to the address. */
+function CodeStep({ pending, onPendingChange, busy, setBusy, mode, onChanged, onBack, onClose }: CodeStepProps) {
   const [code, setCode] = useState("");
   const codeRef = useRef<HTMLInputElement>(null);
   const endedRef = useRef<HTMLButtonElement>(null);
-  const step = useCodeStep(pending, onPendingChange, EMAIL_CHANGE);
+  const step = useCodeStep(pending, onPendingChange, mode.rules);
   const { error } = step;
   const { ended } = pending;
 
@@ -268,11 +357,12 @@ function CodeStep({ pending, onPendingChange, busy, setBusy, onChanged, onBack, 
 
   if (ended) {
     const wait = endedWait(ended, step.now);
+    const way = endedWay(ended, wait, mode);
     return (
       <div className="flex flex-col gap-4 mt-4">
         <AuthAlert error={{ ...ended, body: endedBody(ended, wait) }} id={CODE_ERROR_ID} />
-        <Button ref={endedRef} type="button" variant="ai" className="w-full" onClick={ended.final ? onClose : onBack}>
-          {endedAction(ended, wait)}
+        <Button ref={endedRef} type="button" variant="ai" className="w-full" onClick={way.closes ? onClose : onBack}>
+          {way.label}
         </Button>
       </div>
     );
@@ -331,13 +421,13 @@ function CodeStep({ pending, onPendingChange, busy, setBusy, onChanged, onBack, 
           pending={busy === "verify"}
         >
           {busy === "verify" && <Loader2 className="animate-spin" aria-hidden />}
-          {busy === "verify" ? "Checking code..." : "Change email"}
+          {busy === "verify" ? "Checking code..." : mode.submit}
         </Button>
       </form>
       <ResendControls
         step={step}
         resendsLeft={pending.resendsLeft}
-        lastCode="That was the last code for this change."
+        lastCode={mode.lastCode}
         busy={busy !== null}
         sending={busy === "resend"}
         onResend={() => void resend()}

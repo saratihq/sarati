@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -8,9 +8,10 @@ import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import * as flow from "@/lib/providerFlow";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
+const push = vi.fn();
 vi.mock("next/navigation", () => ({
   useParams: () => ({ token: "inv-1" }),
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ replace: vi.fn(), push }),
 }));
 vi.mock("@/lib/useLocalAuthStatus", () => ({ useLocalAuthStatus: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -175,5 +176,74 @@ describe("JoinPage: a signed-in account", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
     expect(await screen.findByText("Invite not found or expired")).toBeInTheDocument();
     expect(screen.getByText(/Ask whoever invited you for a fresh link/)).toBeInTheDocument();
+  });
+
+  it("points an account an invite needs a confirmed email for to Confirm, carrying the invite, and offers no Confirm without email", async () => {
+    const MAILED = "Confirm your email address to accept this invite: in Settings → Profile, choose Confirm.";
+    const needs = (detail: string, mailOn: boolean) =>
+      new api.ApiError(detail, 403, "invite_needs_confirmed_email", { detail, code: "invite_needs_confirmed_email", email_delivery: mailOn });
+    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(needs(MAILED, true));
+    const { unmount } = render(<JoinPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
+    expect(await screen.findByRole("heading", { name: "Confirm your email first" })).toBeInTheDocument();
+    expect(screen.getByText(MAILED)).toBeInTheDocument();
+    expect(screen.queryByText(/Ask whoever invited you for a fresh link/)).not.toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "Confirm your email" });
+    expect(confirm).toHaveAttribute("data-variant", "ai");
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveAttribute("data-variant", "ghost");
+    await userEvent.click(confirm);
+    expect(push).toHaveBeenCalledWith("/settings?confirm_email=1&invite=inv-1");
+    unmount();
+
+    const OFFLINE = "This account's email address isn't confirmed, and this Sarati can't send the code that confirms it, so it can't accept this invite. Ask whoever runs this Sarati for help.";
+    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(needs(OFFLINE, false));
+    render(<JoinPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
+    expect(await screen.findByText(OFFLINE)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm your email" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Go to dashboard" })).toBeInTheDocument();
+  });
+
+  it("keeps the keyboard on Join while it joins, busy rather than disabled, and hands focus to what refused it, read out", async () => {
+    let refuse: (err: unknown) => void = () => undefined;
+    vi.mocked(api.acceptOrgInvite).mockImplementationOnce(
+      () => new Promise((_, reject) => (refuse = reject)),
+    );
+    const user = userEvent.setup();
+    render(<JoinPage />);
+    const join = await screen.findByRole("button", { name: "Join Acme" });
+    join.focus();
+    await user.keyboard("{Enter}");
+
+    const busy = await screen.findByRole("button", { name: "Joining..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: "Not now" })).toHaveAttribute("aria-disabled", "true");
+
+    const detail = "Confirm your email address to accept this invite: in Settings → Profile, choose Confirm.";
+    await act(async () =>
+      refuse(
+        new api.ApiError(detail, 403, "invite_needs_confirmed_email", {
+          detail,
+          code: "invite_needs_confirmed_email",
+          email_delivery: true,
+        }),
+      ),
+    );
+    expect(await screen.findByRole("heading", { name: "Confirm your email first" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent(detail);
+  });
+
+  it("hands focus to the refusal of an invite that can't be used once Join is refused", async () => {
+    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(new api.ApiError("Invite not found or expired", 404));
+    const user = userEvent.setup();
+    render(<JoinPage />);
+    (await screen.findByRole("button", { name: "Join Acme" })).focus();
+    await user.keyboard("{Enter}");
+
+    expect(await screen.findByRole("heading", { name: "This invite can't be used" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("Invite not found or expired");
   });
 });

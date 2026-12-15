@@ -1,11 +1,18 @@
 import { randomBytes } from 'node:crypto';
 
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { ownAddressSql } from '../accounts/own-address';
 import { DomainError } from '../common/domain-error';
-import { INVITE_LOCK_SPACE, INVITE_ROOT_LOCK_SPACE } from '../database/advisory-lock-spaces';
+import type { EnvConfig } from '../config/env.config';
+import {
+  ADMISSION_LOCK_SPACE,
+  INVITE_LOCK_SPACE,
+  INVITE_ROOT_LOCK_SPACE,
+} from '../database/advisory-lock-spaces';
 import { isIdShape, newId, now } from '../database/ids';
 import { OrgInviteEntity } from '../database/entities/org-invite.entity';
 import { UserEntity } from '../database/entities/user.entity';
@@ -19,6 +26,7 @@ import {
 } from '../database/entities/organization.entity';
 import { rawQuery } from '../database/raw-query';
 import { EventsService } from '../events/events.service';
+import { Mailer } from '../mail/mailer';
 import { deliverableAddress } from '../mail/recipient';
 import { isUniqueViolation } from '../database/pg-errors';
 import { sqlOver } from '../database/sql-port';
@@ -81,6 +89,8 @@ export class OrgManagementService {
     private readonly events: EventsService,
     private readonly connections: ConnectionsService,
     private readonly orgs: OrgsService,
+    private readonly config: ConfigService<{ env: EnvConfig }, true>,
+    private readonly mailer: Mailer,
   ) {}
 
   /** The caller's memberships, their own personal org first and the only one marked personal (client contract). */
@@ -471,10 +481,11 @@ export class OrgManagementService {
     return joined;
   }
 
-  /** {@link acceptInvite} in a transaction of its own, answering null for a token that can no longer be redeemed. */
+  /** {@link acceptInvite} in a transaction of its own, under the admission lock every confirmation of an address takes first (constitution row 20), answering null for a token that can no longer be redeemed. */
   async joinByInvite(userId: string, token: string): Promise<{ org_id: string; name: string } | null> {
     try {
       return await this.dataSource.transaction(async (em) => {
+        await em.query('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
         return this.acceptInviteWith(em, userId, token);
       });
     } catch (err) {
@@ -525,12 +536,13 @@ export class OrgManagementService {
     return { invite, org, redeemable: await this.isRedeemable(em, invite, org) } as ClaimedInvite;
   }
 
-  /** Spends a claimed, redeemable invite on `userId`, who joins its org with its role: the one write every accept of an invite makes. */
+  /** Spends a claimed, redeemable invite on `userId`, who joins its org with its role, its event marking a joiner holding the address only vouched (constitution row 29): the one write every accept of an invite makes. */
   async redeemInvite(
     em: EntityManager,
     userId: string,
     { invite, org }: RedeemableInvite,
   ): Promise<{ org_id: string; name: string }> {
+    const { emailVouched } = await em.findOneByOrFail(UserEntity, { id: userId });
     await em.insert(OrgMemberEntity, {
       id: newId(),
       orgId: org.id,
@@ -545,12 +557,12 @@ export class OrgManagementService {
       type: 'org.member_joined',
       subjectType: 'org_member',
       subjectId: userId,
-      payload: { role: invite.role, invite_id: invite.id },
+      payload: { role: invite.role, invite_id: invite.id, ...(emailVouched ? { vouched: true } : {}) },
     });
     return { org_id: org.id, name: org.name };
   }
 
-  /** An invite admits only the account at the address it was sent to, and only while the account can vouch for that address. */
+  /** An invite admits only the account at the address it was sent to, and only while it holds that address confirmed, or holds it vouched while the instance sends no mail and the address is its own (constitution row 20); asked under the admission lock. */
   private async assertInvitee(em: EntityManager, userId: string, invite: OrgInviteEntity): Promise<void> {
     const user = await em.findOneByOrFail(UserEntity, { id: userId });
     if (user.email.trim().toLowerCase() !== invite.email.trim().toLowerCase()) {
@@ -560,13 +572,31 @@ export class OrgManagementService {
         { code: 'invite_email_mismatch' },
       );
     }
-    if (!user.emailVerified) {
+    if (user.emailVerified) return;
+    if (!user.emailVouched) {
       throw new DomainError(
         `Your identity provider did not confirm ${user.email} (the email_verified claim), so this invite cannot be matched to you.`,
         403,
         { code: 'invite_email_unverified' },
       );
     }
+    if (!this.mailer.delivers && (await this.ownsAddress(em, userId))) return;
+    throw new DomainError(
+      this.mailer.delivers
+        ? 'Confirm your email address to accept this invite: in Settings → Profile, choose Confirm.'
+        : "This account's email address isn't confirmed, and this Sarati can't send the code that confirms it, so it can't accept this invite. Ask whoever runs this Sarati for help.",
+      403,
+      { code: 'invite_needs_confirmed_email', email_delivery: this.mailer.delivers },
+    );
+  }
+
+  private async ownsAddress(em: EntityManager, userId: string): Promise<boolean> {
+    const [row] = await rawQuery<{ owns: boolean }>(
+      em,
+      `SELECT ${ownAddressSql('u', '$2')} AS owns FROM users u WHERE u.id = $1`,
+      [userId, this.config.get('env', { infer: true }).openSignup],
+    );
+    return row?.owns === true;
   }
 
   async orgById(orgId: string): Promise<OrganizationEntity> {

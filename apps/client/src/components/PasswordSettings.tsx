@@ -11,6 +11,7 @@ import { useFormPrimary } from "@/components/ui/primary-action";
 import { SettingsFailedRow, SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
+import { confirmEmailHref } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
@@ -29,6 +30,8 @@ interface Loaded {
   followsProvider: boolean;
   /** Whether a forgotten password can be reset by a code emailed to the account. */
   resettable: boolean;
+  /** Whether it could be, once the account confirms the address an invite only vouched for. */
+  confirmFirst: boolean;
 }
 
 /** The field a refusal is about, if it is about one. */
@@ -74,6 +77,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
               hasPassword: me.sign_in.password,
               followsProvider: api.followsProvider(me.sign_in),
               resettable: canEmailReset(status, me),
+              confirmFirst: status.password_reset && me.email_vouched,
             }
           : undefined,
       );
@@ -121,7 +125,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
       </div>
     );
   }
-  const { email, hasPassword, resettable } = loaded;
+  const { email, hasPassword, resettable, confirmFirst } = loaded;
 
   const close = () => {
     refocusOpen.current = true;
@@ -201,6 +205,15 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
                 ) : undefined
               }
             />
+          )}
+          {hasPassword && confirmFirst && (
+            <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {"To reset your password by email, confirm your email first in "}
+              <Link href={confirmEmailHref()} className="underline underline-offset-2" style={{ color: "var(--orchestr-ink-muted)" }}>
+                Profile
+              </Link>
+              {"."}
+            </p>
           )}
           <PasswordField
             id="new-password"

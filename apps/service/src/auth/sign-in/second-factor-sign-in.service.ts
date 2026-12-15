@@ -65,12 +65,13 @@ export class SecondFactorSignIn {
         },
         (begun, carried) => this.carryOut(begun, carried),
       );
-    // Under the admission lock a disconnect takes first, so an address moves with the session or not at all.
-    const promoted = attempt.movesAddress
-      ? await this.admission.admitting(promote)
-      : await this.dataSource.transaction((em) => {
-          return promote(em);
-        });
+    // Under the admission lock a disconnect and every confirmation take first, so an address moves, and an invite is judged, with the session or not at all (constitution row 30).
+    const promoted =
+      attempt.movesAddress || attempt.carriesInvite
+        ? await this.admission.admitting(promote)
+        : await this.dataSource.transaction((em) => {
+            return promote(em);
+          });
     if (promoted === 'account_deleted') {
       throw new DomainError(ACCOUNT_DELETED, 401, { code: 'account_deleted' });
     }

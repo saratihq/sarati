@@ -457,6 +457,31 @@ describe("ProviderCallback: Google and GitHub", () => {
     });
   });
 
+  it("points an account an invite needs a confirmed email for to Confirm, carrying the invite through sign-in, and offers no Confirm without email", async () => {
+    CALLBACK = "/auth/google/callback";
+    const needs = (detail: string, mailOn: boolean) =>
+      new api.ApiError(detail, 403, "invite_needs_confirmed_email", { detail, code: "invite_needs_confirmed_email", email_delivery: mailOn });
+    completeSignIn.mockRejectedValueOnce(needs("Confirm your email address to accept this invite: in Settings → Profile, choose Confirm.", true));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "google", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    const { unmount } = render(<ProviderCallback provider="google" />);
+
+    expect(await screen.findByRole("heading", { name: "Confirm your email first" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("in Settings → Profile, choose Confirm.");
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Confirm your email" }));
+    expect(router.replace).toHaveBeenCalledWith(
+      `/login?redirect_url=${encodeURIComponent("/settings?confirm_email=1&invite=inv-1")}`,
+    );
+    unmount();
+
+    completeSignIn.mockRejectedValueOnce(needs("This Sarati can't send the code that confirms it.", false));
+    arrive("?code=c-2&state=st-2", signIn({ provider: "google", state: "st-2", return_to: "/join/inv-1", invite_token: "inv-1" }));
+    render(<ProviderCallback provider="google" />);
+    expect(await screen.findByRole("heading", { name: "Confirm your email first" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm your email" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeInTheDocument();
+  });
+
   it("lets an invitee choose another Google account when this one is not the invite's", async () => {
     CALLBACK = "/auth/google/callback";
     completeSignIn.mockRejectedValue(new api.ApiError("The invite was sent to someone else.", 403, "invite_email_mismatch"));

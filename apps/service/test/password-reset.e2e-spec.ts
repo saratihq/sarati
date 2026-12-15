@@ -241,6 +241,21 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
       expect([mailTo(unconfirmed.email), mailTo(unknown)]).toEqual([[], []]);
     }, 30_000);
 
+    it('emails nothing to an address only a vouched account holds, exactly as to one no account holds', async () => {
+      const vouched = await insertAccount(db, 'reset-vouched', SECRET_KEY, { vouched: true });
+      const unknown = unique('reset-vouched-unknown');
+      const answers = [shapeOf(await requestReset(vouched.email)), shapeOf(await requestReset(unknown))];
+      expect(answers[0]).toEqual(answers[1]);
+      expect(answers[0]?.status).toBe(202);
+      for (const nobody of [vouched.email, unknown]) {
+        expect((await resetChallenges(nobody)).rows).toEqual([
+          expect.objectContaining({ user_id: null, coded: false }),
+        ]);
+      }
+      await pause(500);
+      expect([mailTo(vouched.email), mailTo(unknown)]).toEqual([[], []]);
+    });
+
     it('finds an account under any spelling of its domain as a sign-in does, counts its codes against its mailbox, and mails them to the address it holds, in ASCII', async () => {
       const idn = await person('reset-idn');
       const cherokee = await person('reset-cherokee');
@@ -392,7 +407,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), fay.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), fay.id, false)).blockers).toEqual([]);
         const complete = completeReset(doomed.id, doomed.code).then((res) => res);
         await lockWaiters(1);
         await marker.query('COMMIT');
@@ -419,7 +434,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
         const complete = completeReset(pending.id, pending.code).then((res) => res);
         await reached(parked.arrived, 'the reset holding its account');
         await marker.query('BEGIN');
-        const mark = markDeletion(sqlOverClient(marker), gus.id);
+        const mark = markDeletion(sqlOverClient(marker), gus.id, false);
         await lockWaiters(1);
         parked.release();
         expect((await complete).status).toBe(200);
@@ -443,7 +458,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), dee.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), dee.id, false)).blockers).toEqual([]);
         const asked = requestReset(dee.email).then((res) => res);
         await lockWaiters(1, { until: asked });
         await marker.query('COMMIT');
@@ -560,6 +575,23 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
         await login(gil.email, NEW_PASSWORD).expect(200);
       });
 
+      it('tells a vouched account signing in with a breached password to ask an owner, emailing no code', async () => {
+        const vouched = await insertAccount(db, 'breached-vouched', SECRET_KEY, { vouched: true });
+        await db.query(`UPDATE users SET hashed_password = $2, password_checked_at = NULL WHERE id = $1`, [
+          vouched.id,
+          await passwords.hashPassword(breached),
+        ]);
+        const res = await login(vouched.email, breached).expect(403);
+        expect(res.body).toEqual({
+          detail:
+            'That password appears in known data breaches, so it can no longer sign in. Ask an owner of this Sarati to set a new one for you.',
+          code: 'password_breached',
+        });
+        expect((await resetChallenges(vouched.email)).rows).toEqual([]);
+        await pause(500);
+        expect(mailTo(vouched.email)).toEqual([]);
+      });
+
       it('carries the code already on its way at the next sign-in, and once no more codes can be sent, still answers breached, saying how long to wait', async () => {
         const kay = await withBreached('breached-kay');
         const first = await login(kay.email, kay.password).expect(403);
@@ -613,7 +645,7 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
         let res: request.Response;
         try {
           await marker.query('BEGIN');
-          expect((await markDeletion(sqlOverClient(marker), eli.id)).blockers).toEqual([]);
+          expect((await markDeletion(sqlOverClient(marker), eli.id, false)).blockers).toEqual([]);
           const signIn = login(eli.email, eli.password).then((answer) => answer);
           await lockWaiters(1, { until: signIn });
           await marker.query('COMMIT');

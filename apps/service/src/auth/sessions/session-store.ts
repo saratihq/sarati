@@ -76,11 +76,12 @@ export interface Carried extends StepCarry {
   via: SessionMethod;
 }
 
-/** One code counted against a second-factor step: the account it waits for, the codes it has left after this one, and whether it moves the account's address. */
+/** One code counted against a second-factor step: the account it waits for, the codes it has left after this one, whether it moves the account's address, and whether it carries an invite to accept. */
 export interface StepAttempt {
   userId: string;
   attemptsLeft: number;
   movesAddress: boolean;
+  carriesInvite: boolean;
 }
 
 /** Why {@link SessionStore.promote} made no session: the account has since been deleted, or the step ended meanwhile. */
@@ -287,12 +288,18 @@ export class SessionStore {
   async takeStepAttempt(token: string): Promise<StepAttempt | null> {
     const step = stepOf(token);
     if (!step) return null;
-    const [row] = await rawMutateReturning<{ user_id: string; attempts: number; moves_address: boolean }>(
+    const [row] = await rawMutateReturning<{
+      user_id: string;
+      attempts: number;
+      moves_address: boolean;
+      carries_invite: boolean;
+    }>(
       this.dataSource.manager,
       `UPDATE auth_sessions s SET second_factor_attempts = s.second_factor_attempts + 1
         WHERE s.id = $1 AND s.state = 'pending_second_factor' AND ${liveSessionSql('s')}
           AND s.second_factor_hash = $2 AND s.second_factor_attempts < $3
-       RETURNING s.user_id, s.second_factor_attempts AS attempts, s.pending_address IS NOT NULL AS moves_address`,
+       RETURNING s.user_id, s.second_factor_attempts AS attempts, s.pending_address IS NOT NULL AS moves_address,
+                 s.pending_invite IS NOT NULL AS carries_invite`,
       [step.sessionId, stepHashOf(step.secret), SECOND_FACTOR_ATTEMPTS],
     );
     if (!row) return null;
@@ -300,6 +307,7 @@ export class SessionStore {
       userId: row.user_id,
       attemptsLeft: SECOND_FACTOR_ATTEMPTS - row.attempts,
       movesAddress: row.moves_address,
+      carriesInvite: row.carries_invite,
     };
   }
 

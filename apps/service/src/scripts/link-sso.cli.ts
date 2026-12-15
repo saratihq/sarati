@@ -62,7 +62,8 @@ async function list(db: Client, issuer: string): Promise<void> {
         : []),
       ...row.elsewhere.map((identity) => `${identity.subject} at ${identity.issuer}`),
     ];
-    process.stdout.write(`${row.id}\t${row.email}\t${known.join('; ')}\n`);
+    const vouched = row.vouched ? '\tvouched for by an invite, never proven' : '';
+    process.stdout.write(`${row.id}\t${row.email}\t${known.join('; ')}${vouched}\n`);
   }
 }
 
@@ -127,6 +128,13 @@ async function linkOne(
   given: string | undefined,
   move: boolean,
 ): Promise<void> {
+  if (account.email_vouched) {
+    fail(
+      account.own_address
+        ? `${account.email} is only vouched for by an invite, never proven, so nothing was connected: the password whoever made it set would still sign in beside the subject. Whoever made it connects single sign-on in Settings → Security; if they can't sign in, hand it to them first with sarati-set-password ${account.id}.`
+        : `${account.email} is only vouched for by an invite, never proven, and another account has confirmed it since, so nothing was connected. Whoever made it can connect single sign-on in Settings → Security while signed in; to remove it instead: sarati-delete-account ${account.id}.`,
+    );
+  }
   const subject = subjectFor(account, given);
   if (!subject || subject.length > 255 || /\p{Cc}/u.test(subject))
     fail('That subject is not one a provider issues.');

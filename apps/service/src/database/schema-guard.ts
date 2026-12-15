@@ -291,6 +291,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='held_addresses' AND column_name='succeeded'",
   },
+  {
+    migration: '063_email_vouched.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_vouched' AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_users_vouched_email')",
+  },
 ];
 
 /**

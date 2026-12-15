@@ -51,9 +51,10 @@ single sign-on, and lands in the organization.
 
 An invite admits only the account at the address it was sent to. A new password account is created
 with that address; someone who continues with single sign-on, or opens the link already signed in,
-joins only if their account holds that address — for an account single sign-on made, one the
-provider confirmed (the `email_verified` claim). Anyone else is refused, and the invite stays
-pending:
+joins only if their account holds that address confirmed — for an account single sign-on made, one
+the provider confirmed (the `email_verified` claim) — or, on a Sarati that sends no email, if it is
+the account that signed up through an invite to that address while nobody has confirmed it. Anyone
+else is refused, and the invite stays pending:
 
 ```json
 {"code":"invite_email_mismatch",
@@ -111,14 +112,52 @@ is right:
   against its organization's and its inviter's
   [50 invite emails a day](/operate/configuration/#email). Past either, nothing is sent and the
   screen says when to try again.
-- An address that already has an account gets an email saying so, with how that account signs in,
-  instead of a code — and the screen looks the same as for a new address, so it never tells anyone
-  which addresses have an account here. No code opens a second account.
+- An address that already has an account that confirmed it gets an email saying so, with how that
+  account signs in, instead of a code — and the screen looks the same as for a new address, so it
+  never tells anyone which addresses have an account here. No code opens a second account at an
+  address someone confirmed. An address only an invite
+  [vouched for](#an-address-an-invite-vouched-for) gets a code, and the code opens a confirmed
+  account of its own beside the vouched one.
 - If the invite is revoked, or the address gets an account another way, before the code is entered,
   the code makes no account, and once the invite is revoked no new code is sent.
 
-Without email, the account opens as soon as the form is sent. The instance's first account never
-needs a code.
+Without email, the account opens as soon as the form is sent, but nothing has proved the address,
+so it is only *vouched for* by the invite: see
+[An address an invite vouched for](#an-address-an-invite-vouched-for). The instance's first account
+never needs a code, and its address is confirmed.
+
+### An address an invite vouched for
+
+On a Sarati that sends no email, anyone signed in can make an organization, invite any address and
+read the invite's link, so a password sign-up through an invite proves nothing about the address.
+The account opens at once, but its address is only vouched for by the invite, never confirmed, and
+**Settings → Profile** says so. It signs in with that address, and while this Sarati sends no email
+and nobody has confirmed the address, it can accept invites to it.
+
+Once this Sarati sends email, until you confirm the address:
+
+- a forgotten password can't be reset by email;
+- you can't accept new invites.
+
+To confirm it, choose **Confirm** beside your email in **Settings → Profile** and enter the code
+emailed to it. Opened from an invite you couldn't accept yet, the join page takes you there and back.
+
+Someone who proves the address — with an emailed code, Google, GitHub or single sign-on — gets an
+account of their own; nothing is merged. From then on, password sign-in at the address reaches
+their account, never the vouched one, even where theirs has no password. The vouched account's
+sessions, and any Google or GitHub connected to it, still sign it in. Both accounts show the same
+address, in member lists and in every workspace each one is in, and nothing there tells them apart.
+Signing up again once email is on makes such a second account and ends password sign-in to the
+first, so use **Confirm** instead.
+
+Only one account can be vouched for at an address: another password sign-up through an invite to
+it, without email, is refused as `email_taken`.
+
+**If someone signed up with your address** on a Sarati without email: sign up with Google, GitHub
+or single sign-on through your invite, or ask whoever runs Sarati to delete that account. They run
+[`sarati-delete-account`](#deleting-an-account-from-the-server) with its id; given the address,
+the command names each account using it, with its id, and changes nothing. Deleting it frees the
+address at once.
 
 <img class="shot shot-dark" src="/shots/org-members-dark.webp" alt="An organization's page in Settings: its name and your role, the invite form and its members, its provider keys, environments, and the danger zone." />
 <img class="shot shot-light" src="/shots/org-members-light.webp" alt="An organization's page in Settings: its name and your role, the invite form and its members, its provider keys, environments, and the danger zone." />
@@ -313,8 +352,15 @@ docker compose exec sarati sarati-link-sso sam@example.com <their sub>
 ```
 
 The `sub` is the person's ID at the provider, shown in its admin console. An account is found by the
-email it holds confirmed, in any letter case; pass its id from `--list` for any other. On a
-five-container install it is `docker compose exec service` instead.
+email it holds confirmed, in any letter case, when it is the only account using that email; pass its
+id from `--list` for any other. Given an address only an invite
+[vouched for](#an-address-an-invite-vouched-for), or one more than one account uses, it names each
+account with its id and connects nothing. It connects no account an invite only vouched for, by its
+id either — `--list` marks one — since, while nobody has confirmed its address, the password
+whoever made it set would still sign in beside the subject: whoever made it connects single sign-on
+in **Settings → Security**, and if they can't sign in while nobody has confirmed its address,
+[`sarati-set-password`](#setting-a-password-from-the-server) with its id hands it to them first. On
+a five-container install it is `docker compose exec service` instead.
 
 When someone signed in before their account was connected and got a new account, that one holds
 their subject, so connecting the old one is refused. Add `--move` to take the subject off the new
@@ -468,7 +514,11 @@ cd sarati && docker compose exec sarati sarati-sign-out someone@example.com
 ```
 
 It takes the account's email or id, says how many sessions it ended, and each device signs in again
-on its next request. Their API keys are not touched: revoke those in **Settings → Keys → API keys**, which
+on its next request. By address, it acts only on the one account that uses the address and holds it confirmed. At an
+address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
+account uses, it names each account — its id, whether its address is confirmed, vouched for or
+never confirmed, and how it signs in — and signs no one out. Pass the id once you've checked who
+asked: an address an invite vouched for may be someone else's. Their API keys are not touched: revoke those in **Settings → Keys → API keys**, which
 only their owner sees. On a five-container install it is `docker compose exec service` instead;
 running it by hand, `docker exec -it sarati`.
 
@@ -492,7 +542,9 @@ on that device and signs the account out everywhere else. The code works for 10 
 tries, and can be sent again after 30 seconds, as a sign-up's can.
 
 Every address gets the same answer, so the screen never tells anyone whether an account exists. An
-address with no account here, or one not yet confirmed, is emailed nothing. An account with no
+address with no account here, or one not yet confirmed — including one an invite only
+[vouched for](#an-address-an-invite-vouched-for) — is emailed nothing; confirm it first in
+**Settings → Profile**. An account with no
 password and your identity provider (single sign-on) connected follows that provider, even with
 Google or GitHub connected too: it is emailed how to sign in instead of a code until single sign-on
 is disconnected. An account that signs in only with Google or GitHub, or that was made by Clerk or
@@ -544,6 +596,23 @@ no email:
 cd sarati && docker compose exec sarati sarati-set-password someone@example.com
 ```
 
+It takes the account's email or id. By address, it acts only on the one account that uses the address and holds it confirmed. At an
+address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
+account uses, it names each account — its id, whether its address is confirmed, vouched for or
+never confirmed, and how it signs in — and sets nothing. Pass the id once you've checked who
+asked: an address an invite vouched for may be someone else's.
+It sets a password only where password sign-in reaches the account. Given the id of an account an
+invite only vouched for whose address someone else has since confirmed, or of one whose identity
+provider never confirmed its address, it says so and how the account still signs in, and sets
+nothing: password sign-in at that address goes to the account that confirmed it, or to none, so a
+password would be no way in.
+Given the id of an account an invite only vouched for while nobody has confirmed its address, it
+hands the account over: it says so before it asks for the password, and as it sets the password it
+disconnects Google, GitHub and single sign-on from the account and revokes every API key of it, so
+the password you set is its only way in and nothing whoever made the account connected still signs
+in. What it made in its workspaces, connected apps included, stays. If whoever asked didn't make
+the account, delete it instead with
+[`sarati-delete-account`](#deleting-an-account-from-the-server) and its id.
 It refuses a password on the breached list, and setting one signs the account out everywhere and
 lifts a pause. It leaves [two-step verification](#two-step-verification) on: the next sign-in still
 asks for a code, and [`sarati-reset-two-step`](#turning-off-someones-two-step-from-the-server) turns
@@ -630,7 +699,12 @@ cd sarati && docker compose exec sarati sarati-reset-two-step someone@example.co
 
 It takes the account's email or id, deletes its authenticator key and backup codes, signs it out on
 every device, clears its wrong codes and emails it that two-step verification is off. They then sign
-in without a code, and can set it up again in Settings. An account with it off is left as it is. On a
+in without a code, and can set it up again in Settings. An account with it off is left as it is.
+By address, it acts only on the one account that uses the address and holds it confirmed. At an
+address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
+account uses, it names each account — its id, whether its address is confirmed, vouched for or
+never confirmed, and how it signs in — and turns nothing off. Pass the id once you've checked who
+asked: an address an invite vouched for may be someone else's. On a
 five-container install it is `docker compose exec service` instead; running it by hand,
 `docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
 `SECRET_KEY` in its environment.
@@ -657,7 +731,8 @@ stops working.
 - **Every address is sent a code,** whether or not another account holds it, so the screen never
   tells anyone which addresses have an account here. The code for an address another account holds
   changes nothing, and the screen then says "Another account uses that email".
-- **The old address is told,** when the account had confirmed it: an email says the account signs
+- **The old address is told,** when the account had confirmed it, or held it through an invite while
+  nobody had confirmed it: an email says the account signs
   in with another address now, shown as its first character and domain (`s***@example.com`), that
   its devices stay signed in, and to ask whoever runs this Sarati for help if it wasn't them. One
   the account never confirmed may not be the person's, so it is told nothing.
@@ -670,6 +745,13 @@ stops working.
   shows it without **Change**.
 - **Without [email](/operate/configuration/#email),** nothing can prove a new address: Profile shows
   the email without **Change** and says to ask whoever runs this Sarati to set up email.
+- **An address an invite only [vouched for](#an-address-an-invite-vouched-for)** shows as not
+  confirmed. With email set up, **Confirm** beside it emails a code to that address, with the same
+  lifetime, tries and limits as a change's; entering it confirms the address in place — nothing
+  moves and nobody is emailed. If another account has confirmed the address meanwhile, the code
+  changes nothing and the screen says "Another account has confirmed this address", so you can
+  change this account's email instead. Without email, Profile
+  says the address can't be confirmed until whoever runs this Sarati sets up email.
 
 An API key can change neither.
 
@@ -691,8 +773,8 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
 its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for
-a new account at once. Every emailed code still waiting at its email, if it was confirmed, stops
-working unless another account asked for it. Anywhere else — an email it never confirmed, one it
+a new account at once. Every emailed code still waiting at its email, if it was confirmed — or held
+through an invite while nobody had confirmed it — stops working unless another account asked for it. Anywhere else — an email it never confirmed, one it
 [changed from](#name-and-email), or one only its Google, GitHub or single sign-on account showed,
 any of which may be someone else's now — a code it was waiting on, such as one to move to a new
 address, stops working but still counts against that address's code limits, and nobody else's code
@@ -715,7 +797,8 @@ minute after, the service:
   (see [v0.2.30](/operate/upgrades/#v0230));
 - takes each address it had out of the workspaces' records made while the address was its own, and
   deletes the invites it accepted and those sent to one of its addresses in that time that expired.
-  An address is someone's while they hold it confirmed; a record made while nobody does goes with
+  An address is someone's while they hold it confirmed, or hold it through an invite while nobody
+  has confirmed it; a record made while nobody does goes with
   whoever confirms it next or, until someone does, with whoever held it last, unless that one was
   deleted before the record was made. So once another
   account confirms an address this one [changed from](#name-and-email), single sign-on moved it
@@ -726,7 +809,13 @@ minute after, the service:
   v0.2.30's did. Likewise, once that account leaves the address while the instance runs v0.2.30
   again, and no account has held it here since, a deletion of this one begun on this version can
   take the address out of that account's records too, finished here or there. Its last address
-  counts only if it was confirmed when the deletion began. An address it never confirmed is taken
+  counts only if it was confirmed, or held through an invite while nobody had confirmed it, when the
+  deletion began. Deleting an account an invite vouched for, while nobody has confirmed its address,
+  takes the address out of records made before it signed up too, as for anyone first to hold an
+  address — which can include invites other workspaces sent to the address's real owner — and ends
+  a sign-up code waiting at the address, which can be theirs. Once someone has confirmed that address,
+  deleting the account takes it out only of the invites it accepted while holding it through an invite
+  and their events. An address it never confirmed is taken
   out nowhere, nor one only its single sign-on was linked at, since either may be someone else's.
   One it gave up to an account holding the same mailbox under another spelling of its domain was
   never recorded as its own, as no earlier version kept who held the mailbox when. If this one was
@@ -738,7 +827,8 @@ minute after, the service:
   mailbox took its address at a time unknown, or no later than this one was made: that one's
   deletion then takes the records of this one's holding too, and this one's takes the address out of
   the invites it accepted there and, if it accepted one, out of the records made before that
-  account, and every other one known to have held the address confirmed, was made — no account holds
+  account, and every other one known to have held the address confirmed or through an invite, was
+  made — no account holds
   an address before it exists. One of those already being deleted counts for none of this, as its
   own deletion takes the address out of its records, unless v0.2.30 marked or finished it after
   going back, as below; if one of the others has no recorded creation time, the address is taken out
@@ -749,8 +839,8 @@ minute after, the service:
   mark replaced: finished here, it takes out its last address, confirmed or not, each one its single
   sign-on was linked at and each one an invite it accepted was sent to, as that version did, but,
   beyond the invites it accepted and their events, which go whenever they were sent, each only out
-  of the records made before the first other account known to hold it confirmed, or to have left it
-  here, was made, one already being deleted aside, and out of none if one of those has no recorded
+  of the records made before the first other account known to hold it confirmed or through an
+  invite, or to have left it here, was made, one already being deleted aside, and out of none if one of those has no recorded
   creation time. So, begun there, the deletion of one that kept a mailbox takes the address out only
   of records made before the first account that gave the mailbox up as above was made, and none made
   since it took it, while one of those is not deleted; and that of one that gave the mailbox up
@@ -784,6 +874,9 @@ cd sarati && docker compose exec sarati sarati-delete-account someone@example.co
 
 It lists what it would delete, or why it can't, asks you to type the account's email, and then waits
 up to 5 minutes for the service to finish — the service has to be running. Pass the account's id
-instead of an email for an account whose address is not confirmed. Run it again for an account
+instead of an email for an account whose address is not confirmed, or only vouched for by an
+invite, and whenever more than one account uses the address — always when removing an account
+someone made at another person's address. Given an address more than one account uses, it names
+them all, with their ids, and deletes nothing. Run it again for an account
 already being deleted to wait for it. On a five-container install it is `docker compose exec service`
 instead; running it by hand, `docker exec -it sarati`.

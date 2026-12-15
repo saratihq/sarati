@@ -90,6 +90,10 @@ export interface CodeStepRules {
   send: (challengeId: string) => Promise<api.PendingSignUp>;
 }
 
+/** How a code step words `err`: its own copy, else the sign-in screens', naming what its code was sent for. */
+export const stepCopyOf = (rules: CodeStepRules, err: unknown, waitNow?: number): AuthErrorCopy =>
+  rules.explain?.(err) ?? authErrorOf(err, waitNow, rules.subject);
+
 /** A code step's `ends`: one of the `ending` codes, the last wrong guess, or a resend once its code has lapsed. */
 export function endsOn(...ending: string[]): CodeStepRules["ends"] {
   return (err, during) => {
@@ -111,7 +115,7 @@ export function useCodeStep(
   const [now, takeNow] = useNow();
   const wait = Math.max(0, Math.ceil((pending.resendAt - now) / 1000));
   const errorWait = failure?.until == null ? null : Math.max(0, Math.ceil((failure.until - now) / 1000));
-  const copyOf = (err: unknown, waitNow?: number) => rules.explain?.(err) ?? authErrorOf(err, waitNow, rules.subject);
+  const copyOf = (err: unknown, waitNow?: number) => stepCopyOf(rules, err, waitNow);
   const error = failure === null || errorWait === 0 ? null : copyOf(failure.err, errorWait ?? undefined);
 
   const refused = (err: unknown, during: "verify" | "resend") => {
