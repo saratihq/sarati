@@ -14,7 +14,7 @@ import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
-import { InlineError } from "./ui/inline-error";
+import { RetryRegion } from "./ui/retry-region";
 import { useOrgs, activeOrgOf } from "@/store/useOrgs";
 import { isProtectedEnv } from "@/lib/envPresentation";
 
@@ -200,64 +200,50 @@ export default function EnvironmentsSettings() {
         runs on Default, your own connections. Assigning references an account; it never leaves Default.
       </p>
 
-      {environments === null && !loadError ? (
-        <div className="flex items-center justify-center py-8">
-          <SaratiLoader size={28} />
-        </div>
-      ) : loadError ? (
-        <div
-          className="flex items-center justify-between gap-3 py-2 px-3 rounded-lg"
-          style={{ background: "var(--orchestr-danger-tint)" }}
-        >
-          <span className="text-xs" style={{ color: "var(--orchestr-danger)" }}>
-            {loadError}
-          </span>
-          <button
-            onClick={() => void load()}
-            className="text-xs bg-transparent border-none cursor-pointer underline"
-            style={{ color: "var(--orchestr-ink)" }}
-          >
-            Retry
-          </button>
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {(environments ?? []).map((env) => (
-            <EnvironmentRow
-              key={env.id}
-              env={env}
-              canManage={canManage}
-              slotApps={slotApps}
-              pool={pool}
-              picker={picker?.envId === env.id ? picker.app : null}
-              onOpenPicker={(app) =>
-                setPicker(picker?.envId === env.id && picker.app === app ? null : { envId: env.id, app })
-              }
-              onClosePicker={() => setPicker(null)}
-              onPick={(app, connection) => requestAssign(env, app, connection)}
-              onConnectedNew={(app, connectionId) => void assignFreshConnection(env, app, connectionId)}
-              onEmpty={(slot) => setConfirmEmpty({ env, slot })}
-              onRename={(name) => void rename(env, name)}
-              renameButtonRef={(el) => {
-                if (el) renameButtons.current.set(env.id, el);
-                else renameButtons.current.delete(env.id);
-              }}
-              deleting={deletingId === env.id}
-              onDelete={() => setConfirmDelete(env)}
-            />
-          ))}
+      <RetryRegion error={loadError} onRetry={load}>
+        {environments === null ? (
+          <div className="flex items-center justify-center py-8">
+            <SaratiLoader size={28} />
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {environments.map((env) => (
+              <EnvironmentRow
+                key={env.id}
+                env={env}
+                canManage={canManage}
+                slotApps={slotApps}
+                pool={pool}
+                picker={picker?.envId === env.id ? picker.app : null}
+                onOpenPicker={(app) =>
+                  setPicker(picker?.envId === env.id && picker.app === app ? null : { envId: env.id, app })
+                }
+                onClosePicker={() => setPicker(null)}
+                onPick={(app, connection) => requestAssign(env, app, connection)}
+                onConnectedNew={(app, connectionId) => void assignFreshConnection(env, app, connectionId)}
+                onEmpty={(slot) => setConfirmEmpty({ env, slot })}
+                onRename={(name) => void rename(env, name)}
+                renameButtonRef={(el) => {
+                  if (el) renameButtons.current.set(env.id, el);
+                  else renameButtons.current.delete(env.id);
+                }}
+                deleting={deletingId === env.id}
+                onDelete={() => setConfirmDelete(env)}
+              />
+            ))}
 
-          {canManage && <NewEnvironment
-            open={creating}
-            onOpen={() => setCreating(true)}
-            onCancel={() => setCreating(false)}
-            onCreate={(name) => {
-              setCreating(false);
-              void create(name);
-            }}
-          />}
-        </div>
-      )}
+            {canManage && <NewEnvironment
+              open={creating}
+              onOpen={() => setCreating(true)}
+              onCancel={() => setCreating(false)}
+              onCreate={(name) => {
+                setCreating(false);
+                void create(name);
+              }}
+            />}
+          </div>
+        )}
+      </RetryRegion>
 
       {/* Assign: carries the occupied-slot replacement and shared-account warnings. */}
       <ConfirmDialog
@@ -746,23 +732,22 @@ function AssignPicker({
   // Which accounts serve this app is the service's rule (a `zoho` account serves `zoho-crm`), never a local copy.
   const [options, setOptions] = useState<Connection[] | null>(null);
   const [optionsError, setOptionsError] = useState<string | null>(null);
-  const [asked, setAsked] = useState(0);
+  const asked = useRef(0);
+  const load = useCallback(async () => {
+    const ask = ++asked.current;
+    try {
+      const { connections } = await api.listConnections(app);
+      if (ask !== asked.current) return;
+      setOptions(connections);
+      setOptionsError(null);
+    } catch (e) {
+      if (ask === asked.current) setOptionsError(e instanceof Error ? e.message : `Couldn't load your ${appName} accounts`);
+    }
+  }, [app, appName]);
   useEffect(() => {
-    let current = true;
-    api
-      .listConnections(app)
-      .then(({ connections }) => {
-        if (!current) return;
-        setOptions(connections);
-        setOptionsError(null);
-      })
-      .catch((e: unknown) => {
-        if (current) setOptionsError(e instanceof Error ? e.message : `Couldn't load your ${appName} accounts`);
-      });
-    return () => {
-      current = false;
-    };
-  }, [app, appName, pool, asked]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
+    void load();
+  }, [load, pool]);
   return (
     <div
       role="group"
@@ -787,47 +772,45 @@ function AssignPicker({
           <X size={13} />
         </button>
       </div>
-      {optionsError ? (
-        <div className="px-1 pb-1.5">
-          <InlineError message={optionsError} onRetry={() => setAsked((n) => n + 1)} />
-        </div>
-      ) : options === null ? (
-        <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Loading your {appName} accounts…
-        </p>
-      ) : options.length === 0 ? (
-        <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          No {appName} accounts in Default yet.
-        </p>
-      ) : (
-        <div className="space-y-0.5 mb-1.5">
-          {options.map((c) => {
-            const status = SLOT_STATUS[c.status ?? "active"] ?? null;
-            return (
-              <button
-                key={c.id}
-                type="button"
-                onClick={() => onPick(c)}
-                className="w-full flex items-center gap-2 text-left text-[12px] py-1.5 px-2 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--orchestr-accent-tint)]"
-                style={{ color: "var(--orchestr-ink)" }}
-              >
-                <span
-                  aria-hidden
-                  title={status ? status.label : "Connected and active"}
-                  className="w-1.5 h-1.5 rounded-full shrink-0"
-                  style={{ background: status ? status.color : "var(--orchestr-success)" }}
-                />
-                <span className="truncate">{connectionLabel(c)}</span>
-                {status && (
-                  <span className="text-[10px] font-medium shrink-0" style={{ color: status.color }}>
-                    {status.label}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      )}
+      <RetryRegion error={optionsError} onRetry={load} className={optionsError ? "px-1 pb-1.5" : undefined}>
+        {options === null ? (
+          <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            Loading your {appName} accounts…
+          </p>
+        ) : options.length === 0 ? (
+          <p className="text-[11px] m-0 px-1 pb-1.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            No {appName} accounts in Default yet.
+          </p>
+        ) : (
+          <div className="space-y-0.5 mb-1.5">
+            {options.map((c) => {
+              const status = SLOT_STATUS[c.status ?? "active"] ?? null;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => onPick(c)}
+                  className="w-full flex items-center gap-2 text-left text-[12px] py-1.5 px-2 rounded cursor-pointer border-none bg-transparent hover:bg-[var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  <span
+                    aria-hidden
+                    title={status ? status.label : "Connected and active"}
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ background: status ? status.color : "var(--orchestr-success)" }}
+                  />
+                  <span className="truncate">{connectionLabel(c)}</span>
+                  {status && (
+                    <span className="text-[10px] font-medium shrink-0" style={{ color: status.color }}>
+                      {status.label}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </RetryRegion>
       <ConnectAppButton variant="ghost" size="xs" app={app} appName={appName} onConnected={onConnectedNew}>
         <Plus size={12} /> Connect a new {appName} account
       </ConnectAppButton>

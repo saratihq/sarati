@@ -2,13 +2,14 @@
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
-import { focusContainer } from "@/lib/focusReturn";
+import { focusContainer, RING } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 import { DialogActions, type DialogAlt } from "./dialog-actions";
 
 const LEAD_TONE = {
   accent: { background: "var(--orchestr-accent-tint)", color: "var(--orchestr-accent)" },
   warning: { background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" },
+  success: { background: "var(--orchestr-success-tint)", color: "var(--orchestr-success)" },
 } as const;
 
 const OPENED_IN = 'section, header, main, [role="dialog"], [role="alertdialog"]';
@@ -31,6 +32,8 @@ interface ConfirmDialogProps {
   consequence?: string;
   /** What the message refers to, when it is a list (rendered under it). */
   children?: ReactNode;
+  /** Names what it shows at length, like a diff: the dialog widens, and `children` scroll between its heading and buttons as a region of that name the keyboard reaches. */
+  wide?: string;
   /** Where focus goes on close, when the control that opened it is gone. Defaults to the element focused at open, else the section it is in. */
   returnFocusTo?: () => HTMLElement | null | undefined;
   /** Require the user to type this exact string to enable the confirm CTA (destructive ops). */
@@ -53,6 +56,12 @@ interface ConfirmDialogProps {
   onCancel: () => void;
 }
 
+// A field inside (the name echo, or one passed as children) may have taken focus already; a held-off confirm can't.
+function insideOf(dialog: HTMLElement | null): HTMLElement | null {
+  const focused = document.activeElement;
+  return focused instanceof HTMLElement && dialog?.contains(focused) ? focused : null;
+}
+
 /** THE confirm dialog: blur backdrop, Escape/backdrop cancel unless held, Tab kept inside, optional type-the-name gate that Enter submits. */
 export function ConfirmDialog(props: ConfirmDialogProps) {
   // Body is a separate component so its state mounts fresh on every open.
@@ -69,6 +78,7 @@ function ConfirmDialogBody({
   busy = false,
   consequence,
   children,
+  wide,
   returnFocusTo,
   nameEcho,
   echoMatches = (typed) => typed === nameEcho,
@@ -85,6 +95,7 @@ function ConfirmDialogBody({
   const messageId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const landed = useRef<HTMLElement | null>(null);
 
   const dismiss = () => {
     if (dismissible && !busy) onCancel();
@@ -105,15 +116,14 @@ function ConfirmDialogBody({
   });
 
   useEffect(() => {
-    // A field inside (the name echo, or one passed as children) may have taken focus already; a held-off confirm can't.
-    if (!dialogRef.current?.contains(document.activeElement)) {
-      (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current)?.focus();
-    }
+    // Kept from the first run: StrictMode's rehearsal hands focus back before running it again.
+    landed.current ??= insideOf(dialogRef.current) ?? (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current);
+    landed.current?.focus(landed.current === dialogRef.current ? undefined : RING);
     return () => handBack();
   }, []);
 
   useEffect(() => {
-    if (!confirmBlocked && document.activeElement === dialogRef.current) confirmRef.current?.focus();
+    if (!confirmBlocked && document.activeElement === dialogRef.current) confirmRef.current?.focus(RING);
   }, [confirmBlocked]);
   const confirm = () => {
     if (!confirmBlocked && !busy) onConfirm(echo);
@@ -135,7 +145,7 @@ function ConfirmDialogBody({
         initial={{ opacity: 0, scale: 0.95 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: 0.15 }}
-        className="rounded-2xl p-6 max-w-[400px] w-full mx-4 outline-none"
+        className={`rounded-2xl p-6 w-full mx-4 outline-none ${wide ? "max-w-[560px] max-h-[85vh] flex flex-col" : "max-w-[400px]"}`}
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",
@@ -144,7 +154,7 @@ function ConfirmDialogBody({
         onClick={(e) => e.stopPropagation()}
       >
         {lead && (
-          <span className="grid place-items-center w-9 h-9 rounded-lg mb-3" style={LEAD_TONE[lead.tone]} aria-hidden>
+          <span className="grid place-items-center w-9 h-9 shrink-0 rounded-lg mb-3" style={LEAD_TONE[lead.tone]} aria-hidden>
             {lead.icon}
           </span>
         )}
@@ -154,7 +164,19 @@ function ConfirmDialogBody({
         <p id={messageId} className="text-[13px] m-0 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
           {message}
         </p>
-        {children}
+        {wide ? (
+          <div
+            role="region"
+            aria-label={wide}
+            tabIndex={0}
+            className="mt-3 -mx-6 px-6 flex-1 min-h-0 overflow-y-auto"
+            style={{ outlineOffset: -2 }}
+          >
+            {children}
+          </div>
+        ) : (
+          children
+        )}
         {consequence && (
           <p className="text-xs mt-2 m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
             {consequence}
@@ -189,7 +211,7 @@ function ConfirmDialogBody({
           </div>
         )}
         <DialogActions
-          className="mt-5"
+          className={wide ? "mt-4 -mx-6 px-6 pt-4 border-t border-[var(--orchestr-line)]" : "mt-5"}
           confirmRef={confirmRef}
           confirmLabel={confirmLabel}
           confirmIcon={confirmIcon}

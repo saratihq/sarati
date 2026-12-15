@@ -83,11 +83,11 @@ function answersFit(canvas: Record<string, string>, answers: Record<string, Answ
   return Object.keys(canvas).every((id) => answers[id]?.facts === canvas[id]);
 }
 
-function ask(): void {
+function ask(): Promise<void> {
   stopTimer();
   const asked = latest;
   const id = ++issued;
-  Promise.resolve()
+  return Promise.resolve()
     .then(() => api.runAsAccounts({ nodes: asked }))
     .then(({ steps }) => {
       if (id <= applied || users === 0) return;
@@ -134,9 +134,9 @@ function retain(): () => void {
   };
 }
 
-/** Ask again now, e.g. after an account was connected; the canvas didn't change, its answers did. */
-export function reloadStepAccounts(): void {
-  if (users > 0) ask();
+/** Ask again now, e.g. after an account was connected; the canvas didn't change, its answers did. Settles once answered. */
+export function reloadStepAccounts(): Promise<void> {
+  return users > 0 ? ask() : Promise.resolve();
 }
 
 function nodesOf(doc: Record<string, unknown> | null): CanvasNode[] {
@@ -179,7 +179,7 @@ export interface StepAccounts {
   error: string | null;
   /** Some step of the canvas has no answer yet, and none failed. */
   pending: boolean;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 /** What each step of the open canvas runs as for you on Default — the service's run-as rule, asked dry, so the canvas never decides one itself. */
@@ -222,7 +222,7 @@ export interface StepAccountView {
   /** The step changed since `account` was answered, and the new answer is on its way. */
   settling: boolean;
   error: string | null;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 /** What one step runs as, keeping its last answer on screen while a change to it settles. */

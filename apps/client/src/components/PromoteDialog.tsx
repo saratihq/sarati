@@ -1,11 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { motion } from "framer-motion";
+import { useState } from "react";
 import { Rocket } from "lucide-react";
 import * as api from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
-import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { toast } from "@/lib/toast";
 import DiffView from "./DiffView";
 
@@ -29,6 +28,8 @@ interface PromoteDialogProps {
   onNotFound: () => void;
   /** A workflow made before workspaces has no environment rows, so it promotes by name. */
   byName?: boolean;
+  /** Where focus goes on close, as the menu entry that opened it is gone. */
+  returnFocusTo?: () => HTMLElement | null | undefined;
 }
 
 /** Promotion confirmation — shows the field-level diff, then moves that environment's pointer. */
@@ -44,6 +45,7 @@ export default function PromoteDialog({
   onPromoted,
   onNotFound,
   byName = false,
+  returnFocusTo,
 }: PromoteDialogProps) {
   const { name } = environment;
   const [promoting, setPromoting] = useState(false);
@@ -53,15 +55,6 @@ export default function PromoteDialog({
     currentVersion != null &&
     (currentVersionId != null ? currentVersionId !== targetVersionId : currentVersion !== targetVersion);
   const sameNumber = currentVersion === targetVersion;
-
-  // Escape closes (unless a promote is in flight) — same pattern as publish.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !promoting) onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, promoting]);
 
   const handlePromote = async () => {
     setPromoting(true);
@@ -84,76 +77,45 @@ export default function PromoteDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[300] flex items-center justify-center"
-      style={{ background: "rgba(0,0,0,0.6)", backdropFilter: "blur(4px)" }}
-      onClick={() => !promoting && onClose()}
+    <ConfirmDialog
+      open
+      wide={canDiff ? "Changes" : undefined}
+      lead={{ icon: <Rocket size={16} />, tone: "success" }}
+      title={`Promote v${targetVersion} to ${name}`}
+      message={
+        canDiff ? (
+          <>
+            Here is exactly what {name} will start doing — the change from{" "}
+            <span className="font-mono font-semibold" style={{ color: "var(--orchestr-ink)" }}>
+              {sameNumber ? `the version ${name} runs now` : `v${currentVersion}`}
+            </span>{" "}
+            to{" "}
+            <span className="font-mono font-semibold" style={{ color: "var(--orchestr-ink)" }}>
+              v{targetVersion}
+            </span>
+            .
+          </>
+        ) : (
+          `${name} will start running v${targetVersion}. Runs and ${name}-scoped triggers use it immediately.`
+        )
+      }
+      confirmLabel={promoting ? "Promoting…" : `Promote to ${name}`}
+      confirmIcon={<Rocket size={13} />}
+      busy={promoting}
+      onConfirm={() => void handlePromote()}
+      onCancel={onClose}
+      returnFocusTo={returnFocusTo}
     >
-      <motion.div
-        role="dialog"
-        aria-modal="true"
-        aria-label={`Promote v${targetVersion} to ${name}`}
-        initial={{ opacity: 0, scale: 0.97 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.15 }}
-        className="rounded-2xl w-full max-w-[560px] mx-4 flex flex-col max-h-[85vh]"
-        style={{
-          background: "var(--orchestr-surface-raised)",
-          border: "1px solid var(--orchestr-line-strong)",
-          boxShadow: "0 16px 48px rgba(0,0,0,0.6)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="p-6 pb-3">
-          <h2 className="text-[16px] font-semibold m-0 flex items-center gap-2" style={{ color: "var(--orchestr-ink)" }}>
-            <Rocket size={16} style={{ color: "var(--orchestr-success)" }} />
-            Promote v{targetVersion} to {name}
-          </h2>
-          <p className="text-[13px] m-0 mt-1.5 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
-            {canDiff ? (
-              <>
-                Here is exactly what {name} will start doing — the change from{" "}
-                <span className="font-mono font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-                  {sameNumber ? `the version ${name} runs now` : `v${currentVersion}`}
-                </span>{" "}
-                to{" "}
-                <span className="font-mono font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-                  v{targetVersion}
-                </span>
-                .
-              </>
-            ) : (
-              <>
-                {name} will start running v{targetVersion}. Runs and {name}-scoped triggers use
-                it immediately.
-              </>
-            )}
-          </p>
-        </div>
-
-        {canDiff && (
-          <div className="px-6 py-1 overflow-y-auto flex-1 min-h-0">
-            <DiffView
-              workflowId={workflowId}
-              fromVersion={currentVersion}
-              toVersion={targetVersion}
-              fromVersionId={currentVersionId}
-              toVersionId={targetVersionId}
-              toBranch={targetBranch}
-            />
-          </div>
-        )}
-
-        <div className="flex justify-end gap-2 p-6 pt-4" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
-          <Button variant="secondary" size="sm" onClick={onClose} disabled={promoting}>
-            Cancel
-          </Button>
-          <Button variant="success" size="sm" onClick={handlePromote} disabled={promoting}>
-            <Rocket size={13} />
-            {promoting ? "Promoting…" : `Promote to ${name}`}
-          </Button>
-        </div>
-      </motion.div>
-    </div>
+      {canDiff && (
+        <DiffView
+          workflowId={workflowId}
+          fromVersion={currentVersion}
+          toVersion={targetVersion}
+          fromVersionId={currentVersionId}
+          toVersionId={targetVersionId}
+          toBranch={targetBranch}
+        />
+      )}
+    </ConfirmDialog>
   );
 }

@@ -17,10 +17,10 @@ export function RetryRegion({
   children: ReactNode;
 }) {
   const region = useRef<HTMLDivElement>(null);
-  const { retrying, run } = useRetryHandBack(error === null, () => (region.current?.hasChildNodes() ? region.current : null));
+  const handBack = useRetryHandBack(error === null, () => (region.current?.hasChildNodes() ? region.current : null));
   return (
     <div ref={region} className={`rounded-lg ${className ?? ""}`}>
-      {error === null ? children : <InlineError message={error} retrying={retrying} onRetry={() => void run(onRetry)} />}
+      {error === null ? children : <InlineError message={error} retry={{ handBack, load: onRetry }} />}
     </div>
   );
 }

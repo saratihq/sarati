@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
@@ -13,6 +13,7 @@ import { InlineError } from "@/components/ui/inline-error";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { appDisplayName } from "@/lib/connections";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useNodeIcons } from "@/store/useNodeIcons";
 
 const ACCOUNT_COPY: Record<TemplateAccountKind, string> = {
@@ -66,28 +67,28 @@ export default function TemplateDetailPage() {
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
   useDocumentTitle(template?.title ?? "Template");
 
-  const [attempt, setAttempt] = useState(0);
+  const asked = useRef(0);
+  const load = useCallback(async () => {
+    const ask = ++asked.current;
+    try {
+      const found = await getTemplate(slug);
+      if (ask !== asked.current) return;
+      setTemplate(found);
+      setError(null);
+    } catch (e) {
+      if (ask !== asked.current) return;
+      if (e instanceof ApiError && e.status === 404) {
+        setMissing(true);
+        setError(null);
+      } else setError(e instanceof Error ? e.message : "Couldn't load this template.");
+    }
+  }, [slug]);
+  const handBack = useRetryHandBack(error === null, () => headingRef.current);
 
   useEffect(() => {
-    let live = true;
-    getTemplate(slug)
-      .then((found) => {
-        if (live) setTemplate(found);
-      })
-      .catch((e: unknown) => {
-        if (!live) return;
-        if (e instanceof ApiError && e.status === 404) setMissing(true);
-        else setError(e instanceof Error ? e.message : "Couldn't load this template.");
-      });
-    return () => {
-      live = false;
-    };
-  }, [slug, attempt]);
-
-  const retry = () => {
-    setError(null);
-    setAttempt((n) => n + 1);
-  };
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
+    void load();
+  }, [load]);
 
   useEffect(() => {
     if (!template) return;
@@ -110,7 +111,12 @@ export default function TemplateDetailPage() {
     return (
       <div className="max-w-[880px] mx-auto py-8 px-6">
         {back}
-        <h1 className="text-[20px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
+        <h1
+          ref={headingRef}
+          tabIndex={-1}
+          className="text-[20px] font-semibold m-0 mb-2 outline-none"
+          style={{ color: "var(--orchestr-ink)" }}
+        >
           Template not found
         </h1>
         <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -124,7 +130,7 @@ export default function TemplateDetailPage() {
     return (
       <div className="max-w-[880px] mx-auto py-8 px-6">
         {back}
-        <InlineError message={error} onRetry={retry} />
+        <InlineError message={error} retry={{ handBack, load }} />
       </div>
     );
   }

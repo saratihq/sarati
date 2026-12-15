@@ -193,11 +193,11 @@ function ChangeEmailBody({ onChanged, onClose, onUnavailable, returnFocusTo }: O
               </div>
               {error && <AuthAlert error={error} id={ADDRESS_ERROR_ID} />}
               <div className="flex flex-col items-center gap-2">
-                <Button type="submit" variant="ai" className="w-full" disabled={!draft.trim() || busy !== null}>
+                <Button type="submit" variant="ai" className="w-full" disabled={!draft.trim()} pending={busy === "send"}>
                   {busy === "send" && <Loader2 className="animate-spin" aria-hidden />}
                   {busy === "send" ? "Sending code..." : "Send code"}
                 </Button>
-                <Button type="button" variant="ghost" size="sm" disabled={busy !== null} onClick={close}>
+                <Button type="button" variant="ghost" size="sm" disabled={busy !== null} focusableWhenDisabled onClick={close}>
                   Cancel
                 </Button>
               </div>
@@ -322,7 +322,14 @@ function CodeStep({ pending, onPendingChange, busy, setBusy, onChanged, onBack, 
             />
           </AuthAlert>
         )}
-        <Button type="submit" variant="ai" className="w-full" disabled={code.length !== CODE_LENGTH || busy !== null}>
+        <Button
+          type="submit"
+          variant="ai"
+          className="w-full"
+          disabled={code.length !== CODE_LENGTH || busy === "resend"}
+          focusableWhenDisabled
+          pending={busy === "verify"}
+        >
           {busy === "verify" && <Loader2 className="animate-spin" aria-hidden />}
           {busy === "verify" ? "Checking code..." : "Change email"}
         </Button>

@@ -137,6 +137,40 @@ describe("TwoStepSettings: turning it on", () => {
     expect(code).toHaveFocus();
   });
 
+  it("keeps focus on Turn on while it turns on, busy rather than disabled, holding Cancel without dropping it", async () => {
+    account(OFF);
+    start.mockResolvedValue(SET_UP);
+    const turning = Promise.withResolvers<{ backup_codes: string[] }>();
+    confirm.mockRejectedValueOnce(refusal("unavailable", 503)).mockReturnValueOnce(turning.promise);
+    render(<TwoStepSettings />);
+    const dialog = await setUpDialog();
+    const code = within(dialog).getByLabelText("Code from the app");
+    await user.click(code);
+    await user.keyboard("654321");
+    await within(dialog).findByRole("alert");
+    expect(code).toHaveValue("654321");
+    expect(code).toHaveFocus();
+
+    await user.tab();
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Turn on" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    const busy = within(dialog).getByRole("button", { name: "Turning on..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy).not.toBeDisabled();
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel).not.toBeDisabled();
+    await user.keyboard("{Enter}{Escape}");
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("dialog", { name: "Set up two-step verification" })).toBe(dialog);
+
+    await act(async () => turning.resolve({ backup_codes: CODES }));
+    expect(await screen.findByRole("dialog", { name: "Save your backup codes" })).toBeInTheDocument();
+  });
+
   it("starts again for a set-up that lapsed, with a new QR code", async () => {
     account(OFF);
     start.mockResolvedValueOnce(SET_UP).mockResolvedValueOnce({ ...SET_UP, secret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" });

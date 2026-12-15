@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -24,7 +24,7 @@ import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
 import { SaratiLoader } from "./SaratiLogo";
-import { InlineError } from "./ui/inline-error";
+import { RetryRegion } from "./ui/retry-region";
 
 const IF_OPS = ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "truthy", "falsy"];
 
@@ -1538,23 +1538,18 @@ function TriggerTypeConfig({
   const [copied, setCopied] = useState(false);
 
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogEpoch, setCatalogEpoch] = useState(0);
+  const loadCatalog = useCallback(async () => {
+    try {
+      setCatalog((await api.listTriggerCatalog()).triggers);
+      setCatalogError(null);
+    } catch (e) {
+      setCatalogError(e instanceof Error ? e.message : "Failed to load triggers");
+    }
+  }, []);
   useEffect(() => {
-    let alive = true;
-    api
-      .listTriggerCatalog()
-      .then((r) => {
-        if (!alive) return;
-        setCatalog(r.triggers);
-        setCatalogError(null);
-      })
-      .catch((e: unknown) => {
-        if (alive) setCatalogError(e instanceof Error ? e.message : "Failed to load triggers");
-      });
-    return () => {
-      alive = false;
-    };
-  }, [catalogEpoch]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loadCatalog() sets state only once it answers
+    void loadCatalog();
+  }, [loadCatalog]);
 
   const type = node.node_type ?? MANUAL_TRIGGER;
   const kind = kindOf(type);
@@ -1677,16 +1672,8 @@ function TriggerTypeConfig({
               style={{ color: "var(--orchestr-ink)" }}
             />
           </div>
-          <div className="max-h-64 overflow-y-auto">
-            {catalogError ? (
-              <InlineError
-                message={catalogError}
-                onRetry={() => {
-                  setCatalogError(null);
-                  setCatalogEpoch((n) => n + 1);
-                }}
-              />
-            ) : catalog === null ? (
+          <RetryRegion error={catalogError} onRetry={loadCatalog} className="max-h-64 overflow-y-auto">
+            {catalog === null ? (
               <div className="py-3 flex justify-center">
                 <SaratiLoader size={18} />
               </div>
@@ -1736,7 +1723,7 @@ function TriggerTypeConfig({
                 )}
               </>
             )}
-          </div>
+          </RetryRegion>
         </div>
       )}
 
@@ -3587,7 +3574,7 @@ function ConnectionSelectField({
   /** `account` predates the step's latest change, whose answer is on its way. */
   settling: boolean;
   error: string | null;
-  onRetry: () => void;
+  onRetry: () => Promise<unknown>;
   appSlug: string | undefined;
   appName: string;
   value: string;
@@ -3626,60 +3613,60 @@ function ConnectionSelectField({
       <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
         Account
       </label>
-      {error ? (
-        <InlineError message={error} onRetry={onRetry} />
-      ) : connections === null || account === undefined ? (
-        <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          <SaratiLoader size={14} /> Checking your accounts…
-        </div>
-      ) : (
-        <>
-          {(offered.length > 0 || value !== "") && (
-            <select
-              value={value}
-              onChange={(e) => onChange(e.target.value)}
-              aria-label="Account"
-              className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
-              style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
-              data-testid="connection-select"
-            >
-              {held && (
-                <option value={value} disabled>
-                  {held}
-                </option>
-              )}
-              {unoffered && (
-                <option value={value}>{`The ${appName} account chosen here${inactive ? " (not active)" : ""}`}</option>
-              )}
-              <option value="">Not chosen — decided when it runs</option>
-              {offered.map((c) => (
-                <option key={c.id} value={c.id} style={{ background: "var(--orchestr-surface-card)" }}>
-                  {connectionLabel(c)}
-                </option>
-              ))}
-            </select>
-          )}
-          {runAs && (
-            <p
-              className="text-[11px] m-0 mt-1.5 leading-snug"
-              style={{ color: settled?.state === "only" ? "var(--orchestr-ink-muted)" : "var(--orchestr-warning)" }}
-              data-testid="connection-run-as"
-            >
-              {runAs}
-            </p>
-          )}
-          {settled?.state === "none" && appSlug && (
-            <ConnectAppButton
-              app={appSlug}
-              appName={appName}
-              onConnected={onConnected}
-              size="sm"
-              className="w-full mt-1.5"
-              data-testid="connect-app-inline"
-            />
-          )}
-        </>
-      )}
+      <RetryRegion error={error} onRetry={onRetry}>
+        {connections === null || account === undefined ? (
+          <div className="flex items-center gap-2 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <SaratiLoader size={14} /> Checking your accounts…
+          </div>
+        ) : (
+          <>
+            {(offered.length > 0 || value !== "") && (
+              <select
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                aria-label="Account"
+                className="w-full h-8 px-2 rounded-lg text-[12px] outline-none"
+                style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
+                data-testid="connection-select"
+              >
+                {held && (
+                  <option value={value} disabled>
+                    {held}
+                  </option>
+                )}
+                {unoffered && (
+                  <option value={value}>{`The ${appName} account chosen here${inactive ? " (not active)" : ""}`}</option>
+                )}
+                <option value="">Not chosen — decided when it runs</option>
+                {offered.map((c) => (
+                  <option key={c.id} value={c.id} style={{ background: "var(--orchestr-surface-card)" }}>
+                    {connectionLabel(c)}
+                  </option>
+                ))}
+              </select>
+            )}
+            {runAs && (
+              <p
+                className="text-[11px] m-0 mt-1.5 leading-snug"
+                style={{ color: settled?.state === "only" ? "var(--orchestr-ink-muted)" : "var(--orchestr-warning)" }}
+                data-testid="connection-run-as"
+              >
+                {runAs}
+              </p>
+            )}
+            {settled?.state === "none" && appSlug && (
+              <ConnectAppButton
+                app={appSlug}
+                appName={appName}
+                onConnected={onConnected}
+                size="sm"
+                className="w-full mt-1.5"
+                data-testid="connect-app-inline"
+              />
+            )}
+          </>
+        )}
+      </RetryRegion>
       {settled?.state === "chosen" && value && <ConnectionAccountLine connectionId={value} />}
       <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {helpText ?? (
@@ -3738,7 +3725,7 @@ function AgentEditor({
   account: api.StepAccount | null | undefined;
   accountSettling: boolean;
   accountsError: string | null;
-  onAccountsRetry: () => void;
+  onAccountsRetry: () => Promise<unknown>;
   onConnected: () => void;
   upstream: UpstreamStep[];
   samples: Record<string, unknown>;
@@ -4114,23 +4101,18 @@ function CallWorkflowEditor({
 }) {
   const [callable, setCallable] = useState<CallableWorkflow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [epoch, setEpoch] = useState(0);
+  const load = useCallback(async () => {
+    try {
+      setCallable((await api.listCallableWorkflows()).workflows);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't load your workflows");
+    }
+  }, []);
   useEffect(() => {
-    let cancelled = false;
-    api
-      .listCallableWorkflows()
-      .then(({ workflows: rows }) => {
-        if (cancelled) return;
-        setCallable(rows);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Couldn't load your workflows");
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [epoch]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
+    void load();
+  }, [load]);
 
   // Every callable workflow EXCEPT this one — a workflow can't call itself.
   const options = (callable ?? []).filter((w) => w.workflow_id !== currentWorkflowId);
@@ -4144,45 +4126,38 @@ function CallWorkflowEditor({
         <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
           Workflow to run
         </label>
-        <select
-          value={value}
-          aria-label="Workflow to run"
-          onChange={(e) => onChange(e.target.value)}
-          className={FIELD_CLASS}
-          style={FIELD_STYLE}
-          disabled={callable === null}
-          data-testid="call-workflow-picker"
-        >
-          <option value="">{callable === null ? "Loading workflows…" : "Select a workflow…"}</option>
-          {!known && value !== "" && <option value={value}>{value}</option>}
-          {options.map((w) => (
-            <option key={w.workflow_id} value={w.workflow_id} style={OPTION_STYLE}>
-              {w.name}
-            </option>
-          ))}
-        </select>
-        {target?.description && (
-          <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {target.description}
-          </p>
-        )}
-        {!known && value !== "" && callable !== null && (
-          <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
-            This workflow isn&apos;t callable: its live version needs a &quot;Called by another
-            workflow&quot; trigger with a name and description, published to production.
-          </p>
-        )}
+        <RetryRegion error={error} onRetry={load}>
+          <select
+            value={value}
+            aria-label="Workflow to run"
+            onChange={(e) => onChange(e.target.value)}
+            className={FIELD_CLASS}
+            style={FIELD_STYLE}
+            disabled={callable === null}
+            data-testid="call-workflow-picker"
+          >
+            <option value="">{callable === null ? "Loading workflows…" : "Select a workflow…"}</option>
+            {!known && value !== "" && <option value={value}>{value}</option>}
+            {options.map((w) => (
+              <option key={w.workflow_id} value={w.workflow_id} style={OPTION_STYLE}>
+                {w.name}
+              </option>
+            ))}
+          </select>
+          {target?.description && (
+            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {target.description}
+            </p>
+          )}
+          {!known && value !== "" && callable !== null && (
+            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+              This workflow isn&apos;t callable: its live version needs a &quot;Called by another
+              workflow&quot; trigger with a name and description, published to production.
+            </p>
+          )}
+        </RetryRegion>
       </div>
 
-      {error && (
-        <InlineError
-          message={error}
-          onRetry={() => {
-            setError(null);
-            setEpoch((n) => n + 1);
-          }}
-        />
-      )}
       {!error && callable !== null && options.length === 0 && (
         <p className="text-[10px] m-0 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
           No workflow has declared itself callable yet. Open one, set its trigger to &quot;Called by
@@ -4430,10 +4405,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     updateIrNode(node.id, { parameters: next });
   };
 
-  const reloadAccounts = () => {
-    reloadConnections();
-    reloadRunAs();
-  };
+  const reloadAccounts = () => Promise.all([reloadConnections(), reloadRunAs()]);
 
   // A new account changes what the step runs as without writing to it; the Connect button asks that again itself.
   const handleConnected = () => reloadConnections();

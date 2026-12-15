@@ -1,8 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as templatesApi from "@/api/templates";
 import type { TemplateSummary } from "@/api/templates";
 import TemplatesSection from "@/components/TemplatesSection";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 
 vi.mock("@/api/templates", async (importOriginal) => ({
   ...(await importOriginal<typeof templatesApi>()),
@@ -31,7 +33,9 @@ const template = (slug: string, over: Partial<TemplateSummary> = {}): TemplateSu
   ...over,
 });
 
-beforeEach(() => listTemplates.mockReset());
+beforeEach(() => {
+  listTemplates.mockReset();
+});
 
 describe("TemplatesSection", () => {
   it("lists templates linking to their pages, with what each needs", async () => {
@@ -77,6 +81,36 @@ describe("TemplatesSection", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("link", { name: /Title digest/ })).toBeInTheDocument();
+  });
+
+  it("holds its Retry, reading Retrying…, while they load again, says so afresh when that fails, and hands focus to the templates once they load", async () => {
+    const again = Promise.withResolvers<{ templates: TemplateSummary[] }>();
+    const last = Promise.withResolvers<{ templates: TemplateSummary[] }>();
+    listTemplates
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<TemplatesSection />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listTemplates).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Couldn't reach the server")));
+    expect(added).toEqual(["Couldn't reach the server"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ templates: [template("digest")] }));
+    const card = screen.getByRole("link", { name: /Title digest/ });
+    expect(document.activeElement).toContainElement(card);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    await user.tab();
+    expect(card).toHaveFocus();
   });
 
   it("shows nothing when the release ships no templates", async () => {

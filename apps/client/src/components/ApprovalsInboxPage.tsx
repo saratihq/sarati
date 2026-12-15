@@ -12,6 +12,7 @@ import { useAuth } from "@/store/useAuth";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useApprovals, waitKeyOf } from "@/store/useApprovals";
 import { SaratiLoader } from "./SaratiLogo";
+import { RetryRegion } from "./ui/retry-region";
 
 const PAGE_POLL_MS = 10_000;
 
@@ -269,50 +270,36 @@ export default function ApprovalsInboxPage() {
           </div>
         )}
 
-        {error && waiting === null ? (
-          <div
-            className="rounded-xl py-12 text-center"
-            style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
-          >
-            <p className="text-[13px] m-0" style={{ color: "var(--orchestr-danger)" }}>
-              {error}
-            </p>
-            <button
-              onClick={() => fetchWaiting()}
-              className="text-[12px] mt-2 bg-transparent border-none cursor-pointer underline"
-              style={{ color: "var(--orchestr-ink)" }}
+        <RetryRegion error={waiting === null ? error : null} onRetry={fetchWaiting}>
+          {waiting === null ? (
+            <div className="flex items-center justify-center py-16">
+              <SaratiLoader size={32} />
+            </div>
+          ) : visible.length === 0 ? (
+            <div
+              className="rounded-xl py-12 text-center"
+              style={{
+                background: "var(--orchestr-surface-card)",
+                border: "1px solid var(--orchestr-line)",
+              }}
             >
-              Retry
-            </button>
-          </div>
-        ) : waiting === null ? (
-          <div className="flex items-center justify-center py-16">
-            <SaratiLoader size={32} />
-          </div>
-        ) : visible.length === 0 ? (
-          <div
-            className="rounded-xl py-12 text-center"
-            style={{
-              background: "var(--orchestr-surface-card)",
-              border: "1px solid var(--orchestr-line)",
-            }}
-          >
-            <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {waiting.length > 0 && scope === "mine" ? "None of the waiting approvals are yours." : "Nothing waiting for approval."}
-            </p>
-            <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {waiting.length > 0 && scope === "mine"
-                ? "Switch to All to see the rest of the organization's approvals."
-                : "A run's wait-for-event step lands here while it waits."}
-            </p>
-          </div>
-        ) : (
-          <ul className="list-none m-0 p-0 space-y-3">
-            {visible.map((run) => (
-              <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} />
-            ))}
-          </ul>
-        )}
+              <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+                {waiting.length > 0 && scope === "mine" ? "None of the waiting approvals are yours." : "Nothing waiting for approval."}
+              </p>
+              <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                {waiting.length > 0 && scope === "mine"
+                  ? "Switch to All to see the rest of the organization's approvals."
+                  : "A run's wait-for-event step lands here while it waits."}
+              </p>
+            </div>
+          ) : (
+            <ul className="list-none m-0 p-0 space-y-3">
+              {visible.map((run) => (
+                <WaitingRow key={waitKeyOf(run)} run={run} now={now} mine={isMine(run)} />
+              ))}
+            </ul>
+          )}
+        </RetryRegion>
       </div>
     </main>
   );

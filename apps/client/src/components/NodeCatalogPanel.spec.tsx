@@ -1,0 +1,53 @@
+import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import * as api from "@/api/client";
+import NodeCatalogPanel from "@/components/NodeCatalogPanel";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
+
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof api>()),
+  listNodeTypes: vi.fn(),
+}));
+
+const listNodeTypes = vi.mocked(api.listNodeTypes);
+const SLACK: api.NodeTypeEntry = {
+  name: "Send a Slack message",
+  type: "slack.send_channel_message",
+  category: "slack",
+  description: "Posts in a channel.",
+  auth: "oauth",
+  parameters: {},
+};
+
+describe("NodeCatalogPanel: a catalog that failed to load", () => {
+  it("holds its Retry, reading Retrying…, while it loads again, says so afresh when that fails, and hands focus to the steps once they load", async () => {
+    const again = Promise.withResolvers<{ node_types: api.NodeTypeEntry[] }>();
+    const last = Promise.withResolvers<{ node_types: api.NodeTypeEntry[] }>();
+    listNodeTypes
+      .mockRejectedValueOnce(new Error("Can't reach the Sarati server."))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<NodeCatalogPanel onAdd={vi.fn()} onClose={vi.fn()} />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listNodeTypes).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Can't reach the Sarati server.")));
+    expect(added).toEqual(["Can't reach the Sarati server."]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ node_types: [SLACK] }));
+    const step = screen.getByRole("button", { name: /Send a Slack message/ });
+    expect(document.activeElement).toContainElement(step);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    await user.tab();
+    expect(step).toHaveFocus();
+  });
+});

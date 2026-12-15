@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Circle, Rocket, X } from "lucide-react";
 import type { StepAccount } from "@/api/client";
@@ -8,6 +8,7 @@ import { getTemplate } from "@/api/templates";
 import { getEnvironmentReadiness, listEnvironments, type EnvironmentReadiness } from "@/api/environments";
 import PublishDialog from "@/components/PublishDialog";
 import { Button } from "@/components/ui/button";
+import { RetryRegion } from "@/components/ui/retry-region";
 import { appDisplayName } from "@/lib/connections";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { useStepAccounts } from "@/store/useStepAccounts";
@@ -43,18 +44,6 @@ function Item({ done, title, children }: { done: boolean; title: string; childre
   );
 }
 
-function Retry({ onRetry }: { onRetry: () => void }) {
-  return (
-    <button
-      className="bg-transparent border-none p-0 underline cursor-pointer text-[12px]"
-      style={LINK_STYLE}
-      onClick={onRetry}
-    >
-      Retry
-    </button>
-  );
-}
-
 // The apps a step on the canvas waits on you to connect, by the rule the canvas's own Connect banner uses.
 function appsToConnect(steps: Record<string, StepAccount | null>, appStepIds: ReadonlySet<string>): string[] {
   const apps = Object.values(steps).flatMap((step) =>
@@ -75,13 +64,7 @@ function YourAccounts() {
   const done = !pending && error === null && connect.length === 0 && otherwise.length === 0;
 
   let body: React.ReactNode;
-  if (error !== null) {
-    body = (
-      <>
-        Couldn&apos;t check your accounts. <Retry onRetry={reload} />
-      </>
-    );
-  } else if (pending) {
+  if (pending) {
     body = "Checking your accounts…";
   } else if (done) {
     body = "Your accounts cover every step. Use Run to try it once.";
@@ -98,7 +81,9 @@ function YourAccounts() {
   }
   return (
     <Item done={done} title="Try it with your accounts">
-      {body}
+      <RetryRegion error={error === null ? null : "Couldn't check your accounts."} onRetry={reload}>
+        {body}
+      </RetryRegion>
     </Item>
   );
 }
@@ -123,7 +108,6 @@ export default function SetupChecklist({
 }) {
   const [title, setTitle] = useState<string | null>(null);
   const [readiness, setReadiness] = useState<Readiness>({ answer: null, error: null });
-  const [attempt, setAttempt] = useState(0);
   // The version Publish releases is the one Production was judged on, captured when the person clicked.
   const [publishing, setPublishing] = useState<EnvironmentReadiness | null>(null);
   const dirty = useWorkflow((s) => s.dirty);
@@ -145,33 +129,33 @@ export default function SetupChecklist({
     };
   }, [slug]);
 
+  const asked = useRef(0);
+  const check = useCallback(async () => {
+    const ask = ++asked.current;
+    try {
+      const { environments } = await listEnvironments();
+      const production = environments.find((env) => env.is_prod);
+      if (!production) throw new Error("This workspace has no production environment.");
+      const answer = await getEnvironmentReadiness(workflowId, production.id);
+      if (ask === asked.current) setReadiness({ answer, error: null });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Couldn't check Production.";
+      if (ask === asked.current) setReadiness((prev) => ({ ...prev, error: message }));
+    }
+  }, [workflowId]);
+
   // Asked again whenever the saved head moves, so Production is always judged on the version Publish would release.
   useEffect(() => {
-    let live = true;
-    listEnvironments()
-      .then(({ environments }) => {
-        const production = environments.find((env) => env.is_prod);
-        if (!production) throw new Error("This workspace has no production environment.");
-        return getEnvironmentReadiness(workflowId, production.id);
-      })
-      .then((answer) => {
-        if (live) setReadiness({ answer, error: null });
-      })
-      .catch((e: unknown) => {
-        const message = e instanceof Error ? e.message : "Couldn't check Production.";
-        if (live) setReadiness((prev) => ({ ...prev, error: message }));
-      });
-    return () => {
-      live = false;
-    };
-  }, [workflowId, head, attempt]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- check() sets state only once it answers
+    void check();
+  }, [check, head]);
 
   // Accounts are assigned on another page, so coming back re-asks.
   useEffect(() => {
-    const recheck = () => setAttempt((n) => n + 1);
+    const recheck = () => void check();
     window.addEventListener("focus", recheck);
     return () => window.removeEventListener("focus", recheck);
-  }, []);
+  }, [check]);
 
   const answer = readiness.answer;
   const current = answer !== null && answer.version_id === head;
@@ -184,19 +168,7 @@ export default function SetupChecklist({
 
   let production: React.ReactNode;
   if (!answer) {
-    production = readiness.error ? (
-      <>
-        {readiness.error}{" "}
-        <Retry
-          onRetry={() => {
-            setReadiness((prev) => ({ ...prev, error: null }));
-            setAttempt((n) => n + 1);
-          }}
-        />
-      </>
-    ) : (
-      "Checking Production…"
-    );
+    production = "Checking Production…";
   } else if (answer.refusal) {
     production = (
       <>
@@ -234,7 +206,9 @@ export default function SetupChecklist({
         <YourAccounts />
 
         <Item done={productionReady} title="Production's accounts">
-          {production}
+          <RetryRegion error={answer ? null : readiness.error} onRetry={check}>
+            {production}
+          </RetryRegion>
         </Item>
 
         <Item done={isLive} title="Publish">

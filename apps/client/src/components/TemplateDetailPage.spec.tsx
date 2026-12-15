@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import type { TemplateDetail } from "@/api/templates";
 import TemplateDetailPage from "@/components/TemplateDetailPage";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -110,6 +113,43 @@ describe("TemplateDetailPage", () => {
     expect(await screen.findByRole("heading", { name: "Template not found" })).toBeInTheDocument();
   });
 
+  it("holds its Retry, reading Retrying…, while it loads again, says so afresh when that fails, and hands focus to the template once it loads", async () => {
+    const again = Promise.withResolvers<TemplateDetail>();
+    const last = Promise.withResolvers<TemplateDetail>();
+    getTemplate
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<TemplateDetailPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(getTemplate).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Couldn't reach the server")));
+    expect(added).toEqual(["Couldn't reach the server"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve(detail()));
+    expect(screen.getByRole("heading", { name: "Daily digest" })).toHaveFocus();
+  });
+
+  it("hands focus to its not-found heading when a Retry finds the release has no such template", async () => {
+    getTemplate.mockRejectedValueOnce(new Error("Couldn't reach the server")).mockRejectedValueOnce(new ApiError("Template 'digest' not found", 404));
+    const user = userEvent.setup();
+    render(<TemplateDetailPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("heading", { name: "Template not found" })).toHaveFocus();
+  });
+
   it("says a failed load failed and retries it", async () => {
     getTemplate.mockRejectedValueOnce(new Error("Couldn't reach the server")).mockResolvedValue(detail());
     render(<TemplateDetailPage />);
@@ -117,5 +157,26 @@ describe("TemplateDetailPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: "Daily digest" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["answers", (early: PromiseWithResolvers<TemplateDetail>) => early.resolve(detail({ title: "Stale digest" }))],
+    ["fails", (early: PromiseWithResolvers<TemplateDetail>) => early.reject(new Error("Couldn't reach the server"))],
+  ])("keeps the template its latest ask loaded when an earlier ask, as development mounts it twice, %s after it", async (_case, settleEarly) => {
+    const early = Promise.withResolvers<TemplateDetail>();
+    const latest = Promise.withResolvers<TemplateDetail>();
+    getTemplate.mockReturnValueOnce(early.promise).mockReturnValueOnce(latest.promise);
+    render(
+      <StrictMode>
+        <TemplateDetailPage />
+      </StrictMode>,
+    );
+    expect(getTemplate).toHaveBeenCalledTimes(2);
+
+    await act(async () => latest.resolve(detail()));
+    await act(async () => settleEarly(early));
+
+    expect(screen.getByRole("heading", { name: "Daily digest" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

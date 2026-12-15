@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { guardHeldEnter } from "@/lib/heldEnter";
 import { holdEnter } from "@/lib/heldEnter.testing";
@@ -21,6 +21,187 @@ describe("ConfirmDialog: its confirm", () => {
     ["guarded by a typed name", { nameEcho: "Acme" }],
   ])("is solid danger when %s", (_case, props) => {
     expect(confirmOf(props)).toHaveAttribute("data-variant", "destructiveSolid");
+  });
+});
+
+describe("ConfirmDialog: wide, for what it shows at length", () => {
+  const wide = () =>
+    render(
+      <>
+        <button type="button">Behind</button>
+        <ConfirmDialog
+          open
+          wide="Changes"
+          lead={{ icon: <svg data-testid="mark" />, tone: "success" }}
+          title="Publish v3"
+          message="What changes."
+          confirmLabel="Publish v3"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        >
+          <ul aria-label="Steps" />
+        </ConfirmDialog>
+      </>,
+    );
+
+  it("is wider, and scrolls what it shows as a region of that name between a fixed heading and buttons, its mark kept whole", () => {
+    wide();
+    const dialog = screen.getByRole("dialog", { name: "Publish v3" });
+    const changes = within(dialog).getByRole("region", { name: "Changes" });
+
+    expect(dialog).toHaveClass("max-w-[560px]", "max-h-[85vh]");
+    expect(changes).toHaveClass("overflow-y-auto", "min-h-0");
+    expect(changes).toContainElement(screen.getByRole("list", { name: "Steps" }));
+    expect(within(dialog).getByRole("button", { name: "Publish v3" }).closest(".overflow-y-auto")).toBeNull();
+    expect(screen.getByTestId("mark").parentElement).toHaveClass("w-9", "h-9", "shrink-0");
+  });
+
+  it("lands on its confirm, and Tab and Shift+Tab reach what it shows, so the keyboard can scroll it", async () => {
+    const user = userEvent.setup();
+    wide();
+    const dialog = screen.getByRole("dialog", { name: "Publish v3" });
+    const changes = within(dialog).getByRole("region", { name: "Changes" });
+    const publish = within(dialog).getByRole("button", { name: "Publish v3" });
+    expect(publish).toHaveFocus();
+
+    await user.tab();
+    expect(changes).toHaveFocus();
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(changes).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(publish).toHaveFocus();
+  });
+
+  it("stays narrow otherwise, with no region of its own", () => {
+    render(
+      <ConfirmDialog open title="Go ahead?" message="It happens." onConfirm={vi.fn()} onCancel={vi.fn()}>
+        <ul aria-label="Steps" />
+      </ConfirmDialog>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Go ahead?" });
+    expect(dialog).toHaveClass("max-w-[400px]");
+    expect(within(dialog).queryByRole("region")).not.toBeInTheDocument();
+  });
+});
+
+function OpensFromSection({ children }: { children: (close: () => void) => React.ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section aria-label="Danger">
+      <button type="button" onClick={() => setOpen(true)}>
+        Delete
+      </button>
+      {open && children(() => setOpen(false))}
+    </section>
+  );
+}
+
+function FieldOfItsOwn({ close }: { close: () => void }) {
+  const [password, setPassword] = useState("");
+  return (
+    <ConfirmDialog open title="Confirm it's you" message="Why." confirmLabel="Confirm" confirmDisabled={!password} onConfirm={close} onCancel={close}>
+      <input aria-label="Password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+    </ConfirmDialog>
+  );
+}
+
+describe("ConfirmDialog, under StrictMode as in development: opened by keyboard, focus lands where it does in production", () => {
+  it("on its typed-name field, which takes what is typed, and goes back to what opened it on Escape", async () => {
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <OpensFromSection>
+          {(close) => <ConfirmDialog open title="Delete Acme?" message="It goes." nameEcho="Acme" confirmLabel="Delete" onConfirm={close} onCancel={close} />}
+        </OpensFromSection>
+      </StrictMode>,
+    );
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    const field = screen.getByPlaceholderText("Acme");
+    expect(field).toHaveFocus();
+    await user.keyboard("Acme");
+    expect(field).toHaveValue("Acme");
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Delete" })).toHaveFocus();
+  });
+
+  it("on a field of its own that took it, while its confirm is held off", async () => {
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <OpensFromSection>{(close) => <FieldOfItsOwn close={close} />}</OpensFromSection>
+      </StrictMode>,
+    );
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(screen.getByLabelText("Password")).toHaveFocus();
+    await user.keyboard("hunter2");
+    expect(screen.getByLabelText("Password")).toHaveValue("hunter2");
+  });
+
+  it("on its confirm when nothing inside took it", async () => {
+    const user = userEvent.setup();
+    render(
+      <StrictMode>
+        <OpensFromSection>
+          {(close) => <ConfirmDialog open title="Go ahead?" message="It happens." confirmLabel="Go" onConfirm={close} onCancel={close} />}
+        </OpensFromSection>
+      </StrictMode>,
+    );
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByRole("dialog", { name: "Go ahead?" })).getByRole("button", { name: "Go" })).toHaveFocus();
+  });
+});
+
+describe("ConfirmDialog, opened by a pointer: a control focus lands on is ringed, so Enter never presses something unmarked", () => {
+  const focusSpy = () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    onTestFinished(() => focus.mockRestore());
+    return (el: HTMLElement) => focus.mock.calls[focus.mock.contexts.lastIndexOf(el)];
+  };
+
+  it("on its confirm", async () => {
+    const user = userEvent.setup();
+    render(
+      <OpensFromSection>
+        {(close) => <ConfirmDialog open title="Publish v2" message="It goes live." confirmLabel="Publish v2" onConfirm={close} onCancel={close} />}
+      </OpensFromSection>,
+    );
+    const focusedWith = focusSpy();
+
+    await user.click(screen.getByRole("button", { name: "Delete" }));
+    const publish = within(screen.getByRole("dialog", { name: "Publish v2" })).getByRole("button", { name: "Publish v2" });
+    expect(publish).toHaveFocus();
+    expect(focusedWith(publish)).toEqual([{ focusVisible: true }]);
+  });
+
+  it("on its confirm once it stops holding it off, the dialog itself left unringed until then", async () => {
+    function Loads() {
+      const [ready, setReady] = useState(false);
+      return (
+        <ConfirmDialog open title="Confirm it's you" message="Why." confirmLabel="Confirm" confirmDisabled={!ready} onConfirm={vi.fn()} onCancel={vi.fn()}>
+          <button type="button" onClick={() => setReady(true)}>
+            Loaded
+          </button>
+        </ConfirmDialog>
+      );
+    }
+    const focusedWith = focusSpy();
+    render(<Loads />);
+    const dialog = screen.getByRole("dialog", { name: "Confirm it's you" });
+    expect(dialog).toHaveFocus();
+    expect(focusedWith(dialog)?.[0]).toBeUndefined();
+
+    act(() => within(dialog).getByRole("button", { name: "Loaded" }).click());
+    const confirm = within(dialog).getByRole("button", { name: "Confirm" });
+    expect(confirm).toHaveFocus();
+    expect(focusedWith(confirm)).toEqual([{ focusVisible: true }]);
   });
 });
 

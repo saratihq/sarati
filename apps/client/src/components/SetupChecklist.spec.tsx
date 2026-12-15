@@ -1,10 +1,12 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as envApi from "@/api/environments";
 import type { EnvironmentReadiness } from "@/api/environments";
 import * as templatesApi from "@/api/templates";
 import type { OrgSummary, StepAccount } from "@/api/client";
 import SetupChecklist from "@/components/SetupChecklist";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -56,6 +58,7 @@ const publish = () => screen.getByRole("button", { name: "Publish" });
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(envApi.getEnvironmentReadiness).mockReset();
   accounts = { steps: {}, error: null, pending: false };
   asRole("owner");
   useWorkflow.setState({
@@ -159,6 +162,77 @@ describe("SetupChecklist — Production's accounts and Publish", () => {
     expect(await screen.findByText("Production has an account for every app it runs.")).toBeInTheDocument();
   });
 
+  it("holds its Retry, reading Retrying…, while Production is checked again, says so afresh when that fails, and hands focus to what it found", async () => {
+    const again = Promise.withResolvers<EnvironmentReadiness>();
+    const last = Promise.withResolvers<EnvironmentReadiness>();
+    vi.mocked(envApi.getEnvironmentReadiness)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    checklist();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await act(async () => again.reject(new Error("Couldn't reach the server")));
+    expect(added).toEqual(["Couldn't reach the server"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve(readiness(1, null)));
+    expect(document.activeElement).toContainElement(screen.getByText("Production has an account for every app it runs."));
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("hands focus to what it found when coming back checks Production again while its Retry holds focus", async () => {
+    vi.mocked(envApi.getEnvironmentReadiness)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockResolvedValue(readiness(1, null));
+    checklist();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+
+    fireEvent.focus(window);
+    const found = await screen.findByText("Production has an account for every app it runs.");
+    expect(document.activeElement).toContainElement(found);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
+
+  const checkTwice = async () => {
+    const early = Promise.withResolvers<EnvironmentReadiness>();
+    const latest = Promise.withResolvers<EnvironmentReadiness>();
+    vi.mocked(envApi.getEnvironmentReadiness).mockReturnValueOnce(early.promise).mockReturnValueOnce(latest.promise);
+    checklist();
+    await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(1));
+    act(() => useWorkflow.setState({ baseVersionId: "v2" }));
+    await waitFor(() => expect(envApi.getEnvironmentReadiness).toHaveBeenCalledTimes(2));
+    return { early, latest };
+  };
+
+  it("judges Production on the head it saved last when the check of an earlier one answers after it", async () => {
+    const { early, latest } = await checkTwice();
+
+    await act(async () => latest.resolve(readiness(2, null)));
+    await act(async () => early.resolve(readiness(1, null)));
+
+    expect(screen.getByText("Production has an account for every app it runs.")).toBeInTheDocument();
+    expect(publish()).toBeEnabled();
+  });
+
+  it("says nothing failed when the check of an earlier head fails while the latest is still on its way", async () => {
+    const { early, latest } = await checkTwice();
+
+    await act(async () => early.reject(new Error("Couldn't reach the server")));
+    expect(screen.getByText("Checking Production…")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    await act(async () => latest.resolve(readiness(2, null)));
+
+    expect(publish()).toBeEnabled();
+  });
+
   it("keeps the last answer when a later check fails", async () => {
     vi.mocked(envApi.getEnvironmentReadiness)
       .mockResolvedValueOnce(readiness(1, null))
@@ -190,6 +264,29 @@ describe("SetupChecklist — your accounts for a test run", () => {
 
     fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
     expect(reload).toHaveBeenCalled();
+  });
+
+  it("holds its Retry, reading Retrying…, while your accounts are checked again, and hands focus to what it found", async () => {
+    const held = Promise.withResolvers<void>();
+    reload.mockReturnValueOnce(held.promise);
+    accounts = { steps: {}, error: "Couldn't check the accounts", pending: false };
+    const user = userEvent.setup();
+    const { rerender } = checklist();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't check your accounts.");
+    act(() => retry.focus());
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(reload).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      accounts = { steps: { post: step("post", "slack", "only", null) }, error: null, pending: false };
+      rerender(<SetupChecklist workflowId="wf-1" slug="daily-digest" onDismiss={vi.fn()} />);
+      held.resolve();
+    });
+
+    expect(document.activeElement).toContainElement(screen.getByText("Your accounts cover every step. Use Run to try it once."));
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
   });
 
   it("names an app step's missing account to connect, and says what else a step needs in its own words", async () => {

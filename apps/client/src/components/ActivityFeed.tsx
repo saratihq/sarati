@@ -20,6 +20,7 @@ import { listEnvironments, removeEnvPointer } from "@/api/environments";
 import type { EnvironmentSummary } from "@/api/environments";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { RetryRegion } from "@/components/ui/retry-region";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { branchHasNothingNew } from "@/lib/branchChanges";
@@ -126,6 +127,8 @@ interface ConfirmOptions {
   confirmLabel?: string;
   /** Solid-danger confirm CTA (pointer removals). */
   destructive?: boolean;
+  /** Where focus goes on close, when the control that opened it is gone. */
+  returnFocusTo?: () => HTMLElement | null | undefined;
 }
 
 // One reviewer verdict line — who approved / requested changes, plus their note.
@@ -692,31 +695,34 @@ export default function ActivityFeed({
     version: WorkflowVersionSummary;
   } | null>(null);
   const promoteMenuRef = useRef<HTMLDivElement>(null);
+  const promoteMenus = useRef(new Map<string, HTMLButtonElement>());
 
   // The environments of the workflow's own workspace, not the active one; kept across refetches so a failure never blanks it.
   const [environments, setEnvironments] = useState<EnvironmentSummary[] | null>(null);
   const [orgless, setOrgless] = useState(false);
   const [envsFailed, setEnvsFailed] = useState(false);
-  const [envsRetry, setEnvsRetry] = useState(0);
+  const envsAsked = useRef(0);
+
+  const loadEnvironments = useCallback(async () => {
+    const asked = ++envsAsked.current;
+    try {
+      const wf = await api.getWorkflow(workflowId);
+      const res = await listEnvironments(wf.org_id);
+      if (asked !== envsAsked.current) return;
+      setOrgless(!wf.org_id);
+      setEnvironments(res.environments);
+      setEnvsFailed(false);
+    } catch {
+      if (asked === envsAsked.current) setEnvsFailed(true);
+    }
+  }, [workflowId]);
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .getWorkflow(workflowId)
-      .then(async (wf) => {
-        const res = await listEnvironments(wf.org_id);
-        if (cancelled) return;
-        setOrgless(!wf.org_id);
-        setEnvironments(res.environments);
-        setEnvsFailed(false);
-      })
-      .catch(() => {
-        if (!cancelled) setEnvsFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workflowId, refreshKey, envsRetry]);
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- its state is set only once the fetch answers
+    void loadEnvironments();
+  }, [loadEnvironments, refreshKey]);
+
+  const envsError = environments === null && envsFailed ? "Couldn't load environments, so there's nothing to promote to yet." : null;
 
   // Menu order: prod first, then the rest as the service lists them.
   const sortedEnvs = useMemo(
@@ -768,6 +774,7 @@ export default function ActivityFeed({
           ? "The workflow goes dark — no live version; prod triggers stop until you promote again."
           : `${env.name} triggers will skip until you promote another version.`,
         confirmLabel: `Remove from ${env.name}`,
+        returnFocusTo: () => promoteMenus.current.get(v.id),
         destructive: true,
       },
       () => void doRemove(),
@@ -1216,6 +1223,10 @@ export default function ActivityFeed({
           {canMovePointers && (
           <div className="relative" ref={promoteMenuId === v.id ? promoteMenuRef : undefined}>
             <Button
+              ref={(menu) => {
+                if (menu) promoteMenus.current.set(v.id, menu);
+                else promoteMenus.current.delete(v.id);
+              }}
               variant="ghost"
               size="xs"
               onClick={() => setPromoteMenuId(promoteMenuId === v.id ? null : v.id)}
@@ -1235,36 +1246,19 @@ export default function ActivityFeed({
                   boxShadow: "0 8px 32px rgba(0,0,0,0.45)",
                 }}
               >
-                {sortedEnvs !== null ? (
-                  sortedEnvs.length > 0 ? (
+                <RetryRegion error={envsError} onRetry={loadEnvironments} className={envsError ? "mx-2" : undefined}>
+                  {sortedEnvs === null ? (
+                    <div className="px-3 py-1.5 text-[12px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                      Loading environments…
+                    </div>
+                  ) : sortedEnvs.length > 0 ? (
                     sortedEnvs.map((env) => renderPromoteEntry(v, env))
                   ) : (
                     <div className="px-3 py-1.5 text-[12px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                       This workspace has no environments yet.
                     </div>
-                  )
-                ) : envsFailed ? (
-                  <div className="px-3 py-1.5 flex items-start gap-2">
-                    <span className="text-[12px] flex-1" style={{ color: "var(--orchestr-danger)" }}>
-                      {"Couldn't load environments, so there's nothing to promote to yet."}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEnvsFailed(false);
-                        setEnvsRetry((k) => k + 1);
-                      }}
-                      className="text-[12px] underline bg-transparent border-none p-0 cursor-pointer"
-                      style={{ color: "var(--orchestr-ink)" }}
-                    >
-                      Retry
-                    </button>
-                  </div>
-                ) : (
-                  <div className="px-3 py-1.5 text-[12px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                    Loading environments…
-                  </div>
-                )}
+                  )}
+                </RetryRegion>
                 <div className="px-3 pt-2 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
                   <Link
                     href="/integrations?picker=0"
@@ -1313,6 +1307,7 @@ export default function ActivityFeed({
         consequence={confirm?.consequence}
         destructive={confirm?.destructive}
         confirmLabel={confirm?.confirmLabel ?? "Confirm"}
+        returnFocusTo={confirm?.returnFocusTo}
         onConfirm={() => {
           setConfirm(null);
           confirmCallbackRef.current?.();
@@ -1511,10 +1506,11 @@ export default function ActivityFeed({
           }}
           onNotFound={() => {
             setPendingPromote(null);
-            setEnvsRetry((k) => k + 1);
+            void loadEnvironments();
             onChanged();
           }}
           byName={orgless}
+          returnFocusTo={() => promoteMenus.current.get(pendingPromote.version.id)}
         />
       )}
     </div>

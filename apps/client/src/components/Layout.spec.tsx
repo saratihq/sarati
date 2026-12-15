@@ -1,5 +1,5 @@
 import { Fragment, StrictMode } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -26,17 +26,16 @@ beforeEach(() => {
 
 const openFromMenu = {
   "by keyboard": async (user: UserEvent, menu: HTMLElement) => {
-    menu.focus();
+    act(() => menu.focus());
     await user.keyboard("{Enter}");
-    await screen.findByRole("button", { name: /Personal/ });
-    await user.tab();
-    await user.tab();
-    expect(screen.getByRole("button", { name: "Create organization" })).toHaveFocus();
+    expect(await screen.findByRole("menuitemradio", { name: /Personal/ })).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Create organization" })).toHaveFocus();
     await user.keyboard("{Enter}");
   },
   "by pointer": async (user: UserEvent, menu: HTMLElement) => {
     await user.click(menu);
-    await user.click(await screen.findByRole("button", { name: "Create organization" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Create organization" }));
   },
 };
 
@@ -76,4 +75,110 @@ describe.each([
       expect(menu).toHaveFocus();
     },
   );
+});
+
+describe("Layout: the account menu", () => {
+  const openByKeyboard = async (user: UserEvent) => {
+    render(
+      <Layout>
+        <a href="/elsewhere">Page link</a>
+      </Layout>,
+    );
+    const trigger = screen.getByRole("button", { name: "User menu" });
+    act(() => trigger.focus());
+    await user.keyboard("{Enter}");
+    return { trigger, menu: await screen.findByRole("menu", { name: "User menu" }) };
+  };
+
+  it("says it opens a menu, and which choices it holds, the workspace you work in checked", async () => {
+    const user = userEvent.setup();
+    const { trigger, menu } = await openByKeyboard(user);
+
+    expect(trigger).toHaveAttribute("aria-haspopup", "menu");
+    expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Create organization", "Settings", "Log out"]);
+    expect(within(menu).getByRole("menuitemradio", { name: /Personal/ })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("opened by keyboard, puts focus on its first choice and moves through them with the arrows, End and Home", async () => {
+    const user = userEvent.setup();
+    await openByKeyboard(user);
+    const personal = await screen.findByRole("menuitemradio", { name: /Personal/ });
+
+    expect(personal).toHaveFocus();
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("menuitem", { name: "Log out" })).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(personal).toHaveFocus();
+  });
+
+  const withOrganizations = () => {
+    const org = (id: string, label: string): api.OrgSummary => ({ id, name: label, is_personal: false, role: "owner" });
+    vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [PERSONAL, org("o-acme", "Acme"), org("o-apex", "Apex")] } as Awaited<
+      ReturnType<typeof api.listOrgs>
+    >);
+  };
+
+  it.each([
+    ["ap", "Apex"],
+    ["ac", "Acme"],
+  ])("names each organization by its name alone, so typing %s moves to %s", async (typed, name) => {
+    withOrganizations();
+    const user = userEvent.setup();
+    const { menu } = await openByKeyboard(user);
+    const target = await within(menu).findByRole("menuitemradio", { name });
+
+    expect(within(menu).getAllByRole("menuitemradio").map((item) => item.getAttribute("aria-checked"))).toEqual(["true", "false", "false"]);
+    expect(within(menu).getByRole("menuitemradio", { name: "Personal" })).toHaveFocus();
+    await user.keyboard(typed);
+    expect(target).toHaveFocus();
+  });
+
+  it.each([
+    ["Enter", (user: UserEvent) => user.keyboard("{Enter}")],
+    ["a click", (user: UserEvent) => user.click(screen.getByRole("menuitemradio", { name: "Personal" }))],
+  ])("stays in the workspace you work in, never reloading, when %s chooses it again", async (_how, choose) => {
+    withOrganizations();
+    const switchOrg = vi.spyOn(useOrgs.getState(), "switchOrg").mockImplementation(() => {});
+    const user = userEvent.setup();
+    const { trigger, menu } = await openByKeyboard(user);
+    expect(await within(menu).findByRole("menuitemradio", { name: "Acme" })).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitemradio", { name: "Personal" })).toHaveFocus();
+
+    await choose(user);
+    await vi.waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    expect(switchOrg).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(trigger).toHaveFocus());
+  });
+
+  it("switches to the organization you choose", async () => {
+    withOrganizations();
+    const switchOrg = vi.spyOn(useOrgs.getState(), "switchOrg").mockImplementation(() => {});
+    const user = userEvent.setup();
+    const { menu } = await openByKeyboard(user);
+    const acme = await within(menu).findByRole("menuitemradio", { name: "Acme" });
+
+    await user.keyboard("{ArrowDown}");
+    expect(acme).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(switchOrg).toHaveBeenCalledExactlyOnceWith("o-acme");
+  });
+
+  it.each([
+    ["Escape", "{Escape}"],
+    ["Tab", "{Tab}"],
+    ["Shift+Tab", "{Shift>}{Tab}{/Shift}"],
+  ])("closes on %s from any choice, handing focus back to the User menu", async (_key, keys) => {
+    const user = userEvent.setup();
+    const { trigger } = await openByKeyboard(user);
+    await user.keyboard("{ArrowDown}{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
+
+    await user.keyboard(keys);
+    await vi.waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    await vi.waitFor(() => expect(trigger).toHaveFocus());
+    expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
 });

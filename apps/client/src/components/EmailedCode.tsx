@@ -306,7 +306,16 @@ export function ResendControls({
         {resendsLeft === 0 ? (
           <p className="m-0">{lastCode}</p>
         ) : canResend ? (
-          <Button type="button" variant="link" size="sm" className="text-xs" disabled={busy} onClick={onResend}>
+          <Button
+            type="button"
+            variant="link"
+            size="sm"
+            className="text-xs"
+            disabled={busy}
+            focusableWhenDisabled
+            pending={sending}
+            onClick={onResend}
+          >
             {sending ? "Sending a new code..." : "Resend code"}
           </Button>
         ) : (
@@ -317,7 +326,7 @@ export function ResendControls({
             New code sent. The one before it no longer works.
           </p>
         )}
-        <Button type="button" variant="ghost" size="sm" className="mt-1" disabled={busy} onClick={onBack}>
+        <Button type="button" variant="ghost" size="sm" className="mt-1" disabled={busy} focusableWhenDisabled onClick={onBack}>
           {backLabel}
         </Button>
       </div>

@@ -1,13 +1,16 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import { RetryLink } from "@/components/ui/retry-link";
+import { useKeepFocus } from "@/lib/useKeepFocus";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 const useLoaded = create<{ ready: boolean }>(() => ({ ready: false }));
 const loadFromElsewhere = () => useLoaded.setState({ ready: true });
+// Set from a timer, outside any input or store, as a fetch's answer is: React renders it as it would in the browser.
+const later = { hide: () => {}, arrive: () => {} };
 const failures: unknown[] = [];
 const pressed = vi.fn();
 
@@ -70,6 +73,37 @@ function AfterAwait() {
         Delete
       </button>
     </div>
+  );
+}
+
+function Page({ children }: { children: ReactNode }) {
+  const page = useRef<HTMLElement>(null);
+  const [shown, setShown] = useState(true);
+  useEffect(() => {
+    later.hide = () => setShown(false);
+  }, []);
+  useKeepFocus(page);
+  return (
+    <main ref={page} aria-label="Page">
+      {shown && children}
+    </main>
+  );
+}
+
+function Fetched({ ask }: { ask: () => Promise<boolean> }) {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    later.arrive = () => setReady(true);
+  }, []);
+  const list = useRef<HTMLDivElement>(null);
+  const { retrying, run } = useRetryHandBack(ready, () => list.current);
+  return (
+    <>
+      {!ready && <RetryLink retrying={retrying} onRetry={() => void run(async () => setReady(await ask()))} className="" />}
+      <div ref={list} data-testid="list">
+        <button type="button">Revoke</button>
+      </div>
+    </>
   );
 }
 
@@ -230,5 +264,60 @@ describe("useRetryHandBack", () => {
 
     expect(await screen.findByRole("button", { name: "Retry" })).toHaveFocus();
     expect(failures).toEqual([down]);
+  });
+
+  it("leaves a Retry that failed, taken away from elsewhere while it holds focus, to what keeps the page's focus", async () => {
+    const { ask, answer } = asked();
+    const user = userEvent.setup();
+    render(
+      <Page>
+        <Section ask={ask} />
+      </Page>,
+    );
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    await answer(false);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    act(() => loadFromElsewhere());
+
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("main", { name: "Page" })).toHaveFocus());
+  });
+
+  it("hands focus to its place, never to the page around it, when what Retry loads arrives from elsewhere while it runs", async () => {
+    const answer = Promise.withResolvers<boolean>();
+    const user = userEvent.setup();
+    render(
+      <Page>
+        <Fetched ask={() => answer.promise} />
+      </Page>,
+    );
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    setTimeout(later.arrive);
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument());
+    setTimeout(() => answer.resolve(true));
+
+    await waitFor(() => expect(list()).toHaveFocus());
+  });
+
+  it("leaves a Retry still loading to what keeps the page's focus when it goes along with all it is in", async () => {
+    const user = userEvent.setup();
+    render(
+      <Page>
+        <Fetched ask={() => new Promise<boolean>(() => {})} />
+      </Page>,
+    );
+
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    setTimeout(later.hide);
+
+    await waitFor(() => expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole("main", { name: "Page" })).toHaveFocus());
   });
 });
