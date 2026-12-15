@@ -1,5 +1,6 @@
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
+import { now } from '../database/ids';
 import type { Sql } from '../database/sql-port';
 import { mailboxOf } from '../mail/recipient';
 import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from '../orgs/leave-rules';
@@ -26,6 +27,7 @@ export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'user_totp', column: 'user_id', held: byUser('user_totp') },
   { table: 'user_backup_codes', column: 'user_id', held: byUser('user_backup_codes') },
   { table: 'email_challenges', column: 'user_id', held: byUser('email_challenges') },
+  { table: 'held_addresses', column: 'user_id', held: byUser('held_addresses') },
   { table: 'oidc_login_states', column: 'user_id', held: byUser('oidc_login_states') },
   { table: 'oauth_states', column: 'user_id', held: byUser('oauth_states') },
   { table: 'api_keys', column: 'user_id', held: byUser('api_keys') },
@@ -282,15 +284,16 @@ export async function judgeDeletion(sql: Sql, userId: string, lock: boolean): Pr
 export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPlan> {
   const plan = await judgeDeletion(sql, userId, true);
   if (plan.blockers.length > 0) return plan;
+  const markedAt = now();
   for (const left of plan.leaves) {
     await sql(
       `WITH gone AS (DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING role)
        INSERT INTO domain_events (id, org_id, actor_user_id, actor_type, type, subject_type, subject_id, payload, created_at)
        SELECT gen_random_uuid(), $1, $2, 'user', 'org.member_left', 'org_member', $2,
-              json_build_object('role', gone.role, 'reason', 'account_deleted'), now()
+              json_build_object('role', gone.role, 'reason', 'account_deleted'), $3::timestamptz
          FROM gone
        RETURNING id`,
-      [left.org_id, userId],
+      [left.org_id, userId, markedAt],
     );
   }
   // Only at the mailbox it holds does it delete codes; elsewhere its own are spent, not deleted, and no one else's is touched, so those budgets still count them (row 31).
@@ -307,10 +310,10 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
                      WHERE c.user_id = $1 AND c.mailbox IS DISTINCT FROM canonical_email($3)),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
-     UPDATE users SET deleted_at = now(), name = $2, email_held_at_mark = email_verified, email_verified = false,
+     UPDATE users SET deleted_at = $4, name = $2, email_held_at_mark = email_verified, email_verified = false,
             hashed_password = NULL, password_checked_at = NULL, created_at = NULL, updated_at = now()
       WHERE id = $1 RETURNING id`,
-    [userId, DELETED_USER_NAME, await heldMailbox(sql, userId)],
+    [userId, DELETED_USER_NAME, await heldMailbox(sql, userId), markedAt],
   );
   return plan;
 }

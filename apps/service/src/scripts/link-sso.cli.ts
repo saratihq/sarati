@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { Client } from 'pg';
 
+import { recordLeaving } from '../accounts/held-addresses';
 import { revokeSessions } from '../auth/sessions/session-rows';
 import {
   isClerkUserId,
@@ -158,16 +159,18 @@ async function linkOne(
 
 // Left with no password, the account can no longer sign in by its address, so it gives the address up.
 async function moveOff(db: Client, issuer: string, subject: string, userId: string): Promise<void> {
-  const { rows } = await db.query<{ email: string; hashed_password: string | null }>(
-    'SELECT email, hashed_password FROM users WHERE id = $1 FOR NO KEY UPDATE',
+  const { rows } = await db.query<{ email: string; email_verified: boolean; hashed_password: string | null }>(
+    'SELECT email, email_verified, hashed_password FROM users WHERE id = $1 FOR NO KEY UPDATE',
     [userId],
   );
   const holder = rows[0]!;
   await db.query('DELETE FROM user_identities WHERE issuer = $1 AND subject = $2', [issuer, subject]);
   const ended = await revokeSessions(sqlOverClient(db), userId, 'provider_disconnected', null, issuer);
   const releases = holder.hashed_password === null;
-  if (releases)
+  if (releases) {
     await db.query('UPDATE users SET email_verified = false, updated_at = now() WHERE id = $1', [userId]);
+    await recordLeaving(sqlOverClient(db), userId, { email: holder.email, confirmed: holder.email_verified });
+  }
   process.stdout.write(
     `Moved ${subject} at ${issuer} from ${holder.email} (${userId}), which keeps what it holds but no longer signs in through single sign-on${releases ? ' and gives up its address' : ''}: ${ended} session(s) it signed in through single sign-on ended.\n`,
   );

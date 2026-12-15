@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { recordLeaving } from '../../accounts/held-addresses';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
@@ -12,6 +13,7 @@ import { UserEntity } from '../../database/entities/user.entity';
 import { UserIdentityEntity } from '../../database/entities/user-identity.entity';
 import { UserSettingsEntity } from '../../database/entities/user-settings.entity';
 import { rawMutate, rawQuery } from '../../database/raw-query';
+import { sqlOver } from '../../database/sql-port';
 import { EventsService } from '../../events/events.service';
 import { heldAddress, mailDomainOf } from '../../mail/recipient';
 import { OrgManagementService, type RedeemableInvite } from '../../orgs/org-management.service';
@@ -19,6 +21,13 @@ import { OrgsService } from '../../orgs/orgs.service';
 import { DisposableDomains } from './disposable-domains';
 
 declare const admitted: unique symbol;
+
+interface Respellable {
+  id: string;
+  email: string;
+  email_verified: boolean;
+  made: Date | null;
+}
 
 /** Why an account may be created, as {@link AdmissionService.decide} found it: only `decide` makes one, and `createAccount` takes nothing else. */
 export type Admission = {
@@ -93,6 +102,10 @@ export interface NewAccount {
 
 // An address an earlier version may have kept in a spelling other than the one its mailbox is held under.
 const RESPELLABLE = `email ~ '[^\\x01-\\x7f]' OR strpos(lower(email), 'xn--') > 0`;
+
+// When an account took the address it has, as far as is recorded: its making or, if later, its last address change.
+const TOOK = `greatest(created_at, (SELECT max(e.created_at) FROM domain_events e
+  WHERE e.type = 'user.email_changed' AND e.subject_id = users.id::text))`;
 
 /** The one place a first-party account is born; admissions and address claims take turns on one advisory lock, so two first-run sign-ups cannot both see an empty instance, nor two accounts both take one address. */
 @Injectable()
@@ -194,12 +207,16 @@ export class AdmissionService implements OnApplicationBootstrap {
 
   /** Whether an account other than `except` holds `email`, spelled as {@link heldAddress} spells it, confirmed, compared as `ix_users_confirmed_email` compares it — an unconfirmed one holds nothing; ask it under the admission lock. */
   async addressHeld(em: EntityManager, email: string, except?: string): Promise<boolean> {
-    const rows = await rawQuery(
+    return (await this.confirmedHolder(em, email, except)) !== null;
+  }
+
+  private async confirmedHolder(em: EntityManager, email: string, except?: string): Promise<string | null> {
+    const [holder] = await rawQuery<{ id: string }>(
       em,
-      'SELECT 1 FROM users WHERE lower(email) = lower($1) AND email_verified AND id IS DISTINCT FROM $2',
+      'SELECT id FROM users WHERE lower(email) = lower($1) AND email_verified AND id IS DISTINCT FROM $2',
       [email, except ?? null],
     );
-    return rows.length > 0;
+    return holder?.id ?? null;
   }
 
   /** Whether an account other than `except` holds `email`'s mailbox: {@link addressHeld}, or, where OPEN_SIGNUP is on, a live, confirmed account at the mailbox `canonical_email` reads it as, so a stranger gets one account per mailbox (constitution row 20); ask it under the admission lock. */
@@ -229,29 +246,47 @@ export class AdmissionService implements OnApplicationBootstrap {
   }
 
   private async respellAccounts(em: EntityManager): Promise<number> {
-    const rows = await rawQuery<{ id: string; email: string; email_verified: boolean }>(
+    const rows = await rawQuery<Respellable>(
       em,
-      `SELECT id, email, email_verified FROM users WHERE deleted_at IS NULL AND (${RESPELLABLE})
+      `SELECT id, email, email_verified, created_at AS made FROM users WHERE deleted_at IS NULL AND (${RESPELLABLE})
         ORDER BY created_at NULLS LAST, id FOR UPDATE`,
     );
     let respelled = 0;
     for (const row of rows) {
       const held = heldAddress(row.email);
       if (held === row.email) continue;
-      const yields = row.email_verified && (await this.addressHeld(em, held, row.id));
+      const keeper = row.email_verified ? await this.confirmedHolder(em, held, row.id) : null;
       await em.update(
         UserEntity,
         { id: row.id },
-        { email: held, emailVerified: row.email_verified && !yields, updatedAt: now() },
+        { email: held, emailVerified: row.email_verified && keeper === null, updatedAt: now() },
       );
       respelled++;
-      if (yields) {
-        this.logger.warn(
-          `Account ${row.id} shares its mailbox with an account that holds it under another spelling of its domain, so it no longer holds it: an invite to it goes to the other`,
-        );
-      }
+      if (keeper !== null) await this.yieldMailbox(em, row, keeper);
     }
     return respelled;
+  }
+
+  // Constitution row 29: the keeper's windows start when it took its address; who held the mailbox before then was never recorded, so the yielder's end holds nothing.
+  private async yieldMailbox(em: EntityManager, account: Respellable, keeperId: string): Promise<void> {
+    const [keeper] = await rawQuery<{ took: Date | null }>(
+      em,
+      `SELECT ${TOOK} AS took FROM users WHERE id = $1`,
+      [keeperId],
+    );
+    const kept = keeper?.took?.getTime();
+    if (kept !== undefined && (account.made?.getTime() ?? -Infinity) < kept) {
+      const end = new Date(kept - 1);
+      await recordLeaving(
+        sqlOver(em),
+        account.id,
+        { email: account.email, confirmed: true },
+        { from: end, until: end },
+      );
+    }
+    this.logger.warn(
+      `Account ${account.id} shares its mailbox with an account that holds it under another spelling of its domain, so it no longer holds it: an invite to it goes to the other`,
+    );
   }
 
   /** The user, their settings row, their personal org and, for single sign-on, their identity — in the caller's admission. */

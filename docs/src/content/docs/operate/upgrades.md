@@ -201,16 +201,34 @@ messages, and the other is deleted. Deletion refuses an account Clerk made there
 There, nobody can change their name or email, and `GET /api/auth/me` has no `email_verified`. An
 account whose email was changed here signs in there with its new address, and the old one signs in
 nothing. An email change waiting for its code can't be finished there. A deletion there takes the
-account's last address out of every workspace's records whether or not it was confirmed, one begun
-here and finished there included. One begun there also replaces the addresses the account moved
-away from with the ones its single sign-on was linked at, so its finish, there or after you come
-back, leaves those older addresses in the events recorded under them and takes the linked ones out.
-The `email_held_at_mark` column stays, unread. It deletes no emailed code either:
+account's last address, whether or not it was confirmed, and each address it moved away from, out of
+every record up to the deletion, another account's since included — one begun here and finished
+there included. One begun there also replaces the addresses the account moved away from with the
+ones its single sign-on was linked at, so its finish there leaves those older addresses in the
+records and takes the linked ones out. The `email_held_at_mark` column and the `held_addresses`
+table stay, unread, and nothing is kept there when single sign-on or `sarati-link-sso --move` moves
+an account's address, so coming back, a later holder's deletion can take that address out of the
+moved account's records too, and so can an earlier holder's begun here, as v0.2.30 does when it
+finishes one begun here. A deletion begun there reads none of the addresses the account left here,
+whose record that version's mark replaced: finished here, it takes out only its last address,
+confirmed or not, each one its single sign-on was linked at and each one an invite it accepted was
+sent to — the invites it accepted, and their events, whenever they were sent, and each address
+otherwise only out of the records made before the first other account known to hold it confirmed,
+or to have left it here, was made, and out of none if one of those has no recorded creation time;
+an account already being deleted counts for none of this, as for a deletion begun before the
+upgrade. Coming back, a deletion finished there, begun here or there, is finished again here if the
+account left an address here, which deletes the account's rows in `held_addresses` and takes
+nothing more out. Either way, until it is finished here, the record that the account left an
+address here keeps the records of its holding that its deletion leaves naming that address out of
+what the deletion, begun here, of an account that took the address after it, and holds it or left
+it here, takes, as any such record does; once it is finished, that record is gone, so such a
+deletion finishing after it can take the address out of them, and out of the records of an account
+that left the address unseen before this one, as v0.2.30's does. A deletion there deletes no
+emailed code either:
 every code or notice sent to an address the account held, its last one included, stays until you
 come back, which deletes the account's own at once, wherever they are — so a code it asked for to
 move to an address it never held stops counting against that address's code limits — and the rest
 a day past the last send or guess each could take. Delete such an account after coming back.
-Single sign-on moving an account's address there doesn't keep the one it moved away from.
 There, two-step verification is never asked: an account with it on signs in with its password or
 single sign-on alone, and deleting it there takes only a fresh sign-in, until you come back — so go
 back only for as long as you must. Nothing there turns two-step on or off or makes backup codes, and
@@ -316,9 +334,23 @@ as before, and the instance's first account never needs a code.
   `pat@xn--bcher-kva.example` or one with an invisible character in its domain, into that spelling,
   for every account and invite. Where two accounts held one mailbox that way, the one already
   spelled so, or else the older, keeps the address. The other keeps its workspaces but no longer
-  holds the address: it can't sign in with a password, an invite to the address goes to the one
-  that kept it, and the service logs its id, so you can
-  [delete it](/operate/users/#deleting-an-account) once nothing in it is needed.
+  holds the address: it can't sign in with a password, an invite to the address goes to the one that
+  kept it, and the service logs its id, so you can [delete it](/operate/users/#deleting-an-account)
+  once nothing in it is needed. No earlier version kept who held the address when, so an account
+  that gave it up and was made before the one that kept it took it — when that one was made or, if
+  later, last changed its address — or at a time unknown, keeps none of the records naming it:
+  deleting it takes the address out only of the invites it accepted there and, if its deletion was
+  begun on v0.2.30 after going back, as any deletion begun there, of records made before the one
+  that kept it was made. The one that kept it takes the records made since it took its address, or
+  all of them if it took it at a time unknown or no later than every other was made; the rest go
+  only with its deletion, and only once every account that gave the mailbox up as above is deleted
+  before it — unless its deletion was begun on v0.2.30 after going back: as any deletion begun
+  there, it then takes the address out only of the records made before the first account that gave
+  the mailbox up was made, and none made since it took it, while one of those is not deleted.
+  Either one's deletion finished on v0.2.30 after going back takes what any deletion finished there
+  takes, as [Going back](#going-back) says. v0.2.30 kept no time when it
+  confirmed an account's address in place after it was made, so deleting the one that kept the
+  mailbox can take another account's records from before it was confirmed.
 - **A refusal that leaves a sign-up nothing to try** — its last wrong code, an expired code or
   sign-up, or its codes spent — carries `retry_after_s` when its address must wait for a new code.
 - **The first start adds the `email_challenges` table.** A sign-up's row is deleted a day after
@@ -545,33 +577,67 @@ email set up, the name can still be edited, and the email shows without **Change
 - **`GET /api/auth/me` adds `email_verified`,** whether the account's address is confirmed.
   Confirming it's you and **Settings → Security** offer an emailed reset only when it is, since no
   reset code goes to any other address.
-- **Deleting an account takes out of other workspaces' records only an address it held
-  confirmed:** its last one, if it was confirmed when the deletion began; each one it moved away
-  from while confirmed, by an email change or by single sign-on following the provider, kept in
-  `users.former_emails` until then; and each one an invite it accepted was sent to. Those leave the
-  events recorded under them, and an expired invite sent to one is deleted. An address it never
-  confirmed is matched nowhere, so deleting an account made from another person's address changes
-  no workspace's records of it. v0.2.30 took the last address out confirmed or not, and each one its
-  single sign-on was linked at, which a deletion no longer keeps.
+- **Deleting an account takes an address out only of the records made while it held it
+  confirmed:** a record naming an address belongs to whoever held it confirmed when it was made —
+  or, made while nobody did, to whoever confirms it next, or until then whoever held it last. So
+  deleting an account that changed its address, was moved by single sign-on, or gave it up to
+  `sarati-link-sso --move` leaves the records of whoever confirmed that address since, and deleting
+  that later account leaves the earlier one's. Its last address counts if it was confirmed when the
+  deletion began; an address it never confirmed is matched nowhere, so deleting an account made from
+  another person's address changes no workspace's records of it. An invite belongs to the account
+  that accepted it: deleting that account deletes it and takes the address out of its events,
+  wherever they are, and deleting the account that held the address when it was sent leaves both. An
+  expired invite sent to one of its addresses while it held it is deleted. v0.2.30 took every
+  address out of every record up to the deletion, the last one confirmed or not and each one its
+  single sign-on was linked at.
 - **Deleting an account ends every emailed code still waiting at its last address,** if that was
   confirmed, unless another account asked for it, and deletes no code anywhere else — not at an
   address it moved away from, one it never confirmed, or one only its Google, GitHub or single
   sign-on account showed: a code it was waiting on there, such as one to move to a new address, is
   ended but kept for a day, so that address's code limits still count it, and nobody else's is
   touched.
-- **A deletion begun before the upgrade** and not yet finished takes its addresses out as v0.2.30
-  did: the last one whether or not it was confirmed, and each one its single sign-on was linked at.
-- **An account single sign-on moved to another address before the upgrade** kept the old one only
-  as the address its single sign-on was linked at, and whether it was confirmed then can't be told,
-  so deleting the account no longer takes it out of any workspace's records unless an invite the
-  account accepted was sent to it: an address that may be someone else's is left alone.
+- **A deletion begun before the upgrade** and not yet finished takes its last address, and each one
+  its single sign-on was linked at, out of every record up to the deletion as v0.2.30 did, except
+  those made after another account that holds that address confirmed, or left it since the upgrade,
+  was made: no account holds an address before it exists. So an account that confirms the address
+  after the deletion began keeps every record of it. An account already being deleted counts for
+  none of this, so which of the two finishes first changes nothing: its own deletion takes the
+  address out of its records, unless v0.2.30 marked or finished it after going back, as
+  [Going back](#going-back) says. If one of the others has no recorded creation time, the address
+  is taken out of none of those records, as any of them may be that account's.
+- **Nothing recorded when an account left an address before the upgrade.** Deleting it takes such an
+  address — known only where an invite it accepted was sent to it — out of that invite and its
+  events, whenever they were sent, and out of the records made up to the deletion and before any
+  other account that holds it confirmed, or left it since the upgrade, was made, an account already
+  being deleted aside, and out of none if one of the others has no recorded creation time, as above
+  — unless it has held that address since the upgrade: then, besides that invite and its events,
+  only the records since whoever last left it here before that holding lose it, as for the account
+  that holds an address now, below, so its own records from before the upgrade keep it once another
+  account left the address here before then. When it left was never recorded, so this can take a
+  record made after it left, while nobody held the address or while another account held it that
+  also left it before the upgrade. Deleting the account that holds an address now — unless its
+  deletion was begun or finished on v0.2.30 after going back, as [Going back](#going-back) says —
+  takes it out of the records
+  made since whoever last left it after the upgrade, which, for an address that changed hands before
+  the upgrade, still includes the earlier holder's records, as v0.2.30 did. An account single
+  sign-on moved to another address before the upgrade kept the old one only as the address its
+  single sign-on was linked at, which a deletion no longer reads.
 - **A `user.email_changed` event** records `{ "source": "change" }` for an email change, and still
   `{ "issuer": … }` when single sign-on moves the address. Neither names an address.
 
 The first start adds one column, `users.email_held_at_mark`: whether the account's address was
 confirmed when its deletion began, unset on every account until then and on a deletion begun before
-the upgrade. An email change's codes are kept with the others in `email_challenges`, and the
-addresses an account moves away from in `users.former_emails`, which v0.2.30 added.
+the upgrade. It adds one table, `held_addresses`: a row each time an account stops holding a
+confirmed address — by an email change, single sign-on moving it or `sarati-link-sso --move` — with
+when, and a row holding none of the records for an account that gives its mailbox up at the start
+to one holding it in another spelling, at the moment before that one took it, when that time is
+known, if it was made before then or at a time unknown; each is deleted with its account when its
+deletion finishes, which first marks as succeeded every other account's row of an address that
+ended before one of the finishing account's own ends of it — one of its rows, or its deletion when
+its mark found confirmed the address it still holds — so the holding that row records still ends
+there. An email change's codes are kept with the others in `email_challenges`, and the addresses an
+account moves away from also in `users.former_emails`, which v0.2.30 added, still written so that
+v0.2.30, if you go back, takes them out when it finishes a deletion begun here.
 
 #### Two-step verification with an authenticator app
 

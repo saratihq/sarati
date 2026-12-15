@@ -12,7 +12,6 @@ import { ENDED_RUN_STATUSES } from '../database/entities/runtime-run.entity';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
 import { EventsService } from '../events/events.service';
-import { mailboxOf, spellingsOf } from '../mail/recipient';
 import { lockOrgForDelete, lockOrgForWrite } from '../orgs/org-row-lock';
 import { isLastOwner, leaveRows } from '../orgs/leave-rules';
 import { OrgsService, personalOrgIdSql } from '../orgs/orgs.service';
@@ -29,7 +28,8 @@ import {
   unfinishedTombstone,
   type DeletionPlan,
 } from './account-deletion.sql';
-import { DELETED_USER_NAME, placeholderEmail, placeholderEmailSql } from './deleted-user';
+import { DELETED_USER_NAME, placeholderEmailSql } from './deleted-user';
+import { heldBySql, heldWindows, keepSuccession, windowParams } from './held-addresses';
 
 const SWEEP_EVERY_MS = 60_000;
 const STALLED_AFTER_MS = 24 * 60 * 60_000;
@@ -63,11 +63,6 @@ interface Tombstone {
 }
 
 const gone = (err: unknown): boolean => err instanceof DomainError && err.status === 404;
-
-const namesAddressSql = (payload: string, list: string): string =>
-  `CASE WHEN json_typeof(${payload}) = 'object' THEN EXISTS (
-     SELECT 1 FROM json_each(${payload}) AS kv(k, v)
-      WHERE json_typeof(kv.v) = 'string' AND lower(kv.v #>> '{}') = ANY(${list}::text[])) ELSE false END`;
 
 /** Deletes accounts as tombstones: a synchronous mark every door refuses from, then an ordered, resumable finish run in process (constitution row 29). */
 @Injectable()
@@ -362,88 +357,60 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
     });
   }
 
-  // F6: every address `addressesOf` names leaves the events recorded up to its deletion; the invites it accepted, or that expired addressed to it, go, and those it made forget it. Under each org's KEY SHARE in id order, then their invites FOR UPDATE in org and id order, as a mark takes them.
+  // F6: each address leaves the records made in the windows it held it in; the invites it accepted, or that expired addressed to it in them, go, and those it made forget it. Under each org's KEY SHARE in id order, then their invites FOR UPDATE in org and id order, as a mark takes them.
   private async scrub(account: Tombstone): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
-      const emails = await this.addressesOf(tx, account);
-      const named = (list: string, at: string): string =>
-        `created_at <= ${at} AND ${namesAddressSql('payload', list)}`;
-      const spent = (user: string, list: string, at: string): string =>
-        `(accepted_by = ${user} OR (lower(email) = ANY(${list}::text[]) AND accepted_at IS NULL AND expires_at <= now() AND created_at <= ${at}))`;
+      const held = windowParams(await heldWindows(sqlOver(tx), account));
+      const named = (t: string): string =>
+        `${t}.created_at <= $6 AND CASE WHEN json_typeof(${t}.payload) = 'object' THEN EXISTS (
+           SELECT 1 FROM json_each(${t}.payload) AS kv(k, v)
+            WHERE json_typeof(kv.v) = 'string' AND ${heldBySql(`kv.v #>> '{}'`, `${t}.created_at`, `${t}.subject_id`)})
+         ELSE false END`;
+      const spent = (user: string): string =>
+        `(i.accepted_by = ${user} OR (i.accepted_at IS NULL AND i.expires_at <= now() AND i.created_at <= $6
+           AND ${heldBySql('i.email', 'i.created_at', 'i.id::text')}))`;
       const orgs = await rawQuery<{ id: string }>(
         tx,
         `SELECT id FROM organizations WHERE id IN (
-           SELECT org_id FROM domain_events WHERE org_id IS NOT NULL AND ${named('$2', '$3')}
-           UNION SELECT org_id FROM org_invites WHERE created_by = $1 OR ${spent('$1', '$2', '$3')})
+           SELECT e.org_id FROM domain_events e WHERE e.org_id IS NOT NULL AND ${named('e')}
+           UNION SELECT i.org_id FROM org_invites i WHERE i.created_by = $7 OR ${spent('$7')})
          ORDER BY id FOR KEY SHARE`,
-        [account.id, emails, account.deleted_at],
+        [...held, account.deleted_at, account.id],
       );
       const ids = orgs.map((org) => org.id);
       await rawMutate(
         tx,
         `UPDATE domain_events e SET payload = (
-           SELECT json_object_agg(kv.k, CASE WHEN json_typeof(kv.v) = 'string' AND lower(kv.v #>> '{}') = ANY($1::text[])
+           SELECT json_object_agg(kv.k, CASE WHEN json_typeof(kv.v) = 'string'
+                                              AND ${heldBySql(`kv.v #>> '{}'`, 'e.created_at', 'e.subject_id')}
                                              THEN NULL ELSE kv.v END)
              FROM json_each(e.payload) AS kv(k, v))
-          WHERE e.org_id = ANY($3::uuid[]) AND ${named('$1', '$2')}`,
-        [emails, account.deleted_at, ids],
+          WHERE e.org_id = ANY($7::uuid[]) AND ${named('e')}`,
+        [...held, account.deleted_at, ids],
       );
       const invites = await rawQuery<{ id: string }>(
         tx,
-        `SELECT id FROM org_invites WHERE org_id = ANY($4::uuid[]) AND (created_by = $1 OR ${spent('$1', '$2', '$3')})
-          ORDER BY org_id, id FOR UPDATE`,
-        [account.id, emails, account.deleted_at, ids],
+        `SELECT i.id FROM org_invites i WHERE i.org_id = ANY($8::uuid[]) AND (i.created_by = $7 OR ${spent('$7')})
+          ORDER BY i.org_id, i.id FOR UPDATE`,
+        [...held, account.deleted_at, account.id, ids],
       );
-      const held = invites.map((invite) => invite.id);
-      await rawMutate(
-        tx,
-        `DELETE FROM org_invites WHERE id = ANY($4::uuid[]) AND ${spent('$1', '$2', '$3')}`,
-        [account.id, emails, account.deleted_at, held],
-      );
+      const locked = invites.map((invite) => invite.id);
+      await rawMutate(tx, `DELETE FROM org_invites i WHERE i.id = ANY($8::uuid[]) AND ${spent('$7')}`, [
+        ...held,
+        account.deleted_at,
+        account.id,
+        locked,
+      ]);
       await rawMutate(
         tx,
         `UPDATE org_invites SET created_by = NULL WHERE id = ANY($2::uuid[]) AND created_by = $1`,
-        [account.id, held],
+        [account.id, locked],
       );
-      await rawMutate(tx, `DELETE FROM domain_events WHERE org_id IS NULL AND ${named('$1', '$2')}`, [
-        emails,
+      await rawMutate(tx, `DELETE FROM domain_events e WHERE e.org_id IS NULL AND ${named('e')}`, [
+        ...held,
         account.deleted_at,
       ]);
     });
-  }
-
-  /** The addresses its deletion takes out: its own until the placeholder replaces it, unless its mark found it unconfirmed, each one it moved away from while confirmed, and each one an invite it accepted was sent to, read from the invite or, once its workspace is deleted, from the events of that invite — each in every spelling an event recorded it under. */
-  private async addressesOf(tx: EntityManager, account: Tombstone): Promise<string[]> {
-    const held = await rawQuery<{ email: string }>(
-      tx,
-      `SELECT lower(email) AS email FROM org_invites WHERE accepted_by = $1
-       UNION SELECT lower(invited.payload ->> 'email') FROM domain_events joined
-               JOIN domain_events invited
-                 ON invited.type = 'org.member_invited' AND invited.subject_id = joined.payload ->> 'invite_id'
-              WHERE joined.type = 'org.member_joined' AND joined.actor_user_id = $1
-                AND invited.payload ->> 'email' IS NOT NULL
-       UNION SELECT lower(former) FROM users, unnest(former_emails) AS former WHERE id = $1`,
-      [account.id],
-    );
-    const own =
-      account.email === placeholderEmail(account.id) || account.email_held_at_mark === false
-        ? []
-        : [account.email];
-    const addresses = [...own, ...held.map((row) => row.email)].flatMap(spellingsOf);
-    const mailboxes = new Set(addresses.map(mailboxOf).filter((mailbox) => mailbox !== null));
-    const recorded = await rawQuery<{ value: string }>(
-      tx,
-      `SELECT DISTINCT lower(kv.v #>> '{}') AS value
-         FROM domain_events e,
-              json_each(CASE WHEN json_typeof(e.payload) = 'object' THEN e.payload ELSE '{}'::json END) AS kv(k, v)
-        WHERE e.created_at <= $1 AND json_typeof(kv.v) = 'string' AND strpos(kv.v #>> '{}', '@') > 0
-          AND ((kv.v #>> '{}') ~ '[^\\x01-\\x7f]' OR strpos(lower(kv.v #>> '{}'), 'xn--') > 0)`,
-      [account.deleted_at],
-    );
-    const spelledApart = recorded
-      .map((row) => row.value)
-      .filter((value) => mailboxes.has(mailboxOf(value) ?? ''));
-    return [...new Set([...addresses, ...spelledApart])];
   }
 
   // F7: its composer threads, under its id or a subject the retired token sign-in stored, their events with them; one autocommit statement.
@@ -521,7 +488,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       this.logger.warn(`org ${orgId}: dropped ${forgotten} retired webhook registration(s) never torn down`);
   }
 
-  // F9: rechecked under its personal workspace's row, that workspace is emptied and kept, its own rows go, and its address becomes the placeholder.
+  // F9: rechecked under its personal workspace's row, that workspace is emptied and kept, every other account's row of an address ending before one of the ends `keepSuccession` reads for it is marked succeeded, its own rows go, and its address becomes the placeholder.
   private async finalize(account: Tombstone): Promise<void> {
     await this.dataSource.transaction(async (tx) => {
       const personal = await this.orgs.personalOrgOf(tx, account.id);
@@ -542,6 +509,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
         .map(([what]) => what);
       if (pending.length > 0) throw new Waiting(`still holds ${pending.join(', ')}`);
       if (personal) await this.empty(tx, personal.id);
+      await keepSuccession(sqlOver(tx), account.id);
       await rawQuery(
         tx,
         `WITH keys AS (DELETE FROM api_keys WHERE user_id = $1),
@@ -553,6 +521,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               backup AS (DELETE FROM user_backup_codes WHERE user_id = $1),
               totp AS (DELETE FROM user_totp WHERE user_id = $1),
               codes AS (DELETE FROM email_challenges WHERE user_id = $1),
+              leavings AS (DELETE FROM held_addresses WHERE user_id = $1),
               oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
               oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
          SELECT 1`,

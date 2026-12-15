@@ -111,7 +111,7 @@ describe(`sign-up codes on ${BEFORE_055.tag}, gone back to from this version and
     await service.crash();
   }, 300_000);
 
-  it('holds every account and invite that release kept under another spelling of a domain as its mailbox is held here, so none is a second name for it, and of two accounts on one mailbox the one already so spelled keeps it', async () => {
+  it('holds every account and invite that release kept under another spelling of a domain as its mailbox is held here, so none is a second name for it, and of the accounts on one mailbox the one already so spelled keeps it, and every other made before it keeps an end that holds nothing the moment before it was made', async () => {
     const db = rollback.db();
     const owner = await insertAccount(db, 'rollback-spellings-owner', SECRET);
     const tag = owner.id.slice(0, 8);
@@ -146,6 +146,9 @@ describe(`sign-up codes on ${BEFORE_055.tag}, gone back to from this version and
     const newerTwin = await signUp(unicode('twin'));
     const olderCherokee = await signUp(cherokee('cher'));
     const newerCherokee = await signUp(capitals('cher'));
+    const trioFirst = await signUp(ascii('trio'));
+    const trioSecond = await signUp(hidden('trio'));
+    const trioKeeper = await signUp(unicode('trio'));
     const pendingOrg = await call('/api/orgs', { name: 'Spellings' }, there.body.token as string);
     const pendingInvites: string[] = [];
     for (const email of [hidden('pend'), capitals('cpend')]) {
@@ -168,17 +171,28 @@ describe(`sign-up codes on ${BEFORE_055.tag}, gone back to from this version and
     expect(await rollback.migrate('this')).toContain('schema is up to date');
     service = await rollback.boot('this', { ...MAILED(catcher.port), TRUST_PROXY_HOPS: '1' });
     base = service.base;
-    for (const yielded of [olderTwin, newerCherokee]) {
+    for (const yielded of [olderTwin, newerCherokee, trioFirst, trioSecond]) {
       await service.logged(
         `Account ${yielded} shares its mailbox with an account that holds it under another spelling of its domain, so it no longer holds it`,
       );
     }
-    await service.logged('Spelled the addresses of 4 accounts and 6 invites as their mailboxes are held');
+    await service.logged('Spelled the addresses of 6 accounts and 8 invites as their mailboxes are held');
     const tomb = await db.query<{ email: string }>(`SELECT email FROM users WHERE id = $1`, [tombstone]);
     expect(tomb.rows[0]!.email).not.toBe(unicode('tomb'));
-    const held = await db.query<{ id: string; email: string; email_verified: boolean }>(
-      `SELECT id, email, email_verified FROM users WHERE id = ANY($1)`,
-      [[leg, chrome, olderTwin, newerTwin, olderCherokee, newerCherokee]],
+    const accounts = [
+      leg,
+      chrome,
+      olderTwin,
+      newerTwin,
+      olderCherokee,
+      newerCherokee,
+      trioFirst,
+      trioSecond,
+      trioKeeper,
+    ];
+    const held = await db.query<{ id: string; email: string; email_verified: boolean; made: Date }>(
+      `SELECT id, email, email_verified, created_at - interval '1 millisecond' AS made FROM users WHERE id = ANY($1)`,
+      [accounts],
     );
     expect(Object.fromEntries(held.rows.map((row) => [row.id, [row.email, row.email_verified]]))).toEqual({
       [leg]: [unicode('leg'), true],
@@ -187,7 +201,36 @@ describe(`sign-up codes on ${BEFORE_055.tag}, gone back to from this version and
       [newerTwin]: [unicode('twin'), true],
       [olderCherokee]: [cherokee('cher'), true],
       [newerCherokee]: [cherokee('cher'), false],
+      [trioFirst]: [unicode('trio'), false],
+      [trioSecond]: [unicode('trio'), false],
+      [trioKeeper]: [unicode('trio'), true],
     });
+    const before = new Map(held.rows.map((row) => [row.id, row.made]));
+    const leavings = await db.query<{ user_id: string; email: string; held_from: Date; held_until: Date }>(
+      `SELECT user_id, email, held_from, held_until FROM held_addresses WHERE user_id = ANY($1::uuid[])
+        ORDER BY held_until, held_from, user_id = $2 DESC`,
+      [accounts, trioFirst],
+    );
+    expect(leavings.rows).toEqual([
+      {
+        user_id: olderTwin,
+        email: unicode('twin'),
+        held_from: before.get(newerTwin),
+        held_until: before.get(newerTwin),
+      },
+      {
+        user_id: trioFirst,
+        email: unicode('trio'),
+        held_from: before.get(trioKeeper),
+        held_until: before.get(trioKeeper),
+      },
+      {
+        user_id: trioSecond,
+        email: unicode('trio'),
+        held_from: before.get(trioKeeper),
+        held_until: before.get(trioKeeper),
+      },
+    ]);
 
     for (const [token, again, typed, delivered] of [
       [pendingInvites[0]!, unicode('pend'), ascii('pend'), unicode('pend')],
@@ -232,6 +275,7 @@ describe(`sign-up codes on ${BEFORE_055.tag}, gone back to from this version and
       [cherokee('cher'), olderCherokee],
       [capitals('cher'), olderCherokee],
       [small('cher'), olderCherokee],
+      [hidden('trio'), trioKeeper],
     ]) {
       clients += 1;
       const signedIn = await call(

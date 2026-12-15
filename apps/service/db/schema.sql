@@ -2043,6 +2043,27 @@ CREATE INDEX ix_email_challenges_mailbox_created ON public.email_challenges USIN
 CREATE INDEX ix_email_challenges_created_at ON public.email_challenges USING btree (created_at);
 
 --
+-- Name: held_addresses; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.held_addresses (
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    email character varying(320) NOT NULL,
+    held_from timestamp with time zone,
+    held_until timestamp with time zone NOT NULL,
+    succeeded boolean DEFAULT false NOT NULL,
+    CONSTRAINT held_addresses_pkey PRIMARY KEY (id),
+    CONSTRAINT held_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT held_addresses_email_check CHECK (email = lower(email)),
+    CONSTRAINT held_addresses_span_check CHECK (held_from <= held_until)
+);
+
+CREATE INDEX ix_held_addresses_email ON public.held_addresses USING btree (email, held_until);
+
+CREATE INDEX ix_held_addresses_user_id ON public.held_addresses USING btree (user_id);
+
+--
 -- Name: sign_in_failures; Type: TABLE; Schema: public; Owner: orchestr
 --
 
