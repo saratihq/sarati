@@ -8,16 +8,18 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
-import { sessionFor } from './support/accounts';
+import { insertAccount, sessionFor } from './support/accounts';
 import { configureApp } from '../src/bootstrap';
 import { ComposioProvider } from '../src/connections/composio.provider';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { bounded, lockProbes } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
+import { SSO_SECRET_KEY, bootSsoApp, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 // Gmail answering the identity probe a new connection runs; any other SDK request is a test bug.
@@ -1486,5 +1488,116 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     ]) {
       expect(types).toContain(expected);
     }
+  });
+});
+
+describe('accepting an invite as an account an invite vouched for (e2e, isolated DB, with and without mail)', () => {
+  let mailed: INestApplication;
+  let offline: INestApplication;
+  let db: Client;
+  let side: Client;
+  let catcher: MailCatcher;
+  let restoreEnv: () => void;
+  const probes = lockProbes(
+    () => offline,
+    () => db,
+  );
+
+  beforeAll(async () => {
+    restoreEnv = snapshotEnv();
+    catcher = await startMailCatcher();
+    const url = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: url });
+    side = new Client({ connectionString: url });
+    await Promise.all([db.connect(), side.connect()]);
+    mailed = await bootSsoApp(url, {
+      SMTP_HOST: '127.0.0.1',
+      SMTP_PORT: String(catcher.port),
+      EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
+    });
+    offline = await bootSsoApp(url, {});
+  }, 60_000);
+
+  afterAll(async () => {
+    await mailed?.close();
+    await offline?.close();
+    await Promise.all([db?.end(), side?.end(), catcher?.close()]);
+    restoreEnv();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  const inviteTo = async (email: string): Promise<{ orgId: string; token: string }> => {
+    const owner = await insertAccount(db, 'vouched-inviter', SSO_SECRET_KEY);
+    const org = await request(offline.getHttpServer())
+      .post('/api/orgs')
+      .set('Authorization', `Bearer ${owner.session}`)
+      .send({ name: `For ${email}` })
+      .expect(201);
+    const invite = await request(offline.getHttpServer())
+      .post(`/api/orgs/${org.body.id as string}/invites`)
+      .set('Authorization', `Bearer ${owner.session}`)
+      .send({ email, role: 'member' })
+      .expect(201);
+    return { orgId: org.body.id as string, token: invite.body.token as string };
+  };
+  const accept = (on: INestApplication, session: string, token: string) =>
+    request(on.getHttpServer())
+      .post(`/api/orgs/invites/${token}/accept`)
+      .set('Authorization', `Bearer ${session}`)
+      .then((res) => res);
+  const refusalOf = (res: request.Response) => ({ status: res.status, ...(res.body as object) });
+  const unspent = async (token: string) =>
+    (await db.query(`SELECT accepted_by FROM org_invites WHERE token = $1`, [token])).rows;
+
+  it('lets a vouched account accept an invite to its address only while the instance sends no mail and no account holds it confirmed, else invite_needs_confirmed_email', async () => {
+    const val = await insertAccount(db, 'accept-val', SSO_SECRET_KEY, { vouched: true });
+    const first = await inviteTo(val.email);
+    expect(refusalOf(await accept(mailed, val.session, first.token))).toEqual({
+      status: 403,
+      code: 'invite_needs_confirmed_email',
+      detail: 'Confirm your email address to accept this invite: in Settings → Profile, choose Confirm.',
+      email_delivery: true,
+    });
+    expect(await unspent(first.token)).toEqual([{ accepted_by: null }]);
+    const joined = await accept(offline, val.session, first.token);
+    expect({ status: joined.status, org: joined.body.org_id }).toEqual({ status: 200, org: first.orgId });
+
+    const wil = await insertAccount(db, 'accept-wil', SSO_SECRET_KEY, { vouched: true });
+    await insertAccount(db, 'accept-wil-prover', SSO_SECRET_KEY, { email: wil.email });
+    const second = await inviteTo(wil.email);
+    expect(refusalOf(await accept(offline, wil.session, second.token))).toEqual({
+      status: 403,
+      code: 'invite_needs_confirmed_email',
+      detail:
+        "This account's email address isn't confirmed, and this Sarati can't send the code that confirms it, so it can't accept this invite. Ask whoever runs this Sarati for help.",
+      email_delivery: false,
+    });
+    expect(await unspent(second.token)).toEqual([{ accepted_by: null }]);
+  });
+
+  it('judges an accept by a vouched account under the admission lock, so an account confirming the address while it waits leaves it refused', async () => {
+    const xan = await insertAccount(db, 'accept-xan', SSO_SECRET_KEY, { vouched: true });
+    const invite = await inviteTo(xan.email);
+    await side.query('SELECT pg_advisory_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
+    let accepting: Promise<request.Response> | undefined;
+    try {
+      const { rows: held } = await side.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const waited = probes.queuedBehind(
+        /^SELECT pg_advisory_xact_lock\(\$1, 0\)$/,
+        (params) => params[0] === ADMISSION_LOCK_SPACE,
+        held[0]!.pid,
+      );
+      accepting = accept(offline, xan.session, invite.token);
+      await waited;
+      await insertAccount(side, 'accept-xan-prover', SSO_SECRET_KEY, { email: xan.email });
+    } finally {
+      await side.query('SELECT pg_advisory_unlock($1, 0)', [ADMISSION_LOCK_SPACE]);
+    }
+    const refused = await accepting;
+    expect({ status: refused.status, code: refused.body.code }).toEqual({
+      status: 403,
+      code: 'invite_needs_confirmed_email',
+    });
+    expect(await unspent(invite.token)).toEqual([{ accepted_by: null }]);
   });
 });

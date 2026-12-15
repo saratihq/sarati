@@ -39,6 +39,7 @@ function account(
   authMe.mockResolvedValue({
     user: { id: "u1", email: "a@example.com", name: "A" },
     email_verified: true,
+    email_vouched: false,
     sign_in: { ...signIn, two_step: { on: false, backup_codes_left: 0 } },
   });
   getLocalAuthStatus.mockResolvedValue({
@@ -93,7 +94,7 @@ describe("SignInSettings", () => {
     render(<SignInSettings />);
 
     expect(await screen.findByRole("status", { name: "Loading how you sign in" })).toBeInTheDocument();
-    answer({ user: { id: "u1", email: "a@example.com", name: "A" }, email_verified: true, sign_in: { password: true, providers: { oidc: NOT_CONNECTED }, two_step: { on: false, backup_codes_left: 0 } } });
+    answer({ user: { id: "u1", email: "a@example.com", name: "A" }, email_verified: true, email_vouched: false, sign_in: { password: true, providers: { oidc: NOT_CONNECTED }, two_step: { on: false, backup_codes_left: 0 } } });
     expect(await screen.findByRole("button", { name: "Connect Single sign-on" })).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });

@@ -91,7 +91,7 @@ describe('account deletion takes its locks in the order row 20 sets (e2e, isolat
     try {
       const a = await insertAccount(own, 'alone', SECRET_KEY);
       await first.query('BEGIN');
-      expect((await markDeletion(sqlOverClient(first), a.id)).blockers.map((b) => b.code)).toEqual([
+      expect((await markDeletion(sqlOverClient(first), a.id, false)).blockers.map((b) => b.code)).toEqual([
         'last_account',
       ]);
       await first.query('ROLLBACK');
@@ -99,8 +99,8 @@ describe('account deletion takes its locks in the order row 20 sets (e2e, isolat
       const b = await insertAccount(own, 'pair', SECRET_KEY);
       await first.query('BEGIN');
       await second.query('BEGIN');
-      expect((await markDeletion(sqlOverClient(first), a.id)).blockers).toEqual([]);
-      const racing = markDeletion(sqlOverClient(second), b.id);
+      expect((await markDeletion(sqlOverClient(first), a.id, false)).blockers).toEqual([]);
+      const racing = markDeletion(sqlOverClient(second), b.id, false);
       await ownProbes.lockWaiters(1);
       await first.query('COMMIT');
       expect((await racing).blockers.map((x) => x.code)).toEqual(['last_account']);

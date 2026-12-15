@@ -515,7 +515,8 @@ CREATE TABLE public.users (
     deleted_at timestamp with time zone,
     former_emails text[],
     password_checked_at timestamp with time zone,
-    email_held_at_mark boolean
+    email_held_at_mark boolean,
+    email_vouched boolean DEFAULT false NOT NULL
 );
 
 
@@ -1251,6 +1252,13 @@ CREATE UNIQUE INDEX ix_users_confirmed_email ON public.users USING btree (lower(
 --
 
 CREATE INDEX ix_users_canonical_email ON public.users USING btree (public.canonical_email((email)::text)) WHERE ((deleted_at IS NULL) AND email_verified);
+
+
+--
+-- Name: ix_users_vouched_email; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE UNIQUE INDEX ix_users_vouched_email ON public.users USING btree (lower((email)::text)) WHERE (email_vouched AND (deleted_at IS NULL));
 
 
 --

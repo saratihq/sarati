@@ -19,6 +19,7 @@ import {
   type PendingFlow,
 } from "@/lib/providerFlow";
 import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
+import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { localSessionId } from "@/lib/localSession";
 import { resetHrefFor } from "@/lib/resetEmail";
 import { toast } from "@/lib/toast";
@@ -38,7 +39,17 @@ import {
   PROVIDER_TITLE,
 } from "@/lib/signInProviders";
 
-const ACTIONS = ["restart", "choose_account", "login", "sign_in_to_connect", "password", "set_password", "settings", "bot_check"] as const;
+const ACTIONS = [
+  "restart",
+  "choose_account",
+  "login",
+  "sign_in_to_connect",
+  "password",
+  "set_password",
+  "settings",
+  "bot_check",
+  "confirm_email",
+] as const;
 
 type Action = (typeof ACTIONS)[number];
 
@@ -64,6 +75,7 @@ const actionLabel = (action: Action, provider: Provider): string =>
     set_password: "Set a password",
     settings: "Back to Settings",
     bot_check: "Try again",
+    confirm_email: "Confirm your email",
   })[action];
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -362,6 +374,8 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
       };
     case "invite_email_unverified":
       return unconfirmedAddress(provider, detail, "This invite can't be matched to you");
+    case "invite_needs_confirmed_email":
+      return { title: "Confirm your email first", body: detail, action: needsConfirmedEmail(err)?.mailOn ? "confirm_email" : "login" };
     case "oidc_account_exists":
       return accountExists(provider, err as api.ApiError);
     case "oidc_identity_mismatch":
@@ -554,6 +568,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     if (action !== "restart" && action !== "choose_account") forgetProviderCallback();
     if (action === "settings") return router.replace(settingsPageOf(flow.current?.return_to));
     if (action === "login") return router.replace("/login");
+    if (action === "confirm_email") return router.replace(`/login?redirect_url=${encodeURIComponent(confirmEmailHref(invite))}`);
     if (action === "bot_check") return router.replace(invite ? returnTo : "/login");
     if (action === "sign_in_to_connect" || action === "password" || action === "set_password") {
       if (action !== "password") offerConnect(provider);

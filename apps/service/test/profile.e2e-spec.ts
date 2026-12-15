@@ -364,6 +364,103 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect((await me(gus.session).expect(200)).body.email_verified).toBe(false);
     });
 
+    const vouched = (label: string, email?: string): Promise<Account> =>
+      insertAccount(db, label, SSO_SECRET_KEY, { vouched: true, ...(email ? { email } : {}) });
+    const standing = async (id: string) =>
+      (await db.query(`SELECT email_verified, email_vouched FROM users WHERE id = $1`, [id]))
+        .rows[0] as unknown;
+    const keptLeavings = async (id: string) =>
+      (await db.query(`SELECT email FROM held_addresses WHERE user_id = $1`, [id])).rows;
+
+    it('says an address is vouched beside whether it is confirmed', async () => {
+      const val = await vouched('me-vouched');
+      expect((await me(val.session).expect(200)).body).toMatchObject({
+        email_verified: false,
+        email_vouched: true,
+      });
+      const kit = await person('me-not-vouched');
+      expect((await me(kit.session).expect(200)).body).toMatchObject({
+        email_verified: true,
+        email_vouched: false,
+      });
+    });
+
+    it('confirms a vouched address by its emailed code, ending the vouch, and refuses it email_taken only once its code is entered when another account holds it confirmed', async () => {
+      const vic = await vouched('confirm-vic');
+      const asked = await askChange(vic.session, vic.email.toUpperCase()).expect(202);
+      const codeMail = await catcher.to(vic.email, CODE_SUBJECT);
+      expect(codeMail.text).toContain('Confirm your email');
+      expect(codeMail.text).toContain('Enter this code in Sarati to confirm this address on your account.');
+      const confirmed = await verifyChange(vic.session, asked.body.challenge_id as string, codeIn(codeMail));
+      expect({ status: confirmed.status, body: confirmed.body }).toEqual({
+        status: 200,
+        body: { email: vic.email },
+      });
+      expect(await standing(vic.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect((await me(vic.session).expect(200)).body).toMatchObject({
+        email_verified: true,
+        email_vouched: false,
+      });
+      expect(await userRow(vic.id)).toMatchObject({ email: vic.email, former_emails: null });
+      expect(await changeEvents(vic.id)).toEqual([]);
+      expect(
+        (
+          await db.query(
+            `SELECT payload FROM domain_events WHERE type = 'user.email_confirmed' AND subject_id = $1`,
+            [vic.id],
+          )
+        ).rows,
+      ).toEqual([{ payload: { source: 'code' } }]);
+      expect(await keptLeavings(vic.id)).toEqual([]);
+      expect(
+        catcher.messages.filter((m) => m.to.includes(vic.email) && m.subject === CHANGED_SUBJECT),
+      ).toEqual([]);
+      expect(refusal(await askChange(vic.session, vic.email))).toEqual({
+        status: 422,
+        code: 'email_unchanged',
+      });
+
+      const wes = await vouched('confirm-wes');
+      await insertAccount(db, 'confirm-wes-prover', SSO_SECRET_KEY, { email: wes.email });
+      const overridden = await changeCode(wes.session, wes.email);
+      expect(refusal(await verifyChange(wes.session, overridden.id, overridden.code))).toEqual({
+        status: 409,
+        code: 'email_taken',
+      });
+      expect(await standing(wes.id)).toEqual({ email_verified: false, email_vouched: true });
+    });
+
+    it('tells the old address of a vouched account no account overrides where it went and keeps its leaving, and an overridden one neither', async () => {
+      const ike = await vouched('leaving-ike');
+      const ikeNow = unique('leaving-ike-now');
+      await changeTo(ike, ikeNow);
+      expect(await userRow(ike.id)).toMatchObject({
+        email: ikeNow,
+        email_verified: true,
+        former_emails: [ike.email],
+      });
+      expect(await standing(ike.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect(await keptLeavings(ike.id)).toEqual([{ email: ike.email }]);
+      expect((await catcher.to(ike.email, CHANGED_SUBJECT)).text).toContain(
+        'now signs in with l***@e2e.local',
+      );
+
+      const jan = await vouched('leaving-jan');
+      await insertAccount(db, 'leaving-jan-prover', SSO_SECRET_KEY, { email: jan.email });
+      const janNow = unique('leaving-jan-now');
+      const mailed = await mailDispatchedDuring(() => changeTo(jan, janNow));
+      expect(mailed.map(({ purpose, to }) => ({ purpose, to }))).toEqual([
+        { purpose: 'email_change_code', to: janNow },
+      ]);
+      expect(await userRow(jan.id)).toMatchObject({
+        email: janNow,
+        email_verified: true,
+        former_emails: null,
+      });
+      expect(await standing(jan.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect(await keptLeavings(jan.id)).toEqual([]);
+    });
+
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');
       const other = await sessionFor(db, ada.id, SSO_SECRET_KEY);
@@ -629,7 +726,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const verify = verifyChange(mo.session, pending.id, pending.code).then((res) => res);
         await reached(parked.arrived, 'the verify about to take the admission lock');
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), mo.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), mo.id, false)).blockers).toEqual([]);
         parked.release();
         await probes.lockWaiters(1);
         await marker.query('COMMIT');
@@ -659,7 +756,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const verify = verifyChange(ned.session, pending.id, pending.code).then((res) => res);
         await reached(parked.arrived, 'the verify holding its account');
         await marker.query('BEGIN');
-        const mark = markDeletion(sqlOverClient(marker), ned.id);
+        const mark = markDeletion(sqlOverClient(marker), ned.id, false);
         await probes.lockWaiters(1);
         parked.release();
         expect((await verify).status).toBe(200);
@@ -684,7 +781,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), oli.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), oli.id, false)).blockers).toEqual([]);
         const renamed = rename(oli.session, 'Too Late').then((res) => res);
         await probes.lockWaiters(1);
         await marker.query('COMMIT');
@@ -703,7 +800,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       try {
         const mailed = await mailDispatchedDuring(async () => {
           await marker.query('BEGIN');
-          expect((await markDeletion(sqlOverClient(marker), pia.id)).blockers).toEqual([]);
+          expect((await markDeletion(sqlOverClient(marker), pia.id, false)).blockers).toEqual([]);
           const asked = askChange(pia.session, target).then((res) => res);
           await probes.lockWaiters(1);
           await marker.query('COMMIT');
@@ -1361,7 +1458,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const taken = verifyChange(dee.session, taking.id, taking.code).then((res) => res);
         await probes.lockWaiters(1);
         await marker.query('BEGIN');
-        const mark = markDeletion(sqlOverClient(marker), dee.id);
+        const mark = markDeletion(sqlOverClient(marker), dee.id, false);
         await probes.lockWaiters(2);
         parked.release();
         expect((await left).status).toBe(200);
@@ -1442,6 +1539,31 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const ownMailbox = `${gmail.replace('.', '').split('@')[0]}@gmail.com`;
       await changeTo(wen, ownMailbox);
       expect(await userRow(wen.id)).toMatchObject({ email: ownMailbox, former_emails: [gmail] });
+    }, 30_000);
+
+    it('once OPEN_SIGNUP is on, treats a vouch from before as overridden by a confirmed account at its mailbox under another spelling, as Confirm refuses it: an email change from it tells the old address nothing and keeps no leaving', async () => {
+      await freshInstance({ ...mailEnv(), OPEN_SIGNUP: 'true', PWNED_PASSWORDS_URL: pwned.url });
+      const local = `kim.${randomBytes(4).toString('hex')}`;
+      const kim = await insertAccount(db, 'open-kim', SSO_SECRET_KEY, {
+        vouched: true,
+        email: `${local}@gmail.com`,
+      });
+      await insertAccount(db, 'open-kim-prover', SSO_SECRET_KEY, {
+        email: `${local.replace('.', '')}@gmail.com`,
+      });
+      const confirm = await changeCode(kim.session, kim.email);
+      expect(refusal(await verifyChange(kim.session, confirm.id, confirm.code))).toEqual({
+        status: 409,
+        code: 'email_taken',
+      });
+
+      const kimNow = unique('open-kim-now');
+      const mailed = await mailDispatchedDuring(() => changeTo(kim, kimNow));
+      expect(mailed.map(({ purpose, to }) => ({ purpose, to }))).toEqual([
+        { purpose: 'email_change_code', to: kimNow },
+      ]);
+      expect(await userRow(kim.id)).toMatchObject({ email: kimNow, former_emails: null });
+      expect((await db.query(`SELECT 1 FROM held_addresses WHERE user_id = $1`, [kim.id])).rows).toEqual([]);
     }, 30_000);
 
     it('holds a new address to the domains sign-up is narrowed to, with the same answer', async () => {

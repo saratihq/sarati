@@ -4,11 +4,13 @@ export interface UnconnectedAccount {
   email: string;
   clerk_user_id: string | null;
   elsewhere: Array<{ issuer: string; subject: string }>;
+  /** Whether an invite only vouched for its address, nothing having proved it. */
+  vouched: boolean;
 }
 
 /** The live accounts not connected to the issuer in $1 that signed in some other way: a stored `clerk_user_id` (the retired token sign-in, or Clerk), or an identity at another issuer. */
 export const UNCONNECTED_ACCOUNTS_SQL = `
-  SELECT u.id, u.email, u.clerk_user_id,
+  SELECT u.id, u.email, u.clerk_user_id, u.email_vouched AND NOT u.email_verified AS vouched,
          coalesce(json_agg(json_build_object('issuer', o.issuer, 'subject', o.subject) ORDER BY o.issuer)
                   FILTER (WHERE o.id IS NOT NULL), '[]') AS elsewhere
     FROM users u

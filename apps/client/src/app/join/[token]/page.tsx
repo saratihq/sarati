@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { AlertTriangle, Building2 } from "lucide-react";
+import { AlertTriangle, Building2, MailCheck } from "lucide-react";
 import * as api from "@/api/client";
 import type { OrgRole } from "@/api/client";
 import { useOrgs } from "@/store/useOrgs";
 import { AuthScreen } from "@/components/AuthScreen";
 import { Button } from "@/components/ui/button";
+import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
@@ -46,7 +47,10 @@ export default function JoinPage() {
   );
   // An invite for another address is not spent: the message says what to do instead of asking for a fresh link.
   const [notYours, setNotYours] = useState(false);
+  const [confirmFirst, setConfirmFirst] = useState<{ mailOn: boolean } | null>(null);
   const [joining, setJoining] = useState(false);
+  const [joinRefused, setJoinRefused] = useState(false);
+  const refusalHeading = useRef<HTMLHeadingElement>(null);
   // StrictMode double-mounts in dev; the GET is idempotent, so this only avoids a duplicate request.
   const previewed = useRef(false);
 
@@ -76,6 +80,10 @@ export default function JoinPage() {
     })();
   }, [token]);
 
+  useEffect(() => {
+    if (joinRefused) refusalHeading.current?.focus();
+  }, [joinRefused]);
+
   const join = async () => {
     setJoining(true);
     try {
@@ -86,8 +94,10 @@ export default function JoinPage() {
       router.replace("/");
     } catch (e) {
       setNotYours(e instanceof api.ApiError && (e.code?.startsWith("invite_email_") ?? false));
+      setConfirmFirst(needsConfirmedEmail(e));
       setError(e instanceof Error ? e.message : "This invite link is invalid or has expired.");
       setJoining(false);
+      setJoinRefused(true);
     }
   };
 
@@ -150,7 +160,36 @@ export default function JoinPage() {
       className="min-h-screen flex items-center justify-center px-4"
       style={{ background: "var(--orchestr-surface)", color: "var(--orchestr-ink)" }}
     >
-      {error ? (
+      {error && confirmFirst ? (
+        <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>
+          <div
+            className="w-10 h-10 rounded-xl mx-auto mb-4 flex items-center justify-center"
+            style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
+          >
+            <MailCheck size={18} />
+          </div>
+          <h1 ref={refusalHeading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
+            Confirm your email first
+          </h1>
+          <p role="alert" className="text-[13px] m-0 mb-6 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {error}
+          </p>
+          {confirmFirst.mailOn ? (
+            <div className="flex items-center justify-center gap-2">
+              <Button variant="ghost" onClick={() => router.push("/")}>
+                Not now
+              </Button>
+              <Button variant="ai" onClick={() => router.push(confirmEmailHref(token))}>
+                Confirm your email
+              </Button>
+            </div>
+          ) : (
+            <Button variant="secondary" onClick={() => router.push("/")}>
+              Go to dashboard
+            </Button>
+          )}
+        </div>
+      ) : error ? (
         <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>
           <div
             className="w-10 h-10 rounded-xl mx-auto mb-4 flex items-center justify-center"
@@ -158,8 +197,14 @@ export default function JoinPage() {
           >
             <AlertTriangle size={18} />
           </div>
-          <h1 className="text-[16px] font-semibold m-0 mb-1.5">This invite can&apos;t be used</h1>
-          <p className={`text-[13px] m-0 leading-relaxed ${notYours ? "mb-6" : "mb-2"}`} style={{ color: "var(--orchestr-ink-muted)" }}>
+          <h1 ref={refusalHeading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
+            This invite can&apos;t be used
+          </h1>
+          <p
+            role="alert"
+            className={`text-[13px] m-0 leading-relaxed ${notYours ? "mb-6" : "mb-2"}`}
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
             {error}
           </p>
           {!notYours && (
@@ -194,10 +239,10 @@ export default function JoinPage() {
             . You&apos;ll switch to this organization&apos;s workspace — you can leave any time.
           </p>
           <div className="flex items-center justify-center gap-2">
-            <Button variant="ghost" onClick={() => router.push("/")} disabled={joining}>
+            <Button variant="ghost" onClick={() => router.push("/")} disabled={joining} focusableWhenDisabled>
               Not now
             </Button>
-            <Button onClick={join} disabled={joining}>
+            <Button variant="ai" onClick={join} pending={joining}>
               {joining ? "Joining..." : `Join ${preview.org_name}`}
             </Button>
           </div>

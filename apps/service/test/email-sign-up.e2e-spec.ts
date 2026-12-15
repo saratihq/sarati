@@ -259,6 +259,65 @@ describe('email sign-up (e2e, isolated DB)', () => {
       await http().post('/api/auth/local/login').send({ email, password: PASSWORD }).expect(200);
     });
 
+    it('sends a code, not the account-exists note, to an address only a vouched account holds, and its code opens a confirmed account beside it, which password sign-in then reaches', async () => {
+      const vouched = await insertAccount(db, 'vouched-only', SECRET_KEY, { vouched: true });
+      const invite = await inviteTo(vouched.email);
+      const res = await register({ email: vouched.email, invite_token: invite.token }).expect(202);
+      const code = await codeFor(vouched.email);
+      expect(
+        catcher.messages.filter(
+          (mail) => mail.to.includes(vouched.email) && mail.subject === ACCOUNT_EXISTS_SUBJECT,
+        ),
+      ).toEqual([]);
+      const opened = await verify(res.body.challenge_id as string, code).expect(201);
+      const prover = opened.body.user.id as string;
+      expect(prover).not.toBe(vouched.id);
+      expect(opened.body.joined_org_id).toBe(invite.orgId);
+      expect(
+        (
+          await db.query(
+            `SELECT id, email_verified, email_vouched FROM users WHERE lower(email) = $1 ORDER BY email_verified`,
+            [vouched.email],
+          )
+        ).rows,
+      ).toEqual([
+        { id: vouched.id, email_verified: false, email_vouched: true },
+        { id: prover, email_verified: true, email_vouched: false },
+      ]);
+      const login = (password: string) =>
+        http().post('/api/auth/local/login').send({ email: vouched.email, password });
+      expect((await login(PASSWORD).expect(200)).body.user.id).toBe(prover);
+      expect((await login(vouched.password).expect(401)).body.code).toBe('invalid_credentials');
+    });
+
+    it('opens a confirmed account from a sign-up’s code sent while this Sarati sent mail, even once it no longer does', async () => {
+      const email = unique('mail-then-none');
+      const { challengeId } = await pending(email);
+      const code = await codeFor(email);
+      const saved = Object.fromEntries(MAIL_VARS.map((name) => [name, process.env[name]]));
+      const offline = await bootApp(databaseUrl, {});
+      try {
+        expect(
+          (await request(offline.getHttpServer()).get('/api/auth/local/status').expect(200)).body
+            .email_delivery,
+        ).toBe(false);
+        const opened = await request(offline.getHttpServer())
+          .post('/api/auth/local/register/verify')
+          .send({ challenge_id: challengeId, code })
+          .expect(201);
+        expect(
+          (
+            await db.query(`SELECT email_verified, email_vouched FROM users WHERE id = $1`, [
+              opened.body.user.id,
+            ])
+          ).rows,
+        ).toEqual([{ email_verified: true, email_vouched: false }]);
+      } finally {
+        await offline.close();
+        Object.assign(process.env, saved);
+      }
+    });
+
     it('emails an address that already has an account that it does, behind the answer a new address gets, byte for byte but its id, and no code opens anything', async () => {
       const taken = await insertAccount(db, 'taken', SECRET_KEY);
       const fresh = unique('fresh');
@@ -1328,6 +1387,47 @@ describe('email sign-up (e2e, isolated DB)', () => {
         .expect(409);
       expect(refused.body.code).toBe('email_taken');
       expect(await count(`SELECT 1 FROM email_challenges`)).toBe(before);
+    });
+
+    it('opens an account through an invite vouched, not confirmed, and refuses a second sign-up at its address email_taken', async () => {
+      const inviteTo = async (email: string): Promise<string> => {
+        const org = await http()
+          .post('/api/orgs')
+          .set('Authorization', `Bearer ${owner.session}`)
+          .send({ name: `For ${email}` })
+          .expect(201);
+        return (
+          await http()
+            .post(`/api/orgs/${org.body.id as string}/invites`)
+            .set('Authorization', `Bearer ${owner.session}`)
+            .send({ email, role: 'member' })
+            .expect(201)
+        ).body.token as string;
+      };
+      const email = unique('vouched');
+      const opened = await http()
+        .post('/api/auth/local/register')
+        .send({ email, password: PASSWORD, invite_token: await inviteTo(email) })
+        .expect(201);
+      const standing = async () =>
+        (
+          await db.query(`SELECT id, email_verified, email_vouched FROM users WHERE lower(email) = $1`, [
+            email,
+          ])
+        ).rows;
+      expect(await standing()).toEqual([
+        { id: opened.body.user.id, email_verified: false, email_vouched: true },
+      ]);
+      await http().post('/api/auth/local/login').send({ email, password: PASSWORD }).expect(200);
+
+      const second = await http()
+        .post('/api/auth/local/register')
+        .send({ email: email.toUpperCase(), password: `${PASSWORD}-2`, invite_token: await inviteTo(email) })
+        .expect(409);
+      expect(second.body.code).toBe('email_taken');
+      expect(await standing()).toEqual([
+        { id: opened.body.user.id, email_verified: false, email_vouched: true },
+      ]);
     });
   });
 });

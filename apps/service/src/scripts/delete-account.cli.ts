@@ -7,6 +7,7 @@ import {
   markDeletion,
   type DeletionPlan,
 } from '../accounts/account-deletion.sql';
+import { openSignupOf } from '../config/env.config';
 import { sqlOverClient, type Sql } from '../database/sql-port';
 import { accountOf, connectDatabase, fail, runCli } from './operator-cli';
 import { promptLine } from './prompt';
@@ -44,7 +45,7 @@ async function confirmAndMark(db: Client, sql: Sql, userId: string): Promise<voi
 
   await db.query('BEGIN');
   try {
-    const marked = await markDeletion(sql, userId);
+    const marked = await markDeletion(sql, userId, openSignupOf(process.env));
     if (marked.blockers.length > 0) {
       await db.query('ROLLBACK');
       refuse(marked);

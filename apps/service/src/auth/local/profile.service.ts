@@ -5,6 +5,7 @@ import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
 import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
 import { recordLeaving } from '../../accounts/held-addresses';
+import { ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { UserEntity } from '../../database/entities/user.entity';
@@ -34,7 +35,7 @@ import { AdmissionService } from './admission.service';
 
 interface HeldAccount {
   email: string;
-  email_verified: boolean;
+  owns_address: boolean;
 }
 
 const accountDeleted = (): DomainError => new DomainError(ACCOUNT_DELETED, 401, { code: 'account_deleted' });
@@ -68,7 +69,7 @@ export class ProfileService {
     return { name };
   }
 
-  /** Email a code to `rawEmail` that moves the caller's account there, answered alike whether or not another account holds it; the address must pass the rules a password sign-up's would, and the caller must have signed in or confirmed it's them recently. */
+  /** Email a code to `rawEmail` that moves the caller's account there, answered alike whether or not another account holds it; the address must pass the rules a password sign-up's would, and the caller must have signed in or confirmed it's them recently. An account an invite vouched for may ask for its own address, and its code confirms it (Confirm, constitution row 31). */
   async requestChange(
     principal: SessionPrincipal,
     rawEmail: string,
@@ -76,9 +77,11 @@ export class ProfileService {
   ): Promise<PendingCode> {
     this.assertAvailable();
     const email = deliverableAddress(rawEmail);
-    this.admission.assertOpenAddress(email);
     const { user } = principal;
-    if (email === heldAddress(user.email)) {
+    const own = email === heldAddress(user.email);
+    const confirming = own && user.emailVouched && !user.emailVerified;
+    if (!confirming) this.admission.assertOpenAddress(email);
+    if (own && !confirming) {
       throw new DomainError('That is already the email this account signs in with.', 422, {
         code: 'email_unchanged',
       });
@@ -92,7 +95,7 @@ export class ProfileService {
     }
     assertRecentlyVerified(principal);
     const send = await this.admission.admitting(async (em) => {
-      await liveAccount(em, user.id);
+      await liveAccount(em, user.id, this.env.openSignup);
       return this.challenges.issue(em, {
         purpose: 'email_change',
         email,
@@ -103,7 +106,7 @@ export class ProfileService {
         signUp: null,
       });
     });
-    this.mailCode(send);
+    this.mailCode(send, confirming);
     return pendingOf(send);
   }
 
@@ -111,38 +114,42 @@ export class ProfileService {
   async resendChange(userId: string, challengeId: string): Promise<PendingCode> {
     this.assertAvailable();
     const challenge = await this.ownChallenge(userId, challengeId);
-    const send = await this.admission.admitting(async (em) => {
-      await liveAccount(em, userId);
-      return this.challenges.resend(em, challenge);
+    const resent = await this.admission.admitting(async (em) => {
+      const account = await liveAccount(em, userId, this.env.openSignup);
+      return { send: await this.challenges.resend(em, challenge), own: account.email };
     });
-    this.mailCode(send);
-    return pendingOf(send);
+    this.mailCode(resent.send, resent.send.email === heldAddress(resent.own));
+    return pendingOf(resent.send);
   }
 
-  /** Move the caller's live account to the address its code proves, unless another account holds it meanwhile, ending every reset and other change code it has waiting; the old address, if it was confirmed, is kept as one it left (`recordLeaving`) and told where the account went. */
+  /** Move the caller's live account to the address its code proves, unless another account holds it meanwhile, ending every reset and other change code it has waiting; the old address, if it was the account's own, is kept as one it left (`recordLeaving`) and told where the account went. A code to the account's own address confirms it in place (Confirm), recording no leaving and telling nobody. */
   async verifyChange(userId: string, challengeId: string, code: string): Promise<{ email: string }> {
     this.assertAvailable();
     await this.ownChallenge(userId, challengeId);
     const proof = await this.challenges.judge(challengeId, 'email_change', code);
     const moved = await this.admission.admitting(async (em) => {
       const spent = await this.challenges.consume(em, proof);
-      const account = await liveAccount(em, userId);
+      const account = await liveAccount(em, userId, this.env.openSignup);
       if (await this.admission.holds(em, spent.email, userId)) {
         throw new DomainError('Another account already uses that email.', 409, { code: 'email_taken' });
       }
+      const confirming = spent.email === heldAddress(account.email);
       const { affected } = await em.update(
         UserEntity,
         { id: userId, deletedAt: IsNull() },
-        { email: spent.email, emailVerified: true, updatedAt: now() },
+        { email: spent.email, emailVerified: true, emailVouched: false, updatedAt: now() },
       );
       if (!affected) throw accountDeleted();
       const sql = sqlOver(em);
-      await recordLeaving(sql, userId, { email: account.email, confirmed: account.email_verified });
+      if (!confirming)
+        await recordLeaving(sql, userId, { email: account.email, confirmed: account.owns_address });
       await endWaitingCodes(sql, userId, ['password_reset', 'email_change']);
-      await emitAccountEvent(sql, userId, 'user.email_changed', { source: 'change' });
-      return { from: account, to: spent.email };
+      await emitAccountEvent(sql, userId, confirming ? 'user.email_confirmed' : 'user.email_changed', {
+        source: confirming ? 'code' : 'change',
+      });
+      return { from: confirming ? null : account, to: spent.email };
     });
-    if (moved.from.email_verified) this.mailChanged(proof.id, moved.from.email, moved.to);
+    if (moved.from?.owns_address) this.mailChanged(proof.id, moved.from.email, moved.to);
     return { email: moved.to };
   }
 
@@ -163,7 +170,7 @@ export class ProfileService {
     return challenge;
   }
 
-  private mailCode(send: ChallengeSend): void {
+  private mailCode(send: ChallengeSend, confirming: boolean): void {
     const code = send.code;
     if (code === null) return;
     const { frontendUrl } = this.env;
@@ -174,7 +181,8 @@ export class ProfileService {
         to: send.email,
         idempotencyKey: `email_change_code:${send.id}:${send.sendNumber}`,
       },
-      () => Promise.resolve(emailChangeCodeMail({ code, validForS: send.expiresInS, frontendUrl })),
+      () =>
+        Promise.resolve(emailChangeCodeMail({ code, validForS: send.expiresInS, frontendUrl, confirming })),
     );
   }
 
@@ -193,12 +201,12 @@ export class ProfileService {
 }
 
 // Under the admission lock a deletion's mark takes first, so a change and a mark take turns.
-async function liveAccount(em: EntityManager, userId: string): Promise<HeldAccount> {
+async function liveAccount(em: EntityManager, userId: string, openSignup: boolean): Promise<HeldAccount> {
   const [account] = await rawQuery<HeldAccount>(
     em,
-    `SELECT u.email, u.email_verified FROM users u
-      WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE`,
-    [userId],
+    `SELECT u.email, ${ownAddressSql('u', '$2')} AS owns_address FROM users u
+      WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
+    [userId, openSignup],
   );
   if (!account) throw accountDeleted();
   return account;

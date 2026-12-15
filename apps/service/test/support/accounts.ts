@@ -44,20 +44,24 @@ export interface Account {
   session: string;
 }
 
-/** Inserts a confirmed local account with a password and its personal org, and opens it a session signed in now; ids carry random bytes so a re-run never repeats one. */
+/** Inserts a confirmed local account with a password and its personal org, and opens it a session signed in now; ids carry random bytes so a re-run never repeats one. With `vouched`, its address is one an invite only vouched for while the instance sent no mail, unconfirmed, as such a sign-up makes it; at `email` when given. */
 export async function insertAccount(
   db: Pick<Client, 'query'>,
   label: string,
   secret: string,
+  opts: { vouched?: boolean; email?: string } = {},
 ): Promise<Account> {
   const id = randomUUID();
   const tag = `${label}-${randomBytes(4).toString('hex')}`;
-  const email = `${tag}@e2e.local`;
+  const email = opts.email ?? `${tag}@e2e.local`;
   const name = `Person ${tag}`;
   const password = `pw-${randomBytes(12).toString('hex')}`;
   await db.query(
-    `INSERT INTO users (id, email, name, hashed_password, email_verified, created_at, updated_at)
-     VALUES ($1, $2, $3, $4, true, now(), now())`,
+    opts.vouched
+      ? `INSERT INTO users (id, email, name, hashed_password, email_verified, email_vouched, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, false, true, now(), now())`
+      : `INSERT INTO users (id, email, name, hashed_password, email_verified, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, true, now(), now())`,
     [id, email, name, await hashPassword(password)],
   );
   const personalOrg = randomUUID();

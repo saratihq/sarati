@@ -1,7 +1,10 @@
 import { Client } from 'pg';
 
 import { ACCOUNT_DELETED } from '../accounts/deleted-user';
+import { ownAddressSql } from '../accounts/own-address';
+import { emitAccountEvent } from '../auth/account-events';
 import { errorMessage } from '../common/error-message';
+import { openSignupOf } from '../config/env.config';
 import type { Sql } from '../database/sql-port';
 import { heldAddress, spellingsOf } from '../mail/recipient';
 
@@ -48,10 +51,20 @@ export interface NamedAccount {
   email: string;
   clerk_user_id: string | null;
   live: boolean;
+  email_verified: boolean;
+  /** An invite only vouched for its address. */
+  email_vouched: boolean;
+  /** Its address is its own (`ownAddressSql`), so password sign-in there reaches it. */
+  own_address: boolean;
+  password: boolean;
+  /** The issuers it has an identity at. */
+  issuers: string[];
 }
 
-interface Row extends NamedAccount {
-  email_verified: boolean;
+/** What handing a vouched account over ended: the issuers it was connected to and how many API keys were revoked. */
+export interface HandedOver {
+  issuers: string[];
+  keys: number;
 }
 
 /** How a lookup answers a deleted account, and whether it locks the rows it reads. */
@@ -60,31 +73,84 @@ export interface AccountLookup {
   lock?: boolean;
 }
 
-const SELECT = `SELECT u.id, u.email, u.clerk_user_id, u.email_verified, u.deleted_at IS NULL AS live FROM users u`;
+const SELECT = `SELECT u.id, u.email, u.clerk_user_id, u.email_verified, u.email_vouched,
+                       ${ownAddressSql('u', '$1')} AS own_address,
+                       u.hashed_password IS NOT NULL AS password,
+                       ARRAY(SELECT i.issuer FROM user_identities i WHERE i.user_id = u.id ORDER BY i.issuer) AS issuers,
+                       u.deleted_at IS NULL AS live
+                  FROM users u`;
 
 /** The account `who` names by id, or by email as {@link accountByEmail} finds it; a deleted one is refused, or with `deleted: 'answer'` named. `lock` takes the rows read FOR NO KEY UPDATE. */
 export async function accountOf(sql: Sql, who: string, opts: AccountLookup): Promise<NamedAccount> {
   if (!ID_SHAPE.test(who)) return accountByEmail(sql, who, opts);
-  const [row] = await sql<Row>(`${SELECT} WHERE u.id = $1${opts.lock ? ' FOR NO KEY UPDATE' : ''}`, [who]);
+  const [row] = await sql<NamedAccount>(
+    `${SELECT} WHERE u.id = $2${opts.lock ? ' FOR NO KEY UPDATE OF u' : ''}`,
+    [openSignupOf(process.env), who],
+  );
   const account = row ?? fail(`No account with the id ${who}.`);
   return account.live || opts.deleted === 'answer' ? account : fail(ACCOUNT_DELETED);
 }
 
-/** The live account that holds `email`, in any spelling of its domain, confirmed; with `deleted: 'answer'`, a deleted one using it, in the spelling it kept, when no live account does. */
+/** The one live account using `email`, in any spelling of its domain, when it holds it confirmed; with `deleted: 'answer'`, a deleted one using it, in the spelling it kept, when no live account does. Given an address several live accounts use, or one an invite only vouched for or a provider never confirmed, it changes nothing and fails naming each account using it, how it holds the address and how it signs in, so the operator passes the id of the one they mean (constitution rows 20 and 31). */
 export async function accountByEmail(sql: Sql, email: string, opts: AccountLookup): Promise<NamedAccount> {
   const address = heldAddress(email);
   const spellings = spellingsOf(email).filter((spelling) => heldAddress(spelling) === address);
-  const rows = await sql<Row>(
-    `${SELECT} WHERE lower(u.email) = ANY($1::text[]) ORDER BY u.deleted_at DESC NULLS FIRST, u.id${opts.lock ? ' FOR NO KEY UPDATE' : ''}`,
-    [spellings],
+  const rows = await sql<NamedAccount>(
+    `${SELECT} WHERE lower(u.email) = ANY($2::text[]) ORDER BY u.deleted_at DESC NULLS FIRST, u.created_at, u.id${opts.lock ? ' FOR NO KEY UPDATE OF u' : ''}`,
+    [openSignupOf(process.env), spellings],
   );
   const live = rows.filter((row) => row.live);
-  const holder = live.find((row) => row.email_verified);
-  if (holder) return holder;
+  if (live.length === 1 && live[0]!.email_verified) return live[0]!;
   const deleted = rows.find((row) => !row.live);
   if (live.length === 0 && deleted && opts.deleted === 'answer') return deleted;
   if (live.length === 0) fail(`No account with the email ${address}.`);
   fail(
-    `No account holds ${address} confirmed: the ones using it, ${live.map((row) => row.id).join(', ')}, have an address their identity provider never confirmed.`,
+    [
+      live.length > 1
+        ? `${live.length} accounts use ${address}, so nothing was changed. Check who asked, then pass the id of the account you mean:`
+        : `No account holds ${address} confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
+      ...live.map((row) => `  ${row.id}  ${standingOf(row)}; signs in with ${waysInOf(row)}`),
+    ].join('\n'),
   );
+}
+
+function standingOf(row: NamedAccount): string {
+  if (row.email_verified) return 'confirmed';
+  if (!row.email_vouched) return 'an address their identity provider never confirmed';
+  return row.own_address
+    ? 'vouched for by an invite, never proven'
+    : 'vouched for by an invite, never proven, and another account has confirmed it';
+}
+
+function waysInOf(row: NamedAccount): string {
+  const ways = [...(row.password && row.own_address ? ['password'] : []), ...row.issuers];
+  return ways.length > 0 ? ways.join(', ') : 'nothing';
+}
+
+/** Throws, so a transaction it runs in rolls back, for an account password sign-in never reaches, its address not its own (`ownAddressSql`): a password set for it would be no way in (constitution row 31). */
+export function assertPasswordSignsIn(account: NamedAccount): void {
+  if (account.own_address) return;
+  const why = account.email_vouched
+    ? `Another account has confirmed ${account.email}, so password sign-in there reaches that account, and a password would be no way into this one, which an invite only vouched for`
+    : `${account.email} is an address this account's identity provider never confirmed, so password sign-in there never reaches it, and a password would be no way in`;
+  const removal = account.email_vouched ? ` To remove it instead: sarati-delete-account ${account.id}` : '';
+  throw new Error(`${why}. Nothing was changed. It signs in with ${waysInOf(account)}.${removal}`);
+}
+
+/** In the caller's transaction, under the row lock its password write took: when an invite only vouched for `userId`'s address, disconnect every provider and revoke every API key, so the password the operator set is its only way in (constitution row 31); null when the address is not vouched. */
+export async function handOver(sql: Sql, userId: string): Promise<HandedOver | null> {
+  const [ended] = await sql<{ vouched: boolean; issuers: string[]; keys: number }>(
+    `WITH account AS (SELECT id FROM users WHERE id = $1 AND email_vouched),
+          identities AS (DELETE FROM user_identities i USING account a WHERE i.user_id = a.id RETURNING i.issuer),
+          keys AS (UPDATE api_keys k SET revoked_at = now() FROM account a
+                    WHERE k.user_id = a.id AND k.revoked_at IS NULL RETURNING k.id)
+     SELECT EXISTS (SELECT 1 FROM account) AS vouched,
+            ARRAY(SELECT issuer FROM identities ORDER BY issuer) AS issuers,
+            (SELECT count(*) FROM keys)::int AS keys`,
+    [userId],
+  );
+  if (!ended?.vouched) return null;
+  for (const issuer of ended.issuers)
+    await emitAccountEvent(sql, userId, 'user.identity_unlinked', { issuer });
+  return { issuers: ended.issuers, keys: ended.keys };
 }
