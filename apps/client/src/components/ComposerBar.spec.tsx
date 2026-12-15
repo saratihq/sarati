@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
@@ -288,5 +288,32 @@ describe("ComposerBar Connect chips", () => {
       await waitFor(() => expect(useComposer.getState().connectionNeeds).toEqual({}));
       expect(screen.queryByTestId("composer-connects")).not.toBeInTheDocument();
     });
+  });
+});
+
+describe("ComposerBar: keyboard focus", () => {
+  it.each([
+    ["panel", true],
+    ["bar", false],
+  ])("rings its whole box when its field takes the keyboard, the field itself drawing none (%s)", async (_, panel) => {
+    composerStatus.mockResolvedValue({ available: true });
+    Element.prototype.scrollTo = vi.fn();
+    onTestFinished(() => {
+      delete (Element.prototype as Partial<Element>).scrollTo;
+    });
+    render(<ComposerBar panel={panel} />);
+    const field = await screen.findByRole("textbox", { name: "Composer message" });
+    const box = field.closest("form")!;
+    expect(box.matches(":has(input:focus-visible)")).toBe(false);
+
+    act(() => field.focus());
+    expect(field).toHaveFocus();
+    expect(field.style.outline).toBe("none");
+    expect(box.matches(":has(input:focus-visible)")).toBe(true);
+    expect(box).toHaveClass(
+      "has-[input:focus-visible]:outline-2",
+      "has-[input:focus-visible]:outline-offset-2",
+      "has-[input:focus-visible]:outline-[color:var(--orchestr-focus)]",
+    );
   });
 });

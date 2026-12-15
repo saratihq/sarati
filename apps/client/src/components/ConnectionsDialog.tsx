@@ -744,7 +744,7 @@ function AppTile({
       onClick={() => void connect()}
       disabled={connecting}
       aria-label={connectedCount > 0 ? `Add another ${app.name} account` : `Connect ${app.name}`}
-      className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--orchestr-ink-subtle)] disabled:cursor-default"
+      className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150 disabled:cursor-default"
       style={{ background: "transparent", border: "1px solid var(--orchestr-line)" }}
       onMouseEnter={(e) => (e.currentTarget.style.borderColor = "var(--orchestr-line-strong)")}
       onMouseLeave={(e) => (e.currentTarget.style.borderColor = "var(--orchestr-line)")}

@@ -159,6 +159,7 @@ describe("ProviderKeysSettings", () => {
 
     (await screen.findByRole("button", { name: "Remove the Composio API key" })).focus();
     await user.keyboard("{Enter}");
+    await user.tab();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Remove the Composio API key" })).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Add key for the Composio API key" })).toHaveFocus();

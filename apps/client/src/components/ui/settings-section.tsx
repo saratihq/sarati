@@ -147,8 +147,8 @@ export function SettingsSkeleton({ label, rows = 2 }: { label: string; rows?: nu
 
 /** The one text-input look in Settings: the sign-in forms'. */
 export const SETTINGS_INPUT =
-  "w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border bg-[var(--orchestr-accent-tint)] border-[var(--orchestr-line)] text-[var(--orchestr-ink)] placeholder:text-[var(--orchestr-ink-subtle)] focus:border-[var(--orchestr-line-strong)] focus:ring-2 focus:ring-[var(--orchestr-accent-tint-strong)] disabled:opacity-60";
+  "w-full min-w-0 rounded-lg px-3 py-2 text-sm outline-none border bg-[var(--orchestr-accent-tint)] border-[var(--orchestr-line)] text-[var(--orchestr-ink)] placeholder:text-[var(--orchestr-ink-subtle)] focus:border-[var(--orchestr-line-strong)] disabled:opacity-60";
 
 /** A Settings select, sized to its options. */
 export const SETTINGS_SELECT =
-  "rounded-lg px-2 py-2 text-xs outline-none border cursor-pointer bg-[var(--orchestr-accent-tint)] border-[var(--orchestr-line)] text-[var(--orchestr-ink)] focus:border-[var(--orchestr-line-strong)] focus:ring-2 focus:ring-[var(--orchestr-accent-tint-strong)] disabled:opacity-60";
+  "rounded-lg px-2 py-2 text-xs outline-none border cursor-pointer bg-[var(--orchestr-accent-tint)] border-[var(--orchestr-line)] text-[var(--orchestr-ink)] focus:border-[var(--orchestr-line-strong)] disabled:opacity-60";

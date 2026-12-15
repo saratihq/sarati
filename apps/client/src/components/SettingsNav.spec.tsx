@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { OrgSummary } from "@/api/client";
+import { ringRoom } from "@/app/tokens.testing";
 import SettingsShell from "@/components/SettingsShell";
 import { useOrgs } from "@/store/useOrgs";
 
@@ -309,7 +310,7 @@ describe("SettingsNav: the phone strip", () => {
 
     expect(scrollIntoView.mock.contexts).toEqual([profile, security, keys, preferences, org, preferences]);
     for (const call of scrollIntoView.mock.calls) expect(call).toEqual([{ block: "nearest", inline: "nearest" }]);
-    for (const item of [profile, org]) expect(item).toHaveClass("scroll-m-1");
+    for (const item of [profile, org]) expect(item.matches(ringRoom.selector)).toBe(true);
   });
 
   it("leaves the strip still when an item is pressed, so it never slides out from under the pointer", async () => {
@@ -340,7 +341,7 @@ describe("SettingsNav: the phone strip", () => {
     const group = within(nav()).getByRole("group", { name: "Organization" });
     expect(scrollIntoView.mock.contexts).toEqual([group]);
     expect(scrollIntoView).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
-    expect(group).toHaveClass("scroll-m-1");
+    expect(group.matches(ringRoom.selector)).toBe(true);
   });
 
   it("centres the current page's item when it fits", async () => {

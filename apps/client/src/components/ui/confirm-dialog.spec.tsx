@@ -159,6 +159,56 @@ describe("ConfirmDialog, under StrictMode as in development: opened by keyboard,
   });
 });
 
+describe("ConfirmDialog: a destructive one never lands on what it destroys", () => {
+  it("lands on Cancel, ringed, so Enter cancels, with its confirm one Tab on", async () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    onTestFinished(() => focus.mockRestore());
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    render(<Opener onConfirm={onConfirm} />);
+
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = screen.getByRole("dialog", { name: "Go ahead?" });
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+    expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(cancel)]).toEqual([{ focusVisible: true }]);
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Go" })).toHaveFocus();
+    await user.tab({ shift: true });
+
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Remove" })).toHaveFocus();
+  });
+
+  it("lands on itself when it has no Cancel, so Enter still destroys nothing, with its confirm one Tab on", async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    render(<ConfirmDialog open destructive cancelLabel={null} title="Go ahead?" message="It happens." confirmLabel="Go" onConfirm={onConfirm} onCancel={vi.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: "Go ahead?" });
+
+    expect(dialog).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onConfirm).not.toHaveBeenCalled();
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Go" })).toHaveFocus();
+  });
+
+  it.each([
+    ["its typed-name field when it asks for one", { nameEcho: "Acme" }, () => screen.getByPlaceholderText("Acme")],
+    ["a field of its own that took it, like a code to type", { children: <input aria-label="Code" autoFocus /> }, () => screen.getByLabelText("Code")],
+  ])("lands on %s, ahead of Cancel", (_case, props, fieldOf) => {
+    render(<ConfirmDialog open title="Delete Acme?" message="It goes." destructive confirmLabel="Delete" onConfirm={vi.fn()} onCancel={vi.fn()} {...props} />);
+
+    expect(fieldOf()).toHaveFocus();
+  });
+
+  it("lands on its confirm when nothing is destroyed", () => {
+    expect(confirmOf({})).toHaveFocus();
+  });
+});
+
 describe("ConfirmDialog, opened by a pointer: a control focus lands on is ringed, so Enter never presses something unmarked", () => {
   const focusSpy = () => {
     const focus = vi.spyOn(HTMLElement.prototype, "focus");
@@ -466,20 +516,22 @@ function Opener({ onConfirm }: { onConfirm: () => void }) {
 describe("ConfirmDialog, under the app's held-Enter guard: a held Enter presses only what it went down on", () => {
   beforeEach(guardHeldEnter);
 
-  it("opens it from its opener but presses nothing in it, while a fresh Enter still confirms", async () => {
+  it("opens it from its opener but presses nothing in it, while a fresh Enter still presses what has focus", async () => {
     const onConfirm = vi.fn();
     const user = userEvent.setup();
     render(<Opener onConfirm={onConfirm} />);
 
     screen.getByRole("button", { name: "Remove" }).focus();
     await user.keyboard("{Enter>}");
-    const go = within(screen.getByRole("dialog", { name: "Go ahead?" })).getByRole("button", { name: "Go" });
-    expect(go).toHaveFocus();
+    const dialog = screen.getByRole("dialog", { name: "Go ahead?" });
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
     holdEnter(6);
     await user.keyboard("{/Enter}");
-    expect(onConfirm).not.toHaveBeenCalled();
-    expect(go).toHaveFocus();
+    expect(screen.getByRole("dialog", { name: "Go ahead?" })).toBe(dialog);
+    expect(cancel).toHaveFocus();
 
+    await user.tab();
     await user.keyboard("{Enter}");
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
@@ -492,6 +544,8 @@ describe("ConfirmDialog, under the app's held-Enter guard: a held Enter presses 
 
     remove.focus();
     await user.keyboard("{Enter}");
+    await user.tab();
+    expect(within(screen.getByRole("dialog", { name: "Go ahead?" })).getByRole("button", { name: "Go" })).toHaveFocus();
     await user.keyboard("{Enter>}");
     expect(remove).toHaveFocus();
     holdEnter(6);
