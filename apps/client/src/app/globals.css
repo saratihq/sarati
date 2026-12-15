@@ -3,6 +3,7 @@
 @import "./inter.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant held (&:is([data-pending], [data-disabled]));
 
 /*
  * LIGHT theme — the default (`:root`). Authored to mirror the dark palette
@@ -90,6 +91,8 @@
   --orchestr-ai: #2563eb;
   --orchestr-ai-bright: #1d4ed8;
   --orchestr-ai-tint: rgba(37, 99, 235, 0.1);
+  /* Keyboard focus: 3:1 or more against every surface and tint (globals.spec). */
+  --orchestr-focus: #1d4ed8;
 
   /* Chrome hue — the ink that canvas/scrollbar/control furniture is tinted with,
      as an RGB triple so each rule keeps its own hand-tuned alpha:
@@ -190,6 +193,7 @@
   --orchestr-ai: #3b82f6;
   --orchestr-ai-bright: #60a5fa;
   --orchestr-ai-tint: rgba(59, 130, 246, 0.12);
+  --orchestr-focus: #60a5fa;
 
   /* Chrome hue (see :root) — near-white here, so every furniture rule keeps the
      exact appearance it had when these values were hardcoded as rgba(250,250,250,α). */
@@ -638,15 +642,23 @@ textarea::placeholder {
   opacity: 1;
 }
 
-/* Keyboard focus — visible ring for keyboard users only (audit G16) */
-:focus-visible {
-  outline: 2px solid var(--orchestr-accent-tint-strong);
+/* Keyboard focus — visible ring for keyboard users only (audit G16); React Flow's own `outline: none` loses to the canvas selectors here. */
+:focus-visible,
+.react-flow .react-flow__node.selectable:focus-visible,
+.react-flow .react-flow__edge:focus-visible,
+.react-flow .react-flow__nodesselection-rect:focus-visible,
+.react-flow .react-flow__selection:focus-visible {
+  outline: 2px solid var(--orchestr-focus);
   outline-offset: 2px;
+}
+
+[data-menu-item]:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Radix focuses a ui/menu item under the pointer, which Chromium rings as keyboard focus; its highlight fill marks it, except under forced colors. */
 @media (forced-colors: none) {
-  [data-menu-item]:focus-visible {
+  [data-menu-pointer] [data-menu-item]:focus-visible {
     outline: none;
   }
 }

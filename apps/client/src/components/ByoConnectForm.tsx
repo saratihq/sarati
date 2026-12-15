@@ -125,7 +125,7 @@ function AppPicker({
               type="button"
               data-testid={`byo-app-${app.slug}`}
               onClick={() => onPick(app)}
-              className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl cursor-pointer transition-colors duration-150 focus-visible:outline focus-visible:outline-1 focus-visible:outline-[var(--orchestr-ink-subtle)]"
+              className="relative flex flex-col items-center justify-center gap-1.5 h-[76px] rounded-xl scroll-m-1 cursor-pointer transition-colors duration-150"
               style={{
                 background: "transparent",
                 border: "1px solid var(--orchestr-line)",

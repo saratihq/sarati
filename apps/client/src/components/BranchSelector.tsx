@@ -200,7 +200,7 @@ export default function BranchSelector({
                         ? "Protected — merges need a review approved at the latest version and no failing latest conclusive test. Click to unprotect."
                         : "Not protected — anyone can merge into it. Click to protect."
                     }
-                    className="shrink-0 flex items-center justify-center rounded-md cursor-pointer bg-transparent border-none disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)] hover:bg-[var(--orchestr-accent-tint)]"
+                    className="shrink-0 flex items-center justify-center rounded-md cursor-pointer bg-transparent border-none disabled:opacity-40 hover:bg-[var(--orchestr-accent-tint)]"
                     style={{
                       width: 24,
                       height: 24,
@@ -220,7 +220,7 @@ export default function BranchSelector({
                           ? `"${b.name}" is protected — unprotect it first to delete it`
                           : `Delete "${b.name}" and its reviews — its versions keep running wherever they are live`
                       }
-                      className="shrink-0 mr-2 flex items-center justify-center rounded-md cursor-pointer bg-transparent border-none disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)] hover:bg-[var(--orchestr-danger-tint)]"
+                      className="shrink-0 mr-2 flex items-center justify-center rounded-md cursor-pointer bg-transparent border-none disabled:opacity-40 hover:bg-[var(--orchestr-danger-tint)]"
                       style={{ width: 24, height: 24, color: "var(--orchestr-ink-subtle)" }}
                     >
                       <Trash2 size={12} />

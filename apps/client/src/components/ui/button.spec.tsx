@@ -1,8 +1,15 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { useState } from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { Button } from "@/components/ui/button";
+
+const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../app/globals.css"), "utf8");
+
+const VARIANTS = ["default", "secondary", "ghost", "destructive", "success", "destructiveSolid", "ai", "link"] as const;
 
 function Saves({ onSubmit }: { onSubmit: () => void }) {
   const [saving, setSaving] = useState(false);
@@ -108,18 +115,34 @@ describe("Button: focusableWhenDisabled", () => {
 describe("Button: how a held button looks", () => {
   const classes = (button: HTMLElement) => button.className.split(" ");
 
-  it.each([
-    ["pending", <Button key="p" pending>Go</Button>, "data-pending"],
-    ["disabled but focusable", <Button key="d" disabled focusableWhenDisabled>Go</Button>, "data-disabled"],
-  ])("dims itself when %s", (_case, button, marked) => {
-    render(button);
-    const go = screen.getByRole("button", { name: "Go" });
+  const held = (variant: (typeof VARIANTS)[number], how: "pending" | "disabled but focusable") =>
+    how === "pending" ? (
+      <Button variant={variant} pending>
+        Go
+      </Button>
+    ) : (
+      <Button variant={variant} disabled focusableWhenDisabled>
+        Go
+      </Button>
+    );
 
-    expect(go).toHaveAttribute(marked);
-    expect(classes(go)).toContain(`${marked}:opacity-50`);
+  it("marks a held button for the stylesheet's held variant, which covers both ways of holding it", () => {
+    expect(css).toContain("@custom-variant held (&:is([data-pending], [data-disabled]));");
   });
 
-  it.each(["default", "secondary", "ghost", "destructive", "success", "destructiveSolid", "ai", "link"] as const)(
+  it.each(VARIANTS.flatMap((variant) => (["pending", "disabled but focusable"] as const).map((how) => [variant, how] as const)))(
+    "dims its fill and words, never itself, so its focus ring stays whole (%s, %s)",
+    (variant, how) => {
+      render(held(variant, how));
+      const go = classes(screen.getByRole("button", { name: "Go" }));
+
+      expect(go.filter((c) => c.includes("opacity") && c !== "disabled:opacity-50")).toEqual([]);
+      expect(go.filter((c) => /^held:text-.+\/50$/.test(c))).toHaveLength(1);
+      if (variant !== "ghost" && variant !== "link") expect(go.filter((c) => /^held:bg-.+\/50$/.test(c))).toHaveLength(1);
+    },
+  );
+
+  it.each(VARIANTS)(
     "reacts to the pointer only while it is live, never while it holds itself (%s)",
     (variant) => {
       render(
@@ -145,5 +168,52 @@ describe("Button: how a held button looks", () => {
     expect(signingIn).not.toHaveAttribute("data-pending");
     expect(signingIn).not.toHaveAttribute("data-disabled");
     expect(classes(signingIn)).not.toContain("aria-disabled:opacity-50");
+  });
+});
+
+describe("Button: in a form", () => {
+  it("is no submit button unless it says so: Enter in a field submits once and presses nothing else, and a click presses only it", async () => {
+    const submit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    const copy = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <form aria-label="Set up" onSubmit={submit}>
+        <Button onClick={copy}>Copy</Button>
+        <input aria-label="Code" />
+      </form>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Code" }), "12345{Enter}");
+    expect(copy).not.toHaveBeenCalled();
+    expect(submit).toHaveBeenCalledTimes(1);
+
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("submits when it says it does, by Enter in a field and by a click", async () => {
+    const submit = vi.fn((e: React.FormEvent) => e.preventDefault());
+    const user = userEvent.setup();
+    render(
+      <form aria-label="Name" onSubmit={submit}>
+        <input aria-label="Name" />
+        <Button type="submit">Save</Button>
+      </form>,
+    );
+
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "Ada{Enter}");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(submit).toHaveBeenCalledTimes(2);
+  });
+
+  it("puts no type on an element it renders as", () => {
+    render(
+      <Button asChild>
+        <a href="/x">Open</a>
+      </Button>,
+    );
+
+    expect(screen.getByRole("link", { name: "Open" })).not.toHaveAttribute("type");
   });
 });

@@ -60,5 +60,5 @@ export function useRetryHandBack(ready: boolean, place: () => HTMLElement | null
   return { retrying, run, lost };
 }
 
-/** What {@link useRetryHandBack} gives: whether its load runs, and the way to run one. */
+/** What {@link useRetryHandBack} gives: whether its load runs, the way to run one, and `lost`, the hand-back for a control taken away while it held focus. */
 export type RetryHandBack = ReturnType<typeof useRetryHandBack>;

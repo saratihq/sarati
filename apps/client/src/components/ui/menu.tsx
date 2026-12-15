@@ -41,7 +41,7 @@ function useTypeahead() {
   return { reset, onKeyDownCapture };
 }
 
-/** THE menu behind a button: arrows, Home/End and typing move through it; Escape, Tab or a choice closes it, focus back on its button. */
+/** THE menu behind a button: arrows, Home/End and typing move through it, the choice they reach ringed; Escape, Tab or a choice closes it, focus back on its button. */
 export function Menu({
   trigger,
   children,
@@ -64,7 +64,11 @@ export function Menu({
         <DropdownMenu.Content
           align="end"
           sideOffset={8}
-          onKeyDownCapture={typeahead.onKeyDownCapture}
+          onPointerMove={(e) => (e.currentTarget.dataset.menuPointer = "")}
+          onKeyDownCapture={(e) => {
+            delete e.currentTarget.dataset.menuPointer;
+            typeahead.onKeyDownCapture(e);
+          }}
           onKeyDown={(e) => {
             if (e.key !== "Tab") return;
             e.preventDefault();

@@ -54,7 +54,7 @@ export function ThemePicker() {
                 aria-checked={selected}
                 onClick={() => setTheme(value)}
                 title={label}
-                className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-ai)]"
+                className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
                 style={{
                   background: selected ? "var(--orchestr-surface-card)" : "transparent",
                   color: selected ? "var(--orchestr-ink)" : "var(--orchestr-ink-muted)",

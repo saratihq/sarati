@@ -26,7 +26,7 @@ describe("globals.css: the focus ring", () => {
     expect(css.match(/:focus-visible \{\s*outline: none;/g)).toHaveLength(1);
   });
 
-  it("comes off an account-menu choice, which its highlight fill marks while it has focus", async () => {
+  it("stays on an account-menu choice the keyboard moves to, and comes off one only the pointer moved to, which its highlight fill marks", async () => {
     const user = userEvent.setup();
     render(
       <Menu trigger={<button>Account</button>}>
@@ -42,16 +42,17 @@ describe("globals.css: the focus ring", () => {
     const personal = within(menu).getByRole("menuitemradio", { name: "Personal" });
     const settings = within(menu).getByRole("menuitem", { name: "Settings" });
     expect(personal).toHaveFocus();
-    expect(personal).toHaveAttribute("data-highlighted");
-    expect(personal.matches(ringDroppedOn())).toBe(true);
-    const unringed = Array.from(menu.querySelectorAll(ringDroppedOn()));
-    expect(unringed).toEqual([personal, settings]);
-    for (const item of unringed) expect(item).toHaveClass(HIGHLIGHT_FILL);
+    expect(personal.matches(ringDroppedOn())).toBe(false);
 
-    await user.keyboard("{ArrowDown}");
+    await user.hover(settings);
     expect(settings).toHaveFocus();
     expect(settings).toHaveAttribute("data-highlighted");
+    expect(settings).toHaveClass(HIGHLIGHT_FILL);
     expect(settings.matches(ringDroppedOn())).toBe(true);
+
+    await user.keyboard("{ArrowUp}");
+    expect(personal).toHaveFocus();
+    expect(personal.matches(ringDroppedOn())).toBe(false);
   });
 
   it("stays on the step picker's choices, which have no fill of their own to mark focus", async () => {

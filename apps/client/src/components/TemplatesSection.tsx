@@ -46,7 +46,7 @@ function TemplateCard({ template }: { template: TemplateSummary }) {
   return (
     <Link
       href={`/templates/${template.slug}`}
-      className="group h-full flex flex-col rounded-xl p-5 no-underline border border-[var(--orchestr-line)] hover:border-[var(--orchestr-line-strong)] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]"
+      className="group h-full flex flex-col rounded-xl p-5 no-underline border border-[var(--orchestr-line)] hover:border-[var(--orchestr-line-strong)] transition-colors"
       style={{ background: "var(--orchestr-surface-card)" }}
     >
       <div className="flex items-center mb-3.5">
