@@ -10,7 +10,7 @@ import { SecondFactorField } from "@/components/SecondFactorField";
 import { BackupCodesDialog, TwoStepSetupDialog } from "@/components/TwoStepSetupDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { SettingsFailedRow, SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsList, SettingsSection, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { authErrorOf, codeRefusalOf, type AuthErrorCopy } from "@/lib/authErrors";
 import { keepInView } from "@/lib/keepInView";
@@ -18,6 +18,7 @@ import { resumeHref, takeResumeFlag } from "@/lib/resumeFlag";
 import { factorOf, factorReady, type FactorDraft } from "@/lib/secondFactor";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 // A confirm-it's-you round trip comes back to Settings → Security with it, to set up two-step again.
 const TWO_STEP_FLAG = "two_step";
@@ -51,6 +52,7 @@ export default function TwoStepSettings({ version = 0, onChanged }: { version?: 
   const rowButton = useCallback(() => row.current?.querySelector<HTMLButtonElement>("button"), []);
   const setUpButton = useRef<HTMLButtonElement>(null);
   const toSetUp = useCallback(() => setUpButton.current, []);
+  const retry = useRetryHandBack(load.kind !== "failed", () => row.current);
 
   const read = useCallback(async () => {
     try {
@@ -109,13 +111,13 @@ export default function TwoStepSettings({ version = 0, onChanged }: { version?: 
     if (load.kind === "loading") return <SettingsSkeletonRow label="Loading two-step verification" />;
     if (load.kind === "failed") {
       return (
-        <div className={ROW_PADDING}>
-          <SettingsRowHeader icon={<ShieldCheck size={16} />} label="Authenticator app" detail="Couldn't load two-step verification" failed>
-            <Button variant="secondary" size="sm" onClick={() => void read()}>
-              Retry
-            </Button>
-          </SettingsRowHeader>
-        </div>
+        <SettingsFailedRow
+          icon={<ShieldCheck size={16} />}
+          label="Authenticator app"
+          detail="Couldn't load two-step verification"
+          retrying={retry.retrying}
+          onRetry={() => void retry.run(read)}
+        />
       );
     }
     const { twoStep, followsProvider } = load;
@@ -143,7 +145,7 @@ export default function TwoStepSettings({ version = 0, onChanged }: { version?: 
               </Button>
             </div>
           ) : (
-            <Button ref={setUpButton} variant="secondary" size="sm" disabled={starting} onClick={() => void start()}>
+            <Button ref={setUpButton} variant="secondary" size="sm" pending={starting} onClick={() => void start()}>
               {starting && <Loader2 className="animate-spin" aria-hidden />}
               {starting ? "Starting..." : "Set up"}
             </Button>
@@ -296,9 +298,10 @@ function TwoStepCodeDialog({
       message={copy.message}
       confirmLabel={busy ? copy.busy : copy.label}
       destructive={asked === "off"}
-      confirmDisabled={busy || !factorReady(draft)}
+      confirmDisabled={!factorReady(draft)}
+      busy={busy}
       onConfirm={() => void submit(draft)}
-      onCancel={() => !busy && onCancel()}
+      onCancel={onCancel}
       returnFocusTo={returnFocusTo}
     >
       <div className="mt-4 flex flex-col gap-3">

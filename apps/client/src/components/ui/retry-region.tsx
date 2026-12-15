@@ -17,9 +17,7 @@ export function RetryRegion({
   children: ReactNode;
 }) {
   const region = useRef<HTMLDivElement>(null);
-  const { retrying, run } = useRetryHandBack(error === null, () =>
-    region.current?.hasChildNodes() ? region.current : region.current?.closest("section"),
-  );
+  const { retrying, run } = useRetryHandBack(error === null, () => (region.current?.hasChildNodes() ? region.current : null));
   return (
     <div ref={region} className={`rounded-lg ${className ?? ""}`}>
       {error === null ? children : <InlineError message={error} retrying={retrying} onRetry={() => void run(onRetry)} />}

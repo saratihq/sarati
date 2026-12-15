@@ -203,6 +203,24 @@ describe("TwoStepSettings: turning it on", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
+  it("keeps focus on Set up while it starts, and there when the start is refused", async () => {
+    account(OFF);
+    const starting = Promise.withResolvers<api.TwoStepSetUp>();
+    start.mockReturnValue(starting.promise);
+    render(<TwoStepSettings />);
+    const setUp = await screen.findByRole("button", { name: "Set up" });
+
+    act(() => setUp.focus());
+    await user.keyboard("{Enter}");
+    const pending = screen.getByRole("button", { name: "Starting..." });
+    expect(pending).toHaveAttribute("aria-busy", "true");
+    expect(pending).toHaveFocus();
+    await act(async () => starting.reject(refusal("two_step_unavailable", 503)));
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Set up" })).toHaveFocus();
+  });
+
   it("notes that an identity provider usually asks for its own second step", async () => {
     account(OFF, { password: false, providers: { oidc: { connected: true, email: "me@example.com" } } });
     render(<TwoStepSettings />);
@@ -219,6 +237,31 @@ describe("TwoStepSettings: turning it on", () => {
     render(<TwoStepSettings />);
     await user.click(await screen.findByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("button", { name: "Set up" })).toBeInTheDocument();
+  });
+
+  it("holds its Retry, reading Retrying…, while it loads again, says so afresh when that fails, and hands focus to the row once it loads", async () => {
+    authMe.mockRejectedValueOnce(new Error("down"));
+    render(<TwoStepSettings />);
+    const failed = await screen.findByRole("alert");
+    expect(failed).toHaveTextContent("Couldn't load two-step verification");
+
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof api.authMe>>>();
+    authMe.mockReturnValueOnce(failing.promise);
+    screen.getByRole("button", { name: "Retry" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(authMe).toHaveBeenCalledTimes(2);
+
+    await act(async () => failing.reject(new Error("still down")));
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+    expect(screen.getByRole("alert")).not.toBe(failed);
+
+    account(OFF);
+    await user.keyboard("{Enter}");
+    const setUp = await screen.findByRole("button", { name: "Set up" });
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    expect(document.activeElement).toContainElement(setUp);
   });
 });
 
@@ -269,6 +312,33 @@ describe("TwoStepSettings: once it's on", () => {
     expect(toast.success).toHaveBeenCalledWith("New backup codes made", "Your old backup codes no longer work.");
     expect(onChanged).toHaveBeenCalled();
     expect(await screen.findByText("On — 10 backup codes left")).toBeInTheDocument();
+  });
+
+  it("keeps focus on its confirm while it makes the codes, holding every button, and hands it to the codes once they're made", async () => {
+    account(ON());
+    const making = Promise.withResolvers<{ backup_codes: string[] }>();
+    regenerate.mockReturnValueOnce(making.promise);
+    render(<TwoStepSettings />);
+    await user.click(await screen.findByRole("button", { name: "New backup codes" }));
+    const ask = screen.getByRole("dialog", { name: "Make new backup codes?" });
+    await user.click(within(ask).getByRole("button", { name: "Use a backup code instead" }));
+    await user.keyboard("abcd-efgh-ijkl-mnop");
+
+    act(() => within(ask).getByRole("button", { name: "Make new codes" }).focus());
+    await user.keyboard("{Enter}");
+    const busy = within(ask).getByRole("button", { name: "Making codes..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(within(ask).getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(ask).getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Escape}");
+    expect(regenerate).toHaveBeenCalledTimes(1);
+    expect(busy).toHaveFocus();
+
+    await act(async () => making.resolve({ backup_codes: CODES }));
+    const shown = await screen.findByRole("dialog", { name: "Your new backup codes" });
+    expect(shown).toContainElement(document.activeElement as HTMLElement);
   });
 
   it("turns off with a backup code, says so, and hands focus to Set up before its settings are read again", async () => {

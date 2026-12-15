@@ -300,12 +300,17 @@ export default function WorkflowEditPage() {
           <Button
             size="sm"
             onClick={handleSave}
-            disabled={!dirty || isLoading || missing.length > 0 || branchProtected}
+            disabled={!dirty || missing.length > 0 || branchProtected}
+            focusableWhenDisabled
+            pending={isLoading}
             title={saveBlocked ?? undefined}
           >
             {isLoading ? (
               <>
-                <SaratiLoader size={13} /> Saving…
+                <span aria-hidden className="inline-flex">
+                  <SaratiLoader size={13} />
+                </span>{" "}
+                Saving…
               </>
             ) : (
               <>

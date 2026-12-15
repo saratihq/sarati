@@ -49,10 +49,10 @@ function RenameForm({ org, onDone }: { org: OrgSummary; onDone: () => void }) {
         </label>
         <input id="org-name" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus className={SETTINGS_INPUT} />
         <div className="flex items-center justify-end gap-2 mt-3">
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={onDone}>
+          <Button type="button" variant="ghost" size="sm" disabled={saving} focusableWhenDisabled onClick={onDone}>
             Cancel
           </Button>
-          <Button type="submit" variant={commit.variant} size="sm" disabled={saving || !draft.trim()}>
+          <Button type="submit" variant={commit.variant} size="sm" disabled={!draft.trim()} pending={saving}>
             {saving ? "Saving..." : "Save name"}
           </Button>
         </div>

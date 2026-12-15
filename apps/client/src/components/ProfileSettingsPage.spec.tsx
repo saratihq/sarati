@@ -114,10 +114,11 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
-    (await within(await screen.findByRole("alert")).findByRole("button", { name: "Retry" })).focus();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your profile");
+    screen.getByRole("button", { name: "Retry" }).focus();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
-    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load your profile");
+    expect(screen.getByText("Couldn't load your profile")).toBeInTheDocument();
     await user.keyboard("{Enter}");
     expect(authMe).toHaveBeenCalledTimes(2);
 
@@ -189,7 +190,8 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
-    (await within(await screen.findByRole("alert")).findByRole("button", { name: "Retry" })).focus();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your profile");
+    screen.getByRole("button", { name: "Retry" }).focus();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
 
@@ -205,7 +207,8 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
-    (await within(await screen.findByRole("alert")).findByRole("button", { name: "Retry" })).focus();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your profile");
+    screen.getByRole("button", { name: "Retry" }).focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByText("ada@example.com")).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Checking whether you can change your email" })).toBeInTheDocument();
@@ -225,13 +228,16 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't check whether you can change it");
+    const failed = await screen.findByRole("alert");
+    expect(failed).toHaveTextContent("Couldn't check whether you can change it");
     screen.getByRole("button", { name: "Retry" }).focus();
     await user.keyboard("{Enter}");
     expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(screen.getByText("Couldn't check whether you can change it")).toBeInTheDocument();
 
     await act(async () => failing.reject(new Error("down")));
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't check whether you can change it");
+    expect(screen.getByRole("alert")).not.toBe(failed);
     expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
   });
 
@@ -242,7 +248,8 @@ describe("ProfileSettingsPage: who you're signed in as", () => {
     const user = userEvent.setup();
     render(<ProfileSettingsPage />);
 
-    await user.click(await within(await screen.findByRole("alert")).findByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your profile");
+    await user.click(screen.getByRole("button", { name: "Retry" }));
     await user.click(document.body);
     await act(async () => failing.reject(new Error("down")));
 
@@ -320,6 +327,30 @@ describe("ProfileSettingsPage: your name", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach your instance");
     expect(field).toHaveValue("   ​");
     expect(useAuth.getState().user?.name).toBe("Ada Lovelace");
+  });
+  it("keeps focus on Save while your name saves and once it is refused, holding Cancel too, so Escape still closes it", async () => {
+    const saving = Promise.withResolvers<{ name: string }>();
+    renameAccount.mockReturnValueOnce(saving.promise);
+    const user = userEvent.setup();
+    render(<ProfileSettingsPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Edit name" }));
+    await user.type(screen.getByLabelText("Name"), " the Second");
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await user.keyboard("{Enter}");
+    const busy = screen.getByRole("button", { name: "Saving..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+
+    await act(async () => saving.reject(new Error("Can't reach the Sarati server.")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach your instance");
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit name" })).toHaveFocus();
   });
 });
 

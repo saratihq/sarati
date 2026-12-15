@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { offeredResetEmail, offerResetEmail } from "@/lib/resetEmail";
 
@@ -74,6 +75,58 @@ describe("ReverifyDialog: confirming it's you in place", () => {
     expect(within(dialog).getByRole("button", { name: "Confirm" })).toBeDisabled();
     expect(within(dialog).queryByRole("button", { name: /single sign-on/ })).not.toBeInTheDocument();
   });
+  it("holds its Retry, reading Retrying…, while it checks again, keeps focus there when that fails, and hands it to the dialog once it can say how", async () => {
+    signsInWith(false, ["github"], ["github"]);
+    const authMe = vi.mocked(api.authMe);
+    authMe.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const user = userEvent.setup();
+    render(<ReverifyDialog open why="Setting a password needs you to confirm it's you." returnTo="/settings" onConfirmed={vi.fn()} onCancel={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof api.authMe>>>();
+    authMe.mockReturnValueOnce(failing.promise);
+    (await within(dialog).findByRole("button", { name: "Retry" })).focus();
+    await user.keyboard("{Enter}");
+    expect(within(dialog).getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(within(dialog).queryByRole("status")).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(authMe).toHaveBeenCalledTimes(2);
+
+    await act(async () => failing.reject(new Error("Still can't reach the Sarati server.")));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Still can't reach the Sarati server.");
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    const viaGitHub = await within(dialog).findByRole("button", { name: "Continue with GitHub" });
+    expect(dialog).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(push).not.toHaveBeenCalled();
+    await user.tab();
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(viaGitHub).toBeEnabled();
+    expect(dialog).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("puts up a new alert when a Retry fails again, the same failure too, quiet while it checks, with focus kept on Retry", async () => {
+    const authMe = vi.mocked(api.authMe);
+    authMe.mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const user = userEvent.setup();
+    render(deleting());
+    const dialog = screen.getByRole("dialog");
+    (await within(dialog).findByRole("button", { name: "Retry" })).focus();
+    const added = alertsAdded();
+
+    const failing = Promise.withResolvers<Awaited<ReturnType<typeof api.authMe>>>();
+    authMe.mockReturnValueOnce(failing.promise);
+    await user.keyboard("{Enter}");
+    expect(within(dialog).getByText("Can't reach the Sarati server.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+
+    await act(async () => failing.reject(new Error("Can't reach the Sarati server.")));
+    expect(added).toEqual(["Can't reach the Sarati server."]);
+    expect(within(dialog).getByRole("button", { name: "Retry" })).toHaveFocus();
+  });
+
   it("names its button Confirm while it reads how you sign in, even where a provider would confirm it", async () => {
     signsInWith(false, ["google"], ["google"]);
     vi.mocked(api.authMe).mockReturnValueOnce(new Promise(() => undefined));
@@ -151,6 +204,28 @@ describe("ReverifyDialog: confirming it's you in place", () => {
       "That isn't your password, or password checks are paused for an hour after too many wrong tries.",
     );
   });
+
+  it("keeps focus on Confirm while it checks the password, and there once the password is refused", async () => {
+    signsInWith(true, [], []);
+    const checking = Promise.withResolvers<void>();
+    vi.mocked(api.reverifyPassword).mockReturnValueOnce(checking.promise);
+    const user = userEvent.setup();
+    render(deleting());
+    const dialog = screen.getByRole("dialog");
+    await user.type(await within(dialog).findByLabelText("Password"), "not-my-password");
+
+    act(() => within(dialog).getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    const confirming = within(dialog).getByRole("button", { name: "Confirming..." });
+    expect(confirming).toHaveFocus();
+    expect(confirming).toHaveAttribute("aria-busy", "true");
+    await user.keyboard("{Enter}");
+    expect(api.reverifyPassword).toHaveBeenCalledTimes(1);
+
+    await act(async () => checking.reject(new api.ApiError("no", 401, "invalid_credentials", { code: "invalid_credentials" })));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("That isn't your password");
+    expect(within(dialog).getByRole("button", { name: "Confirm" })).toHaveFocus();
+  });
 });
 
 describe("ReverifyDialog: an account with two-step verification on", () => {
@@ -209,6 +284,26 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
     await waitFor(() => expect(onConfirmed).toHaveBeenCalled());
   });
 
+  it("keeps focus on Confirm while it checks a backup code, and moves it to the cleared box once the code is refused", async () => {
+    enrolled();
+    const checking = Promise.withResolvers<void>();
+    reverifyCode.mockReturnValueOnce(checking.promise);
+    const user = userEvent.setup();
+    open();
+    await user.click(await screen.findByRole("button", { name: "Use a backup code instead" }));
+    await user.keyboard("abcd-efgh-ijkl-mnop");
+
+    act(() => screen.getByRole("button", { name: "Confirm" }).focus());
+    await user.keyboard("{Enter}");
+    const confirming = screen.getByRole("button", { name: "Confirming..." });
+    expect(confirming).toHaveFocus();
+    expect(confirming).toHaveAttribute("aria-busy", "true");
+
+    await act(async () => checking.reject(refusal("code_invalid", 400, { attempts_left: 2 })));
+    expect(screen.getByLabelText("Backup code")).toHaveFocus();
+    expect(screen.getByLabelText("Backup code")).toHaveValue("");
+  });
+
   it("says a wrong code is wrong, and that the last try was the last for now, clearing the box each time", async () => {
     enrolled();
     reverifyCode.mockRejectedValueOnce(refusal("code_invalid", 400, { attempts_left: 1 }));
@@ -242,7 +337,7 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
     await screen.findByLabelText("Authenticator code");
     await userEvent.keyboard("123456");
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toHaveAttribute("aria-busy", "true");
 
     await userEvent.keyboard("{Escape}");
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -258,7 +353,7 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
     const { onConfirmed, onCancel } = open();
     await userEvent.type(await screen.findByLabelText("Password"), "my-password{Enter}");
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Confirming..." })).toHaveAttribute("aria-busy", "true");
 
     await userEvent.keyboard("{Escape}");
     expect(onCancel).not.toHaveBeenCalled();

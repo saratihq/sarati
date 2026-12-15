@@ -206,6 +206,76 @@ describe("ApiKeysSettings", () => {
     await waitFor(() => expect(api.revokeApiKey).toHaveBeenCalledWith("k1"));
   });
 
+  it("hands focus to the next key's Revoke once one is revoked from the keyboard, and to API keys once none is left", async () => {
+    const NIGHTLY = key({ id: "k2", name: "Nightly export" });
+    listApiKeys
+      .mockResolvedValueOnce({ api_keys: [key(), NIGHTLY], grantable_scopes: GRANTABLE })
+      .mockResolvedValueOnce({ api_keys: [NIGHTLY], grantable_scopes: GRANTABLE })
+      .mockResolvedValueOnce({ api_keys: [], grantable_scopes: GRANTABLE });
+    vi.mocked(api.revokeApiKey).mockResolvedValue();
+    const user = userEvent.setup();
+    render(<ApiKeysSettings />);
+
+    (await screen.findByRole("button", { name: "Revoke CI deploy" })).focus();
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByText("CI deploy")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Revoke Nightly export" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("No API keys yet. Create one to call Sarati from CI or a script.")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "API keys" })).toHaveFocus();
+  });
+
+  it("gives focus back to Create key when Confirm it's you is cancelled", async () => {
+    vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
+    vi.mocked(api.authMe).mockResolvedValue({
+      user: { id: "u1", email: "me@example.com", name: "Me" },
+      email_verified: true,
+      sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
+    });
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
+    const user = userEvent.setup();
+    render(<ApiKeysSettings />);
+    await openForm();
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
+    await user.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+
+    createButton().focus();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("dialog", { name: "Confirm it's you" });
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(createButton()).toHaveFocus();
+    expect(createButton()).toHaveAccessibleName("Create key");
+  });
+
+  it("takes no second press while a key is being created, keeping focus on it", async () => {
+    const issuing = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(issuing.promise);
+    const user = userEvent.setup();
+    render(<ApiKeysSettings />);
+    await openForm();
+    await user.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
+    await user.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+
+    createButton().focus();
+    await user.keyboard("{Enter}");
+    expect(createButton()).toHaveAccessibleName("Creating…");
+    expect(createButton()).toHaveAttribute("aria-disabled", "true");
+    expect(createButton()).toHaveAttribute("aria-busy", "true");
+    expect(createButton()).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+    await user.keyboard("{Enter}");
+    expect(createApiKey).toHaveBeenCalledTimes(1);
+
+    await act(async () => issuing.resolve({ id: "k9", name: "n", key: "ork_secret", prefix: "ork_secret", created_at: null }));
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+  });
+
   it("confirms it's you in place when the last sign-in is stale, then creates the key it was asked for", async () => {
     vi.mocked(api.getLocalAuthStatus).mockResolvedValue({ enabled: true, awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false });
     vi.mocked(api.authMe).mockResolvedValue({

@@ -1,18 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useId, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type Ref } from "react";
 import { KeyRound } from "lucide-react";
 import * as api from "@/api/client";
 import { ProviderMark } from "@/components/ProviderMarks";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { SettingsFailedRow, SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsList, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { beginProviderFlow, useLeavingState } from "@/lib/providerFlow";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { dropConnectOffer, PROVIDER_NAME, PROVIDER_TITLE, readConnectOffer } from "@/lib/signInProviders";
 import { toast } from "@/lib/toast";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 type Provider = api.SignInProvider;
 
@@ -47,14 +48,19 @@ export default function SignInSettings({
   const [offered, setOffered] = useState<boolean | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [offer, setOffer] = useState<Provider | null>(() => readConnectOffer());
+  const firstMethod = useRef<HTMLDivElement>(null);
+  const retry = useRetryHandBack(!loadFailed, () => firstMethod.current);
 
   const load = useCallback(async () => {
-    setLoadFailed(false);
     try {
       const status = await api.getLocalAuthStatus();
-      setOffered(status.providers.length > 0);
-      if (status.providers.length === 0) return;
+      if (status.providers.length === 0) {
+        setLoadFailed(false);
+        return setOffered(false);
+      }
       const me = await api.authMe();
+      setLoadFailed(false);
+      setOffered(true);
       setLoaded({ providers: status.providers, signIn: me.sign_in, passwordsOn: status.enabled });
     } catch {
       setLoadFailed(true);
@@ -78,20 +84,21 @@ export default function SignInSettings({
   const methods = () => {
     if (loadFailed) {
       return (
-        <div className={ROW_PADDING}>
-          <SettingsRowHeader icon={<KeyRound size={16} />} label="Sign-in methods" detail="Couldn't load your sign-in methods" failed>
-            <Button variant="secondary" size="sm" onClick={() => void load()}>
-              Retry
-            </Button>
-          </SettingsRowHeader>
-        </div>
+        <SettingsFailedRow
+          icon={<KeyRound size={16} />}
+          label="Sign-in methods"
+          detail="Couldn't load your sign-in methods"
+          retrying={retry.retrying}
+          onRetry={() => void retry.run(load)}
+        />
       );
     }
     if (offered === false) return null;
     if (!loaded) return <SettingsSkeletonRow label="Loading how you sign in" />;
-    return loaded.providers.map((provider) => (
+    return loaded.providers.map((provider, at) => (
       <MethodRow
         key={provider}
+        ref={at === 0 ? firstMethod : undefined}
         provider={provider}
         link={loaded.signIn.providers[provider] ?? { connected: false, email: null }}
         lastWayIn={lastWayIn(loaded, provider)}
@@ -136,6 +143,7 @@ function ConnectBanner({ provider, onDismiss }: { provider: Provider; onDismiss:
 }
 
 interface MethodRowProps {
+  ref?: Ref<HTMLDivElement>;
   provider: Provider;
   link: api.ProviderLink;
   lastWayIn: string | null;
@@ -143,7 +151,7 @@ interface MethodRowProps {
 }
 
 /** One provider: connected as which address, with Connect or Disconnect. */
-function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRowProps) {
+function MethodRow({ ref, provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRowProps) {
   const [error, setError] = useState<string | null>(null);
   const [leaving, setLeaving] = useLeavingState();
   const [confirming, setConfirming] = useState(false);
@@ -183,7 +191,7 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
   };
 
   return (
-    <div className={ROW_PADDING}>
+    <div ref={ref} className={ROW_PADDING}>
       <SettingsRowHeader
         icon={<ProviderMark provider={provider} className="size-5 text-[var(--orchestr-ink)]" />}
         label={title}
@@ -200,10 +208,10 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
             variant="secondary"
             size="sm"
             aria-label={`Disconnect ${title}`}
-            aria-disabled={onlyWayIn ? true : undefined}
+            disabled={Boolean(onlyWayIn)}
+            focusableWhenDisabled
             aria-describedby={onlyWayIn ? whyKept : undefined}
-            className="aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
-            onClick={() => !onlyWayIn && setConfirming(true)}
+            onClick={() => setConfirming(true)}
           >
             Disconnect
           </Button>
@@ -212,7 +220,7 @@ function MethodRow({ provider, link, lastWayIn: onlyWayIn, onChanged }: MethodRo
             variant="secondary"
             size="sm"
             aria-label={leaving ? `Redirecting to ${title}` : `Connect ${title}`}
-            disabled={leaving}
+            pending={leaving}
             onClick={() => void connect()}
           >
             {leaving ? "Redirecting..." : "Connect"}

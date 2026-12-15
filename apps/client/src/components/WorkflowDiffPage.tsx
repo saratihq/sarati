@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams, useRouter, usePathname } from "next/navigation";
-import { ArrowLeft, GitCommitHorizontal } from "lucide-react";
 import type { Viewport } from "@xyflow/react";
 import * as api from "@/api/client";
 import type { DiffResponse, WorkflowVersionSummary, BranchSummary } from "@/api/client";
@@ -10,6 +9,7 @@ import FlowCanvas from "./FlowCanvas";
 import ParamDiffDrawer from "./ParamDiffDrawer";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "@/components/ui/button";
+import { PageHeader } from "@/components/ui/page-header";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { DIFF_COLORS } from "@/lib/constants";
 import { buildNodeDiffDetail, buildUnifiedGraph, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
@@ -315,37 +315,13 @@ export default function WorkflowDiffPage() {
 
   return (
     <div className="min-h-screen flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
-      <div
-        className="px-6 py-4 flex items-center gap-4 sticky top-0 z-30"
-        style={{
-          background: "var(--orchestr-surface-overlay)",
-          backdropFilter: "blur(8px)",
-          borderBottom: "1px solid var(--orchestr-line)",
-        }}
+      <PageHeader
+        title="Compare versions"
+        backLabel="Back to workflow"
+        onBack={() =>
+          router.push(`/workflows/${workflowId}/overview${branchName !== "main" ? `?branch=${encodeURIComponent(branchName)}` : ""}`)
+        }
       >
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() =>
-            router.push(
-              `/workflows/${workflowId}/overview${branchName !== "main" ? `?branch=${encodeURIComponent(branchName)}` : ""}`,
-            )
-          }
-          title="Back to workflow"
-          aria-label="Back to workflow"
-        >
-          <ArrowLeft size={15} />
-          Back to workflow
-        </Button>
-        <div className="w-px h-5 shrink-0" style={{ background: "var(--orchestr-line)" }} />
-
-        <div className="flex items-center gap-2">
-          <GitCommitHorizontal size={16} style={{ color: "var(--orchestr-ink-muted)" }} />
-          <span className="text-[13px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-            Compare versions
-          </span>
-        </div>
-
         <div className="ml-2 flex items-center gap-2">
           {isCrossBranch ? (
             <span className="text-[11px] flex items-center gap-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -355,6 +331,7 @@ export default function WorkflowDiffPage() {
             </span>
           ) : (
             <select
+              aria-label="Branch"
               className="text-[12px] px-2 py-1 rounded bg-transparent"
               style={{
                 border: "1px solid var(--orchestr-line)",
@@ -393,7 +370,7 @@ export default function WorkflowDiffPage() {
             </>
           )}
         </div>
-      </div>
+      </PageHeader>
 
       {/* Version picker strip — base left, head right, mirroring the canvas layout. */}
       <div

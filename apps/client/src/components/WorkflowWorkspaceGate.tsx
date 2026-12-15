@@ -9,7 +9,7 @@ import { SaratiLoader } from "./SaratiLogo";
 import { WorkspaceSwitchStuck } from "./WorkspaceSwitchStuck";
 
 async function workflowWorkspace(workflowId: string): Promise<OrgSummary | null> {
-  await useOrgs.getState().fetchOrgs();
+  await useOrgs.getState().fetchOrgs({ held: true });
   if (!useOrgs.getState().loaded) return null;
   let orgId: string | null | undefined;
   try {

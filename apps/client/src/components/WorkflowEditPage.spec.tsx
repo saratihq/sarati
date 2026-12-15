@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -172,7 +172,7 @@ describe("WorkflowEditPage on a protected branch", () => {
 
     expect(await screen.findByText("main is protected · start a branch and open a review to change it")).toBeInTheDocument();
     expect(useWorkflow.getState().editBranchProtected).toBe(true);
-    expect(screen.getByRole("button", { name: /Save new version/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: /Save new version/ })).toHaveAttribute("aria-disabled", "true");
   });
 });
 
@@ -221,6 +221,98 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
 
     expect(await screen.findByText("Already saved as v2")).toBeInTheDocument();
     expect(api.commitVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowEditPage when the branch moved on while you edited", () => {
+  it("keeps focus on Save while it saves, so leaving the dialog with Escape gives it back there", async () => {
+    const user = userEvent.setup();
+    render(<WorkflowEditPage />);
+    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const saving = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
+    vi.mocked(api.commitVersion).mockReturnValue(saving.promise);
+    const save = screen.getByRole("button", { name: /Save new version/ });
+
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    expect(save).toHaveTextContent("Saving…");
+    expect(save).toHaveFocus();
+    await act(async () =>
+      saving.reject(
+        new api.ApiError("moved", 409, "branch_moved", {
+          code: "branch_moved",
+          current_head_version_id: "v2",
+          current_head_version_number: 2,
+          base_version_id: "v1",
+        }),
+      ),
+    );
+    expect(await screen.findByRole("alertdialog", { name: "This branch moved on" })).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Save new version/ })).toHaveFocus();
+  });
+
+  const moved = new api.ApiError("moved", 409, "branch_moved", {
+    code: "branch_moved",
+    current_head_version_id: "v2",
+    current_head_version_number: 2,
+    base_version_id: "v1",
+  });
+
+  it.each(["Rebase onto latest", "Discard my changes"])("gives focus back to Save, held with nothing to save, once %s settles it", async (choice) => {
+    const user = userEvent.setup();
+    render(<WorkflowEditPage />);
+    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const mine = useWorkflow.getState().workflowJson!;
+    vi.mocked(api.commitVersion)
+      .mockRejectedValueOnce(moved)
+      .mockResolvedValueOnce({ id: "v3", version_number: 3 } as Awaited<ReturnType<typeof api.commitVersion>>);
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: head },
+        { id: "v2", version_number: 2, workflow_json: docOf("theirs@example.test") },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    vi.mocked(api.composeMerge).mockResolvedValue({ merged: mine, conflicts: [] });
+
+    act(() => screen.getByRole("button", { name: /Save new version/ }).focus());
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("alertdialog", { name: "This branch moved on" });
+    act(() => within(dialog).getByRole("button", { name: choice }).focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument());
+    const save = screen.getByRole("button", { name: /Save new version/ });
+    expect(save).toHaveFocus();
+    expect(save).toHaveAttribute("aria-disabled", "true");
+  });
+});
+
+describe("WorkflowEditPage once a save goes through", () => {
+  it("keeps focus on Save, held now there is nothing to save", async () => {
+    const user = userEvent.setup();
+    render(<WorkflowEditPage />);
+    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as Awaited<
+      ReturnType<typeof api.commitVersion>
+    >);
+    const save = screen.getByRole("button", { name: /Save new version/ });
+
+    act(() => save.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument());
+    expect(save).toHaveFocus();
+    expect(save).toHaveAttribute("aria-disabled", "true");
+
+    await user.keyboard("{Enter}");
+    expect(api.commitVersion).toHaveBeenCalledTimes(1);
   });
 });
 

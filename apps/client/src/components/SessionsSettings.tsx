@@ -63,6 +63,8 @@ function SessionRows({
                   variant="secondary"
                   size="sm"
                   disabled={busy !== null}
+                  focusableWhenDisabled
+                  pending={busy === s.id}
                   aria-label={s.current ? "Sign out of this device" : `Sign out ${describeDevice(s.user_agent)}`}
                   onClick={() => onSignOut(s)}
                 >
@@ -79,7 +81,7 @@ function SessionRows({
         </p>
       ) : (
         <div className="flex justify-end mt-3">
-          <Button variant="secondary" size="sm" disabled={busy !== null} onClick={onSignOutOthers}>
+          <Button variant="secondary" size="sm" disabled={busy !== null} focusableWhenDisabled pending={busy === "others"} onClick={onSignOutOthers}>
             {busy === "others" ? "Signing out..." : "Sign out of all other devices"}
           </Button>
         </div>

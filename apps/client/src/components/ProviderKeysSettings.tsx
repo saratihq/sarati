@@ -205,10 +205,10 @@ function KeyRow({ copy, row, canManage, open, anotherOpen, onOpen, onClose, onSa
             autoComplete="off"
             className={`${SETTINGS_INPUT} flex-1 font-mono !text-xs max-[560px]:basis-full`}
           />
-          <Button type="button" variant="ghost" size="sm" disabled={saving} onClick={close} className="max-[560px]:ml-auto">
+          <Button type="button" variant="ghost" size="sm" disabled={saving} focusableWhenDisabled onClick={close} className="max-[560px]:ml-auto">
             Cancel
           </Button>
-          <Button type="submit" variant={commit.variant} size="sm" disabled={!draft.trim() || saving}>
+          <Button type="submit" variant={commit.variant} size="sm" disabled={!draft.trim()} pending={saving}>
             {saving ? "Saving…" : "Save"}
           </Button>
         </form>
@@ -216,11 +216,17 @@ function KeyRow({ copy, row, canManage, open, anotherOpen, onOpen, onClose, onSa
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           {canManage && (
             <div className="flex items-center gap-2">
-              <Button ref={opener} variant="secondary" size="sm" onClick={onOpen}>
+              <Button
+                ref={opener}
+                variant="secondary"
+                size="sm"
+                aria-label={row.present ? `Replace the ${copy.label}` : `Add key for the ${copy.label}`}
+                onClick={onOpen}
+              >
                 {row.present ? "Replace" : "Add key"}
               </Button>
               {row.present && (
-                <Button variant="ghost" size="sm" onClick={onRemove}>
+                <Button variant="ghost" size="sm" aria-label={`Remove the ${copy.label}`} onClick={onRemove}>
                   Remove
                 </Button>
               )}

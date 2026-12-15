@@ -1,13 +1,41 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
+import { Button } from "@/components/ui/button";
+import { ROW_PADDING } from "@/components/ui/settings-section";
 
-/** A Settings row's icon, label and the line under it — an alert in the danger color when `failed` — with its action beside, or under it on a phone. */
+/** The line under a Settings row's label: an alert in the danger color when `failed`, quiet while `retrying`, so each new failure is announced again. */
+export function SettingsRowLine({
+  failed,
+  retrying,
+  className,
+  children,
+}: {
+  failed?: boolean;
+  retrying?: boolean;
+  className: string;
+  children: ReactNode;
+}) {
+  const alerting = Boolean(failed) && !retrying;
+  return (
+    <p
+      key={alerting ? "alert" : "line"}
+      role={alerting ? "alert" : undefined}
+      className={className}
+      style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink-subtle)" }}
+    >
+      {children}
+    </p>
+  );
+}
+
+/** A Settings row's icon, label and the line under it — see {@link SettingsRowLine} — with its action beside, or under it on a phone. */
 export function SettingsRowHeader({
   icon,
   label,
   detail,
   failed,
+  retrying,
   danger,
   children,
 }: {
@@ -15,6 +43,7 @@ export function SettingsRowHeader({
   label: ReactNode;
   detail: ReactNode;
   failed?: boolean;
+  retrying?: boolean;
   danger?: boolean;
   children?: ReactNode;
 }) {
@@ -34,15 +63,38 @@ export function SettingsRowHeader({
         <p className="text-sm font-medium truncate m-0" style={{ color: "var(--orchestr-ink)" }}>
           {label}
         </p>
-        <p
-          role={failed ? "alert" : undefined}
-          className="text-xs mt-0.5 m-0"
-          style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink-subtle)" }}
-        >
+        <SettingsRowLine failed={failed} retrying={retrying} className="text-xs mt-0.5 m-0">
           {detail}
-        </p>
+        </SettingsRowLine>
       </div>
       {children}
+    </div>
+  );
+}
+
+/** A Settings row whose content couldn't load: `detail` as its alert, and a Retry that stays in place, reading "Retrying…", while it runs. */
+export function SettingsFailedRow({
+  ref,
+  icon,
+  label,
+  detail,
+  retrying,
+  onRetry,
+}: {
+  ref?: Ref<HTMLDivElement>;
+  icon: ReactNode;
+  label: ReactNode;
+  detail: ReactNode;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div ref={ref} className={ROW_PADDING}>
+      <SettingsRowHeader icon={icon} label={label} detail={detail} failed retrying={retrying}>
+        <Button variant="secondary" size="sm" pending={retrying} onClick={onRetry}>
+          {retrying ? "Retrying…" : "Retry"}
+        </Button>
+      </SettingsRowHeader>
     </div>
   );
 }

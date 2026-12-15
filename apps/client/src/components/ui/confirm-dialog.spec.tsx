@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
-import { blurAsDisabled } from "@/lib/disabledBlur.testing";
 import { guardHeldEnter } from "@/lib/heldEnter";
 import { holdEnter } from "@/lib/heldEnter.testing";
 
@@ -22,6 +21,150 @@ describe("ConfirmDialog: its confirm", () => {
     ["guarded by a typed name", { nameEcho: "Acme" }],
   ])("is solid danger when %s", (_case, props) => {
     expect(confirmOf(props)).toHaveAttribute("data-variant", "destructiveSolid");
+  });
+});
+
+describe("ConfirmDialog: how it is left", () => {
+  it("is an alert dialog when it interrupts, with its mark above the title", () => {
+    render(
+      <ConfirmDialog
+        open
+        alert
+        lead={{ icon: <svg data-testid="mark" />, tone: "warning" }}
+        title="This branch moved on"
+        message="Someone committed."
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const dialog = screen.getByRole("alertdialog", { name: "This branch moved on" });
+    expect(within(dialog).getByTestId("mark").parentElement).toHaveAttribute("aria-hidden");
+    expect(dialog).toHaveAccessibleDescription("Someone committed.");
+  });
+
+  it.each([
+    ["held off", "disabled"],
+    ["gone", "removed"],
+  ] as const)("gives focus to the section it was opened in when what opened it is %s", async (_case, how) => {
+    function Opens() {
+      const [open, setOpen] = useState(false);
+      const [done, setDone] = useState(false);
+      return (
+        <section aria-label="Things">
+          {!(how === "removed" && done) && (
+            <button type="button" disabled={how === "disabled" && done} onClick={() => setOpen(true)}>
+              Delete
+            </button>
+          )}
+          <ConfirmDialog
+            open={open}
+            title="Delete it?"
+            message="It goes."
+            confirmLabel="Delete"
+            onConfirm={() => {
+              setDone(true);
+              setOpen(false);
+            }}
+            onCancel={() => setOpen(false)}
+          />
+        </section>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Opens />);
+
+    await user.tab();
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByRole("dialog", { name: "Delete it?" })).getByRole("button", { name: "Delete" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Things" })).toHaveFocus();
+  });
+
+  it("takes neither Escape nor the backdrop as cancel when only its buttons lead out, while Cancel still does", async () => {
+    const onCancel = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ConfirmDialog open dismissible={false} title="Resume?" message="A draft." cancelLabel="Start fresh" onConfirm={vi.fn()} onCancel={onCancel} />,
+    );
+
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("dialog", { name: "Resume?" }).parentElement!);
+    expect(onCancel).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Start fresh" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds every button while busy, keeping focus where it is, and takes no Escape", async () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const alt = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ConfirmDialog
+        open
+        busy
+        title="Go ahead?"
+        message="It happens."
+        confirmLabel="Going…"
+        alt={{ label: "Discard", onClick: alt, destructive: true }}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    const going = screen.getByRole("button", { name: "Going…" });
+    expect(going).toHaveFocus();
+    expect(going).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Cancel", "Discard"]) {
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-busy");
+    }
+
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Escape}");
+    expect(going).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect([onConfirm, onCancel, alt].map((f) => f.mock.calls.length)).toEqual([0, 0, 0]);
+    expect(screen.getByRole("button", { name: "Discard" })).toHaveAttribute("data-variant", "destructive");
+  });
+
+  it("marks only its third way out busy when that is what runs, holding the rest", async () => {
+    const onConfirm = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <ConfirmDialog
+        open
+        busy
+        title="Go ahead?"
+        message="It happens."
+        confirmLabel="Go"
+        alt={{ label: "Discarding…", onClick: vi.fn(), destructive: true, running: true }}
+        onConfirm={onConfirm}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Discarding…" })).toHaveAttribute("aria-busy", "true");
+    for (const name of ["Go", "Cancel"]) {
+      expect(screen.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByRole("button", { name })).not.toHaveAttribute("aria-busy");
+    }
+    expect(screen.getByRole("button", { name: "Go" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("can leave out its cancel button, keeping Escape as the way out", async () => {
+    const onCancel = vi.fn();
+    const user = userEvent.setup();
+    render(<ConfirmDialog open cancelLabel={null} title="Go ahead?" message="It happens." confirmLabel="Go" onConfirm={vi.fn()} onCancel={onCancel} />);
+
+    expect(within(screen.getByRole("dialog")).getAllByRole("button").map((b) => b.textContent)).toEqual(["Go"]);
+    await user.keyboard("{Escape}");
+    expect(onCancel).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -73,16 +216,13 @@ function HoldsItselfOff() {
 }
 
 const focusAfterHoldOff = {
-  "stays on it": () => {},
-  "drops to the page": () => blurAsDisabled(screen.getByRole("button", { name: "Going..." })),
+  "drops to the page": () => expect(document.body).toHaveFocus(),
   "lands on a control behind it, later in the page": () => act(() => screen.getByRole("button", { name: "Also behind" }).focus()),
   "lands on a control behind it, earlier in the page": () => act(() => screen.getByRole("button", { name: "Behind" }).focus()),
 };
 
 describe("ConfirmDialog: Tab stays inside once its own confirm holds itself off", () => {
   it.each([
-    ["stays on it", "Tab", "Password"],
-    ["stays on it", "Shift+Tab", "Cancel"],
     ["drops to the page", "Tab", "Password"],
     ["drops to the page", "Shift+Tab", "Cancel"],
     ["lands on a control behind it, later in the page", "Tab", "Password"],

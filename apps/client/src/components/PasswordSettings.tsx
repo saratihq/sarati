@@ -8,13 +8,14 @@ import { AuthAlert } from "@/components/LocalAuthForm";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
 import { useFormPrimary } from "@/components/ui/primary-action";
-import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { SettingsFailedRow, SettingsRowHeader } from "@/components/ui/settings-row";
 import { ROW_PADDING, SettingsSkeletonRow } from "@/components/ui/settings-section";
 import { authErrorOf, NEW_PASSWORD_CODES, type AuthErrorCopy } from "@/lib/authErrors";
 import { readLocalSession } from "@/lib/localSession";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { ReverifyDialog } from "./ReverifyDialog";
 
 const ERROR_ID = "password-settings-error";
@@ -55,12 +56,17 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
   const refocusOpen = useRef(false);
   const focusNext = useRef<string | null>(null);
   const commit = useFormPrimary(open);
+  const row = useRef<HTMLDivElement>(null);
+  const retry = useRetryHandBack(!loadFailed, () => row.current);
 
   const load = useCallback(async () => {
-    setLoadFailed(false);
     try {
-      if (!readLocalSession()) return setLoaded(undefined);
+      if (!readLocalSession()) {
+        setLoadFailed(false);
+        return setLoaded(undefined);
+      }
       const [status, me] = await Promise.all([api.getLocalAuthStatus(), api.authMe()]);
+      setLoadFailed(false);
       setLoaded(
         status.enabled
           ? {
@@ -96,20 +102,21 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
 
   if (loadFailed) {
     return (
-      <div className={ROW_PADDING}>
-        <RowHeader detail="Couldn't load your password settings" failed>
-          <Button variant="secondary" size="sm" onClick={() => void load()}>
-            Retry
-          </Button>
-        </RowHeader>
-      </div>
+      <SettingsFailedRow
+        ref={row}
+        icon={<LockKeyhole size={16} />}
+        label="Password"
+        detail="Couldn't load your password settings"
+        retrying={retry.retrying}
+        onRetry={() => void retry.run(load)}
+      />
     );
   }
   if (loaded === undefined) return null;
   if (loaded === null) return <SettingsSkeletonRow label="Loading your password" />;
   if (loaded.followsProvider) {
     return (
-      <div className={ROW_PADDING}>
+      <div ref={row} className={ROW_PADDING}>
         <RowHeader detail="You sign in through your organization's identity provider, so there's no password to set here" />
       </div>
     );
@@ -153,7 +160,7 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
   const offerReset = () => offerResetEmail(email);
 
   return (
-    <div className={ROW_PADDING}>
+    <div ref={row} className={ROW_PADDING}>
       <RowHeader
         detail={hasPassword ? "You can sign in with your email and password" : "Not set — add one to also sign in with your email"}
       >
@@ -211,10 +218,10 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
           </p>
           {error && <AuthAlert error={error.copy} id={ERROR_ID} />}
           <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={close}>
+            <Button type="button" variant="ghost" size="sm" disabled={busy} focusableWhenDisabled onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(blocker) || busy}>
+            <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(blocker)} pending={busy}>
               {busy ? "Saving..." : hasPassword ? "Change password" : "Set password"}
             </Button>
           </div>
@@ -235,7 +242,6 @@ export default function PasswordSettings({ version = 0, onChanged }: { version?:
           void save();
         }}
         onCancel={() => setConfirming(false)}
-        returnFocusTo={() => document.getElementById("new-password")}
       />
     </div>
   );

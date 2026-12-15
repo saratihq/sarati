@@ -114,6 +114,71 @@ describe("SessionsSettings", () => {
     expect(screen.queryByRole("button", { name: "Sign out of all other devices" })).not.toBeInTheDocument();
   });
 
+  it("keeps focus on Sign out while it signs another device out, then hands it to the next device's", async () => {
+    const LINUX = session({ id: "s-linux", user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0" });
+    const signing = Promise.withResolvers<void>();
+    endSession.mockReturnValueOnce(signing.promise);
+    listSessions.mockResolvedValueOnce([HERE, PHONE, LINUX]).mockResolvedValueOnce([HERE, LINUX]);
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    const phone = await screen.findByRole("button", { name: "Sign out Safari on iPhone" });
+    phone.focus();
+    await user.keyboard("{Enter}");
+    expect(phone).toHaveTextContent("Signing out...");
+    expect(phone).toHaveAttribute("aria-disabled", "true");
+    expect(phone).toHaveAttribute("aria-busy", "true");
+    expect(phone).toHaveFocus();
+    const idle = ["Sign out Firefox on Linux", "Sign out of this device", "Sign out of all other devices"].map((name) => screen.getByRole("button", { name }));
+    for (const held of idle) {
+      expect(held).toHaveAttribute("aria-disabled", "true");
+      expect(held).not.toHaveAttribute("aria-busy");
+    }
+    await user.keyboard("{Enter}");
+    act(() => idle.forEach((held) => held.click()));
+    expect(endSession).toHaveBeenCalledTimes(1);
+    expect(endOtherSessions).not.toHaveBeenCalled();
+    expect(api.signOut).not.toHaveBeenCalled();
+
+    await act(async () => signing.resolve());
+    await waitFor(() => expect(screen.queryByText("Safari on iPhone")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Sign out Firefox on Linux" })).toHaveFocus();
+  });
+
+  it("shows Sign out of all other devices as busy, holding each device's Sign out, while it signs the others out", async () => {
+    const signing = Promise.withResolvers<{ revoked: number }>();
+    endOtherSessions.mockReturnValueOnce(signing.promise);
+    listSessions.mockResolvedValueOnce([HERE, PHONE]).mockResolvedValueOnce([HERE]);
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    const others = await screen.findByRole("button", { name: "Sign out of all other devices" });
+    await user.tab();
+    await user.tab();
+    await user.tab();
+    expect(others).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(others).toHaveTextContent("Signing out...");
+    expect(others).toHaveAttribute("aria-disabled", "true");
+    expect(others).toHaveAttribute("aria-busy", "true");
+    expect(others).toHaveFocus();
+    const held = ["Sign out of this device", "Sign out Safari on iPhone"].map((name) => screen.getByRole("button", { name }));
+    for (const row of held) {
+      expect(row).toHaveAttribute("aria-disabled", "true");
+      expect(row).not.toHaveAttribute("aria-busy");
+    }
+    await user.keyboard("{Enter}");
+    act(() => held.forEach((row) => row.click()));
+    expect(endOtherSessions).toHaveBeenCalledTimes(1);
+    expect(endSession).not.toHaveBeenCalled();
+    expect(api.signOut).not.toHaveBeenCalled();
+
+    await act(async () => signing.resolve({ revoked: 1 }));
+    expect(await screen.findByText("You're signed in only on this device.")).toBeInTheDocument();
+    expect(toast.success).toHaveBeenCalledWith("Signed out 1 other device");
+    expect(screen.getByRole("region", { name: "Where you're signed in" })).toHaveFocus();
+  });
+
   it("signs this browser out entirely from its own row", async () => {
     const user = userEvent.setup();
     render(<SessionsSettings />);
@@ -131,7 +196,8 @@ describe("SessionsSettings", () => {
     const button = await screen.findByRole("button", { name: "Sign out of this device" });
     await user.click(button);
     expect(toast.error).toHaveBeenCalledWith("Couldn't sign out", "Sarati didn't confirm it, so this device is still signed in.");
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+    expect(button).toHaveTextContent("Sign out");
   });
 
   it("confirms it's you in place before signing every other device out, then does it", async () => {

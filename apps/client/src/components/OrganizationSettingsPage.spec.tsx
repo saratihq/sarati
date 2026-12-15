@@ -25,6 +25,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   createOrgInvite: vi.fn(),
   renameOrg: vi.fn(),
   removeOrgMember: vi.fn(),
+  revokeOrgInvite: vi.fn(),
   transferOrgOwnership: vi.fn(),
   getLocalAuthStatus: vi.fn(),
   listPlatformKeys: vi.fn(),
@@ -299,6 +300,30 @@ describe("OrganizationSettingsPage: the organization you're working in", () => {
     expect(api.renameOrg).toHaveBeenCalledWith("org-a", "Acme Labs");
     expect(await screen.findByRole("heading", { name: "Acme Labs" })).toBeInTheDocument();
     expect(toast.success).toHaveBeenCalledWith("Organization renamed", 'Now "Acme Labs"');
+  });
+
+  it("keeps focus on Save name while it renames and once that fails, holding Cancel too, so Escape still cancels", async () => {
+    const renaming = Promise.withResolvers<void>();
+    vi.mocked(api.renameOrg).mockReturnValueOnce(renaming.promise);
+    const user = userEvent.setup();
+    openPage();
+
+    await user.click(await screen.findByRole("button", { name: "Rename" }));
+    await user.type(screen.getByLabelText("Organization name"), " Labs");
+    act(() => screen.getByRole("button", { name: "Save name" }).focus());
+    await user.keyboard("{Enter}");
+    const busy = screen.getByRole("button", { name: "Saving..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Cancel" })).not.toHaveAttribute("aria-busy");
+
+    await act(async () => renaming.reject(new Error("Service unavailable")));
+    expect(screen.getByRole("button", { name: "Save name" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByLabelText("Organization name")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename" })).toHaveFocus();
   });
 
   it("keeps one blue button: the invite's, until Rename opens and its Save name takes it", async () => {
@@ -680,6 +705,52 @@ describe("OrganizationSettingsPage: a Retry in Members", () => {
   });
 });
 
+describe("OrganizationSettingsPage: removing from the keyboard", () => {
+  const OWNER_ME: api.OrgMember = { ...ADA, user_id: ME.id, email: ME.email, name: ME.name, role: "owner" };
+  const BOB: api.OrgMember = { ...ADA, user_id: "user-3", email: "bob@acme.test", name: "Bob", role: "member" };
+  const invite = (id: string, email: string): api.OrgInvite => ({ id, email, role: "member", token: `tok-${id}` });
+
+  async function confirmFrom(opener: HTMLElement, title: string, confirmLabel: string) {
+    const user = userEvent.setup();
+    opener.focus();
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: confirmLabel })).toHaveFocus();
+    await user.keyboard("{Enter}");
+  }
+
+  it("hands focus to the next member's Remove once a member is removed, and to the one before once the last is", async () => {
+    listOrgMembers.mockResolvedValueOnce({ members: [OWNER_ME, ADA, BOB] }).mockResolvedValueOnce({ members: [OWNER_ME, BOB] });
+    vi.mocked(api.removeOrgMember).mockResolvedValue();
+    openPage();
+
+    await confirmFrom(await screen.findByRole("button", { name: "Remove ada@acme.test" }), "Remove member?", "Remove");
+    await waitFor(() => expect(screen.queryByText(/ada@acme\.test/)).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Remove bob@acme.test" })).toHaveFocus();
+
+    listOrgMembers.mockResolvedValueOnce({ members: [OWNER_ME] });
+    await confirmFrom(screen.getByRole("button", { name: "Remove bob@acme.test" }), "Remove member?", "Remove");
+    await waitFor(() => expect(screen.queryByText(/bob@acme\.test/)).not.toBeInTheDocument());
+    expect(screen.getByRole("region", { name: "Members" })).toHaveFocus();
+  });
+
+  it("hands focus to the next invite's Revoke once one is revoked, and to Members once none is left", async () => {
+    const PAT = invite("inv-1", "pat@acme.test");
+    const QUINN = invite("inv-2", "quinn@acme.test");
+    listOrgInvites.mockResolvedValueOnce({ invites: [PAT, QUINN] }).mockResolvedValueOnce({ invites: [QUINN] });
+    vi.mocked(api.revokeOrgInvite).mockResolvedValue();
+    openPage();
+
+    await confirmFrom(await screen.findByRole("button", { name: "Revoke invite for pat@acme.test" }), "Revoke invite?", "Revoke invite");
+    await waitFor(() => expect(screen.queryByText("pat@acme.test")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Revoke invite for quinn@acme.test" })).toHaveFocus();
+
+    listOrgInvites.mockResolvedValueOnce({ invites: [] });
+    await confirmFrom(screen.getByRole("button", { name: "Revoke invite for quinn@acme.test" }), "Revoke invite?", "Revoke invite");
+    await waitFor(() => expect(screen.queryByText("Pending invites")).not.toBeInTheDocument());
+    expect(screen.getByRole("region", { name: "Members" })).toHaveFocus();
+  });
+});
+
 describe("OrganizationSettingsPage: a link to another of your organizations", () => {
   it("switches you into it by reloading the same address, leaving a note for the reload", async () => {
     inWorkspace(null);
@@ -825,6 +896,34 @@ describe("OrganizationSettingsPage: inviting someone", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create invite" }));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Invite failed", "That person is already a member."));
+  });
+
+  it("keeps focus on Create invite while it invites, once that fails, and once it has, held until the next address, so Tab goes on to the invite's Copy", async () => {
+    const failing = Promise.withResolvers<api.OrgInvite>();
+    const inviting = Promise.withResolvers<api.OrgInvite>();
+    vi.mocked(api.createOrgInvite).mockReturnValueOnce(failing.promise).mockReturnValueOnce(inviting.promise);
+    const user = userEvent.setup();
+    openPage();
+    await user.type(await screen.findByRole("textbox", { name: "Invite by email" }), "pat@acme.test");
+    act(() => screen.getByRole("button", { name: "Create invite" }).focus());
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Creating..." })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Creating..." })).toHaveAttribute("aria-busy", "true");
+    await act(async () => failing.reject(new Error("Service unavailable")));
+    expect(screen.getByRole("button", { name: "Create invite" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Creating..." })).toHaveFocus();
+    await act(async () => inviting.resolve(invite(false)));
+    const create = await screen.findByRole("button", { name: "Create invite" });
+    expect(create).toHaveFocus();
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(api.createOrgInvite).toHaveBeenCalledTimes(2);
+
+    await user.tab();
+    expect(within(screen.getByTestId("invite-link")).getByRole("button", { name: "Copy" })).toHaveFocus();
   });
 
   it("lists the invites still waiting, under Pending invites", async () => {

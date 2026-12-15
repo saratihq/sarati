@@ -6,23 +6,23 @@ import { cn } from "@/lib/utils";
 
 // THE button: one implementation, variants not forks — `ai` is the brand blue: AI touchpoints and a screen's hero action.
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 data-pending:opacity-50 data-pending:cursor-wait data-pending:active:scale-100 data-disabled:opacity-50 data-disabled:cursor-not-allowed data-disabled:active:scale-100 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]",
   {
     variants: {
       variant: {
         default:
-          "bg-[var(--orchestr-action)] text-[var(--orchestr-surface)] font-semibold hover:bg-[var(--orchestr-action-hover)]",
+          "bg-[var(--orchestr-action)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-action-hover)]",
         secondary:
-          "bg-[var(--orchestr-surface-raised)] text-[var(--orchestr-ink)] border border-[var(--orchestr-line)] hover:border-[var(--orchestr-line-strong)]",
+          "bg-[var(--orchestr-surface-raised)] text-[var(--orchestr-ink)] border border-[var(--orchestr-line)] not-data-pending:not-data-disabled:hover:border-[var(--orchestr-line-strong)]",
         ghost:
-          "bg-transparent text-[var(--orchestr-ink-muted)] hover:bg-[var(--orchestr-accent-tint)] hover:text-[var(--orchestr-ink)]",
+          "bg-transparent text-[var(--orchestr-ink-muted)] not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-accent-tint)] not-data-pending:not-data-disabled:hover:text-[var(--orchestr-ink)]",
         destructive:
-          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)]",
+          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)]",
         success:
-          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)]",
-        destructiveSolid: "bg-[var(--orchestr-danger)] text-[var(--orchestr-surface)] font-semibold hover:opacity-90",
-        ai: "bg-[var(--orchestr-ai)] text-white hover:bg-[var(--orchestr-ai-bright)]",
-        link: "bg-transparent text-[var(--orchestr-ink)] underline-offset-4 hover:underline p-0 h-auto",
+          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)]",
+        destructiveSolid: "bg-[var(--orchestr-danger)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:opacity-90",
+        ai: "bg-[var(--orchestr-ai)] text-white not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-ai-bright)]",
+        link: "bg-transparent text-[var(--orchestr-ink)] underline-offset-4 not-data-pending:not-data-disabled:hover:underline p-0 h-auto",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
@@ -47,12 +47,21 @@ function Button({
   variant = "default",
   size = "default",
   asChild = false,
+  pending = false,
+  focusableWhenDisabled = false,
+  disabled,
+  onClick,
   ...props
 }: React.ComponentProps<"button"> &
   VariantProps<typeof buttonVariants> & {
     asChild?: boolean;
+    /** What it started is still running: it takes no press, and unlike `disabled` it keeps focus. */
+    pending?: boolean;
+    /** `disabled` holds it off but keeps it in the tab order, so focus on it stays. */
+    focusableWhenDisabled?: boolean;
   }) {
   const Comp = asChild ? Slot.Root : "button";
+  const heldOff = Boolean(disabled) && focusableWhenDisabled;
 
   return (
     <Comp
@@ -60,7 +69,11 @@ function Button({
       data-variant={variant}
       data-size={size}
       className={cn(buttonVariants({ variant, size, className }))}
+      disabled={heldOff ? undefined : disabled}
       {...props}
+      {...(pending && { "aria-disabled": true, "aria-busy": true, "data-pending": "" })}
+      {...(heldOff && !pending && { "aria-disabled": true, "data-disabled": "" })}
+      onClick={pending || heldOff ? (e: React.MouseEvent<HTMLButtonElement>) => e.preventDefault() : onClick}
     />
   );
 }
