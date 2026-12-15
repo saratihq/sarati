@@ -1,5 +1,6 @@
 import type { EntityManager } from 'typeorm';
 
+import { confirmedAtSql } from '../accounts/own-address';
 import type { EnvConfig } from '../config/env.config';
 import type { SignInProviderId } from '../config/sign-in-providers';
 import { rawQuery } from '../database/raw-query';
@@ -44,9 +45,7 @@ export async function holderAt(
     `SELECT u.email, u.hashed_password IS NOT NULL AS password,
             ARRAY(SELECT i.issuer FROM user_identities i WHERE i.user_id = u.id) AS issuers
        FROM users u
-      WHERE u.email_verified
-        AND (lower(u.email) = lower($1)
-             OR ($2 AND u.deleted_at IS NULL AND canonical_email(u.email) = canonical_email($1)))
+      WHERE ${confirmedAtSql('u', '$1', '$2')}
       ORDER BY lower(u.email) = lower($1) DESC, u.created_at, u.id
       LIMIT 1`,
     [email, env.openSignup],

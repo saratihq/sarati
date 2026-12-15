@@ -57,6 +57,7 @@ beforeEach(() => {
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: true,
+    email_vouched: false,
     sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
   });
   vi.mocked(api.changePassword).mockResolvedValue(undefined);
@@ -87,7 +88,7 @@ describe("SecuritySettingsPage: a password change and where you're signed in", (
 
 describe("SecuritySettingsPage: the password row and the provider rows agree on the ways in", () => {
   const signsIn = (password: boolean, providers: api.SignInMethods["providers"]) =>
-    vi.mocked(api.authMe).mockResolvedValue({ user: { id: "u1", email: "me@example.com", name: "Me" }, email_verified: true, sign_in: { password, providers, two_step: { on: false, backup_codes_left: 0 } } });
+    vi.mocked(api.authMe).mockResolvedValue({ user: { id: "u1", email: "me@example.com", name: "Me" }, email_verified: true, email_vouched: false, sign_in: { password, providers, two_step: { on: false, backup_codes_left: 0 } } });
 
   it("reads the provider rows again once a first password is set, and the password row again once a provider changes", async () => {
     listSessions.mockResolvedValue([device("s-here", true)]);

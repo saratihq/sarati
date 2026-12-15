@@ -1778,6 +1778,110 @@ describe('invariants 27 and 28: run history ends with its age, and a step return
   }, 60_000);
 });
 
+describe('invariant 20: an invite on an instance that sends no mail vouches for an address and never confirms it', () => {
+  const google = new GoogleFake();
+  const password = 'a-long-enough-passphrase';
+  let app: INestApplication;
+  let db: Client;
+  let restoreEnv: () => void;
+
+  beforeAll(async () => {
+    restoreEnv = snapshotEnv();
+    await google.start();
+    const e2eUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: e2eUrl });
+    await db.connect();
+    app = await bootSsoApp(e2eUrl, {
+      LOCAL_AUTH_ENABLED: 'true',
+      AUTH_GOOGLE_CLIENT_ID: google.clientId,
+      AUTH_GOOGLE_CLIENT_SECRET: google.clientSecret,
+      AUTH_GOOGLE_ISSUER: google.issuer,
+    });
+  }, 30_000);
+
+  afterAll(async () => {
+    await app.close();
+    await db.end();
+    await google.stop();
+    restoreEnv();
+    process.env.DATABASE_URL = ADMIN_URL;
+  });
+
+  it('invariant 20: an invite on an instance that sends no mail vouches for an address and never confirms it — the account opens and signs in, a provider proving the address makes its own account beside it, password sign-in at the address then never reaches the vouched one, and the vouched one accepts no invite to it from then on', async () => {
+    const http = () => request(app.getHttpServer());
+    const owner = await http()
+      .post('/api/auth/local/register')
+      .send({ email: 'owner@e2e.local', password })
+      .expect(201);
+    const inviteTo = async (by: string, email: string): Promise<string> => {
+      const org = await http()
+        .post('/api/orgs')
+        .set('Authorization', `Bearer ${by}`)
+        .send({ name: `For ${email}` })
+        .expect(201);
+      return (
+        await http()
+          .post(`/api/orgs/${org.body.id as string}/invites`)
+          .set('Authorization', `Bearer ${by}`)
+          .send({ email, role: 'member' })
+          .expect(201)
+      ).body.token as string;
+    };
+    const signIn = (secret: string) =>
+      http().post('/api/auth/local/login').send({ email: 'ceo@e2e.local', password: secret });
+
+    const squat = await http()
+      .post('/api/auth/local/register')
+      .send({
+        email: 'ceo@e2e.local',
+        password,
+        invite_token: await inviteTo(owner.body.token as string, 'ceo@e2e.local'),
+      })
+      .expect(201);
+    const squatter = squat.body.user.id as string;
+    const standing = async () =>
+      (
+        await db.query(
+          `SELECT id, email_verified, email_vouched FROM users WHERE lower(email) = 'ceo@e2e.local' ORDER BY created_at`,
+        )
+      ).rows as unknown[];
+    expect(await standing()).toEqual([{ id: squatter, email_verified: false, email_vouched: true }]);
+    expect((await signIn(password).expect(200)).body.user.id).toBe(squatter);
+
+    google.add('ceo', { email: 'ceo@e2e.local' });
+    const { binding, bindingHash } = newBinding();
+    const started = await http()
+      .post('/api/auth/google/start')
+      .send({
+        binding_hash: bindingHash,
+        invite_token: await inviteTo(owner.body.token as string, 'ceo@e2e.local'),
+      })
+      .expect(200);
+    const back = await google.authorize(started.body.authorize_url as string, 'ceo');
+    const proven = await http()
+      .post('/api/auth/google/complete')
+      .send({ code: back.get('code'), state: back.get('state'), binding, iss: back.get('iss') });
+    expect({ status: proven.status, joined: typeof proven.body.joined_org_id }).toEqual({
+      status: 200,
+      joined: 'string',
+    });
+    expect(proven.body.user.id).not.toBe(squatter);
+    expect(await standing()).toEqual([
+      { id: squatter, email_verified: false, email_vouched: true },
+      { id: proven.body.user.id, email_verified: true, email_vouched: false },
+    ]);
+
+    expect((await signIn(password).expect(401)).body.code).toBe('invalid_credentials');
+    const refused = await http()
+      .post(`/api/orgs/invites/${await inviteTo(owner.body.token as string, 'ceo@e2e.local')}/accept`)
+      .set('Authorization', `Bearer ${squat.body.token as string}`);
+    expect({ status: refused.status, code: refused.body.code }).toEqual({
+      status: 403,
+      code: 'invite_needs_confirmed_email',
+    });
+  });
+});
+
 describe('invariant 29: an account is deleted by turning it into a tombstone', () => {
   const secret = 'invariants-tombstone-e2e-secret-key-for-hs256';
   let app: INestApplication;

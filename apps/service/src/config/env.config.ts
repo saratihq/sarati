@@ -926,6 +926,11 @@ export function secretKeyOf(raw: Record<string, string | undefined>): string {
   return raw.SECRET_KEY || INSECURE_SECRET_KEY;
 }
 
+/** OPEN_SIGNUP as the service reads it, so an operator CLI judges an address as the instance does. */
+export function openSignupOf(raw: Record<string, string | undefined>): boolean {
+  return asBool(raw.OPEN_SIGNUP, false);
+}
+
 /** Parse the process env into an EnvConfig; fails fast at boot on invalid values and prod guards. */
 export function validateEnv(raw: Record<string, string | undefined>): EnvConfig {
   // Drop undefined-valued keys so class defaults apply (plainToInstance would overwrite them).
@@ -967,7 +972,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       oidcClientId: raw.OIDC_CLIENT_ID?.trim() ?? '',
       oidcClientSecret: raw.OIDC_CLIENT_SECRET?.trim() ?? '',
       oidcAllowedDomains: raw.OIDC_ALLOWED_DOMAINS ?? '',
-      openSignup: asBool(raw.OPEN_SIGNUP, false),
+      openSignup: openSignupOf(raw),
       termsUrl: parseSignInLink('TERMS_URL', raw.TERMS_URL),
       privacyPolicyUrl: parseSignInLink('PRIVACY_POLICY_URL', raw.PRIVACY_POLICY_URL),
       mockAuth: asBool(raw.MOCK_AUTH, false),

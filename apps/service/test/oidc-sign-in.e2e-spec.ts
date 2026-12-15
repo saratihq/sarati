@@ -50,6 +50,8 @@ const ACCOUNTS: Record<string, IdpAccount> = {
   'sub-mallory-too': { email: 'cfo@corp.example', email_verified: false },
   'sub-prober': { email: 'ada@example.com', email_verified: false },
   'sub-prober-too': { email: 'nobody.yet@corp.example', email_verified: false },
+  'sub-coo': { email: 'coo@corp.example', email_verified: true, name: 'The COO' },
+  'sub-cto': { email: 'cto@corp.example', email_verified: true, name: 'The CTO' },
   'sub-early': { email: 'early@example.com', email_verified: true },
   'sub-clerk-person': { email: 'clerk.person@example.com', email_verified: true },
 };
@@ -515,6 +517,23 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       return res.rows;
     }
 
+    async function standing(email: string): Promise<unknown[]> {
+      const res = await db.query(
+        `SELECT id, email_verified, email_vouched FROM users WHERE lower(email) = $1 ORDER BY created_at`,
+        [email],
+      );
+      return res.rows;
+    }
+
+    async function vouchedSignUp(email: string): Promise<{ id: string; token: string }> {
+      const { token } = await invite(email);
+      const res = await from(app)
+        .post('/api/auth/local/register')
+        .send({ email, password: PASSWORD, invite_token: token })
+        .expect(201);
+      return { id: res.body.user.id as string, token: res.body.token as string };
+    }
+
     it('lets the person the provider confirms at an address take it after someone signed in with it unconfirmed, and their invite lands them', async () => {
       const mallory = await signIn('sub-mallory');
       expect(mallory.status).toBe(200);
@@ -540,7 +559,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(await holders('ceo@corp.example')).toEqual(held);
     });
 
-    it('lets a password sign-up take an address someone signed in with unconfirmed, and its password reach that account', async () => {
+    it('lets a password sign-up through an invite vouch for an address someone signed in with unconfirmed, and its password reach that account, while sarati-set-password sets none by the id of the account whose provider never confirmed the address', async () => {
       const mallory = await signIn('sub-mallory-too');
       expect(mallory.status).toBe(200);
       const { orgId, token } = await invite('cfo@corp.example');
@@ -562,8 +581,30 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         status: 200,
         user: registered.body.user.id,
       });
+      expect(await standing('cfo@corp.example')).toEqual([
+        { id: mallory.body.user.id, email_verified: false, email_vouched: false },
+        { id: registered.body.user.id, email_verified: false, email_vouched: true },
+      ]);
 
-      const reset = await runCli('set-password.cli.ts', ['CFO@corp.example'], {
+      const byAddress = await runCli('set-password.cli.ts', ['CFO@corp.example'], {
+        input: `${PASSWORD}-again\n${PASSWORD}-again\n`,
+      });
+      expect(byAddress.code).toBe(1);
+      expect(byAddress.out.split('\n')).toEqual([
+        '2 accounts use cfo@corp.example, so nothing was changed. Check who asked, then pass the id of the account you mean:',
+        `  ${mallory.body.user.id as string}  an address their identity provider never confirmed; signs in with ${idp.issuer}`,
+        `  ${registered.body.user.id as string}  vouched for by an invite, never proven; signs in with password`,
+        '',
+      ]);
+      expect(
+        await runCli('set-password.cli.ts', [mallory.body.user.id as string], {
+          input: `${PASSWORD}-again\n${PASSWORD}-again\n`,
+        }),
+      ).toEqual({
+        code: 1,
+        out: `cfo@corp.example is an address this account's identity provider never confirmed, so password sign-in there never reaches it, and a password would be no way in. Nothing was changed. It signs in with ${idp.issuer}.\n`,
+      });
+      const reset = await runCli('set-password.cli.ts', [registered.body.user.id as string], {
         input: `${PASSWORD}-again\n${PASSWORD}-again\n`,
       });
       expect(reset).toEqual({
@@ -581,6 +622,103 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .post('/api/auth/local/login')
         .send({ email: 'cfo@corp.example', password: `${PASSWORD}-again` })
         .expect(200);
+    }, 60_000);
+
+    it('makes the single sign-on account of the person the provider confirms at an address a password sign-up vouched for, and its invite lands them; password sign-in at the address then reaches no account, the new account can’t set a password (password_follows_provider), and the operator can neither set the vouched one’s password by its id nor connect single sign-on to it', async () => {
+      const { id: squatter } = await vouchedSignUp('coo@corp.example');
+      const { orgId, token } = await invite('coo@corp.example');
+      const coo = await signIn('sub-coo', { invite: token });
+      expect({ status: coo.status, joined: coo.body.joined_org_id }).toEqual({ status: 200, joined: orgId });
+      expect(await standing('coo@corp.example')).toEqual([
+        { id: squatter, email_verified: false, email_vouched: true },
+        { id: coo.body.user.id, email_verified: true, email_vouched: false },
+      ]);
+      const login = await from(app)
+        .post('/api/auth/local/login')
+        .send({ email: 'coo@corp.example', password: PASSWORD });
+      expect({ status: login.status, code: login.body.code }).toEqual({
+        status: 401,
+        code: 'invalid_credentials',
+      });
+      const first = await from(app)
+        .post('/api/account/password')
+        .set('Authorization', `Bearer ${coo.body.token as string}`)
+        .send({ new_password: 'the-coo-wants-a-password-too' });
+      expect({ status: first.status, code: first.body.code }).toEqual({
+        status: 409,
+        code: 'password_follows_provider',
+      });
+      const hashOf = async (): Promise<unknown[]> =>
+        (await db.query(`SELECT hashed_password FROM users WHERE id = $1`, [squatter])).rows;
+      const hashed = await hashOf();
+      expect(
+        await runCli('set-password.cli.ts', [squatter], { input: `${PASSWORD}-again\n${PASSWORD}-again\n` }),
+      ).toEqual({
+        code: 1,
+        out: `Another account has confirmed coo@corp.example, so password sign-in there reaches that account, and a password would be no way into this one, which an invite only vouched for. Nothing was changed. It signs in with nothing. To remove it instead: sarati-delete-account ${squatter}\n`,
+      });
+      expect(await runCli('link-sso.cli.ts', [squatter, 'sub-coo-squatter'])).toEqual({
+        code: 1,
+        out: `coo@corp.example is only vouched for by an invite, never proven, and another account has confirmed it since, so nothing was connected. Whoever made it can connect single sign-on in Settings → Security while signed in; to remove it instead: sarati-delete-account ${squatter}.\n`,
+      });
+      expect(await hashOf()).toEqual(hashed);
+      expect(await count(`SELECT 1 FROM user_identities WHERE user_id = $1`, [squatter])).toBe(0);
+    }, 60_000);
+
+    it('sarati-link-sso refuses an address only an invite vouched for, by address naming the account as never proven and how it signs in, and by its id too; whoever made it connects single sign-on in Settings, and the next single sign-on, the provider confirming the address, confirms it and ends the vouch; --list marks it', async () => {
+      const { id: cto, token } = await vouchedSignUp('cto@corp.example');
+      await db.query(
+        `INSERT INTO user_identities (id, user_id, issuer, subject, email_at_link)
+         VALUES (gen_random_uuid(), $1, 'https://github.com', '4242', 'cto@corp.example')`,
+        [cto],
+      );
+      const link = (args: string[]) => runCli('link-sso.cli.ts', args);
+      expect((await link(['--list'])).out).toContain(
+        `${cto}\tcto@corp.example\t4242 at https://github.com\tvouched for by an invite, never proven\n`,
+      );
+      const byAddress = await link(['cto@corp.example', 'sub-cto']);
+      expect(byAddress).toEqual({
+        code: 1,
+        out: [
+          "No account holds cto@corp.example confirmed, so nothing was changed. Check who asked, then pass the account's id:",
+          `  ${cto}  vouched for by an invite, never proven; signs in with password, https://github.com`,
+          '',
+        ].join('\n'),
+      });
+      expect(await link([cto, 'sub-cto'])).toEqual({
+        code: 1,
+        out: `cto@corp.example is only vouched for by an invite, never proven, so nothing was connected: the password whoever made it set would still sign in beside the subject. Whoever made it connects single sign-on in Settings → Security; if they can't sign in, hand it to them first with sarati-set-password ${cto}.\n`,
+      });
+      expect(await count(`SELECT 1 FROM user_identities WHERE subject = 'sub-cto'`)).toBe(0);
+
+      const flow = { ...newBinding(), address: clientAddress() };
+      const started = await from(app, flow.address)
+        .post('/api/auth/oidc/link/start')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ binding_hash: flow.bindingHash })
+        .expect(200);
+      const linking = {
+        binding: flow.binding,
+        state: started.body.state as string,
+        authorizeUrl: started.body.authorize_url as string,
+        address: flow.address,
+      };
+      const linked = await complete(
+        linking,
+        await authorize(linking, 'sub-cto'),
+        '/api/auth/oidc/link/complete',
+        token,
+      );
+      expect({ status: linked.status, body: linked.body }).toEqual({
+        status: 200,
+        body: { connected: true, email: 'cto@corp.example' },
+      });
+      const signedIn = await signIn('sub-cto');
+      expect({ status: signedIn.status, user: signedIn.body.user?.id }).toEqual({ status: 200, user: cto });
+      expect(await standing('cto@corp.example')).toEqual([
+        { id: cto, email_verified: true, email_vouched: false },
+      ]);
+      expect((await link(['--list'])).out).not.toContain('cto@corp.example');
     }, 60_000);
 
     it('answers an unconfirmed address alike whether an account holds it or not, so signing in reveals no one’s account', async () => {
@@ -1316,7 +1454,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       }
     }, 60_000);
 
-    it('takes the account that holds an address over one using it unconfirmed in other letter case, and an account by its id', async () => {
+    it('links no account by an address another uses unconfirmed in other letter case, naming both, and links each by its id', async () => {
       const suffix = randomBytes(6).toString('hex');
       const loose = await account(
         'Case.Person@example.com',
@@ -1331,6 +1469,16 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         `ffffffff-0000-4000-8000-${suffix}`,
       );
       expect(await run(['CASE.person@example.com', 'sub-case'])).toEqual({
+        code: 1,
+        out: [
+          '2 accounts use case.person@example.com, so nothing was changed. Check who asked, then pass the id of the account you mean:',
+          `  ${loose}  an address their identity provider never confirmed; signs in with nothing`,
+          `  ${holder}  confirmed; signs in with nothing`,
+          '',
+        ].join('\n'),
+      });
+      expect([await subjectsOf(holder), await subjectsOf(loose)]).toEqual([[], []]);
+      expect(await run([holder, 'sub-case'])).toEqual({
         code: 0,
         out: expect.stringContaining('Linked case.person@example.com to sub-case'),
       });

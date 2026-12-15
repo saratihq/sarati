@@ -46,8 +46,12 @@ interface Known {
   born: Date | null;
 }
 
-const ACCEPTED = `SELECT id::text AS invite, email FROM org_invites WHERE accepted_by = $1
-  UNION SELECT invited.subject_id, invited.payload ->> 'email' FROM domain_events joined
+const ACCEPTED = `SELECT i.id::text AS invite, i.email, EXISTS (SELECT 1 FROM domain_events joined
+           WHERE joined.type = 'org.member_joined' AND joined.actor_user_id = $1
+             AND joined.payload ->> 'invite_id' = i.id::text AND joined.payload ->> 'vouched' = 'true') AS vouched
+    FROM org_invites i WHERE i.accepted_by = $1
+  UNION SELECT invited.subject_id, invited.payload ->> 'email', coalesce(joined.payload ->> 'vouched' = 'true', false)
+          FROM domain_events joined
           JOIN domain_events invited
             ON invited.type = 'org.member_invited' AND invited.subject_id = joined.payload ->> 'invite_id'
          WHERE joined.type = 'org.member_joined' AND joined.actor_user_id = $1
@@ -59,7 +63,7 @@ const KNOWN = `WITH w AS (SELECT * FROM unnest($1::text[], $2::text[]) AS s(addr
   UNION ALL SELECT w.address, u.deleted_at, false, u.deleted_at IS NOT NULL, u.created_at FROM w
     JOIN users u ON lower(u.email) = w.spelling AND u.deleted_at IS NOT NULL AND u.email_held_at_mark
   UNION ALL SELECT w.address, NULL, true, u.deleted_at IS NOT NULL, u.created_at FROM w
-    JOIN users u ON lower(u.email) = w.spelling AND u.deleted_at IS NULL AND u.email_verified`;
+    JOIN users u ON lower(u.email) = w.spelling AND u.deleted_at IS NULL AND (u.email_verified OR u.email_vouched)`;
 
 const SPELLED_APART = `SELECT DISTINCT lower(kv.v #>> '{}') AS value
   FROM domain_events e,
@@ -112,10 +116,10 @@ export async function keepSuccession(sql: Sql, userId: string): Promise<void> {
   );
 }
 
-/** The windows in which a record naming one of the marked account's addresses is its own: each confirmed holding from the end of the one before it, or its recorded start if later, to its own end, to the deletion when it has no recorded start and no holding of the address is known to follow it; an address whose holding was never recorded up to the making of the first other live account known to have held it, and none if one's making is unknown (an account being deleted bounds none); under a mark an earlier version made, or once one finished it, no recorded holding, and every address that version knew as never recorded; an invite it accepted by its id (constitution row 29). */
+/** The windows in which a record naming one of the marked account's addresses is its own: each confirmed holding from the end of the one before it, or its recorded start if later, to its own end, to the deletion when it has no recorded start and no holding of the address is known to follow it; an address whose holding was never recorded up to the making of the first other live account known to have held it, and none if one's making is unknown (an account being deleted bounds none); under a mark an earlier version made, or once one finished it, no recorded holding, and every address that version knew as never recorded; an invite it accepted by its id, and one it accepted holding the address only vouched by its id alone (constitution row 29). */
 export async function heldWindows(sql: Sql, account: MarkedAccount): Promise<HeldWindows> {
   const own = await ownHoldings(sql, account);
-  const accepted = await sql<{ invite: string; email: string }>(ACCEPTED, [account.id]);
+  const accepted = await sql<{ invite: string; email: string; vouched: boolean }>(ACCEPTED, [account.id]);
   const unrecorded = await unrecordedAddresses(sql, account, own, accepted);
   const known = await knownHoldings(sql, [...new Set([...own.map((h) => h.address), ...unrecorded])]);
   const of = (address: string): Known[] => known.filter((k) => k.address === address);
@@ -178,7 +182,7 @@ async function unrecordedAddresses(
   sql: Sql,
   account: MarkedAccount,
   own: Holding[],
-  accepted: Array<{ email: string }>,
+  accepted: Array<{ email: string; vouched: boolean }>,
 ): Promise<string[]> {
   const [row] = await sql<{ former_emails: string[] | null }>(
     `SELECT former_emails FROM users WHERE id = $1`,
@@ -189,9 +193,8 @@ async function unrecordedAddresses(
       ? [account.email]
       : [];
   const owned = new Set(own.map((h) => h.address));
-  const addresses = [...current, ...(row?.former_emails ?? []), ...accepted.map((a) => a.email)].map(
-    heldAddress,
-  );
+  const confirmedAccepts = accepted.flatMap((a) => (a.vouched ? [] : [a.email]));
+  const addresses = [...current, ...(row?.former_emails ?? []), ...confirmedAccepts].map(heldAddress);
   return [...new Set(addresses)].filter((address) => !owned.has(address));
 }
 

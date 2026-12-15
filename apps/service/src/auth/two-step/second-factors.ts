@@ -1,4 +1,5 @@
 import { liveAccountSql } from '../../accounts/deleted-user';
+import { ownAddressSql } from '../../accounts/own-address';
 import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import type { Sql } from '../../database/sql-port';
 import { emitAccountEvent } from '../account-events';
@@ -23,7 +24,7 @@ export interface SecretSeal {
 /** Why a writer wrote nothing: the account was deleted, or the session it keeps has ended. */
 export type Unwritten = 'account_deleted' | 'session_ended';
 
-/** What a writer wrote, and the account's address to tell, null while the account has not confirmed it. */
+/** What a writer wrote, and the account's address to tell, null while that address is not its own. */
 export interface Written<T> {
   done: T;
   mailTo: string | null;
@@ -121,16 +122,18 @@ interface LockedAccount {
 async function lockAccount(
   sql: Sql,
   userId: string,
+  openSignup: boolean,
   keepSessionId: string | null = null,
 ): Promise<LockedAccount | null> {
   await sql('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
-  const [account] = await sql<{ email: string; email_verified: boolean }>(
-    `SELECT u.email, u.email_verified FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
-    [userId],
+  const [account] = await sql<{ email: string; owns_address: boolean }>(
+    `SELECT u.email, ${ownAddressSql('u', '$2')} AS owns_address FROM users u
+      WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
+    [userId, openSignup],
   );
   if (!account) return null;
   const kept = keepSessionId === null || (await holdKeptSession(sql, userId, keepSessionId));
-  return { email: account.email, mailTo: account.email_verified ? account.email : null, kept };
+  return { email: account.email, mailTo: account.owns_address ? account.email : null, kept };
 }
 
 async function deleteFactors(sql: Sql, userId: string): Promise<{ wasOn: boolean }> {
@@ -160,8 +163,9 @@ export async function startTwoStep(
   sql: Sql,
   userId: string,
   seal: SecretSeal,
+  openSignup: boolean,
 ): Promise<{ secret: string; email: string } | 'already_on' | Unwritten> {
-  const account = await lockAccount(sql, userId);
+  const account = await lockAccount(sql, userId, openSignup);
   if (!account) return 'account_deleted';
   const secret = newTotpSecret();
   const started = await sql(
@@ -180,10 +184,17 @@ export async function startTwoStep(
 /** Turn two-step on for `userId` with the first code of the secret {@link startTwoStep} gave, in the caller's transaction, under the admission lock and its row, while the session that asks is still accepted: its backup codes, shown once, every other session ended. */
 export async function confirmTwoStep(
   sql: Sql,
-  input: { userId: string; code: string; keepSessionId: string; seal: SecretSeal; atMs?: number },
+  input: {
+    userId: string;
+    code: string;
+    keepSessionId: string;
+    seal: SecretSeal;
+    openSignup: boolean;
+    atMs?: number;
+  },
 ): Promise<Written<string[]> | 'already_on' | 'off' | 'wrong' | 'unreadable' | Unwritten> {
   const { userId, keepSessionId } = input;
-  const account = await lockAccount(sql, userId, keepSessionId);
+  const account = await lockAccount(sql, userId, input.openSignup, keepSessionId);
   if (!account) return 'account_deleted';
   if (!account.kept) return 'session_ended';
   const [setUp] = await sql<{ secret_enc: string; confirmed: boolean }>(
@@ -216,8 +227,9 @@ export async function regenerateBackupCodes(
   turn: SecondFactorTurn,
   factor: SecondFactor,
   seal: SecretSeal,
+  openSignup: boolean,
 ): Promise<Written<string[]> | Exclude<Proof, 'proven'> | Unwritten> {
-  const account = await lockAccount(sql, turn.userId);
+  const account = await lockAccount(sql, turn.userId, openSignup);
   if (!account) return 'account_deleted';
   const proof = await proveSecondFactor(sql, turn, factor, seal);
   if (proof !== 'proven') return proof;
@@ -232,10 +244,11 @@ export async function turnOffTwoStep(
   userId: string,
   seal: SecretSeal,
   proving: { turn: SecondFactorTurn; factor: SecondFactor } | null,
+  openSignup: boolean,
 ): Promise<
   Written<'turned_off'> | 'set_up_discarded' | 'needs_factor' | Exclude<Proof, 'proven'> | Unwritten
 > {
-  const account = await lockAccount(sql, userId);
+  const account = await lockAccount(sql, userId, openSignup);
   if (!account) return 'account_deleted';
   const [held] = await sql<{ confirmed: boolean }>(
     `SELECT confirmed_at IS NOT NULL AS confirmed FROM user_totp WHERE user_id = $1`,
@@ -263,8 +276,9 @@ export async function resetTwoStepByOperator(
   sql: Sql,
   userId: string,
   secretKey: string,
+  openSignup: boolean,
 ): Promise<Written<{ sessionsEnded: number }> | 'already_off' | 'account_deleted'> {
-  const account = await lockAccount(sql, userId);
+  const account = await lockAccount(sql, userId, openSignup);
   if (!account) return 'account_deleted';
   if (!(await deleteFactors(sql, userId)).wasOn) return 'already_off';
   const sessionsEnded = await revokeSessions(sql, userId, 'operator');

@@ -91,6 +91,10 @@ const SINGLE_DEFINITION = [
   { symbol: 'keepSuccession', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldWindows', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldBySql', definedIn: 'accounts/held-addresses.ts' },
+  // Constitution #20 — who holds an address confirmed, whose address is its own, and who holds one vouched for by an invite.
+  { symbol: 'confirmedAtSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'ownAddressSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'vouchedAt', definedIn: 'auth/local/admission.service.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -663,6 +667,40 @@ describe('vault: one definition site per load-bearing question', () => {
         .filter((f) => /\bformerEmails\b/.test(f.text))
         .map((f) => f.rel),
     ).toEqual(['database/entities/user.entity.ts']);
+  });
+
+  /** Constitution #20: a vouch is read only through `ownAddressSql` or `vouchedAt`, written only where an account is made, confirmed or deleted, and listed only for the operator. */
+  it('email_vouched is spelled, and emailVouched used, only where a vouch is defined, written, listed or shown', () => {
+    expect(
+      sources()
+        .filter((f) => spelledStrings(f.text).some((text) => /\bemail_vouched\b/.test(text)))
+        .map((f) => f.rel)
+        .sort(),
+    ).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'accounts/held-addresses.ts',
+      'accounts/own-address.ts',
+      'auth/local/admission.service.ts',
+      'auth/sign-in/unconnected-accounts.ts',
+      'database/entities/user.entity.ts',
+      'database/schema-guard.ts',
+      'scripts/operator-cli.ts',
+    ]);
+    expect(
+      sources()
+        .filter((f) => /\bemailVouched\b/.test(f.text))
+        .map((f) => f.rel)
+        .sort(),
+    ).toEqual([
+      'auth/auth.controller.ts',
+      'auth/local/admission.service.ts',
+      'auth/local/local-auth.service.ts',
+      'auth/local/profile.service.ts',
+      'auth/sign-in/sign-in.service.ts',
+      'database/entities/user.entity.ts',
+      'orgs/org-management.service.ts',
+    ]);
   });
 
   it('only mail/recipient.ts judges an address and spells its domain', () => {

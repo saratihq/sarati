@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState, type ReactNode, type Ref } from "react";
 import { useRouter } from "next/navigation";
 import { Mail, SlidersHorizontal } from "lucide-react";
 import * as api from "@/api/client";
@@ -20,8 +20,9 @@ import {
   SettingsSkeleton,
 } from "@/components/ui/settings-section";
 import type { AuthErrorCopy } from "@/lib/authErrors";
+import { CONFIRM_EMAIL_FLAG, CONFIRM_INVITE_PARAM, confirmEmailHref, invitePage } from "@/lib/confirmEmail";
 import { profileErrorOf } from "@/lib/profileErrors";
-import { takeResumeFlag } from "@/lib/resumeFlag";
+import { takeResumeFlag, takeResumeParam } from "@/lib/resumeFlag";
 import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
@@ -45,6 +46,15 @@ const EMAIL_FIXED: Record<Exclude<EmailChange, "open">, string> = {
   no_mail: "Changing it needs this Sarati to send email. Ask whoever runs it to set that up.",
   follows_provider: "Your organization's identity provider sets it each time you sign in. Change it there.",
 };
+
+const VOUCHED_NOTE = "Not confirmed — until you confirm it, a password reset can't be emailed to you and you can't accept invites to it.";
+const VOUCHED_NO_MAIL = "Not confirmed. Confirming or changing it needs this Sarati to send email. Ask whoever runs it to set that up.";
+
+/** How the Email row reads: whether this account can change its email here, and whether an invite only vouched for it. */
+interface EmailState {
+  change: EmailChange;
+  vouched: boolean;
+}
 
 const patchUser = (patch: Partial<api.AuthUser>) => useAuth.setState((s) => ({ user: s.user && { ...s.user, ...patch } }));
 
@@ -215,34 +225,57 @@ function NameRow({ name }: { name: string }) {
 
 function EmailRow({
   email,
-  change,
+  state,
   failed,
   onRecheck,
   onChanged,
+  onConfirmed,
 }: {
   email: string;
   /** Null until it is known. */
-  change: EmailChange | null;
+  state: EmailState | null;
   /** Whether reading it failed. */
   failed: boolean;
   /** Reads again whether this account can change its email here. */
   onRecheck: () => Promise<void>;
   onChanged: (email: string) => void;
+  /** Called once the account's own email is confirmed, with the invite Confirm was opened from, if any. */
+  onConfirmed: (invite: string | null) => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const change = state?.change ?? null;
+  const vouched = state?.vouched === true;
+  const [open, setOpen] = useState<{ kind: "change" } | { kind: "confirm"; invite: string | null } | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
+  const confirmOpener = useRef<HTMLButtonElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const recheck = useRetryHandBack(change !== null, () => row.current);
 
   useEffect(() => {
     if (change === null || !takeResumeFlag(CHANGE_EMAIL_FLAG) || change !== "open") return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- a confirm-it's-you round trip comes back to the change it interrupted
-    setOpen(true);
+    setOpen({ kind: "change" });
   }, [change]);
 
+  const backToInvite = useEffectEvent((invite: string) => onConfirmed(invite));
+
+  useEffect(() => {
+    if (change === null || !takeResumeFlag(CONFIRM_EMAIL_FLAG)) return;
+    const from = takeResumeParam(CONFIRM_INVITE_PARAM);
+    if (!vouched && from) return backToInvite(from);
+    if (change !== "open" || !vouched) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- Confirm opened from an invite, or a confirm-it's-you round trip back to it
+    setOpen({ kind: "confirm", invite: from });
+  }, [change, vouched]);
+
   const changed = (to: string) => {
-    setOpen(false);
+    setOpen(null);
     onChanged(to);
+  };
+
+  const invite = open?.kind === "confirm" ? open.invite : null;
+  const confirmed = () => {
+    setOpen(null);
+    onConfirmed(invite);
   };
 
   const shared = { ref: row, tile: <Mail size={16} />, label: "Email", value: email };
@@ -276,31 +309,46 @@ function EmailRow({
       />
     );
   }
+  if (change === "no_mail" && vouched) return <IdentityRow {...shared} note={VOUCHED_NO_MAIL} />;
   if (change !== "open") return <IdentityRow {...shared} note={EMAIL_FIXED[change]} />;
+  const dialog = {
+    onClose: () => setOpen(null),
+    onUnavailable: () => void recheck.run(onRecheck, null),
+  };
   return (
     <>
       <IdentityRow
         {...shared}
+        note={vouched ? VOUCHED_NOTE : undefined}
         action={
-          <Button ref={opener} variant="secondary" size="sm" aria-label="Change email" onClick={() => setOpen(true)}>
-            Change
-          </Button>
+          <div className="flex items-center gap-2">
+            {vouched && (
+              <Button ref={confirmOpener} variant="secondary" size="sm" aria-label="Confirm email" onClick={() => setOpen({ kind: "confirm", invite: null })}>
+                Confirm
+              </Button>
+            )}
+            <Button ref={opener} variant="secondary" size="sm" aria-label="Change email" onClick={() => setOpen({ kind: "change" })}>
+              Change
+            </Button>
+          </div>
         }
       />
+      <ChangeEmailDialog {...dialog} open={open?.kind === "change"} onChanged={changed} returnFocusTo={opener} />
       <ChangeEmailDialog
-        open={open}
-        onChanged={changed}
-        onClose={() => setOpen(false)}
-        onUnavailable={() => void recheck.run(onRecheck, null)}
-        returnFocusTo={opener}
+        {...dialog}
+        open={open?.kind === "confirm"}
+        confirming={{ email, returnTo: confirmEmailHref(invite ?? undefined) }}
+        onChanged={confirmed}
+        returnFocusTo={confirmOpener}
       />
     </>
   );
 }
 
 function Identity() {
+  const router = useRouter();
   const user = useAuth((s) => s.user);
-  const [change, setChange] = useState<EmailChange | null>(null);
+  const [emailState, setEmailState] = useState<EmailState | null>(null);
   const [meFailed, setMeFailed] = useState(false);
   const [checkFailed, setCheckFailed] = useState(false);
 
@@ -315,7 +363,7 @@ function Identity() {
     );
     const checked = Promise.all([api.getLocalAuthStatus(), me]).then(
       ([status, read]) => {
-        setChange(emailChangeOf(status, read));
+        setEmailState({ change: emailChangeOf(status, read), vouched: read.email_vouched });
         setCheckFailed(false);
       },
       () => setCheckFailed(true),
@@ -338,6 +386,12 @@ function Identity() {
     void load();
   };
 
+  const emailConfirmed = (invite: string | null) => {
+    if (invite) return router.replace(invitePage(invite));
+    toast.success("Your email is confirmed");
+    void load();
+  };
+
   return (
     <RetryRegion error={meFailed && !user ? "Couldn't load your profile" : null} onRetry={retryPage}>
       {user ? (
@@ -345,10 +399,11 @@ function Identity() {
           <NameRow name={user.name} />
           <EmailRow
             email={user.email}
-            change={change}
+            state={emailState}
             failed={checkFailed}
             onRecheck={() => load().checked}
             onChanged={emailChanged}
+            onConfirmed={emailConfirmed}
           />
         </SettingsList>
       ) : (

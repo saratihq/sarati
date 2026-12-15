@@ -69,6 +69,10 @@ export class TwoStepService {
     this.seal = secretSealOf(encryption);
   }
 
+  private get openSignup(): boolean {
+    return this.config.get('env', { infer: true }).openSignup;
+  }
+
   /** Whether `userId` has two-step on, and how many of its backup codes are unused. */
   status(userId: string): Promise<{ on: boolean; backup_codes_left: number }> {
     return twoStepStatus(sqlOver(this.dataSource.manager), userId);
@@ -79,7 +83,7 @@ export class TwoStepService {
     assertRecentlyVerified(principal);
     if (!this.encryption.canEncrypt()) throw twoStepUnavailable();
     const started = await this.dataSource.transaction((em) => {
-      return startTwoStep(sqlOver(em), principal.user.id, this.seal);
+      return startTwoStep(sqlOver(em), principal.user.id, this.seal, this.openSignup);
     });
     if (started === 'already_on') throw twoStepAlreadyOn();
     if (typeof started === 'string') throw unwritten(started);
@@ -96,6 +100,7 @@ export class TwoStepService {
         code,
         keepSessionId: principal.sessionId,
         seal: this.seal,
+        openSignup: this.openSignup,
       });
     });
     if (typeof confirmed !== 'string') {
@@ -113,7 +118,7 @@ export class TwoStepService {
   async regenerate(principal: SessionPrincipal, factor: SecondFactor): Promise<{ backup_codes: string[] }> {
     const turn = await this.turnFor(principal.user.id, factor);
     const regenerated = await this.dataSource.transaction((em) => {
-      return regenerateBackupCodes(sqlOver(em), turn, factor, this.seal);
+      return regenerateBackupCodes(sqlOver(em), turn, factor, this.seal, this.openSignup);
     });
     if (typeof regenerated !== 'string') {
       this.notify(
@@ -133,7 +138,13 @@ export class TwoStepService {
     const userId = principal.user.id;
     const turn = factor && (await this.turnFor(userId, factor));
     const turned = await this.dataSource.transaction((em) => {
-      return turnOffTwoStep(sqlOver(em), userId, this.seal, turn && factor && { turn, factor });
+      return turnOffTwoStep(
+        sqlOver(em),
+        userId,
+        this.seal,
+        turn && factor && { turn, factor },
+        this.openSignup,
+      );
     });
     if (turned === 'set_up_discarded') return;
     if (typeof turned !== 'string') {
@@ -165,7 +176,7 @@ export class TwoStepService {
     return refusedProof(proof, turn);
   }
 
-  // Sent once the change commits, never under the admission lock, and only to an address the account confirmed.
+  // Sent once the change commits, never under the admission lock, and only to an address that is the account's own.
   private notify(
     mailTo: string | null,
     userId: string,
