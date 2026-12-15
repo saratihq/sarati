@@ -218,11 +218,13 @@ describe("ApiKeysSettings", () => {
 
     (await screen.findByRole("button", { name: "Revoke CI deploy" })).focus();
     await user.keyboard("{Enter}");
+    await user.tab();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByText("CI deploy")).not.toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Revoke Nightly export" })).toHaveFocus();
 
     await user.keyboard("{Enter}");
+    await user.tab();
     await user.keyboard("{Enter}");
     expect(await screen.findByText("No API keys yet. Create one to call Sarati from CI or a script.")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "API keys" })).toHaveFocus();

@@ -45,7 +45,7 @@ interface ConfirmDialogProps {
   confirmIcon?: ReactNode;
   /** Label for the cancel CTA (e.g. "Keep editing"). Defaults to "Cancel"; null for none, leaving Escape and the backdrop. */
   cancelLabel?: string | null;
-  /** Solid-danger confirm CTA, else brand blue. Implied when nameEcho is set. */
+  /** Solid-danger confirm CTA, else brand blue; focus lands on Cancel, so Enter alone never destroys. Implied when nameEcho is set. */
   destructive?: boolean;
   /** Holds the confirm CTA off, e.g. while what it sends is still being typed or sent. */
   confirmDisabled?: boolean;
@@ -95,6 +95,7 @@ function ConfirmDialogBody({
   const messageId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
   const landed = useRef<HTMLElement | null>(null);
 
   const dismiss = () => {
@@ -115,10 +116,15 @@ function ConfirmDialogBody({
     if (back && document.activeElement !== back && openedIn?.isConnected) focusContainer(openedIn);
   });
 
-  useEffect(() => {
+  const land = useEffectEvent(() => {
     // Kept from the first run: StrictMode's rehearsal hands focus back before running it again.
-    landed.current ??= insideOf(dialogRef.current) ?? (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current);
+    landed.current ??=
+      insideOf(dialogRef.current) ?? (isDestructive ? cancelRef.current : null) ?? (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current);
     landed.current?.focus(landed.current === dialogRef.current ? undefined : RING);
+  });
+
+  useEffect(() => {
+    land();
     return () => handBack();
   }, []);
 
@@ -213,6 +219,7 @@ function ConfirmDialogBody({
         <DialogActions
           className={wide ? "mt-4 -mx-6 px-6 pt-4 border-t border-[var(--orchestr-line)]" : "mt-5"}
           confirmRef={confirmRef}
+          cancelRef={cancelRef}
           confirmLabel={confirmLabel}
           confirmIcon={confirmIcon}
           confirmDisabled={confirmBlocked}

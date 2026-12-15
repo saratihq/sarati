@@ -6,23 +6,24 @@ import { cn } from "@/lib/utils";
 
 // THE button: one implementation, variants not forks — `ai` is the brand blue: AI touchpoints and a screen's hero action.
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 data-pending:opacity-50 data-pending:cursor-wait data-pending:active:scale-100 data-disabled:opacity-50 data-disabled:cursor-not-allowed data-disabled:active:scale-100 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-medium cursor-pointer transition-all duration-150 active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50 data-pending:cursor-wait data-pending:active:scale-100 data-disabled:cursor-not-allowed data-disabled:active:scale-100 [&_svg]:pointer-events-none [&_svg:not([class*='size-'])]:size-4 shrink-0 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
         default:
-          "bg-[var(--orchestr-action)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-action-hover)]",
+          "bg-[var(--orchestr-action)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-action-hover)] held:bg-[color:var(--orchestr-action)]/50 held:text-[color:var(--orchestr-surface)]/50",
         secondary:
-          "bg-[var(--orchestr-surface-raised)] text-[var(--orchestr-ink)] border border-[var(--orchestr-line)] not-data-pending:not-data-disabled:hover:border-[var(--orchestr-line-strong)]",
+          "bg-[var(--orchestr-surface-raised)] text-[var(--orchestr-ink)] border border-[var(--orchestr-line)] not-data-pending:not-data-disabled:hover:border-[var(--orchestr-line-strong)] held:bg-[color:var(--orchestr-surface-raised)]/50 held:text-[color:var(--orchestr-ink)]/50 held:border-[color:var(--orchestr-line)]/50",
         ghost:
-          "bg-transparent text-[var(--orchestr-ink-muted)] not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-accent-tint)] not-data-pending:not-data-disabled:hover:text-[var(--orchestr-ink)]",
+          "bg-transparent text-[var(--orchestr-ink-muted)] not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-accent-tint)] not-data-pending:not-data-disabled:hover:text-[var(--orchestr-ink)] held:text-[color:var(--orchestr-ink-muted)]/50",
         destructive:
-          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)]",
+          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)] held:bg-[color:var(--orchestr-danger-tint)]/50 held:text-[color:var(--orchestr-danger)]/50",
         success:
-          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)]",
-        destructiveSolid: "bg-[var(--orchestr-danger)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:opacity-90",
-        ai: "bg-[var(--orchestr-ai)] text-white not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-ai-bright)]",
-        link: "bg-transparent text-[var(--orchestr-ink)] underline-offset-4 not-data-pending:not-data-disabled:hover:underline p-0 h-auto",
+          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)] held:bg-[color:var(--orchestr-success-tint)]/50 held:text-[color:var(--orchestr-success)]/50",
+        destructiveSolid:
+          "bg-[var(--orchestr-danger)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:bg-[color:var(--orchestr-danger)]/90 held:bg-[color:var(--orchestr-danger)]/50 held:text-[color:var(--orchestr-surface)]/50",
+        ai: "bg-[var(--orchestr-ai)] text-white not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-ai-bright)] held:bg-[color:var(--orchestr-ai)]/50 held:text-white/50",
+        link: "bg-transparent text-[var(--orchestr-ink)] underline-offset-4 not-data-pending:not-data-disabled:hover:underline p-0 h-auto held:text-[color:var(--orchestr-ink)]/50",
       },
       size: {
         default: "h-9 px-4 py-2 has-[>svg]:px-3",
@@ -65,6 +66,7 @@ function Button({
 
   return (
     <Comp
+      type={asChild ? undefined : "button"}
       data-slot="button"
       data-variant={variant}
       data-size={size}

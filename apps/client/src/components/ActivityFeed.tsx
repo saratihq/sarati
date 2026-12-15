@@ -736,7 +736,10 @@ export default function ActivityFeed({
       if (promoteMenuRef.current && !promoteMenuRef.current.contains(e.target as Node)) close();
     };
     const keyHandler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key !== "Escape") return;
+      const held = promoteMenuRef.current?.contains(document.activeElement);
+      close();
+      if (held && promoteMenuId) promoteMenus.current.get(promoteMenuId)?.focus();
     };
     if (promoteMenuId) {
       document.addEventListener("mousedown", handler);

@@ -192,7 +192,7 @@ describe("ActivityFeed promote menu", () => {
     ["holds focus", null, "Retry"],
     ["holds focus, having failed again", () => Promise.reject(new Error("environments are down")), "Retry"],
     ["runs", () => new Promise<never>(() => {}), "Retrying…"],
-  ])("leaves focus in the page it is on, never on its body, when Escape closes the menu while its Retry %s", async (_case, retried, retry) => {
+  ])("hands focus back to its Promote button, never to the page, when Escape closes the menu while its Retry %s", async (_case, retried, retry) => {
     vi.mocked(environments.listEnvironments).mockRejectedValueOnce(new Error("environments are down"));
     if (retried) vi.mocked(environments.listEnvironments).mockImplementationOnce(retried);
     function Page({ children }: { children: ReactNode }) {
@@ -220,7 +220,24 @@ describe("ActivityFeed promote menu", () => {
 
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
-    await vi.waitFor(() => expect(screen.getByRole("main", { name: "Overview" })).toHaveFocus());
+    expect(menu).toHaveFocus();
+    await new Promise((settle) => setTimeout(settle, 0));
+    expect(menu).toHaveFocus();
+  });
+
+  it("hands focus back to its Promote button when Escape closes the menu from an environment in it", async () => {
+    vi.mocked(environments.listEnvironments).mockResolvedValue({ environments: [staging] });
+    const user = userEvent.setup();
+    render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+    const menu = await screen.findByRole("button", { name: "Promote" });
+    act(() => menu.focus());
+    await user.keyboard("{Enter}");
+    await user.tab();
+    expect(await screen.findByRole("button", { name: /Promote to staging/ })).toHaveFocus();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: /Promote to staging/ })).not.toBeInTheDocument();
+    expect(menu).toHaveFocus();
   });
 
   it("hands focus back to the version's Promote menu once a promote confirmed by keyboard lands, the entry that opened it gone", async () => {

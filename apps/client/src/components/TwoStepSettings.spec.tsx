@@ -137,6 +137,21 @@ describe("TwoStepSettings: turning it on", () => {
     expect(code).toHaveFocus();
   });
 
+  it("takes Enter in the code field as its own, never pressing Copy, so the key is never copied or reported failed behind the code", async () => {
+    account(OFF);
+    start.mockResolvedValue(SET_UP);
+    render(<TwoStepSettings />);
+    const dialog = await setUpDialog();
+    clipboard.mockRejectedValue(new Error("denied"));
+
+    await user.type(within(dialog).getByLabelText("Code from the app"), "12345{Enter}");
+
+    expect(clipboard).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText("Code from the app")).toHaveFocus();
+  });
+
   it("keeps focus on Turn on while it turns on, busy rather than disabled, holding Cancel without dropping it", async () => {
     account(OFF);
     start.mockResolvedValue(SET_UP);

@@ -23,7 +23,7 @@ const frame = EditorView.theme({
     background: "rgb(var(--orchestr-chrome-rgb) / 0.05)",
     overflow: "hidden",
   },
-  "&.cm-focused": { outline: "none" },
+  "&.cm-focused": { outline: "2px solid var(--orchestr-focus)", outlineOffset: "2px" },
   ".cm-scroller": {
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
     lineHeight: "1.5",
