@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, type RefObject } from "react";
-import { focusContainer, handsFocusBackItself } from "@/lib/focusReturn";
+import { focusContainer, handsFocusBackItself, RING } from "@/lib/focusReturn";
 
 /** The attribute that marks a list whose rows {@link useKeepFocus} keeps focus among. */
 export const FOCUS_ROWS = "data-focus-rows";
@@ -15,8 +15,6 @@ interface Spot {
   rowAt: number;
   controlAt: number;
 }
-
-const RING: FocusOptions & { focusVisible: boolean } = { focusVisible: true };
 
 const controlsOf = (row: Element) => [...row.querySelectorAll<HTMLElement>(CONTROL)].filter((c) => !c.matches(":disabled"));
 

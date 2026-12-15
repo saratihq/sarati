@@ -45,7 +45,8 @@ export default function DeleteAccountSettings() {
   const [stage, setStage] = useState<Stage>({ kind: "idle" });
   const opener = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
-  const { retrying, run } = useRetryHandBack(stage.kind !== "failed", () => card.current);
+  const handBack = useRetryHandBack(stage.kind !== "failed", () => card.current);
+  const { retrying, run } = handBack;
 
   const load = useCallback(async () => {
     try {
@@ -108,7 +109,7 @@ export default function DeleteAccountSettings() {
 
         {stage.kind === "failed" && (
           <div className="mt-3">
-            <InlineError message={stage.message} retrying={retrying} onRetry={() => void run(load)} />
+            <InlineError message={stage.message} retry={{ handBack, load }} />
           </div>
         )}
 

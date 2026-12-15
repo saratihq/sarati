@@ -3,13 +3,14 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import dynamic from "next/dynamic";
 import { motion } from "framer-motion";
-import { Check, Copy, Loader2 } from "lucide-react";
+import { Check, Copy } from "lucide-react";
 import * as api from "@/api/client";
 import { BackupCodes } from "@/components/BackupCodes";
 import { CodeInput, codeOf } from "@/components/EmailedCode";
 import { AuthAlert } from "@/components/LocalAuthForm";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
+import { DialogActions } from "@/components/ui/dialog-actions";
 import { authErrorOf, type AuthErrorCopy } from "@/lib/authErrors";
 import { TOTP_LENGTH } from "@/lib/secondFactor";
 import { toast } from "@/lib/toast";
@@ -252,15 +253,13 @@ export function TwoStepSetupDialog({ setUp, onRestart, onTurnedOn, onClose, retu
               )}
             </AuthAlert>
           )}
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onClose}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="ai" size="sm" disabled={busy || code.length !== TOTP_LENGTH}>
-              {busy && <Loader2 className="animate-spin" aria-hidden />}
-              {busy ? "Turning on..." : "Turn on"}
-            </Button>
-          </div>
+          <DialogActions
+            confirmLabel={busy ? "Turning on..." : "Turn on"}
+            confirmDisabled={code.length !== TOTP_LENGTH}
+            busy={busy}
+            onConfirm={() => void confirm(code)}
+            onCancel={onClose}
+          />
         </form>
       </TwoStepDialogFrame>
       <ReverifyDialog

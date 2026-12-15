@@ -5,6 +5,7 @@ import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { useComposer } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -298,6 +299,33 @@ describe("the compose page opened from a template", () => {
 
     act(() => useWorkflow.setState({ workflowId: "wf-9" }));
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/workflows/wf-9/edit?setup=daily-digest"));
+  });
+
+  it("holds its Retry, reading Retrying…, while the template loads again, says so afresh when that fails, and hands focus to the canvas once it loads", async () => {
+    const again = Promise.withResolvers<templatesApi.TemplateDetail>();
+    const last = Promise.withResolvers<templatesApi.TemplateDetail>();
+    vi.mocked(templatesApi.getTemplate)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<ComposeNewWorkflowPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(templatesApi.getTemplate).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Couldn't reach the server")));
+    expect(added).toEqual(["Couldn't reach the server"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve(found));
+    await waitFor(() => expect(ids()).toEqual(["trigger", "summarize"]));
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("says a template that failed to load failed, and retries or starts blank", async () => {

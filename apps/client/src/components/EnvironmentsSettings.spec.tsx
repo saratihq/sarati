@@ -1,9 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
 import EnvironmentsSettings from "@/components/EnvironmentsSettings";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -13,6 +14,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof envApi>()),
   listEnvironments: vi.fn(),
+  createEnvironment: vi.fn(),
   renameEnvironment: vi.fn(),
   deleteEnvironment: vi.fn(),
 }));
@@ -31,6 +33,9 @@ const moved: envApi.UrlChange = {
   to: "/api/hooks/wf1/qa-two",
 };
 
+const zohoAs = (id: string, display_name: string) =>
+  ({ id, provider: "zoho", display_name, auth_type: "token", status: "active", account: null }) as api.Connection;
+
 const late: envApi.UrlChange = { ...moved, workflow_id: "wf2", workflow_name: "Late intake", from: "/api/hooks/wf2/qa", to: "/api/hooks/wf2/qa-two" };
 
 async function renameTo(name: string): Promise<void> {
@@ -45,6 +50,36 @@ beforeEach(() => {
   renameEnvironment.mockReset();
   deleteEnvironment.mockReset();
   vi.mocked(api.listConnections).mockResolvedValue({ connections: [] } as never);
+});
+
+describe("EnvironmentsSettings list", () => {
+  it("holds its Retry, reading Retrying…, while the list loads again, says so afresh when that fails, and hands focus to the list once it loads", async () => {
+    const again = Promise.withResolvers<{ environments: envApi.Environment[] }>();
+    const last = Promise.withResolvers<{ environments: envApi.Environment[] }>();
+    listEnvironments
+      .mockRejectedValueOnce(new Error("Can't reach the Sarati server."))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<EnvironmentsSettings />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(listEnvironments).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Can't reach the Sarati server.")));
+    expect(added).toEqual(["Can't reach the Sarati server."]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ environments: [qa] }));
+    const remove = screen.getByRole("button", { name: "Delete qa" });
+    expect(document.activeElement).toContainElement(remove);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
 });
 
 describe("EnvironmentsSettings rename", () => {
@@ -159,5 +194,82 @@ describe("EnvironmentsSettings assign picker", () => {
     expect(await within(picker).findByText("Zoho")).toBeInTheDocument();
     expect(within(picker).queryByText("Slack")).not.toBeInTheDocument();
     expect(api.listConnections).toHaveBeenCalledWith("zoho-crm");
+  });
+
+  it("holds its Retry, reading Retrying…, while the accounts load again, says so afresh when that fails, and hands focus to them once they load", async () => {
+    const zoho = { id: "c-zoho", provider: "zoho", display_name: null, auth_type: "token", status: "active", account: null } as api.Connection;
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired" }],
+        },
+      ],
+    });
+    const again = Promise.withResolvers<{ connections: api.Connection[] }>();
+    const last = Promise.withResolvers<{ connections: api.Connection[] }>();
+    const answers = [Promise.reject(new Error("Can't reach the Sarati server.")), again.promise, last.promise];
+    answers[0]!.catch(() => undefined);
+    vi.mocked(api.listConnections).mockImplementation((app?: string) =>
+      app === "zoho-crm" ? answers.shift()! : Promise.resolve({ connections: [zoho] }),
+    );
+    const user = userEvent.setup();
+    render(<EnvironmentsSettings />);
+    await user.click(await screen.findByRole("button", { name: "Replace Zoho Crm in qa" }));
+    const picker = await screen.findByRole("group", { name: "Assign Zoho Crm in qa" });
+    const retry = await within(picker).findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(within(picker).getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(answers).toEqual([last.promise]);
+    await act(async () => again.reject(new Error("Can't reach the Sarati server.")));
+    expect(added).toEqual(["Can't reach the Sarati server."]);
+    expect(within(picker).getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ connections: [zoho] }));
+    const pick = within(picker).getByRole("button", { name: "Zoho" });
+    expect(document.activeElement).toContainElement(pick);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    await user.tab();
+    expect(pick).toHaveFocus();
+  });
+
+  it.each([
+    ["answers", (late: PromiseWithResolvers<{ connections: api.Connection[] }>) => late.resolve({ connections: [zohoAs("c-old", "Stale account")] })],
+    ["fails", (late: PromiseWithResolvers<{ connections: api.Connection[] }>) => late.reject(new Error("Can't reach the Sarati server."))],
+  ])("keeps the accounts its latest ask listed when an earlier ask %s after it", async (_case, settleLate) => {
+    vi.mocked(envApi.createEnvironment).mockResolvedValue(undefined);
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired" }],
+        },
+      ],
+    });
+    const early = Promise.withResolvers<{ connections: api.Connection[] }>();
+    const latest = Promise.withResolvers<{ connections: api.Connection[] }>();
+    const answers = [early.promise, latest.promise];
+    vi.mocked(api.listConnections).mockImplementation((app?: string) =>
+      app === "zoho-crm" ? answers.shift()! : Promise.resolve({ connections: [] }),
+    );
+    const user = userEvent.setup();
+    render(<EnvironmentsSettings />);
+    await user.click(await screen.findByRole("button", { name: "Replace Zoho Crm in qa" }));
+    const picker = await screen.findByRole("group", { name: "Assign Zoho Crm in qa" });
+
+    await user.click(screen.getByTestId("env-new"));
+    await user.keyboard("uat{Enter}");
+    await waitFor(() => expect(answers).toEqual([]));
+    await act(async () => latest.resolve({ connections: [zohoAs("c-new", "Current account")] }));
+    await act(async () => settleLate(early));
+
+    expect(within(picker).getByRole("button", { name: "Current account" })).toBeInTheDocument();
+    expect(within(picker).queryByRole("button", { name: "Stale account" })).not.toBeInTheDocument();
+    expect(within(picker).queryByRole("alert")).not.toBeInTheDocument();
   });
 });

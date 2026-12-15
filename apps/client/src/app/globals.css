@@ -644,6 +644,13 @@ textarea::placeholder {
   outline-offset: 2px;
 }
 
+/* Radix focuses a ui/menu item under the pointer, which Chromium rings as keyboard focus; its highlight fill marks it, except under forced colors. */
+@media (forced-colors: none) {
+  [data-menu-item]:focus-visible {
+    outline: none;
+  }
+}
+
 /* Composer canvas mirrors (A3): a node with a PENDING question chip must
    stack above its neighbours — annotations render below the card and would
    otherwise sit under the next node's badges (tap interception). */

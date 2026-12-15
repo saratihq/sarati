@@ -1,8 +1,28 @@
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vitest/config";
+import { defineConfig, type Plugin } from "vitest/config";
+
+const swc = createRequire(import.meta.url)("next/dist/build/swc") as {
+  loadBindings: () => Promise<unknown>;
+  minify: (code: string, options: object) => Promise<{ code: string; map?: string }>;
+};
+
+const RADIX = /\/node_modules\/(?:@radix-ui\/[^/]+|radix-ui)\/dist\//;
+
+// Radix runs here minified by Next's own SWC, as it ships: a misplaced `@__PURE__` in its dist changes what it does.
+const productionRadix: Plugin = {
+  name: "production-radix",
+  async transform(code, id) {
+    if (!RADIX.test(id)) return null;
+    await swc.loadBindings();
+    return swc.minify(code, { compress: true, mangle: true, module: true, sourceMap: true });
+  },
+};
 
 export default defineConfig({
+  plugins: [productionRadix],
   test: {
+    server: { deps: { inline: [RADIX] } },
     // jsdom everywhere: cookies, localStorage and `fetch` are load-bearing in the units under test.
     environment: "jsdom",
     setupFiles: ["./vitest.setup.ts"],

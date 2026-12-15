@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { listTemplates, type TemplateSummary } from "@/api/templates";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "@/components/NodeIcon";
 import { Button } from "@/components/ui/button";
-import { InlineError } from "@/components/ui/inline-error";
+import { RetryRegion } from "@/components/ui/retry-region";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { appDisplayName } from "@/lib/connections";
 
@@ -101,26 +101,19 @@ export default function TemplatesSection() {
   const [showAll, setShowAll] = useState(false);
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
 
-  const [attempt, setAttempt] = useState(0);
+  const load = useCallback(async () => {
+    try {
+      setTemplates((await listTemplates()).templates);
+      setError(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Couldn't load the templates.");
+    }
+  }, []);
 
   useEffect(() => {
-    let live = true;
-    listTemplates()
-      .then((r) => {
-        if (live) setTemplates(r.templates);
-      })
-      .catch((e: unknown) => {
-        if (live) setError(e instanceof Error ? e.message : "Couldn't load the templates.");
-      });
-    return () => {
-      live = false;
-    };
-  }, [attempt]);
-
-  const retry = () => {
-    setError(null);
-    setAttempt((n) => n + 1);
-  };
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
+    void load();
+  }, [load]);
 
   useEffect(() => {
     const types = Array.from(new Set((templates ?? []).flatMap((t) => t.node_types)));
@@ -147,48 +140,46 @@ export default function TemplatesSection() {
         Workflows that have run for real. Connect your apps, fill in the blanks, and publish.
       </p>
 
-      {error && <InlineError message={error} onRetry={retry} />}
-
-      {!error && templates === null && (
-        <div className="flex justify-center py-10">
-          <SaratiLoader size={36} />
-        </div>
-      )}
-
-      {templates !== null && (
-        <>
-          {categories.length > 1 && (
-            <div className="flex flex-wrap gap-1.5 mb-4" role="group" aria-label="Filter templates by category">
-              {[null, ...categories].map((key) => (
-                <button
-                  key={key ?? "all"}
-                  onClick={() => setCategory(key)}
-                  aria-pressed={category === key}
-                  className="px-3 h-7 rounded-lg text-xs font-medium cursor-pointer border-none transition-colors"
-                  style={{
-                    background: category === key ? "var(--orchestr-accent-tint-strong)" : "transparent",
-                    color: category === key ? "var(--orchestr-ink)" : "var(--orchestr-ink-muted)",
-                  }}
-                >
-                  {key ? (CATEGORY_LABELS[key] ?? key) : "All"}
-                </button>
+      <RetryRegion error={error} onRetry={load}>
+        {templates === null ? (
+          <div className="flex justify-center py-10">
+            <SaratiLoader size={36} />
+          </div>
+        ) : (
+          <>
+            {categories.length > 1 && (
+              <div className="flex flex-wrap gap-1.5 mb-4" role="group" aria-label="Filter templates by category">
+                {[null, ...categories].map((key) => (
+                  <button
+                    key={key ?? "all"}
+                    onClick={() => setCategory(key)}
+                    aria-pressed={category === key}
+                    className="px-3 h-7 rounded-lg text-xs font-medium cursor-pointer border-none transition-colors"
+                    style={{
+                      background: category === key ? "var(--orchestr-accent-tint-strong)" : "transparent",
+                      color: category === key ? "var(--orchestr-ink)" : "var(--orchestr-ink-muted)",
+                    }}
+                  >
+                    {key ? (CATEGORY_LABELS[key] ?? key) : "All"}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {(showAll ? shown : shown.slice(0, FIRST_ROWS)).map((template) => (
+                <TemplateCard key={template.slug} template={template} />
               ))}
             </div>
-          )}
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {(showAll ? shown : shown.slice(0, FIRST_ROWS)).map((template) => (
-              <TemplateCard key={template.slug} template={template} />
-            ))}
-          </div>
-          {!showAll && shown.length > FIRST_ROWS && (
-            <div className="flex justify-center mt-6">
-              <Button variant="secondary" onClick={() => setShowAll(true)}>
-                Show all {shown.length} templates
-              </Button>
-            </div>
-          )}
-        </>
-      )}
+            {!showAll && shown.length > FIRST_ROWS && (
+              <div className="flex justify-center mt-6">
+                <Button variant="secondary" onClick={() => setShowAll(true)}>
+                  Show all {shown.length} templates
+                </Button>
+              </div>
+            )}
+          </>
+        )}
+      </RetryRegion>
     </section>
   );
 }

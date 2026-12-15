@@ -49,6 +49,7 @@ export function DialogActions({
     <div className={`flex items-center justify-end gap-2 ${className ?? ""}`}>
       {alt && (
         <Button
+          type="button"
           variant={alt.destructive ? "destructive" : "secondary"}
           size="sm"
           className="mr-auto"
@@ -61,12 +62,13 @@ export function DialogActions({
         </Button>
       )}
       {cancelLabel !== null && (
-        <Button variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
+        <Button type="button" variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
           {cancelLabel}
         </Button>
       )}
       <Button
         ref={confirmRef}
+        type="button"
         variant={destructive ? "destructiveSolid" : "ai"}
         size="sm"
         disabled={confirmDisabled || altRuns}

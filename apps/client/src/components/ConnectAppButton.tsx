@@ -36,7 +36,7 @@ export default function ConnectAppButton({
     // The popup can outlive the surface that opened it, so only touch state while mounted.
     if (mounted.current) setConnecting(false);
     if (!connectionId) return;
-    reloadStepAccounts();
+    void reloadStepAccounts();
     onConnected?.(connectionId);
   };
 

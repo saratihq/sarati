@@ -654,11 +654,84 @@ describe("ProfileSettingsPage: changing your email", () => {
     const dialog = await openChange(user);
 
     await user.type(within(dialog).getByLabelText("New email"), `${NEW}{Enter}`);
-    expect(within(dialog).getByRole("button", { name: "Sending code..." })).toBeDisabled();
+    expect(within(dialog).getByRole("button", { name: "Sending code..." })).toHaveAttribute("aria-busy", "true");
     await user.keyboard("{Escape}");
     expect(screen.getByRole("dialog", { name: "Change your email" })).toBeInTheDocument();
 
     await act(async () => sending.resolve(PENDING));
+    expect(within(dialog).getByLabelText("Verification code")).toHaveFocus();
+  });
+
+  it("keeps focus on Send code while the code is on its way, busy rather than disabled, and once the address is refused", async () => {
+    const sending = Promise.withResolvers<api.PendingSignUp>();
+    requestEmailChange.mockReturnValueOnce(sending.promise);
+    const user = userEvent.setup();
+    const dialog = await openChange(user);
+
+    await user.type(within(dialog).getByLabelText("New email"), NEW);
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Send code" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    const busy = within(dialog).getByRole("button", { name: "Sending code..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy).not.toBeDisabled();
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveAttribute("aria-disabled", "true");
+    expect(cancel).not.toBeDisabled();
+    await user.keyboard("{Enter}");
+    expect(requestEmailChange).toHaveBeenCalledTimes(1);
+
+    await act(async () => sending.reject(refusal(400, "email_invalid")));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("Check your email address");
+    expect(within(dialog).getByRole("button", { name: "Send code" })).toHaveFocus();
+  });
+
+  it("keeps focus on Change email while the code is checked, and on it, held, once that code is refused", async () => {
+    const checking = Promise.withResolvers<{ email: string }>();
+    verifyEmailChange.mockReturnValueOnce(checking.promise);
+    const user = userEvent.setup();
+    const dialog = await codeStep(user);
+
+    await user.keyboard("123456");
+    await user.tab();
+    const busy = within(dialog).getByRole("button", { name: "Checking code..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    await user.keyboard("{Enter}");
+    expect(verifyEmailChange).toHaveBeenCalledTimes(1);
+
+    await act(async () => checking.reject(refusal(400, "code_invalid", { attempts_left: 2 })));
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("That code isn't right");
+    const held = within(dialog).getByRole("button", { name: "Change email" });
+    expect(held).toHaveFocus();
+    expect(held).toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("keeps focus on Resend code while the new code is on its way, holding Change email and Back without dropping them, then hands it to the code", async () => {
+    const resending = Promise.withResolvers<api.PendingSignUp>();
+    resendEmailChange.mockReturnValueOnce(resending.promise);
+    const user = userEvent.setup();
+    const dialog = await codeStep(user, { ...PENDING, resend_after: 0 });
+
+    const resend = within(dialog).getByRole("button", { name: "Resend code" });
+    act(() => resend.focus());
+    await user.keyboard("{Enter}");
+
+    const busy = within(dialog).getByRole("button", { name: "Sending a new code..." });
+    expect(busy).toHaveFocus();
+    expect(busy).toHaveAttribute("aria-busy", "true");
+    expect(busy).not.toBeDisabled();
+    for (const name of ["Change email", "Back"]) {
+      const held = within(dialog).getByRole("button", { name });
+      expect(held).toHaveAttribute("aria-disabled", "true");
+      expect(held).not.toBeDisabled();
+    }
+    await user.keyboard("{Enter}");
+    expect(resendEmailChange).toHaveBeenCalledTimes(1);
+
+    await act(async () => resending.resolve({ ...PENDING, challenge_id: "ch2", resends_left: 1 }));
     expect(within(dialog).getByLabelText("Verification code")).toHaveFocus();
   });
 

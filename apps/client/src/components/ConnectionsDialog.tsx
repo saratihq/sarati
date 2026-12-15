@@ -18,7 +18,7 @@ import ByoConnectForm from "./ByoConnectForm";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
 import { ConfirmDialog } from "./ui/confirm-dialog";
-import { InlineError } from "./ui/inline-error";
+import { RetryRegion } from "./ui/retry-region";
 
 // Curated pre-search set, shown in this order. Slugs must match the managed apps list; misses are skipped.
 const POPULAR_SLUGS = [
@@ -143,45 +143,50 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   }, [fillAccounts]);
 
   // The full catalog is fetched once and filtered client-side; the curation needs the whole list.
-  const fetchApps = useCallback(() => {
-    api
-      .listManagedApps()
-      .then(({ apps: rows }) => {
-        setApps(rows);
-        setAppsError(null);
-        useNodeIcons.getState().fetchIcons(rows.map((a) => `${a.slug}.connection`));
-      })
-      .catch((e: unknown) => setAppsError(e instanceof Error ? e.message : "Failed to load apps"));
+  const fetchApps = useCallback(async () => {
+    try {
+      const { apps: rows } = await api.listManagedApps();
+      setApps(rows);
+      setAppsError(null);
+      useNodeIcons.getState().fetchIcons(rows.map((a) => `${a.slug}.connection`));
+    } catch (e) {
+      setAppsError(e instanceof Error ? e.message : "Failed to load apps");
+    }
   }, []);
 
   // Capabilities + BYO catalog, all best-effort: a failure just leaves managed-first.
-  const fetchByo = useCallback(() => {
-    api
-      .getConnectionCapabilities()
-      .then(({ managed_available }) => {
-        setManagedAvailable(managed_available);
-        setMode((m) => m ?? (managed_available ? "managed" : "byo"));
-      })
-      .catch(() => {
-        setManagedAvailable(true); // assume managed on an unknown; safe default
-        setMode((m) => m ?? "managed");
-      });
-    loadByoApps()
-      .then((rows) => {
-        setByoApps(rows);
-        setByoError(null);
-      })
-      .catch((e: unknown) => setByoError(e instanceof Error ? e.message : "Failed to load apps"));
-    api
-      .listIntegrationProviders()
-      .then(({ providers }) => setEnvProviders(new Set(providers.map((p) => p.provider))))
-      .catch(() => setEnvProviders(new Set()));
-  }, []);
+  const fetchByo = useCallback(
+    () =>
+      Promise.all([
+        api
+          .getConnectionCapabilities()
+          .then(({ managed_available }) => {
+            setManagedAvailable(managed_available);
+            setMode((m) => m ?? (managed_available ? "managed" : "byo"));
+          })
+          .catch(() => {
+            setManagedAvailable(true); // assume managed on an unknown; safe default
+            setMode((m) => m ?? "managed");
+          }),
+        loadByoApps()
+          .then((rows) => {
+            setByoApps(rows);
+            setByoError(null);
+          })
+          .catch((e: unknown) => setByoError(e instanceof Error ? e.message : "Failed to load apps")),
+        api
+          .listIntegrationProviders()
+          .then(({ providers }) => setEnvProviders(new Set(providers.map((p) => p.provider))))
+          .catch(() => setEnvProviders(new Set())),
+      ]),
+    [],
+  );
 
   useEffect(() => {
     refreshConnections();
-    fetchApps();
-    fetchByo();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetchApps() sets state only once it answers
+    void fetchApps();
+    void fetchByo();
   }, [refreshConnections, fetchApps, fetchByo]);
 
   useEffect(() => {
@@ -416,60 +421,60 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               <SaratiLoader size={28} />
             </div>
           ) : mode === "byo" ? (
-            byoError ? (
-              <InlineError message={byoError} onRetry={fetchByo} />
-            ) : byoApps === null ? (
-              <div className="flex justify-center py-10">
-                <SaratiLoader size={28} />
-              </div>
-            ) : (
-              <ByoConnectForm
-                apps={byoApps}
-                envProviders={envProviders}
-                onConnected={refreshConnections}
-                onBack={managedAvailable ? () => setMode("managed") : undefined}
-              />
-            )
+            <RetryRegion error={byoError} onRetry={fetchByo}>
+              {byoApps === null ? (
+                <div className="flex justify-center py-10">
+                  <SaratiLoader size={28} />
+                </div>
+              ) : (
+                <ByoConnectForm
+                  apps={byoApps}
+                  envProviders={envProviders}
+                  onConnected={refreshConnections}
+                  onBack={managedAvailable ? () => setMode("managed") : undefined}
+                />
+              )}
+            </RetryRegion>
           ) : (
             <>
-              {apps === null && !appsError ? (
-            <div className="flex justify-center py-10">
-              <SaratiLoader size={28} />
-            </div>
-          ) : appsError ? (
-            <InlineError message={appsError} onRetry={fetchApps} />
-          ) : needle ? (
-            // Searching: one flat grid over the whole catalog, connected apps included and flagged.
-            results.length === 0 ? (
-              <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                No apps match “{q.trim()}”.
-              </p>
-            ) : (
-              <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
-            )
-          ) : (
-            <div className="flex flex-col gap-4">
-              {popular.length > 0 && (
-                <Section label="Popular">
-                  <AppGrid apps={popular} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
-                </Section>
-              )}
-              {rest.length > 0 &&
-                (showAll ? (
-                  <Section label={`All apps (${available.length})`}>
-                    <AppGrid apps={rest} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
-                  </Section>
+              <RetryRegion error={appsError} onRetry={fetchApps}>
+                {apps === null ? (
+                  <div className="flex justify-center py-10">
+                    <SaratiLoader size={28} />
+                  </div>
+                ) : needle ? (
+                  // Searching: one flat grid over the whole catalog, connected apps included and flagged.
+                  results.length === 0 ? (
+                    <p className="text-xs text-center py-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                      No apps match “{q.trim()}”.
+                    </p>
+                  ) : (
+                    <AppGrid apps={results} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                  )
                 ) : (
-                  <button
-                    onClick={() => setShowAll(true)}
-                    className="self-start text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1"
-                    style={{ color: "var(--orchestr-accent)" }}
-                  >
-                    Show all {available.length} apps
-                  </button>
-                ))}
-            </div>
-              )}
+                  <div className="flex flex-col gap-4">
+                    {popular.length > 0 && (
+                      <Section label="Popular">
+                        <AppGrid apps={popular} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                      </Section>
+                    )}
+                    {rest.length > 0 &&
+                      (showAll ? (
+                        <Section label={`All apps (${available.length})`}>
+                          <AppGrid apps={rest} connectedCountBySlug={connectedCountBySlug} onConnected={refreshConnections} />
+                        </Section>
+                      ) : (
+                        <button
+                          onClick={() => setShowAll(true)}
+                          className="self-start text-[12px] font-medium bg-transparent border-none cursor-pointer px-0 py-1"
+                          style={{ color: "var(--orchestr-accent)" }}
+                        >
+                          Show all {available.length} apps
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </RetryRegion>
 
               {/* The BYO escape hatch; hidden when no app exposes a scheme. */}
               {(byoApps?.length ?? 0) > 0 && (

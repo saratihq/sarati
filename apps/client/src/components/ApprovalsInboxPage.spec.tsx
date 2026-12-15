@@ -1,8 +1,9 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ApprovalsInboxPage from "@/components/ApprovalsInboxPage";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { clearLocalSession, LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { useToasts } from "@/lib/toast";
 import { useApprovals } from "@/store/useApprovals";
@@ -36,10 +37,11 @@ const wait = (over: Partial<api.WaitingRun>): api.WaitingRun => ({
 
 describe("ApprovalsInboxPage", () => {
   beforeEach(() => {
-    useApprovals.setState({ waiting: null, isLoading: false, error: null });
+    useApprovals.setState({ waiting: null, error: null });
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     api.setActiveOrgId(null);
     clearLocalSession();
   });
@@ -148,5 +150,59 @@ describe("ApprovalsInboxPage", () => {
       { topic: "approval", step_key: "approve", payload: expect.objectContaining({ decision: "rejected" }) },
       { as: { token: "ana", orgId: "org-a" }, keepalive: true },
     );
+  });
+
+  it("holds its Retry, reading Retrying…, while the list loads again, says so afresh when that fails, and hands focus to what it lists once it loads", async () => {
+    const again = Promise.withResolvers<Awaited<ReturnType<typeof api.listWaitingRuns>>>();
+    const last = Promise.withResolvers<Awaited<ReturnType<typeof api.listWaitingRuns>>>();
+    listWaitingRuns
+      .mockRejectedValueOnce(new Error("Service unavailable"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<ApprovalsInboxPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await act(async () => again.reject(new Error("Service unavailable")));
+    expect(added).toEqual(["Service unavailable"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ runs: [wait({})] }));
+    expect(document.activeElement).toContainElement(screen.getByRole("listitem"));
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("hands focus to what it lists when its own poll loads the list while Retry holds focus, no key pressed", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    listWaitingRuns.mockRejectedValueOnce(new Error("Service unavailable")).mockResolvedValue({ runs: [wait({})] });
+    render(<ApprovalsInboxPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(listWaitingRuns).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toContainElement(await screen.findByRole("listitem"));
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("holds a Retry pressed while a poll is on its way until that poll answers", async () => {
+    const poll = Promise.withResolvers<Awaited<ReturnType<typeof api.listWaitingRuns>>>();
+    listWaitingRuns.mockRejectedValueOnce(new Error("Service unavailable")).mockReturnValueOnce(poll.promise);
+    const user = userEvent.setup();
+    render(<ApprovalsInboxPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    act(() => void useApprovals.getState().fetchWaiting());
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(listWaitingRuns).toHaveBeenCalledTimes(2);
+    await act(async () => poll.resolve({ runs: [wait({})] }));
+    expect(document.activeElement).toContainElement(screen.getByRole("listitem"));
   });
 });

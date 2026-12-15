@@ -6,7 +6,7 @@ import * as api from "@/api/client";
 import type { NodeTypeEntry } from "@/api/client";
 import { SaratiLoader } from "./SaratiLogo";
 import SupportBadge from "./SupportBadge";
-import { InlineError } from "./ui/inline-error";
+import { RetryRegion } from "./ui/retry-region";
 
 // One fetch per session — the built-in catalog (~1k actions) is static.
 let catalogCache: NodeTypeEntry[] | null = null;
@@ -45,22 +45,21 @@ export default function NodeCatalogPanel({
   const alive = useRef(true);
   useEffect(() => () => void (alive.current = false), []);
 
-  const load = useCallback(() => {
-    api
-      .listNodeTypes("orchestr")
-      .then((res) => {
-        catalogCache = res.node_types;
-        if (!alive.current) return;
-        setEntries(res.node_types);
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (alive.current) setError(e instanceof Error ? e.message : "Failed to load the step catalog");
-      });
+  const load = useCallback(async () => {
+    try {
+      const res = await api.listNodeTypes("orchestr");
+      catalogCache = res.node_types;
+      if (!alive.current) return;
+      setEntries(res.node_types);
+      setError(null);
+    } catch (e) {
+      if (alive.current) setError(e instanceof Error ? e.message : "Failed to load the step catalog");
+    }
   }, []);
 
   useEffect(() => {
-    if (!catalogCache) load();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load() sets state only once it answers
+    if (!catalogCache) void load();
   }, [load]);
 
   const filtered = useMemo(() => {
@@ -107,16 +106,8 @@ export default function NodeCatalogPanel({
           />
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto px-2 pb-2 min-h-0">
-        {error ? (
-          <InlineError
-            message={error}
-            onRetry={() => {
-              setError(null);
-              load();
-            }}
-          />
-        ) : entries === null ? (
+      <RetryRegion error={error} onRetry={load} className="flex-1 overflow-y-auto px-2 pb-2 min-h-0">
+        {entries === null ? (
           <div className="flex justify-center py-8">
             <SaratiLoader size={24} />
           </div>
@@ -153,7 +144,7 @@ export default function NodeCatalogPanel({
             </button>
           ))
         )}
-      </div>
+      </RetryRegion>
     </div>
   );
 }

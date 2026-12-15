@@ -240,10 +240,12 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
         {load.kind === "failed" && (
           <InlineError
             message={load.message}
-            retrying={retry.retrying}
-            onRetry={() => {
-              dialog.current = body.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
-              void retry.run(read);
+            retry={{
+              handBack: retry,
+              load: () => {
+                dialog.current = body.current?.closest<HTMLElement>('[role="dialog"]') ?? null;
+                return read();
+              },
             }}
           />
         )}

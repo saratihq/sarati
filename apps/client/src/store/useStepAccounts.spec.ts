@@ -86,7 +86,7 @@ describe("what each step runs as, asked once for the open canvas", () => {
     await waitFor(() => expect(result.current.error).toBe("Rate limit exceeded. Please try again later."));
 
     runAsAccounts.mockResolvedValueOnce({ steps: [answer(null)] });
-    act(() => result.current.reload());
+    await act(() => result.current.reload());
     await waitFor(() => expect(result.current).toMatchObject({ error: null, account: { state: "only" } }));
   });
 });
@@ -129,7 +129,7 @@ describe("where the composer's Connect ask shows", () => {
     await waitFor(() => expect(result.current.connecting).toEqual({ mail: true }));
 
     runAsAccounts.mockResolvedValue({ steps: [answer(null)] });
-    act(() => reloadStepAccounts());
+    await act(() => reloadStepAccounts());
 
     await waitFor(() => expect(result.current.connecting).toEqual({ mail: false }));
     expect(runAsAccounts).toHaveBeenCalledTimes(2);

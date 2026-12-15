@@ -1,10 +1,13 @@
-import { render, screen, within } from "@testing-library/react";
+import { useRef, type ReactNode } from "react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as environments from "@/api/environments";
 import ActivityFeed from "@/components/ActivityFeed";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { toast } from "@/lib/toast";
+import { useKeepFocus } from "@/lib/useKeepFocus";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -155,6 +158,98 @@ describe("ActivityFeed promote menu", () => {
     expect(screen.queryByText(/Couldn't load environments/)).not.toBeInTheDocument();
   });
 
+  it("keeps a keyboard Retry in place reading Retrying… while it runs, says so again when it fails the same way, then hands focus to what it loaded", async () => {
+    const again = Promise.withResolvers<{ environments: environments.EnvironmentSummary[] }>();
+    const last = Promise.withResolvers<{ environments: environments.EnvironmentSummary[] }>();
+    vi.mocked(environments.listEnvironments)
+      .mockRejectedValueOnce(new Error("environments are down"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+    const menu = await screen.findByRole("button", { name: "Promote" });
+    act(() => menu.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("alert");
+    await user.tab();
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await act(async () => again.reject(new Error("environments are down")));
+    expect(added).toEqual(["Couldn't load environments, so there's nothing to promote to yet."]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ environments: [staging] }));
+    const staged = screen.getByRole("button", { name: /Promote to staging/ });
+    expect(staged.parentElement).toHaveFocus();
+    await user.tab();
+    expect(staged).toHaveFocus();
+  });
+
+  it.each([
+    ["holds focus", null, "Retry"],
+    ["holds focus, having failed again", () => Promise.reject(new Error("environments are down")), "Retry"],
+    ["runs", () => new Promise<never>(() => {}), "Retrying…"],
+  ])("leaves focus in the page it is on, never on its body, when Escape closes the menu while its Retry %s", async (_case, retried, retry) => {
+    vi.mocked(environments.listEnvironments).mockRejectedValueOnce(new Error("environments are down"));
+    if (retried) vi.mocked(environments.listEnvironments).mockImplementationOnce(retried);
+    function Page({ children }: { children: ReactNode }) {
+      const page = useRef<HTMLElement>(null);
+      useKeepFocus(page);
+      return (
+        <main ref={page} aria-label="Overview">
+          {children}
+        </main>
+      );
+    }
+    const user = userEvent.setup();
+    render(
+      <Page>
+        <ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />
+      </Page>,
+    );
+    const menu = await screen.findByRole("button", { name: "Promote" });
+    act(() => menu.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByRole("alert");
+    await user.tab();
+    if (retried) await user.keyboard("{Enter}");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: retry })).toHaveFocus());
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: /Retry/ })).not.toBeInTheDocument();
+    await vi.waitFor(() => expect(screen.getByRole("main", { name: "Overview" })).toHaveFocus());
+  });
+
+  it("hands focus back to the version's Promote menu once a promote confirmed by keyboard lands, the entry that opened it gone", async () => {
+    vi.mocked(environments.listEnvironments).mockResolvedValue({ environments: [staging] });
+    vi.mocked(api.promoteToEnvironment).mockResolvedValue({
+      status: "promoted",
+      workflow_id: "wf",
+      environment: "staging",
+      version_id: "v-lane",
+      version_number: 1,
+      previous_version_number: null,
+    });
+    const onChanged = vi.fn();
+    const user = userEvent.setup();
+    render(<ActivityFeed workflowId="wf" branch="lane" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} />);
+    const menu = await screen.findByRole("button", { name: "Promote" });
+    act(() => menu.focus());
+    await user.keyboard("{Enter}");
+    act(() => screen.getByRole("button", { name: /Promote to staging/ }).focus());
+
+    await user.keyboard("{Enter}");
+    expect(within(screen.getByRole("dialog", { name: "Promote v1 to staging" })).getByRole("button", { name: "Promote to staging" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(menu).toHaveFocus();
+  });
+
   it("promotes to the environment it lists by its id", async () => {
     vi.mocked(environments.listEnvironments).mockResolvedValue({ environments: [staging] });
     vi.mocked(api.promoteToEnvironment).mockResolvedValue({
@@ -211,6 +306,43 @@ describe("ActivityFeed promote menu", () => {
 
     await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
     expect(api.promoteToEnvironment).toHaveBeenCalledWith("wf", { environment: "staging" }, "v-lane");
+  });
+
+  const askTwice = async () => {
+    const early = Promise.withResolvers<{ environments: environments.EnvironmentSummary[] }>();
+    const latest = Promise.withResolvers<{ environments: environments.EnvironmentSummary[] }>();
+    vi.mocked(environments.listEnvironments).mockReturnValueOnce(early.promise).mockReturnValueOnce(latest.promise);
+    const feed = (refreshKey: number) => (
+      <ActivityFeed workflowId="wf" branch="lane" refreshKey={refreshKey} onChanged={vi.fn()} onMerged={vi.fn()} />
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(feed(0));
+    await user.click(await screen.findByRole("button", { name: "Promote" }));
+    await vi.waitFor(() => expect(environments.listEnvironments).toHaveBeenCalledTimes(1));
+    rerender(feed(1));
+    await vi.waitFor(() => expect(environments.listEnvironments).toHaveBeenCalledTimes(2));
+    return { early, latest };
+  };
+
+  it("lists the environments of its latest ask when an earlier ask answers after it", async () => {
+    const { early, latest } = await askTwice();
+
+    await act(async () => latest.resolve({ environments: [staging, uat] }));
+    await act(async () => early.resolve({ environments: [staging] }));
+
+    expect(screen.getByRole("button", { name: /Promote to staging/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Promote to uat/ })).toBeInTheDocument();
+  });
+
+  it("says nothing failed when an earlier ask fails while its latest is still on its way", async () => {
+    const { early, latest } = await askTwice();
+
+    await act(async () => early.reject(new Error("environments are down")));
+    expect(screen.getByText("Loading environments…")).toBeInTheDocument();
+    expect(screen.queryByText(/Couldn't load environments/)).not.toBeInTheDocument();
+    await act(async () => latest.resolve({ environments: [staging] }));
+
+    expect(screen.getByRole("button", { name: /Promote to staging/ })).toBeInTheDocument();
   });
 
   it("drops an environment the workspace no longer has from the menu once promoting to it answers 404", async () => {

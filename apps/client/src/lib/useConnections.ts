@@ -9,7 +9,7 @@ export interface ActiveConnections {
   /** null = not loaded yet (or the load failed); [] = loaded and genuinely empty. */
   connections: Connection[] | null;
   error: string | null;
-  reload: () => void;
+  reload: () => Promise<void>;
 }
 
 /**
@@ -28,21 +28,20 @@ export function useActiveConnections(enabled = true): ActiveConnections {
     };
   }, []);
 
-  const reload = useCallback(() => {
-    api
-      .listConnections()
-      .then(({ connections: rows }) => {
-        if (!alive.current) return;
-        setConnections(activeConnections(rows));
-        setError(null);
-      })
-      .catch((e: unknown) => {
-        if (alive.current) setError(e instanceof Error ? e.message : "Couldn't load your connections");
-      });
+  const reload = useCallback(async () => {
+    try {
+      const { connections: rows } = await api.listConnections();
+      if (!alive.current) return;
+      setConnections(activeConnections(rows));
+      setError(null);
+    } catch (e) {
+      if (alive.current) setError(e instanceof Error ? e.message : "Couldn't load your connections");
+    }
   }, []);
 
   useEffect(() => {
-    if (enabled) reload();
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- reload() sets state only once it answers
+    if (enabled) void reload();
   }, [enabled, reload]);
 
   return { connections, error, reload };

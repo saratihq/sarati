@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Rocket } from "lucide-react";
 import { useComposer } from "@/store/useComposer";
@@ -14,6 +14,7 @@ import InlineRename from "@/components/InlineRename";
 import PreviewPanel from "@/components/PreviewPanel";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
 import { clearDraft, loadDraft, type WorkflowDraft } from "@/lib/drafts";
@@ -53,7 +54,8 @@ function ComposeNewWorkflow() {
   // Read once: dropping the parameter after the person picks their draft must not reload the template.
   const [templateSlug, setTemplateSlug] = useState<string | null>(() => searchParams.get("template"));
   const [template, setTemplate] = useState<TemplateLoad>({ state: "loading" });
-  const [templateAttempt, setTemplateAttempt] = useState(0);
+  const canvasArea = useRef<HTMLElement>(null);
+  const templateHandBack = useRetryHandBack(template.state !== "failed" || template.missing, () => canvasArea.current);
   const startScratch = useWorkflow((s) => s.startScratch);
   const startFromTemplate = useWorkflow((s) => s.startFromTemplate);
   const setStoreTemplate = useWorkflow((s) => s.setTemplateSlug);
@@ -90,20 +92,19 @@ function ComposeNewWorkflow() {
   }, [startScratch, reset]);
   const seeded = workflowJson !== null;
 
-  useEffect(() => {
+  const loadTemplate = useCallback(async () => {
     if (!templateSlug) return;
-    let live = true;
-    getTemplate(templateSlug)
-      .then((found) => {
-        if (live) setTemplate({ state: "ready", ir: found.workflow });
-      })
-      .catch((e: unknown) => {
-        if (live) setTemplate(templateLoadFailure(e));
-      });
-    return () => {
-      live = false;
-    };
-  }, [templateSlug, templateAttempt]);
+    try {
+      setTemplate({ state: "ready", ir: (await getTemplate(templateSlug)).workflow });
+    } catch (e) {
+      setTemplate(templateLoadFailure(e));
+    }
+  }, [templateSlug]);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loadTemplate() sets state only once it answers
+    void loadTemplate();
+  }, [loadTemplate]);
 
   // The composer names the plan it just described, so a save never files it as "Untitled workflow".
   useEffect(() => {
@@ -287,7 +288,7 @@ function ComposeNewWorkflow() {
           </div>
         </aside>
         {composerHere && <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />}
-        <main className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
+        <main ref={canvasArea} className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
           {seeded && <PreviewPanel scratch bare />}
           {!seeded && templateSlug && template.state === "loading" && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
@@ -301,14 +302,7 @@ function ComposeNewWorkflow() {
             <div className="max-w-[480px] w-full mx-auto mt-16 flex flex-col gap-3">
               <InlineError
                 message={template.message}
-                onRetry={
-                  template.missing
-                    ? undefined
-                    : () => {
-                        setTemplate({ state: "loading" });
-                        setTemplateAttempt((n) => n + 1);
-                      }
-                }
+                retry={template.missing ? undefined : { handBack: templateHandBack, load: loadTemplate }}
               />
               <Button
                 variant="ghost"

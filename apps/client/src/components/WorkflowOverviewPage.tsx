@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { GitCompare, History, Rocket, Settings } from "lucide-react";
@@ -15,6 +15,7 @@ import { Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 import { hasUnpublishedVersion, type ReleaseState } from "@/lib/release";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useKeepFocus } from "@/lib/useKeepFocus";
 import { useWorkflowContext } from "./WorkflowDetail";
 import ActivityFeed from "./ActivityFeed";
 import BranchSelector from "./BranchSelector";
@@ -31,6 +32,8 @@ const PROD_ENVIRONMENT = "production";
 export default function WorkflowOverviewPage() {
   const { workflowId, workflowName } = useWorkflowContext();
   useDocumentTitle("Overview", workflowName);
+  const page = useRef<HTMLDivElement>(null);
+  useKeepFocus(page);
 
   // ?branch= keeps the view linkable across the workflow sub-pages; ?review=
   // and ?v= are deep links consumed once for scrolling.
@@ -144,7 +147,7 @@ export default function WorkflowOverviewPage() {
   }, [branch, router, pathname]);
 
   return (
-    <div>
+    <div ref={page}>
       <div className="flex items-center gap-3 mb-6">
         <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">
           Overview

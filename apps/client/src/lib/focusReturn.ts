@@ -2,9 +2,13 @@
 
 const handingBack = new WeakSet<Element>();
 
-/** Marks `control` as one whose load hands focus back itself once it is gone, so nothing else moves it first. */
-export function handsFocusBack(control: Element): void {
+/** Focus options that ring what they focus, as a key's focus is, even right after a pointer press. */
+export const RING: FocusOptions & { focusVisible: boolean } = { focusVisible: true };
+
+/** Marks `control` as one whose load hands focus back itself once it is gone, so nothing else moves it first; returns what unmarks it, for once that load has handed focus back or never will. */
+export function handsFocusBack(control: Element): () => void {
   handingBack.add(control);
+  return () => handingBack.delete(control);
 }
 
 /** Whether `control` is one whose load hands focus back itself. */
