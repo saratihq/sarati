@@ -461,6 +461,35 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect(await keptLeavings(jan.id)).toEqual([]);
     });
 
+    it('signs a vouched account in by password again once the account that confirmed its address moves off it, and once a later one that confirmed it is marked deleted', async () => {
+      const val = await vouched('back-val');
+      const signIn = async (password: string): Promise<unknown> => {
+        const res = await login(val.email, password);
+        return res.status === 200 ? res.body.user.id : res.body.code;
+      };
+      expect(await signIn(val.password)).toBe(val.id);
+
+      const first = await person('back-first');
+      await changeTo(first, val.email);
+      expect([await signIn(val.password), await signIn(first.password)]).toEqual([
+        'invalid_credentials',
+        first.id,
+      ]);
+      await changeTo(first, unique('back-first-now'));
+      expect(await signIn(val.password)).toBe(val.id);
+
+      const second = await person('back-second');
+      await changeTo(second, val.email);
+      expect(await signIn(val.password)).toBe('invalid_credentials');
+      await call('post', '/api/account/deletion', second.session)
+        .send({ confirm_email: val.email })
+        .expect(202);
+      expect(await signIn(val.password)).toBe(val.id);
+      expect(await app.get(AccountDeletionService).finish(second.id)).toBe(true);
+      expect(await signIn(val.password)).toBe(val.id);
+      expect(await standing(val.id)).toEqual({ email_verified: false, email_vouched: true });
+    });
+
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');
       const other = await sessionFor(db, ada.id, SSO_SECRET_KEY);

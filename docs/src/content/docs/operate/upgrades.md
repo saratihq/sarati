@@ -268,9 +268,9 @@ UPDATE users u SET email_verified = true, email_vouched = false
 Confirming one makes the address its own for good: coming back keeps it confirmed, since nothing
 tells it apart, a reset then reaches it, and any Google or GitHub connected to it still signs it in.
 Confirm one someone made at another person's address and it holds that address from then on. An
-account left out is vouched for again, as before, once you come back, and one another account has
-overridden is never listed and stays unconfirmed. The `email_vouched` column and its index stay,
-unread.
+account left out is vouched for again, as before, once you come back, and one whose address another
+account holds confirmed isn't listed and stays unconfirmed. The `email_vouched` column and its index
+stay, unread.
 
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
@@ -402,8 +402,9 @@ address is only *vouched for* — see
   the address, accepts invites to it. `GET /api/auth/me` says `email_vouched: true` and
   `email_verified: false`.
 - **Whoever proves the address gets an account of their own** — by an emailed code once email is on,
-  or with Google, GitHub or single sign-on through an invite — and nothing is merged. From then on,
-  password sign-in at the address reaches their account, never the vouched one.
+  or with Google, GitHub or single sign-on through an invite — and nothing is merged. While their
+  account holds the address, password sign-in there doesn't reach the vouched one; if they delete
+  their account or move it to another address, the vouched account's password signs it in again.
 - **One account is vouched for at an address:** another password sign-up through an invite to it,
   without email, answers `409` `email_taken`.
 - **Once you turn email on,** until the person confirms the address with **Confirm** in
@@ -415,8 +416,9 @@ address is only *vouched for* — see
   uses, name each account with its id, standing and ways in, and change nothing; pass the id.
   `sarati-set-password` now takes an id too. Given the id of a vouched account whose address nobody
   has confirmed, it disconnects every provider from it and revokes its API keys as it sets the
-  password, so that password is its only way in; given one whose address someone else has since
-  confirmed, or one never confirmed, it sets nothing, since password sign-in never reaches it.
+  password, so that password is its only way in; given one whose address another account holds
+  confirmed, or any other account that doesn't hold its address confirmed, it sets nothing, since
+  password sign-in there doesn't reach it.
   `sarati-link-sso` connects no vouched account, by its id either, and `--list` marks one.
 - **Every account from before this version keeps its address confirmed.** v0.2.30 confirmed every
   invite sign-up, with or without email, and kept nothing that tells a proven one from one made

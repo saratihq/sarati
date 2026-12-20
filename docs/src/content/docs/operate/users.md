@@ -143,12 +143,13 @@ To confirm it, choose **Confirm** beside your email in **Settings → Profile** 
 emailed to it. Opened from an invite you couldn't accept yet, the join page takes you there and back.
 
 Someone who proves the address — with an emailed code, Google, GitHub or single sign-on — gets an
-account of their own; nothing is merged. From then on, password sign-in at the address reaches
-their account, never the vouched one, even where theirs has no password. The vouched account's
-sessions, and any Google or GitHub connected to it, still sign it in. Both accounts show the same
-address, in member lists and in every workspace each one is in, and nothing there tells them apart.
-Signing up again once email is on makes such a second account and ends password sign-in to the
-first, so use **Confirm** instead.
+account of their own; nothing is merged. While their account holds the address, password sign-in
+there doesn't reach the vouched one, even where theirs has no password; the vouched account's
+sessions, and any Google or GitHub connected to it, still sign it in. If they delete their account
+or move it to another address, the vouched account's password signs it in again. Both accounts show
+the same address, in member lists and in every workspace each one is in, and nothing there tells
+them apart. Signing up again once email is on makes such a second account, and password sign-in
+then doesn't reach the first while the second holds the address, so use **Confirm** instead.
 
 Only one account can be vouched for at an address: another password sign-up through an invite to
 it, without email, is refused as `email_taken`.
@@ -517,7 +518,7 @@ It takes the account's email or id, says how many sessions it ended, and each de
 on its next request. By address, it acts only on the one account that uses the address and holds it confirmed. At an
 address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
 account uses, it names each account — its id, whether its address is confirmed, vouched for or
-never confirmed, and how it signs in — and signs no one out. Pass the id once you've checked who
+neither, and how it signs in — and signs no one out. Pass the id once you've checked who
 asked: an address an invite vouched for may be someone else's. Their API keys are not touched: revoke those in **Settings → Keys → API keys**, which
 only their owner sees. On a five-container install it is `docker compose exec service` instead;
 running it by hand, `docker exec -it sarati`.
@@ -599,13 +600,14 @@ cd sarati && docker compose exec sarati sarati-set-password someone@example.com
 It takes the account's email or id. By address, it acts only on the one account that uses the address and holds it confirmed. At an
 address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
 account uses, it names each account — its id, whether its address is confirmed, vouched for or
-never confirmed, and how it signs in — and sets nothing. Pass the id once you've checked who
+neither, and how it signs in — and sets nothing. Pass the id once you've checked who
 asked: an address an invite vouched for may be someone else's.
 It sets a password only where password sign-in reaches the account. Given the id of an account an
-invite only vouched for whose address someone else has since confirmed, or of one whose identity
-provider never confirmed its address, it says so and how the account still signs in, and sets
-nothing: password sign-in at that address goes to the account that confirmed it, or to none, so a
-password would be no way in.
+invite only vouched for whose address another account holds confirmed, or of any other account that
+doesn't hold its address confirmed, it says so and how the account still signs in, and sets
+nothing: password sign-in at an address reaches only the account whose address it is — one that
+holds it confirmed, or holds it through an invite while nobody has confirmed it — and this one
+isn't, so a password would be no way in.
 Given the id of an account an invite only vouched for while nobody has confirmed its address, it
 hands the account over: it says so before it asks for the password, and as it sets the password it
 disconnects Google, GitHub and single sign-on from the account and revokes every API key of it, so
@@ -703,7 +705,7 @@ in without a code, and can set it up again in Settings. An account with it off i
 By address, it acts only on the one account that uses the address and holds it confirmed. At an
 address only an invite [vouched for](#an-address-an-invite-vouched-for), or one more than one
 account uses, it names each account — its id, whether its address is confirmed, vouched for or
-never confirmed, and how it signs in — and turns nothing off. Pass the id once you've checked who
+neither, and how it signs in — and turns nothing off. Pass the id once you've checked who
 asked: an address an invite vouched for may be someone else's. On a
 five-container install it is `docker compose exec service` instead; running it by hand,
 `docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
@@ -813,9 +815,9 @@ minute after, the service:
   deletion began. Deleting an account an invite vouched for, while nobody has confirmed its address,
   takes the address out of records made before it signed up too, as for anyone first to hold an
   address — which can include invites other workspaces sent to the address's real owner — and ends
-  a sign-up code waiting at the address, which can be theirs. Once someone has confirmed that address,
-  deleting the account takes it out only of the invites it accepted while holding it through an invite
-  and their events. An address it never confirmed is taken
+  a sign-up code waiting at the address, which can be theirs. If another account holds that address
+  confirmed when the deletion begins, deleting this one takes it out only of the invites it accepted
+  while holding it through an invite and their events. An address it never confirmed is taken
   out nowhere, nor one only its single sign-on was linked at, since either may be someone else's.
   One it gave up to an account holding the same mailbox under another spelling of its domain was
   never recorded as its own, as no earlier version kept who held the mailbox when. If this one was

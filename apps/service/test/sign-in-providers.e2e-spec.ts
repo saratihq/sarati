@@ -706,7 +706,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         )
       ).rows;
     const overriddenRefusal = (email: string, id: string, ways: string): string =>
-      `Another account has confirmed ${email}, so password sign-in there reaches that account, and a password would be no way into this one, which an invite only vouched for. Nothing was changed. It signs in with ${ways}. To remove it instead: sarati-delete-account ${id}\n`;
+      `Another account holds ${email} confirmed, so password sign-in there doesn't reach this one, which an invite only vouched for, and a password would be no way in. Nothing was changed. It signs in with ${ways}. To remove it instead: sarati-delete-account ${id}\n`;
 
     it('sets no password by the id of an account an invite only vouched for once another account has confirmed its address, since password sign-in there reaches that account: its Google still signs it in and its sessions stay', async () => {
       const vouched = await vouchedSignUp('cpo@example.com');

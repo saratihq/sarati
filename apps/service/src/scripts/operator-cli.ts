@@ -91,7 +91,7 @@ export async function accountOf(sql: Sql, who: string, opts: AccountLookup): Pro
   return account.live || opts.deleted === 'answer' ? account : fail(ACCOUNT_DELETED);
 }
 
-/** The one live account using `email`, in any spelling of its domain, when it holds it confirmed; with `deleted: 'answer'`, a deleted one using it, in the spelling it kept, when no live account does. Given an address several live accounts use, or one an invite only vouched for or a provider never confirmed, it changes nothing and fails naming each account using it, how it holds the address and how it signs in, so the operator passes the id of the one they mean (constitution rows 20 and 31). */
+/** The one live account using `email`, in any spelling of its domain, when it holds it confirmed; with `deleted: 'answer'`, a deleted one using it, in the spelling it kept, when no live account does. Given an address several live accounts use, or one the only live account using it does not hold confirmed, it changes nothing and fails naming each account using it, how it holds the address and how it signs in, so the operator passes the id of the one they mean (constitution rows 20 and 31). */
 export async function accountByEmail(sql: Sql, email: string, opts: AccountLookup): Promise<NamedAccount> {
   const address = heldAddress(email);
   const spellings = spellingsOf(email).filter((spelling) => heldAddress(spelling) === address);
@@ -116,7 +116,7 @@ export async function accountByEmail(sql: Sql, email: string, opts: AccountLooku
 
 function standingOf(row: NamedAccount): string {
   if (row.email_verified) return 'confirmed';
-  if (!row.email_vouched) return 'an address their identity provider never confirmed';
+  if (!row.email_vouched) return 'not confirmed';
   return row.own_address
     ? 'vouched for by an invite, never proven'
     : 'vouched for by an invite, never proven, and another account has confirmed it';
@@ -131,8 +131,8 @@ function waysInOf(row: NamedAccount): string {
 export function assertPasswordSignsIn(account: NamedAccount): void {
   if (account.own_address) return;
   const why = account.email_vouched
-    ? `Another account has confirmed ${account.email}, so password sign-in there reaches that account, and a password would be no way into this one, which an invite only vouched for`
-    : `${account.email} is an address this account's identity provider never confirmed, so password sign-in there never reaches it, and a password would be no way in`;
+    ? `Another account holds ${account.email} confirmed, so password sign-in there doesn't reach this one, which an invite only vouched for, and a password would be no way in`
+    : `${account.email} is not an address this account holds confirmed, so password sign-in there doesn't reach it, and a password would be no way in`;
   const removal = account.email_vouched ? ` To remove it instead: sarati-delete-account ${account.id}` : '';
   throw new Error(`${why}. Nothing was changed. It signs in with ${waysInOf(account)}.${removal}`);
 }

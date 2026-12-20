@@ -592,7 +592,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(byAddress.code).toBe(1);
       expect(byAddress.out.split('\n')).toEqual([
         '2 accounts use cfo@corp.example, so nothing was changed. Check who asked, then pass the id of the account you mean:',
-        `  ${mallory.body.user.id as string}  an address their identity provider never confirmed; signs in with ${idp.issuer}`,
+        `  ${mallory.body.user.id as string}  not confirmed; signs in with ${idp.issuer}`,
         `  ${registered.body.user.id as string}  vouched for by an invite, never proven; signs in with password`,
         '',
       ]);
@@ -602,7 +602,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         }),
       ).toEqual({
         code: 1,
-        out: `cfo@corp.example is an address this account's identity provider never confirmed, so password sign-in there never reaches it, and a password would be no way in. Nothing was changed. It signs in with ${idp.issuer}.\n`,
+        out: `cfo@corp.example is not an address this account holds confirmed, so password sign-in there doesn't reach it, and a password would be no way in. Nothing was changed. It signs in with ${idp.issuer}.\n`,
       });
       const reset = await runCli('set-password.cli.ts', [registered.body.user.id as string], {
         input: `${PASSWORD}-again\n${PASSWORD}-again\n`,
@@ -655,7 +655,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         await runCli('set-password.cli.ts', [squatter], { input: `${PASSWORD}-again\n${PASSWORD}-again\n` }),
       ).toEqual({
         code: 1,
-        out: `Another account has confirmed coo@corp.example, so password sign-in there reaches that account, and a password would be no way into this one, which an invite only vouched for. Nothing was changed. It signs in with nothing. To remove it instead: sarati-delete-account ${squatter}\n`,
+        out: `Another account holds coo@corp.example confirmed, so password sign-in there doesn't reach this one, which an invite only vouched for, and a password would be no way in. Nothing was changed. It signs in with nothing. To remove it instead: sarati-delete-account ${squatter}\n`,
       });
       expect(await runCli('link-sso.cli.ts', [squatter, 'sub-coo-squatter'])).toEqual({
         code: 1,
@@ -733,7 +733,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       ]);
       expect(await runCli('set-password.cli.ts', ['nobody.yet@corp.example'])).toEqual({
         code: 1,
-        out: expect.stringContaining('never confirmed'),
+        out: expect.stringContaining('  not confirmed; signs in with '),
       });
     }, 60_000);
 
@@ -1472,7 +1472,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         code: 1,
         out: [
           '2 accounts use case.person@example.com, so nothing was changed. Check who asked, then pass the id of the account you mean:',
-          `  ${loose}  an address their identity provider never confirmed; signs in with nothing`,
+          `  ${loose}  not confirmed; signs in with nothing`,
           `  ${holder}  confirmed; signs in with nothing`,
           '',
         ].join('\n'),
