@@ -105,6 +105,44 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
       .expect(401);
   });
 
+  it('takes the Bearer scheme in any case and after any run of spaces, on the API and on /mcp, and nothing else as a bearer', async () => {
+    const holder = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'scheme@e2e.local', 'Scheme', now(), now())`,
+      [holder],
+    );
+    await insertPersonalOrgs(db, { id: randomUUID(), userId: holder, name: 'Scheme' });
+    const { key } = await app
+      .get(ApiKeysService)
+      .issue(holder, 'scheme case', ['workflow:read', 'workflow:invoke']);
+    const call = (authorization: string) => ({
+      api: request(app.getHttpServer()).get('/api/workflows').set('Authorization', authorization),
+      mcp: request(app.getHttpServer())
+        .post('/mcp')
+        .set('Authorization', authorization)
+        .set('Accept', 'application/json, text/event-stream')
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+
+    for (const authorization of [`bearer ${key}`, `BEARER ${key}`, `Bearer  ${key}`, `Bearer\t${key}`]) {
+      const { api, mcp } = call(authorization);
+      expect([authorization, (await api).status, (await mcp).status]).toEqual([authorization, 200, 200]);
+    }
+
+    const basic = `Basic ${Buffer.from(`scheme@e2e.local:${key}`).toString('base64')}`;
+    for (const authorization of [`Bearerx ${key}`, 'Bearer', `Bearer ${key} extra`, basic]) {
+      for (const res of Object.values(call(authorization))) {
+        const refused = await res;
+        expect([
+          authorization,
+          refused.status,
+          refused.body.code,
+          refused.headers['www-authenticate'],
+        ]).toEqual([authorization, 401, 'no_credentials', 'Bearer']);
+      }
+    }
+  });
+
   /** Key management is SESSION-ONLY: `key:manage` is unsatisfiable by ANY key, legacy included. */
   it('a key can NEVER manage keys — mint, list, or revoke (escalation closed)', async () => {
     for (const call of [

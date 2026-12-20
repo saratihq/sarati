@@ -14,6 +14,7 @@ import type { EnvConfig } from '../config/env.config';
 import type { UserEntity } from '../database/entities/user.entity';
 import { OrgsService } from '../orgs/orgs.service';
 import { InvalidTokenError, TokenExpiredError } from './auth.errors';
+import { bearerToken } from './bearer';
 import { ScopeEnforcer } from './scope-enforcer';
 import { attachPrincipal, KEY_SCOPED_TO_OTHER_ORG, reachesOrg, type Principal } from './principal';
 import { SessionStore } from './sessions/session-store';
@@ -51,8 +52,7 @@ export class AuthGuard implements CanActivate {
       return true;
     }
 
-    const header = req.headers.authorization;
-    const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : undefined;
+    const token = bearerToken(req.headers.authorization);
     if (!token) {
       context.switchToHttp().getResponse<Response>().setHeader('WWW-Authenticate', 'Bearer');
       // `no_credentials` says the CLIENT sent nothing — not that a stored session is dead.
