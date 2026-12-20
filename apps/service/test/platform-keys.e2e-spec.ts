@@ -125,10 +125,10 @@ describe('platform keys (e2e, isolated DB)', () => {
   const orgScope = { kind: 'org' as const, orgId };
 
   /** The agent's shape: the CALLER's bearer decides whose key, the internal token proves the process. */
-  const internalRead = (callerKey: string, internal: string): request.Test =>
+  const internalRead = (callerKey: string, internal: string, scheme = 'Bearer'): request.Test =>
     request(app.getHttpServer())
       .get('/api/internal/platform-keys/anthropic')
-      .set('Authorization', `Bearer ${callerKey}`)
+      .set('Authorization', `${scheme} ${callerKey}`)
       .set('X-Org-Id', orgId)
       .set(INTERNAL_TOKEN_HEADER, internal);
 
@@ -300,6 +300,16 @@ describe('platform keys (e2e, isolated DB)', () => {
       const res = await internalRead(keyOwner, await internalToken()).expect(200);
 
       expect(res.body).toEqual({ api_key: 'sk-ant-for-the-agent' });
+    });
+
+    it('binds the token to the caller the guard authenticated, whatever case the scheme is in', async () => {
+      await as(http().put('/api/platform-keys/anthropic_api_key'), keyOwner)
+        .send({ value: 'sk-ant-any-scheme-case' })
+        .expect(200);
+
+      const res = await internalRead(keyOwner, await internalToken(), 'bearer').expect(200);
+
+      expect(res.body).toEqual({ api_key: 'sk-ant-any-scheme-case' });
     });
 
     it('answers null rather than 404 when nothing is stored', async () => {

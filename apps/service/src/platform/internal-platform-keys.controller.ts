@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
+import { bearerToken } from '../auth/bearer';
 import { requirePrincipal } from '../auth/principal';
 import { Scope } from '../auth/scope.decorator';
 import { DomainError } from '../common/domain-error';
@@ -44,9 +45,12 @@ export class InternalPlatformKeysController {
     const secret = this.config.get('env', { infer: true }).secretKey;
     const raw = req.headers[INTERNAL_TOKEN_HEADER];
     const token = (Array.isArray(raw) ? raw[0] : raw)?.trim() ?? '';
-    const bearer = req.headers.authorization?.replace(/^Bearer\s+/i, '') ?? '';
-    const binding = { bearer, audience: PLATFORM_KEYS_AUDIENCE };
-    if (!token || !bearer || !(await verifyInternalToken(token, secret, binding))) {
+    const bearer = bearerToken(req.headers.authorization);
+    if (
+      !token ||
+      !bearer ||
+      !(await verifyInternalToken(token, secret, { bearer, audience: PLATFORM_KEYS_AUDIENCE }))
+    ) {
       throw new DomainError('Not an internal caller', 401);
     }
   }
