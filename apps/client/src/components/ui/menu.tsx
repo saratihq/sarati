@@ -64,6 +64,7 @@ export function Menu({
         <DropdownMenu.Content
           align="end"
           sideOffset={8}
+          collisionPadding={8}
           onPointerMove={(e) => (e.currentTarget.dataset.menuPointer = "")}
           onKeyDownCapture={(e) => {
             delete e.currentTarget.dataset.menuPointer;

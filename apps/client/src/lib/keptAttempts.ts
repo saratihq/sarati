@@ -5,12 +5,10 @@ const PREFIX = "sarati:key-attempt:";
 interface Kept {
   name: string;
   scopes: string[];
-  before: string[];
   user: string | null;
-  startedAt: number;
 }
 
-const held = new Map<string, () => void>();
+const held = new Map<string, { attempt: KeyAttempt; release: () => void }>();
 
 const lockManager = (): LockManager | undefined => (typeof navigator === "undefined" ? undefined : navigator.locks);
 
@@ -35,20 +33,14 @@ function isKept(value: unknown): value is Kept {
   const kept = value as Partial<Kept> | null;
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
   const user = kept?.user;
-  return (
-    typeof kept?.name === "string" &&
-    strings(kept.scopes) &&
-    strings(kept.before) &&
-    (user === null || typeof user === "string") &&
-    Number.isFinite(kept.startedAt)
-  );
+  return typeof kept?.name === "string" && strings(kept.scopes) && (user === null || typeof user === "string");
 }
 
 function read(storage: Storage, id: string): KeyAttempt | null {
   try {
     const kept: unknown = JSON.parse(storage.getItem(PREFIX + id) ?? "null");
     if (!isKept(kept)) return null;
-    return { name: kept.name, scopes: kept.scopes, idempotencyKey: id, before: new Set(kept.before), user: kept.user, startedAt: kept.startedAt };
+    return { name: kept.name, scopes: kept.scopes, idempotencyKey: id, user: kept.user };
   } catch {
     return null;
   }
@@ -59,7 +51,7 @@ export async function keepAttempt(attempt: KeyAttempt): Promise<void> {
   const id = attempt.idempotencyKey;
   let release = () => {};
   const until = new Promise<void>((resolve) => (release = resolve));
-  held.set(id, release);
+  held.set(id, { attempt, release });
   const locks = lockManager();
   if (locks) {
     await new Promise<void>((granted) => {
@@ -69,7 +61,7 @@ export async function keepAttempt(attempt: KeyAttempt): Promise<void> {
       });
     });
   }
-  const kept: Kept = { name: attempt.name, scopes: [...attempt.scopes], before: [...attempt.before], user: attempt.user, startedAt: attempt.startedAt };
+  const kept: Kept = { name: attempt.name, scopes: [...attempt.scopes], user: attempt.user };
   try {
     store()?.setItem(PREFIX + id, JSON.stringify(kept));
   } catch {
@@ -79,9 +71,15 @@ export async function keepAttempt(attempt: KeyAttempt): Promise<void> {
 
 /** Lets go of an attempt kept for a later page to settle. */
 export function releaseAttempt(attempt: KeyAttempt): void {
-  held.get(attempt.idempotencyKey)?.();
+  held.get(attempt.idempotencyKey)?.release();
   held.delete(attempt.idempotencyKey);
 }
+
+/** Whether this page still holds `attempt`, kept and not yet let go of. */
+export const isHeld = (attempt: KeyAttempt): boolean => held.has(attempt.idempotencyKey);
+
+/** Every attempt this page holds. */
+export const heldAttempts = (): KeyAttempt[] => Array.from(held.values(), (h) => h.attempt);
 
 /** Forgets an attempt that is settled. */
 export function dropAttempt(attempt: KeyAttempt): void {

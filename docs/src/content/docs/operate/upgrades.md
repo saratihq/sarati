@@ -364,6 +364,15 @@ address is only *vouched for* — see
 - **The first start adds the `email_vouched` column and its index** (migration 063); there is
   nothing to do.
 
+#### A create of an API key sent again never makes a second key
+
+A key now keeps a hash of the `Idempotency-Key` its create carried. A retry with that key is refused
+`409` `answer_shown_once` however late it comes, where before, a retry more than 24 hours on made a
+second key. `POST /api/api-keys/revoke-by-idempotency-key` revokes exactly the key such a create made
+— see [API keys](/agents/api-keys/#mint-one). The first start adds the `idempotency_key_hash` column
+and its index (migration 064); there is nothing to do. A key made before, or after going back to
+v0.2.31, keeps no hash, so it is revoked by its id.
+
 ### v0.2.31
 
 **Settings** has a page for each job — Profile, Security, Keys, Preferences, and the page of the organization you're working in — and an old link lands where its section moved; `/settings` is still Profile.

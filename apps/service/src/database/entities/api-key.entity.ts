@@ -35,6 +35,10 @@ export class ApiKeyEntity {
   @Column({ name: 'revoked_at', type: 'timestamptz', nullable: true })
   revokedAt!: Date | null;
 
+  /** SHA-256 of the `Idempotency-Key` the create that made it carried, one key to each per user (migration 064). */
+  @Column({ name: 'idempotency_key_hash', type: 'varchar', length: 64, nullable: true })
+  idempotencyKeyHash!: string | null;
+
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt!: Date | null;
 }

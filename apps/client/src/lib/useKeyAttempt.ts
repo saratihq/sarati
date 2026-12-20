@@ -1,15 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { beginAttempt, giveUpAttempt, sendAttempt, settleUnshown, type KeyAttempt, type KeyOutcome } from "@/lib/issueApiKey";
-import { dropAttempt } from "@/lib/keptAttempts";
+import {
+  beginAttempt,
+  giveUpAttempt,
+  sendAttempt,
+  settleUnshown,
+  SIGN_IN_CHANGED,
+  trackSend,
+  type KeyAttempt,
+  type KeyOutcome,
+} from "@/lib/issueApiKey";
+import { dropAttempt, isHeld } from "@/lib/keptAttempts";
 
 /** Why the last send made no key the screen can show. */
 export type KeyProblem =
   /** No answer said whether a key was made; `message` is the refusal Sarati gave before the send ran. */
   | { kind: "dropped"; message?: string }
   | { kind: "in_progress" }
-  | { kind: "lost"; name: string }
   | { kind: "refused"; message: string; code?: string };
 
 function problemOf(outcome: KeyOutcome): KeyProblem | null {
@@ -18,8 +26,6 @@ function problemOf(outcome: KeyOutcome): KeyProblem | null {
       return { kind: "dropped", message: outcome.message };
     case "in_progress":
       return { kind: "in_progress" };
-    case "lost":
-      return { kind: "lost", name: outcome.name };
     case "refused":
       return { kind: "refused", message: outcome.message, code: outcome.code };
     default:
@@ -27,9 +33,10 @@ function problemOf(outcome: KeyOutcome): KeyProblem | null {
   }
 }
 
-const holdTheTab = (e: BeforeUnloadEvent) => e.preventDefault();
+// This account, or this page's sign-in, can make no key at all, so sending again is no use.
+const FINAL = new Set(["no_personal_workspace", SIGN_IN_CHANGED]);
 
-/** Making an API key from a screen: Try again resends the attempt a dropped answer left pending; one the screen is left with, mid-send or pending, is given up once, so a key it made is revoked or named to revoke, and while one is open the tab asks before it closes or reloads. */
+/** Making an API key from a screen: Try again resends the attempt a dropped answer left pending; one the screen is left with, mid-send or pending, is given up once, so a key it made is revoked or named to revoke, and while one is open and unsettled the tab asks before it closes or reloads. */
 export function useKeyAttempt() {
   const [pending, setPending] = useState<KeyAttempt | null>(null);
   const [problem, setProblem] = useState<KeyProblem | null>(null);
@@ -50,6 +57,10 @@ export function useKeyAttempt() {
 
   useEffect(() => {
     if (!sending && !pending) return;
+    // A sign-out settles what this page holds before it leaves, so the page goes without asking.
+    const holdTheTab = (e: BeforeUnloadEvent) => {
+      if (inFlight.current || (open.current && isHeld(open.current))) e.preventDefault();
+    };
     window.addEventListener("beforeunload", holdTheTab);
     return () => window.removeEventListener("beforeunload", holdTheTab);
   }, [sending, pending]);
@@ -73,7 +84,7 @@ export function useKeyAttempt() {
   const send = async (nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyOutcome | null> => {
     setSending(true);
     setProblem(null);
-    const run = begin(nameFor, scopes);
+    const run = trackSend(begin(nameFor, scopes));
     inFlight.current = run;
     try {
       const outcome = await run;
@@ -110,8 +121,8 @@ export function useKeyAttempt() {
     problem,
     sending,
     busy: sending || leaving,
-    /** This account can make no key at all, so sending again is no use. */
-    final: problem?.kind === "refused" && problem.code === "no_personal_workspace",
+    /** No key can be made from here at all, so sending again is no use. */
+    final: problem?.kind === "refused" && FINAL.has(problem.code ?? ""),
     send,
     leave,
   };

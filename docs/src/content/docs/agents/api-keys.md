@@ -32,9 +32,23 @@ revoked: turning it on signs devices out, not keys. Revoke any you no longer rec
 
 The plaintext key comes back **once**, prefixed `ork_`. It is never shown again — store it when you
 create it or mint a new one. A retry sent with the same `Idempotency-Key` doesn't show it again
-either: it answers `409` `answer_shown_once`, so mint a new key and revoke the one you lost. One
-sent while the first is still being answered gets `409` `idempotency_in_progress`; send it again in
-a moment.
+either, and never makes a second key, however late it comes: it answers `409` `answer_shown_once`.
+One sent while the first is still being answered gets `409` `idempotency_in_progress`; send it again
+in a moment.
+
+A key whose answer you lost is revoked by the `Idempotency-Key` its create carried — exactly that
+key, never another with the same name:
+
+```bash
+curl -X POST http://localhost:8080/api/api-keys/revoke-by-idempotency-key \
+  -H "Authorization: Bearer $SESSION_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"idempotency_key":"…"}'
+```
+
+It answers `{"status":"revoked"}`, or `{"status":"none"}` when that create made no key, or its key is
+already revoked. Then mint a new one. Settings and **Connect an agent** do this for you when a
+connection drops mid-create.
 
 ## Scopes
 

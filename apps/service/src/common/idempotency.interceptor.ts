@@ -43,6 +43,16 @@ const SHOWN_ONCE_REPLAY = {
   },
 };
 
+/** The `Idempotency-Key` a request carries, trimmed; null when it carries none. */
+export function idempotencyKeyOf(req: Request): string | null {
+  const raw = req.headers['idempotency-key'];
+  return (Array.isArray(raw) ? raw[0] : raw)?.trim() || null;
+}
+
+/** The refusal a repeat of a route marked {@link AnswerShownOnce} gets. */
+export const shownOnceRefusal = (): HttpException =>
+  new HttpException(SHOWN_ONCE_REPLAY.body, SHOWN_ONCE_REPLAY.status);
+
 /** Marks a route whose answer shows a secret once — a key, a token, an authenticator secret, backup codes: an `Idempotency-Key` sent with it keeps, in place of that answer, the 409 `answer_shown_once` its replay gets. */
 export const AnswerShownOnce = (): MethodDecorator => SetMetadata(ANSWER_SHOWN_ONCE, true);
 
@@ -74,8 +84,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const res = context.switchToHttp().getResponse<Response>();
 
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next.handle();
-    const rawKey = req.headers['idempotency-key'];
-    const key = (Array.isArray(rawKey) ? rawKey[0] : rawKey)?.trim();
+    const key = idempotencyKeyOf(req);
     if (!key) return next.handle();
 
     const principal = principalOf(req);
@@ -109,7 +118,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
             );
           }
           // An earlier release kept the answer itself.
-          if (shownOnce) throw new HttpException(SHOWN_ONCE_REPLAY.body, SHOWN_ONCE_REPLAY.status);
+          if (shownOnce) throw shownOnceRefusal();
           if (existing.statusCode) res.status(existing.statusCode);
           return of(existing.responseBody);
         }

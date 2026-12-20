@@ -7,6 +7,7 @@ import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
 
+import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
@@ -62,6 +63,13 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
   const keysOf = async (userId: string): Promise<number> =>
     (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM api_keys WHERE user_id = $1`, [userId]))
       .rows[0]!.n;
+  const revokeMadeBy = (session: string, idempotencyKey: string): request.Test =>
+    as(session, http().post('/api/api-keys/revoke-by-idempotency-key')).send({
+      idempotency_key: idempotencyKey,
+    });
+  const forgetIdempotencyKeys = (userId: string): Promise<unknown> =>
+    db.query(`DELETE FROM idempotency_keys WHERE user_id = $1`, [userId]);
+  const HOUR_MS = 60 * 60_000;
 
   beforeAll(async () => {
     databaseUrl = await createE2eDatabase(ADMIN_URL);
@@ -168,5 +176,57 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
     const after = await createKey(bo, idempotencyKey).expect(409);
     expect(after.body.code).toBe('answer_shown_once');
     expect(await keysOf(bo.id)).toBe(1);
+  });
+
+  it('refuses a create sent again with its Idempotency-Key after the service forgot that key, as shown once and ahead of confirming it’s you, and the database never holds a second key for it', async () => {
+    const cy = await insertAccount(db, 'late', SECRET_KEY);
+    const idempotencyKey = `late-${randomBytes(8).toString('hex')}`;
+    await createKey(cy, idempotencyKey).expect(201);
+    await forgetIdempotencyKeys(cy.id);
+    const unconfirmed = await sessionFor(db, cy.id, SECRET_KEY, { verifiedAgoMs: HOUR_MS });
+
+    const late = await as(unconfirmed, http().post('/api/api-keys'))
+      .set('Idempotency-Key', idempotencyKey)
+      .send({ name: 'Build agent', scopes: ['workflow:read'] })
+      .expect(409);
+    expect(late.body.code).toBe('answer_shown_once');
+    expect((await createKey(cy, idempotencyKey).expect(409)).body.code).toBe('answer_shown_once');
+
+    await forgetIdempotencyKeys(cy.id);
+    expect((await createKey(cy, idempotencyKey).expect(409)).body.code).toBe('answer_shown_once');
+    const issuedAgain = app
+      .get(ApiKeysService)
+      .issue(cy.id, 'Build agent', ['workflow:read'], idempotencyKey);
+    await expect(issuedAgain).rejects.toMatchObject({ response: { code: 'answer_shown_once' }, status: 409 });
+    expect(await keysOf(cy.id)).toBe(1);
+  });
+
+  it('revokes by its Idempotency-Key exactly the key that create made, at any age and from a session not lately confirmed: never one of the same name made since, nor another account’s made with the same Idempotency-Key, and none when it made no live key', async () => {
+    const di = await insertAccount(db, 'revoker', SECRET_KEY);
+    const ed = await insertAccount(db, 'bystander', SECRET_KEY);
+    const lost = `lost-${randomBytes(8).toString('hex')}`;
+    const works = async (key: string): Promise<number> =>
+      (await as(key, http().get('/api/workflows'))).status;
+    const made = await createKey(di, lost).expect(201);
+    expect((await revokeMadeBy(ed.session, lost).expect(200)).body).toEqual({ status: 'none' });
+    expect(await works(made.body.key as string)).toBe(200);
+
+    const sameName = await as(di.session, http().post('/api/api-keys'))
+      .send({ name: 'Build agent', scopes: ['workflow:read'] })
+      .expect(201);
+    const edsOwn = await createKey(ed, lost).expect(201);
+    await forgetIdempotencyKeys(di.id);
+    const unconfirmed = await sessionFor(db, di.id, SECRET_KEY, { verifiedAgoMs: 25 * HOUR_MS });
+
+    expect((await revokeMadeBy(unconfirmed, `never-${lost}`).expect(200)).body).toEqual({ status: 'none' });
+    expect((await revokeMadeBy(unconfirmed, lost).expect(200)).body).toEqual({ status: 'revoked' });
+    expect((await revokeMadeBy(unconfirmed, lost).expect(200)).body).toEqual({ status: 'none' });
+
+    expect(await works(made.body.key as string)).toBe(401);
+    expect(await works(sameName.body.key as string)).toBe(200);
+    expect(await works(edsOwn.body.key as string)).toBe(200);
+    expect((await revokeMadeBy(sameName.body.key as string, lost).expect(403)).body.detail).toMatch(
+      /API keys cannot manage API keys/,
+    );
   });
 });

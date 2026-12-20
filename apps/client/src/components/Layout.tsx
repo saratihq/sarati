@@ -4,11 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { LogOut, Settings, ChevronDown } from "lucide-react";
-import * as api from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
+import { signOut } from "@/lib/signOut";
 import { toast } from "@/lib/toast";
 import { OrgMenuSection, CreateOrgModal } from "@/components/OrgSwitcher";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "@/components/ui/menu";
@@ -46,7 +46,7 @@ export default function Layout({ children }: LayoutProps) {
 
   const handleLogout = async () => {
     try {
-      await api.signOut();
+      await signOut();
       clearProfile();
     } catch (e) {
       toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);

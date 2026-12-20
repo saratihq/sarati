@@ -921,7 +921,7 @@ export async function listApiKeys(): Promise<{
   return request("/api-keys");
 }
 
-/** Sent again with the same `idempotencyKey`, it makes no second key: a retry of one that ran is refused `answer_shown_once`, and of one still running, `idempotency_in_progress`. */
+/** Sent again with the same `idempotencyKey`, it makes no second key, however late: a retry of one that ran is refused `answer_shown_once`, and of one still running, `idempotency_in_progress`. */
 export async function createApiKey(name: string, scopes: string[], idempotencyKey?: string): Promise<IssuedApiKey> {
   return request("/api-keys", {
     method: "POST",
@@ -932,6 +932,15 @@ export async function createApiKey(name: string, scopes: string[], idempotencyKe
 
 export async function revokeApiKey(keyId: string): Promise<void> {
   await request(`/api-keys/${encodeURIComponent(keyId)}`, { method: "DELETE" });
+}
+
+/** Revokes the key a create sent with `idempotencyKey` made: "none" when it made no key, or that key is already revoked. */
+export async function revokeApiKeyMadeBy(idempotencyKey: string): Promise<"revoked" | "none"> {
+  const { status } = await request<{ status: "revoked" | "none" }>("/api-keys/revoke-by-idempotency-key", {
+    method: "POST",
+    body: JSON.stringify({ idempotency_key: idempotencyKey }),
+  });
+  return status;
 }
 
 /** Peek an invite (org + role) without consuming it — powers the join preview. */

@@ -5,12 +5,15 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { type DataSource, IsNull } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { shownOnceRefusal } from '../common/idempotency.interceptor';
 import { GRANTABLE_SCOPES, NON_GRANTABLE_SCOPE, isApiScope } from '../auth/scopes';
 import { newId, now } from '../database/ids';
+import { isUniqueViolationOf } from '../database/pg-errors';
 import { ApiKeyEntity } from '../database/entities/api-key.entity';
 import { OrgsService } from '../orgs/orgs.service';
 
 const PREFIX = 'ork_'; // Sarati key
+const ONE_KEY_PER_ATTEMPT = 'uq_api_keys_user_idempotency_key';
 
 export interface IssuedKey {
   id: string;
@@ -21,7 +24,7 @@ export interface IssuedKey {
   created_at: string | null;
 }
 
-/** SHA-256 of the plaintext (stored); lookups hash the presented key and compare. */
+/** SHA-256 of the plaintext (stored); lookups hash the presented key, or Idempotency-Key, and compare. */
 function hashKey(plaintext: string): string {
   return createHash('sha256').update(plaintext, 'utf8').digest('hex');
 }
@@ -34,8 +37,22 @@ export class ApiKeysService {
     private readonly orgs: OrgsService,
   ) {}
 
-  /** A key acts only in its holder's personal workspace, so one is refused to an account that has none. */
-  async issue(userId: string, name: string, scopes: string[] | null): Promise<IssuedKey> {
+  /** Refuses a create whose `Idempotency-Key` already made a key, however long ago, as a repeat within its replay window is refused. */
+  async assertNotMadeBy(userId: string, idempotencyKey: string | null): Promise<void> {
+    if (!idempotencyKey) return;
+    const made = await this.dataSource.manager.exists(ApiKeyEntity, {
+      where: { userId, idempotencyKeyHash: hashKey(idempotencyKey) },
+    });
+    if (made) throw shownOnceRefusal();
+  }
+
+  /** A key acts only in its holder's personal workspace, so one is refused to an account that has none; `idempotencyKey` makes at most one. */
+  async issue(
+    userId: string,
+    name: string,
+    scopes: string[] | null,
+    idempotencyKey: string | null = null,
+  ): Promise<IssuedKey> {
     // A stored `null` means full authority; only legacy rows carry it and no new key may.
     const requested = scopes && scopes.length > 0 ? [...new Set(scopes)] : null;
     if (!requested) {
@@ -79,9 +96,15 @@ export class ApiKeysService {
       keyHash: hashKey(plaintext),
       prefix,
       scopes: requested,
+      idempotencyKeyHash: idempotencyKey ? hashKey(idempotencyKey) : null,
       createdAt: now(),
     });
-    await this.dataSource.manager.save(ApiKeyEntity, row);
+    try {
+      await this.dataSource.manager.insert(ApiKeyEntity, row);
+    } catch (err) {
+      if (isUniqueViolationOf(err, ONE_KEY_PER_ATTEMPT)) throw shownOnceRefusal();
+      throw err;
+    }
 
     return { id: row.id, name, key: plaintext, prefix, created_at: row.createdAt?.toISOString() ?? null };
   }
@@ -101,6 +124,16 @@ export class ApiKeysService {
       revoked_at: r.revokedAt?.toISOString() ?? null,
       created_at: r.createdAt?.toISOString() ?? null,
     }));
+  }
+
+  /** Revokes the live key a create carrying `idempotencyKey` made: "none" when it made none, or that key is already revoked. */
+  async revokeMadeBy(userId: string, idempotencyKey: string): Promise<'revoked' | 'none'> {
+    const res = await this.dataSource.manager.update(
+      ApiKeyEntity,
+      { userId, idempotencyKeyHash: hashKey(idempotencyKey), revokedAt: IsNull() },
+      { revokedAt: now() },
+    );
+    return res.affected ? 'revoked' : 'none';
   }
 
   async revoke(userId: string, keyId: string): Promise<void> {

@@ -10,8 +10,6 @@ function copyOf(problem: KeyProblem): string {
         : "The connection dropped, so the key didn’t reach you. Check your connection and try again — if a key was made anyway, it’s revoked first.";
     case "in_progress":
       return "Sarati is still making the key. Try again in a moment.";
-    case "lost":
-      return `A key named “${problem.name}” was made but never reached you, and another key has the same name, so neither was revoked. Revoke the one you don’t use in Settings › Keys.`;
     default:
       return problem.message;
   }

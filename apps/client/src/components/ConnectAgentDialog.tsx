@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bot, Check, Copy, Eye, EyeOff, ShieldCheck, TriangleAlert, Wrench } from "lucide-react";
@@ -143,19 +143,28 @@ function ChoiceCard({
 }) {
   const checked = value === choice;
   const id = useId();
+  const radio = useRef<HTMLInputElement>(null);
   const [titled, described, more] = [`${id}-title`, `${id}-description`, `${id}-more`];
+  // The whole card chooses, as its label does; a control inside it, like Retry, keeps its own click.
+  const chooseFromCard = (e: MouseEvent<HTMLDivElement>) => {
+    if ((e.target as Element).closest("button, a, input, label")) return;
+    radio.current?.focus();
+    radio.current?.click();
+  };
   return (
     <div
-      className={`rounded-xl p-2.5 ${held && !checked ? "opacity-60" : ""}`}
+      className={`rounded-xl p-2.5 ${held ? "cursor-not-allowed" : "cursor-pointer"} ${held && !checked ? "opacity-60" : ""}`}
       style={{
         background: checked ? "var(--orchestr-accent-tint)" : "transparent",
         border: `1px solid ${checked ? "var(--orchestr-line-strong)" : "var(--orchestr-line)"}`,
       }}
+      onClick={chooseFromCard}
     >
-      <label className={`block ${held ? "cursor-not-allowed" : "cursor-pointer"}`}>
+      <label className="block cursor-[inherit]">
         <span className="flex items-center gap-2">
           <span className="relative flex shrink-0">
             <input
+              ref={radio}
               type="radio"
               name="connect-agent-choice"
               value={value}

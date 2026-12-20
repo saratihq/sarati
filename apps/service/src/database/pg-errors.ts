@@ -11,6 +11,12 @@ export function isUniqueViolation(err: unknown): boolean {
   return hasPgCode(err, PG_UNIQUE_VIOLATION);
 }
 
+/** Whether `err` is Postgres refusing a write that would break the unique index or constraint `name`. */
+export function isUniqueViolationOf(err: unknown, name: string): boolean {
+  const e = (err ?? {}) as { driverError?: { constraint?: string }; constraint?: string };
+  return isUniqueViolation(err) && (e.driverError?.constraint ?? e.constraint) === name;
+}
+
 /** Whether `err` is Postgres refusing a lock another transaction holds: a `NOWAIT`, or a wait past `lock_timeout`. */
 export function isLockNotAvailable(err: unknown): boolean {
   return hasPgCode(err, PG_LOCK_NOT_AVAILABLE);

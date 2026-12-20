@@ -5,6 +5,7 @@ import * as api from "@/api/client";
 import ApiKeysSettings from "@/components/ApiKeysSettings";
 import { PrimaryActionScope } from "@/components/ui/primary-action";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
+import { signOut } from "@/lib/signOut";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -14,6 +15,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
+  signOut: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
@@ -413,6 +415,23 @@ describe("ApiKeysSettings", () => {
     expect(createApiKey).toHaveBeenCalledTimes(1);
   });
 
+  it("revokes, before a sign-out ends the session, the key a dropped send made, then lets the tab go without asking", async () => {
+    const tabHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    revokeApiKey.mockResolvedValue(undefined);
+    vi.mocked(api.signOut).mockResolvedValue(undefined);
+    render(<ApiKeysSettings />);
+    await sendForm();
+    await screen.findByRole("alert");
+    expect(tabHeld()).toBe(true);
+
+    await act(() => signOut());
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+    expect(revokeApiKey).toHaveBeenCalledWith("k9");
+    expect(revokeApiKey.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(api.signOut).mock.invocationCallOrder[0]);
+    expect(tabHeld()).toBe(false);
+  });
+
   it("keeps Try again on the same attempt when Sarati is too busy to say whether it made the key", async () => {
     createApiKey
       .mockRejectedValueOnce(DROPPED)
@@ -434,7 +453,7 @@ describe("ApiKeysSettings", () => {
   it("lists the keys only once an attempt a reloaded page left is settled, so the key it revoked never shows", async () => {
     createApiKey.mockResolvedValueOnce({ ...ISSUED, id: "k-left" });
     revokeApiKey.mockResolvedValue(undefined);
-    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "CI deploy", scopes: ["workflow:read"], before: [], user: null, startedAt: Date.now() }));
+    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "CI deploy", scopes: ["workflow:read"], user: null }));
     render(<ApiKeysSettings />);
 
     await screen.findByText(/No API keys yet/);

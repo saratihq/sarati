@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KeyAttempt } from "@/lib/issueApiKey";
-import { dropAttempt, eachLeftover, keepAttempt } from "@/lib/keptAttempts";
+import { dropAttempt, eachLeftover, heldAttempts, isHeld, keepAttempt, releaseAttempt } from "@/lib/keptAttempts";
 
 type Grant = (lock: { name: string } | null) => unknown;
 
@@ -19,20 +19,17 @@ class TabLocks {
   }
 }
 
-const BEGUN = Date.parse("2026-12-20T14:32:05Z");
 const attempt = (idempotencyKey: string): KeyAttempt => ({
   name: `Key ${idempotencyKey}`,
   scopes: ["workflow:read"],
   idempotencyKey,
-  before: new Set(["old"]),
   user: "user-a",
-  startedAt: BEGUN,
 });
 const record = (id: string) => localStorage.getItem(`sarati:key-attempt:${id}`);
 const leaveBehind = (id: string, over: Record<string, unknown> = {}) =>
   localStorage.setItem(
     `sarati:key-attempt:${id}`,
-    JSON.stringify({ name: `Key ${id}`, scopes: ["workflow:read"], before: ["old"], user: "user-a", startedAt: BEGUN, ...over }),
+    JSON.stringify({ name: `Key ${id}`, scopes: ["workflow:read"], user: "user-a", ...over }),
   );
 
 let locks: TabLocks;
@@ -51,7 +48,7 @@ afterEach(() => {
 describe("keptAttempts, where a lock can tell an open tab from a closed one", () => {
   it("keeps an attempt where every tab sees it, holding it against them until it is dropped", async () => {
     await keepAttempt(attempt("a"));
-    expect(JSON.parse(record("a")!)).toEqual({ name: "Key a", scopes: ["workflow:read"], before: ["old"], user: "user-a", startedAt: BEGUN });
+    expect(JSON.parse(record("a")!)).toEqual({ name: "Key a", scopes: ["workflow:read"], user: "user-a" });
     expect(sessionStorage.length).toBe(0);
     expect(locks.mine).toEqual(new Set(["sarati:key-attempt:a"]));
 
@@ -74,21 +71,23 @@ describe("keptAttempts, where a lock can tell an open tab from a closed one", ()
     expect(settled).toEqual(["closed"]);
   });
 
-  it("reads back who began each leftover and when, and forgets one that doesn't say", async () => {
+  it("reads back who began each leftover, one an earlier build kept with fields it no longer reads too, and forgets one that doesn't say", async () => {
     leaveBehind("mine");
     leaveBehind("signed-out-begun", { user: null });
+    leaveBehind("earlier-build", { before: ["old"], startedAt: 1 });
     leaveBehind("no-user", { user: undefined });
-    leaveBehind("no-start", { startedAt: "yesterday" });
+    leaveBehind("no-scopes", { scopes: "workflow:read" });
     const settled: KeyAttempt[] = [];
 
     await eachLeftover(async (left) => void settled.push(left));
 
-    expect(settled.map((left) => [left.idempotencyKey, left.user, left.startedAt]).sort()).toEqual([
-      ["mine", "user-a", BEGUN],
-      ["signed-out-begun", null, BEGUN],
+    expect(settled.sort((a, b) => a.idempotencyKey.localeCompare(b.idempotencyKey))).toEqual([
+      { name: "Key earlier-build", scopes: ["workflow:read"], idempotencyKey: "earlier-build", user: "user-a" },
+      { name: "Key mine", scopes: ["workflow:read"], idempotencyKey: "mine", user: "user-a" },
+      { name: "Key signed-out-begun", scopes: ["workflow:read"], idempotencyKey: "signed-out-begun", user: null },
     ]);
     expect(record("no-user")).toBeNull();
-    expect(record("no-start")).toBeNull();
+    expect(record("no-scopes")).toBeNull();
   });
 
   it("leaves alone what this page is still sending", async () => {
@@ -96,5 +95,20 @@ describe("keptAttempts, where a lock can tell an open tab from a closed one", ()
     const settle = vi.fn(() => Promise.resolve());
     await eachLeftover(settle);
     expect(settle).not.toHaveBeenCalled();
+    releaseAttempt(attempt("mine"));
+  });
+
+  it("names what this page holds until it lets go of it, kept or dropped", async () => {
+    await keepAttempt(attempt("kept"));
+    await keepAttempt(attempt("dropped"));
+    expect(heldAttempts()).toEqual([attempt("kept"), attempt("dropped")]);
+    expect([isHeld(attempt("kept")), isHeld(attempt("dropped"))]).toEqual([true, true]);
+
+    releaseAttempt(attempt("kept"));
+    dropAttempt(attempt("dropped"));
+    expect(heldAttempts()).toEqual([]);
+    expect([isHeld(attempt("kept")), isHeld(attempt("dropped"))]).toEqual([false, false]);
+    expect(record("kept")).not.toBeNull();
+    expect(record("dropped")).toBeNull();
   });
 });

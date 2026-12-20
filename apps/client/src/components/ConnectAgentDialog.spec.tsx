@@ -79,6 +79,7 @@ const password = () => {
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: true,
+    email_vouched: false,
     sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
   });
 };
@@ -164,6 +165,28 @@ describe("Connect an agent: before the key", () => {
     await act(async () => counting.reject(new Error("Couldn't load workflows")));
     await user.click(await within(dialog).findByRole("button", { name: "Retry" }));
     expect(await within(dialog).findByText("2 in your personal workspace qualify today.")).toBeInTheDocument();
+  });
+
+  it("chooses a card from anywhere on it, its count line and padding too, while a Retry inside it keeps its own click", async () => {
+    const counting = Promise.withResolvers<{ workflows: api.CallableWorkflow[] }>();
+    listCallable.mockReturnValueOnce(counting.promise).mockResolvedValueOnce({ workflows: [callable("a"), callable("b")] });
+    const user = setup();
+    const dialog = await open(user);
+    const build = within(dialog).getByRole("radio", { name: "Build with an agent" });
+    const invoke = within(dialog).getByRole("radio", { name: "Only call my workflow tools" });
+    const card = (radio: HTMLElement) => radio.closest("label")!.parentElement!;
+    expect(card(invoke)).toHaveClass("cursor-pointer");
+
+    await act(async () => counting.reject(new Error("Couldn't load workflows")));
+    await user.click(await within(dialog).findByRole("button", { name: "Retry" }));
+    const counted = await within(dialog).findByText("2 in your personal workspace qualify today.");
+    expect(build).toBeChecked();
+
+    await user.click(counted);
+    expect(invoke).toBeChecked();
+    expect(invoke).toHaveFocus();
+    await user.click(card(build));
+    expect(build).toBeChecked();
   });
 
   it("makes a key that only calls workflow tools, named for them, and says what it can't do", async () => {
@@ -455,6 +478,25 @@ describe("Connect an agent: a key that never arrives", () => {
     expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
   });
 
+  it("makes no key once someone else is signed in, naming the key the dropped send may have made, and holds Try again", async () => {
+    const sessionOf = (sub: string) => `h.${btoa(JSON.stringify({ sub })).replace(/=+$/, "")}.s`;
+    writeLocalSession(sessionOf("user-a"), new Date(Date.now() + 3_600_000).toISOString());
+    createApiKey.mockRejectedValueOnce(DROPPED);
+    const user = setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await within(dialog).findByRole("alert");
+    const name = createApiKey.mock.calls[0][0];
+
+    writeLocalSession(sessionOf("user-b"), new Date(Date.now() + 3_600_000).toISOString());
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      `You’re signed in as someone else now, so nothing was sent — reload the page. If “${name}” was made, it’s revoked when its account next signs in here, or revoke it in that account’s Settings › Keys.`,
+    );
+    expect(within(dialog).getByRole("button", { name: "Create key" })).toBeDisabled();
+    expect(createApiKey).toHaveBeenCalledTimes(1);
+  });
+
   it("revokes, on Cancel, a key the dropped send made anyway", async () => {
     createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
     const user = setup();
@@ -633,9 +675,7 @@ describe("Connect an agent: leaving while the key is being made", () => {
     expect(JSON.parse(window.sessionStorage.getItem(kept)!)).toEqual({
       name: createApiKey.mock.calls[0][0],
       scopes: ["workflow:read", "workflow:write", "run:dry"],
-      before: [],
       user: null,
-      startedAt: expect.any(Number),
     });
     expect(tabHeld()).toBe(true);
 

@@ -15,6 +15,11 @@ describe("resumeFlag", () => {
     expect(resumeHref("/workflows/w1?branch=fix&tab=runs#top", "connect-agent")).toBe("/workflows/w1?branch=fix&tab=runs&connect-agent=1#top");
   });
 
+  it("sets the params beside the flag, after a query the page already has", () => {
+    expect(resumeHref("/settings/profile", "confirm-email", { invite: "t 1" })).toBe("/settings/profile?confirm-email=1&invite=t+1");
+    expect(resumeHref("/workflows/w1?branch=fix", "connect-agent", { back: "1" })).toBe("/workflows/w1?branch=fix&connect-agent=1&back=1");
+  });
+
   it("takes the flag off the address once, keeping the rest of it", () => {
     window.history.replaceState(null, "", "/workflows/w1?branch=fix&connect-agent=1");
     expect(takeResumeFlag("connect-agent")).toBe(true);
