@@ -66,13 +66,14 @@ const SINGLE_DEFINITION = [
   { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
-  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, and who writes a password.
+  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, and which count an account's own password checks run under.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'mintAccess', definedIn: 'auth/sessions/access-token.ts' },
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
+  { symbol: 'accountFailureKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
   // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
   { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },

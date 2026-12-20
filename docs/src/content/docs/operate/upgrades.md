@@ -170,8 +170,10 @@ password sign-in on v0.2.31, which reads only confirmed addresses, and its `sara
 can't reach it; invites to it are refused as `invite_email_unverified`, and a password sign-up
 through an invite to its address makes a second, confirmed account there, which holds the address
 when you come back. A session it signed in with here keeps working there until it ends. There, a
-password change is emailed to an account's address whether or not that address is its own, and a
-vouched account is told of no two-step or provider change. To keep
+password change and a wrong-password pause are emailed to an account's address whether or not that
+address is its own, the passwords an account whose address isn't its own gives confirming it's you
+or changing its password count toward, and clear, the pause at its address again, and a vouched
+account is told of no two-step or provider change. To keep
 such accounts signing in there, first list them, with `<OPEN_SIGNUP>` `true` on an instance
 [open to sign-up](/operate/users/#open-sign-up) (`OPEN_SIGNUP=true`) and `false` on any other:
 
@@ -334,6 +336,12 @@ address is only *vouched for* — see
 - **An account's notices go only to an address that is its own:** one it holds confirmed, or holds
   through an invite while no other account holds it confirmed. An account whose address is neither
   is no longer emailed when its password changes or its password sign-in pauses.
+- **An account whose address isn't its own counts its own wrong passwords apart.** Password sign-in
+  at that address reaches another account, or none, yet the passwords this one gave confirming it's
+  you or changing its password counted toward the address's
+  [wrong-password pause](/operate/users/#too-many-wrong-passwords), and a right one cleared that
+  count. Now they count against the account alone: they neither pause password sign-in at the address
+  nor clear its count, and ten wrong ones refuse only its own passwords for an hour.
 - **Once you turn email on,** until the person confirms the address with **Confirm** in
   **Settings → Profile**, a reset can't reach the account and it can't accept new invites
   (`invite_needs_confirmed_email`).

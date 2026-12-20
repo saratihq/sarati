@@ -275,7 +275,12 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
         await writer.query('BEGIN');
         const write = { hashedPassword: operatorPassword, via: 'operator', keepSessionId: null } as const;
         expect(
-          await writePassword(sqlOverClient(writer), { ...write, userId: gil.id, secretKey: SECRET_KEY }),
+          await writePassword(sqlOverClient(writer), {
+            ...write,
+            userId: gil.id,
+            secretKey: SECRET_KEY,
+            openSignup: false,
+          }),
         ).toBe(true);
         const raced = change(gil.session, {
           current_password: gil.password,

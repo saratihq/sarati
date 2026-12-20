@@ -320,7 +320,7 @@ export async function markDeletion(sql: Sql, userId: string, openSignup: boolean
   return plan;
 }
 
-// Its address while it is its own: one it never confirmed, one another account's proof overrides, or one it moved away from, may be anyone's.
+// Its address while it is its own (`ownAddressSql`): any other address it has or had may be anyone's.
 async function heldMailbox(sql: Sql, userId: string, openSignup: boolean): Promise<string | null> {
   const [held] = await sql<{ email: string }>(
     `SELECT email FROM users WHERE id = $1 AND ${ownAddressSql('users', '$2')}`,

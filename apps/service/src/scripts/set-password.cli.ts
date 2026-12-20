@@ -5,7 +5,7 @@ import { assertNewPassword } from '../auth/local/new-password';
 import { PasswordBreaches } from '../auth/local/password-breaches';
 import { PwnedPasswords } from '../auth/local/pwned-passwords';
 import { MIN_PASSWORD_LENGTH, hashPassword } from '../auth/local/password';
-import { environmentOf, pwnedPasswordsUrlOf, secretKeyOf } from '../config/env.config';
+import { environmentOf, openSignupOf, pwnedPasswordsUrlOf, secretKeyOf } from '../config/env.config';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { sqlOverClient } from '../database/sql-port';
 import {
@@ -68,6 +68,7 @@ async function main(): Promise<void> {
         via: 'operator',
         keepSessionId: null,
         secretKey: secretKeyOf(process.env),
+        openSignup: openSignupOf(process.env),
       });
       return written ? { ended: await handOver(sql, user.id) } : null;
     });

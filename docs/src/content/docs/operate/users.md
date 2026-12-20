@@ -146,7 +146,8 @@ Someone who proves the address — with an emailed code, Google, GitHub or singl
 account of their own; nothing is merged. While their account holds the address, password sign-in
 there doesn't reach the vouched one, even where theirs has no password, and none of the vouched
 account's notices — a password change, a pause, two-step, a provider connected — is emailed there;
-its sessions, and any Google or GitHub connected to it, still sign it in. If they delete their account
+its sessions, and any Google or GitHub connected to it, still sign it in, and the passwords it gives
+confirming it's you or changing its password [count against it alone](#too-many-wrong-passwords). If they delete their account
 or move it to another address, the vouched account's password signs it in again. Both accounts show
 the same address, in member lists and in every workspace each one is in, and nothing there tells
 them apart. Signing up again once email is on makes such a second account, and password sign-in
@@ -592,6 +593,13 @@ and neither lifts their pause.
 Renewing the pause every hour and spending an address's [code limits](#confirming-the-address),
 someone on three networks can keep an account with a password out of both password sign-in and a
 reset for a day; then `sarati-set-password` is the way back in.
+
+Password sign-in at an address never reaches an account whose address isn't its own: one an invite
+[vouched for](#an-address-an-invite-vouched-for) while another account holds the address confirmed,
+or one neither vouched for nor holding its address confirmed. The passwords such an account gives
+confirming it's you or changing its password are counted against it alone: right or wrong, they
+never count toward the pause at its address or clear the count there, and ten wrong ones within an
+hour refuse only its own passwords for an hour, emailing no one.
 
 ### Setting a password from the server
 

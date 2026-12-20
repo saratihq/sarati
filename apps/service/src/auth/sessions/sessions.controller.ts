@@ -61,7 +61,7 @@ export class SessionsController {
         code: 'password_unavailable',
       });
     }
-    if (!(await this.failures.check(principal.user.email, body.password!, principal.user))) {
+    if (!(await this.failures.checkAccount(principal.user, body.password!))) {
       throw new DomainError(
         'That password does not match this account, or password sign-in is paused after too many tries.',
         401,

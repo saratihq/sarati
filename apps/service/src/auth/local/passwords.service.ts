@@ -105,6 +105,7 @@ export class PasswordsService {
         via: 'reset',
         keepSessionId: null,
         secretKey: this.env.secretKey,
+        openSignup: this.env.openSignup,
       } as const;
       if (
         !holder ||
@@ -150,7 +151,7 @@ export class PasswordsService {
       assertRecentlyVerified(principal);
     } else {
       if (await isEnrolled(sqlOver(this.dataSource.manager), user.id)) assertRecentlyVerified(principal);
-      if (!(await this.failures.check(user.email, input.currentPassword, user))) {
+      if (!(await this.failures.checkAccount(user, input.currentPassword))) {
         throw new DomainError(
           "That isn't this account's current password, or password sign-in is paused after too many tries.",
           400,
@@ -168,6 +169,7 @@ export class PasswordsService {
         via: how,
         keepSessionId: sessionId,
         secretKey: this.env.secretKey,
+        openSignup: this.env.openSignup,
       });
       return wrote && { noticeTo: await noticeAddressOf(sql, user.id, this.env.openSignup) };
     });

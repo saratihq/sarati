@@ -5,7 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import { noticeAddressOf } from '../../accounts/own-address';
+import { noticeAddressOf, ownAddressSql } from '../../accounts/own-address';
 import type { EnvConfig } from '../../config/env.config';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
@@ -37,6 +37,22 @@ export function failureKeyOf(secretKey: string, email: string): Buffer {
   return createHmac('sha256', key).update(heldMailboxOf(email)).digest();
 }
 
+/** The key the passwords of the account `userId` are counted under where it gives them itself, to confirm it's you or change its password: its address's, as {@link failureKeyOf} reads it, while that address is its own (`ownAddressSql`, constitution row 20), else an HMAC keyed from `SECRET_KEY` of its id, so an account that password sign-in at its address doesn't reach can neither clear nor pause the count there. */
+export async function accountFailureKeyOf(
+  sql: Sql,
+  secretKey: string,
+  openSignup: boolean,
+  userId: string,
+): Promise<Buffer> {
+  const [account] = await sql<{ email: string; own: boolean }>(
+    `SELECT u.email, ${ownAddressSql('u', '$2')} AS own FROM users u WHERE u.id = $1`,
+    [userId, openSignup],
+  );
+  if (account?.own) return failureKeyOf(secretKey, account.email);
+  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:account-password-failures', 32));
+  return createHmac('sha256', key).update(userId).digest();
+}
+
 const SECOND_FACTOR_TURN: unique symbol = Symbol('sarati.second-factor-turn');
 
 /** A turn at judging one second-factor code of an account, counted against it before it is judged; only {@link SignInFailures.takeSecondFactorTurn} mints one. */
@@ -48,7 +64,7 @@ export interface SecondFactorTurn {
   readonly codesLeft: number;
   /** How long the account's second factor pauses should this code — the one that pauses it — be wrong; null for every other code. */
   readonly pausesForS: number | null;
-  /** Where to tell the account its second factor paused, should this code — the one that paused it — be wrong; null for every other code, and for an address the account never confirmed. */
+  /** Where to tell the account its second factor paused, should this code — the one that paused it — be wrong; null for every other code, and for an address that is not the account's own. */
   readonly pauseNotice: { to: string; pausedUntil: Date } | null;
   readonly [SECOND_FACTOR_TURN]: true;
 }
@@ -74,7 +90,7 @@ export function sweepSignInFailures(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at its address while that is its own. */
+/** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at its address while that is its own; an account whose address is not its own has the passwords it gives itself counted under its id instead ({@link accountFailureKeyOf}). */
 @Injectable()
 export class SignInFailures {
   constructor(
@@ -83,10 +99,27 @@ export class SignInFailures {
     private readonly dispatcher: MailDispatcher,
   ) {}
 
-  /** Whether `password` is the password of `holder`, the account at `email` or null for none: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
-  async check(email: string, password: string, holder: PasswordHolder | null): Promise<boolean> {
+  /** Whether `password` is the password of `holder`, the account password sign-in at `email` reaches or null for none: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
+  check(email: string, password: string, holder: PasswordHolder | null): Promise<boolean> {
+    return this.judge(
+      failureKeyOf(this.config.get('env', { infer: true }).secretKey, email),
+      password,
+      holder,
+    );
+  }
+
+  /** Whether `password`, given by the signed-in account `holder` itself, is its password: counted and paused as {@link check} does, under {@link accountFailureKeyOf}. */
+  async checkAccount(holder: PasswordHolder, password: string): Promise<boolean> {
     const env = this.config.get('env', { infer: true });
-    const key = failureKeyOf(env.secretKey, email);
+    const sql = sqlOver(this.dataSource.manager);
+    return this.judge(
+      await accountFailureKeyOf(sql, env.secretKey, env.openSignup, holder.id),
+      password,
+      holder,
+    );
+  }
+
+  private async judge(key: Buffer, password: string, holder: PasswordHolder | null): Promise<boolean> {
     const turn = await this.take(key);
     if (!turn) return false;
     const hash = holder?.hashedPassword ?? null;

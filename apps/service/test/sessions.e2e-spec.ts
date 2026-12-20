@@ -783,7 +783,13 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       await writer.query('BEGIN');
       const newHash = await hashPassword('a-brand-new-password-long-enough');
       const write = { userId: jo.id, hashedPassword: newHash, via: 'operator', keepSessionId: null } as const;
-      expect(await writePassword(sqlOverClient(writer), { ...write, secretKey: SSO_SECRET_KEY })).toBe(true);
+      expect(
+        await writePassword(sqlOverClient(writer), {
+          ...write,
+          secretKey: SSO_SECRET_KEY,
+          openSignup: false,
+        }),
+      ).toBe(true);
       const login = from(app)
         .post('/api/auth/local/login')
         .send({ email: jo.email, password: jo.password })

@@ -490,23 +490,46 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect(await standing(val.id)).toEqual({ email_verified: false, email_vouched: true });
     });
 
-    it('emails a vouched account that its password changed or its password sign-in paused while its address is its own, and neither while another account holds the address confirmed', async () => {
-      const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
-        const change = (current: string, next: string) =>
-          call('post', '/api/account/password', account.session).send({
-            current_password: current,
-            new_password: next,
-          });
-        const mailed = await mailDispatchedDuring(async () => {
-          await change(account.password, NEW_PASSWORD).expect(204);
-          for (let i = 0; i < 10; i++)
-            await change('not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
-        });
-        return mailed
-          .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
-          .map(({ purpose, to }) => ({ purpose, to }));
-      };
+    const changePassword = (account: Account, current: string, next: string) =>
+      call('post', '/api/account/password', account.session).send({
+        current_password: current,
+        new_password: next,
+      });
+    const reverify = (account: Account, password: string) =>
+      call('post', '/api/auth/session/reverify', account.session).send({ password });
+    /** The password notices dispatched while `account` changes its password from Settings, then gives 10 wrong current passwords. */
+    const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
+      const mailed = await mailDispatchedDuring(async () => {
+        await changePassword(account, account.password, NEW_PASSWORD).expect(204);
+        for (let i = 0; i < 10; i++)
+          await changePassword(account, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
+      });
+      return mailed
+        .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
+        .map(({ purpose, to }) => ({ purpose, to }));
+    };
+    /** An account whose address is not its own, and the account password sign-in at that address reaches. */
+    interface NotOwn {
+      account: Account;
+      holder: Account;
+    }
+    /** A letter-case twin as migration 043 left it, its password and session kept and its address demoted to unconfirmed, beside the account holding that address confirmed. */
+    const demotedTwin = async (label: string): Promise<NotOwn> => {
+      const tag = `${label.toUpperCase()}-${randomBytes(4).toString('hex')}@e2e.local`;
+      const account = await insertAccount(db, label, SSO_SECRET_KEY, { email: tag });
+      await db.query(`UPDATE users SET email_verified = false WHERE id = $1`, [account.id]);
+      const holder = await insertAccount(db, `${label}-holder`, SSO_SECRET_KEY, { email: tag.toLowerCase() });
+      return { account, holder };
+    };
+    /** A vouched account, and the account a real email change then confirms its address onto. */
+    const overriddenVouch = async (label: string): Promise<NotOwn> => {
+      const account = await vouched(label);
+      const holder = await person(`${label}-prover`);
+      await changeTo(holder, account.email);
+      return { account, holder };
+    };
 
+    it('emails a vouched account that its password changed or its password sign-in paused while its address is its own, and neither while another account holds the address confirmed', async () => {
       const own = await vouched('notice-own');
       expect(await passwordNotices(own)).toEqual([
         { purpose: 'password_changed', to: own.email },
@@ -518,6 +541,43 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect((await login(overridden.email, overridden.password)).body.code).toBe('invalid_credentials');
       expect(await passwordNotices(overridden)).toEqual([]);
     });
+
+    it('emails an account holding its address neither confirmed nor vouched for, as migration 043 left a letter-case twin, neither that its password changed nor that its password checks paused', async () => {
+      const { account } = await demotedTwin('notice-twin');
+      expect(await standing(account.id)).toEqual({ email_verified: false, email_vouched: false });
+      expect(await passwordNotices(account)).toEqual([]);
+    });
+
+    it('counts the passwords an account whose address is not its own confirms it is you or changes its password with against it alone, so they neither pause password sign-in at the address nor clear its count: a vouched account another account overrides, and a letter-case twin migration 043 demoted', async () => {
+      const wrongAt = async (email: string, times: number): Promise<number[]> => {
+        const statuses: number[] = [];
+        for (let i = 0; i < times; i++) statuses.push((await login(email, `a-wrong-guess-${i}`)).status);
+        return statuses;
+      };
+      for (const [kind, make] of [
+        ['vouch', overriddenVouch],
+        ['twin', demotedTwin],
+      ] as const) {
+        const alone = await make(`count-alone-${kind}`);
+        const mailed = await mailDispatchedDuring(async () => {
+          for (let i = 0; i < 10; i++) await reverify(alone.account, `a-wrong-guess-${i}`).expect(401);
+        });
+        expect(mailed.filter(({ purpose }) => purpose === 'sign_in_paused')).toEqual([]);
+        expect((await reverify(alone.account, alone.account.password)).body.code).toBe('invalid_credentials');
+        expect((await login(alone.account.email, alone.holder.password)).body.user?.id).toBe(alone.holder.id);
+
+        const guessed = await make(`count-guessed-${kind}`);
+        expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
+        await reverify(guessed.account, guessed.account.password).expect(200);
+        expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
+        await changePassword(guessed.account, guessed.account.password, NEW_PASSWORD).expect(204);
+        expect(await wrongAt(guessed.account.email, 2)).toEqual(Array(2).fill(401));
+        expect((await login(guessed.account.email, guessed.holder.password)).body.code).toBe(
+          'invalid_credentials',
+        );
+        await reverify(guessed.account, NEW_PASSWORD).expect(200);
+      }
+    }, 60_000);
 
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');

@@ -4,27 +4,28 @@ import type { Sql } from '../database/sql-port';
 import { emitAccountEvent } from './account-events';
 import { endPasswordResets } from './email-challenges';
 import { BREACH_RECHECK_AFTER_MS } from './limits';
-import { clearSignInFailures, failureKeyOf } from './local/sign-in-failures';
+import { accountFailureKeyOf, clearSignInFailures } from './local/sign-in-failures';
 import { holdKeptSession, revokeSessions } from './sessions/session-rows';
 
 /** Who set a password, as its `user.password_changed` event records it (persisted): the operator's CLI, an emailed reset, a change from Settings, or a first password set there. */
 export type PasswordWriter = 'operator' | 'reset' | 'change' | 'set';
 
-/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY`, which keys the address's failure count. */
+/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY` and `OPEN_SIGNUP`, which pick the failure count its password is checked under. */
 export interface PasswordWrite {
   userId: string;
   hashedPassword: string;
   via: PasswordWriter;
   keepSessionId: string | null;
   secretKey: string;
+  openSignup: boolean;
 }
 
-/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and its address's failure count; false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
+/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and the failure count its own password checks run under (`accountFailureKeyOf`); false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
 export async function writePassword(sql: Sql, write: PasswordWrite): Promise<boolean> {
   const { userId, via, keepSessionId } = write;
   await sql('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
-  const [account] = await sql<{ email: string }>(
-    `SELECT u.email FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
+  const [account] = await sql(
+    `SELECT u.id FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR NO KEY UPDATE OF u`,
     [userId],
   );
   if (!account) return false;
@@ -37,7 +38,7 @@ export async function writePassword(sql: Sql, write: PasswordWrite): Promise<boo
   );
   await revokeSessions(sql, userId, via === 'reset' ? 'password_reset' : 'password_changed', keepSessionId);
   await endPasswordResets(sql, userId);
-  await clearSignInFailures(sql, failureKeyOf(write.secretKey, account.email));
+  await clearSignInFailures(sql, await accountFailureKeyOf(sql, write.secretKey, write.openSignup, userId));
   await emitAccountEvent(sql, userId, 'user.password_changed', { via });
   return true;
 }
