@@ -633,8 +633,9 @@ lifts a pause. It leaves [two-step verification](#two-step-verification) on: the
 asks for a code, and [`sarati-reset-two-step`](#turning-off-someones-two-step-from-the-server) turns
 it off. On a five-container install the service is its own container, so it is
 `docker compose exec service` instead. Running it by hand without the installer, it is
-`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
-`SECRET_KEY` in its environment.
+`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL`,
+`SECRET_KEY` and `OPEN_SIGNUP` in its environment: whose address is whose depends on whether sign-up
+is open, so without the service's `OPEN_SIGNUP` it could set a password that never signs in.
 
 With single sign-on on and passwords off, this is also the way in while the provider is down: set
 `LOCAL_AUTH_ENABLED=true`, run `docker compose up -d`, and sign in with the password you set.
@@ -722,8 +723,8 @@ account uses, it names each account — its id, whether its address is confirmed
 neither, and how it signs in — and turns nothing off. Pass the id once you've checked who
 asked: an address an invite vouched for may be someone else's. On a
 five-container install it is `docker compose exec service` instead; running it by hand,
-`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL` and
-`SECRET_KEY` in its environment.
+`docker exec -it sarati`. Run from a source checkout, it needs the service's `DATABASE_URL`,
+`SECRET_KEY` and `OPEN_SIGNUP` in its environment.
 
 ## Name and email
 
@@ -898,4 +899,5 @@ invite, and whenever more than one account uses the address — always when remo
 someone made at another person's address. Given an address more than one account uses, it names
 them all, with their ids, and deletes nothing. Run it again for an account
 already being deleted to wait for it. On a five-container install it is `docker compose exec service`
-instead; running it by hand, `docker exec -it sarati`.
+instead; running it by hand, `docker exec -it sarati`. Run from a source checkout, it needs the
+service's `DATABASE_URL` and `OPEN_SIGNUP` in its environment.

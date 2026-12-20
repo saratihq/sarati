@@ -68,6 +68,14 @@ interface SignUp {
 /** How a new account holds its address: confirmed, as the first account or by its code, or vouched for by an invite while the instance sends no mail. */
 type Holding = 'confirmed' | 'vouched';
 
+function invalidCredentials(): DomainError {
+  return new DomainError(
+    'That email and password do not match an account, or password sign-in is paused after too many tries.',
+    401,
+    { code: 'invalid_credentials' },
+  );
+}
+
 function emailTaken(): DomainError {
   return new DomainError('An account with that email already exists — sign in instead.', 409, {
     code: 'email_taken',
@@ -139,7 +147,7 @@ export class LocalAuthService {
     return (await this.dataSource.manager.count(UserEntity)) === 0;
   }
 
-  /** A sign-up the one admission rule admits, past the bot check where there is one: the first account opens at once, confirmed, and so does one through an invite while the instance sends no mail, which the rule admits only while OPEN_SIGNUP is off, its address only vouched for; otherwise it waits for the code emailed to its address, and an address whose mailbox already has an account is told so by email instead, behind the same answer. */
+  /** A sign-up the one admission rule admits, past the bot check where there is one: the first account opens at once, confirmed, and so does one through an invite while the instance sends no mail, which the rule admits only while OPEN_SIGNUP is off, its address only vouched for; otherwise it waits for the code emailed to its address, and an address whose mailbox an account holds confirmed is told so by email instead, behind the same answer, while one an account only vouched for is sent its code. */
   async register(input: {
     email: string;
     password: string;
@@ -219,7 +227,7 @@ export class LocalAuthService {
     return pendingOf(send);
   }
 
-  /** Sign in with a password to the one account whose address the typed one is (constitution row 20), unless its address's password sign-in is paused, or the password turns out breached, which opens no session; an account with two-step on gets its second-factor step instead. */
+  /** Sign in with a password to the one account whose address the typed one is (constitution row 20), still that account when its session opens (`SignInFailures.settle`), unless its address's password sign-in is paused, or the password turns out breached, which opens no session; an account with two-step on gets its second-factor step instead. */
   async login(email: string, password: string, meta: SessionMeta): Promise<SignInAnswer> {
     this.assertEnabled();
     const user = await this.dataSource.manager
@@ -230,20 +238,19 @@ export class LocalAuthService {
       })
       .getOne();
     const proven = await this.failures.check(email, password, user);
-    if (proven && user && breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
-    const opened =
-      proven && user
-        ? await this.sessions.open(user.id, { method: 'password', checkedHash: user.hashedPassword }, meta)
-        : 'judged_lapsed';
-    if (!user || typeof opened === 'string') {
-      throw new DomainError(
-        'That email and password do not match an account, or password sign-in is paused after too many tries.',
-        401,
-        {
-          code: 'invalid_credentials',
-        },
+    if (!proven || !user) throw invalidCredentials();
+    if (breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
+    const opened = await this.failures.settle(proven, async (em) => {
+      const session = await this.sessions.open(
+        user.id,
+        { method: 'password', checkedHash: user.hashedPassword },
+        meta,
+        em,
       );
-    }
+      if (typeof session === 'string') throw invalidCredentials();
+      return session;
+    });
+    if (!opened) throw invalidCredentials();
     return answerSignIn(opened, user, null);
   }
 

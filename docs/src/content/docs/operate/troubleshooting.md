@@ -879,8 +879,9 @@ service log names the sign-up by its challenge id, never the address:
 - **`Emailed sign_up_code <id>: …`** but nothing in the inbox: it is in spam, or held by the
   provider; the provider's logs show it by the `Message-ID` or Resend id the line ends with.
 
-An address that already has an account is sent an email saying so instead of a code
-(`Emailed account_exists <id>`), so its owner signs in rather than signing up. Past 3 codes in an
+An address an account holds confirmed is sent an email saying so instead of a code
+(`Emailed account_exists <id>`), so its owner signs in rather than signing up; one only an invite
+[vouched for](/operate/users/#an-address-an-invite-vouched-for) is sent a code. Past 3 codes in an
 hour or 10 in a day for one address, however its domain is spelled, the screen says when to try
 again. It says so too when the
 invite was never emailed and its organization or inviter has had 50 invites emailed in the last 24

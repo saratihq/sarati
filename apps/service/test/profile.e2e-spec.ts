@@ -7,6 +7,7 @@ import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
+import * as passwords from '../src/auth/local/password';
 import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { sqlOverClient } from '../src/database/sql-port';
 import { MailDispatcher } from '../src/mail/mail-dispatcher';
@@ -15,7 +16,7 @@ import { PwnedRangeFake } from './support/abuse-fakes';
 import { type Account, insertAccount, sessionFor } from './support/accounts';
 import { columnsHolding } from './support/columns-holding';
 import { insertApiKey } from './support/api-keys';
-import { lockProbes, reached } from './support/lock-probes';
+import { deferred, lockProbes, reached, waitingIn } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { OidcBrowser } from './support/oidc-browser';
 import { type IdpAccount, type RealIdp, startRealIdp } from './support/oidc-idp';
@@ -578,6 +579,106 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         await reverify(guessed.account, NEW_PASSWORD).expect(200);
       }
     }, 60_000);
+
+    /** Holds the first check of `password`, once its turn is counted and before it is judged, until released. */
+    const holdJudging = (password: string) => {
+      const arrived = deferred();
+      const released = deferred();
+      const judge = passwords.verifyPassword;
+      let held = false;
+      const spy = jest.spyOn(passwords, 'verifyPassword').mockImplementation(async (given, stored) => {
+        if (!held && given === password) {
+          held = true;
+          arrived.resolve();
+          await released.promise;
+        }
+        return judge(given, stored);
+      });
+      return {
+        arrived: arrived.promise,
+        release: released.resolve,
+        restore: () => {
+          released.resolve();
+          spy.mockRestore();
+        },
+      };
+    };
+    const tenWrongAt = async (email: string): Promise<number[]> => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 10; i++) statuses.push((await login(email, `a-wrong-guess-${i}`)).status);
+      return statuses;
+    };
+
+    it('forgets the count a right password stands under only as its account stands once it is judged: a vouched account confirming it is you while another account confirms its address leaves that account its pause, signing in opens nothing, and a confirmation or a sign-in whose password changed meanwhile leaves the new one its pause', async () => {
+      for (const via of ['reverify', 'sign-in'] as const) {
+        const account = await vouched(`settle-${via}`);
+        const prover = await person(`settle-${via}-prover`);
+        const held = holdJudging(account.password);
+        try {
+          const inFlight =
+            via === 'reverify' ? reverify(account, account.password) : login(account.email, account.password);
+          const answered = inFlight.then((res) => ({ status: res.status, code: res.body.code as unknown }));
+          await reached(held.arrived, `the ${via}`);
+          await changeTo(prover, account.email);
+          expect(await tenWrongAt(account.email)).toEqual(Array(10).fill(401));
+          expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+          held.release();
+          expect(await answered).toEqual(
+            via === 'reverify'
+              ? { status: 200, code: undefined }
+              : { status: 401, code: 'invalid_credentials' },
+          );
+        } finally {
+          held.restore();
+        }
+        expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+      }
+
+      for (const via of ['reverify', 'sign-in'] as const) {
+        const owner = await person(`settle-changed-${via}`);
+        const held = holdJudging(owner.password);
+        try {
+          const inFlight =
+            via === 'reverify' ? reverify(owner, owner.password) : login(owner.email, owner.password);
+          const answered = inFlight.then((res) => ({ status: res.status, code: res.body.code as unknown }));
+          await reached(held.arrived, `the ${via}`);
+          await changePassword(owner, owner.password, NEW_PASSWORD).expect(204);
+          expect(await tenWrongAt(owner.email)).toEqual(Array(10).fill(401));
+          held.release();
+          expect(await answered).toEqual(
+            via === 'reverify'
+              ? { status: 200, code: undefined }
+              : { status: 401, code: 'invalid_credentials' },
+          );
+        } finally {
+          held.restore();
+        }
+        expect((await login(owner.email, NEW_PASSWORD)).body.code).toBe('invalid_credentials');
+      }
+    }, 90_000);
+
+    it('opens a password sign-in’s session under the admission lock it found the account still reached under, so a confirmation of the address waits for it, and the next sign-in reaches the account that confirmed it', async () => {
+      const account = await vouched('settle-lock');
+      const prover = await person('settle-lock-prover');
+      const pending = await changeCode(prover.session, account.email);
+      const opening = probes.holdQuery(/INSERT INTO auth_sessions/);
+      try {
+        const signedIn = login(account.email, account.password).then((res) => ({
+          status: res.status,
+          id: res.body.user?.id as unknown,
+        }));
+        await reached(opening.arrived, 'the sign-in opening its session');
+        const confirmed = verifyChange(prover.session, pending.id, pending.code).then((res) => res.status);
+        await waitingIn(db, /pg_advisory_xact_lock\(\$1, 0\)/);
+        opening.release();
+        expect(await signedIn).toEqual({ status: 200, id: account.id });
+        expect(await confirmed).toBe(200);
+      } finally {
+        opening.restore();
+      }
+      expect((await login(account.email, account.password)).body.code).toBe('invalid_credentials');
+      expect((await login(account.email, prover.password)).body.user?.id).toBe(prover.id);
+    }, 30_000);
 
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');

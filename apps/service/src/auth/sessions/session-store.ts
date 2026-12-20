@@ -234,9 +234,14 @@ export class SessionStore {
     };
   }
 
-  /** Open a session for a sign-in judged before it took the account's row, or its second-factor step, unless the account has since been deleted, its password is no longer the one checked, or the identity it signed in through was disconnected. */
-  async open(userId: string, judged: JudgedSignIn, meta: SessionMeta): Promise<Minted | NotOpened> {
-    const opened = await this.openWith(userId, judged, meta, () => Promise.resolve(null));
+  /** Open a session for a sign-in judged before it took the account's row, or its second-factor step, unless the account has since been deleted, its password is no longer the one checked, or the identity it signed in through was disconnected; in `within`, the caller's transaction, when it passes one. */
+  async open(
+    userId: string,
+    judged: JudgedSignIn,
+    meta: SessionMeta,
+    within?: EntityManager,
+  ): Promise<Minted | NotOpened> {
+    const opened = await this.openWith(userId, judged, meta, () => Promise.resolve(null), within);
     return typeof opened === 'string' ? opened : opened.session;
   }
 

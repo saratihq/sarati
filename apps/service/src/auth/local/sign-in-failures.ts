@@ -7,10 +7,11 @@ import type { DataSource, EntityManager } from 'typeorm';
 
 import { noticeAddressOf, ownAddressSql } from '../../accounts/own-address';
 import type { EnvConfig } from '../../config/env.config';
+import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
-import { heldMailboxOf } from '../../mail/recipient';
+import { heldAddress, heldMailboxOf } from '../../mail/recipient';
 import { signInPausedMail } from '../../mail/templates/password';
 import { twoStepPausedMail } from '../../mail/templates/two-step';
 import { FAILURE_WINDOW_MS, FAILURES_BEFORE_PAUSE, FAILURES_KEPT_MS, SIGN_IN_PAUSE_MS } from '../limits';
@@ -37,6 +38,17 @@ export function failureKeyOf(secretKey: string, email: string): Buffer {
   return createHmac('sha256', key).update(heldMailboxOf(email)).digest();
 }
 
+interface Standing {
+  email: string;
+  own: boolean;
+}
+
+function accountKeyOf(secretKey: string, userId: string, account: Standing | undefined): Buffer {
+  if (account?.own) return failureKeyOf(secretKey, account.email);
+  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:account-password-failures', 32));
+  return createHmac('sha256', key).update(userId).digest();
+}
+
 /** The key the passwords of the account `userId` are counted under where it gives them itself, to confirm it's you or change its password: its address's, as {@link failureKeyOf} reads it, while that address is its own (`ownAddressSql`, constitution row 20), else an HMAC keyed from `SECRET_KEY` of its id, so an account that password sign-in at its address doesn't reach can neither clear nor pause the count there. */
 export async function accountFailureKeyOf(
   sql: Sql,
@@ -44,13 +56,34 @@ export async function accountFailureKeyOf(
   openSignup: boolean,
   userId: string,
 ): Promise<Buffer> {
-  const [account] = await sql<{ email: string; own: boolean }>(
+  const [account] = await sql<Standing>(
     `SELECT u.email, ${ownAddressSql('u', '$2')} AS own FROM users u WHERE u.id = $1`,
     [userId, openSignup],
   );
-  if (account?.own) return failureKeyOf(secretKey, account.email);
-  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:account-password-failures', 32));
-  return createHmac('sha256', key).update(userId).digest();
+  return accountKeyOf(secretKey, userId, account);
+}
+
+const PROVEN_PASSWORD: unique symbol = Symbol('sarati.proven-password');
+
+/** A password {@link SignInFailures} judged right before taking any lock; only {@link SignInFailures.settle} acts on it, and only while it still stands. */
+export interface ProvenPassword {
+  readonly userId: string;
+  readonly hashedPassword: string;
+  /** The address it was typed at to sign in, or null for one the signed-in account gave itself. */
+  readonly typedAt: string | null;
+  readonly [PROVEN_PASSWORD]: true;
+}
+
+// Asked under the admission lock: null once the password is no longer the account's, or sign-in at the address it was typed at no longer reaches the account.
+async function standingKeyOf(sql: Sql, env: EnvConfig, proven: ProvenPassword): Promise<Buffer | null> {
+  const [account] = await sql<Standing & { reached: boolean | null }>(
+    `SELECT u.email, ${ownAddressSql('u', '$3')} AS own, lower(u.email) = $4 AS reached
+       FROM users u WHERE u.id = $1 AND u.hashed_password = $2`,
+    [proven.userId, proven.hashedPassword, env.openSignup, proven.typedAt && heldAddress(proven.typedAt)],
+  );
+  if (!account) return null;
+  if (proven.typedAt === null) return accountKeyOf(env.secretKey, proven.userId, account);
+  return account.own && account.reached ? failureKeyOf(env.secretKey, proven.typedAt) : null;
 }
 
 const SECOND_FACTOR_TURN: unique symbol = Symbol('sarati.second-factor-turn');
@@ -99,36 +132,59 @@ export class SignInFailures {
     private readonly dispatcher: MailDispatcher,
   ) {}
 
-  /** Whether `password` is the password of `holder`, the account password sign-in at `email` reaches or null for none: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
-  check(email: string, password: string, holder: PasswordHolder | null): Promise<boolean> {
+  /** `password` proven the password of `holder`, the account password sign-in at `email` reaches or null for none, for {@link settle} to sign in with; null when it is not: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
+  check(email: string, password: string, holder: PasswordHolder | null): Promise<ProvenPassword | null> {
     return this.judge(
       failureKeyOf(this.config.get('env', { infer: true }).secretKey, email),
       password,
       holder,
+      email,
     );
   }
 
-  /** Whether `password`, given by the signed-in account `holder` itself, is its password: counted and paused as {@link check} does, under {@link accountFailureKeyOf}. */
+  /** Whether `password`, given by the signed-in account `holder` itself, was its password when judged: counted and paused as {@link check} does, under {@link accountFailureKeyOf}, a right one forgotten by {@link settle} only while it stands. */
   async checkAccount(holder: PasswordHolder, password: string): Promise<boolean> {
     const env = this.config.get('env', { infer: true });
     const sql = sqlOver(this.dataSource.manager);
-    return this.judge(
+    const proven = await this.judge(
       await accountFailureKeyOf(sql, env.secretKey, env.openSignup, holder.id),
       password,
       holder,
+      null,
     );
+    if (!proven) return false;
+    await this.settle(proven, () => Promise.resolve());
+    return true;
   }
 
-  private async judge(key: Buffer, password: string, holder: PasswordHolder | null): Promise<boolean> {
+  /** Run `open` for the password `proven` judged right, in one transaction under the admission lock in shared mode, which every confirmation and password write takes exclusive, while the password still stands: it is still the account's, and password sign-in at the address it was typed at still reaches the account (`ownAddressSql`); then forget the count it stands under as the account's address decides it now ({@link accountFailureKeyOf}, constitution row 30). Null once it no longer stands, opening and forgetting nothing. */
+  settle<T>(proven: ProvenPassword, open: (em: EntityManager) => Promise<T>): Promise<T | null> {
+    const env = this.config.get('env', { infer: true });
+    return this.dataSource.transaction(async (em) => {
+      const sql = sqlOver(em);
+      await sql('SELECT pg_advisory_xact_lock_shared($1, 0)', [ADMISSION_LOCK_SPACE]);
+      const key = await standingKeyOf(sql, env, proven);
+      if (!key) return null;
+      const opened = await open(em);
+      await clearSignInFailures(sql, key);
+      return opened;
+    });
+  }
+
+  private async judge(
+    key: Buffer,
+    password: string,
+    holder: PasswordHolder | null,
+    typedAt: string | null,
+  ): Promise<ProvenPassword | null> {
     const turn = await this.take(key);
-    if (!turn) return false;
+    if (!turn) return null;
     const hash = holder?.hashedPassword ?? null;
-    if ((await verifyPassword(password, hash ?? DUMMY_HASH)) && hash !== null) {
-      await clearSignInFailures(sqlOver(this.dataSource.manager), key);
-      return true;
-    }
-    if (turn.pausedUntil && holder?.hashedPassword) await this.mailPaused(holder.id, turn.pausedUntil);
-    return false;
+    const right = await verifyPassword(password, hash ?? DUMMY_HASH);
+    if (!holder || hash === null) return null;
+    if (right) return { userId: holder.id, hashedPassword: hash, typedAt, [PROVEN_PASSWORD]: true };
+    if (turn.pausedUntil) await this.mailPaused(holder.id, turn.pausedUntil);
+    return null;
   }
 
   /** Count a second-factor code of `userId` before it is judged (constitution row 33): a turn to judge it, or how long the account's second factor stays paused, 10 wrong codes within an hour having paused it for an hour; never its address's password count. */

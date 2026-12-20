@@ -364,10 +364,12 @@ code email holds the 6-digit code and how long it works; an email change's goes 
 a code that confirms an account's own address (Profile → **Confirm**) goes to that address, and once
 a change is made the old one, when the account held it confirmed, or through an invite while no
 other account held it confirmed, is told the account
-signs in with another address now, shown as its first character and domain. An address that already has an account is sent, instead of
-a sign-up code, an email saying so, with the ways that account signs in and a link to sign in; one
-with no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a
-reset code, how to sign in there. A password reset or change, and a pause after too many wrong
+signs in with another address now, shown as its first character and domain. An address an account
+holds confirmed is sent, instead of a sign-up code, an email saying so, with the ways that account
+signs in and a link to sign in, while one only an invite
+[vouched for](/operate/users/#an-address-an-invite-vouched-for) is sent the code; an account with
+no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a reset
+code, how to sign in there. A password reset or change, and a pause after too many wrong
 passwords, are each emailed to the account, with a link to reset the password, and so is connecting
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
 new backup codes and a pause after too many wrong codes, at an address the account holds confirmed,
