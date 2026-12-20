@@ -1,18 +1,36 @@
 import { BoundedRequestError, boundedRequest } from '../common/bounded-request';
 import { isRecord } from '../common/json-util';
 import type { MailTransportConfig } from '../config/env.config';
-import { cleanProviderText, MailThrottled, MailUnavailable } from './mail-errors';
+import {
+  cleanProviderText,
+  type MailError,
+  MailLimitReached,
+  MailRecipientRefused,
+  MailThrottled,
+  MailUnavailable,
+} from './mail-errors';
 import type { MailMessage, MailTransport } from './mailer';
 
 /** A Resend transport's settings, as the environment configures them. */
 export type ResendConfig = Extract<MailTransportConfig, { kind: 'resend' }>;
 
 const ERROR_NAME = /^[a-z_]{1,64}$/;
+const QUOTA_PERIODS: ReadonlyMap<string, 'daily' | 'monthly'> = new Map([
+  ['daily_quota_exceeded', 'daily'],
+  ['monthly_quota_exceeded', 'monthly'],
+]);
+// Resend's documented answers about one request — a field it failed, its idempotency key reused — which leave every other message sendable.
+const MESSAGE_REFUSALS: ReadonlySet<number> = new Set([400, 409, 422]);
 
 // Resend's error `message` can quote the recipient, so only its machine-readable `name` is kept.
-function errorNameOf(json: unknown): string {
+function errorNameOf(json: unknown): string | null {
   const name = isRecord(json) ? json.name : undefined;
-  return typeof name === 'string' && ERROR_NAME.test(name) ? ` ${name}` : '';
+  return typeof name === 'string' && ERROR_NAME.test(name) ? name : null;
+}
+
+// Resend's daily quota resets at midnight UTC; it names no reset for the monthly one, so that is asked again then too.
+function nextUtcMidnight(now: Date): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 }
 
 /** Mail through Resend's HTTPS API, for hosts that block outbound SMTP: no redirect followed, each request bounded in time and size. */
@@ -49,8 +67,28 @@ export class ResendTransport implements MailTransport {
     }
     const id = isRecord(answer.json) ? answer.json.id : undefined;
     if (answer.status >= 200 && answer.status < 300 && typeof id === 'string') return `Resend id ${id}`;
-    const answered = `Resend answered ${answer.status}${errorNameOf(answer.json)}`;
-    if (answer.status === 429) throw new MailThrottled(answered);
-    throw new MailUnavailable(answered);
+    throw failureOf(answer.status, errorNameOf(answer.json));
   }
+}
+
+function failureOf(status: number, name: string | null): MailError {
+  const answered = `Resend answered ${status}${name ? ` ${name}` : ''}`;
+  const period = name === null ? undefined : QUOTA_PERIODS.get(name);
+  if (status === 429 && period) {
+    const until = nextUtcMidnight(new Date());
+    const wait =
+      period === 'daily'
+        ? `no email is sent until ${until.toISOString()}`
+        : `no email is sent until Resend allows more, asking again at ${until.toISOString()}`;
+    return new MailLimitReached(
+      `Resend's ${period} limit is reached, so ${wait} (${answered})`,
+      period,
+      until,
+    );
+  }
+  if (status === 429 || (status === 409 && name === 'concurrent_idempotent_requests')) {
+    return new MailThrottled(answered);
+  }
+  if (MESSAGE_REFUSALS.has(status)) return new MailRecipientRefused(answered);
+  return new MailUnavailable(answered);
 }

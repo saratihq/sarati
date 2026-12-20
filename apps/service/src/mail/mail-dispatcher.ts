@@ -3,13 +3,18 @@ import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { errorMessage } from '../common/error-message';
 import { ShutdownDeadline, settlesWithin } from '../common/shutdown-deadline';
 import { cleanProviderText, MailError, MailThrottled, MailUnavailable } from './mail-errors';
+import { UNAVAILABLE_PAUSE_MS } from './mail-pause';
 import { Mailer, type MailEnvelope } from './mailer';
 import type { MailContent } from './templates/letter';
 
-/** How long a send the provider was unavailable for, or throttled, waits before each try again. */
+/** How long a send the provider was unavailable for, or throttled, waits before each try again, at least. */
 export const MAIL_RETRY_DELAYS_MS: readonly number[] = [5_000, 30_000];
 
+/** The most each wait in {@link MAIL_RETRY_DELAYS_MS} is stretched by at random, as a share of it, so sends refused together are not all tried again at once. */
+export const MAIL_RETRY_JITTER = 0.2;
+
 const retryable = (err: unknown): boolean => err instanceof MailUnavailable || err instanceof MailThrottled;
+const jittered = (ms: number): number => ms * (1 + Math.random() * MAIL_RETRY_JITTER);
 
 /** Sends a message once the transaction that owes it has committed, off the request that asked, so every answer takes the same time whatever it mails; it holds no lock while it sends. */
 @Injectable()
@@ -22,7 +27,7 @@ export class MailDispatcher implements OnModuleDestroy {
     private readonly deadline: ShutdownDeadline,
   ) {}
 
-  /** Send what `compose` writes to `envelope.to`, trying again after each of {@link MAIL_RETRY_DELAYS_MS} while the provider is unavailable or throttles it. */
+  /** Send what `compose` writes to `envelope.to`, trying again after each of {@link MAIL_RETRY_DELAYS_MS} while the provider is unavailable or throttles it; once the last try finds it unavailable, mail pauses for {@link UNAVAILABLE_PAUSE_MS}. */
   dispatch(envelope: MailEnvelope, compose: () => Promise<MailContent>): void {
     const sent: Promise<void> = this.deliver(envelope, compose).finally(() => this.sending.delete(sent));
     this.sending.add(sent);
@@ -37,8 +42,9 @@ export class MailDispatcher implements OnModuleDestroy {
     const named = `${envelope.purpose} ${envelope.ref}`;
     try {
       const content = await compose();
+      let last: unknown;
       for (const delay of [0, ...MAIL_RETRY_DELAYS_MS]) {
-        if (delay > 0 && !(await this.waited(delay))) {
+        if (delay > 0 && !(await this.waited(jittered(delay)))) {
           this.logger.warn(`The service is stopping, so ${named} was not emailed`);
           return;
         }
@@ -47,7 +53,11 @@ export class MailDispatcher implements OnModuleDestroy {
           return;
         } catch (err) {
           if (!retryable(err)) throw err;
+          last = err;
         }
+      }
+      if (last instanceof MailUnavailable) {
+        this.mailer.pauseFor({ reason: 'unavailable', until: new Date(Date.now() + UNAVAILABLE_PAUSE_MS) });
       }
       this.logger.warn(`Gave up emailing ${named} after ${MAIL_RETRY_DELAYS_MS.length + 1} tries`);
     } catch (err) {

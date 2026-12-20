@@ -10,6 +10,7 @@ import {
   CodeHint,
   CodeInput,
   codeOf,
+  EmailPauseNotice,
   endedBody,
   endedWait,
   endsOn,
@@ -40,6 +41,7 @@ const CODE_ID = "change-email-code";
 const SENT_ID = "change-email-code-sent";
 const HINT_ID = "change-email-code-hint";
 const CODE_ERROR_ID = "change-email-code-error";
+const PAUSED_ID = "change-email-paused";
 const LABEL = "block text-xs mb-1.5 font-medium";
 const MUTED = { color: "var(--orchestr-ink-muted)" } as const;
 
@@ -383,6 +385,7 @@ function CodeStep({ pending, onPendingChange, busy, setBusy, mode, onChanged, on
             {pending.email}
           </span>
         </p>
+        <EmailPauseNotice step={step} id={PAUSED_ID} className="" />
         <div>
           <label htmlFor={CODE_ID} className={LABEL} style={MUTED}>
             Verification code

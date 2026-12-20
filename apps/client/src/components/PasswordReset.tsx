@@ -11,6 +11,7 @@ import {
   CodeHint,
   CodeInput,
   codeOf,
+  EmailPauseNotice,
   EndedStep,
   endsOn,
   pendingFrom,
@@ -139,6 +140,7 @@ export function ResetCodeStep({
   return (
     <div>
       <AuthHeading title={title} subtitle={<span id="reset-code-sent">{subtitle}</span>} focus />
+      <EmailPauseNotice step={step} id="reset-code-paused" />
       <form className="flex flex-col gap-4" onSubmit={(e) => void reset(e)}>
         <div className="flex flex-col gap-4" aria-busy={busy === "reset" || undefined}>
           <div>

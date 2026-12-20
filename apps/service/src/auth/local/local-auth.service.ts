@@ -9,6 +9,7 @@ import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { UserEntity } from '../../database/entities/user.entity';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
+import { type PauseDetails, pauseDetails } from '../../mail/mail-pause';
 import { Mailer } from '../../mail/mailer';
 import { deliverableAddress, heldAddress } from '../../mail/recipient';
 import { accountExistsMail } from '../../mail/templates/account-exists';
@@ -115,6 +116,12 @@ export class LocalAuthService {
   /** Whether this instance sends mail, so a sign-up through an invite confirms its address with an emailed code. */
   get emailDelivery(): boolean {
     return this.mailer.delivers;
+  }
+
+  /** Why this instance sends no mail for now and for how many seconds, as a refusal names it, or null while it sends — the same for every caller. */
+  get emailPaused(): PauseDetails | null {
+    const paused = this.mailer.pause;
+    return paused && pauseDetails(paused);
   }
 
   /** The doors OPEN_SIGNUP opens to strangers; empty while it is off. */

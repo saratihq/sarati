@@ -12,6 +12,7 @@ import { ProviderButtons } from "@/components/ProviderButtons";
 import { SecondFactorStep } from "@/components/SecondFactorStep";
 import { SignUpCodeStep } from "@/components/SignUpCodeStep";
 import { beginProviderFlow } from "@/lib/providerFlow";
+import { providerList } from "@/lib/signInProviders";
 import { BREACHED_RESET_KEY, resetHrefFor } from "@/lib/resetEmail";
 import { keepSecondFactorStep, keptSecondFactorStep, type KeptStep, type StepDoor } from "@/lib/secondFactor";
 
@@ -110,6 +111,17 @@ export function AuthScreen(props: AuthScreenProps) {
   });
   const stepNow = (answer: api.SecondFactorRequired, door: "password" | "reset") =>
     setStep({ kept: keepSecondFactorStep(answer, door), restored: false });
+  const providerButtons = (primary: boolean) =>
+    providers.length > 0 && (
+      <ProviderButtons
+        providers={providers}
+        primary={primary}
+        botCheck={clickCheck}
+        onStart={(provider, botToken) =>
+          beginProviderFlow(provider, { purpose: "sign_in", returnTo, inviteToken, ...(botToken ? { botToken } : {}) })
+        }
+      />
+    );
   const breachedNow = (next: PendingCode | null) => {
     keepReset(next, BREACHED_RESET_KEY);
     setBreached(next);
@@ -180,6 +192,7 @@ export function AuthScreen(props: AuthScreenProps) {
           }}
           onBack={() => pendingNow(null)}
           signInHref={props.signInHref}
+          otherWays={providerButtons(false)}
         />
       </AuthShell>
     );
@@ -188,16 +201,7 @@ export function AuthScreen(props: AuthScreenProps) {
   return (
     <AuthShell title={props.documentTitle}>
       <AuthHeading title={props.title} subtitle={props.subtitle} />
-      {providers.length > 0 && (
-        <ProviderButtons
-          providers={providers}
-          primary={!password}
-          botCheck={clickCheck}
-          onStart={(provider, botToken) =>
-            beginProviderFlow(provider, { purpose: "sign_in", returnTo, inviteToken, ...(botToken ? { botToken } : {}) })
-          }
-        />
-      )}
+      {providerButtons(!password)}
       {providers.length > 0 && password && <OrDivider />}
       {password && (
         <LocalAuthForm
@@ -223,6 +227,11 @@ export function AuthScreen(props: AuthScreenProps) {
           }}
           botCheck={kind === "register" ? check : undefined}
           withoutInviteHref={props.withoutInviteHref}
+          otherWaysHint={
+            kind === "register" && providers.length > 0
+              ? `Continuing with ${providerList(providers)} above needs no email.`
+              : undefined
+          }
         />
       )}
       <SignInTerms status={props.status} />

@@ -7,7 +7,16 @@ import * as api from "@/api/client";
 import type { BotCheckHandle } from "@/components/BotCheck";
 import { lengthBlocker, PasswordField } from "@/components/PasswordField";
 import { Button } from "@/components/ui/button";
-import { authErrorOf, NEW_PASSWORD_CODES, ownAccountOf, retryAfterOf, waitText, type AuthErrorCopy } from "@/lib/authErrors";
+import {
+  authErrorOf,
+  isEmailPauseCode,
+  NEW_PASSWORD_CODES,
+  ownAccountOf,
+  pausedBecause,
+  retryAfterOf,
+  waitText,
+  type AuthErrorCopy,
+} from "@/lib/authErrors";
 import { offerResetEmail } from "@/lib/resetEmail";
 
 const INPUT_STYLE = {
@@ -71,13 +80,31 @@ export interface LocalAuthFormProps {
   botCheck?: BotCheckHandle & { widget: React.ReactNode };
   /** Where "Continue without the invite" goes when the invite refuses this address; omitted where sign-up takes an invite. */
   withoutInviteHref?: string;
+  /** What a refusal says while this Sarati's email is paused about the ways in on this screen that need no email; omitted where there are none. */
+  otherWaysHint?: string;
 }
 
-/** Why a breached sign-in carries no code: this instance emails none, or no more can be sent yet. */
+/** The pause a refusal says this Sarati's email is under — its own code, or a breached sign-in's `mail_paused` — if it names one. */
+const emailPauseOf = (err: unknown): api.EmailPause["code"] | null => {
+  if (!(err instanceof api.ApiError)) return null;
+  const named = (err.body as { mail_paused?: unknown } | undefined)?.mail_paused ?? err.code;
+  return isEmailPauseCode(named) ? named : null;
+};
+
+/** Why a breached sign-in carries no code: this instance emails none, its email is paused, or no more can be sent yet. */
 function signInBreached(err: unknown): AuthErrorCopy {
   const wait = retryAfterOf(err);
+  const paused = emailPauseOf(err);
+  const title = "This password can't sign in any more";
+  if (paused) {
+    return {
+      title,
+      body: `It appears in known data breaches. ${pausedBecause(paused, wait, "no code to choose a new one can be emailed to you")}`,
+      action: "none",
+    };
+  }
   return {
-    title: "This password can't sign in any more",
+    title,
     body:
       wait === null
         ? "It appears in known data breaches. Ask an owner of this Sarati to set a new password for you."
@@ -93,16 +120,31 @@ function breachedReset(err: unknown): api.PendingSignUp | null {
   return typeof body?.challenge_id === "string" ? (body as api.PendingSignUp) : null;
 }
 
-/** One `role="alert"` region: an error's title, what to do, and the one way out it offers. */
-export function AuthAlert({ error, id, children }: { error: AuthErrorCopy; id: string; children?: React.ReactNode }) {
+const ALERT_TONES = {
+  danger: { fill: "var(--orchestr-danger-tint)", title: "var(--orchestr-danger)" },
+  warning: { fill: "var(--orchestr-warning-tint)", title: "var(--orchestr-warning)" },
+} as const;
+
+/** One `role="alert"` region: an error's title, what to do, and the one way out it offers; a `warning` tells of something in the way rather than a refusal. */
+export function AuthAlert({
+  error,
+  id,
+  tone = "danger",
+  children,
+}: {
+  error: AuthErrorCopy;
+  id: string;
+  tone?: keyof typeof ALERT_TONES;
+  children?: React.ReactNode;
+}) {
   return (
     <div
       id={id}
       role="alert"
       className="rounded-lg px-3 py-2.5 text-xs leading-relaxed"
-      style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-ink)" }}
+      style={{ background: ALERT_TONES[tone].fill, color: "var(--orchestr-ink)" }}
     >
-      <p className="m-0 font-medium" style={{ color: "var(--orchestr-danger)" }}>
+      <p className="m-0 font-medium" style={{ color: ALERT_TONES[tone].title }}>
         {error.title}
       </p>
       <p className="m-0 mt-0.5" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -128,9 +170,12 @@ export function LocalAuthForm({
   onBreached,
   botCheck,
   withoutInviteHref,
+  otherWaysHint,
 }: LocalAuthFormProps) {
   const registering = kind === "register";
-  const [error, setError] = useState<{ copy: AuthErrorCopy; code?: string; ownAccount?: boolean } | null>(null);
+  const [error, setError] = useState<{ copy: AuthErrorCopy; code?: string; ownAccount?: boolean; paused?: boolean } | null>(
+    null,
+  );
   const [busy, setBusy] = useState(false);
   const { name, email, password } = fields;
   const set = (field: keyof AuthFields) => (e: React.ChangeEvent<HTMLInputElement>) =>
@@ -183,7 +228,7 @@ export function LocalAuthForm({
           : !registering && code === "password_breached"
             ? signInBreached(err)
             : authErrorOf(err);
-      setError({ copy, code, ownAccount });
+      setError({ copy, code, ownAccount, paused: emailPauseOf(err) !== null });
     }
   };
 
@@ -261,6 +306,7 @@ export function LocalAuthForm({
               Sign in instead
             </Link>
           )}
+          {error.paused && otherWaysHint && <p className="m-0 mt-1.5">{otherWaysHint}</p>}
           {withoutInviteHref && error.ownAccount && INVITE_REFUSALS.has(error.code ?? "") && (
             <Link
               href={withoutInviteHref}

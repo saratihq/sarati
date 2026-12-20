@@ -20,12 +20,17 @@ import {
   INVITES_MAILED_PER_ORG_PER_DAY,
   INVITES_MAILED_PER_ROOT_PER_DAY,
 } from '../src/orgs/invite-mail-budget';
-import { MailRecipientRefused, MailUnavailable } from '../src/mail/mail-errors';
+import {
+  type MailError,
+  MailRecipientRefused,
+  MailThrottled,
+  MailUnavailable,
+} from '../src/mail/mail-errors';
 import { SmtpTransport, type SmtpConfig } from '../src/mail/smtp.transport';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { pause } from './support/lock-probes';
-import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
+import { startMailCatcher, type MailCatcher, type MailCatcherOptions } from './support/mail-catcher';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { signUpConfirmed } from './support/sign-up';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -577,7 +582,7 @@ describe('invite mail (e2e)', () => {
       ],
       [
         'invalid-pat@e2e.local',
-        'MailUnavailable: Email could not be sent: Resend answered 422 validation_error',
+        'MailRecipientRefused: Email could not be sent: Resend answered 422 validation_error',
       ],
     ])(
       'answers emailed:false when Resend refuses %s, logging its status and name, never the address',
@@ -743,6 +748,60 @@ describe('invite mail (e2e)', () => {
         await catcher.close();
       }
     });
+
+    it.each<[string, MailCatcherOptions, abstract new (...args: never[]) => MailError, string]>([
+      [
+        'a recipient deferred for now',
+        { refuseRecipient: (address) => ({ code: 450, message: `4.2.0 <${address}>: Greylisted` }) },
+        MailThrottled,
+        'Email could not be sent yet: the mail server answered 450 4.2.0',
+      ],
+      [
+        'a recipient whose mailbox is full',
+        { refuseRecipient: (address) => ({ code: 452, message: `4.2.2 <${address}>: Mailbox full` }) },
+        MailThrottled,
+        'Email could not be sent yet: the mail server answered 452 4.2.2',
+      ],
+      [
+        'the message itself',
+        { refuseMessage: { code: 554, message: '5.7.1 Message rejected as spam' } },
+        MailRecipientRefused,
+        'Email could not be sent: the mail server refused the message (554 5.7.1)',
+      ],
+      [
+        'the message for now',
+        { refuseMessage: { code: 451, message: '4.7.1 Try again later' } },
+        MailThrottled,
+        'Email could not be sent yet: the mail server answered 451 4.7.1',
+      ],
+      [
+        'the whole session at the recipient',
+        { refuseRecipient: () => ({ code: 421, message: '4.3.2 Shutting down' }) },
+        MailUnavailable,
+        'Email could not be sent: the mail server answered 421 4.3.2',
+      ],
+      [
+        'the sender',
+        { refuseSender: { code: 451, message: '4.3.0 Sender refused for now' } },
+        MailUnavailable,
+        'Email could not be sent: the mail server answered 451 4.3.0',
+      ],
+    ])(
+      'takes a refusal of %s as only that message’s, or as every message’s, by what was refused',
+      async (_case, refusing, kind, message) => {
+        const catcher = await startMailCatcher(refusing);
+        try {
+          const failure = await new SmtpTransport(config(catcher.port), 'localhost')
+            .deliver(MESSAGE)
+            .catch((err: unknown) => err);
+          expect(failure).toBeInstanceOf(kind);
+          expect((failure as Error).message).toBe(message);
+          expect(catcher.messages).toEqual([]);
+        } finally {
+          await catcher.close();
+        }
+      },
+    );
 
     it('takes the recipient refusal as the recipient’s, quoting no address', async () => {
       const catcher = await startMailCatcher({

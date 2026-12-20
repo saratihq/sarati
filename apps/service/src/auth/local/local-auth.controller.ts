@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 
 import type { OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
+import type { PauseDetails } from '../../mail/mail-pause';
 import type { PendingCode } from '../email-challenges';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { IsAccountName } from './account-name';
@@ -124,6 +125,13 @@ export class LocalAuthController {
       password_reset: this.resetCodes.available,
       ...this.local.signInLinks,
     };
+  }
+
+  /** Whether this instance's mail is paused, why and for how many seconds, the same for every caller: what a code step asks every few seconds after its send, counted apart from `status` so its asking never uses up the sign-in screen's. */
+  @Throttle({ default: { limit: 120, ttl: 60_000 } })
+  @Get('email-pause')
+  emailPause(): { email_paused: PauseDetails | null } {
+    return { email_paused: this.local.emailPaused };
   }
 
   /** 201 with a session for the first account, or through an invite while the instance sends no mail; otherwise 202, the sign-up waiting for the code emailed to its address. */

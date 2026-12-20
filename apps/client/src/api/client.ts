@@ -381,6 +381,12 @@ export const MIN_PASSWORD_LENGTH = 12;
 /** Mirrors the service's maximum, so the form can refuse a long password before submitting. */
 export const MAX_PASSWORD_LENGTH = 200;
 
+/** Why this instance sends no email for now, as a refused code names it, and the seconds until it tries again. */
+export interface EmailPause {
+  code: "mail_daily_limit_reached" | "mail_monthly_limit_reached" | "mail_unavailable";
+  retry_after_s: number;
+}
+
 export interface LocalAuthStatus {
   /** This instance offers email + password sign-in at all. */
   enabled: boolean;
@@ -443,6 +449,12 @@ function landSignIn(answer: SignInAnswer): SignInAnswer {
 /** Unauthenticated: what sign-in this instance offers. */
 export async function getLocalAuthStatus(): Promise<LocalAuthStatus> {
   return request("/auth/local/status", undefined, { redirectOn401: false });
+}
+
+/** Unauthenticated: whether this instance's email is paused — its provider's limit is spent, or the provider is down — so no code can be sent until it ends; null while it sends. */
+export async function getEmailPause(): Promise<EmailPause | null> {
+  return (await request<{ email_paused: EmailPause | null }>("/auth/local/email-pause", undefined, { redirectOn401: false }))
+    .email_paused;
 }
 
 /** Sign in with email + password. Persists the session it opens; an account with two-step on answers its second-factor step instead. */

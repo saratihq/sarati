@@ -11,6 +11,8 @@ import { ADDRESS_CODE_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { isIdShape, newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
 import type { Sql } from '../database/sql-port';
+import { MailPaused } from '../mail/mail-pause';
+import { Mailer } from '../mail/mailer';
 import { mailboxOf } from '../mail/recipient';
 import {
   CHALLENGE_KEPT_MS,
@@ -207,15 +209,16 @@ export function sweepChallenges(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox as `canonical_email` reads it: from the network that began its challenge, and from every network together. */
+/** The one email-code primitive (constitution row 31): a code is an HMAC at rest, works 10 minutes from its send and once, and each guess is counted before it is judged, the same for every address, every budget counted per mailbox as `canonical_email` reads it: from the network that began its challenge, and from every network together; none begins or is sent again while mail is paused. */
 @Injectable()
 export class EmailChallenges {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
+    private readonly mailer: Mailer,
   ) {}
 
-  /** Start a challenge for `email` in the caller's transaction, begun from `network`, after its mailbox's budget from that network and from every network allows a send: with `withCode`, a code to email; without, none, so the challenge only tells its address something, or nothing. */
+  /** Start a challenge for `email` in the caller's transaction, begun from `network`, while mail is not paused and after its mailbox's budget from that network and from every network allows a send: with `withCode`, a code to email; without, none, so the challenge only tells its address something, or nothing. */
   async issue(
     em: EntityManager,
     request: {
@@ -228,6 +231,7 @@ export class EmailChallenges {
       signUp: { name: string; hashedPassword: string } | null;
     },
   ): Promise<ChallengeSend> {
+    this.assertMailSends();
     const mailbox = await mailboxFor(em, request.email);
     const requester = networkKeyOf(this.secretKey, request.network);
     await lockMailbox(em, mailbox);
@@ -386,8 +390,9 @@ export class EmailChallenges {
     };
   }
 
-  /** Send `challenge` again in the caller's transaction: a new code, the one before it dead and its guesses still counted, working 10 minutes or what is left of the challenge's 30; refused too soon after the last, past its sends or past its mailbox's budget, and once it can take no more, saying when its mailbox may be sent a code again, if not now. */
+  /** Send `challenge` again in the caller's transaction: a new code, the one before it dead and its guesses still counted, working 10 minutes or what is left of the challenge's 30; refused while mail is paused, too soon after the last, past its sends or past its mailbox's budget, and once it can take no more, saying when its mailbox may be sent a code again, if not now. */
   async resend(em: EntityManager, challenge: WaitingChallenge): Promise<ChallengeSend> {
+    this.assertMailSends();
     const { id, purpose, email, mailbox, requester, userId } = challenge;
     await lockMailbox(em, mailbox);
     const [row] = await rawQuery<{ sends: number; code_hash: string | null; wait_s: number }>(
@@ -429,6 +434,12 @@ export class EmailChallenges {
       sendsLeft: SENDS_PER_CHALLENGE - renewed!.sends,
       expiresInS: renewed!.expires_in_s,
     };
+  }
+
+  // Before a mailbox is locked or counted, so every address is refused alike and nothing is charged.
+  private assertMailSends(): void {
+    const paused = this.mailer.pause;
+    if (paused) throw new MailPaused(paused);
   }
 
   private get secretKey(): string {

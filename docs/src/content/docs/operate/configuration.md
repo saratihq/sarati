@@ -385,14 +385,32 @@ of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key
 it sees twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
-the mail server or Resend can't take it right then, it is tried again after 5 and then 30 seconds,
-and given up after the third try — the person asks for a new code from the screen.
+the mail server or Resend can't take it right then, it is tried again after about 5 and then 30
+seconds, and given up after the third try. If that last try found the provider down — unreachable,
+failing on its side, or refusing the instance's key or sender — the instance then sends no email for
+a minute. A refusal of that one message or its address, such as a mailbox the server doesn't know,
+ends only that message and is not tried again. When Resend says its sending limit is spent — on its
+free plan, 100 emails a day and 3,000 a month — that message is not tried again, and the instance
+sends no email until midnight UTC, when Resend resets the daily limit. Resend names no reset for the
+monthly limit, so the instance asks it again each midnight UTC, and the screens name no time.
+
+While it sends none, every screen that asks for a code says no code was sent, why, and, where it is
+known, when to try again, the same for every address and counting against none of its limits; a
+screen already waiting for a code says one that hasn't arrived won't. Where Google, GitHub or single
+sign-on is set up, the sign-up screens offer it, as it needs no email. An invite is still made, its
+link shown to send yourself, and a notice is not sent later. Restart the service once a higher limit
+is in place to send again sooner.
 
 The log names each message by its purpose and id, and how the provider knows it — `Emailed invite
 <id>: the mail server answered "250 …", Message-ID <…>` or `Emailed sign_up_code <challenge id>:
 Resend id <…>`, to look up in the provider's logs, or `Could not email invite <id>:
 MailRecipientRefused: …` with the server's reply codes — never the address, the link, the code or
-what the message said.
+what the message said. A spent limit is one line, `Could not email <purpose> <id>: MailLimitReached:
+Email could not be sent: Resend's daily limit is reached, so no email is sent until <midnight UTC>
+(Resend answered 429 daily_quota_exceeded)` — or, for the monthly limit, `… Resend's monthly limit
+is reached, so no email is sent until Resend allows more, asking again at <midnight UTC> (Resend
+answered 429 monthly_quota_exceeded)` — and each invite or notice not sent while none is sent is one
+`MailPaused` line.
 
 ### Testing it
 

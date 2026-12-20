@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import * as api from "@/api/client";
 import { AuthHeading } from "@/components/AuthShell";
@@ -9,6 +9,7 @@ import {
   CodeErrorActions,
   CodeHint,
   CodeInput,
+  EmailPauseNotice,
   EndedStep,
   endsOn,
   ResendControls,
@@ -44,10 +45,20 @@ export interface SignUpCodeStepProps {
   onBack: () => void;
   /** Where "Sign in instead" goes when the address turned out to have an account. */
   signInHref: string;
+  /** The ways in that need no email, offered while this Sarati can't send one. */
+  otherWays?: ReactNode;
 }
 
 /** "Check your email": the 6-digit code sent to the sign-up's address, sending it again after its countdown, and the way back. */
-export function SignUpCodeStep({ pending, onPendingChange, onVerified, onSecondFactor, onBack, signInHref }: SignUpCodeStepProps) {
+export function SignUpCodeStep({
+  pending,
+  onPendingChange,
+  onVerified,
+  onSecondFactor,
+  onBack,
+  signInHref,
+  otherWays,
+}: SignUpCodeStepProps) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"verify" | "resend" | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
@@ -96,6 +107,7 @@ export function SignUpCodeStep({ pending, onPendingChange, onVerified, onSecondF
         }
         focus
       />
+      <EmailPauseNotice step={step} id="sign-up-code-paused" otherWays={otherWays} />
       <form
         className="flex flex-col gap-4"
         onSubmit={(e) => {

@@ -1,4 +1,4 @@
-import { ApiError, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "@/api/client";
+import { ApiError, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, type EmailPause } from "@/api/client";
 
 /** What the screen offers to do about an error, beside its message. */
 export type AuthErrorAction = "resend" | "start_over" | "sign_in" | "none";
@@ -33,6 +33,36 @@ const secondsIn = (details: Details): number | null =>
   typeof details.retry_after_s === "number" ? details.retry_after_s : null;
 
 const SET_PASSWORD = "set a password for you with sarati-set-password";
+
+// Why this Sarati can't send email for now: its sending limit for the day or the month is spent, or its provider is down or refusing it.
+const PAUSE_CAUSE: Record<EmailPause["code"], string> = {
+  mail_daily_limit_reached: "This Sarati has sent all the email it can today",
+  mail_monthly_limit_reached: "This Sarati has sent all the email it can this month",
+  mail_unavailable: "This Sarati can't send email through its provider",
+};
+
+/** Whether `code` refuses a code because this Sarati's email is paused. */
+export const isEmailPauseCode = (code: unknown): code is EmailPause["code"] =>
+  typeof code === "string" && Object.hasOwn(PAUSE_CAUSE, code);
+
+/** Why this Sarati's email is paused, so `then`, and when to try again, given the seconds left of the pause; a monthly limit names no time, as its provider gives none. */
+export function pausedBecause(code: EmailPause["code"], wait: number | null, then: string): string {
+  const because = `${PAUSE_CAUSE[code]}, so ${then}.`;
+  if (code === "mail_monthly_limit_reached") return because;
+  const retry = wait === null ? (code === "mail_daily_limit_reached" ? "tomorrow" : "in a few minutes") : `in ${waitText(wait)}`;
+  return `${because} Try again ${retry}.`;
+}
+
+const refusedWhilePaused =
+  (code: EmailPause["code"], title: string) =>
+  (_: Details, wait: number | null): AuthErrorCopy => ({ title, body: pausedBecause(code, wait, "no code was sent"), action: "none" });
+
+/** What a code step says while this Sarati's email is paused, given the seconds left: a code that hasn't arrived won't, and when to try again. */
+export const emailPauseNotice = (code: EmailPause["code"], wait: number | null): AuthErrorCopy => ({
+  title: "Email can't be sent right now",
+  body: pausedBecause(code, wait, "if your code hasn't arrived, it won't"),
+  action: "none",
+});
 
 /** What to ask an owner of this Sarati for where no reset can be emailed: password sign-in turned on, a password, or both. */
 export function ownerAsk(passwordsOn: boolean, hasPassword: boolean): string {
@@ -226,6 +256,9 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
     body: "Sign in with another account.",
     action: "sign_in",
   }),
+  mail_daily_limit_reached: refusedWhilePaused("mail_daily_limit_reached", "Email limit reached"),
+  mail_monthly_limit_reached: refusedWhilePaused("mail_monthly_limit_reached", "Email limit reached"),
+  mail_unavailable: refusedWhilePaused("mail_unavailable", "Email isn't working right now"),
   too_many_codes: (_, wait, subject) =>
     wait === null
       ? {
