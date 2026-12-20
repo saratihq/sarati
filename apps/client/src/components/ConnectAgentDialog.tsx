@@ -142,7 +142,8 @@ function ChoiceCard({
   extra?: ReactNode;
 }) {
   const checked = value === choice;
-  const described = useId();
+  const id = useId();
+  const [titled, described, more] = [`${id}-title`, `${id}-description`, `${id}-more`];
   return (
     <div
       className={`rounded-xl p-2.5 ${held && !checked ? "opacity-60" : ""}`}
@@ -160,7 +161,8 @@ function ChoiceCard({
               value={value}
               checked={checked}
               disabled={held}
-              aria-describedby={described}
+              aria-labelledby={titled}
+              aria-describedby={extra ? `${described} ${more}` : described}
               onChange={() => onChoose(value)}
               className="peer appearance-none m-0 w-[15px] h-[15px] rounded-full border-[1.5px] border-[var(--orchestr-ink-subtle)] checked:border-[var(--orchestr-ink)] checked:bg-[var(--orchestr-ink)] cursor-[inherit]"
             />
@@ -172,7 +174,7 @@ function ChoiceCard({
               style={{ color: "var(--orchestr-surface)" }}
             />
           </span>
-          <span className="text-xs leading-4 font-semibold" style={INK}>
+          <span id={titled} className="text-xs leading-4 font-semibold" style={INK}>
             {title}
           </span>
         </span>
@@ -180,7 +182,11 @@ function ChoiceCard({
           {children}
         </span>
       </label>
-      {extra && <div className="mt-1.5 pl-[23px]">{extra}</div>}
+      {extra && (
+        <div id={more} className="mt-1.5 pl-[23px]">
+          {extra}
+        </div>
+      )}
     </div>
   );
 }

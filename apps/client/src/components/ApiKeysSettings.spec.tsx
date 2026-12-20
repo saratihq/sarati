@@ -434,13 +434,34 @@ describe("ApiKeysSettings", () => {
   it("lists the keys only once an attempt a reloaded page left is settled, so the key it revoked never shows", async () => {
     createApiKey.mockResolvedValueOnce({ ...ISSUED, id: "k-left" });
     revokeApiKey.mockResolvedValue(undefined);
-    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "CI deploy", scopes: ["workflow:read"], before: [] }));
+    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "CI deploy", scopes: ["workflow:read"], before: [], user: null, startedAt: Date.now() }));
     render(<ApiKeysSettings />);
 
     await screen.findByText(/No API keys yet/);
     expect(createApiKey).toHaveBeenCalledWith("CI deploy", ["workflow:read"], "idem-left");
     expect(revokeApiKey).toHaveBeenCalledWith("k-left");
     expect(revokeApiKey.mock.invocationCallOrder[0]).toBeLessThan(listApiKeys.mock.invocationCallOrder[0]);
+  });
+
+  it("lists the keys only once a send this tab left mid-send has revoked the key it made, so it never shows", async () => {
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise);
+    revokeApiKey.mockResolvedValue(undefined);
+    const page = render(<ApiKeysSettings />);
+    await sendForm();
+    expect(createButton()).toHaveAccessibleName("Creating…");
+
+    page.unmount();
+    const listedBefore = listApiKeys.mock.calls.length;
+    render(<ApiKeysSettings />);
+    await act(async () => {});
+    expect(listApiKeys).toHaveBeenCalledTimes(listedBefore);
+
+    listApiKeys.mockResolvedValue({ api_keys: [key({ id: "k9", revoked_at: "2026-12-21T00:00:00Z" })], grantable_scopes: GRANTABLE });
+    await act(async () => answer.resolve(ISSUED));
+    await screen.findByText(/No API keys yet/);
+    expect(revokeApiKey).toHaveBeenCalledWith("k9");
+    expect(revokeApiKey.mock.invocationCallOrder[0]).toBeLessThan(listApiKeys.mock.invocationCallOrder[listedBefore]);
   });
 
   it("says in the form why a key wasn't made, and forgets it once the form closes", async () => {

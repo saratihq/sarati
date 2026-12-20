@@ -32,7 +32,7 @@ describe("AppProviders", () => {
   it("revokes, on a signed-in page, the key an attempt a reloaded or closed page never settled made", async () => {
     vi.mocked(api.createApiKey).mockResolvedValue({ id: "k-left", name: "Build agent", key: "ork_left_secret", prefix: "ork_left", created_at: null });
     vi.mocked(api.revokeApiKey).mockResolvedValue(undefined);
-    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "Build agent", scopes: ["workflow:read"], before: [] }));
+    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "Build agent", scopes: ["workflow:read"], before: [], user: null, startedAt: Date.now() }));
     writeLocalSession("a-sarati-session", new Date(Date.now() + 3_600_000).toISOString());
 
     renderInApp(<main>page</main>);

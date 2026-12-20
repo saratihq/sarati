@@ -19,9 +19,21 @@ class TabLocks {
   }
 }
 
-const attempt = (idempotencyKey: string): KeyAttempt => ({ name: `Key ${idempotencyKey}`, scopes: ["workflow:read"], idempotencyKey, before: new Set(["old"]) });
+const BEGUN = Date.parse("2026-12-20T14:32:05Z");
+const attempt = (idempotencyKey: string): KeyAttempt => ({
+  name: `Key ${idempotencyKey}`,
+  scopes: ["workflow:read"],
+  idempotencyKey,
+  before: new Set(["old"]),
+  user: "user-a",
+  startedAt: BEGUN,
+});
 const record = (id: string) => localStorage.getItem(`sarati:key-attempt:${id}`);
-const leaveBehind = (id: string) => localStorage.setItem(`sarati:key-attempt:${id}`, JSON.stringify({ name: `Key ${id}`, scopes: ["workflow:read"], before: ["old"] }));
+const leaveBehind = (id: string, over: Record<string, unknown> = {}) =>
+  localStorage.setItem(
+    `sarati:key-attempt:${id}`,
+    JSON.stringify({ name: `Key ${id}`, scopes: ["workflow:read"], before: ["old"], user: "user-a", startedAt: BEGUN, ...over }),
+  );
 
 let locks: TabLocks;
 
@@ -39,7 +51,7 @@ afterEach(() => {
 describe("keptAttempts, where a lock can tell an open tab from a closed one", () => {
   it("keeps an attempt where every tab sees it, holding it against them until it is dropped", async () => {
     await keepAttempt(attempt("a"));
-    expect(JSON.parse(record("a")!)).toEqual({ name: "Key a", scopes: ["workflow:read"], before: ["old"] });
+    expect(JSON.parse(record("a")!)).toEqual({ name: "Key a", scopes: ["workflow:read"], before: ["old"], user: "user-a", startedAt: BEGUN });
     expect(sessionStorage.length).toBe(0);
     expect(locks.mine).toEqual(new Set(["sarati:key-attempt:a"]));
 
@@ -60,6 +72,23 @@ describe("keptAttempts, where a lock can tell an open tab from a closed one", ()
     });
 
     expect(settled).toEqual(["closed"]);
+  });
+
+  it("reads back who began each leftover and when, and forgets one that doesn't say", async () => {
+    leaveBehind("mine");
+    leaveBehind("signed-out-begun", { user: null });
+    leaveBehind("no-user", { user: undefined });
+    leaveBehind("no-start", { startedAt: "yesterday" });
+    const settled: KeyAttempt[] = [];
+
+    await eachLeftover(async (left) => void settled.push(left));
+
+    expect(settled.map((left) => [left.idempotencyKey, left.user, left.startedAt]).sort()).toEqual([
+      ["mine", "user-a", BEGUN],
+      ["signed-out-begun", null, BEGUN],
+    ]);
+    expect(record("no-user")).toBeNull();
+    expect(record("no-start")).toBeNull();
   });
 
   it("leaves alone what this page is still sending", async () => {

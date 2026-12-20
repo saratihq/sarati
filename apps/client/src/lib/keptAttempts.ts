@@ -6,6 +6,8 @@ interface Kept {
   name: string;
   scopes: string[];
   before: string[];
+  user: string | null;
+  startedAt: number;
 }
 
 const held = new Map<string, () => void>();
@@ -32,13 +34,21 @@ function forget(id: string): void {
 function isKept(value: unknown): value is Kept {
   const kept = value as Partial<Kept> | null;
   const strings = (list: unknown) => Array.isArray(list) && list.every((item) => typeof item === "string");
-  return typeof kept?.name === "string" && strings(kept.scopes) && strings(kept.before);
+  const user = kept?.user;
+  return (
+    typeof kept?.name === "string" &&
+    strings(kept.scopes) &&
+    strings(kept.before) &&
+    (user === null || typeof user === "string") &&
+    Number.isFinite(kept.startedAt)
+  );
 }
 
 function read(storage: Storage, id: string): KeyAttempt | null {
   try {
     const kept: unknown = JSON.parse(storage.getItem(PREFIX + id) ?? "null");
-    return isKept(kept) ? { name: kept.name, scopes: kept.scopes, idempotencyKey: id, before: new Set(kept.before) } : null;
+    if (!isKept(kept)) return null;
+    return { name: kept.name, scopes: kept.scopes, idempotencyKey: id, before: new Set(kept.before), user: kept.user, startedAt: kept.startedAt };
   } catch {
     return null;
   }
@@ -59,7 +69,7 @@ export async function keepAttempt(attempt: KeyAttempt): Promise<void> {
       });
     });
   }
-  const kept: Kept = { name: attempt.name, scopes: [...attempt.scopes], before: [...attempt.before] };
+  const kept: Kept = { name: attempt.name, scopes: [...attempt.scopes], before: [...attempt.before], user: attempt.user, startedAt: attempt.startedAt };
   try {
     store()?.setItem(PREFIX + id, JSON.stringify(kept));
   } catch {

@@ -125,6 +125,19 @@ describe("Connect an agent: before the key", () => {
     expect(idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
   });
 
+  it("names each choice by its title alone, describes it once, and ties the tool count to the choice it counts for", async () => {
+    const user = setup();
+    const dialog = await open(user);
+    await within(dialog).findByText("1 in your personal workspace qualifies today.");
+
+    const build = within(dialog).getByRole("radio", { name: "Build with an agent" });
+    const invoke = within(dialog).getByRole("radio", { name: "Only call my workflow tools" });
+    expect(build).toHaveAccessibleDescription("Read, create and edit workflows, and test them with dry runs. Reads in a dry run are real.");
+    expect(invoke).toHaveAccessibleDescription(
+      "Workflows you publish that start with the “Called by another workflow” trigger and have a description become its tools. Each call runs the live workflow for real. It can’t read or edit anything. 1 in your personal workspace qualifies today.",
+    );
+  });
+
   it("counts the workflow tools an invoke key gets, leaving out names two workflows share", async () => {
     const user = setup();
     const dialog = await open(user);
@@ -617,7 +630,13 @@ describe("Connect an agent: leaving while the key is being made", () => {
     await waitFor(() => expect(createApiKey).toHaveBeenCalled());
     const [kept] = keptAttempts();
     expect(kept).toBe(`sarati:key-attempt:${createApiKey.mock.calls[0][2]}`);
-    expect(JSON.parse(window.sessionStorage.getItem(kept)!)).toEqual({ name: createApiKey.mock.calls[0][0], scopes: ["workflow:read", "workflow:write", "run:dry"], before: [] });
+    expect(JSON.parse(window.sessionStorage.getItem(kept)!)).toEqual({
+      name: createApiKey.mock.calls[0][0],
+      scopes: ["workflow:read", "workflow:write", "run:dry"],
+      before: [],
+      user: null,
+      startedAt: expect.any(Number),
+    });
     expect(tabHeld()).toBe(true);
 
     await act(async () => answer.resolve(ISSUED));

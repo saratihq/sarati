@@ -36,15 +36,15 @@ export function useKeyAttempt() {
   const [sending, setSending] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const open = useRef<KeyAttempt | null>(null);
-  const inFlight = useRef(false);
+  const inFlight = useRef<Promise<KeyOutcome | null> | null>(null);
   const gone = useRef(false);
 
   useEffect(() => {
     gone.current = false;
     return () => {
       gone.current = true;
-      // A send still running is settled by that send once it ends.
-      if (open.current && !inFlight.current) void giveUpAttempt(open.current);
+      if (inFlight.current) void settleUnshown(inFlight.current);
+      else if (open.current) void giveUpAttempt(open.current);
     };
   }, []);
 
@@ -59,23 +59,26 @@ export function useKeyAttempt() {
     setPending(attempt);
   };
 
+  const begin = async (nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyOutcome | null> => {
+    const attempt = open.current ?? (await beginAttempt(nameFor, scopes));
+    if (gone.current) {
+      // Left while it began, so it was never sent.
+      dropAttempt(attempt);
+      return null;
+    }
+    return sendAttempt(attempt, nameFor);
+  };
+
   /** Sends the pending attempt, else a new one named by `nameFor`; null when none could begin, or the screen was left. */
   const send = async (nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyOutcome | null> => {
     setSending(true);
-    inFlight.current = true;
     setProblem(null);
+    const run = begin(nameFor, scopes);
+    inFlight.current = run;
     try {
-      const attempt = open.current ?? (await beginAttempt(nameFor, scopes));
-      if (gone.current) {
-        // Left while it began, so it was never sent.
-        dropAttempt(attempt);
-        return null;
-      }
-      const outcome = await sendAttempt(attempt, nameFor);
-      if (gone.current) {
-        void settleUnshown(outcome);
-        return null;
-      }
+      const outcome = await run;
+      // Left mid-send, the send is settled by the unmount.
+      if (gone.current || !outcome) return null;
       hold(outcome.kind === "unanswered" || outcome.kind === "in_progress" ? outcome.attempt : null);
       if (outcome.kind === "issued") dropAttempt(outcome.attempt);
       setProblem(problemOf(outcome));
@@ -84,7 +87,7 @@ export function useKeyAttempt() {
       setProblem({ kind: "refused", message: e instanceof Error ? e.message : "Couldn't reach Sarati. Try again." });
       return null;
     } finally {
-      inFlight.current = false;
+      inFlight.current = null;
       setSending(false);
     }
   };
