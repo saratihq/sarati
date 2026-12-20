@@ -5,7 +5,8 @@ forwards JSON-RPC frames and injects your API key as a bearer token — no tool 
 business logic, so it can never drift from the server it talks to.
 
 Use it with any MCP client that speaks stdio. Clients that speak Streamable HTTP can point at
-`https://your-instance/mcp` directly and skip this package.
+`https://your-instance/mcp` directly, with the API key in an `Authorization: Bearer ork_…` header,
+and skip this package.
 
 ## Configure
 
