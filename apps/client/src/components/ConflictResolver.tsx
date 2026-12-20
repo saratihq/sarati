@@ -94,7 +94,7 @@ function OptionRow({
       role="radio"
       aria-checked={selected}
       onClick={onSelect}
-      className="w-full text-left rounded-xl p-2.5 transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]"
+      className="w-full text-left rounded-xl p-2.5 transition-colors cursor-pointer"
       style={{
         background: selected ? "var(--orchestr-accent-tint)" : "transparent",
         border: `1px solid ${selected ? "var(--orchestr-line-strong)" : "var(--orchestr-line)"}`,
@@ -419,7 +419,7 @@ export default function ConflictResolver({
             onClick={onCancel}
             disabled={submitting}
             aria-label="Cancel merge"
-            className="shrink-0 rounded-lg p-1 cursor-pointer bg-transparent border-none hover:bg-[var(--orchestr-accent-tint)] disabled:opacity-40 outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-accent-tint-strong)]"
+            className="shrink-0 rounded-lg p-1 cursor-pointer bg-transparent border-none hover:bg-[var(--orchestr-accent-tint)] disabled:opacity-40"
             style={{ color: "var(--orchestr-ink-muted)" }}
           >
             <X size={16} />

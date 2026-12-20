@@ -7,7 +7,7 @@ export function RetryLink({ retrying, onRetry, className }: { retrying: boolean;
       type="button"
       aria-disabled={retrying || undefined}
       onClick={() => !retrying && onRetry()}
-      className={`bg-transparent border-none p-0 cursor-pointer underline aria-disabled:no-underline aria-disabled:cursor-wait rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-ai)] ${className}`}
+      className={`bg-transparent border-none p-0 cursor-pointer underline aria-disabled:no-underline aria-disabled:cursor-wait rounded ${className}`}
       style={{ color: "var(--orchestr-ink)" }}
     >
       {retrying ? "Retrying…" : "Retry"}

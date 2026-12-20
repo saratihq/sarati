@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as api from "@/api/client";
 import OrganizationSettingsPage from "@/components/OrganizationSettingsPage";
 import { PrimaryActionScope } from "@/components/ui/primary-action";
@@ -551,7 +551,7 @@ describe("OrganizationSettingsPage: Enter held on an action that asks first", ()
     return user;
   }
 
-  it("opens Leave's confirm but never leaves until Enter is pressed again", async () => {
+  it("opens Leave's confirm but never leaves until its Leave is pressed", async () => {
     listOrgs.mockResolvedValue({ orgs: [P, { ...A, role: "member" }] });
     vi.mocked(api.removeOrgMember).mockResolvedValue();
     openPage();
@@ -559,10 +559,12 @@ describe("OrganizationSettingsPage: Enter held on an action that asks first", ()
     const leave = within(await screen.findByRole("region", { name: "Danger zone" })).getByRole("button", { name: "Leave" });
     await waitFor(() => expect(leave).not.toHaveAttribute("aria-disabled"));
     const user = await holdEnterOn(leave);
-    const confirm = within(screen.getByRole("dialog", { name: "Leave organization?" })).getByRole("button", { name: "Leave" });
+    const dialog = screen.getByRole("dialog", { name: "Leave organization?" });
     expect(api.removeOrgMember).not.toHaveBeenCalled();
-    expect(confirm).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
 
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: "Leave" })).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(assign).toHaveBeenCalledWith("/"));
     expect(api.removeOrgMember).toHaveBeenCalledTimes(1);
@@ -571,16 +573,18 @@ describe("OrganizationSettingsPage: Enter held on an action that asks first", ()
   it.each([
     ["Make ada@acme.test the owner", "Transfer ownership?", "Transfer ownership", () => vi.mocked(api.transferOrgOwnership).mockResolvedValue(A)],
     ["Remove ada@acme.test", "Remove member?", "Remove", () => vi.mocked(api.removeOrgMember).mockResolvedValue()],
-  ])("opens the confirm of %s but never sends it until Enter is pressed again", async (opener, title, confirmLabel, sent) => {
+  ])("opens the confirm of %s but never sends it until its confirm is pressed", async (opener, title, confirmLabel, sent) => {
     listOrgMembers.mockResolvedValue({ members: [OWNER_ME, ADA] });
     const send = sent();
     openPage();
 
     const user = await holdEnterOn(await screen.findByRole("button", { name: opener }));
-    const confirm = within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: confirmLabel });
+    const dialog = screen.getByRole("dialog", { name: title });
     expect(send).not.toHaveBeenCalled();
-    expect(confirm).toHaveFocus();
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
 
+    await user.tab();
+    expect(within(dialog).getByRole("button", { name: confirmLabel })).toHaveFocus();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(send).toHaveBeenCalledWith("org-a", ADA.user_id));
     expect(send).toHaveBeenCalledTimes(1);
@@ -595,6 +599,7 @@ describe("OrganizationSettingsPage: Enter held on an action that asks first", ()
     const remove = await screen.findByRole("button", { name: "Remove ada@acme.test" });
     remove.focus();
     await user.keyboard("{Enter}");
+    await user.tab();
     expect(within(screen.getByRole("dialog", { name: "Remove member?" })).getByRole("button", { name: "Remove" })).toHaveFocus();
     await user.keyboard("{Enter>}");
     holdEnter(6);
@@ -714,6 +719,7 @@ describe("OrganizationSettingsPage: removing from the keyboard", () => {
     const user = userEvent.setup();
     opener.focus();
     await user.keyboard("{Enter}");
+    await user.tab();
     expect(within(screen.getByRole("dialog", { name: title })).getByRole("button", { name: confirmLabel })).toHaveFocus();
     await user.keyboard("{Enter}");
   }
@@ -924,6 +930,22 @@ describe("OrganizationSettingsPage: inviting someone", () => {
 
     await user.tab();
     expect(within(screen.getByTestId("invite-link")).getByRole("button", { name: "Copy" })).toHaveFocus();
+  });
+
+  it("copies the invite's link from its card, sending no invite for an address typed since", async () => {
+    vi.mocked(api.createOrgInvite).mockResolvedValueOnce(invite(false));
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    onTestFinished(() => void Reflect.deleteProperty(navigator, "clipboard"));
+
+    const card = await sendTo("pat@acme.test", "Create invite");
+    writeText.mockClear();
+    await userEvent.type(screen.getByRole("textbox", { name: "Invite by email" }), "quinn@acme.test");
+    await userEvent.click(within(card).getByRole("button", { name: "Copy" }));
+
+    expect(writeText.mock.calls).toEqual([[`${window.location.origin}/join/tok123`]]);
+    expect(api.createOrgInvite).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("textbox", { name: "Invite by email" })).toHaveValue("quinn@acme.test");
   });
 
   it("lists the invites still waiting, under Pending invites", async () => {

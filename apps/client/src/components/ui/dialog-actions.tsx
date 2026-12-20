@@ -16,6 +16,7 @@ export interface DialogAlt {
 /** THE dialog button row: an optional third way out on the left, cancel, then the one primary — brand blue, or solid danger when `destructive`; `busy` holds every button, keeping focus where it is, and marks only the one running busy. */
 export function DialogActions({
   confirmRef,
+  cancelRef,
   confirmLabel,
   confirmIcon,
   confirmTitle,
@@ -29,6 +30,7 @@ export function DialogActions({
   className,
 }: {
   confirmRef?: Ref<HTMLButtonElement>;
+  cancelRef?: Ref<HTMLButtonElement>;
   confirmLabel: ReactNode;
   /** A mark shown before the confirm label. */
   confirmIcon?: ReactNode;
@@ -62,7 +64,7 @@ export function DialogActions({
         </Button>
       )}
       {cancelLabel !== null && (
-        <Button type="button" variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
+        <Button ref={cancelRef} type="button" variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
           {cancelLabel}
         </Button>
       )}

@@ -106,7 +106,7 @@ export default function NodeCatalogPanel({
           />
         </div>
       </div>
-      <RetryRegion error={error} onRetry={load} className="flex-1 overflow-y-auto px-2 pb-2 min-h-0">
+      <RetryRegion error={error} onRetry={load} className="flex-1 overflow-y-auto px-2 pt-1 pb-2 min-h-0">
         {entries === null ? (
           <div className="flex justify-center py-8">
             <SaratiLoader size={24} />

@@ -51,3 +51,13 @@ describe("NodeCatalogPanel: a catalog that failed to load", () => {
     expect(step).toHaveFocus();
   });
 });
+
+describe("NodeCatalogPanel: its steps", () => {
+  it("leaves room above the first for its focus ring, which the list's top edge would otherwise cut", async () => {
+    listNodeTypes.mockResolvedValue({ node_types: [SLACK] });
+    render(<NodeCatalogPanel onAdd={vi.fn()} onClose={vi.fn()} />);
+
+    const step = await screen.findByRole("button", { name: /Send a Slack message/ });
+    expect(step.parentElement?.className).toMatch(/(^| )pt-1( |$)/);
+  });
+});

@@ -236,7 +236,7 @@ function KeyRow({ copy, row, canManage, open, anotherOpen, onOpen, onClose, onSa
             href={copy.href}
             target="_blank"
             rel="noreferrer noopener"
-            className="inline-flex items-center gap-1 text-[11px] no-underline hover:underline ml-auto rounded outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-ai)]"
+            className="inline-flex items-center gap-1 text-[11px] no-underline hover:underline ml-auto rounded"
             style={{ color: "var(--orchestr-ink-muted)" }}
           >
             {copy.where}

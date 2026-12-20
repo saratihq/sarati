@@ -277,11 +277,9 @@ export default function ComposerBar({
       )}
       {/* The compose box: a stacked field in panel mode, a single inline row in the editor's bar. */}
       <form
-        className={
-          panel
-            ? "flex flex-col gap-1 rounded-xl px-3 pt-2 pb-1.5"
-            : "flex items-center gap-2"
-        }
+        className={`${
+          panel ? "flex flex-col gap-1 rounded-xl px-3 pt-2 pb-1.5" : "flex items-center gap-2 rounded-lg"
+        } has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2 has-[input:focus-visible]:outline-[color:var(--orchestr-focus)]`}
         style={
           panel
             ? // Fill, not a border: the panel card is already bordered.
@@ -322,7 +320,7 @@ export default function ComposerBar({
               placeholder="Describe a workflow to build…"
               disabled={streaming}
               className="w-full bg-transparent outline-none text-[13px] px-1 disabled:opacity-60"
-              // Inline outline:none is required to beat the unlayered global `:focus-visible` ring.
+              // The box rings instead; inline outline:none is required to beat the unlayered global `:focus-visible` ring.
               style={{ color: "var(--orchestr-ink)", outline: "none" }}
               aria-label="Composer message"
             />

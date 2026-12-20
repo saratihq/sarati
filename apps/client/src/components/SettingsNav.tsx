@@ -18,13 +18,12 @@ const ACCOUNT: Array<{ href: string; label: string; Icon: LucideIcon }> = [
 ];
 
 const ITEM =
-  "flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] font-medium no-underline bg-transparent border-none cursor-pointer text-left min-w-0 shrink-0 max-md:max-w-[60vw] md:shrink scroll-m-1 " +
+  "flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] font-medium no-underline bg-transparent border-none cursor-pointer text-left min-w-0 shrink-0 max-md:max-w-[60vw] md:shrink " +
   "text-[var(--orchestr-ink-muted)] hover:bg-[var(--orchestr-accent-tint)] hover:text-[var(--orchestr-ink)] " +
-  "aria-[current=page]:bg-[var(--orchestr-accent-tint)] aria-[current=page]:text-[var(--orchestr-ink)] " +
-  "outline-none focus-visible:ring-2 focus-visible:ring-[var(--orchestr-ai)]";
+  "aria-[current=page]:bg-[var(--orchestr-accent-tint)] aria-[current=page]:text-[var(--orchestr-ink)]";
 
 const GROUP =
-  "flex flex-row md:flex-col gap-1 md:gap-0.5 shrink-0 md:shrink scroll-m-1 [&+&]:ml-2 [&+&]:pl-2 [&+&]:border-l [&+&]:border-[var(--orchestr-line)] md:[&+&]:m-0 md:[&+&]:p-0 md:[&+&]:border-l-0";
+  "flex flex-row md:flex-col gap-1 md:gap-0.5 shrink-0 md:shrink [&+&]:ml-2 [&+&]:pl-2 [&+&]:border-l [&+&]:border-[var(--orchestr-line)] md:[&+&]:m-0 md:[&+&]:p-0 md:[&+&]:border-l-0";
 
 const GROUP_LABEL =
   "max-md:sr-only text-[11px] font-semibold uppercase tracking-wider px-2.5 m-0 mb-1.5";
