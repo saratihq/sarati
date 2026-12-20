@@ -13,14 +13,16 @@ agent can be talked past.
 
 Clients that speak Streamable HTTP point straight at the endpoint, with an
 [API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. No other header carries
-it, and a request without it is refused with `401`. In Claude Code:
+it, and a request without it is refused with `401`. `http://localhost:8080` is a default install's
+address; use your instance's [`SARATI_URL`](/operate/configuration/). In Claude Code:
 
 ```bash
 claude mcp add --transport http --scope user sarati http://localhost:8080/mcp --header "Authorization: Bearer ork_…"
 ```
 
 `--scope user` loads it in every project, not just the one you ran it in. `--header` goes after the
-URL, because it takes every value that follows it. A JSON config takes the same URL and header:
+URL: it takes every value up to the next option, so before the name it would take the name too. A
+JSON config takes the same URL and header:
 
 ```json
 {
@@ -53,9 +55,6 @@ carries no tool definitions of its own, so it cannot drift from the server:
 ```
 
 Both variables are required. `SARATI_BASE_URL` may include `/mcp` or omit it.
-
-`http://localhost:8080` is a default install's address; use your instance's
-[`SARATI_URL`](/operate/configuration/).
 
 ## The key decides the tool list
 
