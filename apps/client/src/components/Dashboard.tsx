@@ -11,6 +11,7 @@ import WorkflowCard from "@/components/WorkflowCard";
 import TemplatesSection from "@/components/TemplatesSection";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
+import { ChipGroup, type Chip } from "@/components/ui/chip-group";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { composerDisabledHint, useComposerAvailable } from "@/lib/useComposerAvailable";
 
@@ -173,10 +174,10 @@ export default function Dashboard() {
     return list;
   }, [workflows, filter, query]);
 
-  const filterChips: { key: Filter; label: string }[] = [
-    { key: "all", label: "All" },
-    { key: "active", label: "Active" },
-    { key: "paused", label: "Paused" },
+  const filterChips: Chip<Filter>[] = [
+    { value: "all", label: "All" },
+    { value: "active", label: "Active" },
+    { value: "paused", label: "Paused" },
   ];
 
   return (
@@ -371,33 +372,13 @@ export default function Dashboard() {
                 }}
               />
             </div>
-            <div
-              className="flex items-center gap-0.5 p-0.5 rounded-[10px]"
-              style={{
-                background: "var(--orchestr-surface-card)",
-                border: "1px solid var(--orchestr-line)",
-              }}
-            >
-              {filterChips.map((chip) => (
-                <button
-                  key={chip.key}
-                  onClick={() => setFilter(chip.key)}
-                  className="px-3 h-7 rounded-lg text-xs font-medium cursor-pointer border-none transition-colors"
-                  style={{
-                    background:
-                      filter === chip.key
-                        ? "var(--orchestr-accent-tint-strong)"
-                        : "transparent",
-                    color:
-                      filter === chip.key
-                        ? "var(--orchestr-ink)"
-                        : "var(--orchestr-ink-muted)",
-                  }}
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </div>
+            <ChipGroup
+              kind="filter"
+              label="Show workflows"
+              chips={filterChips}
+              value={filter}
+              onChange={setFilter}
+            />
           </div>
 
           {/* Grid */}

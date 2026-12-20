@@ -257,6 +257,29 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
     await client.close();
   });
 
+  it('the callable list marks the names two live workflows share, and its unshared names are exactly the invoke key’s tools', async () => {
+    const listed = await http()
+      .get('/api/workflows/callable')
+      .set('Authorization', `Bearer ${readKey}`)
+      .expect(200);
+    const workflows = listed.body.workflows as Array<{ name: string; name_shared: boolean }>;
+    expect(workflows.filter((w) => w.name === 'daily_digest').map((w) => w.name_shared)).toEqual([
+      true,
+      true,
+    ]);
+    expect(workflows.find((w) => w.name === 'greet_person')?.name_shared).toBe(false);
+
+    const client = await connect(invokeKey);
+    const { tools } = await client.listTools();
+    expect(tools.map((t) => t.name).sort()).toEqual(
+      workflows
+        .filter((w) => !w.name_shared)
+        .map((w) => w.name)
+        .sort(),
+    );
+    await client.close();
+  });
+
   it('a published tool whose name the SDK refuses is left out on its own, and the surface stays up', async () => {
     await publish(toolDoc('proto ', 'Constructor'));
 

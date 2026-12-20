@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { DropdownMenu } from "radix-ui";
-import { Check } from "lucide-react";
+import { Check, ExternalLink } from "lucide-react";
 
 const ITEM =
   "w-full flex items-center gap-2 px-3 py-2 text-xs cursor-pointer select-none text-[var(--orchestr-ink-muted)] data-[highlighted]:bg-[var(--orchestr-accent-tint-strong)] data-[highlighted]:text-[var(--orchestr-ink)] data-[disabled]:opacity-50 data-[disabled]:cursor-not-allowed";
@@ -64,6 +64,7 @@ export function Menu({
         <DropdownMenu.Content
           align="end"
           sideOffset={8}
+          collisionPadding={8}
           onPointerMove={(e) => (e.currentTarget.dataset.menuPointer = "")}
           onKeyDownCapture={(e) => {
             delete e.currentTarget.dataset.menuPointer;
@@ -106,6 +107,24 @@ export function MenuItem({
   return (
     <DropdownMenu.Item data-menu-item className={ITEM} onSelect={() => (opensDialog ? openAfterClose(onSelect) : onSelect())}>
       {children}
+    </DropdownMenu.Item>
+  );
+}
+
+/** A choice in a {@link Menu} that opens `href` in a new tab, named by `label` alone, which is what typing matches. */
+export function MenuLink({ href, label, icon }: { href: string; label: string; icon: ReactNode }) {
+  return (
+    <DropdownMenu.Item asChild data-menu-item data-label={label} className={`${ITEM} no-underline`}>
+      <a href={href} target="_blank" rel="noreferrer noopener">
+        <span aria-hidden className="flex shrink-0">
+          {icon}
+        </span>
+        <span className="flex-1">
+          {label}
+          <span className="sr-only"> (opens in a new tab)</span>
+        </span>
+        <ExternalLink size={11} aria-hidden className="shrink-0 opacity-70" />
+      </a>
     </DropdownMenu.Item>
   );
 }

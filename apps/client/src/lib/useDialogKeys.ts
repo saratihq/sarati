@@ -8,7 +8,7 @@ function wrapTarget(dialog: HTMLElement, back: boolean): HTMLElement | null {
   const active = document.activeElement;
   // A modal opened over this one keeps its own Tab.
   if (active && !dialog.contains(active) && active.closest('[aria-modal="true"]')) return null;
-  const focusables = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(":disabled"));
+  const focusables = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((el) => !el.matches(":disabled") && !el.closest("[inert]"));
   if (focusables.length === 0) return null;
   const first = focusables[0];
   const last = focusables[focusables.length - 1];

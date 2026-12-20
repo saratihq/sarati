@@ -4,17 +4,19 @@ import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { LogOut, Settings, ChevronDown } from "lucide-react";
-import * as api from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
+import { signOut } from "@/lib/signOut";
 import { toast } from "@/lib/toast";
 import { OrgMenuSection, CreateOrgModal } from "@/components/OrgSwitcher";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { SaratiLockup } from "@/components/SaratiLogo";
 import Dashboard from "@/components/Dashboard";
 import ApprovalsNavButton from "@/components/ApprovalsNavButton";
+import ConnectAgentButton from "@/components/ConnectAgentButton";
+import { GitHubStarLink, HelpMenu } from "@/components/HeaderLinks";
 
 interface LayoutProps {
   children?: React.ReactNode;
@@ -44,7 +46,7 @@ export default function Layout({ children }: LayoutProps) {
 
   const handleLogout = async () => {
     try {
-      await api.signOut();
+      await signOut();
       clearProfile();
     } catch (e) {
       toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);
@@ -64,7 +66,7 @@ export default function Layout({ children }: LayoutProps) {
     >
       {/* Header */}
       <header
-        className="relative py-3.5 px-8 flex items-center justify-between sticky top-0 z-[100]"
+        className="relative py-3.5 px-4 sm:px-8 flex items-center justify-between sticky top-0 z-[100]"
         style={{
           borderBottom: "1px solid var(--orchestr-line)",
           background: "var(--orchestr-surface-overlay)",
@@ -80,8 +82,10 @@ export default function Layout({ children }: LayoutProps) {
             <SaratiLockup size={26} wordSize={17} gap={9} />
           </button>
         </div>
-        {/* Phase rail lives in the header — no dedicated stepper band */}
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 min-[430px]:gap-3">
+          <ConnectAgentButton />
+          <GitHubStarLink />
+          <HelpMenu />
           {/* Approvals inbox — runs waiting on a human, org-wide */}
           <ApprovalsNavButton />
           <Menu

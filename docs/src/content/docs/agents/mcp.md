@@ -11,6 +11,10 @@ agent can be talked past.
 
 ## Connect
 
+In the app, **Connect an agent** in the header does this for you: it shows your instance's address,
+makes a key for building or for calling your workflow tools, and puts it into a ready setup for
+Claude Code, Cursor or another client. The key is shown once, there.
+
 Clients that speak Streamable HTTP point straight at the endpoint, with an
 [API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. No other header carries
 it, and a request without it is refused with `401`. `http://localhost:8080` is a default install's

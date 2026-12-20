@@ -10,6 +10,7 @@ import { ROW_PADDING, SettingsList, SettingsSection, SettingsSkeleton } from "@/
 import { describeDevice, isMobileDevice } from "@/lib/device";
 import { formatDate, timeAgo } from "@/lib/format";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
+import { signOut } from "@/lib/signOut";
 import { issuerTitle } from "@/lib/signInProviders";
 import { useSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
@@ -138,7 +139,7 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
   const signOutHere = async (here: api.DeviceSession) => {
     setBusy(here.id);
     try {
-      await api.signOut();
+      await signOut();
     } catch (e) {
       toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);
       setBusy(null);

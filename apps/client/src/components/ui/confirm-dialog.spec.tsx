@@ -447,7 +447,7 @@ function HoldsItselfOff() {
 }
 
 const focusAfterHoldOff = {
-  "drops to the page": () => expect(document.body).toHaveFocus(),
+  "drops to the page": () => act(() => (document.activeElement as HTMLElement).blur()),
   "lands on a control behind it, later in the page": () => act(() => screen.getByRole("button", { name: "Also behind" }).focus()),
   "lands on a control behind it, earlier in the page": () => act(() => screen.getByRole("button", { name: "Behind" }).focus()),
 };
@@ -470,6 +470,17 @@ describe("ConfirmDialog: Tab stays inside once its own confirm holds itself off"
     await user.tab({ shift: key === "Shift+Tab" });
     expect(screen.getByRole("dialog", { name: "Go ahead?" })).toContainElement(document.activeElement as HTMLElement);
     expect(document.activeElement).toHaveAccessibleName(landsOn);
+  });
+
+  it("takes focus itself as its confirm holds itself off with focus on it, so the keyboard never drops to the page", async () => {
+    const user = userEvent.setup();
+    render(<HoldsItselfOff />);
+    await user.tab();
+    await user.tab();
+    await user.keyboard("{Enter}");
+
+    expect(screen.getByRole("button", { name: "Going..." })).toBeDisabled();
+    expect(screen.getByRole("dialog", { name: "Go ahead?" })).toHaveFocus();
   });
 
   it("leaves Tab to a modal opened over it", async () => {

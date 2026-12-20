@@ -296,6 +296,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email_vouched' AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_users_vouched_email')",
   },
+  {
+    migration: '064_api_key_idempotency.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='api_keys' AND column_name='idempotency_key_hash' AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='uq_api_keys_user_idempotency_key')",
+  },
 ];
 
 /**

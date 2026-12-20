@@ -22,7 +22,7 @@ vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
   beginProviderFlow: vi.fn(),
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }), usePathname: () => "/settings" }));
 vi.mock("@/lib/keepInView", () => ({ keepInView: vi.fn(() => vi.fn()) }));
 
 const previewAccountDeletion = vi.mocked(api.previewAccountDeletion);

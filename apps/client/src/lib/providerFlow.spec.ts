@@ -134,6 +134,14 @@ describe("beginProviderFlow", () => {
     expect(navigatedTo).toEqual(["https://idp.example/authorize?x=3"]);
   });
 
+  it("remembers the way back of a flow confirming it's you begun outside Settings, and none for a sign-in", async () => {
+    await beginProviderFlow("oidc", { purpose: "reverify", returnTo: "/?connect-agent=1", back: { to: "/?connect-agent-back=1", label: "Back to Connect an agent" } });
+    expect(takePending()).toMatchObject({ return_to: "/?connect-agent=1", back_to: "/?connect-agent-back=1", back_label: "Back to Connect an agent" });
+
+    await beginProviderFlow("oidc", { purpose: "reverify", returnTo: "/settings" });
+    expect(takePending()).not.toHaveProperty("back_to");
+  });
+
   it("leaves nothing pending and stays put when the service refuses to start", async () => {
     startSignIn.mockRejectedValue(new api.ApiError("down", 502, "oidc_unavailable"));
     await expect(beginProviderFlow("oidc", { purpose: "sign_in", returnTo: "/" })).rejects.toThrow("down");

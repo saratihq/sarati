@@ -22,3 +22,17 @@ describe("DialogActions inside a form", () => {
     expect([onCancel, alt, onConfirm].map((f) => f.mock.calls.length)).toEqual([1, 1, 1]);
   });
 });
+
+describe("DialogActions on a narrow screen", () => {
+  it("wraps, keeping cancel and the primary together on the right, so the third way out takes its own line", () => {
+    render(<DialogActions confirmLabel="Copy and close" cancelLabel="Go back" onConfirm={vi.fn()} onCancel={vi.fn()} alt={{ label: "Close anyway", onClick: vi.fn() }} />);
+    const alt = screen.getByRole("button", { name: "Close anyway" });
+    const pair = screen.getByRole("button", { name: "Go back" }).parentElement!;
+
+    expect(screen.getByRole("button", { name: "Copy and close" }).parentElement).toBe(pair);
+    expect(alt.parentElement).toBe(pair.parentElement);
+    expect(pair.parentElement).toHaveClass("flex-wrap");
+    expect(pair).toHaveClass("flex-wrap", "ml-auto");
+    expect(alt).toHaveClass("mr-auto");
+  });
+});

@@ -112,7 +112,8 @@ CREATE TABLE public.api_keys (
     last_used_at timestamp with time zone,
     expires_at timestamp with time zone,
     revoked_at timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    idempotency_key_hash character varying(64)
 );
 
 
@@ -1322,6 +1323,13 @@ CREATE INDEX ix_workflows_org_id ON public.workflows USING btree (org_id);
 --
 
 CREATE UNIQUE INDEX uq_api_keys_key_hash ON public.api_keys USING btree (key_hash);
+
+
+--
+-- Name: uq_api_keys_user_idempotency_key; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE UNIQUE INDEX uq_api_keys_user_idempotency_key ON public.api_keys USING btree (user_id, idempotency_key_hash) WHERE (idempotency_key_hash IS NOT NULL);
 
 
 --

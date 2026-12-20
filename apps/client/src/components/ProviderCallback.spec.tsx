@@ -210,6 +210,62 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
   });
 });
 
+describe("ProviderCallback: confirming it's you for something outside Settings", () => {
+  const BACK = { back_to: "/workflows/w1?connect-agent-back=1", back_label: "Back to Connect an agent" };
+  const away = (over: Partial<flow.PendingFlow> = {}) =>
+    signIn({ purpose: "reverify", return_to: "/workflows/w1?connect-agent=1", ...BACK, ...over });
+
+  it("goes back to what was waiting, never saying to carry on in Settings", async () => {
+    arrive("?code=c-1&state=st-1", away());
+    render(<ProviderCallback provider="oidc" />);
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1?connect-agent=1"));
+    expect(toast.success).toHaveBeenCalledWith("Confirmed it's you", undefined);
+  });
+
+  it("still says to carry on in Settings for one begun there", async () => {
+    arrive("?code=c-1&state=st-1", signIn({ purpose: "reverify", return_to: "/settings/keys?create=1" }));
+    render(<ProviderCallback provider="oidc" />);
+
+    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/settings/keys?create=1"));
+    expect(toast.success).toHaveBeenCalledWith("Confirmed it's you", "You can carry on in Settings.");
+  });
+
+  it("sends a failed confirmation back where it began, by its own name", async () => {
+    completeReverify.mockRejectedValue(new api.ApiError("refused", 403, "oidc_identity_mismatch"));
+    arrive("?code=c-1&state=st-1", away());
+    render(<ProviderCallback provider="oidc" />);
+
+    expect(await screen.findByRole("heading", { name: "Couldn't confirm it's you" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Back to Connect an agent" }));
+    expect(router.replace).toHaveBeenCalledWith("/workflows/w1?connect-agent-back=1");
+  });
+
+  it("goes back to this Sarati only, whatever the way back says", async () => {
+    completeReverify.mockRejectedValue(new api.ApiError("refused", 403, "oidc_identity_mismatch"));
+    arrive("?code=c-1&state=st-1", away({ back_to: "https://elsewhere.example/phish" }));
+    render(<ProviderCallback provider="oidc" />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Back to Connect an agent" }));
+    expect(router.replace).toHaveBeenCalledWith("/");
+  });
+
+  it("says one the service was still answering was interrupted, and goes back where it began", async () => {
+    CALLBACK = "/auth/github/callback";
+    completeReverify.mockReturnValue(new Promise<never>(() => {}));
+    arrive("?code=c-1&state=st-1", away({ provider: "github" }));
+    render(<ProviderCallback provider="github" />);
+
+    reload();
+    render(<ProviderCallback provider="github" />);
+    expect(await screen.findByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("The page reloaded before Sarati answered. Go back and try again.");
+    await userEvent.click(screen.getByRole("button", { name: "Back to Connect an agent" }));
+    expect(router.replace).toHaveBeenCalledWith("/workflows/w1?connect-agent-back=1");
+    expect(completeReverify).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ProviderCallback: a flow this tab did not start", () => {
   it.each([
     ["nothing remembered", undefined],
