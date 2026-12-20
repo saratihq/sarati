@@ -603,7 +603,7 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
-  /** Constitution #30: a password is judged only by `SignInFailures.check`, which counts it against its address first, so no door guesses past the pause. */
+  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkAccount` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()
       .filter((f) => callsTo(f.text, 'verifyPassword') > 0)
