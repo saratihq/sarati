@@ -680,6 +680,50 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect((await login(account.email, prover.password)).body.user?.id).toBe(prover.id);
     }, 30_000);
 
+    it('opens nothing for a password sign-in whose account moved off the address it was typed at while it was judged, and leaves the account that confirmed that address next its pause', async () => {
+      const ada = await person('settle-moved');
+      const prover = await person('settle-moved-prover');
+      const held = holdJudging(ada.password);
+      try {
+        const answered = login(ada.email, ada.password).then((res) => ({
+          status: res.status,
+          code: res.body.code as unknown,
+        }));
+        await reached(held.arrived, 'the sign-in');
+        await changeTo(ada, unique('settle-moved-new'));
+        await changeTo(prover, ada.email);
+        expect(await tenWrongAt(ada.email)).toEqual(Array(10).fill(401));
+        held.release();
+        expect(await answered).toEqual({ status: 401, code: 'invalid_credentials' });
+      } finally {
+        held.restore();
+      }
+      expect((await login(ada.email, prover.password)).body.code).toBe('invalid_credentials');
+    }, 30_000);
+
+    it('reads whether a password sign-in still stands only once it holds the admission lock, so a confirmation of the address that commits while it waits for that lock leaves it refused and the account that confirmed the address its pause', async () => {
+      const account = await vouched('settle-order');
+      const prover = await person('settle-order-prover');
+      const pending = await changeCode(prover.session, account.email);
+      const confirming = probes.holdQuery(/pg_advisory_xact_lock\(\$1, 0\)/, 'after');
+      try {
+        const confirmed = verifyChange(prover.session, pending.id, pending.code).then((res) => res.status);
+        await reached(confirming.arrived, 'the confirmation holding the admission lock');
+        const signedIn = login(account.email, account.password).then((res) => ({
+          status: res.status,
+          code: res.body.code as unknown,
+        }));
+        await waitingIn(db, /pg_advisory_xact_lock_shared\(\$1, 0\)/);
+        expect(await tenWrongAt(account.email)).toEqual(Array(10).fill(401));
+        confirming.release();
+        expect(await confirmed).toBe(200);
+        expect(await signedIn).toEqual({ status: 401, code: 'invalid_credentials' });
+      } finally {
+        confirming.restore();
+      }
+      expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+    }, 30_000);
+
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');
       const other = await sessionFor(db, ada.id, SSO_SECRET_KEY);
