@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bot, Check, CircleAlert, Copy, Eye, EyeOff, ShieldCheck, TriangleAlert, Wrench } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Bot, Check, Copy, Eye, EyeOff, ShieldCheck, TriangleAlert, Wrench } from "lucide-react";
 import * as api from "@/api/client";
+import { KeyProblemAlert } from "@/components/KeyProblemAlert";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { ChipGroup, chipPanelId, chipTabId, type Chip } from "@/components/ui/chip-group";
@@ -12,19 +14,11 @@ import { InlineError } from "@/components/ui/inline-error";
 import { ShownOnceFrame } from "@/components/ui/shown-once";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { copyText, manualCopyOf, type ManualCopy } from "@/lib/clipboard";
-import { abandonAttempt, beginAttempt, sendAttempt, type KeyAttempt, type KeyOutcome } from "@/lib/issueApiKey";
-import {
-  agentKeyName,
-  CHOICE_SCOPES,
-  clientSetup,
-  mcpAddress,
-  saratiBaseUrl,
-  type AgentChoice,
-  type AgentClient,
-} from "@/lib/mcpConnect";
+import { agentKeyName, CHOICE_SCOPES, clientSetup, mcpAddress, type AgentChoice, type AgentClient } from "@/lib/mcpConnect";
 import { resumeHref } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
+import { useKeyAttempt, type KeyProblem } from "@/lib/useKeyAttempt";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 /** The flag a confirm-it's-you round trip comes back with, to make the key it was confirming. */
@@ -79,25 +73,6 @@ const INK = { color: "var(--orchestr-ink)" };
 const LINK = "underline underline-offset-[3px] decoration-[var(--orchestr-line-strong)] text-[var(--orchestr-ink)]";
 
 type Count = { kind: "loading" } | { kind: "failed"; message: string } | { kind: "ready"; n: number };
-
-type Problem =
-  | { kind: "dropped" }
-  | { kind: "in_progress" }
-  | { kind: "lost"; name: string }
-  | { kind: "refused"; message: string };
-
-function problemCopy(problem: Problem): string {
-  switch (problem.kind) {
-    case "dropped":
-      return "The connection dropped, so the key didn’t reach you. Check your connection and try again — if a key was made anyway, it’s revoked first.";
-    case "in_progress":
-      return "Sarati is still making the key. Try again in a moment.";
-    case "lost":
-      return `A key named “${problem.name}” was made but never reached you, and another key has the same name, so neither was revoked. Revoke the one you don’t use in Settings › Keys.`;
-    default:
-      return problem.message;
-  }
-}
 
 interface Issued {
   key: api.IssuedApiKey;
@@ -243,15 +218,6 @@ function CountLine({ count, onRetry }: { count: Count; onRetry: () => Promise<vo
   );
 }
 
-function ProblemRow({ problem }: { problem: Problem }) {
-  return (
-    <div role="alert" className="flex items-start gap-2 py-2 px-3 rounded-lg mt-2.5 text-xs leading-4" style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-ink)" }}>
-      <CircleAlert size={13} aria-hidden className="shrink-0 mt-[1.5px]" style={{ color: "var(--orchestr-danger)" }} />
-      <span>{problemCopy(problem)}</span>
-    </div>
-  );
-}
-
 function Footer({ mode }: { mode: AgentChoice | "existing" }) {
   return (
     <p className="flex items-start gap-2 mt-4 pb-1 text-[11px] leading-4 m-0" style={MUTED}>
@@ -278,7 +244,7 @@ function Footer({ mode }: { mode: AgentChoice | "existing" }) {
       )}
       {mode === "existing" && (
         <span>
-          No agent can merge, promote or publish. What else it can do depends on the key’s scopes.{" "}
+          No MCP tool merges, promotes or publishes, but a key with “Publish, promote and merge” can over the API. What else it can do depends on the key’s scopes.{" "}
           <a className={LINK} href={DOCS_MCP} target="_blank" rel="noreferrer noopener">
             MCP guide
           </a>
@@ -310,9 +276,25 @@ function KeyText({ issued, shown }: { issued: api.IssuedApiKey | null; shown: bo
   );
 }
 
+const FLAG = /(--[a-z]+)/;
+
+function Unbroken({ text }: { text: string }) {
+  return text.split(FLAG).map((part, i) =>
+    i % 2 === 1 ? (
+      <span key={i} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      <Fragment key={i}>{part}</Fragment>
+    ),
+  );
+}
+
 interface SetupProps {
   baseUrl: string;
   issued: api.IssuedApiKey | null;
+  /** A key just made, so the setup sits in the shown-once frame. */
+  shownOnce: boolean;
   client: AgentClient;
   onClient: (client: AgentClient) => void;
   shown: boolean;
@@ -325,61 +307,63 @@ interface SetupProps {
   preRef: React.RefObject<HTMLPreElement | null>;
 }
 
-function ClientSetup({ baseUrl, issued, client, onClient, shown, onShown, copied, failed, onCopy, copyRef, preRef }: SetupProps) {
+function ClientSetup({ baseUrl, issued, shownOnce, client, onClient, shown, onShown, copied, failed, onCopy, copyRef, preRef }: SetupProps) {
   const idBase = useId();
   return (
     <>
       <ChipGroup kind="tabs" label="Client" idBase={idBase} chips={CLIENTS} value={client} onChange={onClient} className="inline-flex mb-2.5" />
-      {CLIENTS.map(({ value }) => {
-        const [before, after] = clientSetup(value, baseUrl, SLOT).split(SLOT);
-        const active = value === client;
-        return (
-          <div key={value} role="tabpanel" id={chipPanelId(idBase, value)} aria-labelledby={chipTabId(idBase, value)} hidden={!active}>
-            <div className="rounded-lg overflow-hidden" style={{ background: "var(--orchestr-surface)", border: "1px solid var(--orchestr-line)" }}>
-              <pre
-                ref={active ? preRef : undefined}
-                tabIndex={-1}
-                className="m-0 px-3 py-2.5 text-[11px] leading-[1.6] font-mono whitespace-pre-wrap [overflow-wrap:anywhere]"
-                style={INK}
-              >
-                {before}
-                <KeyText issued={issued} shown={shown} />
-                {after}
-              </pre>
-              <div className="flex flex-col items-stretch gap-1.5 pt-2 pb-1.5 pr-1.5 pl-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-1.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
-                {active && failed ? (
-                  <p role="alert" className="flex items-start gap-1.5 text-[11px] leading-4 m-0 min-w-0" style={INK}>
-                    <TriangleAlert size={13} aria-hidden className="shrink-0 mt-[1.5px]" style={{ color: "var(--orchestr-warning)" }} />
-                    <span>{manualCopyCopy(failed)}</span>
-                  </p>
-                ) : (
-                  <p className="text-[11px] leading-4 m-0 min-w-0" style={MUTED}>
-                    {hintOf(value, !issued)}
-                  </p>
-                )}
-                <div className="flex justify-end gap-1 shrink-0">
-                  {issued && (
-                    <Button variant="ghost" size="sm" aria-label={shown ? "Hide key" : "Show key"} onClick={() => onShown(!shown)}>
-                      {shown ? <EyeOff size={13} /> : <Eye size={13} />}
-                      {shown ? "Hide" : "Show"}
-                    </Button>
+      <SetupFrame shownOnce={shownOnce}>
+        {CLIENTS.map(({ value }) => {
+          const [before, after] = clientSetup(value, baseUrl, SLOT).split(SLOT);
+          const active = value === client;
+          return (
+            <div key={value} role="tabpanel" id={chipPanelId(idBase, value)} aria-labelledby={chipTabId(idBase, value)} hidden={!active}>
+              <div className="rounded-lg overflow-hidden" style={{ background: "var(--orchestr-surface)", border: "1px solid var(--orchestr-line)" }}>
+                <pre
+                  ref={active ? preRef : undefined}
+                  tabIndex={-1}
+                  className="m-0 px-3 py-2.5 text-[11px] leading-[1.6] font-mono whitespace-pre-wrap [overflow-wrap:anywhere]"
+                  style={INK}
+                >
+                  <Unbroken text={before} />
+                  <KeyText issued={issued} shown={shown} />
+                  <Unbroken text={after} />
+                </pre>
+                <div className="flex flex-col items-stretch gap-1.5 pt-2 pb-1.5 pr-1.5 pl-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-1.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
+                  {active && failed ? (
+                    <p role="alert" className="flex items-start gap-1.5 text-[11px] leading-4 m-0 min-w-0" style={INK}>
+                      <TriangleAlert size={13} aria-hidden className="shrink-0 mt-[1.5px]" style={{ color: "var(--orchestr-warning)" }} />
+                      <span>{manualCopyCopy(failed)}</span>
+                    </p>
+                  ) : (
+                    <p className="text-[11px] leading-4 m-0 min-w-0" style={MUTED}>
+                      {hintOf(value, !issued)}
+                    </p>
                   )}
-                  <Button
-                    ref={active ? copyRef : undefined}
-                    variant="secondary"
-                    size="sm"
-                    aria-label={copied === value ? undefined : `Copy the ${CLIENT_NAME[value]} command`}
-                    onClick={onCopy}
-                  >
-                    {copied === value ? <Check size={13} /> : <Copy size={13} />}
-                    {copied === value ? "Copied" : "Copy"}
-                  </Button>
+                  <div className="flex justify-end gap-1 shrink-0">
+                    {issued && (
+                      <Button variant="ghost" size="sm" aria-label={shown ? "Hide key" : "Show key"} onClick={() => onShown(!shown)}>
+                        {shown ? <EyeOff size={13} /> : <Eye size={13} />}
+                        {shown ? "Hide" : "Show"}
+                      </Button>
+                    )}
+                    <Button
+                      ref={active ? copyRef : undefined}
+                      variant="secondary"
+                      size="sm"
+                      aria-label={copied === value ? undefined : `Copy the ${CLIENT_NAME[value]} command`}
+                      onClick={onCopy}
+                    >
+                      {copied === value ? <Check size={13} /> : <Copy size={13} />}
+                      {copied === value ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        );
-      })}
+          );
+        })}
+      </SetupFrame>
     </>
   );
 }
@@ -472,14 +456,12 @@ export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
 }
 
 function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocusTo }: ConnectAgentDialogProps) {
-  const [baseUrl] = useState(() => saratiBaseUrl());
+  const router = useRouter();
+  const [baseUrl] = useState(() => api.apiOrigin());
   const [choice, setChoice] = useState<AgentChoice>(initialChoice ?? "build");
   const [existing, setExisting] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [abandoning, setAbandoning] = useState(false);
-  const [pending, setPending] = useState<KeyAttempt | null>(null);
-  const [problem, setProblem] = useState<Problem | null>(null);
+  const attempt = useKeyAttempt();
   const [note, setNote] = useState(resumed);
   const [reverifying, setReverifying] = useState(false);
   const [guard, setGuard] = useState(false);
@@ -491,7 +473,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
   const key = issued?.key ?? null;
   const command = (c: AgentClient) => clientSetup(c, baseUrl, key?.key ?? PLACEHOLDER);
   const copying = useCommandCopy(command, client, key);
-  const busy = creating || abandoning;
+  const busy = attempt.busy;
 
   useEffect(() => () => forgetKeptChoice(), []);
 
@@ -508,38 +490,26 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
 
   const nameFor = (taken: ReadonlySet<string>) => agentKeyName(choice, new Date(), taken);
 
-  const settle = (outcome: KeyOutcome) => {
-    setPending(outcome.kind === "unanswered" || outcome.kind === "in_progress" ? outcome.attempt : null);
-    if (outcome.kind === "issued") return setIssued({ key: outcome.key, choice });
-    if (outcome.kind === "unanswered") return setProblem({ kind: "dropped" });
-    if (outcome.kind === "in_progress") return setProblem({ kind: "in_progress" });
-    if (outcome.kind === "lost") return setProblem({ kind: "lost", name: outcome.name });
-    if (outcome.kind === "refused") return setProblem({ kind: "refused", message: outcome.message });
-    keepChoice(choice);
-    setReverifying(true);
-  };
-
   const create = async () => {
-    if (busy) return;
-    setCreating(true);
-    setProblem(null);
+    if (busy || attempt.final) return;
     setNote(false);
-    try {
-      settle(await sendAttempt(pending ?? (await beginAttempt(nameFor, CHOICE_SCOPES[choice])), nameFor));
-    } catch (e) {
-      setProblem({ kind: "refused", message: e instanceof Error ? e.message : "Couldn't reach Sarati. Try again." });
-    } finally {
-      setCreating(false);
+    const outcome = await attempt.send(nameFor, CHOICE_SCOPES[choice]);
+    if (outcome?.kind === "issued") setIssued({ key: outcome.key, choice });
+    if (outcome?.kind === "reauth") {
+      keepChoice(choice);
+      setReverifying(true);
     }
   };
 
-  const cancel = async () => {
-    if (!pending) return onClose();
-    setAbandoning(true);
-    if ((await abandonAttempt(pending)) === "unsettled") {
-      toast.error("A key may have been made", `If “${pending.name}” is in Settings › Keys, revoke it there.`);
-    }
-    onClose();
+  const close = () => void attempt.leave(onClose);
+
+  const toSettings = (e: { preventDefault: () => void }) => {
+    if (!attempt.pending) return;
+    e.preventDefault();
+    void attempt.leave(() => {
+      onClose();
+      router.push(SETTINGS_PAGE.keys);
+    });
   };
 
   const done = () => (key && !copying.copiedKey ? setGuard(true) : onClose());
@@ -551,7 +521,6 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
 
   const switchTo = (to: "existing" | "choose") => {
     moved.current = to;
-    setProblem(null);
     setExisting(to === "existing");
   };
 
@@ -571,13 +540,14 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
         title="Connect an agent"
         lead={{ icon: <Bot size={16} />, tone: "accent" }}
         message="Use Sarati from Claude Code, Cursor or any MCP client. The agent acts as you, in your personal workspace."
-        confirmLabel={stage === "choose" ? (creating ? "Creating…" : pending ? "Try again" : "Create key") : "Done"}
+        confirmLabel={stage === "choose" ? (attempt.sending ? "Creating…" : attempt.pending ? "Try again" : "Create key") : "Done"}
         cancelLabel={stage === "choose" ? "Cancel" : null}
+        confirmDisabled={stage === "choose" && attempt.final}
         busy={busy}
         dismissible={!reverifying && !guard}
         returnFocusTo={returnFocusTo}
-        onConfirm={() => void (stage === "choose" ? create() : stage === "issued" ? done() : onClose())}
-        onCancel={() => void (stage === "choose" ? cancel() : stage === "issued" ? done() : onClose())}
+        onConfirm={() => void (stage === "choose" ? create() : stage === "issued" ? done() : close())}
+        onCancel={() => void (stage === "issued" ? done() : close())}
       >
         <div inert={busy} className={busy ? "opacity-50" : undefined}>
         <div className="flex flex-col gap-5">
@@ -586,13 +556,15 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
             <ChooseStep
               choice={choice}
               onChoose={setChoice}
-              held={busy || pending !== null}
+              held={busy || attempt.pending}
               count={count}
               reload={reload}
               note={note}
-              problem={problem}
+              problem={attempt.problem}
+              hints={!attempt.final}
               setupButton={setupButton}
               onExisting={() => switchTo("existing")}
+              onSettings={toSettings}
             />
           )}
           {issued && <IssuedCard issued={issued} />}
@@ -616,21 +588,20 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           ) : (
             <section>
               <StepHeading n={3}>Add Sarati to your client</StepHeading>
-              <SetupFrame shownOnce={stage === "issued"}>
-                <ClientSetup
-                  baseUrl={baseUrl}
-                  issued={key}
-                  client={client}
-                  onClient={onClient}
-                  shown={copying.shown}
-                  onShown={copying.setShown}
-                  copied={copying.flash}
-                  failed={copying.failed}
-                  onCopy={() => void copying.copy()}
-                  copyRef={copying.copyRef}
-                  preRef={copying.preRef}
-                />
-              </SetupFrame>
+              <ClientSetup
+                baseUrl={baseUrl}
+                issued={key}
+                shownOnce={stage === "issued"}
+                client={client}
+                onClient={onClient}
+                shown={copying.shown}
+                onShown={copying.setShown}
+                copied={copying.flash}
+                failed={copying.failed}
+                onCopy={() => void copying.copy()}
+                copyRef={copying.copyRef}
+                preRef={copying.preRef}
+              />
             </section>
           )}
         </div>
@@ -703,8 +674,10 @@ function ChooseStep({
   reload,
   note,
   problem,
+  hints,
   setupButton,
   onExisting,
+  onSettings,
 }: {
   choice: AgentChoice;
   onChoose: (choice: AgentChoice) => void;
@@ -712,9 +685,12 @@ function ChooseStep({
   count: Count;
   reload: () => Promise<void>;
   note: boolean;
-  problem: Problem | null;
+  problem: KeyProblem | null;
+  /** Offers a key you already have, or one made in Settings. */
+  hints: boolean;
   setupButton: React.RefObject<HTMLButtonElement | null>;
   onExisting: () => void;
+  onSettings: (e: { preventDefault: () => void }) => void;
 }) {
   const heading = useId();
   return (
@@ -743,20 +719,24 @@ function ChooseStep({
           <span>You confirmed it’s you. Press Create key to make it.</span>
         </p>
       )}
-      {problem && <ProblemRow problem={problem} />}
-      <p className="text-[11px] leading-4 mt-2 m-0" style={MUTED}>
-        Already have a key?{" "}
-        <button ref={setupButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={onExisting}>
-          Set up with it
-        </button>
-      </p>
-      <p className="text-[11px] leading-4 mt-0.5 m-0" style={MUTED}>
-        Want a different mix? Make a key in{" "}
-        <Link className={LINK} href={SETTINGS_PAGE.keys}>
-          Settings › Keys
-        </Link>
-        .
-      </p>
+      {problem && <KeyProblemAlert problem={problem} className="mt-2.5" />}
+      {hints && (
+        <>
+          <p className="text-[11px] leading-4 mt-2 m-0" style={MUTED}>
+            Already have a key?{" "}
+            <button ref={setupButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={onExisting}>
+              Set up with it
+            </button>
+          </p>
+          <p className="text-[11px] leading-4 mt-0.5 m-0" style={MUTED}>
+            Want a different mix? Make a key in{" "}
+            <Link className={LINK} href={SETTINGS_PAGE.keys} onNavigate={onSettings}>
+              Settings › Keys
+            </Link>
+            .
+          </p>
+        </>
+      )}
     </section>
   );
 }

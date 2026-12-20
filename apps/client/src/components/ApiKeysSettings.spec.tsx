@@ -20,6 +20,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 
 const listApiKeys = vi.mocked(api.listApiKeys);
 const createApiKey = vi.mocked(api.createApiKey);
+const revokeApiKey = vi.mocked(api.revokeApiKey);
 const reverifyPassword = vi.mocked(api.reverifyPassword);
 
 const GRANTABLE = ["workflow:read", "workflow:deploy", "org:manage"];
@@ -37,6 +38,16 @@ const key = (over: Partial<api.ApiKeySummary> = {}): api.ApiKeySummary => ({
 });
 
 const createButton = () => screen.getByRole("button", { name: /Create key|Creating/ });
+const ISSUED: api.IssuedApiKey = { id: "k9", name: "CI deploy", key: "ork_secret", prefix: "ork_secret", created_at: null };
+const DROPPED = new Error("Can't reach the Sarati server. Check your connection, or try again in a moment.");
+
+/** Fills the form for a read-only key named CI deploy and sends it. */
+async function sendForm() {
+  await openForm();
+  await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
+  await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+  await userEvent.click(createButton());
+}
 
 /** Opens the create form from the section's Create key, once the keys are in. */
 async function openForm() {
@@ -111,7 +122,7 @@ describe("ApiKeysSettings", () => {
     await userEvent.click(screen.getByRole("checkbox", { name: "Publish, promote and merge" }));
     await userEvent.click(createButton());
 
-    expect(createApiKey).toHaveBeenCalledWith("CI deploy", ["workflow:read", "workflow:deploy"]);
+    expect(createApiKey).toHaveBeenCalledWith("CI deploy", ["workflow:read", "workflow:deploy"], expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(await screen.findByText("ork_secret")).toBeInTheDocument();
   });
 
@@ -315,8 +326,8 @@ describe("ApiKeysSettings", () => {
     expect(await screen.findByText("ork_secret")).toBeInTheDocument();
     expect(reverifyPassword).toHaveBeenCalledWith("pw");
     expect(createApiKey.mock.calls).toEqual([
-      ["CI deploy", ["workflow:read"]],
-      ["CI deploy", ["workflow:read"]],
+      ["CI deploy", ["workflow:read"], expect.any(String)],
+      ["CI deploy", ["workflow:read"], expect.any(String)],
     ]);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -345,5 +356,57 @@ describe("ApiKeysSettings", () => {
 
     expect(await screen.findByText("ork_secret")).toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("button", { name: "Create key" })).toHaveAttribute("data-variant", "ai"));
+  });
+
+  it("keeps the same Idempotency-Key for Try again after the connection drops, holding what it asked for", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    render(<ApiKeysSettings />);
+    await sendForm();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("The connection dropped, so the key didn’t reach you.");
+    expect(screen.getByRole("textbox", { name: "Name" })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: "Read workflows" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+  });
+
+  it("revokes, on Cancel, a key the dropped send made anyway", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    revokeApiKey.mockResolvedValue(undefined);
+    render(<ApiKeysSettings />);
+    await sendForm();
+    await screen.findByRole("alert");
+
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Name" })).not.toBeInTheDocument());
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+    expect(revokeApiKey).toHaveBeenCalledWith("k9");
+    expect(screen.queryByText("ork_secret")).not.toBeInTheDocument();
+  });
+
+  it("revokes the key a dropped send made when the page is left", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    revokeApiKey.mockResolvedValue(undefined);
+    const page = render(<ApiKeysSettings />);
+    await sendForm();
+    await screen.findByRole("alert");
+
+    page.unmount();
+    await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k9"));
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+  });
+
+  it("says in the form why a key wasn't made, and forgets it once the form closes", async () => {
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Name is too long.", 400));
+    render(<ApiKeysSettings />);
+    await sendForm();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Name is too long.");
+    expect(createButton()).toHaveAccessibleName("Create key");
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await openForm();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

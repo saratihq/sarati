@@ -1140,11 +1140,12 @@ export async function shapeWebhookSample(json: string): Promise<{ payload: Recor
   return request("/triggers/webhook-sample", { method: "POST", body: json });
 }
 
-/** The API host a sender outside the browser reaches: the configured base, else this page's origin (a same-origin build). */
-export function apiOrigin(): string {
-  if (apiBaseUrl) return apiBaseUrl;
-  if (typeof window !== "undefined") return window.location.origin;
-  return "http://localhost:8001";
+/** The API host a sender outside the browser reaches, with no trailing slash: the configured base, resolved against this page when it is relative (a same-origin or path-mounted build). */
+export function apiOrigin(
+  base: string = apiBaseUrl,
+  page: string = typeof window === "undefined" ? "http://localhost:8001" : window.location.origin,
+): string {
+  return new URL(base || "/", page).href.replace(/\/+$/, "");
 }
 
 /** Absolute URL on the API host for a service-relative path like `/api/hooks/catch/:id`. */

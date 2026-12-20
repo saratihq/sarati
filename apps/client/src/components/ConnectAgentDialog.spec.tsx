@@ -1,10 +1,13 @@
+import type { ReactNode } from "react";
+import { RouterContext } from "next/dist/shared/lib/router-context.shared-runtime";
+import type { NextRouter } from "next/router";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ConnectAgentButton from "@/components/ConnectAgentButton";
 import { keepChoice } from "@/components/ConnectAgentDialog";
-import { mcpAddress, saratiBaseUrl } from "@/lib/mcpConnect";
+import { mcpAddress } from "@/lib/mcpConnect";
 import { toast } from "@/lib/toast";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -18,7 +21,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   reverifyPassword: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
 
 const listApiKeys = vi.mocked(api.listApiKeys);
 const createApiKey = vi.mocked(api.createApiKey);
@@ -28,7 +32,7 @@ const reverifyPassword = vi.mocked(api.reverifyPassword);
 
 const KEY = "ork_Zq81secretvalue_d9";
 const ISSUED: api.IssuedApiKey = { id: "k-new", name: "Build agent · Dec 20, 14:32:05", key: KEY, prefix: "ork_Zq81", created_at: null };
-const BASE = saratiBaseUrl();
+const BASE = api.apiOrigin();
 const ADDRESS = mcpAddress(BASE);
 const DROPPED = new Error("Can't reach the Sarati server. Check your connection, or try again in a moment.");
 
@@ -44,12 +48,14 @@ function setup() {
   return user;
 }
 
-async function open(user: UserEvent) {
+async function open(user: UserEvent, wrap: (page: ReactNode) => ReactNode = (page) => page) {
   render(
-    <>
-      <ConnectAgentButton />
-      <main>page</main>
-    </>,
+    wrap(
+      <>
+        <ConnectAgentButton />
+        <main>page</main>
+      </>,
+    ),
   );
   await user.click(screen.getByRole("button", { name: "Connect an agent" }));
   return screen.getByRole("dialog", { name: "Connect an agent" });
@@ -176,16 +182,33 @@ describe("Connect an agent: before the key", () => {
     await waitFor(() => expect(commandCopy()).toHaveFocus());
   });
 
-  it("says why a key can't be made with no personal workspace", async () => {
+  it("says why a key can't be made with no personal workspace, holding Create key and offering no other key", async () => {
     createApiKey.mockRejectedValue(
-      new api.ApiError("You have no personal workspace, so there is nowhere for this key to act.", 409, "no_personal_workspace", { code: "no_personal_workspace" }),
+      new api.ApiError("This account has no personal workspace, so no API key can be issued for it.", 409, "no_personal_workspace", { code: "no_personal_workspace" }),
     );
     const user = setup();
     const dialog = await open(user);
 
     await user.click(within(dialog).getByRole("button", { name: "Create key" }));
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent("You have no personal workspace");
-    expect(within(dialog).getByRole("button", { name: "Create key" })).toHaveFocus();
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("This account has no personal workspace");
+    expect(within(dialog).getByRole("button", { name: "Create key" })).toBeDisabled();
+    expect(dialog).toHaveFocus();
+    expect(within(dialog).queryByText(/Already have a key\?/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("link", { name: "Settings › Keys" })).not.toBeInTheDocument();
+    await user.keyboard("{Enter}");
+    expect(createApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets any other refusal be tried again", async () => {
+    createApiKey.mockRejectedValueOnce(new api.ApiError("Name is too long.", 400)).mockResolvedValueOnce(ISSUED);
+    const user = setup();
+    const dialog = await open(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Name is too long.");
+    expect(within(dialog).getByText(/Already have a key\?/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await waitFor(() => expect(commandCopy()).toHaveFocus());
   });
 });
 
@@ -194,8 +217,13 @@ describe("Connect an agent: the key, shown once", () => {
     const user = setup();
     const dialog = await issue(user);
 
-    expect(within(dialog).getByText("Copy your new key now — you won’t be able to see it again.")).toBeInTheDocument();
+    const headline = within(dialog).getByText("Copy your new key now — you won’t be able to see it again.");
+    const frame = headline.closest("div")!;
+    expect(frame).toContainElement(command());
+    expect(frame).not.toContainElement(within(dialog).getByRole("tablist", { name: "Client" }));
+    expect(within(dialog).getByRole("tablist", { name: "Client" }).compareDocumentPosition(frame) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${ADDRESS} --header "Authorization: Bearer ork_Zq81••••••••••••"`);
+    expect([...command().querySelectorAll(".whitespace-nowrap")].map((flag) => flag.textContent)).toEqual(["--transport", "--scope", "--header"]);
     expect(command().textContent).not.toContain(KEY);
     await user.click(commandCopy());
     expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${ADDRESS} --header "Authorization: Bearer ${KEY}"`);
@@ -387,6 +415,15 @@ describe("Connect an agent: when copying doesn't work", () => {
   });
 });
 
+const leaveFromExisting = {
+  Done: (user: UserEvent) => user.click(within(connect()).getByRole("button", { name: "Done" })),
+  Escape: (user: UserEvent) => user.keyboard("{Escape}"),
+  "the backdrop": (user: UserEvent) => user.click(connect().parentElement!),
+};
+
+const pagesRouter = () =>
+  ({ push: vi.fn().mockResolvedValue(true), replace: vi.fn(), prefetch: vi.fn().mockResolvedValue(undefined) }) as unknown as NextRouter;
+
 describe("Connect an agent: a key that never arrives", () => {
   it("keeps the same Idempotency-Key for Try again after the connection drops, holding the choices", async () => {
     createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
@@ -414,6 +451,8 @@ describe("Connect an agent: a key that never arrives", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
     expect(revokeApiKey).toHaveBeenCalledWith("k-new");
+    await act(async () => {});
+    expect(createApiKey).toHaveBeenCalledTimes(2);
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -427,6 +466,103 @@ describe("Connect an agent: a key that never arrives", () => {
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Build agent · .*” is in Settings › Keys, revoke it there\.$/));
+    await act(async () => {});
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(Object.keys(leaveFromExisting) as Array<keyof typeof leaveFromExisting>)(
+    "revokes the key a dropped send made when %s closes it from a key you already have, holding the dialog until then",
+    async (way) => {
+      const settling = Promise.withResolvers<api.IssuedApiKey>();
+      createApiKey.mockRejectedValueOnce(DROPPED).mockReturnValueOnce(settling.promise);
+      const user = setup();
+      const dialog = await open(user);
+
+      await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+      await within(dialog).findByRole("alert");
+      await user.click(within(dialog).getByRole("button", { name: "Set up with it" }));
+      await leaveFromExisting[way](user);
+      expect(within(connect()).getByRole("button", { name: "Make a new key instead" }).closest("[inert]")).not.toBeNull();
+
+      await act(async () => settling.resolve(ISSUED));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(createApiKey).toHaveBeenCalledTimes(2);
+      expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+      expect(revokeApiKey).toHaveBeenCalledWith("k-new");
+    },
+  );
+
+  it("still says the connection dropped, with Try again, back from a key you already have", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED);
+    const user = setup();
+    const dialog = await open(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Set up with it" }));
+    await user.click(within(dialog).getByRole("button", { name: "Make a new key instead" }));
+
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("The connection dropped, so the key didn’t reach you.");
+    expect(within(dialog).getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("revokes the key a dropped send made before Settings › Keys opens, holding the dialog until then", async () => {
+    const settling = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockRejectedValueOnce(DROPPED).mockReturnValueOnce(settling.promise);
+    const nextRouter = pagesRouter();
+    const user = setup();
+    const dialog = await open(user, (page) => <RouterContext.Provider value={nextRouter}>{page}</RouterContext.Provider>);
+
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("link", { name: "Settings › Keys" }));
+    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ }).closest("[inert]")).not.toBeNull();
+    expect(push).not.toHaveBeenCalled();
+
+    await act(async () => settling.resolve(ISSUED));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/settings/keys"));
+    expect(revokeApiKey).toHaveBeenCalledWith("k-new");
+    expect(revokeApiKey.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[0]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(nextRouter.push).not.toHaveBeenCalled();
+  });
+
+  it("opens Settings › Keys straight away when no send is left to settle", async () => {
+    const nextRouter = pagesRouter();
+    const user = setup();
+    const dialog = await open(user, (page) => <RouterContext.Provider value={nextRouter}>{page}</RouterContext.Provider>);
+
+    await user.click(within(dialog).getByRole("link", { name: "Settings › Keys" }));
+    expect(nextRouter.push).toHaveBeenCalledWith("/settings/keys", expect.anything());
+    expect(createApiKey).not.toHaveBeenCalled();
+  });
+
+  it("revokes the key a dropped send made when the page is left with the dialog still open", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    const user = setup();
+    const page = render(<ConnectAgentButton />);
+    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+
+    await user.click(within(connect()).getByRole("button", { name: "Create key" }));
+    await within(connect()).findByRole("alert");
+    page.unmount();
+
+    await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k-new"));
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+  });
+
+  it("names the key to revoke, once, when the page is left and the dropped send can't be settled", async () => {
+    createApiKey.mockRejectedValue(DROPPED);
+    const user = setup();
+    const page = render(<ConnectAgentButton />);
+    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+
+    await user.click(within(connect()).getByRole("button", { name: "Create key" }));
+    await within(connect()).findByRole("alert");
+    page.unmount();
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
     expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Build agent · .*” is in Settings › Keys, revoke it there\.$/));
   });
 });
@@ -501,7 +637,8 @@ describe("Connect an agent: with a key you already have", () => {
     expect(within(dialog).getByRole("button", { name: "Make a new key instead" })).toHaveFocus();
     expect(command()).toHaveTextContent('Bearer ork_…"');
     expect(within(dialog).getByText("Replace ork_… with your key, then run it in a terminal.")).toBeInTheDocument();
-    expect(within(dialog).getByText(/What else it can do depends on the key’s scopes/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/No MCP tool merges, promotes or publishes, but a key with “Publish, promote and merge” can over the API\./)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/No agent can merge/)).not.toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Make a new key instead" }));
     expect(within(dialog).getByRole("button", { name: "Set up with it" })).toHaveFocus();

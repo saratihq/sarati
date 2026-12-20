@@ -1,5 +1,3 @@
-import { apiBaseUrl } from "@/lib/config";
-
 /** What a key for an agent may do: build workflows with it, or only call the published ones. */
 export type AgentChoice = "build" | "invoke";
 
@@ -13,11 +11,6 @@ const CHOICE_NAME: Record<AgentChoice, string> = { build: "Build agent", invoke:
 
 /** An MCP client the dialog writes setup for. */
 export type AgentClient = "claude-code" | "cursor" | "other";
-
-/** Where this Sarati's API is served, with no trailing slash: the origin `/api` and `/mcp` hang off, which an absolute API base names and a same-origin build shares with the page. */
-export function saratiBaseUrl(base: string = apiBaseUrl, page: string = window.location.origin): string {
-  return new URL(base || "/", page).href.replace(/\/+$/, "");
-}
 
 /** This Sarati's MCP endpoint. */
 export const mcpAddress = (baseUrl: string): string => `${baseUrl}/mcp`;

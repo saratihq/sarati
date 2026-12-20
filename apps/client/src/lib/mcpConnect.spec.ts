@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { agentKeyName, CHOICE_SCOPES, clientSetup, mcpAddress, saratiBaseUrl } from "@/lib/mcpConnect";
+import { agentKeyName, CHOICE_SCOPES, clientSetup } from "@/lib/mcpConnect";
 
 const DOCS = readFileSync(join(__dirname, "../../../../docs/src/content/docs/agents/mcp.md"), "utf8");
 const blocks = [...DOCS.matchAll(/```(?:bash|json)\n([\s\S]*?)\n```/g)].map((m) => m[1]);
@@ -12,18 +12,6 @@ const docsBlock = (marker: string) => {
 };
 const DOCS_BASE = "http://localhost:8080";
 const DOCS_KEY = "ork_…";
-
-describe("mcpConnect: this Sarati's address", () => {
-  it.each([
-    ["a same-origin build", "", "https://try.sarati.io", "https://try.sarati.io"],
-    ["an API on its own origin", "https://api.example.com", "https://app.example.com", "https://api.example.com"],
-    ["an API under a path on this origin", "/sarati", "http://192.168.1.20:8080", "http://192.168.1.20:8080/sarati"],
-    ["the dev fallback", "http://localhost:8001", "http://localhost:3100", "http://localhost:8001"],
-  ])("is where /api is served for %s, with no trailing slash", (_, base, page, expected) => {
-    expect(saratiBaseUrl(base, page)).toBe(expected);
-    expect(mcpAddress(saratiBaseUrl(base, page))).toBe(`${expected}/mcp`);
-  });
-});
 
 describe("mcpConnect: each client's setup is the docs' own", () => {
   it("gives Claude Code the docs' command byte for byte", () => {

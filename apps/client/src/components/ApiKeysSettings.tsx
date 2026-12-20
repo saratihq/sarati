@@ -11,11 +11,13 @@ import { RetryRegion } from "@/components/ui/retry-region";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { ShownOnceFrame } from "@/components/ui/shown-once";
 import { ROW_PADDING, SETTINGS_INPUT, SettingsCard, SettingsList, SettingsSection, SettingsSkeleton } from "@/components/ui/settings-section";
+import { KeyProblemAlert } from "./KeyProblemAlert";
 import { ReverifyDialog } from "./ReverifyDialog";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
+import { useKeyAttempt, type KeyProblem } from "@/lib/useKeyAttempt";
 
 function IssuedKey({ issued, onDone }: { issued: IssuedApiKey; onDone: () => void }) {
   const [copied, setCopied] = useState(false);
@@ -60,7 +62,12 @@ function IssuedKey({ issued, onDone }: { issued: IssuedApiKey; onDone: () => voi
 
 interface CreateFormProps {
   grantable: string[];
+  /** A send or a give-up is running: every button holds. */
+  busy: boolean;
   creating: boolean;
+  /** A send went unanswered: what it asked for is held, and Create key sends it again. */
+  pending: boolean;
+  problem: KeyProblem | null;
   name: string;
   scopes: string[];
   onName: (name: string) => void;
@@ -69,7 +76,7 @@ interface CreateFormProps {
   onCancel: () => void;
 }
 
-function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCreate, onCancel }: CreateFormProps) {
+function CreateForm({ grantable, busy, creating, pending, problem, name, scopes, onName, onScopes, onCreate, onCancel }: CreateFormProps) {
   const commit = useFormPrimary(true);
   const why = !name.trim() ? "Name the key" : scopes.length === 0 ? "Pick at least one thing it may do" : "";
   return (
@@ -77,7 +84,7 @@ function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCre
       className="mb-3"
       onFocus={commit.onFocus}
       onKeyDown={(e) => {
-        if (e.key === "Escape" && !creating) onCancel();
+        if (e.key === "Escape" && !busy) onCancel();
       }}
       onSubmit={(e) => {
         e.preventDefault();
@@ -92,6 +99,7 @@ function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCre
           id="api-key-name"
           value={name}
           autoFocus
+          disabled={pending}
           onChange={(e) => onName(e.target.value)}
           placeholder="CI deploy"
           maxLength={100}
@@ -107,6 +115,7 @@ function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCre
                 <input
                   type="checkbox"
                   checked={scopes.includes(scope)}
+                  disabled={pending}
                   onChange={(e) => onScopes(e.target.checked ? [...scopes, scope] : scopes.filter((s) => s !== scope))}
                   className="shrink-0 cursor-pointer accent-[var(--orchestr-ai)]"
                 />
@@ -115,17 +124,18 @@ function CreateForm({ grantable, creating, name, scopes, onName, onScopes, onCre
             ))}
           </div>
         </fieldset>
+        {problem && <KeyProblemAlert problem={problem} className="mt-4" />}
         <div className="flex flex-wrap items-center justify-end gap-2 mt-4">
           {why && (
             <span className="text-[11px] mr-auto" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {why}
             </span>
           )}
-          <Button type="button" variant="ghost" size="sm" disabled={creating} focusableWhenDisabled onClick={onCancel}>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
             Cancel
           </Button>
-          <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(why)} pending={creating}>
-            {creating ? "Creating…" : "Create key"}
+          <Button type="submit" variant={commit.variant} size="sm" disabled={Boolean(why)} pending={busy}>
+            {creating ? "Creating…" : pending ? "Try again" : "Create key"}
           </Button>
         </div>
       </SettingsCard>
@@ -184,7 +194,7 @@ export default function ApiKeysSettings() {
   const [formOpen, setFormOpen] = useState(false);
   const [name, setName] = useState("");
   const [scopes, setScopes] = useState<string[]>([]);
-  const [creating, setCreating] = useState(false);
+  const attempt = useKeyAttempt();
   const [issued, setIssued] = useState<IssuedApiKey | null>(null);
   const [confirmRevoke, setConfirmRevoke] = useState<ApiKeySummary | null>(null);
   const [reverifying, setReverifying] = useState(false);
@@ -223,21 +233,18 @@ export default function ApiKeysSettings() {
 
   const create = async () => {
     const trimmed = name.trim();
-    if (!trimmed || scopes.length === 0 || creating) return;
-    setCreating(true);
-    try {
-      setIssued(await api.createApiKey(trimmed, scopes));
-      setFormOpen(false);
-      setName("");
-      setScopes([]);
-      await load();
-    } catch (e) {
-      if (e instanceof api.ApiError && e.code === "reauth_required") setReverifying(true);
-      else toast.error("Couldn't create key", e instanceof Error ? e.message : undefined);
-    } finally {
-      setCreating(false);
-    }
+    if (!trimmed || scopes.length === 0 || attempt.busy) return;
+    const outcome = await attempt.send(() => trimmed, scopes);
+    if (outcome?.kind === "reauth") setReverifying(true);
+    if (outcome?.kind !== "issued") return;
+    setIssued(outcome.key);
+    setFormOpen(false);
+    setName("");
+    setScopes([]);
+    await load();
   };
+
+  const cancelForm = () => void attempt.leave(closeForm);
 
   const revoke = async (k: ApiKeySummary) => {
     try {
@@ -272,13 +279,16 @@ export default function ApiKeysSettings() {
       {formOpen && (
         <CreateForm
           grantable={grantable}
-          creating={creating}
+          busy={attempt.busy}
+          creating={attempt.sending}
+          pending={attempt.pending}
+          problem={attempt.problem}
           name={name}
           scopes={scopes}
           onName={setName}
           onScopes={setScopes}
           onCreate={() => void create()}
-          onCancel={closeForm}
+          onCancel={cancelForm}
         />
       )}
       <RetryRegion error={error} onRetry={load}>

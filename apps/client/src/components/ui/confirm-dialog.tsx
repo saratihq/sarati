@@ -129,7 +129,9 @@ function ConfirmDialogBody({
   }, []);
 
   useEffect(() => {
-    if (!confirmBlocked && !isDestructive && document.activeElement === dialogRef.current) confirmRef.current?.focus(RING);
+    const focused = document.activeElement;
+    if (confirmBlocked && (focused === confirmRef.current || focused === document.body)) dialogRef.current?.focus();
+    if (!confirmBlocked && !isDestructive && focused === dialogRef.current) confirmRef.current?.focus(RING);
   }, [confirmBlocked, isDestructive]);
   const confirm = () => {
     if (!confirmBlocked && !busy) onConfirm(echo);

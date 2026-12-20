@@ -3,6 +3,7 @@ import {
   deployWorkflow,
   ApiError,
   absoluteApiUrl,
+  apiOrigin,
   asBranchMoved,
   completeProviderSignIn,
   createApiKey,
@@ -98,6 +99,17 @@ describe("absoluteApiUrl", () => {
 
   it("strips only the trailing /api segment", () => {
     expect(absoluteApiUrl("/healthz")).toBe("http://localhost:8001/healthz");
+  });
+});
+
+describe("apiOrigin", () => {
+  it.each([
+    ["a same-origin build", "", "https://try.sarati.io", "https://try.sarati.io"],
+    ["an API on its own origin", "https://api.example.com", "https://app.example.com", "https://api.example.com"],
+    ["an API under a path on this origin", "/sarati", "http://192.168.1.20:8080", "http://192.168.1.20:8080/sarati"],
+    ["the dev fallback", "http://localhost:8001", "http://localhost:3100", "http://localhost:8001"],
+  ])("is where /api and /mcp are served for %s, absolute and with no trailing slash", (_, base, page, expected) => {
+    expect(apiOrigin(base, page)).toBe(expected);
   });
 });
 
