@@ -13,7 +13,7 @@ export interface DialogAlt {
   running?: boolean;
 }
 
-/** THE dialog button row: an optional third way out on the left, cancel, then the one primary — brand blue, or solid danger when `destructive`; `busy` holds every button, keeping focus where it is, and marks only the one running busy. */
+/** THE dialog button row: an optional third way out on the left, cancel, then the one primary — brand blue, or solid danger when `destructive`; too narrow for all three, the third way out takes its own line; `busy` holds every button, keeping focus where it is, and marks only the one running busy. */
 export function DialogActions({
   confirmRef,
   cancelRef,
@@ -48,7 +48,7 @@ export function DialogActions({
 }) {
   const altRuns = busy && Boolean(alt?.running);
   return (
-    <div className={`flex items-center justify-end gap-2 ${className ?? ""}`}>
+    <div className={`flex flex-wrap items-center justify-end gap-2 ${className ?? ""}`}>
       {alt && (
         <Button
           type="button"
@@ -63,25 +63,27 @@ export function DialogActions({
           {alt.label}
         </Button>
       )}
-      {cancelLabel !== null && (
-        <Button ref={cancelRef} type="button" variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
-          {cancelLabel}
+      <div className="flex flex-wrap justify-end gap-2 ml-auto">
+        {cancelLabel !== null && (
+          <Button ref={cancelRef} type="button" variant="secondary" size="sm" disabled={busy} focusableWhenDisabled onClick={onCancel}>
+            {cancelLabel}
+          </Button>
+        )}
+        <Button
+          ref={confirmRef}
+          type="button"
+          variant={destructive ? "destructiveSolid" : "ai"}
+          size="sm"
+          disabled={confirmDisabled || altRuns}
+          focusableWhenDisabled={!confirmDisabled}
+          pending={busy && !altRuns}
+          title={confirmTitle}
+          onClick={onConfirm}
+        >
+          {confirmIcon}
+          {confirmLabel}
         </Button>
-      )}
-      <Button
-        ref={confirmRef}
-        type="button"
-        variant={destructive ? "destructiveSolid" : "ai"}
-        size="sm"
-        disabled={confirmDisabled || altRuns}
-        focusableWhenDisabled={!confirmDisabled}
-        pending={busy && !altRuns}
-        title={confirmTitle}
-        onClick={onConfirm}
-      >
-        {confirmIcon}
-        {confirmLabel}
-      </Button>
+      </div>
     </div>
   );
 }

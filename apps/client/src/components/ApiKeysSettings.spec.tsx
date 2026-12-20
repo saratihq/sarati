@@ -64,6 +64,7 @@ beforeEach(() => {
 
 afterEach(() => {
   clearLocalSession();
+  sessionStorage.clear();
 });
 describe("ApiKeysSettings", () => {
   it("offers the scopes the server grants, not a list of its own", async () => {
@@ -396,6 +397,50 @@ describe("ApiKeysSettings", () => {
     page.unmount();
     await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k9"));
     expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+  });
+
+  it("revokes the key a send still running made when the page is left mid-send, never showing it", async () => {
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise);
+    revokeApiKey.mockResolvedValue(undefined);
+    const page = render(<ApiKeysSettings />);
+    await sendForm();
+    expect(createButton()).toHaveAccessibleName("Creating…");
+
+    page.unmount();
+    await act(async () => answer.resolve(ISSUED));
+    await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k9"));
+    expect(createApiKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Try again on the same attempt when Sarati is too busy to say whether it made the key", async () => {
+    createApiKey
+      .mockRejectedValueOnce(DROPPED)
+      .mockRejectedValueOnce(new api.ApiError("Rate limit exceeded. Please try again later.", 429))
+      .mockResolvedValueOnce(ISSUED);
+    render(<ApiKeysSettings />);
+    await sendForm();
+    await screen.findByRole("alert");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Rate limit exceeded. Please try again later. The key didn’t reach you"));
+    expect(screen.getByRole("checkbox", { name: "Read workflows" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("ork_secret")).toBeInTheDocument();
+    expect(new Set(createApiKey.mock.calls.map((call) => call[2])).size).toBe(1);
+  });
+
+  it("lists the keys only once an attempt a reloaded page left is settled, so the key it revoked never shows", async () => {
+    createApiKey.mockResolvedValueOnce({ ...ISSUED, id: "k-left" });
+    revokeApiKey.mockResolvedValue(undefined);
+    sessionStorage.setItem("sarati:key-attempt:idem-left", JSON.stringify({ name: "CI deploy", scopes: ["workflow:read"], before: [] }));
+    render(<ApiKeysSettings />);
+
+    await screen.findByText(/No API keys yet/);
+    expect(createApiKey).toHaveBeenCalledWith("CI deploy", ["workflow:read"], "idem-left");
+    expect(revokeApiKey).toHaveBeenCalledWith("k-left");
+    expect(revokeApiKey.mock.invocationCallOrder[0]).toBeLessThan(listApiKeys.mock.invocationCallOrder[0]);
   });
 
   it("says in the form why a key wasn't made, and forgets it once the form closes", async () => {

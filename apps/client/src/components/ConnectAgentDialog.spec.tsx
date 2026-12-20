@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ConnectAgentButton from "@/components/ConnectAgentButton";
 import { keepChoice } from "@/components/ConnectAgentDialog";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { mcpAddress } from "@/lib/mcpConnect";
 import { toast } from "@/lib/toast";
 
@@ -83,6 +84,7 @@ const password = () => {
 };
 
 beforeEach(() => {
+  writeLocalSession("a-sarati-session", new Date(Date.now() + 3_600_000).toISOString());
   listApiKeys.mockResolvedValue({ api_keys: [], grantable_scopes: [] });
   createApiKey.mockResolvedValue(ISSUED);
   revokeApiKey.mockResolvedValue(undefined);
@@ -90,6 +92,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  clearLocalSession();
   if (realClipboard) Object.defineProperty(navigator, "clipboard", realClipboard);
   else Reflect.deleteProperty(navigator, "clipboard");
   window.sessionStorage.clear();
@@ -564,6 +567,101 @@ describe("Connect an agent: a key that never arrives", () => {
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
     expect(toast.error).toHaveBeenCalledWith("A key may have been made", expect.stringMatching(/^If “Build agent · .*” is in Settings › Keys, revoke it there\.$/));
+  });
+});
+
+const keptAttempts = () => Array.from({ length: window.sessionStorage.length }, (_, i) => window.sessionStorage.key(i)!).filter((k) => k.startsWith("sarati:key-attempt:"));
+const tabHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+
+describe("Connect an agent: leaving while the key is being made", () => {
+  it("revokes the key a send still running made when the page is left mid-send, saying nothing", async () => {
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise);
+    const user = setup();
+    const page = render(<ConnectAgentButton />);
+    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(within(connect()).getByRole("button", { name: "Create key" }));
+    expect(within(connect()).getByRole("button", { name: "Creating…" })).toBeInTheDocument();
+
+    page.unmount();
+    await act(async () => answer.resolve(ISSUED));
+    await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k-new"));
+    expect(createApiKey).toHaveBeenCalledTimes(1);
+    expect(keptAttempts()).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("gives up a send still running whose answer drops after the page is left, revoking what it made", async () => {
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise).mockResolvedValueOnce(ISSUED);
+    const user = setup();
+    const page = render(<ConnectAgentButton />);
+    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    await user.click(within(connect()).getByRole("button", { name: "Create key" }));
+
+    page.unmount();
+    await act(async () => answer.reject(DROPPED));
+    await waitFor(() => expect(revokeApiKey).toHaveBeenCalledWith("k-new"));
+    expect(createApiKey.mock.calls[1]).toEqual(createApiKey.mock.calls[0]);
+    expect(keptAttempts()).toEqual([]);
+  });
+
+  it("keeps the attempt, never the key, from before it is sent until the key is shown, holding the tab meanwhile", async () => {
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise);
+    const user = setup();
+    const dialog = await open(user);
+    expect(tabHeld()).toBe(false);
+
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await waitFor(() => expect(createApiKey).toHaveBeenCalled());
+    const [kept] = keptAttempts();
+    expect(kept).toBe(`sarati:key-attempt:${createApiKey.mock.calls[0][2]}`);
+    expect(JSON.parse(window.sessionStorage.getItem(kept)!)).toEqual({ name: createApiKey.mock.calls[0][0], scopes: ["workflow:read", "workflow:write", "run:dry"], before: [] });
+    expect(tabHeld()).toBe(true);
+
+    await act(async () => answer.resolve(ISSUED));
+    await waitFor(() => expect(commandCopy()).toHaveFocus());
+    expect(keptAttempts()).toEqual([]);
+    expect(tabHeld()).toBe(false);
+  });
+
+  it("holds the tab while a dropped send is pending, and lets go once Cancel settles it", async () => {
+    createApiKey.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(ISSUED);
+    const user = setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await within(dialog).findByRole("alert");
+    expect(tabHeld()).toBe(true);
+    expect(keptAttempts()).toHaveLength(1);
+
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(tabHeld()).toBe(false);
+    expect(keptAttempts()).toEqual([]);
+  });
+
+  it("keeps Try again on the same attempt when Sarati is too busy to say whether it made the key", async () => {
+    createApiKey
+      .mockRejectedValueOnce(DROPPED)
+      .mockRejectedValueOnce(new api.ApiError("Rate limit exceeded. Please try again later.", 429))
+      .mockResolvedValueOnce(ISSUED);
+    const user = setup();
+    const dialog = await open(user);
+    await user.click(within(dialog).getByRole("button", { name: "Create key" }));
+    await within(dialog).findByRole("alert");
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Rate limit exceeded. Please try again later. The key didn’t reach you — try again, and if a key was made anyway, it’s revoked first.",
+      ),
+    );
+    expect(within(dialog).getByRole("radio", { name: /Build with an agent/ })).toBeDisabled();
+    await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(commandCopy()).toHaveFocus());
+    expect(new Set(createApiKey.mock.calls.map((call) => call[2])).size).toBe(1);
   });
 });
 

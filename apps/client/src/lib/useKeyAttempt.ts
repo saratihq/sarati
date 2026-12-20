@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { abandonAttempt, beginAttempt, sendAttempt, type KeyAttempt, type KeyOutcome } from "@/lib/issueApiKey";
-import { toast } from "@/lib/toast";
+import { useEffect, useRef, useState } from "react";
+import { beginAttempt, giveUpAttempt, sendAttempt, settleUnshown, type KeyAttempt, type KeyOutcome } from "@/lib/issueApiKey";
+import { dropAttempt } from "@/lib/keptAttempts";
 
 /** Why the last send made no key the screen can show. */
 export type KeyProblem =
-  | { kind: "dropped" }
+  /** No answer said whether a key was made; `message` is the refusal Sarati gave before the send ran. */
+  | { kind: "dropped"; message?: string }
   | { kind: "in_progress" }
   | { kind: "lost"; name: string }
   | { kind: "refused"; message: string; code?: string };
@@ -14,7 +15,7 @@ export type KeyProblem =
 function problemOf(outcome: KeyOutcome): KeyProblem | null {
   switch (outcome.kind) {
     case "unanswered":
-      return { kind: "dropped" };
+      return { kind: "dropped", message: outcome.message };
     case "in_progress":
       return { kind: "in_progress" };
     case "lost":
@@ -26,52 +27,74 @@ function problemOf(outcome: KeyOutcome): KeyProblem | null {
   }
 }
 
-/** Making an API key from a screen: Try again resends the attempt a dropped answer left pending, and however the screen is left, that attempt is given up once, so a key it made is revoked or named to revoke. */
+const holdTheTab = (e: BeforeUnloadEvent) => e.preventDefault();
+
+/** Making an API key from a screen: Try again resends the attempt a dropped answer left pending; one the screen is left with, mid-send or pending, is given up once, so a key it made is revoked or named to revoke, and while one is open the tab asks before it closes or reloads. */
 export function useKeyAttempt() {
   const [pending, setPending] = useState<KeyAttempt | null>(null);
   const [problem, setProblem] = useState<KeyProblem | null>(null);
   const [sending, setSending] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const givenUp = useRef<{ attempt: KeyAttempt; done: Promise<void> } | null>(null);
+  const open = useRef<KeyAttempt | null>(null);
+  const inFlight = useRef(false);
+  const gone = useRef(false);
 
-  const giveUp = (attempt: KeyAttempt): Promise<void> => {
-    if (givenUp.current?.attempt !== attempt) {
-      const done = abandonAttempt(attempt).then((settled) => {
-        if (settled === "unsettled") toast.error("A key may have been made", `If “${attempt.name}” is in Settings › Keys, revoke it there.`);
-      });
-      givenUp.current = { attempt, done };
-    }
-    return givenUp.current.done;
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      // A send still running is settled by that send once it ends.
+      if (open.current && !inFlight.current) void giveUpAttempt(open.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!sending && !pending) return;
+    window.addEventListener("beforeunload", holdTheTab);
+    return () => window.removeEventListener("beforeunload", holdTheTab);
+  }, [sending, pending]);
+
+  const hold = (attempt: KeyAttempt | null) => {
+    open.current = attempt;
+    setPending(attempt);
   };
 
-  const leaveBehind = useEffectEvent(() => {
-    if (pending) void giveUp(pending);
-  });
-  useEffect(() => () => leaveBehind(), []);
-
-  /** Sends the pending attempt, else a new one named by `nameFor`; null when a new one could not begin. */
+  /** Sends the pending attempt, else a new one named by `nameFor`; null when none could begin, or the screen was left. */
   const send = async (nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyOutcome | null> => {
     setSending(true);
+    inFlight.current = true;
     setProblem(null);
     try {
-      const outcome = await sendAttempt(pending ?? (await beginAttempt(nameFor, scopes)), nameFor);
-      setPending(outcome.kind === "unanswered" || outcome.kind === "in_progress" ? outcome.attempt : null);
+      const attempt = open.current ?? (await beginAttempt(nameFor, scopes));
+      if (gone.current) {
+        // Left while it began, so it was never sent.
+        dropAttempt(attempt);
+        return null;
+      }
+      const outcome = await sendAttempt(attempt, nameFor);
+      if (gone.current) {
+        void settleUnshown(outcome);
+        return null;
+      }
+      hold(outcome.kind === "unanswered" || outcome.kind === "in_progress" ? outcome.attempt : null);
+      if (outcome.kind === "issued") dropAttempt(outcome.attempt);
       setProblem(problemOf(outcome));
       return outcome;
     } catch (e) {
       setProblem({ kind: "refused", message: e instanceof Error ? e.message : "Couldn't reach Sarati. Try again." });
       return null;
     } finally {
+      inFlight.current = false;
       setSending(false);
     }
   };
 
   /** Runs `then` once the pending attempt, if there is one, is given up, forgetting the last problem. */
   const leave = async (then: () => void) => {
-    if (pending) {
+    if (open.current) {
       setLeaving(true);
-      await giveUp(pending);
-      setPending(null);
+      await giveUpAttempt(open.current);
+      hold(null);
       setLeaving(false);
     }
     setProblem(null);

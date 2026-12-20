@@ -15,6 +15,7 @@ import { KeyProblemAlert } from "./KeyProblemAlert";
 import { ReverifyDialog } from "./ReverifyDialog";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
+import { settleLeftoverAttempts } from "@/lib/issueApiKey";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
 import { useKeyAttempt, type KeyProblem } from "@/lib/useKeyAttempt";
@@ -204,6 +205,7 @@ export default function ApiKeysSettings() {
 
   const load = useCallback(async () => {
     try {
+      await settleLeftoverAttempts();
       const res = await api.listApiKeys();
       setKeys(res.api_keys.filter((k) => !k.revoked_at));
       setGrantable(res.grantable_scopes);

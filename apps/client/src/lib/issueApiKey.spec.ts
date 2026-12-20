@@ -1,6 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import { abandonAttempt, beginAttempt, sendAttempt, type KeyAttempt } from "@/lib/issueApiKey";
+import { abandonAttempt, beginAttempt, giveUpAttempt, sendAttempt, settleLeftoverAttempts, settleUnshown, type KeyAttempt } from "@/lib/issueApiKey";
+import { keepAttempt, releaseAttempt } from "@/lib/keptAttempts";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
+import { toast } from "@/lib/toast";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -8,6 +11,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   createApiKey: vi.fn(),
   revokeApiKey: vi.fn(),
 }));
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const list = vi.mocked(api.listApiKeys);
 const create = vi.mocked(api.createApiKey);
@@ -38,10 +42,26 @@ const attempt = (over: Partial<KeyAttempt> = {}): KeyAttempt => ({
   ...over,
 });
 
+const kept = () =>
+  Object.fromEntries(
+    Array.from({ length: sessionStorage.length }, (_, i) => sessionStorage.key(i)!)
+      .filter((k) => k.startsWith("sarati:key-attempt:"))
+      .map((k) => [k.slice("sarati:key-attempt:".length), JSON.parse(sessionStorage.getItem(k)!) as unknown]),
+  );
+
+const signedIn = () => writeLocalSession("a-sarati-session", new Date(Date.now() + 3_600_000).toISOString());
+
 beforeEach(() => {
   list.mockReset();
   create.mockReset();
   revoke.mockReset().mockResolvedValue(undefined);
+  vi.mocked(toast.error).mockReset();
+  signedIn();
+});
+
+afterEach(() => {
+  clearLocalSession();
+  sessionStorage.clear();
 });
 
 describe("issueApiKey: beginning an attempt", () => {
@@ -55,12 +75,18 @@ describe("issueApiKey: beginning an attempt", () => {
     expect(first.idempotencyKey).toMatch(/^[0-9a-f]{32}$/);
     expect(second.idempotencyKey).not.toBe(first.idempotencyKey);
   });
+
+  it("keeps it, never a key, before it is sent, so a page that closes first leaves it to settle", async () => {
+    list.mockResolvedValue(listing(summary("k1", "CI")));
+    const begun = await beginAttempt(nameFor, ["workflow:read"]);
+    expect(kept()).toEqual({ [begun.idempotencyKey]: { name: "Build agent", scopes: ["workflow:read"], before: ["k1"] } });
+  });
 });
 
 describe("issueApiKey: sending an attempt", () => {
   it("sends its name, scopes and Idempotency-Key, and shows the key made", async () => {
     create.mockResolvedValue(issued("new", "Build agent"));
-    expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "issued", key: issued("new", "Build agent") });
+    expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "issued", key: issued("new", "Build agent"), attempt: attempt() });
     expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-1");
   });
 
@@ -75,6 +101,19 @@ describe("issueApiKey: sending an attempt", () => {
     expect(first).toEqual({ kind: "unanswered", attempt: attempt() });
 
     await sendAttempt(first.kind === "unanswered" ? first.attempt : attempt(), nameFor, noPause);
+    expect(create.mock.calls.map((call) => call[2])).toEqual(["idem-1", "idem-1"]);
+  });
+
+  it.each([
+    ["signed out", refusal(401, "token_revoked"), "token_revoked"],
+    ["throttled", new api.ApiError("Rate limit exceeded. Please try again later.", 429), "Rate limit exceeded. Please try again later."],
+  ])("keeps the same attempt to send again when Sarati refuses it %s, before it runs, saying why", async (_, error, message) => {
+    create.mockRejectedValueOnce(error).mockResolvedValueOnce(issued("new", "Build agent"));
+    await keepAttempt(attempt());
+    expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "unanswered", attempt: attempt(), message });
+    expect(Object.keys(kept())).toEqual(["idem-1"]);
+
+    await sendAttempt(attempt(), nameFor, noPause);
     expect(create.mock.calls.map((call) => call[2])).toEqual(["idem-1", "idem-1"]);
   });
 
@@ -98,10 +137,12 @@ describe("issueApiKey: sending an attempt", () => {
       .mockResolvedValueOnce(listing(summary("old", "Build agent"), summary("lost", "Build agent"), summary("gone", "Build agent", true)))
       .mockResolvedValueOnce(listing(summary("old", "Build agent"), summary("lost", "Build agent", true)));
 
+    await keepAttempt(attempt());
     const outcome = await sendAttempt(attempt(), nameFor, noPause);
 
     expect(revoke.mock.calls).toEqual([["lost"]]);
-    expect(outcome).toEqual({ kind: "issued", key: issued("fresh", "Build agent (2)") });
+    expect(Object.keys(kept())).toEqual([create.mock.calls[1][2]]);
+    expect(outcome).toMatchObject({ kind: "issued", key: issued("fresh", "Build agent (2)"), attempt: { name: "Build agent (2)" } });
     expect(create.mock.calls[1][0]).toBe("Build agent (2)");
     expect(create.mock.calls[1][2]).not.toBe("idem-1");
   });
@@ -129,7 +170,9 @@ describe("issueApiKey: sending an attempt", () => {
 
   it("asks to confirm it's you, and the attempt it refused is never sent again", async () => {
     create.mockRejectedValue(refusal(403, "reauth_required"));
+    await keepAttempt(attempt());
     expect(await sendAttempt(attempt(), nameFor, noPause)).toEqual({ kind: "reauth" });
+    expect(kept()).toEqual({});
   });
 
   it.each([
@@ -138,10 +181,12 @@ describe("issueApiKey: sending an attempt", () => {
     ["an error Sarati answered", refusal(500, "internal"), "internal"],
   ] as const)("shows %s as a refusal, whose attempt is never sent again", async (_, error, code) => {
     create.mockRejectedValue(error);
+    await keepAttempt(attempt());
     const outcome = await sendAttempt(attempt(), nameFor, noPause);
     expect(outcome.kind).toBe("refused");
     expect(outcome).toMatchObject({ code });
     expect(create).toHaveBeenCalledTimes(1);
+    expect(kept()).toEqual({});
   });
 });
 
@@ -171,6 +216,8 @@ describe("issueApiKey: giving an attempt up", () => {
 
   it.each([
     ["still no answer", () => create.mockRejectedValue(DROPPED)],
+    ["a refusal while signed out, before it ran", () => create.mockRejectedValue(refusal(401, "token_revoked"))],
+    ["a refusal while throttled, before it ran", () => create.mockRejectedValue(refusal(429))],
     ["a send still in progress", () => create.mockRejectedValue(refusal(409, "idempotency_in_progress"))],
     ["a key made whose revoke fails", () => {
       create.mockResolvedValue(issued("made", "Build agent"));
@@ -183,5 +230,117 @@ describe("issueApiKey: giving an attempt up", () => {
   ])("says it could not settle it on %s", async (_, arrange) => {
     arrange();
     expect(await abandonAttempt(attempt(), noPause)).toBe("unsettled");
+  });
+});
+
+describe("issueApiKey: settling an attempt no screen shows", () => {
+  const leftBehind = (over: Partial<KeyAttempt> = {}) => {
+    const left = attempt({ idempotencyKey: "idem-left", ...over });
+    sessionStorage.setItem(`sarati:key-attempt:${left.idempotencyKey}`, JSON.stringify({ name: left.name, scopes: left.scopes, before: [...left.before] }));
+    return left;
+  };
+
+  it("revokes the key it made, then forgets it, saying nothing", async () => {
+    create.mockResolvedValue(issued("made", "Build agent"));
+    await keepAttempt(attempt());
+    await giveUpAttempt(attempt());
+    expect(revoke).toHaveBeenCalledWith("made");
+    expect(kept()).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("names the key to revoke when it can't be settled, then forgets it", async () => {
+    create.mockRejectedValue(DROPPED);
+    await keepAttempt(attempt());
+    await giveUpAttempt(attempt());
+    expect(toast.error).toHaveBeenCalledWith("A key may have been made", "If “Build agent” is in Settings › Keys, revoke it there.");
+    expect(kept()).toEqual({});
+  });
+
+  it("keeps it, saying nothing, when the session ended, for the next signed-in page to settle", async () => {
+    create.mockRejectedValueOnce(refusal(401, "token_revoked")).mockResolvedValueOnce(issued("made", "Build agent"));
+    await keepAttempt(attempt());
+    clearLocalSession();
+    await giveUpAttempt(attempt());
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(Object.keys(kept())).toEqual(["idem-1"]);
+
+    await settleLeftoverAttempts();
+    expect(create).toHaveBeenCalledTimes(1);
+
+    signedIn();
+    await settleLeftoverAttempts();
+    expect(revoke).toHaveBeenCalledWith("made");
+    expect(kept()).toEqual({});
+  });
+
+  it("gives an attempt up once, however often it is asked to at the same time", async () => {
+    create.mockResolvedValue(issued("made", "Build agent"));
+    await Promise.all([giveUpAttempt(attempt()), giveUpAttempt(attempt())]);
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it("revokes a key that arrives once the screen is gone, by its id", async () => {
+    await keepAttempt(attempt());
+    await settleUnshown({ kind: "issued", key: issued("late", "Build agent"), attempt: attempt() });
+    expect(revoke.mock.calls).toEqual([["late"]]);
+    expect(create).not.toHaveBeenCalled();
+    expect(kept()).toEqual({});
+  });
+
+  it("gives the attempt up when revoking a key that arrived late fails, finding it again by its name", async () => {
+    revoke.mockRejectedValueOnce(DROPPED).mockResolvedValueOnce(undefined);
+    create.mockRejectedValue(refusal(409, "answer_shown_once"));
+    list.mockResolvedValue(listing(summary("old", "CI"), summary("late", "Build agent")));
+    await keepAttempt(attempt());
+    await settleUnshown({ kind: "issued", key: issued("late", "Build agent"), attempt: attempt() });
+    expect(revoke.mock.calls).toEqual([["late"], ["late"]]);
+    expect(kept()).toEqual({});
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["went unanswered", { kind: "unanswered", attempt: attempt() }],
+    ["was still in progress", { kind: "in_progress", attempt: attempt() }],
+  ] as const)("gives up an attempt whose send %s once the screen is gone", async (_, outcome) => {
+    create.mockResolvedValue(issued("made", "Build agent"));
+    await settleUnshown(outcome);
+    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-1");
+    expect(revoke).toHaveBeenCalledWith("made");
+  });
+
+  it("names a lost key once the screen is gone", async () => {
+    await settleUnshown({ kind: "lost", name: "Build agent" });
+    expect(toast.error).toHaveBeenCalledWith("A key may have been made", "If “Build agent” is in Settings › Keys, revoke it there.");
+  });
+
+  it("settles an attempt a closed or reloaded page left, revoking the key it made", async () => {
+    create.mockResolvedValue(issued("made", "Build agent"));
+    leftBehind();
+    await settleLeftoverAttempts();
+    expect(create).toHaveBeenCalledWith("Build agent", ["workflow:read"], "idem-left");
+    expect(revoke).toHaveBeenCalledWith("made");
+    expect(kept()).toEqual({});
+  });
+
+  it("leaves alone an attempt this page is still sending, and settles nothing while signed out", async () => {
+    await keepAttempt(attempt());
+    await settleLeftoverAttempts();
+    expect(create).not.toHaveBeenCalled();
+    releaseAttempt(attempt());
+
+    clearLocalSession();
+    await settleLeftoverAttempts();
+    expect(create).not.toHaveBeenCalled();
+    expect(Object.keys(kept())).toEqual(["idem-1"]);
+  });
+
+  it("forgets a record it can't read", async () => {
+    sessionStorage.setItem("sarati:key-attempt:broken", "{not json");
+    sessionStorage.setItem("sarati:key-attempt:odd", JSON.stringify({ name: 1 }));
+    await settleLeftoverAttempts();
+    expect(create).not.toHaveBeenCalled();
+    expect(kept()).toEqual({});
   });
 });

@@ -5,7 +5,9 @@ import { cn } from "@/lib/utils";
 function copyOf(problem: KeyProblem): string {
   switch (problem.kind) {
     case "dropped":
-      return "The connection dropped, so the key didn’t reach you. Check your connection and try again — if a key was made anyway, it’s revoked first.";
+      return problem.message
+        ? `${problem.message} The key didn’t reach you — try again, and if a key was made anyway, it’s revoked first.`
+        : "The connection dropped, so the key didn’t reach you. Check your connection and try again — if a key was made anyway, it’s revoked first.";
     case "in_progress":
       return "Sarati is still making the key. Try again in a moment.";
     case "lost":
