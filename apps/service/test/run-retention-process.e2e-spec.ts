@@ -28,6 +28,7 @@ describe('run retention in the service (e2e, DBOS on)', () => {
       body: JSON.stringify({ run_id: runId, workflow_ir: ir(nodes, chain(nodes.map((n) => n.id))) }),
     });
     expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ run_id: runId });
   };
 
   const remaining = async (runIds: string[]): Promise<string[]> =>
