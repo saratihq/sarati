@@ -31,6 +31,7 @@ import { RunsService } from '../src/runs/runs.service';
 import { RuntimeCompiler } from '../src/runtime/runtime-compiler';
 import { withActivationLock } from '../src/triggers/activation-lock';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { EnvPointersService } from '../src/workflows/env-pointers.service';
 import { listComposioTriggers } from './support/composio-trigger-listing';
@@ -311,6 +312,8 @@ let unsubscribed: jest.SpyInstance;
 let seeded: jest.SpyInstance;
 let registered: jest.SpyInstance;
 let accountStatus: jest.SpyInstance;
+// Every reconcile the signal seam runs inline, as a promote, publish or slot move queues it without waiting.
+let inlineReconciles: jest.Mock<Promise<void>, [Promise<void>]>;
 let instanceSeq = 0;
 
 const reconcile = (wfId: string, opts: { selfHeal?: boolean } = {}): Promise<void> =>
@@ -368,6 +371,12 @@ async function start(): Promise<void> {
   listComposioTriggers(moduleRef.get(ComposioProvider), TRIGGERS.composio.nodeType, 'slack.reaction_added');
   seeded = jest.spyOn(moduleRef.get(SdkPollingProvider), 'enable');
   registered = jest.spyOn(moduleRef.get(SdkWebhookProvider), 'enable');
+  const signals = moduleRef.get(TriggerSignalsService);
+  const registerInline = signals.registerInline.bind(signals);
+  inlineReconciles = jest.fn((reconciled: Promise<void>) => reconciled);
+  jest
+    .spyOn(signals, 'registerInline')
+    .mockImplementation((handler) => registerInline((workflowId) => inlineReconciles(handler(workflowId))));
   const booted = jest.spyOn(moduleRef.get(TriggerReconcilerService), 'reconcile');
 
   app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
@@ -386,6 +395,9 @@ async function settled(spy: jest.SpyInstance): Promise<void> {
     await new Promise((resolve) => setImmediate(resolve));
   }
 }
+
+// A test's stand-ups and teardowns land before the next test starts counting them.
+afterEach(() => settled(inlineReconciles));
 
 // Stops the service, runs `whileDown` on its database as another build or a crash would leave it, and starts it again.
 async function restart(whileDown: () => Promise<unknown>): Promise<void> {
