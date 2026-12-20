@@ -105,7 +105,7 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
       .expect(401);
   });
 
-  it('takes the Bearer scheme in any case and after any run of spaces, on the API and on /mcp, and nothing else as a bearer', async () => {
+  it('takes the Bearer scheme in any case and after any run of spaces, on the API and on /mcp; no Bearer credential is no_credentials, one that is not token68 is token_rejected', async () => {
     const holder = randomUUID();
     await db.query(
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'scheme@e2e.local', 'Scheme', now(), now())`,
@@ -130,7 +130,14 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
     }
 
     const basic = `Basic ${Buffer.from(`scheme@e2e.local:${key}`).toString('base64')}`;
-    for (const authorization of [`Bearerx ${key}`, 'Bearer', `Bearer ${key} extra`, basic]) {
+    const refusals: [string, string, string | undefined][] = [
+      [`Bearerx ${key}`, 'no_credentials', 'Bearer'],
+      ['Bearer', 'no_credentials', 'Bearer'],
+      [basic, 'no_credentials', 'Bearer'],
+      [`Bearer ${key} extra`, 'token_rejected', undefined],
+      [`bearer ${key}%20extra`, 'token_rejected', undefined],
+    ];
+    for (const [authorization, code, challenge] of refusals) {
       for (const res of Object.values(call(authorization))) {
         const refused = await res;
         expect([
@@ -138,7 +145,7 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
           refused.status,
           refused.body.code,
           refused.headers['www-authenticate'],
-        ]).toEqual([authorization, 401, 'no_credentials', 'Bearer']);
+        ]).toEqual([authorization, 401, code, challenge]);
       }
     }
   });

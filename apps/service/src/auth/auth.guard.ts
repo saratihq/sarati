@@ -14,7 +14,7 @@ import type { EnvConfig } from '../config/env.config';
 import type { UserEntity } from '../database/entities/user.entity';
 import { OrgsService } from '../orgs/orgs.service';
 import { InvalidTokenError, TokenExpiredError } from './auth.errors';
-import { bearerToken } from './bearer';
+import { readBearer } from './bearer';
 import { ScopeEnforcer } from './scope-enforcer';
 import { attachPrincipal, KEY_SCOPED_TO_OTHER_ORG, reachesOrg, type Principal } from './principal';
 import { SessionStore } from './sessions/session-store';
@@ -52,16 +52,18 @@ export class AuthGuard implements CanActivate {
       return true;
     }
 
-    const token = bearerToken(req.headers.authorization);
-    if (!token) {
+    const credential = readBearer(req.headers.authorization);
+    if (credential.kind === 'absent') {
       context.switchToHttp().getResponse<Response>().setHeader('WWW-Authenticate', 'Bearer');
-      // `no_credentials` says the CLIENT sent nothing — not that a stored session is dead.
+      // `no_credentials` says the CLIENT sent no Bearer credential — not that a stored session is dead.
       throw new UnauthorizedException({ detail: 'Not authenticated', code: 'no_credentials' });
     }
 
     try {
+      if (credential.kind === 'malformed')
+        throw new InvalidTokenError('The Bearer credential is not token68');
       for (const verifier of this.verifiers) {
-        const identity = await verifier.verify(token);
+        const identity = await verifier.verify(credential.token);
         if (!identity) continue;
         const resolved = await this.resolve(identity);
         if (!resolved)
