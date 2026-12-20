@@ -14,7 +14,7 @@ import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { MCP_TOOLS, type McpTool } from './mcp-tool';
 import { toToolError, toToolResult } from './presentation/result';
-import { uniquelyNamed } from './unique-tool-names';
+import { uniquelyNamed } from '../workflows/unique-tool-names';
 import { WorkflowInvokeTool } from './workflow-invoke.tool';
 import { CallableWorkflowsService, type WorkflowTool } from '../workflows/callable-workflows.service';
 

@@ -32,7 +32,9 @@ revoked: turning it on signs devices out, not keys. Revoke any you no longer rec
 
 The plaintext key comes back **once**, prefixed `ork_`. It is never shown again — store it when you
 create it or mint a new one. A retry sent with the same `Idempotency-Key` doesn't show it again
-either: it answers `409` `answer_shown_once`, so mint a new key and revoke the one you lost.
+either: it answers `409` `answer_shown_once`, so mint a new key and revoke the one you lost. One
+sent while the first is still being answered gets `409` `idempotency_in_progress`; send it again in
+a moment.
 
 ## Scopes
 

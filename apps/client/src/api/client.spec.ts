@@ -5,7 +5,9 @@ import {
   absoluteApiUrl,
   asBranchMoved,
   completeProviderSignIn,
+  createApiKey,
   currentSender,
+  listCallableWorkflows,
   forgetDeletedSession,
   getActiveOrgId,
   request,
@@ -877,5 +879,31 @@ describe("two-step verification calls", () => {
     } finally {
       window.removeEventListener("sarati:sessions-changed", heard);
     }
+  });
+});
+
+describe("API keys and callable workflows", () => {
+  it("sends a key's Idempotency-Key, so a send repeated after a dropped answer makes no second key", async () => {
+    const issued = { id: "k1", name: "n", key: "ork_x", prefix: "ork_x", created_at: null };
+    const fetchMock = mockFetch(jsonResponse(201, issued));
+    expect(await createApiKey("n", ["workflow:read"], "idem-1")).toEqual(issued);
+    expect(headersOf(fetchMock)["Idempotency-Key"]).toBe("idem-1");
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ name: "n", scopes: ["workflow:read"] });
+
+    const without = mockFetch(jsonResponse(201, issued));
+    await createApiKey("n", ["workflow:read"]);
+    expect(headersOf(without)).not.toHaveProperty("Idempotency-Key");
+  });
+
+  it("asks for the personal workspace's callable workflows with no organization header, whatever workspace is active", async () => {
+    setActiveOrgId("org-team");
+    const fetchMock = mockFetch(jsonResponse(200, { workflows: [] }));
+    await listCallableWorkflows({ workspace: null });
+    expect(requestedUrl(fetchMock)).toBe(`${API}/workflows/callable`);
+    expect(headersOf(fetchMock)).not.toHaveProperty("X-Org-Id");
+
+    const active = mockFetch(jsonResponse(200, { workflows: [] }));
+    await listCallableWorkflows();
+    expect(headersOf(active)["X-Org-Id"]).toBe("org-team");
   });
 });

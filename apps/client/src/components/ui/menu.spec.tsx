@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { Menu, MenuChoice, MenuChoices, MenuItem } from "@/components/ui/menu";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { Menu, MenuChoice, MenuChoices, MenuItem, MenuLink } from "@/components/ui/menu";
 
 const chose = vi.fn();
 const created = vi.fn();
@@ -124,5 +124,31 @@ describe("Menu: the highlighted choice", () => {
     for (const item of [...within(menu).getAllByRole("menuitemradio"), ...within(menu).getAllByRole("menuitem")]) {
       expect(item.style.outline).toBe("");
     }
+  });
+});
+
+describe("MenuLink", () => {
+  it.each(["{Enter}", " "])("follows its link on %s, closing the menu", async (key) => {
+    const user = userEvent.setup();
+    const followed = vi.fn();
+    render(
+      <Menu trigger={<button>Help</button>}>
+        <MenuLink href="https://docs.example" label="Documentation" icon={<span />} />
+      </Menu>,
+    );
+    act(() => screen.getByRole("button", { name: "Help" }).focus());
+    await user.keyboard("{Enter}");
+    const link = await screen.findByRole("menuitem", { name: /^Documentation/ });
+    const follow = (e: MouseEvent) => {
+      e.preventDefault();
+      followed((e.target as HTMLElement).closest("a")?.getAttribute("href"), link.getAttribute("target"));
+    };
+    document.addEventListener("click", follow);
+    onTestFinished(() => document.removeEventListener("click", follow));
+
+    expect(link).toHaveFocus();
+    await user.keyboard(key);
+    expect(followed).toHaveBeenCalledWith("https://docs.example", "_blank");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });

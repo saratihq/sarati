@@ -9,6 +9,7 @@ import { EncryptionService } from '../common/crypto/encryption.service';
 import type { EnvConfig } from '../config/env.config';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { CallableWorkflowsService } from './callable-workflows.service';
+import { uniquelyNamed } from './unique-tool-names';
 import { DiffService } from './diff.service';
 import { EnvReadinessService } from './env-readiness.service';
 import { VersionsReadService, type VersionRef } from './versions-read.service';
@@ -53,12 +54,14 @@ export class WorkflowsController {
   async callable(@Req() req: Request): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     const workflows = await this.callableWorkflows.listFor(principal.activeOrgId);
+    const shared = new Set(uniquelyNamed(workflows).clashes);
     return {
       workflows: workflows.map((w) => ({
         workflow_id: w.workflowId,
         name: w.name,
         description: w.description,
         inputs: w.inputs,
+        name_shared: shared.has(w.name),
       })),
     };
   }

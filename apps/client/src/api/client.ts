@@ -921,10 +921,12 @@ export async function listApiKeys(): Promise<{
   return request("/api-keys");
 }
 
-export async function createApiKey(name: string, scopes: string[]): Promise<IssuedApiKey> {
+/** Sent again with the same `idempotencyKey`, it makes no second key: a retry of one that ran is refused `answer_shown_once`, and of one still running, `idempotency_in_progress`. */
+export async function createApiKey(name: string, scopes: string[], idempotencyKey?: string): Promise<IssuedApiKey> {
   return request("/api-keys", {
     method: "POST",
     body: JSON.stringify({ name, scopes }),
+    ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
   });
 }
 
@@ -1175,11 +1177,13 @@ export interface CallableWorkflow {
   name: string;
   description: string;
   inputs: CallableWorkflowInput[];
+  /** Another of them comes out with the same tool name, so MCP offers neither. */
+  name_shared: boolean;
 }
 
-/** The workflows another workflow may call — those whose production-live version declares a contract. */
-export async function listCallableWorkflows(): Promise<{ workflows: CallableWorkflow[] }> {
-  return request(`/workflows/callable`);
+/** The workflows another workflow may call — those whose production-live version declares a contract — in the active workspace, or `workspace` (null for personal). */
+export async function listCallableWorkflows(options?: { workspace?: string | null }): Promise<{ workflows: CallableWorkflow[] }> {
+  return request(`/workflows/callable`, undefined, options);
 }
 
 export async function getWorkflow(id: string): Promise<WorkflowDetailResponse> {

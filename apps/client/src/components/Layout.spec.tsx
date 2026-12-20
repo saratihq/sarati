@@ -12,6 +12,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listOrgs: vi.fn(),
   listWaitingRuns: vi.fn(),
+  listCallableWorkflows: vi.fn(),
 }));
 
 const PERSONAL: api.OrgSummary = { id: "p1", name: "Me", is_personal: true, role: "owner" };
@@ -180,5 +181,68 @@ describe("Layout: the account menu", () => {
     await vi.waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await vi.waitFor(() => expect(trigger).toHaveFocus());
     expect(trigger).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
+describe("Layout: the header's links", () => {
+  const header = () => {
+    render(
+      <Layout>
+        <p>page</p>
+      </Layout>,
+    );
+    return screen.getByRole("banner");
+  };
+
+  it("puts Connect an agent, then Star on GitHub, then Help, before the account menu", () => {
+    const banner = header();
+    const order = [
+      within(banner).getByRole("button", { name: "Connect an agent" }),
+      within(banner).getByRole("link", { name: /Star on GitHub/ }),
+      within(banner).getByRole("button", { name: "Help" }),
+      within(banner).getByRole("button", { name: "User menu" }),
+    ];
+    for (const [i, el] of order.slice(1).entries()) expect(order[i].compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("stars the repository in a new tab, asking GitHub for nothing", () => {
+    const star = within(header()).getByRole("link", { name: "Star on GitHub (opens in a new tab)" });
+    expect(star).toHaveAttribute("href", "https://github.com/saratihq/sarati");
+    expect(star).toHaveAttribute("target", "_blank");
+    expect(star).toHaveAttribute("rel", "noreferrer noopener");
+  });
+
+  it("opens Help by keyboard onto the documentation, then Report a problem, each in a new tab", async () => {
+    const user = userEvent.setup();
+    const help = within(header()).getByRole("button", { name: "Help" });
+    act(() => help.focus());
+    await user.keyboard("{Enter}");
+
+    const menu = await screen.findByRole("menu", { name: "Help" });
+    const items = within(menu).getAllByRole("menuitem");
+    expect(items.map((item) => item.textContent)).toEqual(["Documentation (opens in a new tab)", "Report a problem (opens in a new tab)"]);
+    expect(items[0]).toHaveFocus();
+    expect(items[0]).toHaveAttribute("href", "https://docs.sarati.io");
+    expect(items[1]).toHaveAttribute("href", "https://github.com/saratihq/sarati/issues/new");
+    for (const item of items) expect(item).toHaveAttribute("target", "_blank");
+    await user.keyboard("{ArrowDown}");
+    expect(items[1]).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(help).toHaveFocus();
+  });
+
+  it("opens Connect an agent by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {
+    vi.mocked(api.listCallableWorkflows).mockResolvedValue({ workflows: [] });
+    const user = userEvent.setup();
+    const connect = within(header()).getByRole("button", { name: "Connect an agent" });
+    act(() => connect.focus());
+    await user.keyboard("{Enter}");
+
+    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    expect(dialog.closest("header")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(connect).toHaveFocus();
   });
 });

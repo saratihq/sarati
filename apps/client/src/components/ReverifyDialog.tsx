@@ -11,7 +11,7 @@ import { InlineError } from "@/components/ui/inline-error";
 import { ProviderButtons } from "@/components/ProviderButtons";
 import { ProviderMark } from "@/components/ProviderMarks";
 import { codeRefusalOf, ownerAsk, type AuthErrorCopy } from "@/lib/authErrors";
-import { beginProviderFlow } from "@/lib/providerFlow";
+import { beginProviderFlow, type FlowBack } from "@/lib/providerFlow";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { factorOf, factorReady, type FactorDraft } from "@/lib/secondFactor";
 import { continueWith } from "@/lib/signInProviders";
@@ -23,6 +23,8 @@ interface ReverifyDialogProps {
   why: string;
   /** Where a provider round trip, or an emailed reset, comes back to. */
   returnTo: string;
+  /** Where a provider round trip that fails goes back to, when it began outside Settings. */
+  back?: FlowBack;
   onConfirmed: () => void;
   onCancel: () => void;
   /** Where focus goes on close, when the control that opened it is gone. */
@@ -109,7 +111,7 @@ export function ReverifyDialog(props: ReverifyDialogProps) {
   return <ReverifyBody {...props} />;
 }
 
-function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: ReverifyDialogProps) {
+function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusTo }: ReverifyDialogProps) {
   const router = useRouter();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [password, setPassword] = useState("");
@@ -165,7 +167,7 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
     setBusy(true);
     setError(null);
     try {
-      await beginProviderFlow(provider, { purpose: "reverify", returnTo });
+      await beginProviderFlow(provider, { purpose: "reverify", returnTo, back });
     } catch (e) {
       setError(e instanceof Error ? e.message : `${continueWith(provider)} couldn't start. Try again.`);
       setBusy(false);
@@ -288,7 +290,7 @@ function ReverifyBody({ why, returnTo, onConfirmed, onCancel, returnFocusTo }: R
             </p>
             <ProviderButtons
               providers={listed}
-              onStart={(provider) => beginProviderFlow(provider, { purpose: "reverify", returnTo })}
+              onStart={(provider) => beginProviderFlow(provider, { purpose: "reverify", returnTo, back })}
             />
           </div>
         )}

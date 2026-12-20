@@ -116,7 +116,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
         if (existing && !existing.completed) {
           // A concurrent request with the same key is still in flight.
           throw new HttpException(
-            { detail: 'A request with this Idempotency-Key is already in progress' },
+            {
+              detail: 'A request with this Idempotency-Key is already in progress',
+              code: 'idempotency_in_progress',
+            },
             409,
           );
         }
@@ -151,10 +154,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
       .setParameter('respBody', JSON.stringify(body ?? null))
       .execute()
       .catch((err: unknown) => {
-        // Fail-open: the response already stands; the key just stays pending and a retry re-executes.
+        // Fail-open: the response already stands; the key stays pending, so a retry is answered as in progress until it expires.
         this.logger.error(
           `Could not record the outcome for Idempotency-Key "${key}" (user ${userId}) — ` +
-            `a retry with this key will RE-EXECUTE instead of replaying: ${errorMessage(err)}`,
+            `a retry with this key is answered as in progress until the key expires: ${errorMessage(err)}`,
         );
       });
   }

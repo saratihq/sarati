@@ -1,0 +1,123 @@
+import * as api from "@/api/client";
+
+/** One try at making a key: what it asks for, the Idempotency-Key every send of it carries, and the keys there were before it. */
+export interface KeyAttempt {
+  name: string;
+  scopes: readonly string[];
+  idempotencyKey: string;
+  /** The ids of every key listed as it began, so the one it made is the one with its name that is not among them. */
+  before: ReadonlySet<string>;
+}
+
+/** How sending an attempt ended. */
+export type KeyOutcome =
+  | { kind: "issued"; key: api.IssuedApiKey }
+  /** Nothing answered, so it may have made a key: sending the same attempt again settles that. */
+  | { kind: "unanswered"; attempt: KeyAttempt }
+  /** Sarati is still making the key a send of it began. */
+  | { kind: "in_progress"; attempt: KeyAttempt }
+  | { kind: "reauth" }
+  /** It made a key no answer carried and that can't be told apart from another with its name: revoke it in Settings. */
+  | { kind: "lost"; name: string }
+  | { kind: "refused"; message: string; code?: string };
+
+const IN_PROGRESS_TRIES = 5;
+const IN_PROGRESS_WAIT_MS = 1000;
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// randomUUID exists only on a secure page; getRandomValues on every one, plain http on a LAN included.
+function newIdempotencyKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// A proxy's own error page is no answer either: the send may still have run behind it.
+function unanswered(err: unknown): boolean {
+  if (!(err instanceof api.ApiError)) return true;
+  return err.code === undefined && [502, 503, 504].includes(err.status);
+}
+
+const codeOf = (err: unknown): string | undefined => (err instanceof api.ApiError ? err.code : undefined);
+
+/** Begins an attempt named by `nameFor` from the names already taken. */
+export async function beginAttempt(nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyAttempt> {
+  const { api_keys } = await api.listApiKeys();
+  return {
+    name: nameFor(new Set(api_keys.map((k) => k.name))),
+    scopes,
+    idempotencyKey: newIdempotencyKey(),
+    before: new Set(api_keys.map((k) => k.id)),
+  };
+}
+
+async function revokeLost(attempt: KeyAttempt): Promise<"revoked" | "none" | "ambiguous"> {
+  const { api_keys } = await api.listApiKeys();
+  const made = api_keys.filter((k) => !k.revoked_at && k.name === attempt.name && !attempt.before.has(k.id));
+  if (made.length > 1) return "ambiguous";
+  if (made.length === 0) return "none";
+  await api.revokeApiKey(made[0].id);
+  return "revoked";
+}
+
+/** Sends `attempt`, waiting out one still in progress; a key it made that no answer carried is revoked and a fresh attempt sent in its place. */
+export async function sendAttempt(
+  attempt: KeyAttempt,
+  nameFor: (taken: ReadonlySet<string>) => string,
+  pause: (ms: number) => Promise<void> = wait,
+): Promise<KeyOutcome> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return { kind: "issued", key: await api.createApiKey(attempt.name, [...attempt.scopes], attempt.idempotencyKey) };
+    } catch (err) {
+      if (unanswered(err)) return { kind: "unanswered", attempt };
+      const code = codeOf(err);
+      if (code === "idempotency_in_progress") {
+        if (tries >= IN_PROGRESS_TRIES) return { kind: "in_progress", attempt };
+        await pause(IN_PROGRESS_WAIT_MS);
+        continue;
+      }
+      if (code === "answer_shown_once") return replaceLost(attempt, nameFor, pause);
+      if (code === "reauth_required") return { kind: "reauth" };
+      return { kind: "refused", message: err instanceof Error ? err.message : "Couldn't create the key", code };
+    }
+  }
+}
+
+async function replaceLost(
+  attempt: KeyAttempt,
+  nameFor: (taken: ReadonlySet<string>) => string,
+  pause: (ms: number) => Promise<void>,
+): Promise<KeyOutcome> {
+  try {
+    if ((await revokeLost(attempt)) === "ambiguous") return { kind: "lost", name: attempt.name };
+    return await sendAttempt(await beginAttempt(nameFor, attempt.scopes), nameFor, pause);
+  } catch {
+    // Sent again, the attempt is refused as shown once again, which takes this path once more.
+    return { kind: "unanswered", attempt };
+  }
+}
+
+/** Settles an attempt that may have made a key before it is given up, revoking any it made: "unsettled" when that could not be found out. */
+export async function abandonAttempt(attempt: KeyAttempt, pause: (ms: number) => Promise<void> = wait): Promise<"settled" | "unsettled"> {
+  for (let tries = 1; ; tries++) {
+    let made: api.IssuedApiKey;
+    try {
+      made = await api.createApiKey(attempt.name, [...attempt.scopes], attempt.idempotencyKey);
+    } catch (err) {
+      if (unanswered(err)) return "unsettled";
+      const code = codeOf(err);
+      if (code === "idempotency_in_progress") {
+        if (tries >= IN_PROGRESS_TRIES) return "unsettled";
+        await pause(IN_PROGRESS_WAIT_MS);
+        continue;
+      }
+      if (code !== "answer_shown_once") return "settled";
+      const lost = await revokeLost(attempt).catch(() => "ambiguous" as const);
+      return lost === "ambiguous" ? "unsettled" : "settled";
+    }
+    return api.revokeApiKey(made.id).then(
+      () => "settled" as const,
+      () => "unsettled" as const,
+    );
+  }
+}

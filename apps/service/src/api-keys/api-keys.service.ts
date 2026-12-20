@@ -63,6 +63,7 @@ export class ApiKeysService {
       throw new DomainError(
         'This account has no personal workspace, so no API key can be issued for it.',
         409,
+        { code: 'no_personal_workspace' },
       );
     }
 

@@ -20,6 +20,10 @@ export interface PendingFlow {
   return_to: string;
   invite_token?: string;
   state?: string;
+  /** Where a confirm-it's-you that fails goes back to, when it began somewhere other than Settings. */
+  back_to?: string;
+  /** What the way back reads, e.g. "Back to Connect an agent". */
+  back_label?: string;
 }
 
 /** Thrown when this browser cannot run the flow at all, before anything is sent. */
@@ -62,7 +66,9 @@ function isPending(value: unknown): value is PendingFlow {
     isFlowPurpose(p.purpose) &&
     typeof p.return_to === "string" &&
     (p.state === undefined || typeof p.state === "string") &&
-    (p.invite_token === undefined || typeof p.invite_token === "string")
+    (p.invite_token === undefined || typeof p.invite_token === "string") &&
+    (p.back_to === undefined || typeof p.back_to === "string") &&
+    (p.back_label === undefined || typeof p.back_label === "string")
   );
 }
 
@@ -84,7 +90,13 @@ export function takePending(): PendingFlow | null {
 export type Flow =
   | { purpose: "sign_in"; returnTo: string; inviteToken?: string; chooseAccount?: boolean; botToken?: string }
   | { purpose: "link"; returnTo: string }
-  | { purpose: "reverify"; returnTo: string };
+  | { purpose: "reverify"; returnTo: string; back?: FlowBack };
+
+/** The way back from a flow that fails, to where it began. */
+export interface FlowBack {
+  to: string;
+  label: string;
+}
 
 /** Start a flow in this tab and send the person to the provider. */
 export async function beginProviderFlow(provider: api.SignInProvider, flow: Flow): Promise<void> {
@@ -96,6 +108,7 @@ export async function beginProviderFlow(provider: api.SignInProvider, flow: Flow
     purpose: flow.purpose,
     return_to: flow.returnTo,
     ...(flow.purpose === "sign_in" && flow.inviteToken ? { invite_token: flow.inviteToken } : {}),
+    ...(flow.purpose === "reverify" && flow.back ? { back_to: flow.back.to, back_label: flow.back.label } : {}),
   };
   writePending(pending);
   let started: api.ProviderFlowStart;

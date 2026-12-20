@@ -255,6 +255,20 @@ describe("ApiKeysSettings", () => {
     expect(createButton()).toHaveAccessibleName("Create key");
   });
 
+  it("shows a new key once, framed in success with its headline in ink", async () => {
+    render(<ApiKeysSettings />);
+    await openForm();
+    await userEvent.type(screen.getByRole("textbox", { name: "Name" }), "CI deploy");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Read workflows" }));
+    await userEvent.click(createButton());
+
+    const headline = await screen.findByText("Copy your new key now — you won’t be able to see it again.");
+    const frame = headline.closest("div")!;
+    expect(headline.parentElement!.getAttribute("style")).toContain("color: var(--orchestr-ink)");
+    expect(frame.getAttribute("style")).toContain("border: 1px solid var(--orchestr-success)");
+    expect(frame).toContainElement(screen.getByText("ork_secret"));
+  });
+
   it("takes no second press while a key is being created, keeping focus on it", async () => {
     const issuing = Promise.withResolvers<api.IssuedApiKey>();
     createApiKey.mockReturnValueOnce(issuing.promise);

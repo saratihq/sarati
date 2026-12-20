@@ -15,7 +15,6 @@ import {
   isFlowPurpose,
   takePending,
   useLeavingState,
-  type FlowPurpose,
   type PendingFlow,
 } from "@/lib/providerFlow";
 import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
@@ -47,6 +46,7 @@ const ACTIONS = [
   "password",
   "set_password",
   "settings",
+  "back",
   "bot_check",
   "confirm_email",
 ] as const;
@@ -61,6 +61,8 @@ interface Failure {
   help?: { label: string; href: string };
   /** The invite refused this account, and the instance lets this provider sign up without one. */
   withoutInvite?: true;
+  /** What a "back" action reads, e.g. "Back to Connect an agent". */
+  backLabel?: string;
 }
 
 type Provider = api.SignInProvider;
@@ -74,6 +76,7 @@ const actionLabel = (action: Action, provider: Provider): string =>
     password: "Sign in with password",
     set_password: "Set a password",
     settings: "Back to Settings",
+    back: "Go back",
     bot_check: "Try again",
     confirm_email: "Confirm your email",
   })[action];
@@ -113,17 +116,22 @@ const notThisTab = (provider: Provider): Failure => ({
   action: "login",
 });
 
+const pathOf = (returnTo: string | undefined): string | undefined => sameOriginPath(returnTo, window.location.origin)?.split(/[?#]/)[0];
+
 // The query is dropped: it would resume the flow that just failed.
 function settingsPageOf(returnTo: string | undefined): string {
-  const path = sameOriginPath(returnTo, window.location.origin)?.split(/[?#]/)[0];
+  const path = pathOf(returnTo);
   return path?.startsWith("/settings/") ? path : SETTINGS_PAGE.security;
 }
 
-/** How a failure reads for the flow it ended: one started from Settings goes back there. */
-function failureFor(purpose: PendingFlow["purpose"] | undefined, provider: Provider, failed: Failure): Failure {
-  if (purpose === "link") return { ...failed, title: `${PROVIDER_TITLE[provider]} wasn't connected`, action: "settings" };
-  if (purpose === "reverify") return { ...failed, title: "Couldn't confirm it's you", action: "settings" };
-  return failed;
+const inSettings = (returnTo: string): boolean => /^\/settings(\/|$)/.test(pathOf(returnTo) ?? "");
+
+/** How a failure reads for the flow it ended: one started from Settings goes back there, a confirm-it's-you begun elsewhere back where it began. */
+function failureFor(flow: Pick<PendingFlow, "purpose" | "back_to" | "back_label"> | null, provider: Provider, failed: Failure): Failure {
+  if (flow?.purpose === "link") return { ...failed, title: `${PROVIDER_TITLE[provider]} wasn't connected`, action: "settings" };
+  if (flow?.purpose !== "reverify") return failed;
+  const title = "Couldn't confirm it's you";
+  return flow.back_to ? { ...failed, title, action: "back", backLabel: flow.back_label } : { ...failed, title, action: "settings" };
 }
 
 function providerFailure(provider: Provider, error: string): Failure {
@@ -136,7 +144,7 @@ function providerFailure(provider: Provider, error: string): Failure {
 }
 
 /** What a reload of this page shows when it came while the service was still answering. */
-function interrupted(purpose: FlowPurpose, provider: Provider): Failure {
+function interrupted({ purpose, back_to, back_label }: Pick<PendingFlow, "purpose" | "back_to" | "back_label">, provider: Provider): Failure {
   const answering = "The page reloaded before Sarati answered.";
   if (purpose === "link") {
     return {
@@ -144,6 +152,9 @@ function interrupted(purpose: FlowPurpose, provider: Provider): Failure {
       body: `${answering} Settings shows whether ${PROVIDER_NAME[provider]} is connected.`,
       action: "settings",
     };
+  }
+  if (purpose === "reverify" && back_to) {
+    return { title: "Confirming it's you was interrupted", body: `${answering} Go back and try again.`, action: "back", backLabel: back_label };
   }
   if (purpose === "reverify") {
     return { title: "Confirming it's you was interrupted", body: `${answering} Go back to Settings and try again.`, action: "settings" };
@@ -159,14 +170,14 @@ interface Answer {
 
 /** The flow this tab's callback took up, and the failure it showed for it — null while the service is still answering, when a sign-in also keeps its answer. */
 interface Taken {
-  flow: Pick<PendingFlow, "provider" | "purpose" | "return_to" | "invite_token">;
+  flow: Pick<PendingFlow, "provider" | "purpose" | "return_to" | "invite_token" | "back_to" | "back_label">;
   failure: Failure | null;
   answer?: Answer;
 }
 
 function keepTaken(flow: Taken["flow"], failure: Failure | null, answer?: Answer): void {
-  const { provider, purpose, return_to, invite_token } = flow;
-  const kept = { flow: { provider, purpose, return_to, invite_token }, failure, ...(answer ? { answer } : {}) };
+  const { provider, purpose, return_to, invite_token, back_to, back_label } = flow;
+  const kept = { flow: { provider, purpose, return_to, invite_token, back_to, back_label }, failure, ...(answer ? { answer } : {}) };
   try {
     window.sessionStorage.setItem(PROVIDER_CALLBACK_KEY, JSON.stringify(kept));
   } catch {
@@ -181,7 +192,8 @@ function isFailure(value: unknown): value is Failure {
     typeof f.body === "string" &&
     (ACTIONS as readonly unknown[]).includes(f.action) &&
     (f.help === undefined || (f.help.href === GITHUB_EMAILS.href && f.help.label === GITHUB_EMAILS.label)) &&
-    (f.withoutInvite === undefined || f.withoutInvite === true)
+    (f.withoutInvite === undefined || f.withoutInvite === true) &&
+    (f.backLabel === undefined || typeof f.backLabel === "string")
   );
 }
 
@@ -197,9 +209,11 @@ function readTaken(provider: Provider): Taken | null {
     const flow = kept?.flow;
     if (flow?.provider !== provider || !isFlowPurpose(flow.purpose) || typeof flow.return_to !== "string") return null;
     const invite = typeof flow.invite_token === "string" ? { invite_token: flow.invite_token } : {};
+    const back =
+      typeof flow.back_to === "string" && typeof flow.back_label === "string" ? { back_to: flow.back_to, back_label: flow.back_label } : {};
     const failure = isFailure(kept?.failure) ? kept.failure : null;
     return {
-      flow: { provider, purpose: flow.purpose, return_to: flow.return_to, ...invite },
+      flow: { provider, purpose: flow.purpose, return_to: flow.return_to, ...invite, ...back },
       failure,
       ...(failure === null && isAnswer(kept?.answer) ? { answer: kept.answer } : {}),
     };
@@ -417,13 +431,13 @@ async function finish(
 ): Promise<Failure | null> {
   const state = params.get("state");
   if (!flow?.state || flow.state !== state || flow.provider !== provider) {
-    return failureFor(flow?.purpose, provider, notThisTab(provider));
+    return failureFor(flow, provider, notThisTab(provider));
   }
   const kept = flow.purpose === "sign_in" ? { state: flow.state, binding: flow.binding } : undefined;
   keepTaken(flow, null, kept);
   const ended = await answer(provider, flow, params, navigate, onStep);
   if (!ended) return null;
-  const shown = failureFor(flow.purpose, provider, ended.failure);
+  const shown = failureFor(flow, provider, ended.failure);
   if (ended.answered) keepTaken(flow, shown);
   else if (kept && (await giveUp(provider, { flow, failure: null }, kept, shown, navigate)) === "signed_in") return null;
   return shown;
@@ -452,7 +466,7 @@ async function answer(
     if (flow.purpose === "reverify") {
       await api.completeProviderReverify(provider, answer);
       forgetProviderCallback();
-      toast.success("Confirmed it's you", "You can carry on in Settings.");
+      toast.success("Confirmed it's you", inSettings(flow.return_to) ? "You can carry on in Settings." : undefined);
       navigate(safeReturnTo(flow.return_to));
       return null;
     }
@@ -479,7 +493,7 @@ async function answer(
 
 /** A reload that came before the service answered: a sign-in is given up, carrying on in the session this browser holds, if any. */
 async function resume(provider: Provider, taken: Taken, navigate: (path: string) => void): Promise<Failure | null> {
-  const shown = interrupted(taken.flow.purpose, provider);
+  const shown = interrupted(taken.flow, provider);
   if (!taken.answer) return shown;
   return (await giveUp(provider, taken, taken.answer, shown, navigate)) === "signed_in" ? null : shown;
 }
@@ -567,6 +581,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     const invite = flow.current?.invite_token;
     if (action !== "restart" && action !== "choose_account") forgetProviderCallback();
     if (action === "settings") return router.replace(settingsPageOf(flow.current?.return_to));
+    if (action === "back") return router.replace(safeReturnTo(flow.current?.back_to ?? returnTo));
     if (action === "login") return router.replace("/login");
     if (action === "confirm_email") return router.replace(`/login?redirect_url=${encodeURIComponent(confirmEmailHref(invite))}`);
     if (action === "bot_check") return router.replace(invite ? returnTo : "/login");
@@ -627,7 +642,8 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
   const restarts = failure.action === "restart" || failure.action === "choose_account";
   const label = () => {
     if (checking) return "Checking you're a person...";
-    return restarting ? "Redirecting..." : actionLabel(failure.action, provider);
+    if (restarting) return "Redirecting...";
+    return failure.action === "back" && failure.backLabel ? failure.backLabel : actionLabel(failure.action, provider);
   };
 
   return (

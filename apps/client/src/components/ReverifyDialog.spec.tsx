@@ -1,9 +1,10 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
+import * as providerFlow from "@/lib/providerFlow";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { offeredResetEmail, offerResetEmail } from "@/lib/resetEmail";
 
@@ -13,6 +14,10 @@ vi.mock("@/api/client", async (importOriginal) => ({
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
   reverifySecondFactor: vi.fn(),
+}));
+vi.mock("@/lib/providerFlow", async (importOriginal) => ({
+  ...(await importOriginal<typeof providerFlow>()),
+  beginProviderFlow: vi.fn(),
 }));
 const push = vi.fn();
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
@@ -388,5 +393,26 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
 
     expect(await screen.findByLabelText("Authenticator code")).toHaveFocus();
     expect(screen.queryByLabelText("Password")).toBeNull();
+  });
+});
+
+describe("ReverifyDialog: begun outside Settings", () => {
+  it("gives the provider round trip its way back, from the dialog's own action and from another way listed", async () => {
+    const begin = vi.mocked(providerFlow.beginProviderFlow);
+    begin.mockReturnValue(new Promise(() => undefined));
+    signsInWith(false, ["github", "google"], ["github", "google"]);
+    const back = { to: "/?connect-agent-back=1", label: "Back to Connect an agent" };
+    const user = userEvent.setup();
+    render(<ReverifyDialog open why="A new key needs you to confirm it's you." returnTo="/?connect-agent=1" back={back} onConfirmed={vi.fn()} onCancel={vi.fn()} />);
+    const dialog = screen.getByRole("dialog");
+
+    await user.click(await within(dialog).findByRole("button", { name: "Continue with Google" }));
+    expect(begin).toHaveBeenLastCalledWith("google", { purpose: "reverify", returnTo: "/?connect-agent=1", back });
+    cleanup();
+    begin.mockClear();
+
+    render(<ReverifyDialog open why="A new key needs you to confirm it's you." returnTo="/?connect-agent=1" back={back} onConfirmed={vi.fn()} onCancel={vi.fn()} />);
+    await user.click(await within(screen.getByRole("dialog")).findByRole("button", { name: "Continue with GitHub" }));
+    expect(begin).toHaveBeenLastCalledWith("github", { purpose: "reverify", returnTo: "/?connect-agent=1", back });
   });
 });

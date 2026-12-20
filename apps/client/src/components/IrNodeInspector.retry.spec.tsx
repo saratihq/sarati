@@ -140,7 +140,7 @@ describe("IrNodeInspector: a list that failed to load, retried", () => {
     await screen.findByTestId("call-workflow-editor");
 
     const user = await retryThrough(editor, () => again.reject(new Error(DOWN)), () => listCallableWorkflows.mock.calls.length);
-    await act(async () => last.resolve({ workflows: [{ workflow_id: "wf-2", name: "Enrich lead", description: "", inputs: [] }] }));
+    await act(async () => last.resolve({ workflows: [{ workflow_id: "wf-2", name: "Enrich lead", description: "", inputs: [], name_shared: false }] }));
     await handedTo(user, within(editor()).getByTestId("call-workflow-picker"));
   });
 });

@@ -9,26 +9,13 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { useFormPrimary, usePagePrimary } from "@/components/ui/primary-action";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
+import { ShownOnceFrame } from "@/components/ui/shown-once";
 import { ROW_PADDING, SETTINGS_INPUT, SettingsCard, SettingsList, SettingsSection, SettingsSkeleton } from "@/components/ui/settings-section";
 import { ReverifyDialog } from "./ReverifyDialog";
+import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
-
-/** Plain-language wording for the scopes the server grants; an unlabelled one shows its raw name. */
-const SCOPE_LABELS: Record<string, string> = {
-  "workflow:read": "Read workflows",
-  "workflow:write": "Create and edit workflows",
-  "workflow:deploy": "Publish, promote and merge",
-  "run:dry": "Dry runs — reads run for real",
-  "run:execute": "Run for real",
-  "workflow:invoke": "Call published workflows",
-  "connection:read": "See connected accounts",
-  "connection:write": "Manage connected accounts",
-  "org:manage": "Manage your provider keys (Composio, Anthropic)",
-};
-
-const scopeLabel = (scope: string) => SCOPE_LABELS[scope] ?? scope;
 
 function IssuedKey({ issued, onDone }: { issued: IssuedApiKey; onDone: () => void }) {
   const [copied, setCopied] = useState(false);
@@ -49,10 +36,7 @@ function IssuedKey({ issued, onDone }: { issued: IssuedApiKey; onDone: () => voi
   };
 
   return (
-    <div className="rounded-lg p-4 mb-3" style={{ background: "var(--orchestr-surface-raised)", border: "1px solid var(--orchestr-success)" }}>
-      <p className="text-xs font-medium m-0 mb-2" style={{ color: "var(--orchestr-success)" }}>
-        Copy your new key now — you won&apos;t be able to see it again.
-      </p>
+    <ShownOnceFrame className="mb-3">
       <div className="flex items-center gap-2">
         <code
           className="flex-1 min-w-0 text-[11px] font-mono break-all rounded-lg px-2.5 py-2"
@@ -70,7 +54,7 @@ function IssuedKey({ issued, onDone }: { issued: IssuedApiKey; onDone: () => voi
           Done
         </Button>
       </div>
-    </div>
+    </ShownOnceFrame>
   );
 }
 

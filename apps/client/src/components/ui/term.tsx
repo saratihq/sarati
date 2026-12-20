@@ -21,18 +21,24 @@ export function Tooltip({
   content,
   children,
   block = false,
+  side = "top",
+  bubbleClassName = "",
 }: {
   content: ReactNode;
   children: ReactNode;
   /** Render as a block wrapper (for inputs/selects) instead of inline. */
   block?: boolean;
+  /** Which side of the element the bubble shows on; below suits one at the top of the page. */
+  side?: "top" | "bottom";
+  /** Extra classes on the bubble, e.g. to show it only at some widths. */
+  bubbleClassName?: string;
 }) {
   return (
     <span className={`relative group ${block ? "block" : "inline-flex"}`}>
       {children}
       <span
         role="tooltip"
-        className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1.5 w-max max-w-[260px] rounded-lg px-3 py-2 text-[11px] leading-snug normal-case font-normal tracking-normal text-left opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 delay-100 z-[250]"
+        className={`${bubbleClassName} pointer-events-none absolute left-1/2 -translate-x-1/2 ${side === "top" ? "bottom-full mb-1.5" : "top-full mt-1.5"} w-max max-w-[260px] rounded-lg px-3 py-2 text-[11px] leading-snug normal-case font-normal tracking-normal text-left opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150 delay-100 z-[250]`}
         style={{
           background: "var(--orchestr-surface-raised)",
           border: "1px solid var(--orchestr-line-strong)",
