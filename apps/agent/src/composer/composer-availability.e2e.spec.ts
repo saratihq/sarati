@@ -13,6 +13,7 @@ import { jwtVerify } from 'jose';
 import request from 'supertest';
 
 import { AppModule } from '../app.module';
+import { bearerToken } from '../common/bearer';
 import { trustProxies } from '../common/trust-proxies';
 import type { EnvConfig } from '../config/env.config';
 import { mintLocalSession } from '../testing/local-session';
@@ -59,10 +60,11 @@ function asCaller(req: request.Test): request.Test {
 beforeAll(async () => {
   serviceStub = createServer((req, res) => {
     void (async () => {
-      const bearer = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+      const bearer = bearerToken(req.headers.authorization);
       if (req.url === '/api/auth/me') {
-        if (refused.has(bearer)) refuseSession(res);
-        else res.writeHead((req.headers.authorization ?? '').startsWith('Bearer ') ? 200 : 401).end('{}');
+        if (bearer === null) res.writeHead(401).end('{}');
+        else if (refused.has(bearer)) refuseSession(res);
+        else res.writeHead(200).end('{}');
         return;
       }
       if (req.url !== '/api/internal/platform-keys/anthropic') {
@@ -71,7 +73,6 @@ beforeAll(async () => {
       }
       // Both credentials, exactly as workflow-service requires: the CALLER's own bearer
       // decides whose key comes back, the internal token proves this is the agent process.
-      const caller = req.headers.authorization ?? '';
       const internal = (req.headers['x-internal-token'] as string | undefined) ?? '';
       internalAuth.push(internal);
       forwardedFor.push((req.headers['x-forwarded-for'] as string | undefined) ?? '');
@@ -80,7 +81,7 @@ beforeAll(async () => {
         res.end(JSON.stringify({ detail: 'Rate limit exceeded. Please try again later.' }));
         return;
       }
-      if (!caller.startsWith('Bearer ')) {
+      if (bearer === null) {
         res.writeHead(401).end();
         return;
       }
@@ -342,10 +343,19 @@ describe('composer availability', () => {
       storedKey = 'sk-test';
     });
 
-    function callToken(token?: string): request.Test {
+    function callAs(authorization?: string): request.Test {
       const req = request(app!.getHttpServer()).post('/api/composer/token');
-      if (token) req.set('Authorization', `Bearer ${token}`);
+      if (authorization) req.set('Authorization', authorization);
       return req.send({ session_id: randomUUID() });
+    }
+
+    function callToken(token?: string): request.Test {
+      return callAs(token && `Bearer ${token}`);
+    }
+
+    function statusAs(authorization?: string): request.Test {
+      const req = request(app!.getHttpServer()).get('/api/composer/status');
+      return authorization ? req.set('Authorization', authorization) : req;
     }
 
     it('the shared SECRET_KEY plus a stored key enables the composer', async () => {
@@ -412,6 +422,43 @@ describe('composer availability', () => {
       app = await boot(SELF_HOST);
 
       await callToken().expect(401);
+    });
+
+    it('takes the Bearer scheme in any case and after any run of spaces or tabs, as workflow-service does; no Bearer credential is "Not authenticated" and caller-less, one that is not token68 is "Invalid token" and left to that 401', async () => {
+      app = await boot(SELF_HOST);
+      const token = await localToken();
+
+      for (const authorization of [
+        `bearer ${token}`,
+        `BEARER ${token}`,
+        `Bearer  ${token}`,
+        `Bearer\t${token}`,
+      ]) {
+        const status = await statusAs(authorization);
+        const accepted = await callAs(authorization);
+        expect([authorization, status.body, accepted.status]).toEqual([authorization, { status: 'ok' }, 404]);
+      }
+
+      const absent = { message: 'Not authenticated', status: 'disabled' };
+      const malformed = { message: 'Invalid token', status: 'ok' };
+      const refusals: [string | undefined, { message: string; status: string }][] = [
+        [undefined, absent],
+        [`Bearerx ${token}`, absent],
+        ['Bearer', absent],
+        [`Basic ${Buffer.from(`user_selfhost_1:${token}`).toString('base64')}`, absent],
+        [`Bearer ${token} extra`, malformed],
+        [`bearer ${token}%20extra`, malformed],
+      ];
+      for (const [authorization, answer] of refusals) {
+        const status = await statusAs(authorization);
+        const refused = await callAs(authorization);
+        expect([authorization, refused.status, refused.body.message, status.body.status]).toEqual([
+          authorization,
+          401,
+          answer.message,
+          answer.status,
+        ]);
+      }
     });
 
     it('rejects a token signed with a different secret', async () => {

@@ -3,6 +3,7 @@ import type { Request } from 'express';
 
 import { callerOf } from './caller-context';
 
+import { readBearer } from '../common/bearer';
 import type { ComposerDisabledReason } from '../config/env.config';
 import { ComposerAvailability, DISABLED_MESSAGE } from './composer-availability.service';
 
@@ -37,7 +38,9 @@ export class ComposerStatusController {
 
   @Get('status')
   async status(@Req() req: Request): Promise<ComposerStatus> {
-    const reason = await this.availability.disabledReason(callerOf(req));
+    // A Bearer credential that is not token68 is refused by the auth guard, like a session the service no longer takes.
+    const keyless = readBearer(req.headers.authorization).kind === 'malformed';
+    const reason = await this.availability.disabledReason(callerOf(req), { keyless });
     if (reason === null) return { status: 'ok' };
     return { status: 'disabled', reason, message: DISABLED_MESSAGE[reason], docs: DOCS_URL };
   }

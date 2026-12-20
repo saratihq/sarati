@@ -7,6 +7,7 @@ import { join } from 'node:path';
 
 import { decodeJwt } from 'jose';
 
+import { bearerToken } from '../common/bearer';
 import { SCRIPT_ROUTE } from './turn-script';
 
 /** One server-sent event of a composer response. */
@@ -21,6 +22,10 @@ export type KeyRead = (res: ServerResponse) => void;
 /** Answers a key read as workflow-service does when the caller's key is `key`. */
 export function answerKey(res: ServerResponse, key: string | null): void {
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ api_key: key }));
+}
+
+function callerSub(req: IncomingMessage): string {
+  return decodeJwt(bearerToken(req.headers.authorization) ?? '').sub ?? '';
 }
 
 /** workflow-service as a composer turn meets it: the key route, and the routes a scripted turn calls. */
@@ -63,14 +68,14 @@ export class ServiceStub {
       this.held.push(res);
       this.onHold();
     } else if (req.url === '/api/auth/me') {
-      const sub = decodeJwt((req.headers.authorization ?? '').slice('Bearer '.length)).sub ?? '';
+      const sub = callerSub(req);
       if (this.deleted.has(sub)) res.writeHead(401).end();
       else res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
     } else if (req.url === SCRIPT_ROUTE.started) {
       this.started += 1;
       res.writeHead(204).end();
     } else if (req.url === '/api/internal/platform-keys/anthropic') {
-      const sub = decodeJwt((req.headers.authorization ?? '').slice('Bearer '.length)).sub ?? '';
+      const sub = callerSub(req);
       const read = (this.reads.get(sub) ?? 0) + 1;
       this.reads.set(sub, read);
       const answer = read === 2 ? this.turnRead.get(sub) : undefined;

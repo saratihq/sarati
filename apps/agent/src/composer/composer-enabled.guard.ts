@@ -19,8 +19,7 @@ export class ComposerEnabledGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<Request>();
     const caller = callerOf(req);
-    // No bearer at all: whose key would we even look for? Let ComposerAuthGuard answer 401
-    // rather than reporting "no key" at someone who has not identified themselves.
+    // No well-formed bearer: whose key would we even look for? Let ComposerAuthGuard answer 401.
     const reason = await this.availability.disabledReason(caller, { keyless: caller.token === null });
     if (reason === null) return true;
     throw new HttpException(

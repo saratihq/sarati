@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { errors as joseErrors, jwtVerify } from 'jose';
 import type { Request } from 'express';
 
+import { readBearer } from '../common/bearer';
 import type { EnvConfig } from '../config/env.config';
 
 /** Mirrors workflow-service's LOCAL_ISSUER — only its sessions carry it. */
@@ -49,12 +50,12 @@ export class ComposerAuthGuard implements CanActivate {
       return true;
     }
 
-    const header = req.headers.authorization;
-    const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : undefined;
-    if (!token) throw new UnauthorizedException({ message: 'Not authenticated' });
+    const credential = readBearer(req.headers.authorization);
+    if (credential.kind === 'absent') throw new UnauthorizedException({ message: 'Not authenticated' });
+    if (credential.kind === 'malformed') throw new UnauthorizedException({ message: 'Invalid token' });
 
-    const sub = await this.sessionSub(token, env.serviceSharedSecret);
-    (req as unknown as Record<symbol, string | null>)[CALLER_TOKEN] = token;
+    const sub = await this.sessionSub(credential.token, env.serviceSharedSecret);
+    (req as unknown as Record<symbol, string | null>)[CALLER_TOKEN] = credential.token;
     (req as unknown as Record<symbol, string | null>)[CALLER_SUB] = sub;
     return true;
   }
