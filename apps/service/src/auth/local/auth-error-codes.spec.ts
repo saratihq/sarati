@@ -10,6 +10,7 @@ const DOOR = [
   'auth/local/passwords.service.ts',
   'auth/local/reset-codes.ts',
   'auth/email-challenges.ts',
+  'mail/mail-pause.ts',
   'mail/recipient.ts',
   'auth/bot-check.ts',
   'orgs/invite-mail-budget.ts',
@@ -28,7 +29,7 @@ function codesIn(file: string): string[] {
 
 /** The client explains every code in the list, so a code the door throws outside it would reach a person unexplained. */
 describe('AUTH_ERROR_CODES', () => {
-  it('lists exactly the codes the password door, two-step verification and confirming it is you, the shared admission rule, the bot check and the open-instance invite cap throw', () => {
+  it('lists exactly the codes the password door, two-step verification and confirming it is you, the shared admission rule, the bot check, the open-instance invite cap and a paused mail throw', () => {
     const thrown = new Set(DOOR.flatMap(codesIn));
     expect([...thrown].sort()).toEqual([...AUTH_ERROR_CODES].sort());
   });

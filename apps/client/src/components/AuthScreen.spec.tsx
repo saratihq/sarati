@@ -6,6 +6,7 @@ import * as session from "@/api/session";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
 import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
 import * as flow from "@/lib/providerFlow";
+import { EMAIL_PAUSE_LOOK_MS, EMAIL_PAUSE_WATCH_MS } from "@/lib/useEmailPause";
 import { offeredResetEmail } from "@/lib/resetEmail";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -16,6 +17,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   localLogin: vi.fn(),
   completePasswordReset: vi.fn(),
   completeSecondFactor: vi.fn(),
+  getEmailPause: vi.fn(),
 }));
 
 vi.mock("@/api/session", async (importOriginal) => ({
@@ -32,6 +34,8 @@ const beginFlow = vi.mocked(flow.beginProviderFlow);
 const register = vi.mocked(api.localRegister);
 const verify = vi.mocked(api.verifySignUp);
 const resend = vi.mocked(api.resendSignUpCode);
+const emailPause = vi.mocked(api.getEmailPause);
+const LIMIT_SPENT: api.EmailPause = { code: "mail_daily_limit_reached", retry_after_s: 5 * 3600 };
 
 const GRANT = { access_token: "t", session_expires_at: "", joined_org_id: "org-1" } as unknown as api.LocalSessionGrant;
 const PENDING: api.PendingSignUp = { challenge_id: "ch-1", resend_after: 30, expires_in: 600, resends_left: 2 };
@@ -85,6 +89,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   register.mockResolvedValue(PENDING);
+  emailPause.mockResolvedValue(null);
   window.sessionStorage.clear();
 });
 
@@ -831,6 +836,219 @@ describe("AuthScreen: a sign-in whose password turned out breached", () => {
     expect(screen.getByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveValue("");
     expect(window.sessionStorage.getItem("sarati.breached-reset")).toBeNull();
+  });
+});
+
+describe("AuthScreen: while this Sarati can't send email", () => {
+  const PAUSED_NOTICE =
+    "This Sarati has sent all the email it can today, so if your code hasn't arrived, it won't. Try again in 5 hours.";
+  const limitRefusal = (retryAfterS: number) =>
+    new api.ApiError("paused", 503, "mail_daily_limit_reached", { code: "mail_daily_limit_reached", retry_after_s: retryAfterS });
+  const stepDoors = () =>
+    screen.queryAllByRole("button", { name: /^Continue with / }).map((button) => button.textContent);
+
+  it("says on the code step that a code that hasn't arrived won't, and when to try again, offering Google and GitHub, which need no email", async () => {
+    beginFlow.mockResolvedValue();
+    emailPause.mockResolvedValue(LIMIT_SPENT);
+    renderJoin({ providers: ["google", "github"] });
+    await reachCodeStep();
+
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Email can't be sent right now");
+    expect(notice).toHaveTextContent(PAUSED_NOTICE);
+    expect(stepDoors()).toEqual(["Continue with Google", "Continue with GitHub"]);
+    expect(primaries()).toHaveLength(1);
+    expect(codeBox()).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Continue with Google" }));
+    expect(beginFlow).toHaveBeenCalledWith("google", { purpose: "sign_in", returnTo: "/join/inv-1", inviteToken: "inv-1" });
+  });
+
+  it("shows nothing more while email is sent, notices a pause within seconds, and takes the notice down once email is sent again", async () => {
+    renderJoin({ providers: ["google"] });
+    await reachCodeStep();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(stepDoors()).toEqual([]);
+
+    emailPause.mockResolvedValue(LIMIT_SPENT);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.getByRole("alert")).toHaveTextContent(PAUSED_NOTICE);
+    expect(stepDoors()).toEqual(["Continue with Google"]);
+
+    emailPause.mockResolvedValue(null);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(stepDoors()).toEqual([]);
+  });
+
+  it("keeps a look that fails from changing what the step says", async () => {
+    emailPause.mockResolvedValueOnce(LIMIT_SPENT).mockRejectedValue(new Error("Can't reach the Sarati server."));
+    renderJoin();
+    await reachCodeStep();
+    expect(await screen.findByRole("alert")).toHaveTextContent(PAUSED_NOTICE);
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(screen.getByRole("alert")).toHaveTextContent("Email can't be sent right now");
+  });
+
+  it("names the wait the service gave, never more, however late in a second its answer comes", async () => {
+    emailPause.mockImplementation(
+      () => new Promise((resolve) => setTimeout(() => resolve({ code: "mail_unavailable", retry_after_s: 60 }), 600)),
+    );
+    renderJoin();
+    await reachCodeStep();
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(screen.getByRole("alert")).toHaveTextContent("Try again in 1 minute.");
+  });
+
+  it("says a sign-up was refused for it, naming the wait and the ways in on the screen that need no email", async () => {
+    register.mockRejectedValue(limitRefusal(3600));
+    renderJoin({ providers: ["google", "github"] });
+    await signUp();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Email limit reached");
+    expect(alert).toHaveTextContent("This Sarati has sent all the email it can today, so no code was sent. Try again in 60 minutes.");
+    expect(alert).toHaveTextContent("Continuing with Google or GitHub above needs no email.");
+    expect(alert).not.toHaveTextContent("Too many attempts");
+    cleanup();
+
+    renderJoin();
+    await signUp();
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("needs no email");
+  });
+
+  it("says a resend refused for it once, holding Resend for the wait, and still offers the providers", async () => {
+    emailPause.mockResolvedValue(LIMIT_SPENT);
+    resend.mockRejectedValueOnce(limitRefusal(5 * 3600));
+    renderJoin({ providers: ["github"] });
+    await reachCodeStep();
+    await screen.findByText(PAUSED_NOTICE);
+    await act(() => vi.advanceTimersByTimeAsync(30_000));
+    await user.click(screen.getByRole("button", { name: "Resend code" }));
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toHaveTextContent("Email limit reached");
+    expect(screen.getByText("Resend in 5 hours")).toBeInTheDocument();
+    expect(stepDoors()).toEqual(["Continue with GitHub"]);
+  });
+
+  async function signInBreached(details: Record<string, unknown>) {
+    vi.mocked(api.localLogin).mockRejectedValue(
+      new api.ApiError("breached", 403, "password_breached", { code: "password_breached", ...details }),
+    );
+    render(
+      <AuthScreen
+        password
+        providers={["google"]}
+        kind="signin"
+        documentTitle="Sign in"
+        title="Welcome back"
+        subtitle="Sign in."
+        submitLabel="Sign in"
+        status={{ password_reset: true }}
+        returnTo="/"
+        signInHref="/login"
+        onSignedIn={vi.fn()}
+      />,
+    );
+    await user.type(screen.getByLabelText("Email"), "pat@example.com");
+    await user.type(screen.getByLabelText("Password"), "password1234");
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+  }
+
+  it("says on a breached password's reset that its code won't arrive once email is paused, offering no provider, which the account may not have", async () => {
+    emailPause.mockResolvedValue(LIMIT_SPENT);
+    await signInBreached({ ...PENDING });
+    await screen.findByRole("heading", { name: "Choose a new password" });
+    expect(await screen.findByRole("alert")).toHaveTextContent(PAUSED_NOTICE);
+    expect(stepDoors()).toEqual([]);
+  });
+
+  it("says a breached password's new one can't be emailed for it and when to try again, promising no provider sign-in the account may not have", async () => {
+    await signInBreached({ retry_after_s: 5 * 3600, mail_paused: "mail_daily_limit_reached" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This password can't sign in any more");
+    expect(alert).toHaveTextContent(
+      "It appears in known data breaches. This Sarati has sent all the email it can today, so no code to choose a new one can be emailed to you. Try again in 5 hours.",
+    );
+    expect(alert).not.toHaveTextContent("needs no email");
+    expect(stepDoors()).toEqual(["Continue with Google"]);
+  });
+
+  it("says a spent monthly limit is this month's on the code step and a breached sign-in alike, naming no time to try again", async () => {
+    emailPause.mockResolvedValue({ code: "mail_monthly_limit_reached", retry_after_s: 6 * 3600 });
+    renderJoin({ providers: ["google"] });
+    await reachCodeStep();
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent(
+      "This Sarati has sent all the email it can this month, so if your code hasn't arrived, it won't.",
+    );
+    expect(notice).not.toHaveTextContent(/today|Try again/);
+    expect(stepDoors()).toEqual(["Continue with Google"]);
+    cleanup();
+
+    await signInBreached({ retry_after_s: 6 * 3600, mail_paused: "mail_monthly_limit_reached" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "It appears in known data breaches. This Sarati has sent all the email it can this month, so no code to choose a new one can be emailed to you.",
+    );
+    expect(alert).not.toHaveTextContent(/today|Try again/);
+  });
+
+  it("asks whether email is paused only for two minutes after each send, and asks again once a new code is sent", async () => {
+    renderJoin();
+    await reachCodeStep();
+    await act(() => vi.advanceTimersByTimeAsync(EMAIL_PAUSE_WATCH_MS + 5_000));
+    const watched = emailPause.mock.calls.length;
+    expect(watched).toBeGreaterThanOrEqual(EMAIL_PAUSE_WATCH_MS / EMAIL_PAUSE_LOOK_MS);
+    expect(watched).toBeLessThanOrEqual(EMAIL_PAUSE_WATCH_MS / EMAIL_PAUSE_LOOK_MS + 2);
+
+    emailPause.mockResolvedValue({ code: "mail_unavailable", retry_after_s: 60 });
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(emailPause).toHaveBeenCalledTimes(watched);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    resend.mockResolvedValueOnce({ ...PENDING, challenge_id: "ch-2" });
+    await user.click(screen.getByRole("button", { name: "Resend code" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "This Sarati can't send email through its provider, so if your code hasn't arrived, it won't. Try again in 1 minute.",
+    );
+    expect(emailPause.mock.calls.length).toBeGreaterThan(watched);
+  });
+
+  it("keeps watching after a reload within two minutes of the send, and not after", async () => {
+    renderJoin();
+    await reachCodeStep();
+    cleanup();
+
+    emailPause.mockResolvedValue(LIMIT_SPENT);
+    renderJoin();
+    expect(await screen.findByRole("alert")).toHaveTextContent(PAUSED_NOTICE);
+    cleanup();
+
+    emailPause.mockClear();
+    await act(() => vi.advanceTimersByTimeAsync(EMAIL_PAUSE_WATCH_MS));
+    renderJoin();
+    await act(() => vi.advanceTimersByTimeAsync(EMAIL_PAUSE_LOOK_MS));
+    expect(screen.getByRole("heading", { name: "Check your email" })).toBeInTheDocument();
+    expect(emailPause).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("keeps a pause it saw after a send on show until the pause ends, without asking again", async () => {
+    const ends = Date.now() + 300_000;
+    emailPause.mockImplementation(() =>
+      Promise.resolve({ code: "mail_daily_limit_reached", retry_after_s: Math.ceil((ends - Date.now()) / 1000) }),
+    );
+    renderJoin();
+    await reachCodeStep();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Try again in 5 minutes.");
+    await act(() => vi.advanceTimersByTimeAsync(EMAIL_PAUSE_WATCH_MS + 5_000));
+    const asked = emailPause.mock.calls.length;
+    expect(screen.getByRole("alert")).toHaveTextContent("Try again in 3 minutes.");
+    await act(() => vi.advanceTimersByTimeAsync(300_000 - EMAIL_PAUSE_WATCH_MS));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(emailPause).toHaveBeenCalledTimes(asked);
   });
 });
 

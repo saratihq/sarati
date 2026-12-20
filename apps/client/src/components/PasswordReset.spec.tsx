@@ -13,6 +13,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   resendPasswordReset: vi.fn(),
   completePasswordReset: vi.fn(),
   completeSecondFactor: vi.fn(),
+  getEmailPause: vi.fn(),
 }));
 vi.mock("@/api/session", async (importOriginal) => ({
   ...(await importOriginal<typeof session>()),
@@ -22,6 +23,7 @@ vi.mock("@/api/session", async (importOriginal) => ({
 const requestReset = vi.mocked(api.requestPasswordReset);
 const resendReset = vi.mocked(api.resendPasswordReset);
 const completeReset = vi.mocked(api.completePasswordReset);
+const emailPause = vi.mocked(api.getEmailPause);
 
 const GRANT = { token: "t", session_expires_at: "" } as unknown as api.LocalSessionGrant;
 const PENDING: api.PendingSignUp = { challenge_id: "ch-1", resend_after: 30, expires_in: 600, resends_left: 2 };
@@ -55,6 +57,7 @@ beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   requestReset.mockResolvedValue(PENDING);
+  emailPause.mockResolvedValue(null);
   window.sessionStorage.clear();
 });
 
@@ -245,6 +248,29 @@ describe("PasswordReset: a forgotten password, by a code emailed to the account"
     expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
     expect(screen.getByLabelText("Email")).toHaveValue("");
     expect(window.sessionStorage.getItem("sarati.password-reset")).toBeNull();
+  });
+
+  it("says no code was sent while this Sarati's email is paused, and, on the code step, that a code that hasn't arrived won't, until the pause it saw is over", async () => {
+    requestReset.mockRejectedValueOnce(
+      new api.ApiError("paused", 503, "mail_unavailable", { code: "mail_unavailable", retry_after_s: 45 }),
+    );
+    renderReset();
+    await user.type(screen.getByLabelText("Email"), "pat@example.com");
+    await user.click(screen.getByRole("button", { name: "Send code" }));
+    const refused = await screen.findByRole("alert");
+    expect(refused).toHaveTextContent("Email isn't working right now");
+    expect(refused).toHaveTextContent("This Sarati can't send email through its provider, so no code was sent. Try again in 45 seconds.");
+
+    emailPause
+      .mockResolvedValueOnce({ code: "mail_unavailable", retry_after_s: 60 })
+      .mockRejectedValue(new Error("Can't reach the Sarati server."));
+    await user.click(screen.getByRole("button", { name: "Send code" }));
+    await screen.findByRole("heading", { name: "Check your email" });
+    const notice = await screen.findByRole("alert");
+    expect(notice).toHaveTextContent("Email can't be sent right now");
+    expect(notice).toHaveTextContent("so if your code hasn't arrived, it won't. Try again in 1 minute.");
+    await act(() => vi.advanceTimersByTimeAsync(61_000));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("comes back to the code step after a reload, with the address it was sent to", async () => {

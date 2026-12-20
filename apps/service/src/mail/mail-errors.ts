@@ -13,7 +13,7 @@ export function cleanProviderText(text: string): string {
 /** A message that was not sent; its text names status codes and cleaned provider text, never the recipient. */
 export abstract class MailError extends DomainError {}
 
-/** The provider could not be reached, refused this instance's credentials or sender, or broke off. */
+/** The provider could not be reached, refused this instance's credentials or sender, failed on its side, or broke off: every message fails alike. */
 export class MailUnavailable extends MailError {
   constructor(reason: string) {
     super(`Email could not be sent: ${reason}`, 503, { code: 'mail_unavailable' });
@@ -21,7 +21,7 @@ export class MailUnavailable extends MailError {
   }
 }
 
-/** The provider refused the recipient, or the address is not one mail can be sent to. */
+/** The provider refused this one message or its recipient, so trying it again can't help and every other message still goes. */
 export class MailRecipientRefused extends MailError {
   constructor(reason: string) {
     super(`Email could not be sent: ${reason}`, 422, { code: 'mail_recipient_refused' });
@@ -29,7 +29,19 @@ export class MailRecipientRefused extends MailError {
   }
 }
 
-/** The provider asked to be tried again later. */
+/** The provider refused because this instance's daily or monthly sending limit is spent, so nothing is sent until `until`. */
+export class MailLimitReached extends MailError {
+  constructor(
+    reason: string,
+    readonly period: 'daily' | 'monthly',
+    readonly until: Date,
+  ) {
+    super(`Email could not be sent: ${reason}`, 503, { code: 'mail_limit_reached' });
+    this.name = 'MailLimitReached';
+  }
+}
+
+/** The provider asked for this message to be tried again later. */
 export class MailThrottled extends MailError {
   constructor(reason: string) {
     super(`Email could not be sent yet: ${reason}`, 429, { code: 'mail_throttled' });

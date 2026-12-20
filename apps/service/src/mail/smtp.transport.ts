@@ -17,7 +17,8 @@ export type SmtpConfig = Extract<MailTransportConfig, { kind: 'smtp' }>;
 const CONNECT_TIMEOUT_MS = 10_000;
 const GREETING_TIMEOUT_MS = 10_000;
 const SOCKET_TIMEOUT_MS = 20_000;
-const THROTTLING_REPLIES = new Set([421, 451, 452]);
+// A reply to the recipient or to the message itself is about this message alone, unless it is 421, which closes the whole session.
+const PER_MESSAGE_COMMANDS: ReadonlySet<string> = new Set(['RCPT TO', 'DATA']);
 const TLS_LABELS: Record<SmtpTls, string> = {
   implicit: 'TLS',
   starttls: 'STARTTLS',
@@ -30,15 +31,14 @@ function replyOf(err: NodemailerError): string | null {
   return enhanced ? `${err.responseCode} ${enhanced}` : String(err.responseCode);
 }
 
-/** A nodemailer failure as a {@link MailError} naming only the reply codes, or the cleaned reason when there are none. */
+/** A nodemailer failure as a {@link MailError} naming only the reply codes, or the cleaned reason when there are none: a reply about this message alone fails only it, anything else every message. */
 function smtpFailure(err: unknown): MailError {
   const failure = err as NodemailerError;
   const reply = replyOf(failure);
-  if (failure.responseCode && THROTTLING_REPLIES.has(failure.responseCode)) {
-    return new MailThrottled(`the mail server answered ${reply}`);
-  }
-  if (failure.code === 'EENVELOPE' && failure.command === 'RCPT TO' && failure.permanent) {
-    return new MailRecipientRefused(`the mail server refused the recipient (${reply})`);
+  if (reply && failure.responseCode !== 421 && PER_MESSAGE_COMMANDS.has(failure.command ?? '')) {
+    if (!failure.permanent) return new MailThrottled(`the mail server answered ${reply}`);
+    const refused = failure.command === 'RCPT TO' ? 'recipient' : 'message';
+    return new MailRecipientRefused(`the mail server refused the ${refused} (${reply})`);
   }
   if (failure.code === 'EAUTH') {
     return new MailUnavailable(

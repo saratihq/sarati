@@ -16,6 +16,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   authMe: vi.fn(),
   getLocalAuthStatus: vi.fn(),
+  getEmailPause: vi.fn(),
   renameAccount: vi.fn(),
   requestEmailChange: vi.fn(),
   resendEmailChange: vi.fn(),
@@ -26,6 +27,7 @@ vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const authMe = vi.mocked(api.authMe);
 const status = vi.mocked(api.getLocalAuthStatus);
+const emailPause = vi.mocked(api.getEmailPause);
 const renameAccount = vi.mocked(api.renameAccount);
 const requestEmailChange = vi.mocked(api.requestEmailChange);
 const resendEmailChange = vi.mocked(api.resendEmailChange);
@@ -77,6 +79,7 @@ beforeEach(() => {
   at();
   authMe.mockResolvedValue(ME);
   status.mockResolvedValue(SENDS_MAIL);
+  emailPause.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -547,6 +550,21 @@ describe("ProfileSettingsPage: changing your email", () => {
     expect(verifyEmailChange).toHaveBeenLastCalledWith("ch2", "654321");
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
+
+  it("says in the code step that a code that hasn't arrived won't while this Sarati's email is paused, and when to try again", async () => {
+    const user = userEvent.setup();
+    const dialog = await codeStep(user);
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+
+    emailPause.mockResolvedValue({ code: "mail_unavailable", retry_after_s: 60 });
+    const notice = await within(dialog).findByRole("alert", {}, { timeout: 7_000 });
+    expect(notice).toHaveTextContent("Email can't be sent right now");
+    expect(notice).toHaveTextContent(
+      "This Sarati can't send email through its provider, so if your code hasn't arrived, it won't. Try again in 1 minute.",
+    );
+    expect(within(dialog).queryByRole("button", { name: /^Continue with / })).not.toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Verification code")).toHaveFocus();
+  }, 10_000);
 
   it("says when no more codes can be sent for this change, offering no Resend", async () => {
     resendEmailChange.mockResolvedValueOnce({ ...PENDING, challenge_id: "ch2", resend_after: 0, resends_left: 0 });

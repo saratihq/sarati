@@ -44,8 +44,10 @@ curl -X POST http://localhost:8080/api/orgs/<org-id>/invites \
 ```
 
 That returns the invite with its token and `emailed`. With [email](/operate/configuration/#email)
-set up, the invite is emailed to that address and `emailed` is `true`. Without it, or when the mail
-server refused it, `emailed` is `false`, and you send the link yourself: `<SARATI_URL>/join/<token>`,
+set up, the invite is emailed to that address and `emailed` is `true`. Without it, when the mail
+server refused it, or while the instance
+[sends no email](/operate/configuration/#what-is-sent-and-logged), `emailed` is `false`, and you
+send the link yourself: `<SARATI_URL>/join/<token>`,
 also under **Settings → Organization → Members**. The new person opens it, sets a password or continues with
 single sign-on, and lands in the organization.
 
@@ -120,6 +122,11 @@ is right:
   account of its own beside the vouched one.
 - If the invite is revoked, or the address gets an account another way, before the code is entered,
   the code makes no account, and once the invite is revoked no new code is sent.
+- While the instance [sends no email](/operate/configuration/#what-is-sent-and-logged) — its
+  provider's daily or monthly limit is spent, or the provider is down — the screen says no code was
+  sent and, where it is known, when to try again, the same for every address and counting against
+  no limit, and a screen waiting for a code says one that hasn't arrived won't. Where Google, GitHub
+  or single sign-on is set up, the sign-up screen offers it, as it needs no email.
 
 Without email, the account opens as soon as the form is sent, but nothing has proved the address,
 so it is only *vouched for* by the invite: see

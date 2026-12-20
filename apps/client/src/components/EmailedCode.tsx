@@ -1,11 +1,21 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useState, type ReactNode, type RefObject } from "react";
 import Link from "next/link";
 import * as api from "@/api/client";
 import { AuthHeading } from "@/components/AuthShell";
+import { AuthAlert } from "@/components/LocalAuthForm";
 import { Button } from "@/components/ui/button";
-import { authErrorOf, retryAfterOf, waitText, type AuthErrorCopy, type CodeSubject } from "@/lib/authErrors";
+import {
+  authErrorOf,
+  emailPauseNotice,
+  isEmailPauseCode,
+  retryAfterOf,
+  waitText,
+  type AuthErrorCopy,
+  type CodeSubject,
+} from "@/lib/authErrors";
+import { EMAIL_PAUSE_WATCH_MS, useEmailPause } from "@/lib/useEmailPause";
 
 /** How long an emailed code is, in digits. */
 export const CODE_LENGTH = 6;
@@ -27,6 +37,8 @@ export interface PendingCode {
   resendsLeft: number;
   /** When the code just sent stops working, in epoch milliseconds. */
   expiresAt: number;
+  /** When it was sent, in epoch milliseconds; 0 when that isn't known. */
+  sentAt: number;
   /** Set once no code can finish it. */
   ended?: EndedCode;
 }
@@ -38,6 +50,7 @@ export const pendingFrom = (answer: api.PendingSignUp, email: string): PendingCo
   resendAt: Date.now() + answer.resend_after * 1000,
   resendsLeft: answer.resends_left,
   expiresAt: Date.now() + answer.expires_in * 1000,
+  sentAt: Date.now(),
 });
 
 const isEnded = (value: unknown): value is EndedCode => {
@@ -53,10 +66,18 @@ const isEnded = (value: unknown): value is EndedCode => {
 /** What a tab kept of a step it was on, as a {@link PendingCode}, ended or not, or null when it isn't one. */
 export function restoredPending(stored: Partial<PendingCode> | null): PendingCode | null {
   if (!stored) return null;
-  const { challengeId, email, resendAt, resendsLeft, expiresAt, ended } = stored;
+  const { challengeId, email, resendAt, resendsLeft, expiresAt, sentAt, ended } = stored;
   if (typeof challengeId !== "string" || typeof email !== "string") return null;
   if (typeof resendAt !== "number" || typeof resendsLeft !== "number" || typeof expiresAt !== "number") return null;
-  return { challengeId, email, resendAt, resendsLeft, expiresAt, ...(isEnded(ended) ? { ended } : {}) };
+  return {
+    challengeId,
+    email,
+    resendAt,
+    resendsLeft,
+    expiresAt,
+    sentAt: typeof sentAt === "number" ? sentAt : 0,
+    ...(isEnded(ended) ? { ended } : {}),
+  };
 }
 
 const lifeOf = (minutes: number): string =>
@@ -104,7 +125,7 @@ export function endsOn(...ending: string[]): CodeStepRules["ends"] {
   };
 }
 
-/** A code step's clock, its refusal and its resend: a refusal is shown until the wait it names is over; one about this address's codes holds Resend as long, and one that ends it is kept with `pending`. */
+/** A code step's clock, its refusal, its resend and whether this Sarati's email is paused, watched for a while after each send: a refusal is shown until the wait it names is over; one about this address's codes holds Resend as long, and one that ends it is kept with `pending`. */
 export function useCodeStep(
   pending: PendingCode,
   onPendingChange: (pending: PendingCode) => void,
@@ -113,6 +134,9 @@ export function useCodeStep(
   const [failure, setFailure] = useState<{ err: unknown; until: number | null } | null>(null);
   const [sent, setSent] = useState("");
   const [now, takeNow] = useNow();
+  const codeLeft = Math.max(0, Math.ceil((pending.expiresAt - now) / 1000));
+  const paused = useEmailPause(!pending.ended && now < pending.sentAt + EMAIL_PAUSE_WATCH_MS);
+  const pauseLeft = paused === null ? 0 : Math.ceil((paused.until - Math.max(now, paused.seenAt)) / 1000);
   const wait = Math.max(0, Math.ceil((pending.resendAt - now) / 1000));
   const errorWait = failure?.until == null ? null : Math.max(0, Math.ceil((failure.until - now) / 1000));
   const copyOf = (err: unknown, waitNow?: number) => stepCopyOf(rules, err, waitNow);
@@ -153,7 +177,8 @@ export function useCodeStep(
     now,
     wait,
     canResend: wait === 0 && pending.resendsLeft > 0,
-    codeLeft: Math.max(0, Math.ceil((pending.expiresAt - now) / 1000)),
+    codeLeft,
+    emailPause: paused === null || pauseLeft <= 0 ? null : emailPauseNotice(paused.code, pauseLeft),
     error,
     errorCode: error === null ? undefined : codeOf(failure?.err),
     sent,
@@ -165,6 +190,30 @@ export function useCodeStep(
 
 /** A code step as {@link useCodeStep} keeps it. */
 export type CodeStep = ReturnType<typeof useCodeStep>;
+
+/** While this Sarati's email is paused, or a code was refused for it: why a code won't arrive, unless the refusal already says so, then `otherWays` in, which need no email. */
+export function EmailPauseNotice({
+  step,
+  id,
+  otherWays,
+  className = "mb-4",
+}: {
+  step: CodeStep;
+  id: string;
+  otherWays?: ReactNode;
+  className?: string;
+}) {
+  const refused = isEmailPauseCode(step.errorCode);
+  const notice = step.emailPause !== null && !refused;
+  const offer = Boolean(otherWays) && (step.emailPause !== null || refused);
+  if (!notice && !offer) return null;
+  return (
+    <div className={`flex flex-col gap-3 ${className}`}>
+      {notice && step.emailPause && <AuthAlert error={step.emailPause} id={id} tone="warning" />}
+      {offer && otherWays}
+    </div>
+  );
+}
 
 /** Under the code: how long it still works, or that it no longer does. */
 export function CodeHint({ id, codeLeft }: { id: string; codeLeft: number }) {

@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { ApiError } from "@/api/client";
-import { AUTH_ERROR_COPY, authErrorOf, codeRefusalOf, waitText } from "@/lib/authErrors";
+import { AUTH_ERROR_COPY, authErrorOf, codeRefusalOf, emailPauseNotice, isEmailPauseCode, waitText } from "@/lib/authErrors";
 
 const SERVICE_CODES = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -129,5 +129,60 @@ describe("authErrors", () => {
       body: "Something specific",
       action: "none",
     });
+  });
+
+  it("says a code wasn't sent because this Sarati's email is paused, why, and when to try again — never too many attempts", () => {
+    const daily = new ApiError("x", 503, "mail_daily_limit_reached", { code: "mail_daily_limit_reached", retry_after_s: 5 * 3600 - 30 });
+    expect(authErrorOf(daily)).toEqual({
+      title: "Email limit reached",
+      body: "This Sarati has sent all the email it can today, so no code was sent. Try again in 5 hours.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("x", 503, "mail_daily_limit_reached", { code: "mail_daily_limit_reached" })).body).toBe(
+      "This Sarati has sent all the email it can today, so no code was sent. Try again tomorrow.",
+    );
+    const down = new ApiError("x", 503, "mail_unavailable", { code: "mail_unavailable", retry_after_s: 58 });
+    expect(authErrorOf(down)).toEqual({
+      title: "Email isn't working right now",
+      body: "This Sarati can't send email through its provider, so no code was sent. Try again in 58 seconds.",
+      action: "none",
+    });
+    expect(authErrorOf(new ApiError("x", 503, "mail_unavailable", { code: "mail_unavailable" })).body).toBe(
+      "This Sarati can't send email through its provider, so no code was sent. Try again in a few minutes.",
+    );
+  });
+
+  it("says a spent monthly limit is this month's and names no time to try again, as its provider gives none", () => {
+    const monthly = new ApiError("x", 503, "mail_monthly_limit_reached", {
+      code: "mail_monthly_limit_reached",
+      retry_after_s: 6 * 3600,
+    });
+    expect(authErrorOf(monthly)).toEqual({
+      title: "Email limit reached",
+      body: "This Sarati has sent all the email it can this month, so no code was sent.",
+      action: "none",
+    });
+    expect(emailPauseNotice("mail_monthly_limit_reached", 6 * 3600).body).toBe(
+      "This Sarati has sent all the email it can this month, so if your code hasn't arrived, it won't.",
+    );
+    expect(authErrorOf(new ApiError("x", 503, "mail_monthly_limit_reached", { code: "mail_monthly_limit_reached" })).body).not.toMatch(
+      /today|tomorrow|Try again/,
+    );
+  });
+
+  it("tells a code step that a code that hasn't arrived won't while email is paused, and knows only the pause codes", () => {
+    expect(emailPauseNotice("mail_daily_limit_reached", 3 * 3600)).toEqual({
+      title: "Email can't be sent right now",
+      body: "This Sarati has sent all the email it can today, so if your code hasn't arrived, it won't. Try again in 3 hours.",
+      action: "none",
+    });
+    expect(emailPauseNotice("mail_unavailable", 60).body).toBe(
+      "This Sarati can't send email through its provider, so if your code hasn't arrived, it won't. Try again in 1 minute.",
+    );
+    expect(
+      ["mail_daily_limit_reached", "mail_monthly_limit_reached", "mail_unavailable", "mail_limit_reached", "too_many_codes", "toString", undefined].map(
+        isEmailPauseCode,
+      ),
+    ).toEqual([true, true, true, false, false, false, false]);
   });
 });

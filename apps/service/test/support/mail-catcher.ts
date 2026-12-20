@@ -22,12 +22,14 @@ export interface Refusal {
   message: string;
 }
 
-/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a recipient it refuses, the queue id its acceptance names. */
+/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, the queue id its acceptance names. */
 export interface MailCatcherOptions {
   port?: number;
   tls?: { key: string | Buffer; cert: string | Buffer; implicit: boolean };
   login?: { username: string; password: string };
+  refuseSender?: Refusal;
   refuseRecipient?: (address: string) => Refusal | null;
+  refuseMessage?: Refusal;
   queuedAs?: string;
 }
 
@@ -125,7 +127,7 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
   const waiting: Array<(mail: CaughtMail) => void> = [];
   const handed = new Set<CaughtMail>();
   let taken = 0;
-  const { tls, login, refuseRecipient, queuedAs } = options;
+  const { tls, login, refuseSender, refuseRecipient, refuseMessage, queuedAs } = options;
   const server = new SMTPServer({
     secure: tls?.implicit ?? false,
     ...(tls ? { key: tls.key, cert: tls.cert } : {}),
@@ -142,6 +144,9 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
       }
       callback(refusal({ code: 535, message: '5.7.8 Authentication credentials invalid' }));
     },
+    onMailFrom(_address, _session, callback) {
+      callback(refuseSender ? refusal(refuseSender) : null);
+    },
     onRcptTo(address: SMTPServerAddress, _session, callback) {
       const refused = refuseRecipient?.(address.address);
       callback(refused ? refusal(refused) : null);
@@ -150,6 +155,10 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer) => chunks.push(chunk));
       stream.on('end', () => {
+        if (refuseMessage) {
+          callback(refusal(refuseMessage));
+          return;
+        }
         const raw = Buffer.concat(chunks).toString('utf8');
         const mail: CaughtMail = {
           from: session.envelope.mailFrom ? session.envelope.mailFrom.address : '',

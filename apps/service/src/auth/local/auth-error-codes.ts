@@ -1,4 +1,4 @@
-/** Every code the password door's sign-up, sign-in, reset and change, two-step verification and confirming it's you, the admission rule every door shares, its bot check, and the invite cap an instance open to sign-up holds its workspaces to, answer with; the client explains each one (`lib/authErrors.ts`). */
+/** Every code the password door's sign-up, sign-in, reset and change, two-step verification and confirming it's you, the admission rule every door shares, its bot check, the invite cap an instance open to sign-up holds its workspaces to, and a code refused while mail is paused, answer with; the client explains each one (`lib/authErrors.ts`). */
 export const AUTH_ERROR_CODES = [
   'local_auth_disabled',
   'signup_closed',
@@ -13,6 +13,9 @@ export const AUTH_ERROR_CODES = [
   'code_expired',
   'resend_too_soon',
   'too_many_codes',
+  'mail_daily_limit_reached',
+  'mail_monthly_limit_reached',
+  'mail_unavailable',
   'password_reset_unavailable',
   'current_password_required',
   'current_password_invalid',

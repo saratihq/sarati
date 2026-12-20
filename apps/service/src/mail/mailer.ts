@@ -1,7 +1,8 @@
 import { Logger, type OnApplicationBootstrap } from '@nestjs/common';
 
 import { errorMessage } from '../common/error-message';
-import { MailError, MailRecipientRefused } from './mail-errors';
+import { MailError, MailLimitReached, MailRecipientRefused } from './mail-errors';
+import { type MailPause, MailPaused } from './mail-pause';
 import { parseRecipient } from './recipient';
 import type { MailContent } from './templates/letter';
 
@@ -50,15 +51,28 @@ export interface MailTransport {
 /** A send's outcome: how the provider knows the message once it accepted it, or nothing sent because no transport is configured. */
 export type MailReceipt = { sent: true; trace: string } | { sent: false };
 
-/** This instance's mail, through its one transport or none; a log line names a message by purpose and row id, never its recipient. */
+/** This instance's mail, through its one transport or none, paused while its provider's limit is spent or every message fails there; a log line names a message by purpose and row id, never its recipient. */
 export class Mailer implements OnApplicationBootstrap {
   private readonly logger = new Logger('Mail');
+  private paused: MailPause | null = null;
 
   constructor(private readonly transport: MailTransport | null) {}
 
   /** Whether a transport is configured, so mail is sent at all. */
   get delivers(): boolean {
     return this.transport !== null;
+  }
+
+  /** Why and until when this instance sends no mail, or null while it sends. */
+  get pause(): MailPause | null {
+    const paused = this.paused;
+    return paused && paused.until.getTime() > Date.now() ? paused : null;
+  }
+
+  /** Send nothing until `pause.until`, unless a pause already holds longer. */
+  pauseFor(pause: MailPause): void {
+    const holding = this.pause;
+    if (!holding || holding.until < pause.until) this.paused = pause;
   }
 
   onApplicationBootstrap(): void {
@@ -82,7 +96,7 @@ export class Mailer implements OnApplicationBootstrap {
     );
   }
 
-  /** Send what `compose` writes, composed only when there is a transport to send it; a failure is logged by purpose and row id and thrown as a {@link MailError}. */
+  /** Send what `compose` writes, composed only when there is a transport to send it and mail is not paused; a failure is logged by purpose and row id and thrown as a {@link MailError}, and a spent sending limit pauses mail until it resets. */
   async send(envelope: MailEnvelope, compose: () => MailContent): Promise<MailReceipt> {
     if (!this.transport) {
       this.logger.log(
@@ -91,12 +105,17 @@ export class Mailer implements OnApplicationBootstrap {
       return { sent: false };
     }
     try {
+      const paused = this.pause;
+      if (paused) throw new MailPaused(paused);
       const to = parseRecipient(envelope.to);
       if (!to) throw new MailRecipientRefused('the address is not one mail can be sent to');
       const trace = await this.transport.deliver({ ...envelope, ...compose(), to });
       this.logger.log(`Emailed ${envelope.purpose} ${envelope.ref}: ${trace}`);
       return { sent: true, trace };
     } catch (err) {
+      if (err instanceof MailLimitReached) {
+        this.pauseFor({ reason: err.period === 'daily' ? 'daily_limit' : 'monthly_limit', until: err.until });
+      }
       if (err instanceof MailError) {
         this.logger.warn(`Could not email ${envelope.purpose} ${envelope.ref}: ${err.name}: ${err.message}`);
       }

@@ -10,6 +10,7 @@ import type { UserEntity } from '../../database/entities/user.entity';
 import { rawQuery } from '../../database/raw-query';
 import { sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
+import { MailPaused, pauseDetails } from '../../mail/mail-pause';
 import { Mailer } from '../../mail/mailer';
 import { mailboxOf } from '../../mail/recipient';
 import { passwordResetCodeMail, resetUseProviderMail } from '../../mail/templates/password';
@@ -78,7 +79,7 @@ export class ResetCodes {
     );
   }
 
-  /** Check the password a sign-in just proved against the breached list: noted when it is on none; otherwise the sign-in is refused with `password_breached`, carrying a reset challenge whose code is in the account's mail where the instance sends it and the account holds its address confirmed — the one still working that this network began, or a new one — or, when no more codes can be sent yet, how long until one can; once the account was deleted or its password changed meanwhile, nothing is issued and the sign-in opens no session. */
+  /** Check the password a sign-in just proved against the breached list: noted when it is on none; otherwise the sign-in is refused with `password_breached`, carrying a reset challenge whose code is in the account's mail where the instance sends it and the account holds its address confirmed — the one still working that this network began, or a new one — or, when no more codes can be sent yet or mail is paused, how long until one can and, for a pause, its code as `mail_paused`; once the account was deleted or its password changed meanwhile, nothing is issued and the sign-in opens no session. */
   async recheckAtSignIn(user: UserEntity, password: string, meta: SessionMeta): Promise<void> {
     if (user.hashedPassword === null) return;
     if (!(await this.breaches.includes(password))) {
@@ -96,6 +97,13 @@ export class ResetCodes {
         return this.issue(em, user.email, meta, { userId: user.id, withCode: true });
       })
       .catch((err: unknown) => {
+        if (err instanceof MailPaused) {
+          const { code, retry_after_s } = pauseDetails(err.pause);
+          throw breachedAtSignIn("A code can't be emailed to you right now, so try again later.", {
+            retry_after_s,
+            mail_paused: code,
+          });
+        }
         const wait = budgetWaitOf(err);
         if (wait === null) throw err;
         throw breachedAtSignIn('No more codes can be sent to you for now, so try again later.', {
@@ -118,7 +126,10 @@ async function stillHolds(em: EntityManager, user: UserEntity): Promise<boolean>
   return rows.length > 0;
 }
 
-function breachedAtSignIn(then: string, details: PendingCode | { retry_after_s?: number }): DomainError {
+function breachedAtSignIn(
+  then: string,
+  details: PendingCode | { retry_after_s?: number; mail_paused?: string },
+): DomainError {
   return new DomainError(
     `That password appears in known data breaches, so it can no longer sign in. ${then}`,
     403,
