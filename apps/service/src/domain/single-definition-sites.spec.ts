@@ -91,9 +91,10 @@ const SINGLE_DEFINITION = [
   { symbol: 'keepSuccession', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldWindows', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldBySql', definedIn: 'accounts/held-addresses.ts' },
-  // Constitution #20 — who holds an address confirmed, whose address is its own, and who holds one vouched for by an invite.
+  // Constitution #20 — who holds an address confirmed, whose address is its own and so takes its notices, and who holds one vouched for by an invite.
   { symbol: 'confirmedAtSql', definedIn: 'accounts/own-address.ts' },
   { symbol: 'ownAddressSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'noticeAddressOf', definedIn: 'accounts/own-address.ts' },
   { symbol: 'vouchedAt', definedIn: 'auth/local/admission.service.ts' },
 ] as const;
 

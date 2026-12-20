@@ -370,8 +370,8 @@ with no password and single sign-on connected, even beside Google or GitHub, is 
 reset code, how to sign in there. A password reset or change, and a pause after too many wrong
 passwords, are each emailed to the account, with a link to reset the password, and so is connecting
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
-new backup codes and a pause after too many wrong codes, at an address the account confirmed, or
-holds through an invite while no other account holds it confirmed. None
+new backup codes and a pause after too many wrong codes, at an address the account holds confirmed,
+or through an invite while no other account holds it confirmed. None
 of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,

@@ -144,8 +144,9 @@ emailed to it. Opened from an invite you couldn't accept yet, the join page take
 
 Someone who proves the address — with an emailed code, Google, GitHub or single sign-on — gets an
 account of their own; nothing is merged. While their account holds the address, password sign-in
-there doesn't reach the vouched one, even where theirs has no password; the vouched account's
-sessions, and any Google or GitHub connected to it, still sign it in. If they delete their account
+there doesn't reach the vouched one, even where theirs has no password, and none of the vouched
+account's notices — a password change, a pause, two-step, a provider connected — is emailed there;
+its sessions, and any Google or GitHub connected to it, still sign it in. If they delete their account
 or move it to another address, the vouched account's password signs it in again. Both accounts show
 the same address, in member lists and in every workspace each one is in, and nothing there tells
 them apart. Signing up again once email is on makes such a second account, and password sign-in
@@ -265,7 +266,8 @@ its button sits beside email and password on the sign-in, sign-up and invite pag
   account already uses. **Disconnect** asks the same, and is unavailable while that provider is the
   account's only way in — a password [added under **Settings → Security → Password**](#changing-a-password) is
   another. Disconnecting signs out every other device that signed in with that provider.
-  Either change is emailed to the account's address, when it is confirmed and the instance sends mail.
+  Either change is emailed to the account's address, when it holds it confirmed, or through an invite
+  while no other account holds it confirmed, and the instance sends mail.
 - **What Sarati keeps:** the account's id at Google or GitHub and the address confirmed when it was
   connected. It asks Google for `openid`, `email` and `profile`, and GitHub for `user:email` only;
   GitHub's access token reads the account and its addresses once and is then revoked, never stored.
@@ -498,7 +500,7 @@ disconnected that provider, and the account's other way in was then turned off o
 `.env`. Signing out there can leave no way back in, so it is never told to. With passwords on,
 [email](/operate/configuration/#email) set up and the account's address confirmed, it offers a code
 to set a password instead, which signs that device in afresh. Without email, or for an address the
-account never confirmed, which is sent no code, it asks an owner to set one with
+account doesn't hold confirmed, which is sent no code, it asks an owner to set one with
 [`sarati-set-password`](#setting-a-password-from-the-server); with passwords off, to turn them on,
 and to set one if the account has none.
 
@@ -553,7 +555,8 @@ is disconnected. An account that signs in only with Google or GitHub, or that wa
 by a single sign-on this instance no longer uses, is emailed a code and sets its first password this
 way — for a Google or GitHub account, a way in beside them.
 
-Each reset and password change is emailed to the account, with a link to reset the password if it
+Each reset and password change is emailed to the account, at an address it holds confirmed, or
+through an invite while no other account holds it confirmed, with a link to reset the password if it
 wasn't them.
 
 ### Changing a password
@@ -580,7 +583,8 @@ filled in, and works from a device that is still signed in.
 Ten wrong passwords for one address within an hour — signing in, confirming it's you or changing a
 password, under any spelling of its domain — pause password sign-in
 there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
-past ten. An account with a password is emailed that it happened. While it lasts even the right
+past ten. An account with a password is emailed that it happened, at an address it holds confirmed,
+or through an invite while no other account holds it confirmed. While it lasts even the right
 password is refused, and the screen says it might be the pause. Devices already signed in stay
 signed in, Google, GitHub and single sign-on still work, and a reset or `sarati-set-password` lifts
 the pause at once. Wrong [two-step codes](#too-many-wrong-codes) are counted apart, per account,
@@ -646,7 +650,7 @@ minutes ago, you [confirm it's you](#confirming-its-you) first, in place.
 3. Save the 10 backup codes it shows, with **Copy all** or **Download**. They are shown this once.
 
 Turning it on signs out every other device, and the account is emailed that it happened, at an
-address it confirmed. A device someone else holds, signed in or confirmed within the last 10
+address it holds confirmed, or through an invite while no other account holds it confirmed. A device someone else holds, signed in or confirmed within the last 10
 minutes, can turn it on with their own phone and so keep the account's owner out; the email says
 to ask whoever runs this Sarati to
 [turn it off](#turning-off-someones-two-step-from-the-server) and then reset the password.
@@ -683,8 +687,9 @@ from the server.
 Ten wrong codes for one account within an hour — signing in, confirming it's you, new backup codes
 or turning it off — pause its codes for an hour: the tenth is answered with the pause, even the right
 code is refused until it ends, and the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
-The account is emailed when a pause starts, at an address it confirmed, since whoever typed them got
-past its password or another way in. Devices already signed in stay signed in.
+The account is emailed when a pause starts, at an address it holds confirmed, or through an invite
+while no other account holds it confirmed, since whoever typed them got past its password or another
+way in. Devices already signed in stay signed in.
 
 The count is the account's own, apart from its address's
 [wrong passwords](#too-many-wrong-passwords): a password reset and `sarati-set-password` leave it,
@@ -737,8 +742,8 @@ stops working.
 - **The old address is told,** when the account held it confirmed, or through an invite while no
   other account held it confirmed: an email says the account signs
   in with another address now, shown as its first character and domain (`s***@example.com`), that
-  its devices stay signed in, and to ask whoever runs this Sarati for help if it wasn't them. One
-  the account never confirmed may not be the person's, so it is told nothing.
+  its devices stay signed in, and to ask whoever runs this Sarati for help if it wasn't them. Any
+  other address may not be the person's, so it is told nothing.
 - **On an instance [open to sign-up](#open-sign-up),** the new address follows a sign-up's rules,
   with the same answers: at one of your email domains when you set them, not a throwaway domain,
   and not another spelling of a mailbox another account holds, like `J.Smith+news@googlemail.com`
@@ -777,7 +782,7 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
 its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for
 a new account at once. Every emailed code still waiting at its email, if it was confirmed — or held
-through an invite while no other account held it confirmed — stops working unless another account asked for it. Anywhere else — an email it never confirmed, one it
+through an invite while no other account held it confirmed — stops working unless another account asked for it. Anywhere else — its email otherwise, one it
 [changed from](#name-and-email), or one only its Google, GitHub or single sign-on account showed,
 any of which may be someone else's now — a code it was waiting on, such as one to move to a new
 address, stops working but still counts against that address's code limits, and nobody else's code
@@ -821,8 +826,8 @@ minute after, the service:
   up too, as for anyone first to hold an address, which can include invites other workspaces sent to
   the real owner. If another account holds that address confirmed when the deletion begins, deleting
   this one takes it out only of the invites it accepted while holding it through an invite and their
-  events. An address it never confirmed is taken out nowhere, nor one only its single sign-on was
-  linked at, since either may be someone else's.
+  events. Any other address it never held confirmed is taken out nowhere, nor one only its single
+  sign-on was linked at, since either may be someone else's.
   One it gave up to an account holding the same mailbox under another spelling of its domain was
   never recorded as its own, as no earlier version kept who held the mailbox when. If this one was
   made before the one that kept the mailbox took its address — when that one was made or, if later,

@@ -624,7 +624,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
         .expect(200);
     }, 60_000);
 
-    it('makes the single sign-on account of the person the provider confirms at an address a password sign-up vouched for, and its invite lands them; password sign-in at the address then reaches no account, the new account can’t set a password (password_follows_provider), and the operator can neither set the vouched one’s password by its id nor connect single sign-on to it', async () => {
+    it('makes the single sign-on account of the person the provider confirms at an address a password sign-up vouched for, and its invite lands them; while it holds the address password sign-in there reaches no account, the new account can’t set a password (password_follows_provider), and the operator can neither set the vouched one’s password by its id nor connect single sign-on to it', async () => {
       const { id: squatter } = await vouchedSignUp('coo@corp.example');
       const { orgId, token } = await invite('coo@corp.example');
       const coo = await signIn('sub-coo', { invite: token });

@@ -490,6 +490,35 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect(await standing(val.id)).toEqual({ email_verified: false, email_vouched: true });
     });
 
+    it('emails a vouched account that its password changed or its password sign-in paused while its address is its own, and neither while another account holds the address confirmed', async () => {
+      const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
+        const change = (current: string, next: string) =>
+          call('post', '/api/account/password', account.session).send({
+            current_password: current,
+            new_password: next,
+          });
+        const mailed = await mailDispatchedDuring(async () => {
+          await change(account.password, NEW_PASSWORD).expect(204);
+          for (let i = 0; i < 10; i++)
+            await change('not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
+        });
+        return mailed
+          .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
+          .map(({ purpose, to }) => ({ purpose, to }));
+      };
+
+      const own = await vouched('notice-own');
+      expect(await passwordNotices(own)).toEqual([
+        { purpose: 'password_changed', to: own.email },
+        { purpose: 'sign_in_paused', to: own.email },
+      ]);
+
+      const overridden = await vouched('notice-overridden');
+      await changeTo(await person('notice-prover'), overridden.email);
+      expect((await login(overridden.email, overridden.password)).body.code).toBe('invalid_credentials');
+      expect(await passwordNotices(overridden)).toEqual([]);
+    });
+
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');
       const other = await sessionFor(db, ada.id, SSO_SECRET_KEY);

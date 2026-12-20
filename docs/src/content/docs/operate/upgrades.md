@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+**To v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
 started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
@@ -164,6 +164,41 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.31** undoes what [v0.2.32 changed](#v0232). An account an invite
+[vouched for](#without-email-an-invite-vouches-for-an-address-and-no-longer-confirms-it) here has no
+password sign-in on v0.2.31, which reads only confirmed addresses, and its `sarati-set-password`
+can't reach it; invites to it are refused as `invite_email_unverified`, and a password sign-up
+through an invite to its address makes a second, confirmed account there, which holds the address
+when you come back. A session it signed in with here keeps working there until it ends. There, a
+password change is emailed to an account's address whether or not that address is its own, and a
+vouched account is told of no two-step or provider change. To keep
+such accounts signing in there, first list them, with `<OPEN_SIGNUP>` `true` on an instance
+[open to sign-up](/operate/users/#open-sign-up) (`OPEN_SIGNUP=true`) and `false` on any other:
+
+```sql
+SELECT u.id, u.email, u.created_at FROM users u
+ WHERE u.email_vouched AND NOT u.email_verified AND u.deleted_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM users p WHERE p.email_verified AND (lower(p.email) = lower(u.email)
+     OR (<OPEN_SIGNUP> AND p.deleted_at IS NULL AND canonical_email(p.email) = canonical_email(u.email))))
+ ORDER BY u.created_at;
+```
+
+and confirm only the ones you know are the person whose address it is, by their ids:
+
+```sql
+UPDATE users u SET email_verified = true, email_vouched = false
+ WHERE u.id = ANY('{<id>,<id>}'::uuid[]) AND u.email_vouched AND u.deleted_at IS NULL
+   AND NOT EXISTS (SELECT 1 FROM users p WHERE p.email_verified AND (lower(p.email) = lower(u.email)
+     OR (<OPEN_SIGNUP> AND p.deleted_at IS NULL AND canonical_email(p.email) = canonical_email(u.email))));
+```
+
+Confirming one makes the address its own for good: coming back keeps it confirmed, since nothing
+tells it apart, a reset then reaches it, and any Google or GitHub connected to it still signs it in.
+Confirm one someone made at another person's address and it holds that address from then on. An
+account left out is vouched for again, as before, once you come back, and one whose address another
+account holds confirmed — on an instance open to sign-up, under any spelling of its mailbox — isn't
+listed and stays unconfirmed. The `email_vouched` column and its index stay, unread.
+
 **Going back to v0.2.30** undoes what [v0.2.31 changed](#v0231). Invites are no longer emailed,
 and the email settings are ignored. A `FRONTEND_URL` that is not an http(s) URL no longer stops the
 service. On one container, `/data/runtime.env` is written again with `DATABASE_URL` alone. The
@@ -243,38 +278,6 @@ and retried there with the same key within 24 hours, is refused there the same w
 shows its answer again on a retry there, as that version always did, until you come back, which
 turns the answer it kept into that refusal.
 
-An account an invite [vouched for](#without-email-an-invite-vouches-for-an-address-and-no-longer-confirms-it)
-here has no password sign-in on v0.2.30, which reads only confirmed addresses, and its
-`sarati-set-password` can't reach it; invites to it are refused as `invite_email_unverified`, and a
-password sign-up through an invite to its address makes a second, confirmed account there, which
-holds the address when you come back. Its sessions keep working until their tokens lapse. To keep
-such accounts signing in there, first list them, with `<OPEN_SIGNUP>` `true` on an instance
-[open to sign-up](/operate/users/#open-sign-up) (`OPEN_SIGNUP=true`) and `false` on any other:
-
-```sql
-SELECT u.id, u.email, u.created_at FROM users u
- WHERE u.email_vouched AND NOT u.email_verified AND u.deleted_at IS NULL
-   AND NOT EXISTS (SELECT 1 FROM users p WHERE p.email_verified AND (lower(p.email) = lower(u.email)
-     OR (<OPEN_SIGNUP> AND p.deleted_at IS NULL AND canonical_email(p.email) = canonical_email(u.email))))
- ORDER BY u.created_at;
-```
-
-and confirm only the ones you know are the person whose address it is, by their ids:
-
-```sql
-UPDATE users u SET email_verified = true, email_vouched = false
- WHERE u.id = ANY('{<id>,<id>}'::uuid[]) AND u.email_vouched AND u.deleted_at IS NULL
-   AND NOT EXISTS (SELECT 1 FROM users p WHERE p.email_verified AND (lower(p.email) = lower(u.email)
-     OR (<OPEN_SIGNUP> AND p.deleted_at IS NULL AND canonical_email(p.email) = canonical_email(u.email))));
-```
-
-Confirming one makes the address its own for good: coming back keeps it confirmed, since nothing
-tells it apart, a reset then reaches it, and any Google or GitHub connected to it still signs it in.
-Confirm one someone made at another person's address and it holds that address from then on. An
-account left out is vouched for again, as before, once you come back, and one whose address another
-account holds confirmed — on an instance open to sign-up, under any spelling of its mailbox — isn't
-listed and stays unconfirmed. The `email_vouched` column and its index stay, unread.
-
 **Going back to v0.2.29** undoes what [v0.2.30 changed](#v0230), and first needs no account deletion
 in progress and none in the last 12 hours — [check it](#people-can-delete-their-own-accounts) before
 you go. The request logs print every header again, `Authorization`, `Cookie` and `X-Internal-Token`
@@ -308,6 +311,50 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.32
+
+#### Without email, an invite vouches for an address and no longer confirms it
+
+On an instance that sends no email, anyone signed in can make an organization, invite any address
+and read the invite's link. A password sign-up through that link used to hold the address
+confirmed, which locked its real owner out of it. Now such a sign-up still opens at once, but its
+address is only *vouched for* — see
+[An address an invite vouched for](/operate/users/#an-address-an-invite-vouched-for):
+
+- **The account signs in with the address,** and while there is no email and no other account holds
+  the address confirmed, accepts invites to it. `GET /api/auth/me` says `email_vouched: true` and
+  `email_verified: false`.
+- **Whoever proves the address gets an account of their own** — by an emailed code once email is on,
+  or with Google, GitHub or single sign-on through an invite — and nothing is merged. While their
+  account holds the address, password sign-in there doesn't reach the vouched one; if they delete
+  their account or move it to another address, the vouched account's password signs it in again.
+- **One account is vouched for at an address:** another password sign-up through an invite to it,
+  without email, answers `409` `email_taken`.
+- **An account's notices go only to an address that is its own:** one it holds confirmed, or holds
+  through an invite while no other account holds it confirmed. An account whose address is neither
+  is no longer emailed when its password changes or its password sign-in pauses.
+- **Once you turn email on,** until the person confirms the address with **Confirm** in
+  **Settings → Profile**, a reset can't reach the account and it can't accept new invites
+  (`invite_needs_confirmed_email`).
+- **The operator commands act by address only on the one account that has confirmed it.**
+  `sarati-set-password`, `sarati-link-sso`, `sarati-sign-out`, `sarati-reset-two-step` and
+  `sarati-delete-account`, given an address only an invite vouched for or one more than one account
+  uses, name each account with its id, standing and ways in, and change nothing; pass the id.
+  `sarati-set-password` now takes an id too. Given the id of a vouched account whose address no
+  other account holds confirmed, it disconnects every provider from it and revokes its API keys as it
+  sets the password, so that password is its only way in; given one whose address another account
+  holds confirmed, or one neither vouched for nor holding its address confirmed, it sets nothing,
+  since password sign-in there doesn't reach it.
+  `sarati-link-sso` connects no vouched account, by its id either, and `--list` marks one.
+- **Every account from before this version keeps its address confirmed.** Earlier versions confirmed
+  every invite sign-up, with or without email, and kept nothing that tells a proven one from one made
+  without email, so none is demoted — demoting them would take the emailed reset and invites away
+  from every real person. To remove an account someone made at another person's address, run
+  `sarati-delete-account <id>`: it frees the address at once, and the real owner signs up through an
+  invite.
+- **The first start adds the `email_vouched` column and its index** (migration 063); there is
+  nothing to do.
 
 ### v0.2.31
 
@@ -343,10 +390,9 @@ the way to send them.
 
 With email set up, a password sign-up through an invite link makes no account until the person
 enters the 6-digit code emailed to the address they signed up with — see
-[Confirming the address](/operate/users/#confirming-the-address). Without email, it still opens at
-once, but its address is only vouched for — see
-[below](#without-email-an-invite-vouches-for-an-address-and-no-longer-confirms-it) — and the
-instance's first account never needs a code.
+[Confirming the address](/operate/users/#confirming-the-address). Without email, it opens at once,
+as before, and the instance's first account never needs a code. From v0.2.32, such an address is
+only [vouched for](#without-email-an-invite-vouches-for-an-address-and-no-longer-confirms-it).
 
 - **The sign-up answers `202`** with `challenge_id`, `resend_after`, `expires_in` and
   `resends_left`, and the account opens on `POST /api/auth/local/register/verify` with that id and
@@ -392,45 +438,6 @@ instance's first account never needs a code.
 - **The first start adds the `email_challenges` table.** A sign-up's row is deleted a day after
   the last code or try it could take, and deleting an account deletes every row naming it or its
   address, under either spelling.
-
-#### Without email, an invite vouches for an address and no longer confirms it
-
-On an instance that sends no email, anyone signed in can make an organization, invite any address
-and read the invite's link. A password sign-up through that link used to hold the address
-confirmed, which locked its real owner out of it. Now such a sign-up still opens at once, but its
-address is only *vouched for* — see
-[An address an invite vouched for](/operate/users/#an-address-an-invite-vouched-for):
-
-- **The account signs in with the address,** and while there is no email and no other account holds
-  the address confirmed, accepts invites to it. `GET /api/auth/me` says `email_vouched: true` and
-  `email_verified: false`.
-- **Whoever proves the address gets an account of their own** — by an emailed code once email is on,
-  or with Google, GitHub or single sign-on through an invite — and nothing is merged. While their
-  account holds the address, password sign-in there doesn't reach the vouched one; if they delete
-  their account or move it to another address, the vouched account's password signs it in again.
-- **One account is vouched for at an address:** another password sign-up through an invite to it,
-  without email, answers `409` `email_taken`.
-- **Once you turn email on,** until the person confirms the address with **Confirm** in
-  **Settings → Profile**, a reset can't reach the account and it can't accept new invites
-  (`invite_needs_confirmed_email`).
-- **The operator commands act by address only on the one account that has confirmed it.**
-  `sarati-set-password`, `sarati-link-sso`, `sarati-sign-out`, `sarati-reset-two-step` and
-  `sarati-delete-account`, given an address only an invite vouched for or one more than one account
-  uses, name each account with its id, standing and ways in, and change nothing; pass the id.
-  `sarati-set-password` now takes an id too. Given the id of a vouched account whose address no
-  other account holds confirmed, it disconnects every provider from it and revokes its API keys as it
-  sets the password, so that password is its only way in; given one whose address another account
-  holds confirmed, or one neither vouched for nor holding its address confirmed, it sets nothing,
-  since password sign-in there doesn't reach it.
-  `sarati-link-sso` connects no vouched account, by its id either, and `--list` marks one.
-- **Every account from before this version keeps its address confirmed.** v0.2.30 confirmed every
-  invite sign-up, with or without email, and kept nothing that tells a proven one from one made
-  without email, so none is demoted — demoting them would take the emailed reset and invites away
-  from every real person. To remove an account someone made at another person's address, run
-  `sarati-delete-account <id>`: it frees the address at once, and the real owner signs up through an
-  invite.
-- **The first start adds the `email_vouched` column and its index** (migration 063); there is
-  nothing to do.
 
 #### Sign in with Google and GitHub
 

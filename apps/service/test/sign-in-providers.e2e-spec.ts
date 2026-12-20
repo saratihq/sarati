@@ -592,7 +592,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         )
       ).rows;
 
-    it('makes a Google account of its own through an invite at an address a vouched account holds, which joins, and from then on password sign-in at the address reaches no account, the new one having no password', async () => {
+    it('makes a Google account of its own through an invite at an address a vouched account holds, which joins, and while it holds the address password sign-in there reaches no account, the new one having no password', async () => {
       const squatter = await vouchedSignUp('ceo@example.com');
       google.add('ceo', { email: 'ceo@example.com' });
       const invite = await inviteTo(ownerAccount.token, 'ceo@example.com');
@@ -708,7 +708,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
     const overriddenRefusal = (email: string, id: string, ways: string): string =>
       `Another account holds ${email} confirmed, so password sign-in there doesn't reach this one, which an invite only vouched for, and a password would be no way in. Nothing was changed. It signs in with ${ways}. To remove it instead: sarati-delete-account ${id}\n`;
 
-    it('sets no password by the id of an account an invite only vouched for once another account has confirmed its address, since password sign-in there never reaches this one: its Google still signs it in and its sessions stay', async () => {
+    it("sets no password by the id of an account an invite only vouched for while another account holds its address confirmed, since password sign-in there doesn't reach this one: its Google still signs it in and its sessions stay", async () => {
       const vouched = await vouchedSignUp('cpo@example.com');
       google.add('cpo-own', { email: 'cpo.own@example.com' });
       const flow = await begin('google', { path: '/api/auth/google/link/start', token: vouched.token });

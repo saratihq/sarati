@@ -5,8 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import { liveAccountSql } from '../../accounts/deleted-user';
-import { ownAddressSql } from '../../accounts/own-address';
+import { noticeAddressOf } from '../../accounts/own-address';
 import type { EnvConfig } from '../../config/env.config';
 import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
@@ -21,10 +20,9 @@ import { verifyPassword } from './password';
 const DUMMY_HASH =
   'scrypt$32768$8$1$AAAAAAAAAAAAAAAAAAAAAA==$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 
-/** The account a password is checked for: its id, the address it holds, and its password's hash, null when it has none. */
+/** The account a password is checked for: its id and its password's hash, null when it has none. */
 export interface PasswordHolder {
   id: string;
-  email: string;
   hashedPassword: string | null;
 }
 
@@ -76,7 +74,7 @@ export function sweepSignInFailures(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at the address it holds. */
+/** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at its address while that is its own. */
 @Injectable()
 export class SignInFailures {
   constructor(
@@ -96,20 +94,7 @@ export class SignInFailures {
       await clearSignInFailures(sqlOver(this.dataSource.manager), key);
       return true;
     }
-    if (turn.pausedUntil && holder?.hashedPassword) {
-      this.dispatcher.dispatch(
-        {
-          purpose: 'sign_in_paused',
-          ref: holder.id,
-          to: holder.email,
-          idempotencyKey: `sign_in_paused:${holder.id}:${turn.pausedUntil.getTime()}`,
-        },
-        () =>
-          Promise.resolve(
-            signInPausedMail({ pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl: env.frontendUrl }),
-          ),
-      );
-    }
+    if (turn.pausedUntil && holder?.hashedPassword) await this.mailPaused(holder.id, turn.pausedUntil);
     return false;
   }
 
@@ -151,16 +136,31 @@ export class SignInFailures {
     );
   }
 
+  private async mailPaused(userId: string, pausedUntil: Date): Promise<void> {
+    const notice = await this.noticeOf(userId, pausedUntil);
+    if (!notice) return;
+    const { frontendUrl } = this.config.get('env', { infer: true });
+    this.dispatcher.dispatch(
+      {
+        purpose: 'sign_in_paused',
+        ref: userId,
+        to: notice.to,
+        idempotencyKey: `sign_in_paused:${userId}:${pausedUntil.getTime()}`,
+      },
+      () => Promise.resolve(signInPausedMail({ pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl })),
+    );
+  }
+
   private async noticeOf(
     userId: string,
     pausedUntil: Date,
   ): Promise<{ to: string; pausedUntil: Date } | null> {
-    const [account] = await rawQuery<{ email: string }>(
-      this.dataSource.manager,
-      `SELECT u.email FROM users u WHERE u.id = $1 AND ${ownAddressSql('u', '$2')} AND ${liveAccountSql('u')}`,
-      [userId, this.config.get('env', { infer: true }).openSignup],
+    const to = await noticeAddressOf(
+      sqlOver(this.dataSource.manager),
+      userId,
+      this.config.get('env', { infer: true }).openSignup,
     );
-    return account ? { to: account.email, pausedUntil } : null;
+    return to ? { to, pausedUntil } : null;
   }
 
   // One statement under its key's row lock, so of guesses at once each counts every one before it; none while it is paused.

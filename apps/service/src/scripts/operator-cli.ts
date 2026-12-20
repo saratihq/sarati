@@ -127,7 +127,7 @@ function waysInOf(row: NamedAccount): string {
   return ways.length > 0 ? ways.join(', ') : 'nothing';
 }
 
-/** Throws, so a transaction it runs in rolls back, for an account password sign-in never reaches, its address not its own (`ownAddressSql`): a password set for it would be no way in (constitution row 31). */
+/** Throws, so a transaction it runs in rolls back, for an account password sign-in doesn't reach, its address not its own (`ownAddressSql`): a password set for it would be no way in (constitution row 31). */
 export function assertPasswordSignsIn(account: NamedAccount): void {
   if (account.own_address) return;
   const why = account.email_vouched
