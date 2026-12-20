@@ -1807,7 +1807,7 @@ describe('invariant 20: an invite on an instance that sends no mail vouches for 
     process.env.DATABASE_URL = ADMIN_URL;
   });
 
-  it('invariant 20: an invite on an instance that sends no mail vouches for an address and never confirms it — the account opens and signs in, a provider proving the address makes its own account beside it, password sign-in at the address then never reaches the vouched one, and the vouched one accepts no invite to it from then on', async () => {
+  it('invariant 20: an invite on an instance that sends no mail vouches for an address and never confirms it — the account opens and signs in, a provider proving the address makes its own account beside it, and while that account holds the address, password sign-in there does not reach the vouched one and the vouched one accepts no invite to it', async () => {
     const http = () => request(app.getHttpServer());
     const owner = await http()
       .post('/api/auth/local/register')

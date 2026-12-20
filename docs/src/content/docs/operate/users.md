@@ -53,8 +53,8 @@ An invite admits only the account at the address it was sent to. A new password 
 with that address; someone who continues with single sign-on, or opens the link already signed in,
 joins only if their account holds that address confirmed — for an account single sign-on made, one
 the provider confirmed (the `email_verified` claim) — or, on a Sarati that sends no email, if it is
-the account that signed up through an invite to that address while nobody has confirmed it. Anyone
-else is refused, and the invite stays pending:
+the account that signed up through an invite to that address while no other account holds it
+confirmed. Anyone else is refused, and the invite stays pending:
 
 ```json
 {"code":"invite_email_mismatch",
@@ -131,8 +131,8 @@ never needs a code, and its address is confirmed.
 On a Sarati that sends no email, anyone signed in can make an organization, invite any address and
 read the invite's link, so a password sign-up through an invite proves nothing about the address.
 The account opens at once, but its address is only vouched for by the invite, never confirmed, and
-**Settings → Profile** says so. It signs in with that address, and while this Sarati sends no email
-and nobody has confirmed the address, it can accept invites to it.
+**Settings → Profile** says so. It signs in with that address and, while this Sarati sends no email
+and no other account holds the address confirmed, can accept invites to it.
 
 Once this Sarati sends email, until you confirm the address:
 
@@ -357,11 +357,12 @@ email it holds confirmed, in any letter case, when it is the only account using 
 id from `--list` for any other. Given an address only an invite
 [vouched for](#an-address-an-invite-vouched-for), or one more than one account uses, it names each
 account with its id and connects nothing. It connects no account an invite only vouched for, by its
-id either — `--list` marks one — since, while nobody has confirmed its address, the password
-whoever made it set would still sign in beside the subject: whoever made it connects single sign-on
-in **Settings → Security**, and if they can't sign in while nobody has confirmed its address,
-[`sarati-set-password`](#setting-a-password-from-the-server) with its id hands it to them first. On
-a five-container install it is `docker compose exec service` instead.
+id either — `--list` marks one — since, while no other account holds its address confirmed, the
+password whoever made it set would still sign in beside the subject: whoever made it connects single
+sign-on in **Settings → Security**, and if they can't sign in,
+[`sarati-set-password`](#setting-a-password-from-the-server) with its id hands it to them first, as
+long as no other account holds its address confirmed. On a five-container install it is
+`docker compose exec service` instead.
 
 When someone signed in before their account was connected and got a new account, that one holds
 their subject, so connecting the old one is refused. Add `--move` to take the subject off the new
@@ -603,16 +604,16 @@ account uses, it names each account — its id, whether its address is confirmed
 neither, and how it signs in — and sets nothing. Pass the id once you've checked who
 asked: an address an invite vouched for may be someone else's.
 It sets a password only where password sign-in reaches the account. Given the id of an account an
-invite only vouched for whose address another account holds confirmed, or of any other account that
-doesn't hold its address confirmed, it says so and how the account still signs in, and sets
-nothing: password sign-in at an address reaches only the account whose address it is — one that
-holds it confirmed, or holds it through an invite while nobody has confirmed it — and this one
+invite only vouched for whose address another account holds confirmed, or of one neither vouched for
+nor holding its address confirmed, it says so and how the account still signs in, and sets nothing:
+password sign-in at an address reaches only the account whose address it is — one that holds it
+confirmed, or holds it through an invite while no other account holds it confirmed — and this one
 isn't, so a password would be no way in.
-Given the id of an account an invite only vouched for while nobody has confirmed its address, it
-hands the account over: it says so before it asks for the password, and as it sets the password it
-disconnects Google, GitHub and single sign-on from the account and revokes every API key of it, so
-the password you set is its only way in and nothing whoever made the account connected still signs
-in. What it made in its workspaces, connected apps included, stays. If whoever asked didn't make
+Given the id of an account an invite only vouched for while no other account holds its address
+confirmed, it hands the account over: it says so before it asks for the password, and as it sets the
+password it disconnects Google, GitHub and single sign-on from the account and revokes every API key
+of it, so the password you set is its only way in and nothing whoever made the account connected
+still signs in. What it made in its workspaces, connected apps included, stays. If whoever asked didn't make
 the account, delete it instead with
 [`sarati-delete-account`](#deleting-an-account-from-the-server) and its id.
 It refuses a password on the breached list, and setting one signs the account out everywhere and
@@ -733,8 +734,8 @@ stops working.
 - **Every address is sent a code,** whether or not another account holds it, so the screen never
   tells anyone which addresses have an account here. The code for an address another account holds
   changes nothing, and the screen then says "Another account uses that email".
-- **The old address is told,** when the account had confirmed it, or held it through an invite while
-  nobody had confirmed it: an email says the account signs
+- **The old address is told,** when the account held it confirmed, or through an invite while no
+  other account held it confirmed: an email says the account signs
   in with another address now, shown as its first character and domain (`s***@example.com`), that
   its devices stay signed in, and to ask whoever runs this Sarati for help if it wasn't them. One
   the account never confirmed may not be the person's, so it is told nothing.
@@ -776,7 +777,7 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,
 its API keys (MCP included), its password, Google, GitHub and single sign-on. Its email is free for
 a new account at once. Every emailed code still waiting at its email, if it was confirmed — or held
-through an invite while nobody had confirmed it — stops working unless another account asked for it. Anywhere else — an email it never confirmed, one it
+through an invite while no other account held it confirmed — stops working unless another account asked for it. Anywhere else — an email it never confirmed, one it
 [changed from](#name-and-email), or one only its Google, GitHub or single sign-on account showed,
 any of which may be someone else's now — a code it was waiting on, such as one to move to a new
 address, stops working but still counts against that address's code limits, and nobody else's code
@@ -799,8 +800,7 @@ minute after, the service:
   (see [v0.2.30](/operate/upgrades/#v0230));
 - takes each address it had out of the workspaces' records made while the address was its own, and
   deletes the invites it accepted and those sent to one of its addresses in that time that expired.
-  An address is someone's while they hold it confirmed, or hold it through an invite while nobody
-  has confirmed it; a record made while nobody does goes with
+  An address is someone's while they hold it confirmed; a record made while nobody does goes with
   whoever confirms it next or, until someone does, with whoever held it last, unless that one was
   deleted before the record was made. So once another
   account confirms an address this one [changed from](#name-and-email), single sign-on moved it
@@ -810,15 +810,19 @@ minute after, the service:
   when: a later holder's deletion can then take the address out of this one's records too, as
   v0.2.30's did. Likewise, once that account leaves the address while the instance runs v0.2.30
   again, and no account has held it here since, a deletion of this one begun on this version can
-  take the address out of that account's records too, finished here or there. Its last address
-  counts only if it was confirmed, or held through an invite while nobody had confirmed it, when the
-  deletion began. Deleting an account an invite vouched for, while nobody has confirmed its address,
-  takes the address out of records made before it signed up too, as for anyone first to hold an
-  address — which can include invites other workspaces sent to the address's real owner — and ends
-  a sign-up code waiting at the address, which can be theirs. If another account holds that address
-  confirmed when the deletion begins, deleting this one takes it out only of the invites it accepted
-  while holding it through an invite and their events. An address it never confirmed is taken
-  out nowhere, nor one only its single sign-on was linked at, since either may be someone else's.
+  take the address out of that account's records too, finished here or there. Holding an address
+  through an invite counts as holding it confirmed only if no other account held it confirmed when
+  this one left it, or when its deletion began, and then only from when the last other account to
+  hold it left it, or from the start if none had. Its last address counts only if, when the deletion
+  began, it was confirmed, or held through an invite while no other account held it confirmed.
+  When it counts, deleting an account an invite vouched for ends a sign-up code waiting at the
+  address, which can be its real owner's, and takes the address out only of the records made since
+  the last other account to hold it left it — or, if none has, out of records made before it signed
+  up too, as for anyone first to hold an address, which can include invites other workspaces sent to
+  the real owner. If another account holds that address confirmed when the deletion begins, deleting
+  this one takes it out only of the invites it accepted while holding it through an invite and their
+  events. An address it never confirmed is taken out nowhere, nor one only its single sign-on was
+  linked at, since either may be someone else's.
   One it gave up to an account holding the same mailbox under another spelling of its domain was
   never recorded as its own, as no earlier version kept who held the mailbox when. If this one was
   made before the one that kept the mailbox took its address — when that one was made or, if later,

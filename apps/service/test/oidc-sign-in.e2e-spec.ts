@@ -680,7 +680,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(byAddress).toEqual({
         code: 1,
         out: [
-          "No account holds cto@corp.example confirmed, so nothing was changed. Check who asked, then pass the account's id:",
+          "The only account using cto@corp.example doesn't hold it confirmed, so nothing was changed. Check who asked, then pass the account's id:",
           `  ${cto}  vouched for by an invite, never proven; signs in with password, https://github.com`,
           '',
         ].join('\n'),

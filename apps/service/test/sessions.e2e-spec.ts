@@ -752,7 +752,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     const val = await insertAccount(db, 'operator-val', SSO_SECRET_KEY, { vouched: true });
     const valJar = await signIn(val);
     await refusedByAddress(val.email, [
-      `No account holds ${val.email} confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
+      `The only account using ${val.email} doesn't hold it confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
       `  ${val.id}  vouched for by an invite, never proven; signs in with password`,
     ]);
     await me(valJar).expect(200);

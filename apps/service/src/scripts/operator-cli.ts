@@ -108,7 +108,7 @@ export async function accountByEmail(sql: Sql, email: string, opts: AccountLooku
     [
       live.length > 1
         ? `${live.length} accounts use ${address}, so nothing was changed. Check who asked, then pass the id of the account you mean:`
-        : `No account holds ${address} confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
+        : `The only account using ${address} doesn't hold it confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
       ...live.map((row) => `  ${row.id}  ${standingOf(row)}; signs in with ${waysInOf(row)}`),
     ].join('\n'),
   );

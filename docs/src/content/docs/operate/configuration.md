@@ -362,8 +362,8 @@ An invite email names the organization, the person who invited them and the role
 `<SARATI_URL>/join/<token>`, and says when the invite expires. A sign-up, reset or email change
 code email holds the 6-digit code and how long it works; an email change's goes to the new address,
 a code that confirms an account's own address (Profile → **Confirm**) goes to that address, and once
-a change is made the old one, when the account had confirmed it or held it through an invite while
-no account had confirmed it, is told the account
+a change is made the old one, when the account held it confirmed, or through an invite while no
+other account held it confirmed, is told the account
 signs in with another address now, shown as its first character and domain. An address that already has an account is sent, instead of
 a sign-up code, an email saying so, with the ways that account signs in and a link to sign in; one
 with no password and single sign-on connected, even beside Google or GitHub, is sent, instead of a
@@ -371,7 +371,7 @@ reset code, how to sign in there. A password reset or change, and a pause after 
 passwords, are each emailed to the account, with a link to reset the password, and so is connecting
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
 new backup codes and a pause after too many wrong codes, at an address the account confirmed, or
-holds through an invite while no account has confirmed it. None
+holds through an invite while no other account holds it confirmed. None
 of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,

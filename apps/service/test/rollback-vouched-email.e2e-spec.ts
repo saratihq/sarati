@@ -1,3 +1,7 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { lastReleaseWithout } from './support/earlier-build';
 import { rollbackSuite } from './support/rollback';
 
@@ -5,6 +9,26 @@ const BEFORE_063 = lastReleaseWithout('apps/service/db/migrations/063_email_vouc
 const SECRET = 'an-e2e-secret-key-for-vouched-addresses-across-a-rollback';
 const NO_MAIL = { MOCK_AUTH: 'false', LOCAL_AUTH_ENABLED: 'true', SECRET_KEY: SECRET };
 const PASSWORD = 'a-long-enough-passphrase';
+const UPGRADES = readFileSync(
+  join(__dirname, '..', '..', '..', 'docs', 'src', 'content', 'docs', 'operate', 'upgrades.md'),
+  'utf8',
+);
+
+function listAndConfirm(anchor: string): [string, string] {
+  const from = UPGRADES.indexOf(anchor);
+  const [list, confirm] = [...UPGRADES.slice(Math.max(from, 0)).matchAll(/```sql\n([\s\S]*?);\n```/g)].map(
+    (m) => m[1],
+  );
+  if (from < 0 || !list || !confirm) throw new Error(`upgrades.md gives no two statements after "${anchor}"`);
+  return [list, confirm];
+}
+
+const [LIST_DOC, CONFIRM_DOC] = listAndConfirm('such accounts signing in there, first list them');
+const LIST = LIST_DOC.replaceAll('<OPEN_SIGNUP>', '$1::boolean');
+const CONFIRM = CONFIRM_DOC.replace(`'{<id>,<id>}'::uuid[]`, '$1::uuid[]').replaceAll(
+  '<OPEN_SIGNUP>',
+  '$2::boolean',
+);
 
 /** Accounts an invite vouched for on this build, on the last release before 063 on the same database and back (child processes, password sign-in, no mail). */
 describe(`addresses an invite vouched for, on ${BEFORE_063.tag} and back (e2e)`, () => {
@@ -65,22 +89,12 @@ describe(`addresses an invite vouched for, on ${BEFORE_063.tag} and back (e2e)`,
     expect([(await signIn('named@e2e.local')).status, (await signIn('left-out@e2e.local')).status]).toEqual([
       401, 401,
     ]);
-    const candidates = await db.query(
-      `SELECT u.id, u.email, u.created_at FROM users u
-        WHERE u.email_vouched AND NOT u.email_verified AND u.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM users p WHERE lower(p.email) = lower(u.email) AND p.email_verified)
-        ORDER BY u.created_at`,
-    );
+    const candidates = await db.query(LIST, [false]);
     expect(candidates.rows.map((row: { id: string }) => row.id)).toEqual([
       opened['named@e2e.local'],
       opened['left-out@e2e.local'],
     ]);
-    await db.query(
-      `UPDATE users u SET email_verified = true, email_vouched = false
-        WHERE u.id = ANY($1::uuid[]) AND u.email_vouched AND u.deleted_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM users p WHERE lower(p.email) = lower(u.email) AND p.email_verified)`,
-      [[opened['named@e2e.local']]],
-    );
+    await db.query(CONFIRM, [[opened['named@e2e.local']], false]);
     expect([(await signIn('named@e2e.local')).status, (await signIn('left-out@e2e.local')).status]).toEqual([
       200, 401,
     ]);
@@ -98,4 +112,24 @@ describe(`addresses an invite vouched for, on ${BEFORE_063.tag} and back (e2e)`,
     ]);
     await service.crash();
   }, 300_000);
+
+  it('the upgrades statements neither list nor confirm a vouched account whose mailbox another live account holds confirmed under another spelling where OPEN_SIGNUP is on, and do both where it is off', async () => {
+    const db = rollback.db();
+    const [vouched, twin] = [randomUUID(), randomUUID()];
+    await db.query(
+      `INSERT INTO users (id, email, name, email_verified, email_vouched, created_at, updated_at)
+       VALUES ($1, 'pat@corp.e2e.local', 'Vouched', false, true, now(), now()),
+              ($2, 'pat+gh@corp.e2e.local', 'Twin', true, false, now(), now())`,
+      [vouched, twin],
+    );
+    const listed = async (openSignup: boolean) =>
+      (await db.query<{ id: string }>(LIST, [openSignup])).rows.some((row) => row.id === vouched);
+
+    expect([await listed(true), await listed(false)]).toEqual([false, true]);
+    expect((await db.query(CONFIRM, [[vouched], true])).rowCount).toBe(0);
+    expect((await db.query(CONFIRM, [[vouched], false])).rowCount).toBe(1);
+    expect(
+      (await db.query(`SELECT id, email_verified, email_vouched FROM users WHERE id = $1`, [vouched])).rows,
+    ).toEqual([{ id: vouched, email_verified: true, email_vouched: false }]);
+  });
 });
