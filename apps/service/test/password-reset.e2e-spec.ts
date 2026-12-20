@@ -8,6 +8,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
 import { AppModule } from '../src/app.module';
 import * as passwords from '../src/auth/local/password';
@@ -68,6 +69,7 @@ async function bootApp(databaseUrl: string, env: Record<string, string>): Promis
   const app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
   configureApp(app);
   await app.init();
+  jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   await listenOnLoopback(app);
   return app;
 }

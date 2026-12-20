@@ -81,6 +81,7 @@ describe('a deleted account at the single sign-on door (e2e, isolated DB)', () =
       OIDC_CLIENT_SECRET: idp.clientSecret,
       LOCAL_AUTH_ENABLED: 'true',
     });
+    jest.spyOn(deletion(), 'sweep').mockResolvedValue();
   }, 60_000);
 
   afterAll(async () => {

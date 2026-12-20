@@ -9,6 +9,7 @@ import type request from 'supertest';
 import { writePassword } from '../src/auth/credentials';
 import { hashPassword } from '../src/auth/local/password';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
 import { sqlOverClient } from '../src/database/sql-port';
 import { insertAccount, type Account } from './support/accounts';
@@ -151,6 +152,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       OIDC_CLIENT_ID: idp.clientId,
       OIDC_CLIENT_SECRET: idp.clientSecret,
     });
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }, 60_000);
 
   afterAll(async () => {

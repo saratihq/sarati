@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import type request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
 import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { secondFactorKeyOf } from '../src/auth/local/sign-in-failures';
@@ -280,6 +281,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       SMTP_PORT: String(catcher.port),
       EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
     });
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }, 60_000);
 
   afterAll(async () => {

@@ -88,6 +88,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
     app = await bootSsoApp(databaseUrl, env);
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }
 
   beforeAll(async () => {
@@ -1377,28 +1378,16 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     it('leaves the records of a later holder whose deletion is begun but not finished, which its own finish then takes', async () => {
       const { ana, bob, address, anas, between, bobs } = await handedOver('held-marked');
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(bob.id);
-        await deleted(ana);
-        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([
-          false,
-          false,
-          true,
-          true,
-          true,
-        ]);
+      await deletion.mark(bob.id);
+      await deleted(ana);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([false, false, true, true, true]);
 
-        expect(await deletion.finish(bob.id)).toBe(true);
-        expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(bob.id)).toBe(true);
+      expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
     });
 
     it('keeps that a later holder confirmed an address once its deletion finishes, so the earlier holder’s deletion finished after it leaves a record made since for whoever confirms the address next', async () => {
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
       const sentAfterBob = async (
         label: string,
         order: (h: Handover, sent: () => Promise<void>) => Promise<void>,
@@ -1419,58 +1408,49 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         await deleted(nora);
         expect(await naming(h.address, [sent.org])).toEqual([false]);
       };
-      try {
-        await sentAfterBob('succeeded-live', async ({ ana, bob }, send) => {
-          await deleted(bob);
-          await send();
-          await deleted(ana);
-        });
-        await sentAfterBob('succeeded-left', async ({ ana, bob }, send) => {
-          await changeTo(bob, unique('succeeded-left-bob-now'));
-          await deleted(bob);
-          await send();
-          await deleted(ana);
-        });
-        await sentAfterBob('succeeded-marked', async ({ ana, bob }, send) => {
-          await deletion.mark(bob.id);
-          await send();
-          await deletion.mark(ana.id);
-          expect(await deletion.finish(bob.id)).toBe(true);
-          expect(await deletion.finish(ana.id)).toBe(true);
-        });
-      } finally {
-        sweep.mockRestore();
-      }
+      await sentAfterBob('succeeded-live', async ({ ana, bob }, send) => {
+        await deleted(bob);
+        await send();
+        await deleted(ana);
+      });
+      await sentAfterBob('succeeded-left', async ({ ana, bob }, send) => {
+        await changeTo(bob, unique('succeeded-left-bob-now'));
+        await deleted(bob);
+        await send();
+        await deleted(ana);
+      });
+      await sentAfterBob('succeeded-marked', async ({ ana, bob }, send) => {
+        await deletion.mark(bob.id);
+        await send();
+        await deletion.mark(ana.id);
+        expect(await deletion.finish(bob.id)).toBe(true);
+        expect(await deletion.finish(ana.id)).toBe(true);
+      });
     });
 
     it('keeps that a later holder confirmed an address it left here once its deletion, which an earlier version marked, finishes, so the earlier holder’s deletion finished after it leaves that holding’s records and one made since for whoever confirms the address next', async () => {
       const { witness, ana, bob, address, anas, between, bobs } = await handedOver('succeeded-legacy');
       await changeTo(bob, unique('succeeded-legacy-bob-now'));
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(bob.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL, former_emails = '{}' WHERE id = $1`, [
-          bob.id,
-        ]);
-        expect(await deletion.finish(bob.id)).toBe(true);
-        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([true, true, true, true, true]);
-        const sent = await invited(witness, address);
+      await deletion.mark(bob.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL, former_emails = '{}' WHERE id = $1`, [
+        bob.id,
+      ]);
+      expect(await deletion.finish(bob.id)).toBe(true);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([true, true, true, true, true]);
+      const sent = await invited(witness, address);
 
-        await deleted(ana);
-        expect([
-          ...(await naming(address, [...anas, ...between, ...bobs])),
-          ...(await eventsNaming(address, [sent.org])),
-        ]).toEqual([false, false, true, true, true, true]);
-        const nora = await person('succeeded-legacy-nora');
-        await changeTo(nora, address);
-        await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
-        expect(await eventsNaming(address, [sent.org])).toEqual([true]);
-        await deleted(nora);
-        expect(await naming(address, [sent.org])).toEqual([false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      await deleted(ana);
+      expect([
+        ...(await naming(address, [...anas, ...between, ...bobs])),
+        ...(await eventsNaming(address, [sent.org])),
+      ]).toEqual([false, false, true, true, true, true]);
+      const nora = await person('succeeded-legacy-nora');
+      await changeTo(nora, address);
+      await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
+      expect(await eventsNaming(address, [sent.org])).toEqual([true]);
+      await deleted(nora);
+      expect(await naming(address, [sent.org])).toEqual([false]);
     });
 
     it('finishes a deletion an earlier version marked by taking its address out of every record made before the account that confirmed it since was made, and out of none of that account’s', async () => {
@@ -1479,26 +1459,21 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const nora = await person('legacy-next-nora');
-        await changeTo(nora, address);
-        const noras = await revokedIn(witness, address);
-        await changeTo(nora, unique('legacy-next-nora-now'));
-        expect(await leavings(nora.id)).toEqual([nora.email, address]);
-        const { rows } = await db.query<{ after: boolean }>(
-          `SELECT n.created_at > t.deleted_at AS after FROM users n, users t WHERE n.id = $1 AND t.id = $2`,
-          [nora.id, tee.id],
-        );
-        expect(rows).toEqual([{ after: true }]);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const nora = await person('legacy-next-nora');
+      await changeTo(nora, address);
+      const noras = await revokedIn(witness, address);
+      await changeTo(nora, unique('legacy-next-nora-now'));
+      expect(await leavings(nora.id)).toEqual([nora.email, address]);
+      const { rows } = await db.query<{ after: boolean }>(
+        `SELECT n.created_at > t.deleted_at AS after FROM users n, users t WHERE n.id = $1 AND t.id = $2`,
+        [nora.id, tee.id],
+      );
+      expect(rows).toEqual([{ after: true }]);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras])).toEqual([false, true]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras])).toEqual([false, true]);
     });
 
     /** Nora confirms `address`, a record names it, and she changes away; then Pat confirms it, a record names it, Pat changes away too when `patLeaves`, and Pat's deletion is begun: the workspaces recording it in each one's time. */
@@ -1526,19 +1501,14 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const { pat, noras, pats } = await laterHolders('legacy-first', witness, address);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const { pat, noras, pats } = await laterHolders('legacy-first', witness, address);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
     });
 
     it('finishes a deletion an earlier version marked before the deletion of a later holder that had left its address, taking that address out of its own records and out of none of a live holder’s', async () => {
@@ -1547,24 +1517,19 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const { pat, noras, pats } = await laterHolders('legacy-left', witness, address, { patLeaves: true });
-        expect(await leavings(pat.id)).toEqual([pat.email, address]);
-        expect(
-          (await db.query(`SELECT lower(email) = $2 AS holds FROM users WHERE id = $1`, [pat.id, address]))
-            .rows,
-        ).toEqual([{ holds: false }]);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const { pat, noras, pats } = await laterHolders('legacy-left', witness, address, { patLeaves: true });
+      expect(await leavings(pat.id)).toEqual([pat.email, address]);
+      expect(
+        (await db.query(`SELECT lower(email) = $2 AS holds FROM users WHERE id = $1`, [pat.id, address]))
+          .rows,
+      ).toEqual([{ holds: false }]);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
     });
 
     it('takes an address the account left before leavings were kept, known by an invite it accepted, out of its own records when its deletion finishes before a later holder’s, and out of none of a live holder’s', async () => {
@@ -1576,18 +1541,13 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const anas = await revokedIn(witness, address);
       await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [ana.id, unique('unkept-first-ana-now')]);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        const { pat, noras, pats } = await laterHolders('unkept-first', witness, address);
-        await deletion.mark(ana.id);
+      const { pat, noras, pats } = await laterHolders('unkept-first', witness, address);
+      await deletion.mark(ana.id);
 
-        expect(await deletion.finish(ana.id)).toBe(true);
-        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(ana.id)).toBe(true);
+      expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, false]);
     });
 
     it('takes the address an account holds out of none of the records made while an earlier account held it', async () => {

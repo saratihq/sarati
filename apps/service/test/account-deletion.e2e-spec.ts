@@ -394,29 +394,35 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     await as(p, http().get('/api/auth/me')).expect(200);
     await as(key, http().get('/api/auth/me')).expect(200);
 
-    await deletion().mark(p.id);
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      await deletion().mark(p.id);
 
-    await as(p, http().get('/api/auth/me')).expect(401);
-    await as(key, http().get('/api/auth/me')).expect(401);
-    await as(key, http().post('/mcp'))
-      .set('Accept', 'application/json, text/event-stream')
-      .send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
-      .expect(401);
-    const login = await http().post('/api/auth/local/login').send({ email: p.email, password: p.password });
-    expect(login.status).toBe(401);
-    const setPassword = await otherCli('set-password.cli.ts', [p.email], 'a-new-password-long-enough\n');
-    expect(setPassword.code).not.toBe(0);
-    expect(setPassword.out).toMatch(/No account with the email/);
-    const linkSso = await otherCli('link-sso.cli.ts', [p.id, 'sub-1'], '', {
-      OIDC_ISSUER: 'https://idp.example.com/',
-    });
-    expect(linkSso.code).not.toBe(0);
-    expect(linkSso.out).toMatch(/deleted/i);
-    const { rows } = await db.query(`SELECT hashed_password, password_checked_at FROM users WHERE id = $1`, [
-      p.id,
-    ]);
-    expect(rows).toEqual([{ hashed_password: null, password_checked_at: null }]);
-    await deletion().finish(p.id);
+      await as(p, http().get('/api/auth/me')).expect(401);
+      await as(key, http().get('/api/auth/me')).expect(401);
+      await as(key, http().post('/mcp'))
+        .set('Accept', 'application/json, text/event-stream')
+        .send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+        .expect(401);
+      const login = await http().post('/api/auth/local/login').send({ email: p.email, password: p.password });
+      expect(login.status).toBe(401);
+      const setPassword = await otherCli('set-password.cli.ts', [p.email], 'a-new-password-long-enough\n');
+      expect(setPassword.code).not.toBe(0);
+      expect(setPassword.out).toMatch(/No account with the email/);
+      const linkSso = await otherCli('link-sso.cli.ts', [p.id, 'sub-1'], '', {
+        OIDC_ISSUER: 'https://idp.example.com/',
+      });
+      expect(linkSso.code).not.toBe(0);
+      expect(linkSso.out).toMatch(/deleted/i);
+      const { rows } = await db.query(
+        `SELECT hashed_password, password_checked_at FROM users WHERE id = $1`,
+        [p.id],
+      );
+      expect(rows).toEqual([{ hashed_password: null, password_checked_at: null }]);
+      await deletion().finish(p.id);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it('7: the same email registers again through a pending invite while the finish has not run, as a fresh, empty account', async () => {
@@ -426,27 +432,32 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
       .send({ email: p.email })
       .expect(201);
 
-    await deletion().mark(p.id);
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      await deletion().mark(p.id);
 
-    const registered = await http()
-      .post('/api/auth/local/register')
-      .send({ email: p.email, password: 'a-fresh-password-long-enough', invite_token: invite.body.token })
-      .expect(201);
-    const { rows } = await db.query<{ id: string }>(
-      `SELECT id FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL`,
-      [p.email],
-    );
-    expect(rows).toHaveLength(1);
-    expect(rows[0]!.id).not.toBe(p.id);
-    expect(registered.body.token).toBeTruthy();
-    await deletion().finish(p.id);
-    expect(await finished(p.id)).toBe(true);
-    const fresh = await db.query(
-      `SELECT (SELECT count(*)::int FROM org_members WHERE user_id = $1) AS memberships,
+      const registered = await http()
+        .post('/api/auth/local/register')
+        .send({ email: p.email, password: 'a-fresh-password-long-enough', invite_token: invite.body.token })
+        .expect(201);
+      const { rows } = await db.query<{ id: string }>(
+        `SELECT id FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL`,
+        [p.email],
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.id).not.toBe(p.id);
+      expect(registered.body.token).toBeTruthy();
+      await deletion().finish(p.id);
+      expect(await finished(p.id)).toBe(true);
+      const fresh = await db.query(
+        `SELECT (SELECT count(*)::int FROM org_members WHERE user_id = $1) AS memberships,
               (SELECT count(*)::int FROM workflows WHERE user_id = $1) AS workflows`,
-      [rows[0]!.id],
-    );
-    expect(fresh.rows).toEqual([{ memberships: 2, workflows: 0 }]);
+        [rows[0]!.id],
+      );
+      expect(fresh.rows).toEqual([{ memberships: 2, workflows: 0 }]);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it("10: requires a session signed in or re-verified within 10 minutes, re-verified in place by its password, refuses an API key, and refuses a confirmation that is not the account's email", async () => {
@@ -504,18 +515,24 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     await deleteAccount(p);
     expect(await finished(p.id)).toBe(true);
 
-    const conn = await managedConnection(p.id, null);
-    const wf = await deploy(witness, org, 'straggled');
-    await db.query(`UPDATE workflows SET user_id = $2 WHERE id = $1`, [wf, p.id]);
-    revoked.length = 0;
+    const pass = deletion().sweep.bind(deletion());
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      const conn = await managedConnection(p.id, null);
+      const wf = await deploy(witness, org, 'straggled');
+      await db.query(`UPDATE workflows SET user_id = $2 WHERE id = $1`, [wf, p.id]);
+      revoked.length = 0;
 
-    await deletion().sweep();
+      await pass();
 
-    expect((await db.query(`SELECT 1 FROM connections WHERE id = $1`, [conn.id])).rows).toEqual([]);
-    expect(revoked).toEqual([conn.account]);
-    expect((await db.query(`SELECT user_id FROM workflows WHERE id = $1`, [wf])).rows).toEqual([
-      { user_id: witness.id },
-    ]);
+      expect((await db.query(`SELECT 1 FROM connections WHERE id = $1`, [conn.id])).rows).toEqual([]);
+      expect(revoked).toEqual([conn.account]);
+      expect((await db.query(`SELECT user_id FROM workflows WHERE id = $1`, [wf])).rows).toEqual([
+        { user_id: witness.id },
+      ]);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it('G3: an invite accept straggling past the finish is swept by the next pass: the membership goes, the accepted invite holding the address goes, and only then is the deletion finished again', async () => {
@@ -524,24 +541,30 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     await deleteAccount(p);
     expect(await finished(p.id)).toBe(true);
 
-    const invite = await db.query<{ id: string }>(
-      `INSERT INTO org_invites (id, org_id, email, role, token, created_by, created_at, expires_at, accepted_by, accepted_at)
+    const pass = deletion().sweep.bind(deletion());
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      const invite = await db.query<{ id: string }>(
+        `INSERT INTO org_invites (id, org_id, email, role, token, created_by, created_at, expires_at, accepted_by, accepted_at)
        VALUES (gen_random_uuid(), $1, $2, 'member', $3, $4, now(), now() + interval '7 days', $5, now()) RETURNING id`,
-      [org, p.email, randomUUID().replaceAll('-', ''), witness.id, p.id],
-    );
-    await addMember(db, org, p.id, 'member');
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
+        [org, p.email, randomUUID().replaceAll('-', ''), witness.id, p.id],
+      );
+      await addMember(db, org, p.id, 'member');
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
 
-    await deletion().sweep();
+      await pass();
 
-    expect((await db.query(`SELECT 1 FROM org_invites WHERE id = $1`, [invite.rows[0]!.id])).rows).toEqual(
-      [],
-    );
-    expect(
-      (await db.query(`SELECT 1 FROM org_members WHERE user_id = $1 AND org_id = $2`, [p.id, org])).rows,
-    ).toEqual([]);
-    expect(await columnsHolding(p.email)).toEqual([]);
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+      expect((await db.query(`SELECT 1 FROM org_invites WHERE id = $1`, [invite.rows[0]!.id])).rows).toEqual(
+        [],
+      );
+      expect(
+        (await db.query(`SELECT 1 FROM org_members WHERE user_id = $1 AND org_id = $2`, [p.id, org])).rows,
+      ).toEqual([]);
+      expect(await columnsHolding(p.email)).toEqual([]);
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it('G4: an invite a straggling request made after the finish forgets its maker on the next pass, which alone keeps the deletion unfinished', async () => {
@@ -549,19 +572,25 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     const org = await teamOrg(witness, 'Invited late');
     await deleteAccount(p);
 
-    const invite = await db.query<{ id: string }>(
-      `INSERT INTO org_invites (id, org_id, email, role, token, created_by, created_at, expires_at)
+    const pass = deletion().sweep.bind(deletion());
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      const invite = await db.query<{ id: string }>(
+        `INSERT INTO org_invites (id, org_id, email, role, token, created_by, created_at, expires_at)
        VALUES (gen_random_uuid(), $1, 'someone.else@e2e.local', 'member', $2, $3, now(), now() + interval '7 days') RETURNING id`,
-      [org, randomUUID().replaceAll('-', ''), p.id],
-    );
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
+        [org, randomUUID().replaceAll('-', ''), p.id],
+      );
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
 
-    await deletion().sweep();
+      await pass();
 
-    expect(
-      (await db.query(`SELECT created_by FROM org_invites WHERE id = $1`, [invite.rows[0]!.id])).rows,
-    ).toEqual([{ created_by: null }]);
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+      expect(
+        (await db.query(`SELECT created_by FROM org_invites WHERE id = $1`, [invite.rows[0]!.id])).rows,
+      ).toEqual([{ created_by: null }]);
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it('G5: an authenticator and backup codes a straggling request wrote after the finish keep the deletion unfinished until the next pass deletes them', async () => {
@@ -569,27 +598,34 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     await deleteAccount(p);
     expect(await finished(p.id)).toBe(true);
 
-    await db.query(`INSERT INTO user_totp (user_id, secret_enc, confirmed_at) VALUES ($1, 'sealed', now())`, [
-      p.id,
-    ]);
-    await db.query(
-      `INSERT INTO user_backup_codes (id, user_id, code_hash) VALUES (gen_random_uuid(), $1, repeat('b', 64))`,
-      [p.id],
-    );
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
+    const pass = deletion().sweep.bind(deletion());
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      await db.query(
+        `INSERT INTO user_totp (user_id, secret_enc, confirmed_at) VALUES ($1, 'sealed', now())`,
+        [p.id],
+      );
+      await db.query(
+        `INSERT INTO user_backup_codes (id, user_id, code_hash) VALUES (gen_random_uuid(), $1, repeat('b', 64))`,
+        [p.id],
+      );
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(false);
 
-    await deletion().sweep();
+      await pass();
 
-    expect(
-      (
-        await db.query(
-          `SELECT (SELECT count(*)::int FROM user_totp WHERE user_id = $1) AS totp,
+      expect(
+        (
+          await db.query(
+            `SELECT (SELECT count(*)::int FROM user_totp WHERE user_id = $1) AS totp,
                   (SELECT count(*)::int FROM user_backup_codes WHERE user_id = $1) AS codes`,
-          [p.id],
-        )
-      ).rows,
-    ).toEqual([{ totp: 0, codes: 0 }]);
-    expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+            [p.id],
+          )
+        ).rows,
+      ).toEqual([{ totp: 0, codes: 0 }]);
+      expect(await deletionFinished(sqlOverClient(db), p.id)).toBe(true);
+    } finally {
+      sweep.mockRestore();
+    }
   });
 
   it("1b: an address the person held before their provider moved them to another leaves the shared workspaces' records too", async () => {
@@ -1283,10 +1319,15 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
     const theirs = await revokedIn(witness, address);
     const stranger = await codeAt(address);
 
-    await deletion().mark(v.id);
-    expect(await standing(v.id)).toEqual({ email_verified: false, email_vouched: false });
-    expect(await waitingCodes([stranger])).toBe(0);
-    await deletion().finish(v.id);
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      await deletion().mark(v.id);
+      expect(await standing(v.id)).toEqual({ email_verified: false, email_vouched: false });
+      expect(await waitingCodes([stranger])).toBe(0);
+      await deletion().finish(v.id);
+    } finally {
+      sweep.mockRestore();
+    }
 
     expect(await finished(v.id)).toBe(true);
     expect(await standing(v.id)).toEqual({ email_verified: false, email_vouched: false });
@@ -1487,13 +1528,18 @@ describe('account deletion (e2e, isolated DB, DBOS on, local sessions)', () => {
 
     const preview = await as(p, http().get('/api/account/deletion')).expect(200);
     expect(preview.body.blockers).toEqual([]);
-    await deletion().mark(p.id);
-    const listed = await otherCli('link-sso.cli.ts', ['--list'], '', {
-      OIDC_ISSUER: 'https://idp.example.com/',
-    });
-    expect(listed.code).toBe(0);
-    expect(listed.out).not.toContain(p.id);
-    await deletion().finish(p.id);
+    const sweep = jest.spyOn(deletion(), 'sweep').mockResolvedValue();
+    try {
+      await deletion().mark(p.id);
+      const listed = await otherCli('link-sso.cli.ts', ['--list'], '', {
+        OIDC_ISSUER: 'https://idp.example.com/',
+      });
+      expect(listed.code).toBe(0);
+      expect(listed.out).not.toContain(p.id);
+      await deletion().finish(p.id);
+    } finally {
+      sweep.mockRestore();
+    }
 
     expect(await finished(p.id)).toBe(true);
     expect((await db.query(`SELECT clerk_user_id FROM users WHERE id = $1`, [p.id])).rows).toEqual([
