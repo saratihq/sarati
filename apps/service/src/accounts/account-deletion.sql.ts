@@ -6,6 +6,7 @@ import { mailboxOf } from '../mail/recipient';
 import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from '../orgs/leave-rules';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { DELETED_USER_NAME, placeholderEmailSql } from './deleted-user';
+import { ownAddressSql } from './own-address';
 
 /** A row that is the account's own: the finish deletes or clears each, and a tombstone holding one is swept again by the next pass. */
 export interface OwnRow {
@@ -280,8 +281,8 @@ export async function judgeDeletion(sql: Sql, userId: string, lock: boolean): Pr
   return plan;
 }
 
-/** Mark `userId` deleted in the caller's transaction, unless {@link judgeDeletion} names a blocker; the plan, one with blockers having written nothing. */
-export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPlan> {
+/** Mark `userId` deleted in the caller's transaction, unless {@link judgeDeletion} names a blocker, keeping whether its address was its own as the instance's OPEN_SIGNUP (`openSignup`) reads it; the plan, one with blockers having written nothing. */
+export async function markDeletion(sql: Sql, userId: string, openSignup: boolean): Promise<DeletionPlan> {
   const plan = await judgeDeletion(sql, userId, true);
   if (plan.blockers.length > 0) return plan;
   const markedAt = now();
@@ -310,19 +311,21 @@ export async function markDeletion(sql: Sql, userId: string): Promise<DeletionPl
                      WHERE c.user_id = $1 AND c.mailbox IS DISTINCT FROM canonical_email($3)),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
           oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
-     UPDATE users SET deleted_at = $4, name = $2, email_held_at_mark = email_verified, email_verified = false,
+     UPDATE users SET deleted_at = $4, name = $2, email_held_at_mark = ${ownAddressSql('users', '$5')},
+            email_verified = false, email_vouched = false,
             hashed_password = NULL, password_checked_at = NULL, created_at = NULL, updated_at = now()
       WHERE id = $1 RETURNING id`,
-    [userId, DELETED_USER_NAME, await heldMailbox(sql, userId), markedAt],
+    [userId, DELETED_USER_NAME, await heldMailbox(sql, userId, openSignup), markedAt, openSignup],
   );
   return plan;
 }
 
-// Its address while confirmed: one it never confirmed, or moved away from, may be anyone's.
-async function heldMailbox(sql: Sql, userId: string): Promise<string | null> {
-  const [held] = await sql<{ email: string }>(`SELECT email FROM users WHERE id = $1 AND email_verified`, [
-    userId,
-  ]);
+// Its address while it is its own (`ownAddressSql`): any other address it has or had may be anyone's.
+async function heldMailbox(sql: Sql, userId: string, openSignup: boolean): Promise<string | null> {
+  const [held] = await sql<{ email: string }>(
+    `SELECT email FROM users WHERE id = $1 AND ${ownAddressSql('users', '$2')}`,
+    [userId, openSignup],
+  );
   return held ? mailboxOf(held.email) : null;
 }
 

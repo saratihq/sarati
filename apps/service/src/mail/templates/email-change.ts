@@ -1,16 +1,21 @@
 import { lifetime, render, type MailContent } from './letter';
 
-/** The email carrying the code that confirms an account's new address, sent to that address; the code is never in the subject. */
+/** The email carrying the code that confirms an account's new address, or, `confirming`, the address it already has, sent to that address; the code is never in the subject. */
 export function emailChangeCodeMail(mail: {
   code: string;
   validForS: number;
   frontendUrl: string;
+  confirming: boolean;
 }): MailContent {
   return render(
     {
       subject: 'Your Sarati code',
-      heading: 'Confirm your new email',
-      paragraphs: ['Enter this code in Sarati to sign in to your account with this address from now on.'],
+      heading: mail.confirming ? 'Confirm your email' : 'Confirm your new email',
+      paragraphs: [
+        mail.confirming
+          ? 'Enter this code in Sarati to confirm this address on your account.'
+          : 'Enter this code in Sarati to sign in to your account with this address from now on.',
+      ],
       code: mail.code,
       note: `The code works for ${lifetime(mail.validForS)}. If you didn't ask to use this address for a Sarati account, you can ignore this email: nothing changes without the code.`,
     },

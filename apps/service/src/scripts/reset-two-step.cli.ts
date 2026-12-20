@@ -10,6 +10,7 @@ import {
   DEFAULT_CLIENT_ORIGIN,
   environmentOf,
   mailTransportOf,
+  openSignupOf,
   secretKeyOf,
 } from '../config/env.config';
 import { sqlOverClient } from '../database/sql-port';
@@ -54,7 +55,7 @@ async function main(): Promise<void> {
     const sql = sqlOverClient(db);
     const account = await accountOf(sql, who.trim(), { deleted: 'refuse' });
     const reset = await inTransaction(db, () =>
-      resetTwoStepByOperator(sql, account.id, secretKeyOf(process.env)),
+      resetTwoStepByOperator(sql, account.id, secretKeyOf(process.env), openSignupOf(process.env)),
     );
     if (reset === 'account_deleted') fail(ACCOUNT_DELETED);
     if (reset === 'already_off') {

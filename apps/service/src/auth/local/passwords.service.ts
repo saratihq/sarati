@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { liveAccountSql } from '../../accounts/deleted-user';
+import { noticeAddressOf } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { UserEntity } from '../../database/entities/user.entity';
@@ -36,7 +37,7 @@ interface ResetHolder {
   follows_provider: boolean;
 }
 
-/** A new password by an emailed code, or from Settings; each write ends the account's other sessions and is emailed to it. */
+/** A new password by an emailed code, or from Settings; each write ends the account's other sessions and is emailed to it at its address while that is its own. */
 @Injectable()
 export class PasswordsService {
   constructor(
@@ -104,6 +105,7 @@ export class PasswordsService {
         via: 'reset',
         keepSessionId: null,
         secretKey: this.env.secretKey,
+        openSignup: this.env.openSignup,
       } as const;
       if (
         !holder ||
@@ -116,7 +118,7 @@ export class PasswordsService {
       const minted = await this.sessions.create(em, user.id, { method: 'password' }, input.meta);
       return { user, answer: answerSignIn(minted, user, null) };
     });
-    this.mailChanged(grant.user, 'reset');
+    this.mailChanged(grant.user.id, grant.user.email, 'reset');
     return grant.answer;
   }
 
@@ -149,7 +151,7 @@ export class PasswordsService {
       assertRecentlyVerified(principal);
     } else {
       if (await isEnrolled(sqlOver(this.dataSource.manager), user.id)) assertRecentlyVerified(principal);
-      if (!(await this.failures.check(user.email, input.currentPassword, user))) {
+      if (!(await this.failures.checkAccount(user, input.currentPassword))) {
         throw new DomainError(
           "That isn't this account's current password, or password sign-in is paused after too many tries.",
           400,
@@ -160,16 +162,19 @@ export class PasswordsService {
     const how: PasswordChange = user.hashedPassword ? 'change' : 'set';
     const hashedPassword = await hashPassword(input.newPassword);
     const written = await this.dataSource.transaction(async (em) => {
-      return writePassword(sqlOver(em), {
+      const sql = sqlOver(em);
+      const wrote = await writePassword(sql, {
         userId: user.id,
         hashedPassword,
         via: how,
         keepSessionId: sessionId,
         secretKey: this.env.secretKey,
+        openSignup: this.env.openSignup,
       });
+      return wrote && { noticeTo: await noticeAddressOf(sql, user.id, this.env.openSignup) };
     });
     if (!written) throw sessionEnded();
-    this.mailChanged(user, how);
+    if (written.noticeTo) this.mailChanged(user.id, written.noticeTo, how);
   }
 
   private assertResetAvailable(): void {
@@ -200,13 +205,13 @@ export class PasswordsService {
     return holder ?? null;
   }
 
-  private mailChanged(user: { id: string; email: string }, how: PasswordChange): void {
+  private mailChanged(userId: string, to: string, how: PasswordChange): void {
     const { frontendUrl } = this.env;
     this.dispatcher.dispatch(
       {
         purpose: 'password_changed',
-        ref: user.id,
-        to: user.email,
+        ref: userId,
+        to,
         idempotencyKey: `password_changed:${newId()}`,
       },
       () => Promise.resolve(passwordChangedMail({ how, frontendUrl })),

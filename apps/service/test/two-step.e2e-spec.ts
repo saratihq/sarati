@@ -5,7 +5,9 @@ import { Client } from 'pg';
 import type request from 'supertest';
 import { DataSource } from 'typeorm';
 
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
+import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { secondFactorKeyOf } from '../src/auth/local/sign-in-failures';
 import { sweepTwoStepSetUps } from '../src/auth/two-step/second-factors';
 import { sqlOver, sqlOverClient } from '../src/database/sql-port';
@@ -194,10 +196,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
   const oidcSignIn = async (
     login: string,
     extra: Record<string, unknown> = {},
+    on: INestApplication = app,
   ): Promise<request.Response> => {
     const address = clientAddress();
     const { binding, bindingHash } = newBinding();
-    const started = await from(app, address)
+    const started = await from(on, address)
       .post('/api/auth/oidc/start')
       .send({ binding_hash: bindingHash, ...extra })
       .expect(200);
@@ -206,7 +209,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       REDIRECT_URI,
       login,
     );
-    return from(app, address)
+    return from(on, address)
       .post('/api/auth/oidc/complete')
       .send({ code: callback.code, state: callback.state, binding, iss: callback.iss });
   };
@@ -220,6 +223,46 @@ describe('two-step verification (e2e, isolated DB)', () => {
   const idpPerson = (login: string, email: string): void => {
     idpAccounts[login] = { email, email_verified: true, name: login };
     idp.setAccounts(idpAccounts);
+  };
+
+  const mailEnv = (): Record<string, string> => ({
+    SMTP_HOST: '127.0.0.1',
+    SMTP_PORT: String(catcher.port),
+    EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
+  });
+  const resetCli = (
+    args: string[],
+    env: Record<string, string> = {},
+  ): Promise<{ code: number; out: string }> =>
+    new Promise((resolve) => {
+      execFile(
+        process.execPath,
+        ['-r', 'ts-node/register/transpile-only', 'src/scripts/reset-two-step.cli.ts', ...args],
+        {
+          cwd: THIS_SERVICE,
+          env: {
+            PATH: process.env.PATH,
+            DATABASE_URL: databaseUrl,
+            SECRET_KEY: SSO_SECRET_KEY,
+            FRONTEND_URL,
+            ...env,
+          },
+        },
+        (error, stdout, stderr) =>
+          resolve({
+            code: error ? Number((error as { code?: number }).code ?? 1) : 0,
+            out: stdout + stderr,
+          }),
+      );
+    });
+
+  /** Connects the single sign-on identity `subject`, its provider confirming an address other than the account's, to `account`. */
+  const connectSso = async (account: Account, subject: string): Promise<void> => {
+    idpPerson(subject, `${subject}@elsewhere.e2e.local`);
+    await db.query(
+      `INSERT INTO user_identities (id, user_id, issuer, subject, email_at_link) VALUES (gen_random_uuid(), $1, $2, $3, $4)`,
+      [account.id, idp.issuer, subject, `${subject}@elsewhere.e2e.local`],
+    );
   };
 
   beforeAll(async () => {
@@ -238,6 +281,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       SMTP_PORT: String(catcher.port),
       EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
     });
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }, 60_000);
 
   afterAll(async () => {
@@ -772,6 +816,35 @@ describe('two-step verification (e2e, isolated DB)', () => {
     await expect(catcher.to(lou.email, ON_SUBJECT, 1_000)).rejects.toThrow('reached the mail catcher');
   });
 
+  it('emails an address an invite vouched for, while no account has confirmed it, when two-step turns on, pauses or is turned off by the operator; and emails an overridden one none of these', async () => {
+    const actOn = async (account: Account, subject: string): Promise<string> => {
+      await connectSso(account, subject);
+      const { secret } = await enrol(account.id, account.session);
+      await db.query(
+        `INSERT INTO sign_in_failures (key_hash, failures, window_started_at) VALUES ($1, 9, now())`,
+        [secondFactorKeyOf(SSO_SECRET_KEY, account.id)],
+      );
+      const pausing = await secondFactor(stepOf(await oidcSignIn(subject)), { totp: wrongTotpNow(secret) });
+      expect([pausing.status, pausing.body.code]).toEqual([429, 'two_step_paused']);
+      const reset = await resetCli([account.id], mailEnv());
+      expect(reset.code).toBe(0);
+      return reset.out;
+    };
+
+    const vouched = await insertAccount(db, 'vouched-notices', SSO_SECRET_KEY, { vouched: true });
+    expect(await actOn(vouched, 'sub-vouched-notices')).toContain('They were emailed that it is off.');
+    for (const subject of [ON_SUBJECT, PAUSED_SUBJECT, OFF_SUBJECT]) await catcher.to(vouched.email, subject);
+
+    const overridden = await insertAccount(db, 'overridden-notices', SSO_SECRET_KEY, { vouched: true });
+    await insertAccount(db, 'overriding-notices', SSO_SECRET_KEY, { email: overridden.email });
+    expect(await actOn(overridden, 'sub-overridden-notices')).toContain(
+      'Their address is not confirmed, so they were not emailed.',
+    );
+    for (const subject of [ON_SUBJECT, PAUSED_SUBJECT, OFF_SUBJECT]) {
+      await expect(catcher.to(overridden.email, subject, 1_000)).rejects.toThrow('reached the mail catcher');
+    }
+  }, 30_000);
+
   it('discards a set-up not yet confirmed when no code is given, and turns two-step off only with one', async () => {
     const ned = await person('ned');
     await as(ned.session, from(app).post('/api/account/two-step/totp')).send({}).expect(200);
@@ -832,36 +905,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
   });
 
   it('sarati-reset-two-step turns two-step off by email or id, ends every session, clears the wrong-code count and emails the account, refusing an unknown or deleted one', async () => {
-    const resetCli = (
-      args: string[],
-      env: Record<string, string> = {},
-    ): Promise<{ code: number; out: string }> =>
-      new Promise((resolve) => {
-        execFile(
-          process.execPath,
-          ['-r', 'ts-node/register/transpile-only', 'src/scripts/reset-two-step.cli.ts', ...args],
-          {
-            cwd: THIS_SERVICE,
-            env: {
-              PATH: process.env.PATH,
-              DATABASE_URL: databaseUrl,
-              SECRET_KEY: SSO_SECRET_KEY,
-              FRONTEND_URL,
-              ...env,
-            },
-          },
-          (error, stdout, stderr) =>
-            resolve({
-              code: error ? Number((error as { code?: number }).code ?? 1) : 0,
-              out: stdout + stderr,
-            }),
-        );
-      });
-    const mail = {
-      SMTP_HOST: '127.0.0.1',
-      SMTP_PORT: String(catcher.port),
-      EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
-    };
+    const mail = mailEnv();
     const counted = async (userId: string): Promise<number> =>
       (
         await db.query(`SELECT 1 FROM sign_in_failures WHERE key_hash = $1`, [
@@ -1123,7 +1167,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), vic.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), vic.id, false)).blockers).toEqual([]);
         const stepping = secondFactor(step, { totp: totpNow(secret) }).then((res) => res);
         await waiterAt(
           ['%UPDATE auth_sessions s SET second_factor_attempts%', ...STEP_ACCOUNT],
@@ -1159,7 +1203,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
         await reached(parked.arrived, 'the step holding its account');
         await marker.query('BEGIN');
         const { pid } = (await marker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
-        const mark = markDeletion(sqlOverClient(marker), wes.id);
+        const mark = markDeletion(sqlOverClient(marker), wes.id, false);
         await backendWaiting(pid);
         parked.release();
         const granted = await stepping;
@@ -1184,7 +1228,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), quin.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), quin.id, false)).blockers).toEqual([]);
         const confirming = confirm(quin.session, totpNow(started.body.secret as string)).then((res) => res);
         await waiterAt([ADMISSION], [], confirming);
         await marker.query('COMMIT');
@@ -1210,7 +1254,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
         await reached(parked.arrived, 'the confirm holding its account');
         await marker.query('BEGIN');
         const { pid } = (await marker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!;
-        const mark = markDeletion(sqlOverClient(marker), rae.id);
+        const mark = markDeletion(sqlOverClient(marker), rae.id, false);
         await backendWaiting(pid);
         parked.release();
         expect((await confirming).status).toBe(200);
@@ -1308,6 +1352,76 @@ describe('two-step verification (e2e, isolated DB)', () => {
       await race('moving', reverify);
       await race('other', reverify);
     }, 60_000);
+  });
+
+  describe('on an instance that sends no mail', () => {
+    let offline: INestApplication;
+    let side: Client;
+    const offlineProbes = lockProbes(
+      () => offline,
+      () => db,
+    );
+
+    beforeAll(async () => {
+      offline = await bootSsoApp(databaseUrl, {
+        LOCAL_AUTH_ENABLED: 'true',
+        OIDC_ISSUER: idp.issuer,
+        OIDC_CLIENT_ID: idp.clientId,
+        OIDC_CLIENT_SECRET: idp.clientSecret,
+      });
+      side = new Client({ connectionString: databaseUrl });
+      await side.connect();
+    }, 60_000);
+
+    afterAll(async () => {
+      await side?.end();
+      await offline?.close();
+    });
+
+    it('judges the invite a sign-in waiting for its second factor carries under the admission lock, so an account confirming the address while the code is checked leaves the accept refused', async () => {
+      const owner = await person('vouched-step-owner');
+      const vouched = await insertAccount(db, 'vouched-step', SSO_SECRET_KEY, { vouched: true });
+      await connectSso(vouched, 'sub-vouched-step');
+      const { secret } = await enrol(vouched.id, vouched.session);
+      const org = await as(owner.session, from(app).post('/api/orgs'))
+        .send({ name: 'Vouched team' })
+        .expect(201);
+      const invite = await as(owner.session, from(app).post(`/api/orgs/${org.body.id as string}/invites`))
+        .send({ email: vouched.email })
+        .expect(201);
+      const step = stepOf(await oidcSignIn('sub-vouched-step', { invite_token: invite.body.token }, offline));
+
+      await side.query('SELECT pg_advisory_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      let promoting: Promise<request.Response> | undefined;
+      try {
+        const { rows: held } = await side.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const waited = offlineProbes.queuedBehind(
+          /^SELECT pg_advisory_xact_lock\(\$1, 0\)$/,
+          (params) => params[0] === ADMISSION_LOCK_SPACE,
+          held[0]!.pid,
+        );
+        promoting = from(offline)
+          .post('/api/auth/session/second-factor')
+          .send({ second_factor_token: step, totp: totpNow(secret) })
+          .then((res) => res);
+        await waited;
+        await insertAccount(side, 'vouched-step-prover', SSO_SECRET_KEY, { email: vouched.email });
+      } finally {
+        await side.query('SELECT pg_advisory_unlock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      }
+      const refused = await promoting;
+      expect([refused.status, refused.body.code]).toEqual([403, 'invite_needs_confirmed_email']);
+      expect(
+        (
+          await db.query(
+            `SELECT i.accepted_at, m.id AS member FROM org_invites i
+               LEFT JOIN org_members m ON m.org_id = i.org_id AND m.user_id = $2
+              WHERE i.token = $1`,
+            [invite.body.token, vouched.id],
+          )
+        ).rows,
+      ).toEqual([{ accepted_at: null, member: null }]);
+    });
   });
 
   describe('with no FERNET_KEY, or another one', () => {

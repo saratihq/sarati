@@ -9,6 +9,7 @@ import type request from 'supertest';
 import { writePassword } from '../src/auth/credentials';
 import { hashPassword } from '../src/auth/local/password';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
 import { sqlOverClient } from '../src/database/sql-port';
 import { insertAccount, type Account } from './support/accounts';
@@ -151,6 +152,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       OIDC_CLIENT_ID: idp.clientId,
       OIDC_CLIENT_SECRET: idp.clientSecret,
     });
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }, 60_000);
 
   afterAll(async () => {
@@ -626,7 +628,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), leaving.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), leaving.id, false)).blockers).toEqual([]);
         const complete = from(app, address)
           .post('/api/auth/oidc/complete')
           .send({ code: callback.code, state: callback.state, binding, iss: callback.iss })
@@ -721,6 +723,60 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     await signIn({ ...fin, email: `${finLocal}@οδος-1.test` });
   }, 60_000);
 
+  it("sarati-set-password, sarati-reset-two-step and sarati-sign-out by address act only on the one account that holds it confirmed: at an address only an invite vouched for, or one two accounts use, they name each account's id, standing and ways in and change nothing, and by id they reach it", async () => {
+    const newPassword = 'an-operator-set-password-long-enough';
+    const typed = `${newPassword}\n${newPassword}\n`;
+    const scripts = ['set-password.cli.ts', 'reset-two-step.cli.ts', 'sign-out.cli.ts'];
+    const refusedByAddress = async (email: string, lines: string[]): Promise<void> => {
+      for (const script of scripts) {
+        expect({ script, ...(await runCli(script, [email.toUpperCase()], typed)) }).toEqual({
+          script,
+          code: 1,
+          out: [...lines, ''].join('\n'),
+        });
+      }
+    };
+    const reachedById = async (who: Account): Promise<void> => {
+      expect(await runCli('set-password.cli.ts', [who.id], typed)).toEqual({
+        code: 0,
+        out: expect.stringContaining('Every session was signed out.'),
+      });
+      expect(await runCli('reset-two-step.cli.ts', [who.id])).toEqual({
+        code: 0,
+        out: `Two-step verification is already off for ${who.email}. Nothing changed.\n`,
+      });
+      expect(await runCli('sign-out.cli.ts', [who.id])).toEqual({
+        code: 0,
+        out: expect.stringContaining('0 session(s) ended'),
+      });
+    };
+
+    const val = await insertAccount(db, 'operator-val', SSO_SECRET_KEY, { vouched: true });
+    const valJar = await signIn(val);
+    await refusedByAddress(val.email, [
+      `The only account using ${val.email} doesn't hold it confirmed, so nothing was changed. Check who asked, then pass the account's id:`,
+      `  ${val.id}  vouched for by an invite, never proven; signs in with password`,
+    ]);
+    await me(valJar).expect(200);
+    await reachedById(val);
+    await signIn({ ...val, password: newPassword });
+
+    const cal = await person('operator-cal');
+    const squat = await insertAccount(db, 'operator-cal-squat', SSO_SECRET_KEY, {
+      vouched: true,
+      email: cal.email,
+    });
+    const calJar = await signIn(cal);
+    await refusedByAddress(cal.email, [
+      `2 accounts use ${cal.email}, so nothing was changed. Check who asked, then pass the id of the account you mean:`,
+      `  ${cal.id}  confirmed; signs in with password`,
+      `  ${squat.id}  vouched for by an invite, never proven, and another account has confirmed it; signs in with nothing`,
+    ]);
+    await me(calJar).expect(200);
+    await reachedById(cal);
+    expect((await signIn({ ...cal, password: newPassword })).token).toEqual(expect.any(String));
+  }, 120_000);
+
   it('a password sign-in that read the old password while a new one was being written opens no session', async () => {
     const jo = await person('jo');
     const writer = new Client({ connectionString: databaseUrl });
@@ -729,7 +785,13 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       await writer.query('BEGIN');
       const newHash = await hashPassword('a-brand-new-password-long-enough');
       const write = { userId: jo.id, hashedPassword: newHash, via: 'operator', keepSessionId: null } as const;
-      expect(await writePassword(sqlOverClient(writer), { ...write, secretKey: SSO_SECRET_KEY })).toBe(true);
+      expect(
+        await writePassword(sqlOverClient(writer), {
+          ...write,
+          secretKey: SSO_SECRET_KEY,
+          openSignup: false,
+        }),
+      ).toBe(true);
       const login = from(app)
         .post('/api/auth/local/login')
         .send({ email: jo.email, password: jo.password })

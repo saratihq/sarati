@@ -235,6 +235,7 @@ describe("ApiKeysSettings", () => {
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
@@ -283,6 +284,7 @@ describe("ApiKeysSettings", () => {
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));
@@ -310,6 +312,7 @@ describe("ApiKeysSettings", () => {
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
     });
     createApiKey.mockRejectedValueOnce(new api.ApiError("Confirm it's you to continue.", 403, "reauth_required"));

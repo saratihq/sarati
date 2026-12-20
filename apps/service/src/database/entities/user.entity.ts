@@ -31,6 +31,10 @@ export class UserEntity {
   @Column({ name: 'email_verified', type: 'boolean', default: true })
   emailVerified!: boolean;
 
+  /** Whether an invite vouches for its email while the instance sent no mail, nothing having proved it: it holds the address only while no other account holds it confirmed (constitution row 20); false once it is confirmed. */
+  @Column({ name: 'email_vouched', type: 'boolean', default: false })
+  emailVouched!: boolean;
+
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt!: Date | null;
 

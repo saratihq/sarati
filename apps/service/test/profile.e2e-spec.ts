@@ -7,6 +7,7 @@ import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { markDeletion } from '../src/accounts/account-deletion.sql';
+import * as passwords from '../src/auth/local/password';
 import { ADMISSION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { sqlOverClient } from '../src/database/sql-port';
 import { MailDispatcher } from '../src/mail/mail-dispatcher';
@@ -15,7 +16,7 @@ import { PwnedRangeFake } from './support/abuse-fakes';
 import { type Account, insertAccount, sessionFor } from './support/accounts';
 import { columnsHolding } from './support/columns-holding';
 import { insertApiKey } from './support/api-keys';
-import { lockProbes, reached } from './support/lock-probes';
+import { deferred, lockProbes, reached, waitingIn } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
 import { OidcBrowser } from './support/oidc-browser';
 import { type IdpAccount, type RealIdp, startRealIdp } from './support/oidc-idp';
@@ -87,6 +88,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
     app = await bootSsoApp(databaseUrl, env);
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
   }
 
   beforeAll(async () => {
@@ -364,6 +366,365 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect((await me(gus.session).expect(200)).body.email_verified).toBe(false);
     });
 
+    const vouched = (label: string, email?: string): Promise<Account> =>
+      insertAccount(db, label, SSO_SECRET_KEY, { vouched: true, ...(email ? { email } : {}) });
+    const standing = async (id: string) =>
+      (await db.query(`SELECT email_verified, email_vouched FROM users WHERE id = $1`, [id]))
+        .rows[0] as unknown;
+    const keptLeavings = async (id: string) =>
+      (await db.query(`SELECT email FROM held_addresses WHERE user_id = $1`, [id])).rows;
+
+    it('says an address is vouched beside whether it is confirmed', async () => {
+      const val = await vouched('me-vouched');
+      expect((await me(val.session).expect(200)).body).toMatchObject({
+        email_verified: false,
+        email_vouched: true,
+      });
+      const kit = await person('me-not-vouched');
+      expect((await me(kit.session).expect(200)).body).toMatchObject({
+        email_verified: true,
+        email_vouched: false,
+      });
+    });
+
+    it('confirms a vouched address by its emailed code, ending the vouch, and refuses it email_taken only once its code is entered when another account holds it confirmed', async () => {
+      const vic = await vouched('confirm-vic');
+      const asked = await askChange(vic.session, vic.email.toUpperCase()).expect(202);
+      const codeMail = await catcher.to(vic.email, CODE_SUBJECT);
+      expect(codeMail.text).toContain('Confirm your email');
+      expect(codeMail.text).toContain('Enter this code in Sarati to confirm this address on your account.');
+      const confirmed = await verifyChange(vic.session, asked.body.challenge_id as string, codeIn(codeMail));
+      expect({ status: confirmed.status, body: confirmed.body }).toEqual({
+        status: 200,
+        body: { email: vic.email },
+      });
+      expect(await standing(vic.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect((await me(vic.session).expect(200)).body).toMatchObject({
+        email_verified: true,
+        email_vouched: false,
+      });
+      expect(await userRow(vic.id)).toMatchObject({ email: vic.email, former_emails: null });
+      expect(await changeEvents(vic.id)).toEqual([]);
+      expect(
+        (
+          await db.query(
+            `SELECT payload FROM domain_events WHERE type = 'user.email_confirmed' AND subject_id = $1`,
+            [vic.id],
+          )
+        ).rows,
+      ).toEqual([{ payload: { source: 'code' } }]);
+      expect(await keptLeavings(vic.id)).toEqual([]);
+      expect(
+        catcher.messages.filter((m) => m.to.includes(vic.email) && m.subject === CHANGED_SUBJECT),
+      ).toEqual([]);
+      expect(refusal(await askChange(vic.session, vic.email))).toEqual({
+        status: 422,
+        code: 'email_unchanged',
+      });
+
+      const wes = await vouched('confirm-wes');
+      await insertAccount(db, 'confirm-wes-prover', SSO_SECRET_KEY, { email: wes.email });
+      const overridden = await changeCode(wes.session, wes.email);
+      expect(refusal(await verifyChange(wes.session, overridden.id, overridden.code))).toEqual({
+        status: 409,
+        code: 'email_taken',
+      });
+      expect(await standing(wes.id)).toEqual({ email_verified: false, email_vouched: true });
+    });
+
+    it('tells the old address of a vouched account no account overrides where it went and keeps its leaving, and an overridden one neither', async () => {
+      const ike = await vouched('leaving-ike');
+      const ikeNow = unique('leaving-ike-now');
+      await changeTo(ike, ikeNow);
+      expect(await userRow(ike.id)).toMatchObject({
+        email: ikeNow,
+        email_verified: true,
+        former_emails: [ike.email],
+      });
+      expect(await standing(ike.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect(await keptLeavings(ike.id)).toEqual([{ email: ike.email }]);
+      expect((await catcher.to(ike.email, CHANGED_SUBJECT)).text).toContain(
+        'now signs in with l***@e2e.local',
+      );
+
+      const jan = await vouched('leaving-jan');
+      await insertAccount(db, 'leaving-jan-prover', SSO_SECRET_KEY, { email: jan.email });
+      const janNow = unique('leaving-jan-now');
+      const mailed = await mailDispatchedDuring(() => changeTo(jan, janNow));
+      expect(mailed.map(({ purpose, to }) => ({ purpose, to }))).toEqual([
+        { purpose: 'email_change_code', to: janNow },
+      ]);
+      expect(await userRow(jan.id)).toMatchObject({
+        email: janNow,
+        email_verified: true,
+        former_emails: null,
+      });
+      expect(await standing(jan.id)).toEqual({ email_verified: true, email_vouched: false });
+      expect(await keptLeavings(jan.id)).toEqual([]);
+    });
+
+    it('signs a vouched account in by password again once the account that confirmed its address moves off it, and once a later one that confirmed it is marked deleted', async () => {
+      const val = await vouched('back-val');
+      const signIn = async (password: string): Promise<unknown> => {
+        const res = await login(val.email, password);
+        return res.status === 200 ? res.body.user.id : res.body.code;
+      };
+      expect(await signIn(val.password)).toBe(val.id);
+
+      const first = await person('back-first');
+      await changeTo(first, val.email);
+      expect([await signIn(val.password), await signIn(first.password)]).toEqual([
+        'invalid_credentials',
+        first.id,
+      ]);
+      await changeTo(first, unique('back-first-now'));
+      expect(await signIn(val.password)).toBe(val.id);
+
+      const second = await person('back-second');
+      await changeTo(second, val.email);
+      expect(await signIn(val.password)).toBe('invalid_credentials');
+      await call('post', '/api/account/deletion', second.session)
+        .send({ confirm_email: val.email })
+        .expect(202);
+      expect(await signIn(val.password)).toBe(val.id);
+      expect(await app.get(AccountDeletionService).finish(second.id)).toBe(true);
+      expect(await signIn(val.password)).toBe(val.id);
+      expect(await standing(val.id)).toEqual({ email_verified: false, email_vouched: true });
+    });
+
+    const changePassword = (account: Account, current: string, next: string) =>
+      call('post', '/api/account/password', account.session).send({
+        current_password: current,
+        new_password: next,
+      });
+    const reverify = (account: Account, password: string) =>
+      call('post', '/api/auth/session/reverify', account.session).send({ password });
+    /** The password notices dispatched while `account` changes its password from Settings, then gives 10 wrong current passwords. */
+    const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
+      const mailed = await mailDispatchedDuring(async () => {
+        await changePassword(account, account.password, NEW_PASSWORD).expect(204);
+        for (let i = 0; i < 10; i++)
+          await changePassword(account, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
+      });
+      return mailed
+        .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
+        .map(({ purpose, to }) => ({ purpose, to }));
+    };
+    /** An account whose address is not its own, and the account password sign-in at that address reaches. */
+    interface NotOwn {
+      account: Account;
+      holder: Account;
+    }
+    /** A letter-case twin as migration 043 left it, its password and session kept and its address demoted to unconfirmed, beside the account holding that address confirmed. */
+    const demotedTwin = async (label: string): Promise<NotOwn> => {
+      const tag = `${label.toUpperCase()}-${randomBytes(4).toString('hex')}@e2e.local`;
+      const account = await insertAccount(db, label, SSO_SECRET_KEY, { email: tag });
+      await db.query(`UPDATE users SET email_verified = false WHERE id = $1`, [account.id]);
+      const holder = await insertAccount(db, `${label}-holder`, SSO_SECRET_KEY, { email: tag.toLowerCase() });
+      return { account, holder };
+    };
+    /** A vouched account, and the account a real email change then confirms its address onto. */
+    const overriddenVouch = async (label: string): Promise<NotOwn> => {
+      const account = await vouched(label);
+      const holder = await person(`${label}-prover`);
+      await changeTo(holder, account.email);
+      return { account, holder };
+    };
+
+    it('emails a vouched account that its password changed or its password sign-in paused while its address is its own, and neither while another account holds the address confirmed', async () => {
+      const own = await vouched('notice-own');
+      expect(await passwordNotices(own)).toEqual([
+        { purpose: 'password_changed', to: own.email },
+        { purpose: 'sign_in_paused', to: own.email },
+      ]);
+
+      const overridden = await vouched('notice-overridden');
+      await changeTo(await person('notice-prover'), overridden.email);
+      expect((await login(overridden.email, overridden.password)).body.code).toBe('invalid_credentials');
+      expect(await passwordNotices(overridden)).toEqual([]);
+    });
+
+    it('emails an account holding its address neither confirmed nor vouched for, as migration 043 left a letter-case twin, neither that its password changed nor that its password checks paused', async () => {
+      const { account } = await demotedTwin('notice-twin');
+      expect(await standing(account.id)).toEqual({ email_verified: false, email_vouched: false });
+      expect(await passwordNotices(account)).toEqual([]);
+    });
+
+    it('counts the passwords an account whose address is not its own confirms it is you or changes its password with against it alone, so they neither pause password sign-in at the address nor clear its count: a vouched account another account overrides, and a letter-case twin migration 043 demoted', async () => {
+      const wrongAt = async (email: string, times: number): Promise<number[]> => {
+        const statuses: number[] = [];
+        for (let i = 0; i < times; i++) statuses.push((await login(email, `a-wrong-guess-${i}`)).status);
+        return statuses;
+      };
+      for (const [kind, make] of [
+        ['vouch', overriddenVouch],
+        ['twin', demotedTwin],
+      ] as const) {
+        const alone = await make(`count-alone-${kind}`);
+        const mailed = await mailDispatchedDuring(async () => {
+          for (let i = 0; i < 10; i++) await reverify(alone.account, `a-wrong-guess-${i}`).expect(401);
+        });
+        expect(mailed.filter(({ purpose }) => purpose === 'sign_in_paused')).toEqual([]);
+        expect((await reverify(alone.account, alone.account.password)).body.code).toBe('invalid_credentials');
+        expect((await login(alone.account.email, alone.holder.password)).body.user?.id).toBe(alone.holder.id);
+
+        const guessed = await make(`count-guessed-${kind}`);
+        expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
+        await reverify(guessed.account, guessed.account.password).expect(200);
+        expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
+        await changePassword(guessed.account, guessed.account.password, NEW_PASSWORD).expect(204);
+        expect(await wrongAt(guessed.account.email, 2)).toEqual(Array(2).fill(401));
+        expect((await login(guessed.account.email, guessed.holder.password)).body.code).toBe(
+          'invalid_credentials',
+        );
+        await reverify(guessed.account, NEW_PASSWORD).expect(200);
+      }
+    }, 60_000);
+
+    /** Holds the first check of `password`, once its turn is counted and before it is judged, until released. */
+    const holdJudging = (password: string) => {
+      const arrived = deferred();
+      const released = deferred();
+      const judge = passwords.verifyPassword;
+      let held = false;
+      const spy = jest.spyOn(passwords, 'verifyPassword').mockImplementation(async (given, stored) => {
+        if (!held && given === password) {
+          held = true;
+          arrived.resolve();
+          await released.promise;
+        }
+        return judge(given, stored);
+      });
+      return {
+        arrived: arrived.promise,
+        release: released.resolve,
+        restore: () => {
+          released.resolve();
+          spy.mockRestore();
+        },
+      };
+    };
+    const tenWrongAt = async (email: string): Promise<number[]> => {
+      const statuses: number[] = [];
+      for (let i = 0; i < 10; i++) statuses.push((await login(email, `a-wrong-guess-${i}`)).status);
+      return statuses;
+    };
+
+    it('forgets the count a right password stands under only as its account stands once it is judged: a vouched account confirming it is you while another account confirms its address leaves that account its pause, signing in opens nothing, and a confirmation or a sign-in whose password changed meanwhile leaves the new one its pause', async () => {
+      for (const via of ['reverify', 'sign-in'] as const) {
+        const account = await vouched(`settle-${via}`);
+        const prover = await person(`settle-${via}-prover`);
+        const held = holdJudging(account.password);
+        try {
+          const inFlight =
+            via === 'reverify' ? reverify(account, account.password) : login(account.email, account.password);
+          const answered = inFlight.then((res) => ({ status: res.status, code: res.body.code as unknown }));
+          await reached(held.arrived, `the ${via}`);
+          await changeTo(prover, account.email);
+          expect(await tenWrongAt(account.email)).toEqual(Array(10).fill(401));
+          expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+          held.release();
+          expect(await answered).toEqual(
+            via === 'reverify'
+              ? { status: 200, code: undefined }
+              : { status: 401, code: 'invalid_credentials' },
+          );
+        } finally {
+          held.restore();
+        }
+        expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+      }
+
+      for (const via of ['reverify', 'sign-in'] as const) {
+        const owner = await person(`settle-changed-${via}`);
+        const held = holdJudging(owner.password);
+        try {
+          const inFlight =
+            via === 'reverify' ? reverify(owner, owner.password) : login(owner.email, owner.password);
+          const answered = inFlight.then((res) => ({ status: res.status, code: res.body.code as unknown }));
+          await reached(held.arrived, `the ${via}`);
+          await changePassword(owner, owner.password, NEW_PASSWORD).expect(204);
+          expect(await tenWrongAt(owner.email)).toEqual(Array(10).fill(401));
+          held.release();
+          expect(await answered).toEqual(
+            via === 'reverify'
+              ? { status: 200, code: undefined }
+              : { status: 401, code: 'invalid_credentials' },
+          );
+        } finally {
+          held.restore();
+        }
+        expect((await login(owner.email, NEW_PASSWORD)).body.code).toBe('invalid_credentials');
+      }
+    }, 90_000);
+
+    it('opens a password sign-in’s session under the admission lock it found the account still reached under, so a confirmation of the address waits for it, and the next sign-in reaches the account that confirmed it', async () => {
+      const account = await vouched('settle-lock');
+      const prover = await person('settle-lock-prover');
+      const pending = await changeCode(prover.session, account.email);
+      const opening = probes.holdQuery(/INSERT INTO auth_sessions/);
+      try {
+        const signedIn = login(account.email, account.password).then((res) => ({
+          status: res.status,
+          id: res.body.user?.id as unknown,
+        }));
+        await reached(opening.arrived, 'the sign-in opening its session');
+        const confirmed = verifyChange(prover.session, pending.id, pending.code).then((res) => res.status);
+        await waitingIn(db, /pg_advisory_xact_lock\(\$1, 0\)/);
+        opening.release();
+        expect(await signedIn).toEqual({ status: 200, id: account.id });
+        expect(await confirmed).toBe(200);
+      } finally {
+        opening.restore();
+      }
+      expect((await login(account.email, account.password)).body.code).toBe('invalid_credentials');
+      expect((await login(account.email, prover.password)).body.user?.id).toBe(prover.id);
+    }, 30_000);
+
+    it('opens nothing for a password sign-in whose account moved off the address it was typed at while it was judged, and leaves the account that confirmed that address next its pause', async () => {
+      const ada = await person('settle-moved');
+      const prover = await person('settle-moved-prover');
+      const held = holdJudging(ada.password);
+      try {
+        const answered = login(ada.email, ada.password).then((res) => ({
+          status: res.status,
+          code: res.body.code as unknown,
+        }));
+        await reached(held.arrived, 'the sign-in');
+        await changeTo(ada, unique('settle-moved-new'));
+        await changeTo(prover, ada.email);
+        expect(await tenWrongAt(ada.email)).toEqual(Array(10).fill(401));
+        held.release();
+        expect(await answered).toEqual({ status: 401, code: 'invalid_credentials' });
+      } finally {
+        held.restore();
+      }
+      expect((await login(ada.email, prover.password)).body.code).toBe('invalid_credentials');
+    }, 30_000);
+
+    it('reads whether a password sign-in still stands only once it holds the admission lock, so a confirmation of the address that commits while it waits for that lock leaves it refused and the account that confirmed the address its pause', async () => {
+      const account = await vouched('settle-order');
+      const prover = await person('settle-order-prover');
+      const pending = await changeCode(prover.session, account.email);
+      const confirming = probes.holdQuery(/pg_advisory_xact_lock\(\$1, 0\)/, 'after');
+      try {
+        const confirmed = verifyChange(prover.session, pending.id, pending.code).then((res) => res.status);
+        await reached(confirming.arrived, 'the confirmation holding the admission lock');
+        const signedIn = login(account.email, account.password).then((res) => ({
+          status: res.status,
+          code: res.body.code as unknown,
+        }));
+        await waitingIn(db, /pg_advisory_xact_lock_shared\(\$1, 0\)/);
+        expect(await tenWrongAt(account.email)).toEqual(Array(10).fill(401));
+        confirming.release();
+        expect(await confirmed).toBe(200);
+        expect(await signedIn).toEqual({ status: 401, code: 'invalid_credentials' });
+      } finally {
+        confirming.restore();
+      }
+      expect((await login(account.email, prover.password)).body.code).toBe('invalid_credentials');
+    }, 30_000);
+
     it('moves the account to the address its code proves, ending its other codes, keeping every session, and telling the old address where it went', async () => {
       const ada = await person('change-ada');
       const other = await sessionFor(db, ada.id, SSO_SECRET_KEY);
@@ -629,7 +990,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const verify = verifyChange(mo.session, pending.id, pending.code).then((res) => res);
         await reached(parked.arrived, 'the verify about to take the admission lock');
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), mo.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), mo.id, false)).blockers).toEqual([]);
         parked.release();
         await probes.lockWaiters(1);
         await marker.query('COMMIT');
@@ -659,7 +1020,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const verify = verifyChange(ned.session, pending.id, pending.code).then((res) => res);
         await reached(parked.arrived, 'the verify holding its account');
         await marker.query('BEGIN');
-        const mark = markDeletion(sqlOverClient(marker), ned.id);
+        const mark = markDeletion(sqlOverClient(marker), ned.id, false);
         await probes.lockWaiters(1);
         parked.release();
         expect((await verify).status).toBe(200);
@@ -684,7 +1045,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       await marker.connect();
       try {
         await marker.query('BEGIN');
-        expect((await markDeletion(sqlOverClient(marker), oli.id)).blockers).toEqual([]);
+        expect((await markDeletion(sqlOverClient(marker), oli.id, false)).blockers).toEqual([]);
         const renamed = rename(oli.session, 'Too Late').then((res) => res);
         await probes.lockWaiters(1);
         await marker.query('COMMIT');
@@ -703,7 +1064,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       try {
         const mailed = await mailDispatchedDuring(async () => {
           await marker.query('BEGIN');
-          expect((await markDeletion(sqlOverClient(marker), pia.id)).blockers).toEqual([]);
+          expect((await markDeletion(sqlOverClient(marker), pia.id, false)).blockers).toEqual([]);
           const asked = askChange(pia.session, target).then((res) => res);
           await probes.lockWaiters(1);
           await marker.query('COMMIT');
@@ -1017,28 +1378,16 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     it('leaves the records of a later holder whose deletion is begun but not finished, which its own finish then takes', async () => {
       const { ana, bob, address, anas, between, bobs } = await handedOver('held-marked');
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(bob.id);
-        await deleted(ana);
-        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([
-          false,
-          false,
-          true,
-          true,
-          true,
-        ]);
+      await deletion.mark(bob.id);
+      await deleted(ana);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([false, false, true, true, true]);
 
-        expect(await deletion.finish(bob.id)).toBe(true);
-        expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(bob.id)).toBe(true);
+      expect(await naming(address, [...between, ...bobs])).toEqual([false, false, false]);
     });
 
     it('keeps that a later holder confirmed an address once its deletion finishes, so the earlier holder’s deletion finished after it leaves a record made since for whoever confirms the address next', async () => {
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
       const sentAfterBob = async (
         label: string,
         order: (h: Handover, sent: () => Promise<void>) => Promise<void>,
@@ -1059,58 +1408,49 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         await deleted(nora);
         expect(await naming(h.address, [sent.org])).toEqual([false]);
       };
-      try {
-        await sentAfterBob('succeeded-live', async ({ ana, bob }, send) => {
-          await deleted(bob);
-          await send();
-          await deleted(ana);
-        });
-        await sentAfterBob('succeeded-left', async ({ ana, bob }, send) => {
-          await changeTo(bob, unique('succeeded-left-bob-now'));
-          await deleted(bob);
-          await send();
-          await deleted(ana);
-        });
-        await sentAfterBob('succeeded-marked', async ({ ana, bob }, send) => {
-          await deletion.mark(bob.id);
-          await send();
-          await deletion.mark(ana.id);
-          expect(await deletion.finish(bob.id)).toBe(true);
-          expect(await deletion.finish(ana.id)).toBe(true);
-        });
-      } finally {
-        sweep.mockRestore();
-      }
+      await sentAfterBob('succeeded-live', async ({ ana, bob }, send) => {
+        await deleted(bob);
+        await send();
+        await deleted(ana);
+      });
+      await sentAfterBob('succeeded-left', async ({ ana, bob }, send) => {
+        await changeTo(bob, unique('succeeded-left-bob-now'));
+        await deleted(bob);
+        await send();
+        await deleted(ana);
+      });
+      await sentAfterBob('succeeded-marked', async ({ ana, bob }, send) => {
+        await deletion.mark(bob.id);
+        await send();
+        await deletion.mark(ana.id);
+        expect(await deletion.finish(bob.id)).toBe(true);
+        expect(await deletion.finish(ana.id)).toBe(true);
+      });
     });
 
     it('keeps that a later holder confirmed an address it left here once its deletion, which an earlier version marked, finishes, so the earlier holder’s deletion finished after it leaves that holding’s records and one made since for whoever confirms the address next', async () => {
       const { witness, ana, bob, address, anas, between, bobs } = await handedOver('succeeded-legacy');
       await changeTo(bob, unique('succeeded-legacy-bob-now'));
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(bob.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL, former_emails = '{}' WHERE id = $1`, [
-          bob.id,
-        ]);
-        expect(await deletion.finish(bob.id)).toBe(true);
-        expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([true, true, true, true, true]);
-        const sent = await invited(witness, address);
+      await deletion.mark(bob.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL, former_emails = '{}' WHERE id = $1`, [
+        bob.id,
+      ]);
+      expect(await deletion.finish(bob.id)).toBe(true);
+      expect(await naming(address, [...anas, ...between, ...bobs])).toEqual([true, true, true, true, true]);
+      const sent = await invited(witness, address);
 
-        await deleted(ana);
-        expect([
-          ...(await naming(address, [...anas, ...between, ...bobs])),
-          ...(await eventsNaming(address, [sent.org])),
-        ]).toEqual([false, false, true, true, true, true]);
-        const nora = await person('succeeded-legacy-nora');
-        await changeTo(nora, address);
-        await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
-        expect(await eventsNaming(address, [sent.org])).toEqual([true]);
-        await deleted(nora);
-        expect(await naming(address, [sent.org])).toEqual([false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      await deleted(ana);
+      expect([
+        ...(await naming(address, [...anas, ...between, ...bobs])),
+        ...(await eventsNaming(address, [sent.org])),
+      ]).toEqual([false, false, true, true, true, true]);
+      const nora = await person('succeeded-legacy-nora');
+      await changeTo(nora, address);
+      await call('post', `/api/orgs/invites/${sent.token}/accept`, nora.session).expect(200);
+      expect(await eventsNaming(address, [sent.org])).toEqual([true]);
+      await deleted(nora);
+      expect(await naming(address, [sent.org])).toEqual([false]);
     });
 
     it('finishes a deletion an earlier version marked by taking its address out of every record made before the account that confirmed it since was made, and out of none of that account’s', async () => {
@@ -1119,26 +1459,21 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const nora = await person('legacy-next-nora');
-        await changeTo(nora, address);
-        const noras = await revokedIn(witness, address);
-        await changeTo(nora, unique('legacy-next-nora-now'));
-        expect(await leavings(nora.id)).toEqual([nora.email, address]);
-        const { rows } = await db.query<{ after: boolean }>(
-          `SELECT n.created_at > t.deleted_at AS after FROM users n, users t WHERE n.id = $1 AND t.id = $2`,
-          [nora.id, tee.id],
-        );
-        expect(rows).toEqual([{ after: true }]);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const nora = await person('legacy-next-nora');
+      await changeTo(nora, address);
+      const noras = await revokedIn(witness, address);
+      await changeTo(nora, unique('legacy-next-nora-now'));
+      expect(await leavings(nora.id)).toEqual([nora.email, address]);
+      const { rows } = await db.query<{ after: boolean }>(
+        `SELECT n.created_at > t.deleted_at AS after FROM users n, users t WHERE n.id = $1 AND t.id = $2`,
+        [nora.id, tee.id],
+      );
+      expect(rows).toEqual([{ after: true }]);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras])).toEqual([false, true]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras])).toEqual([false, true]);
     });
 
     /** Nora confirms `address`, a record names it, and she changes away; then Pat confirms it, a record names it, Pat changes away too when `patLeaves`, and Pat's deletion is begun: the workspaces recording it in each one's time. */
@@ -1166,19 +1501,14 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const { pat, noras, pats } = await laterHolders('legacy-first', witness, address);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const { pat, noras, pats } = await laterHolders('legacy-first', witness, address);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
     });
 
     it('finishes a deletion an earlier version marked before the deletion of a later holder that had left its address, taking that address out of its own records and out of none of a live holder’s', async () => {
@@ -1187,24 +1517,19 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const address = tee.email;
       const tees = await revokedIn(witness, address);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        await deletion.mark(tee.id);
-        await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
-        const { pat, noras, pats } = await laterHolders('legacy-left', witness, address, { patLeaves: true });
-        expect(await leavings(pat.id)).toEqual([pat.email, address]);
-        expect(
-          (await db.query(`SELECT lower(email) = $2 AS holds FROM users WHERE id = $1`, [pat.id, address]))
-            .rows,
-        ).toEqual([{ holds: false }]);
+      await deletion.mark(tee.id);
+      await db.query(`UPDATE users SET email_held_at_mark = NULL WHERE id = $1`, [tee.id]);
+      const { pat, noras, pats } = await laterHolders('legacy-left', witness, address, { patLeaves: true });
+      expect(await leavings(pat.id)).toEqual([pat.email, address]);
+      expect(
+        (await db.query(`SELECT lower(email) = $2 AS holds FROM users WHERE id = $1`, [pat.id, address]))
+          .rows,
+      ).toEqual([{ holds: false }]);
 
-        expect(await deletion.finish(tee.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(tee.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [tees, noras, pats])).toEqual([false, true, false]);
     });
 
     it('takes an address the account left before leavings were kept, known by an invite it accepted, out of its own records when its deletion finishes before a later holder’s, and out of none of a live holder’s', async () => {
@@ -1216,18 +1541,13 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const anas = await revokedIn(witness, address);
       await db.query(`UPDATE users SET email = $2 WHERE id = $1`, [ana.id, unique('unkept-first-ana-now')]);
       const deletion = app.get(AccountDeletionService);
-      const sweep = jest.spyOn(deletion, 'sweep').mockResolvedValue();
-      try {
-        const { pat, noras, pats } = await laterHolders('unkept-first', witness, address);
-        await deletion.mark(ana.id);
+      const { pat, noras, pats } = await laterHolders('unkept-first', witness, address);
+      await deletion.mark(ana.id);
 
-        expect(await deletion.finish(ana.id)).toBe(true);
-        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, true]);
-        expect(await deletion.finish(pat.id)).toBe(true);
-        expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, false]);
-      } finally {
-        sweep.mockRestore();
-      }
+      expect(await deletion.finish(ana.id)).toBe(true);
+      expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, true]);
+      expect(await deletion.finish(pat.id)).toBe(true);
+      expect(await naming(address, [anas, sent.org, noras, pats])).toEqual([false, false, true, false]);
     });
 
     it('takes the address an account holds out of none of the records made while an earlier account held it', async () => {
@@ -1361,7 +1681,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         const taken = verifyChange(dee.session, taking.id, taking.code).then((res) => res);
         await probes.lockWaiters(1);
         await marker.query('BEGIN');
-        const mark = markDeletion(sqlOverClient(marker), dee.id);
+        const mark = markDeletion(sqlOverClient(marker), dee.id, false);
         await probes.lockWaiters(2);
         parked.release();
         expect((await left).status).toBe(200);
@@ -1442,6 +1762,31 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const ownMailbox = `${gmail.replace('.', '').split('@')[0]}@gmail.com`;
       await changeTo(wen, ownMailbox);
       expect(await userRow(wen.id)).toMatchObject({ email: ownMailbox, former_emails: [gmail] });
+    }, 30_000);
+
+    it('once OPEN_SIGNUP is on, treats a vouch from before as overridden by a confirmed account at its mailbox under another spelling, as Confirm refuses it: an email change from it tells the old address nothing and keeps no leaving', async () => {
+      await freshInstance({ ...mailEnv(), OPEN_SIGNUP: 'true', PWNED_PASSWORDS_URL: pwned.url });
+      const local = `kim.${randomBytes(4).toString('hex')}`;
+      const kim = await insertAccount(db, 'open-kim', SSO_SECRET_KEY, {
+        vouched: true,
+        email: `${local}@gmail.com`,
+      });
+      await insertAccount(db, 'open-kim-prover', SSO_SECRET_KEY, {
+        email: `${local.replace('.', '')}@gmail.com`,
+      });
+      const confirm = await changeCode(kim.session, kim.email);
+      expect(refusal(await verifyChange(kim.session, confirm.id, confirm.code))).toEqual({
+        status: 409,
+        code: 'email_taken',
+      });
+
+      const kimNow = unique('open-kim-now');
+      const mailed = await mailDispatchedDuring(() => changeTo(kim, kimNow));
+      expect(mailed.map(({ purpose, to }) => ({ purpose, to }))).toEqual([
+        { purpose: 'email_change_code', to: kimNow },
+      ]);
+      expect(await userRow(kim.id)).toMatchObject({ email: kimNow, former_emails: null });
+      expect((await db.query(`SELECT 1 FROM held_addresses WHERE user_id = $1`, [kim.id])).rows).toEqual([]);
     }, 30_000);
 
     it('holds a new address to the domains sign-up is narrowed to, with the same answer', async () => {

@@ -1,3 +1,4 @@
+import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
@@ -12,6 +13,7 @@ import { OidcBrowser } from './support/oidc-browser';
 import { type RealIdp, startRealIdp } from './support/oidc-idp';
 import { RESET_CODE_SUBJECT, USE_PROVIDER_SUBJECT } from './support/passwords';
 import { GithubFake, GoogleFake } from './support/provider-fakes';
+import { THIS_SERVICE } from './support/service-process';
 import { codeIn } from './support/sign-up';
 import {
   REDIRECT_URI,
@@ -56,6 +58,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
   let side: Client;
   let catcher: MailCatcher | undefined;
   let restoreEnv: () => void;
+  let databaseUrl = '';
   const probes = lockProbes(
     () => app,
     () => db,
@@ -75,7 +78,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
     await app?.close();
     await db?.end();
     await side?.end();
-    const databaseUrl = await createE2eDatabase(ADMIN_URL);
+    databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
     side = new Client({ connectionString: databaseUrl });
     await Promise.all([db.connect(), side.connect()]);
@@ -566,6 +569,237 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
     });
   });
 
+  describe('an address an invite vouched for, on an instance that sends no mail', () => {
+    let ownerAccount = { id: '', token: '' };
+    beforeAll(async () => {
+      await freshInstance();
+      ownerAccount = await owner();
+    });
+
+    const vouchedSignUp = async (email: string): Promise<{ id: string; token: string }> => {
+      const res = await from(app)
+        .post('/api/auth/local/register')
+        .send({ email, password: PASSWORD, invite_token: await inviteTo(ownerAccount.token, email) })
+        .expect(201);
+      return { id: res.body.user.id as string, token: res.body.token as string };
+    };
+    const standingAt = async (email: string): Promise<unknown[]> =>
+      (
+        await db.query(
+          `SELECT id, email_verified, email_vouched, hashed_password IS NOT NULL AS password
+             FROM users WHERE lower(email) = $1 ORDER BY created_at`,
+          [email],
+        )
+      ).rows;
+
+    it('makes a Google account of its own through an invite at an address a vouched account holds, which joins, and while it holds the address password sign-in there reaches no account, the new one having no password', async () => {
+      const squatter = await vouchedSignUp('ceo@example.com');
+      google.add('ceo', { email: 'ceo@example.com' });
+      const invite = await inviteTo(ownerAccount.token, 'ceo@example.com');
+      const proven = await signIn('google', 'ceo', invite);
+      expect({ status: proven.status, joined: typeof proven.body.joined_org_id }).toEqual({
+        status: 200,
+        joined: 'string',
+      });
+      const prover = proven.body.user.id as string;
+      expect(await standingAt('ceo@example.com')).toEqual([
+        { id: squatter.id, email_verified: false, email_vouched: true, password: true },
+        { id: prover, email_verified: true, email_vouched: false, password: false },
+      ]);
+      expect((await me(proven.body.token as string)).sign_in.password).toBe(false);
+      const login = await from(app)
+        .post('/api/auth/local/login')
+        .send({ email: 'ceo@example.com', password: PASSWORD });
+      expect({ status: login.status, code: login.body.code }).toEqual({
+        status: 401,
+        code: 'invalid_credentials',
+      });
+    });
+
+    const setPassword = (id: string, password: string): Promise<{ code: number; out: string }> =>
+      new Promise((resolve) => {
+        const child = execFile(
+          process.execPath,
+          ['-r', 'ts-node/register/transpile-only', 'src/scripts/set-password.cli.ts', id],
+          { cwd: THIS_SERVICE, env: { PATH: process.env.PATH, DATABASE_URL: databaseUrl } },
+          (error, stdout, stderr) =>
+            resolve({
+              code: error ? Number((error as { code?: number }).code ?? 1) : 0,
+              out: stdout + stderr,
+            }),
+        );
+        child.stdin?.end(`${password}\n${password}\n`);
+      });
+
+    it('hands an account an invite only vouched for to the password sarati-set-password sets by its id, disconnecting Google and revoking its API keys with it, so neither signs in again, and leaves a confirmed account’s Google connected', async () => {
+      const squatter = await vouchedSignUp('cmo@example.com');
+      const confirmed = await insertAccount(db, 'handover-confirmed', SSO_SECRET_KEY);
+      google.add('cmo-squatter', { email: 'squatter.cmo@example.com' });
+      google.add('handover-confirmed', { email: 'handover.confirmed@example.com' });
+      for (const [token, login] of [
+        [squatter.token, 'cmo-squatter'],
+        [confirmed.session, 'handover-confirmed'],
+      ] as const) {
+        const flow = await begin('google', { path: '/api/auth/google/link/start', token });
+        const linked = await finish(flow, login, { path: '/api/auth/google/link/complete', token });
+        expect(linked.status).toBe(200);
+      }
+      const key = (
+        await from(app)
+          .post('/api/api-keys')
+          .set('Authorization', `Bearer ${squatter.token}`)
+          .send({ name: 'kept', scopes: ['workflow:read'] })
+          .expect(201)
+      ).body.key as string;
+      const viaKey = () => from(app).get('/api/workflows').set('Authorization', `Bearer ${key}`);
+      await viaKey().expect(200);
+      expect((await signIn('google', 'cmo-squatter')).body.user.id).toBe(squatter.id);
+
+      const handedTo = 'the-mailbox-owner-sets-this-one';
+      const set = await setPassword(squatter.id, handedTo);
+      expect({ code: set.code, lines: set.out.split('\n') }).toEqual({
+        code: 0,
+        lines: [
+          `cmo@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it is disconnected and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${squatter.id}`,
+          'New password for cmo@example.com (min 12 chars): Repeat it: ',
+          `Password updated for cmo@example.com. Every session was signed out. Disconnected: ${GOOGLE_ISSUER}. API keys revoked: 1.`,
+          '',
+        ],
+      });
+      const viaGoogle = await signIn('google', 'cmo-squatter');
+      expect({ status: viaGoogle.status, code: viaGoogle.body.code }).toEqual({
+        status: 403,
+        code: 'signup_closed',
+      });
+      await viaKey().expect(401);
+      const login = await from(app)
+        .post('/api/auth/local/login')
+        .send({ email: 'cmo@example.com', password: handedTo })
+        .expect(200);
+      expect(login.body.user.id).toBe(squatter.id);
+      expect(
+        (
+          await db.query(
+            `SELECT payload FROM domain_events WHERE type = 'user.identity_unlinked' AND subject_id = $1`,
+            [squatter.id],
+          )
+        ).rows,
+      ).toEqual([{ payload: { issuer: GOOGLE_ISSUER } }]);
+
+      const kept = await setPassword(confirmed.id, handedTo);
+      expect({ code: kept.code, last: kept.out.split('\n').at(-2) }).toEqual({
+        code: 0,
+        last: `Password updated for ${confirmed.email}. Every session was signed out.`,
+      });
+      expect((await signIn('google', 'handover-confirmed')).body.user.id).toBe(confirmed.id);
+    }, 60_000);
+
+    const holdingsOf = async (id: string): Promise<unknown[]> =>
+      (
+        await db.query(
+          `SELECT u.hashed_password, u.email_verified, u.email_vouched,
+                  ARRAY(SELECT s.id::text FROM auth_sessions s WHERE s.user_id = u.id AND s.revoked_at IS NULL ORDER BY 1) AS sessions,
+                  ARRAY(SELECT i.subject FROM user_identities i WHERE i.user_id = u.id ORDER BY 1) AS identities,
+                  (SELECT count(*)::int FROM domain_events e WHERE e.subject_id = u.id::text AND e.type = 'user.password_changed') AS changes
+             FROM users u WHERE u.id = $1`,
+          [id],
+        )
+      ).rows;
+    const overriddenRefusal = (email: string, id: string, ways: string): string =>
+      `Another account holds ${email} confirmed, so password sign-in there doesn't reach this one, which an invite only vouched for, and a password would be no way in. Nothing was changed. It signs in with ${ways}. To remove it instead: sarati-delete-account ${id}\n`;
+
+    it("sets no password by the id of an account an invite only vouched for while another account holds its address confirmed, since password sign-in there doesn't reach this one: its Google still signs it in and its sessions stay", async () => {
+      const vouched = await vouchedSignUp('cpo@example.com');
+      google.add('cpo-own', { email: 'cpo.own@example.com' });
+      const flow = await begin('google', { path: '/api/auth/google/link/start', token: vouched.token });
+      const linked = await finish(flow, 'cpo-own', {
+        path: '/api/auth/google/link/complete',
+        token: vouched.token,
+      });
+      expect(linked.status).toBe(200);
+      google.add('cpo', { email: 'cpo@example.com' });
+      const proven = await signIn('google', 'cpo', await inviteTo(ownerAccount.token, 'cpo@example.com'));
+      expect(proven.status).toBe(200);
+      const before = await holdingsOf(vouched.id);
+
+      expect(await setPassword(vouched.id, 'a-password-that-signs-in-nowhere')).toEqual({
+        code: 1,
+        out: overriddenRefusal('cpo@example.com', vouched.id, GOOGLE_ISSUER),
+      });
+      expect(await holdingsOf(vouched.id)).toEqual(before);
+      expect((await me(vouched.token)).user.id).toBe(vouched.id);
+      expect((await signIn('google', 'cpo-own')).body.user.id).toBe(vouched.id);
+    }, 60_000);
+
+    it('judges the id sarati-set-password was given under the admission lock and its row, so an account confirming the address while the password waits to be written leaves it unwritten and the account as it was', async () => {
+      const vouched = await vouchedSignUp('cro@example.com');
+      const before = await holdingsOf(vouched.id);
+      await side.query('SELECT pg_advisory_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      let setting: Promise<{ code: number; out: string }> | undefined;
+      try {
+        const { rows: held } = await side.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        setting = setPassword(vouched.id, 'a-password-written-too-late');
+        await waitingIn(db, /^SELECT pg_advisory_xact_lock\(\$1, 0\)$/, {
+          behind: held[0]!.pid,
+          withinMs: 30_000,
+        });
+        await insertAccount(side, 'cro-prover', SSO_SECRET_KEY, { email: 'cro@example.com' });
+      } finally {
+        await side.query('SELECT pg_advisory_unlock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      }
+      expect(await setting).toEqual({
+        code: 1,
+        out: [
+          `cro@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it is disconnected and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${vouched.id}`,
+          `New password for cro@example.com (min 12 chars): Repeat it: ${overriddenRefusal('cro@example.com', vouched.id, 'nothing')}`,
+        ].join('\n'),
+      });
+      expect(await holdingsOf(vouched.id)).toEqual(before);
+      expect((await me(vouched.token)).user.id).toBe(vouched.id);
+    }, 60_000);
+
+    it('judges the invite a Google sign-in of a vouched account carries under the admission lock, so an account confirming the address while it waits leaves the accept refused invite_needs_confirmed_email', async () => {
+      const vouched = await vouchedSignUp('cfo@example.com');
+      const other = google.add('cfo-elsewhere', { email: 'cfo.elsewhere@example.com' });
+      await db.query(
+        `INSERT INTO user_identities (id, user_id, issuer, subject, email_at_link) VALUES (gen_random_uuid(), $1, $2, $3, $4)`,
+        [vouched.id, GOOGLE_ISSUER, other.sub, other.email],
+      );
+      const invite = await inviteTo(ownerAccount.token, 'cfo@example.com');
+      const flow = await begin('google', { body: { invite_token: invite } });
+      await side.query('SELECT pg_advisory_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      let signingIn: Promise<request.Response> | undefined;
+      try {
+        const { rows: held } = await side.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+        const waited = probes.queuedBehind(
+          /^SELECT pg_advisory_xact_lock\(\$1, 0\)$/,
+          (params) => params[0] === ADMISSION_LOCK_SPACE,
+          held[0]!.pid,
+        );
+        signingIn = finish(flow, 'cfo-elsewhere');
+        await waited;
+        await insertAccount(side, 'cfo-prover', SSO_SECRET_KEY, { email: 'cfo@example.com' });
+      } finally {
+        await side.query('SELECT pg_advisory_unlock($1, 0)', [ADMISSION_LOCK_SPACE]);
+      }
+      const refused = await signingIn;
+      expect({ status: refused.status, code: refused.body.code }).toEqual({
+        status: 403,
+        code: 'invite_needs_confirmed_email',
+      });
+      expect(
+        (
+          await db.query(
+            `SELECT i.accepted_at, m.id AS member FROM org_invites i
+               LEFT JOIN org_members m ON m.org_id = i.org_id AND m.user_id = $2
+              WHERE i.token = $1`,
+            [invite, vouched.id],
+          )
+        ).rows,
+      ).toEqual([{ accepted_at: null, member: null }]);
+    });
+  });
+
   describe('connecting and disconnecting', () => {
     let ownerAccount = { id: '', token: '' };
     let mail: MailCatcher;
@@ -699,6 +933,36 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         .delete('/api/auth/github/link')
         .set('Authorization', `Bearer ${token}`);
       expect(notLinked.body.code).toBe('oidc_not_linked');
+    });
+
+    it('emails an address an invite vouched for, while no account has confirmed it, when Google is connected or disconnected, and an overridden one neither', async () => {
+      const connectAndDisconnect = async (label: string, account: { session: string }): Promise<void> => {
+        google.add(label, { email: `${label}@example.com` });
+        const flow = await begin('google', { path: '/api/auth/google/link/start', token: account.session });
+        const linked = await finish(flow, label, {
+          path: '/api/auth/google/link/complete',
+          token: account.session,
+        });
+        expect(linked.body).toEqual({ connected: true, email: `${label}@example.com` });
+        await from(app)
+          .delete('/api/auth/google/link')
+          .set('Authorization', `Bearer ${account.session}`)
+          .expect(204);
+      };
+      const connected = 'Google was connected to your Sarati account';
+      const disconnected = 'Google was disconnected from your Sarati account';
+
+      const vouched = await insertAccount(db, 'notices-vouched', SSO_SECRET_KEY, { vouched: true });
+      await connectAndDisconnect('notices-vouched', vouched);
+      await mail.to(vouched.email, connected);
+      await mail.to(vouched.email, disconnected);
+
+      const overridden = await insertAccount(db, 'notices-overridden', SSO_SECRET_KEY, { vouched: true });
+      await insertAccount(db, 'notices-prover', SSO_SECRET_KEY, { email: overridden.email });
+      await connectAndDisconnect('notices-overridden', overridden);
+      for (const subject of [connected, disconnected]) {
+        await expect(mail.to(overridden.email, subject, 1_000)).rejects.toThrow('reached the mail catcher');
+      }
     });
 
     it('counts only an identity at a provider this instance still offers as another way in', async () => {
@@ -1009,11 +1273,11 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       complete: () => Promise<request.Response>;
     }
 
-    /** A sign-in through `door` as the identity `subject`, answered by the provider and ready to complete. */
+    /** A sign-in through `door` as the identity `subject`, carrying `inviteToken` if given, answered by the provider and ready to complete. */
     async function answered(
       door: 'github' | 'oidc',
       subject: string,
-      inviteToken: string,
+      inviteToken: string | undefined,
     ): Promise<Answered> {
       const address = clientAddress();
       const { binding, bindingHash } = newBinding();
@@ -1052,10 +1316,11 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         [userId, issuer, subject, email],
       );
 
-    /** An account and its sign-in through `door` carrying an invite: by GitHub with a password beside it, invited at its address, or by single sign-on with none, GitHub its other way in, its provider confirming another address, which the invite was sent to. */
+    /** An account and its sign-in through `door` carrying an invite: by GitHub with a password beside it, invited at its address unless `invited` is false, or by single sign-on with none, GitHub its other way in, its provider confirming another address, which the invite was sent to. */
     async function invitee(
       door: 'github' | 'oidc',
       label: string,
+      invited = true,
     ): Promise<Answered & { account: Account; issuer: string; moved: string }> {
       const account = await insertAccount(db, label, SSO_SECRET_KEY);
       const octocat = github.add(`${label}-${randomUUID().slice(0, 8)}`, [
@@ -1063,7 +1328,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       ]);
       await connect(account.id, GITHUB_ISSUER, String(octocat.id), account.email);
       if (door === 'github') {
-        const invite = await inviteTo(inviter.session, account.email);
+        const invite = invited ? await inviteTo(inviter.session, account.email) : undefined;
         const signingIn = await answered('github', octocat.login, invite);
         return { account, issuer: GITHUB_ISSUER, moved: account.email, ...signingIn };
       }
@@ -1116,19 +1381,19 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       (JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) as { sid: string }).sid;
 
     it('opens no session and writes nothing it judged, no address and no invite, for a sign-in through a provider disconnected while it signed in, whichever lock it waited at', async () => {
-      for (const [door, parked] of [
-        ['github', 'sign-in'],
-        ['github', 'event'],
-        ['oidc', 'event'],
-        ['oidc', 'account'],
+      for (const [door, parked, invited] of [
+        ['github', 'sign-in', false],
+        ['github', 'event', true],
+        ['oidc', 'event', true],
+        ['oidc', 'account', true],
       ] as const) {
-        const signingIn = await invitee(door, `mid-${door}-${parked}`);
+        const signingIn = await invitee(door, `mid-${door}-${parked}`, invited);
         const { account } = signingIn;
         const opening =
           parked === 'sign-in'
             ? probes.holdQuery(/SELECT u\.hashed_password FROM users u .* FOR SHARE$/s)
             : null;
-        const signInWaitsAt = door === 'github' ? /FOR SHARE$/ : /pg_advisory_xact_lock/;
+        const signInWaitsAt = invited ? /pg_advisory_xact_lock/ : /FOR SHARE$/;
 
         await side.query('BEGIN');
         let settled: Array<Promise<request.Response>> = [];
@@ -1183,7 +1448,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         settled = [signingIn.complete()];
         await waitingIn(db, /INSERT INTO auth_sessions/);
         settled.push(disconnect('github', account));
-        await waitingIn(db, /FOR NO KEY UPDATE/);
+        await waitingIn(db, /pg_advisory_xact_lock/);
       } finally {
         await side.query('COMMIT');
       }

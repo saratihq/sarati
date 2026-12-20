@@ -66,13 +66,14 @@ const SINGLE_DEFINITION = [
   { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
-  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, and who writes a password.
+  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, and which count an account's own password checks run under.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'mintAccess', definedIn: 'auth/sessions/access-token.ts' },
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
+  { symbol: 'accountFailureKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
   // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
   { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },
@@ -91,6 +92,11 @@ const SINGLE_DEFINITION = [
   { symbol: 'keepSuccession', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldWindows', definedIn: 'accounts/held-addresses.ts' },
   { symbol: 'heldBySql', definedIn: 'accounts/held-addresses.ts' },
+  // Constitution #20 — who holds an address confirmed, whose address is its own and so takes its notices, and who holds one vouched for by an invite.
+  { symbol: 'confirmedAtSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'ownAddressSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'noticeAddressOf', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'vouchedAt', definedIn: 'auth/local/admission.service.ts' },
 ] as const;
 
 // Calls whose direct arguments are SQL or query criteria: a raw query, the raw-query helpers, and TypeORM's query builder and criteria methods.
@@ -597,7 +603,7 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
-  /** Constitution #30: a password is judged only by `SignInFailures.check`, which counts it against its address first, so no door guesses past the pause. */
+  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkAccount` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()
       .filter((f) => callsTo(f.text, 'verifyPassword') > 0)
@@ -663,6 +669,40 @@ describe('vault: one definition site per load-bearing question', () => {
         .filter((f) => /\bformerEmails\b/.test(f.text))
         .map((f) => f.rel),
     ).toEqual(['database/entities/user.entity.ts']);
+  });
+
+  /** Constitution #20: a vouch is read only through `ownAddressSql` or `vouchedAt`, written only where an account is made, confirmed or deleted, and listed only for the operator. */
+  it('email_vouched is spelled, and emailVouched used, only where a vouch is defined, written, listed or shown', () => {
+    expect(
+      sources()
+        .filter((f) => spelledStrings(f.text).some((text) => /\bemail_vouched\b/.test(text)))
+        .map((f) => f.rel)
+        .sort(),
+    ).toEqual([
+      'accounts/account-deletion.service.ts',
+      'accounts/account-deletion.sql.ts',
+      'accounts/held-addresses.ts',
+      'accounts/own-address.ts',
+      'auth/local/admission.service.ts',
+      'auth/sign-in/unconnected-accounts.ts',
+      'database/entities/user.entity.ts',
+      'database/schema-guard.ts',
+      'scripts/operator-cli.ts',
+    ]);
+    expect(
+      sources()
+        .filter((f) => /\bemailVouched\b/.test(f.text))
+        .map((f) => f.rel)
+        .sort(),
+    ).toEqual([
+      'auth/auth.controller.ts',
+      'auth/local/admission.service.ts',
+      'auth/local/local-auth.service.ts',
+      'auth/local/profile.service.ts',
+      'auth/sign-in/sign-in.service.ts',
+      'database/entities/user.entity.ts',
+      'orgs/org-management.service.ts',
+    ]);
   });
 
   it('only mail/recipient.ts judges an address and spells its domain', () => {

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
@@ -32,7 +33,7 @@ import {
 } from '../sessions/session-store';
 import { holderAt } from '../ways-in';
 import { cleanName } from './account-name';
-import { type Admission, AdmissionService } from './admission.service';
+import { type Admission, AdmissionService, vouchedAt } from './admission.service';
 import { PasswordBreaches } from './password-breaches';
 import { assertNewPassword } from './new-password';
 import { hashPassword } from './password';
@@ -62,6 +63,17 @@ interface SignUp {
   name: string | null;
   hashedPassword: string | null;
   admission: Admission;
+}
+
+/** How a new account holds its address: confirmed, as the first account or by its code, or vouched for by an invite while the instance sends no mail. */
+type Holding = 'confirmed' | 'vouched';
+
+function invalidCredentials(): DomainError {
+  return new DomainError(
+    'That email and password do not match an account, or password sign-in is paused after too many tries.',
+    401,
+    { code: 'invalid_credentials' },
+  );
 }
 
 function emailTaken(): DomainError {
@@ -135,7 +147,7 @@ export class LocalAuthService {
     return (await this.dataSource.manager.count(UserEntity)) === 0;
   }
 
-  /** A sign-up the one admission rule admits, past the bot check where there is one: the first account opens at once, and so does one through an invite while the instance sends no mail, which the rule admits only while OPEN_SIGNUP is off; otherwise it waits for the code emailed to its address, and an address whose mailbox already has an account is told so by email instead, behind the same answer. */
+  /** A sign-up the one admission rule admits, past the bot check where there is one: the first account opens at once, confirmed, and so does one through an invite while the instance sends no mail, which the rule admits only while OPEN_SIGNUP is off, its address only vouched for; otherwise it waits for the code emailed to its address, and an address whose mailbox an account holds confirmed is told so by email instead, behind the same answer, while one an account only vouched for is sent its code. */
   async register(input: {
     email: string;
     password: string;
@@ -155,9 +167,10 @@ export class LocalAuthService {
     const outcome = await this.admission.admitting(
       async (em): Promise<{ grant: SignInAnswer } | { send: ChallengeSend }> => {
         const admission = await this.admission.decide(em, { door: 'password', email, inviteToken });
-        if (admission.via === 'first_account' || (admission.via === 'invite' && !this.mailer.delivers)) {
+        const opens = openedAs(admission, this.mailer.delivers);
+        if (opens) {
           return {
-            grant: await this.openAccount(em, { email, name, hashedPassword, admission }, input.meta),
+            grant: await this.openAccount(em, { email, name, hashedPassword, admission }, opens, input.meta),
           };
         }
         await this.grantInviteMail(em, admission);
@@ -192,6 +205,7 @@ export class LocalAuthService {
       return this.openAccount(
         em,
         { email: spent.email, name: spent.name, hashedPassword: spent.hashedPassword, admission },
+        'confirmed',
         input.meta,
       );
     });
@@ -213,38 +227,48 @@ export class LocalAuthService {
     return pendingOf(send);
   }
 
-  /** Sign in with a password, unless its address's password sign-in is paused, or the password turns out breached, which opens no session; an account with two-step on gets its second-factor step instead. */
+  /** Sign in with a password to the one account whose address the typed one is (constitution row 20), still that account when its session opens (`SignInFailures.settle`), unless its address's password sign-in is paused, or the password turns out breached, which opens no session; an account with two-step on gets its second-factor step instead. */
   async login(email: string, password: string, meta: SessionMeta): Promise<SignInAnswer> {
     this.assertEnabled();
     const user = await this.dataSource.manager
       .createQueryBuilder(UserEntity, 'u')
-      .where('lower(u.email) = :email AND u.email_verified', { email: heldAddress(email) })
+      .where(`lower(u.email) = :email AND ${ownAddressSql('u', ':openSignup')}`, {
+        email: heldAddress(email),
+        openSignup: this.config.get('env', { infer: true }).openSignup,
+      })
       .getOne();
     const proven = await this.failures.check(email, password, user);
-    if (proven && user && breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
-    const opened =
-      proven && user
-        ? await this.sessions.open(user.id, { method: 'password', checkedHash: user.hashedPassword }, meta)
-        : 'judged_lapsed';
-    if (!user || typeof opened === 'string') {
-      throw new DomainError(
-        'That email and password do not match an account, or password sign-in is paused after too many tries.',
-        401,
-        {
-          code: 'invalid_credentials',
-        },
+    if (!proven || !user) throw invalidCredentials();
+    if (breachRecheckDue(user)) await this.resetCodes.recheckAtSignIn(user, password, meta);
+    const opened = await this.failures.settle(proven, async (em) => {
+      const session = await this.sessions.open(
+        user.id,
+        { method: 'password', checkedHash: user.hashedPassword },
+        meta,
+        em,
       );
-    }
+      if (typeof session === 'string') throw invalidCredentials();
+      return session;
+    });
+    if (!opened) throw invalidCredentials();
     return answerSignIn(opened, user, null);
   }
 
-  private async openAccount(em: EntityManager, signUp: SignUp, meta: SessionMeta): Promise<SignInAnswer> {
+  private async openAccount(
+    em: EntityManager,
+    signUp: SignUp,
+    holding: Holding,
+    meta: SessionMeta,
+  ): Promise<SignInAnswer> {
+    const vouched = holding === 'vouched';
     if (await this.admission.holds(em, signUp.email)) throw emailTaken();
+    if (vouched && (await vouchedAt(em, signUp.email))) throw emailTaken();
     const user = await this.admission.createAccount(em, {
       email: signUp.email,
       name: signUp.name || signUp.email.split('@')[0] || 'Owner',
       hashedPassword: signUp.hashedPassword,
-      emailVerified: true,
+      emailVerified: !vouched,
+      emailVouched: vouched,
       identity: null,
       admission: signUp.admission,
     });
@@ -302,6 +326,12 @@ export class LocalAuthService {
       });
     }
   }
+}
+
+// The first account opens confirmed, and an invite opens vouched while the instance sends no mail; anything else waits for its code.
+function openedAs(admission: Admission, delivers: boolean): Holding | null {
+  if (admission.via === 'first_account') return 'confirmed';
+  return admission.via === 'invite' && !delivers ? 'vouched' : null;
 }
 
 /** A sign-in's answer for `user` from what it opened: its session, with the org an invite it carried joined, or its second-factor step, which names nothing about the account. */

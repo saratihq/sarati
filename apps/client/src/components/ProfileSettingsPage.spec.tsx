@@ -10,7 +10,8 @@ import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 
 const push = vi.fn();
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
+const replace = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace }) }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   authMe: vi.fn(),
@@ -36,6 +37,7 @@ const ACME: OrgSummary = { id: "org_acme", name: "Acme Robotics", is_personal: f
 const ME: api.MeResponse = {
   user: { id: "u1", email: "ada@example.com", name: "Ada Lovelace" },
   email_verified: true,
+  email_vouched: false,
   sign_in: { password: true, providers: {}, two_step: { on: false, backup_codes_left: 0 } },
 };
 const SENDS_MAIL: api.LocalAuthStatus = {
@@ -756,6 +758,156 @@ describe("ProfileSettingsPage: changing your email", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]);
     replaced.mockRestore();
+  });
+});
+
+describe("ProfileSettingsPage: an address an invite vouched for", () => {
+  const VOUCHED: api.MeResponse = { ...ME, email_verified: false, email_vouched: true };
+  const NOTE = "Not confirmed — until you confirm it, a password reset can't be emailed to you and you can't accept invites to it.";
+
+  it("shows a vouched address as not confirmed with Confirm when this Sarati sends email, and why confirming needs email when it does not; once confirmed from an invite, goes back to it", async () => {
+    authMe.mockResolvedValue(VOUCHED);
+    const user = userEvent.setup();
+    const { unmount } = render(<ProfileSettingsPage />);
+    expect(await screen.findByText(NOTE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Confirm email" })).toHaveAttribute("data-variant", "secondary");
+    expect(screen.getByRole("button", { name: "Change email" })).toBeInTheDocument();
+    unmount();
+
+    status.mockResolvedValue({ ...SENDS_MAIL, email_delivery: false, password_reset: false });
+    const { unmount: unmountNoMail } = render(<ProfileSettingsPage />);
+    expect(
+      await screen.findByText("Not confirmed. Confirming or changing it needs this Sarati to send email. Ask whoever runs it to set that up."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Confirm email" })).not.toBeInTheDocument();
+    expect(screen.queryByText(NO_MAIL_NOTE)).not.toBeInTheDocument();
+    unmountNoMail();
+
+    status.mockResolvedValue(SENDS_MAIL);
+    at("?confirm_email=1&invite=tok%2F1");
+    const replaced = vi.spyOn(window.history, "replaceState");
+    requestEmailChange.mockResolvedValue(PENDING);
+    verifyEmailChange.mockResolvedValue({ email: "ada@example.com" });
+    render(<ProfileSettingsPage />);
+    const dialog = await screen.findByRole("dialog", { name: "Confirm your email" });
+    expect(dialog).toHaveTextContent("We'll send a code to ada@example.com.");
+    expect(within(dialog).queryByLabelText("New email")).not.toBeInTheDocument();
+    const send = within(dialog).getByRole("button", { name: "Send code" });
+    expect(send).toHaveFocus();
+    expect(send).toHaveAttribute("data-variant", "ai");
+    await user.keyboard("{Enter}");
+
+    expect(requestEmailChange).toHaveBeenCalledWith("ada@example.com");
+    expect(await within(dialog).findByLabelText("Verification code")).toHaveFocus();
+    expect(dialog).toHaveTextContent("Enter the 6-digit code we sent to ada@example.com");
+    await user.keyboard("123456");
+    expect(verifyEmailChange).toHaveBeenCalledWith("ch1", "123456");
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/join/tok%2F1"));
+    expect(toast.success).not.toHaveBeenCalled();
+    const [withoutFlag, withoutInvite] = replaced.mock.calls.map(([, , url]) => String(url));
+    expect([withoutFlag, withoutInvite]).toEqual([expect.not.stringContaining("confirm_email"), expect.not.stringContaining("invite")]);
+    replaced.mockRestore();
+  });
+
+  it("says so once Confirm from the row confirms it, and that another account confirmed it first, closing for good", async () => {
+    authMe.mockResolvedValue(VOUCHED);
+    requestEmailChange.mockResolvedValue(PENDING);
+    verifyEmailChange.mockResolvedValueOnce({ email: "ada@example.com" });
+    const user = userEvent.setup();
+    render(<ProfileSettingsPage />);
+    await user.click(await screen.findByRole("button", { name: "Confirm email" }));
+    let dialog = screen.getByRole("dialog", { name: "Confirm your email" });
+    await user.click(within(dialog).getByRole("button", { name: "Send code" }));
+    await within(dialog).findByLabelText("Verification code");
+    authMe.mockResolvedValue(ME);
+    await user.keyboard("123456");
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Your email is confirmed"));
+    expect(replace).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByText(NOTE)).not.toBeInTheDocument());
+    expect(screen.queryByRole("button", { name: "Confirm email" })).not.toBeInTheDocument();
+
+    authMe.mockResolvedValue(VOUCHED);
+    verifyEmailChange.mockRejectedValueOnce(refusal(409, "email_taken"));
+    render(<ProfileSettingsPage />);
+    const again = await screen.findAllByRole("button", { name: "Confirm email" });
+    await user.click(again[0]!);
+    dialog = screen.getByRole("dialog", { name: "Confirm your email" });
+    await user.click(within(dialog).getByRole("button", { name: "Send code" }));
+    await within(dialog).findByLabelText("Verification code");
+    await user.keyboard("123456");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "Another account has confirmed this addressSo this one can't. You can change this account's email instead.",
+    );
+    await user.click(within(dialog).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  const confirmStep = async (user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> => {
+    render(<ProfileSettingsPage />);
+    await user.click(await screen.findByRole("button", { name: "Confirm email" }));
+    const dialog = screen.getByRole("dialog", { name: "Confirm your email" });
+    await user.click(within(dialog).getByRole("button", { name: "Send code" }));
+    expect(await within(dialog).findByLabelText("Verification code")).toHaveFocus();
+    return dialog;
+  };
+
+  it("words Confirm's last wrong try as a confirmation's, and starts it again from Send code", async () => {
+    authMe.mockResolvedValue(VOUCHED);
+    requestEmailChange.mockResolvedValue(PENDING);
+    verifyEmailChange.mockRejectedValueOnce(refusal(400, "code_invalid", { attempts_left: 0 }));
+    const user = userEvent.setup();
+    const dialog = await confirmStep(user);
+
+    await user.keyboard("111111");
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent("That code isn't rightThat was the last try for this confirmation.");
+    expect(dialog).not.toHaveTextContent(/email change/);
+    const again = within(dialog).getByRole("button", { name: "Start again" });
+    expect(again).toHaveFocus();
+    await user.click(again);
+    expect(within(dialog).getByRole("button", { name: "Send code" })).toHaveFocus();
+    expect(within(dialog).queryByLabelText("New email")).not.toBeInTheDocument();
+  });
+
+  it("closes Confirm once its code is spent while its address waits for another, never offering a different email", async () => {
+    authMe.mockResolvedValue(VOUCHED);
+    requestEmailChange.mockResolvedValue(PENDING);
+    verifyEmailChange.mockRejectedValueOnce(refusal(400, "code_invalid", { attempts_left: 0, retry_after_s: 600 }));
+    const user = userEvent.setup();
+    const dialog = await confirmStep(user);
+
+    await user.keyboard("111111");
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "That was the last try for this confirmation. You can start again in 10 minutes.",
+    );
+    expect(within(dialog).queryByRole("button", { name: "Use a different email" })).not.toBeInTheDocument();
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    expect(close).toHaveFocus();
+    await user.click(close);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("says confirming needs email when this Sarati stops sending it before Confirm's code is sent", async () => {
+    authMe.mockResolvedValue(VOUCHED);
+    requestEmailChange.mockRejectedValueOnce(refusal(409, "email_change_unavailable"));
+    const user = userEvent.setup();
+    render(<ProfileSettingsPage />);
+    await user.click(await screen.findByRole("button", { name: "Confirm email" }));
+    const dialog = screen.getByRole("dialog", { name: "Confirm your email" });
+    await user.click(within(dialog).getByRole("button", { name: "Send code" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "This Sarati can't send emailConfirming your email needs it to. Ask whoever runs this Sarati to set up email.",
+    );
+    expect(dialog).not.toHaveTextContent(/Changing your email/);
+  });
+
+  it("goes straight back to the invite Confirm was opened from once the address is already confirmed, opening nothing", async () => {
+    at("?confirm_email=1&invite=tok%2F1");
+    render(<ProfileSettingsPage />);
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/join/tok%2F1"));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(requestEmailChange).not.toHaveBeenCalled();
   });
 });
 

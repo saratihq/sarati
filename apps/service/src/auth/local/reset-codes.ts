@@ -78,14 +78,14 @@ export class ResetCodes {
     );
   }
 
-  /** Check the password a sign-in just proved against the breached list: noted when it is on none; otherwise the sign-in is refused with `password_breached`, carrying a reset challenge whose code is in the account's mail where the instance sends it — the one still working that this network began, or a new one — or, when no more codes can be sent yet, how long until one can; once the account was deleted or its password changed meanwhile, nothing is issued and the sign-in opens no session. */
+  /** Check the password a sign-in just proved against the breached list: noted when it is on none; otherwise the sign-in is refused with `password_breached`, carrying a reset challenge whose code is in the account's mail where the instance sends it and the account holds its address confirmed — the one still working that this network began, or a new one — or, when no more codes can be sent yet, how long until one can; once the account was deleted or its password changed meanwhile, nothing is issued and the sign-in opens no session. */
   async recheckAtSignIn(user: UserEntity, password: string, meta: SessionMeta): Promise<void> {
     if (user.hashedPassword === null) return;
     if (!(await this.breaches.includes(password))) {
       await markPasswordChecked(sqlOver(this.dataSource.manager), user.id, user.hashedPassword);
       return;
     }
-    if (!this.available || mailboxOf(user.email) === null) {
+    if (!this.available || mailboxOf(user.email) === null || !user.emailVerified) {
       throw breachedAtSignIn('Ask an owner of this Sarati to set a new one for you.', {});
     }
     const live = await this.challenges.liveCode(user.id, 'password_reset', meta.network);

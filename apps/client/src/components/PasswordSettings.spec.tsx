@@ -28,6 +28,7 @@ function account({
   connected = false,
   verified = true,
   twoStep = false,
+  vouched = false,
 }: {
   password: boolean;
   passwordsOn?: boolean;
@@ -35,6 +36,7 @@ function account({
   connected?: boolean;
   verified?: boolean;
   twoStep?: boolean;
+  vouched?: boolean;
 }) {
   vi.mocked(api.getLocalAuthStatus).mockResolvedValue({
     enabled: passwordsOn,
@@ -46,6 +48,7 @@ function account({
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: verified,
+    email_vouched: vouched,
     sign_in: { password, providers: { oidc: { connected, email: null } }, two_step: { on: twoStep, backup_codes_left: twoStep ? 10 : 0 } },
   });
 }
@@ -350,5 +353,23 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     await user.click(await screen.findByRole("button", { name: "Change password" }));
     expect(screen.getByLabelText("Current password")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/confirm your email first/)).not.toBeInTheDocument();
+  });
+
+  it("asks a vouched account to confirm its email before a reset by email", async () => {
+    account({ password: true, verified: false, vouched: true });
+    const { unmount } = render(<PasswordSettings />);
+    await user.click(await screen.findByRole("button", { name: "Change password" }));
+    expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
+    expect(screen.getByText(/To reset your password by email, confirm your email first in/)).toHaveTextContent(
+      "To reset your password by email, confirm your email first in Profile.",
+    );
+    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("href", "/settings?confirm_email=1");
+    unmount();
+
+    account({ password: true, verified: false, vouched: true, resettable: false });
+    render(<PasswordSettings />);
+    await user.click(await screen.findByRole("button", { name: "Change password" }));
+    expect(screen.queryByText(/confirm your email first/)).not.toBeInTheDocument();
   });
 });

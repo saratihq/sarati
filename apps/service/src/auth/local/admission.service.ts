@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { recordLeaving } from '../../accounts/held-addresses';
+import { confirmedAtSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig, OpenDoor } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
@@ -88,8 +89,10 @@ export interface NewAccount {
   name: string;
   /** The hash of a password already checked against the breached list, or null for none. */
   hashedPassword: string | null;
-  /** Whether the account holds `email`, so an invite may be matched to it: false for an address single sign-on's provider did not confirm. */
+  /** Whether the account holds `email`, so an invite may be matched to it: false for an address single sign-on's provider did not confirm, or one an invite only vouches for. */
   emailVerified: boolean;
+  /** Whether an invite vouches for `email` while the instance sends no mail, nothing having proved it (constitution row 20). */
+  emailVouched: boolean;
   /** The provider identity it signs in with, or null for a password account. */
   identity: {
     provider: SignInProviderId;
@@ -213,7 +216,7 @@ export class AdmissionService implements OnApplicationBootstrap {
   private async confirmedHolder(em: EntityManager, email: string, except?: string): Promise<string | null> {
     const [holder] = await rawQuery<{ id: string }>(
       em,
-      'SELECT id FROM users WHERE lower(email) = lower($1) AND email_verified AND id IS DISTINCT FROM $2',
+      `SELECT id FROM users WHERE ${confirmedAtSql('users', '$1', 'false')} AND id IS DISTINCT FROM $2`,
       [email, except ?? null],
     );
     return holder?.id ?? null;
@@ -221,13 +224,10 @@ export class AdmissionService implements OnApplicationBootstrap {
 
   /** Whether an account other than `except` holds `email`'s mailbox: {@link addressHeld}, or, where OPEN_SIGNUP is on, a live, confirmed account at the mailbox `canonical_email` reads it as, so a stranger gets one account per mailbox (constitution row 20); ask it under the admission lock. */
   async holds(em: EntityManager, email: string, except?: string): Promise<boolean> {
-    if (await this.addressHeld(em, email, except)) return true;
-    if (!this.env.openSignup) return false;
     const rows = await rawQuery(
       em,
-      `SELECT 1 FROM users WHERE canonical_email(email) = canonical_email($1) AND deleted_at IS NULL AND email_verified
-          AND id IS DISTINCT FROM $2`,
-      [email, except ?? null],
+      `SELECT 1 FROM users WHERE ${confirmedAtSql('users', '$1', '$3')} AND id IS DISTINCT FROM $2`,
+      [email, except ?? null, this.env.openSignup],
     );
     return rows.length > 0;
   }
@@ -299,6 +299,7 @@ export class AdmissionService implements OnApplicationBootstrap {
       hashedPassword: account.hashedPassword,
       passwordCheckedAt: account.hashedPassword ? now() : null,
       emailVerified: account.emailVerified,
+      emailVouched: account.emailVouched,
       createdAt: now(),
       updatedAt: now(),
     });
@@ -329,6 +330,17 @@ export class AdmissionService implements OnApplicationBootstrap {
     });
     return user;
   }
+}
+
+/** Whether a live account other than `except` holds `email` vouched for by an invite, nothing having confirmed it (`ix_users_vouched_email`, constitution row 20); ask it under the admission lock. */
+export async function vouchedAt(em: EntityManager, email: string, except?: string): Promise<boolean> {
+  const rows = await rawQuery(
+    em,
+    `SELECT 1 FROM users WHERE lower(email) = lower($1) AND email_vouched AND NOT email_verified
+        AND deleted_at IS NULL AND id IS DISTINCT FROM $2`,
+    [email, except ?? null],
+  );
+  return rows.length > 0;
 }
 
 // Under each org's KEY SHARE in id order, then its invites FOR UPDATE, as every write under an org takes them (constitution row 20).

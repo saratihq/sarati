@@ -36,6 +36,7 @@ function signsInWith(
   vi.mocked(api.authMe).mockResolvedValue({
     user: { id: "u1", email: "me@example.com", name: "Me" },
     email_verified: verified,
+    email_vouched: false,
     sign_in: { password, providers: Object.fromEntries(offered.map((p) => [p, { connected: connected.includes(p), email: null }])), two_step: { on: false, backup_codes_left: 0 } },
   });
 }
@@ -235,6 +236,7 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
     vi.mocked(api.authMe).mockResolvedValue({
       user: { id: "u1", email: "me@example.com", name: "Me" },
       email_verified: true,
+      email_vouched: false,
       sign_in: { password, providers: { google: { connected: true, email: null } }, two_step: { on: true, backup_codes_left: 8 } },
     });
   };

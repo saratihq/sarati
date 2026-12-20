@@ -294,6 +294,8 @@ export interface MeResponse {
   user: AuthUser;
   /** Whether the account's address is confirmed: only a confirmed one is ever emailed a reset. */
   email_verified: boolean;
+  /** Whether an invite vouched for the address while this Sarati sent no email, and the account has not confirmed it since. */
+  email_vouched: boolean;
   sign_in: SignInMethods;
 }
 
