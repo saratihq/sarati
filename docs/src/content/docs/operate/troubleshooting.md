@@ -646,6 +646,8 @@ arriving from one address and sharing one limit.
 - **Another proxy in front — Cloudflare, a load balancer, a Cloudflare Tunnel:** list it in
   `SARATI_TRUSTED_PROXIES`, as [Behind another proxy](/operate/configuration/#behind-another-proxy)
   shows.
+- **One container on a platform whose edge publishes no addresses, such as Railway:** set
+  `SARATI_CLIENT_IP_HEADER`, as [A platform's edge](/operate/configuration/#a-platforms-edge) shows.
 
 ## Signing up: "We couldn't confirm you're a person"
 

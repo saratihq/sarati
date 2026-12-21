@@ -1,13 +1,14 @@
 # Same routing as the compose proxy, with the services on loopback instead of a network.
 # Order matters: the composer's routes are a subpath of the service's `/api`.
 
-# The client is the peer, or the right-most address a proxy in SARATI_TRUSTED_PROXIES vouches for; sent on alone.
+# The client is the peer, the right-most address a proxy in SARATI_TRUSTED_PROXIES vouches for, or the one SARATI_CLIENT_IP_HEADER names; sent on alone.
 {
 	# Past the service's 8 s stop deadline, so what it answers gets through; before supervisord's 10 s kill.
 	grace_period 9s
+	# client-ip.sh fills both at boot; with SARATI_CLIENT_IP_HEADER unset they are the listed ranges and trusted_proxies_strict.
 	servers {
-		trusted_proxies static {$SARATI_TRUSTED_PROXIES}
-		trusted_proxies_strict
+		trusted_proxies static {$SARATI_CADDY_TRUSTED_PROXIES}
+		{$SARATI_CADDY_CLIENT_IP}
 	}
 	# Requests and their errors are logged as time, status and visitor alone: an address or header can carry an invite, webhook or sign-in secret.
 	log {

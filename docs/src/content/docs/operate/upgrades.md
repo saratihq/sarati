@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
+**To v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version
 started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
 it was running when you went back runs again there, and coming back to this version picks it up
 where it was.
@@ -163,6 +163,10 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.32** undoes what [v0.2.33 changed](#v0233). `SARATI_CLIENT_IP_HEADER` is
+ignored there, whatever it holds, so one container behind a platform's edge counts every visitor as
+the edge address they arrived from again.
 
 **Going back to v0.2.31** undoes what [v0.2.32 changed](#v0232). An account an invite
 [vouched for](#without-email-an-invite-vouches-for-an-address-and-no-longer-confirms-it) here has no
@@ -313,6 +317,23 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.33
+
+#### One container on Railway can count limits per visitor
+
+On Railway, every visitor reaches the one container from one of Railway's edge addresses, which
+change and are not published, so there was nothing to list in `SARATI_TRUSTED_PROXIES` and visitors
+shared their limits — five sign-in attempts a minute among them — with everyone else arriving through
+the same edge address. Set `SARATI_CLIENT_IP_HEADER=X-Real-IP` and the container's proxy takes each
+visitor's address from the header Railway's edge writes;
+[A platform's edge](/operate/configuration/#a-platforms-edge) says when that is safe.
+
+- **Unset or empty, nothing changes:** the proxy reads `X-Forwarded-For` from the ranges in
+  `SARATI_TRUSTED_PROXIES`, as before.
+- **A value that is not one header name of letters, digits and hyphens, or that is `X-Forwarded-For`
+  or `Forwarded`, stops the container as it starts,** with a line naming `SARATI_CLIENT_IP_HEADER`.
+- **A five-container install is unchanged** and ignores the setting.
 
 ### v0.2.32
 
