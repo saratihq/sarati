@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { CodeInput } from "@/components/EmailedCode";
 import { backupCodeAmiss, factorReady, TOTP_LENGTH, type FactorDraft } from "@/lib/secondFactor";
 
@@ -38,7 +38,8 @@ export function SecondFactorField({
   const shownMode = useRef<FactorDraft["mode"] | null>(autoFocus ? null : draft.mode);
   const [sent, setSent] = useState(false);
 
-  useEffect(() => {
+  // In the commit that shows the input, as native autoFocus is: a passive effect runs a task later, and keys typed meanwhile miss it.
+  useLayoutEffect(() => {
     if (shownMode.current === draft.mode) return;
     shownMode.current = draft.mode;
     inputRef.current?.focus();
