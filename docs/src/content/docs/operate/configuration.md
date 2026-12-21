@@ -67,6 +67,10 @@ THROTTLE_TTL_MS=60000
 # Address ranges of a proxy in front of Sarati's own, space-separated — see "Behind another proxy".
 SARATI_TRUSTED_PROXIES=
 
+# One container only: the header a platform's edge writes each visitor's address into — see
+# "A platform's edge".
+SARATI_CLIENT_IP_HEADER=
+
 MAX_REQUEST_BODY_BYTES=2097152
 
 # The Claude model the AI composer calls — change it when your Anthropic key cannot use this one.
@@ -153,7 +157,37 @@ SARATI_TRUSTED_PROXIES=173.245.48.0/20 103.21.244.0/22 2400:cb00::/32
   so a visitor cannot choose their own by sending the header. `private_ranges` stands for every
   private range, for a proxy on your own network.
 - **List only proxies you run or pay for:** an address in a listed range can claim to be any visitor.
-- **`CF-Connecting-IP` is never read:** anyone can send it to a server that Cloudflare does not front.
+- **`CF-Connecting-IP` is read only if `SARATI_CLIENT_IP_HEADER` names it:** anyone can send it to a
+  server that Cloudflare does not front.
+
+### A platform's edge
+
+Some platforms run the one container behind an edge of their own whose addresses change and are not
+published, so there is nothing to list. Railway is one. Name the header that edge writes each
+visitor's address into instead:
+
+```bash
+# Railway's edge writes X-Real-IP: https://docs.railway.com/networking/public-networking/specs-and-limits
+SARATI_CLIENT_IP_HEADER=X-Real-IP
+```
+
+- **Only where the edge is the only way to reach the container and replaces the header on every
+  request.** Anywhere else, anyone can send the header and name any address, so sign-in attempts
+  become unlimited. On Railway that means no TCP proxy on the service, and nothing but your own
+  services on its private network.
+- **The header is read from whoever connects,** unless `SARATI_TRUSTED_PROXIES` lists ranges too:
+  then only an address in them can name a visitor, and anything else counts as the address it
+  connects from.
+- **One header name, of letters, digits and hyphens.** `X-Forwarded-For` and `Forwarded` are
+  refused, since a visitor can add to them; for a proxy that writes those, list it in
+  `SARATI_TRUSTED_PROXIES`. A refused value stops the container as it starts, with a line naming
+  `SARATI_CLIENT_IP_HEADER`.
+- **One container only:** a five-container install's proxy reads `SARATI_TRUSTED_PROXIES` alone.
+
+Once it is set, send one request from your own connection with a made-up address in the header,
+`curl -H 'X-Real-IP: 203.0.113.7' https://sarati.example.com/api/health` for Railway's. `client_ip`
+on the newest `handled request` line of the container's log must be your own address — neither the
+edge's nor `203.0.113.7`. If it is `203.0.113.7`, the edge passes the header on: unset the variable.
 
 ### A Cloudflare Tunnel
 

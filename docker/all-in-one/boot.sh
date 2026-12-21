@@ -7,6 +7,9 @@
 # `pg_dump` plus a DATABASE_URL, not starting over.
 set -e
 
+. /usr/local/lib/sarati/client-ip.sh
+client_ip_from || exit 1
+
 PGDATA=/data/postgres
 DB_USER=sarati
 DB_NAME=sarati
