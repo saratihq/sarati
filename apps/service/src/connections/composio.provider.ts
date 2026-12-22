@@ -6,6 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { FetchLike } from '@sarati/actions-sdk';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { ANSWER_TOO_LARGE, cappedText } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
@@ -15,9 +16,12 @@ import { now } from '../database/ids';
 import { ComposioUsageService } from '../platform/composio-usage.service';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
 import { ComposioProxyTransport } from '../providers/composio-proxy-transport';
-import { composioFetch } from './composio-http';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
+import { sizeText } from '../runtime/size-text';
+import { answerTooLarge, composioAnswerLimit, composioFetch } from './composio-http';
 
 const REQUEST_TIMEOUT_MS = 15_000;
+const API_ANSWER_MAX_BYTES = composioAnswerLimit(DEFAULT_STEP_OUTPUT_MAX_BYTES);
 const TOOLKIT_CACHE_TTL_MS = 10 * 60_000;
 /** Connected-account metadata (auth.data.*) changes rarely — cache per account. */
 const METADATA_CACHE_TTL_MS = 5 * 60_000;
@@ -183,6 +187,7 @@ export class ComposioRequestError extends DomainError {
 export class ComposioProvider {
   private readonly logger = new Logger(ComposioProvider.name);
   private readonly baseUrl: string;
+  private readonly stepOutputMaxBytes: number;
   // Every cache is keyed by the PROJECT partition: a Composio key addresses one project, so one
   // project's catalog or account metadata must never be served to a scope another key serves.
   private readonly toolkitCache = new Map<string, { at: number; items: ComposioToolkit[] }>();
@@ -197,6 +202,7 @@ export class ComposioProvider {
   ) {
     const env = config.get('env', { infer: true });
     this.baseUrl = env.composioBaseUrl.replace(/\/+$/, '');
+    this.stepOutputMaxBytes = env.stepOutputMaxBytes;
   }
 
   /** Whether THIS scope has a Composio key — the managed rail's on/off signal, asked per call. */
@@ -386,11 +392,19 @@ export class ComposioProvider {
   ): Promise<ComposioExecuteResult> {
     const apiKey = await this.requireApiKey(scope);
     await this.usage.charge(params.userId);
-    const body = await this.send(apiKey, 'POST', `/api/v3/tools/execute/${encodeURIComponent(toolSlug)}`, {
-      connected_account_id: params.connectedAccountId,
-      user_id: params.userId,
-      arguments: params.arguments,
-    });
+    const maxBytes = composioAnswerLimit(this.stepOutputMaxBytes);
+    const body = await this.send(
+      apiKey,
+      'POST',
+      `/api/v3/tools/execute/${encodeURIComponent(toolSlug)}`,
+      {
+        connected_account_id: params.connectedAccountId,
+        user_id: params.userId,
+        arguments: params.arguments,
+      },
+      maxBytes,
+      () => new DomainError(answerTooLarge(maxBytes, true), 422, { code: ANSWER_TOO_LARGE }),
+    );
     if (!isRecord(body)) {
       throw new ComposioUpstreamError('Composio tool execution returned an unexpected shape');
     }
@@ -414,6 +428,7 @@ export class ComposioProvider {
       apiKey,
       connectedAccountId,
       baseUrl: this.baseUrl,
+      stepOutputMaxBytes: this.stepOutputMaxBytes,
       charge: () => this.usage.charge(personId),
       ...(fetchImpl ? { fetchImpl } : {}),
     });
@@ -578,6 +593,9 @@ export class ComposioProvider {
     method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: unknown,
+    maxBytes = API_ANSWER_MAX_BYTES,
+    refusal: () => DomainError = () =>
+      new ComposioUpstreamError(`Composio answered with more than ${sizeText(maxBytes)}`),
   ): Promise<unknown> {
     let statusCode: number;
     let text: string;
@@ -592,8 +610,9 @@ export class ComposioProvider {
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       });
       statusCode = res.status;
-      text = await res.text();
+      text = await cappedText(res, maxBytes, refusal);
     } catch (err) {
+      if (err instanceof DomainError) throw err;
       const message = errorMessage(err);
       this.logger.warn(`Composio ${method} ${path} failed: ${message}`);
       throw new ComposioUpstreamError(`Composio request failed: ${message}`);

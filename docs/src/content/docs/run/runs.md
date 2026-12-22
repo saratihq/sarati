@@ -161,7 +161,9 @@ fits is left out, and the model reads that the call was made and its result left
 
 A step may take in four times that, 16 MB, counted once its references are filled in. A text named ten
 times counts ten times. A step given more fails before it runs, with *This step's input is too large:
-more than 16 MB…*, which is caught the same way and is not repeated by *Retry on failure*.
+more than 16 MB…*, which is caught the same way and is not repeated by *Retry on failure*. Neither is a
+step whose app answers through Composio with too much: the same call brings the same answer, and a
+change it made may already be done.
 
 The Ifs, switches and while loops of one run may compare 100 million characters in all, with every loop
 round counted again; text that is only compared, or searched for 200 characters or fewer, counts a
@@ -179,7 +181,7 @@ These have limits too:
 
 | What | At most |
 |---|---|
-| A text or JSON response a step reads from another service | four times `STEP_OUTPUT_MAX_BYTES`, 16 MB unless set |
+| A text or JSON response a step reads from another service | four times `STEP_OUTPUT_MAX_BYTES`, 16 MB unless set, and 1 MB more through Composio |
 | A file a step reads, makes or downloads | 25 MB |
 | How deep a run's data or a step's output is nested | 200 levels |
 | What one run keeps in all: what started it, every result, each loop round, errors and warnings | 16 times `STEP_OUTPUT_MAX_BYTES` and never less than 32 MB, so 64 MB unless set; or about 450,000 short rows, whichever comes first. Many tiny values [count for more](/operate/troubleshooting/) |

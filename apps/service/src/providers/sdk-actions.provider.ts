@@ -7,8 +7,10 @@ import {
   type Transport,
 } from '@sarati/actions-sdk';
 
+import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { refusalDetails } from '../common/refusal-details';
 import { ComposioProvider } from '../connections/composio.provider';
 import { ConnectionsService } from '../connections/connections.service';
 import { actionStep, noAccountMessage } from '../connections/run-as-account';
@@ -130,7 +132,8 @@ export class SdkActionsProvider {
     const message = errorMessage(err);
     this.logger.warn(`SDK action ${actionId} failed: ${message}`);
     const limit = monthlyLimitOf(err);
-    return new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, limit?.details);
+    const details = limit?.details ?? refusalDetails(err, ANSWER_TOO_LARGE) ?? undefined;
+    return new DomainError(`${actionId} failed: ${message}`, limit ? 429 : 422, details);
   }
 }
 

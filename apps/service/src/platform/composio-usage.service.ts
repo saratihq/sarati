@@ -1,11 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { ActionError } from '@sarati/actions-sdk';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
-import { isRecord } from '../common/json-util';
+import { refusalDetails } from '../common/refusal-details';
 import type { EnvConfig } from '../config/env.config';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { PlatformKeysService } from './platform-keys.service';
@@ -63,18 +62,13 @@ function spelled(date: string): string {
 }
 
 const MONTHLY_LIMIT = 'composio_monthly_limit';
-const MAX_CAUSE_DEPTH = 8;
 
 /** What a refusal by the monthly app-action limit carries, whichever rail it crossed and whatever wraps it, and its reset date spelled; null for any other failure. */
 export function monthlyLimitOf(err: unknown): { details: Record<string, unknown>; resetsOn: string } | null {
-  for (let at = err, depth = 0; at instanceof Error && depth < MAX_CAUSE_DEPTH; at = at.cause, depth++) {
-    const details =
-      at instanceof DomainError ? at.details : at instanceof ActionError ? at.detail : undefined;
-    if (isRecord(details) && details.code === MONTHLY_LIMIT && typeof details.resets_at === 'string') {
-      return { details, resetsOn: spelled(details.resets_at.slice(0, 10)) };
-    }
-  }
-  return null;
+  const details = refusalDetails(err, MONTHLY_LIMIT);
+  return typeof details?.resets_at === 'string'
+    ? { details, resetsOn: spelled(details.resets_at.slice(0, 10)) }
+    : null;
 }
 
 /** One person's use of the instance's Composio account this UTC month. */
