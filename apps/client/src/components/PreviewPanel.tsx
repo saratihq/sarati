@@ -5,6 +5,7 @@ import { Undo2, Redo2 } from "lucide-react";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useCanvasClipboard } from "@/lib/useCanvasClipboard";
+import { focusContainer } from "@/lib/focusReturn";
 import { Button } from "@/components/ui/button";
 import ConnectCaptureBanner from "./ConnectCaptureBanner";
 import FlowCanvas from "./FlowCanvas";
@@ -50,7 +51,7 @@ function HistoryButtons({
   );
 }
 
-type Slot = { kind: "inspector"; nodeId: string } | { kind: "catalog" } | null;
+type Slot = { kind: "inspector"; nodeId: string; byKey?: boolean } | { kind: "catalog" } | null;
 
 // A click on a modal's text also drops focus to the body, so the body counts only with no modal open.
 function escapeIsForSurface(
@@ -79,7 +80,7 @@ export default function PreviewPanel({
   const workflowIr = useWorkflow((s) => s.workflowIr);
   const editorMode = useWorkflow((s) => s.editorMode);
   const setStripReady = useWorkflow((s) => s.setStripReady);
-  const updateNodePosition = useWorkflow((s) => s.updateNodePosition);
+  const updateNodePositions = useWorkflow((s) => s.updateNodePositions);
   const addIrNodeFromCatalog = useWorkflow((s) => s.addIrNodeFromCatalog);
   const addWorkflowConnection = useWorkflow((s) => s.addWorkflowConnection);
   const removeWorkflowConnection = useWorkflow(
@@ -88,6 +89,7 @@ export default function PreviewPanel({
   const deleteWorkflowNode = useWorkflow((s) => s.deleteWorkflowNode);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const [slot, setSlot] = useState<Slot>(null);
 
   useEffect(() => {
@@ -136,15 +138,32 @@ export default function PreviewPanel({
       : null;
   const catalogOpen = canEditIr && slot?.kind === "catalog";
   const slotOpen = irActiveSelection !== null || catalogOpen;
+  const openedByKey = slot?.kind === "inspector" && slot.byKey === true;
 
   const handleNodeClick = useCallback((id: string) => {
     setSlot({ kind: "inspector", nodeId: id });
   }, []);
+  const handleNodeKeyOpen = useCallback((id: string) => {
+    setSlot({ kind: "inspector", nodeId: id, byKey: true });
+  }, []);
   const closeSlot = useCallback(() => setSlot(null), []);
+  // Focus the panel held, or React Flow blurred for the same Escape, goes back to the step; anywhere else it stays.
+  const closeInspector = useCallback((nodeId: string) => {
+    setSlot(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement !== document.body) return;
+      const steps = rootRef.current?.querySelectorAll<HTMLElement>(".react-flow__node") ?? [];
+      Array.from(steps).find((step) => step.dataset.id === nodeId)?.focus();
+    });
+  }, []);
   const toggleCatalog = useCallback(
     () => setSlot((s) => (s?.kind === "catalog" ? null : { kind: "catalog" })),
     [],
   );
+
+  useEffect(() => {
+    if (slot?.kind === "inspector" && slot.byKey && panelRef.current) focusContainer(panelRef.current);
+  }, [slot]);
 
   // Inner layers (the field menu, CodeMirror) claim their Escape first via preventDefault.
   useEffect(() => {
@@ -153,12 +172,17 @@ export default function PreviewPanel({
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (!escapeIsForSurface(e.target, rootRef.current)) return;
       e.preventDefault();
+      if (irActiveSelection && openedByKey) {
+        // Focus goes back to the step still selected, or the arrow keys and Delete would do nothing there.
+        closeInspector(irActiveSelection);
+        return;
+      }
       setSlot(null);
       selectOnCanvas([]);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [slotOpen, selectOnCanvas]);
+  }, [slotOpen, irActiveSelection, openedByKey, closeInspector, selectOnCanvas]);
 
   const handleDeleteNodes = useCallback(
     (names: string[]) => {
@@ -282,8 +306,9 @@ export default function PreviewPanel({
           fill
           transparent
           onNodeClick={canEditIr ? handleNodeClick : undefined}
+          onNodeKeyOpen={canEditIr ? handleNodeKeyOpen : undefined}
           onCanvasClick={closeSlot}
-          onNodeMoved={updateNodePosition}
+          onNodesMoved={updateNodePositions}
           onConnectNodes={addWorkflowConnection}
           onDeleteNodes={handleDeleteNodes}
           onDeleteEdges={handleDeleteEdges}
@@ -292,12 +317,18 @@ export default function PreviewPanel({
           selectNonce={selectRequest.nonce}
         />
         {slotOpen && (
-          <div className="absolute top-0 right-0 h-full flex z-20">
+          // `nokey`: React Flow's own keys, Delete above all, never act on the step from in here.
+          <div
+            ref={panelRef}
+            role="region"
+            aria-label={irActiveSelection ? "Step settings" : "Step catalog"}
+            className="nokey absolute top-0 right-0 h-full flex z-20 rounded-xl"
+          >
             {irActiveSelection ? (
               <IrNodeInspector
                 key={irActiveSelection}
                 nodeId={irActiveSelection}
-                onClose={closeSlot}
+                onClose={() => closeInspector(irActiveSelection)}
               />
             ) : (
               <NodeCatalogPanel
