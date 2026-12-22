@@ -322,7 +322,9 @@ export class RunDataTotal {
   /** Refuses a called run whose trigger's data is already too much, before its first step. */
   start(): void {
     const refusal = this.calledRuns && this.refusal();
-    if (refusal) throw refusal;
+    if (!refusal) return;
+    this.release();
+    throw refusal;
   }
 
   /** Takes back all it holds, as its run ends. */

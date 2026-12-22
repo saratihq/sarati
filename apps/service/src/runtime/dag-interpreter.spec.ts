@@ -1328,6 +1328,27 @@ describe('what the called runs of one run hold together, where one run may hold 
     ).resolves.toMatchObject({ trace: [] });
   });
 
+  it('a called run refused at its start takes nothing from those beside it while its failure is recorded', async () => {
+    let write!: () => void;
+    const written = new Promise<void>((resolve) => (write = resolve));
+    const called: CalledRunsData = { bytes: 0, cost: 0 };
+    const interpreter = new DagInterpreter(echoProvider());
+    const recorder = { runFinished: () => written } as unknown as Parameters<
+      typeof interpreter.run
+    >[1]['recorder'];
+    const options = { externalUserId: 'u', calledRunsData: called, recorder };
+    const refused = interpreter.run(plan([action('a')]), {
+      ...options,
+      runId: 'refused',
+      initialScope: { trigger: 'x'.repeat(65 * 1024 * 1024) },
+    });
+    const beside = interpreter.run(plan([action('a')]), { externalUserId: 'u', calledRunsData: called });
+    expect((await beside).outputs.a).toEqual({ ran: 'act.a', props: {} });
+    write();
+    await expect(refused).rejects.toThrow(/^This run holds more data than one run can keep/);
+    expect(called).toEqual({ bytes: 0, cost: 0 });
+  });
+
   it.each(['if', 'switch'])(
     'a called run whose %s fails ends, and gives back what it holds, only after the step beside it',
     async (kind) => {
