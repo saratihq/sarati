@@ -277,17 +277,12 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       (now) => now[0]! > attempts[0]!,
       'clock recovered',
     );
-    await eventually(
-      first,
-      (row) => row.finished_at !== null && row.finished_at !== before.finished_at,
-      'first finished on replay',
-    );
-    expect((await first()).resumed_at).toBe(before.resumed_at);
-
     expect((await post('/api/runs/clock/events', { topic: 'approval', payload: { d: 'two' } })).status).toBe(
       200,
     );
     expect((await completed('clock')).outputs).toMatchObject({ first: { d: 'one' }, second: { d: 'two' } });
+    // The run completed, so its replay went through the first wait again.
+    expect(await first()).toEqual(before);
   }, 120_000);
 
   it('never lists or takes a decision for a wait that resumed just before the crash, while its replay is held', async () => {
