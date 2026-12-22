@@ -148,7 +148,7 @@ export default function WorkflowOverviewPage() {
 
   return (
     <div ref={page}>
-      <div className="flex items-center gap-3 mb-6">
+      <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-6">
         <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">
           Overview
         </h2>
@@ -158,7 +158,7 @@ export default function WorkflowOverviewPage() {
           onBranchChange={setBranch}
           onBranchesChanged={handleChanged}
         />
-        <div className="ml-auto flex items-center gap-2">
+        <div className="contents sm:ml-auto sm:flex sm:items-center sm:gap-2">
           {hasUnpublished &&
             release &&
             (canPublish ? (
