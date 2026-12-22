@@ -1,0 +1,48 @@
+import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
+
+import { TokenExpiredError } from '../auth/auth.errors';
+import type { TokenVerifier, VerifiedIdentity } from '../auth/token-verifier';
+import { rawMutate, rawQuery } from '../database/raw-query';
+import { SECRET_PREFIX, secretHash } from './secrets';
+
+/** An agent's access token resolves to its holder, scoped and pinned to one workspace exactly as an API key is, and bound to its one resource. */
+@Injectable()
+export class AgentTokenVerifier implements TokenVerifier {
+  readonly name = 'agent-token';
+
+  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+
+  async verify(token: string): Promise<VerifiedIdentity | null> {
+    if (!token.startsWith(SECRET_PREFIX.access)) return null;
+    const em = this.dataSource.manager;
+    const [held] = await rawQuery<{
+      grant_id: string;
+      user_id: string;
+      org_id: string;
+      scopes: string[];
+      resource: string;
+      expired: boolean;
+    }>(
+      em,
+      `SELECT g.id AS grant_id, g.user_id, g.org_id, g.scopes, g.resource, t.expires_at <= now() AS expired
+         FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
+        WHERE t.token_hash = $1 AND t.kind = 'access'`,
+      [secretHash(token)],
+    );
+    if (!held) return null;
+    if (held.expired) throw new TokenExpiredError();
+    await rawMutate(
+      em,
+      `UPDATE agent_grants SET last_used_at = now()
+        WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`,
+      [held.grant_id],
+    );
+    return {
+      userId: held.user_id,
+      apiKey: { scopes: held.scopes, orgId: held.org_id },
+      audience: held.resource,
+    };
+  }
+}

@@ -28,6 +28,16 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // Approving an agent is one click: no other site may frame it, and its address carries the request.
+        source: "/oauth/authorize",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "Cache-Control", value: "no-store" },
+        ],
+      },
+      {
         // A vendored font never changes in place: new bytes go in a new version directory.
         source: "/fonts/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],

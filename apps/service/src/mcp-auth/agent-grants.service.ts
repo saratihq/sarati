@@ -1,0 +1,357 @@
+import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
+
+import { grantableScopesOf } from '../auth/scopes';
+import { DomainError } from '../common/domain-error';
+import { pkceChallenge } from '../common/pkce';
+import type { EnvConfig } from '../config/env.config';
+import { isIdShape, newId } from '../database/ids';
+import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
+import { personalOrgIdSql } from '../orgs/orgs.service';
+import { authorizationResponse } from './authorization-response';
+import { OAuthError } from './oauth-error';
+import { mintSecret, sameDigest, SECRET_PREFIX, secretHash } from './secrets';
+import { agentSignIn, type AgentSignInUrls } from './urls';
+
+const REQUEST_TTL_S = 30 * 60;
+const CODE_TTL_S = 5 * 60;
+/** How long an agent's access token lasts. */
+export const ACCESS_TTL_S = 60 * 60;
+const REFRESH_TTL_S = 30 * 24 * 60 * 60;
+
+/** An authorization request waiting on a person's answer. */
+export interface PendingRequest {
+  clientId: string;
+  clientName: string | null;
+  redirectUri: string;
+  state: string | null;
+  codeChallenge: string;
+  resource: string;
+}
+
+/** What the consent page shows of a waiting request: every word of the name is the agent's own. */
+export interface RequestView {
+  client_id: string;
+  client_name: string | null;
+  redirect_host: string;
+  expires_at: string;
+}
+
+/** The token response (RFC 6749 §5.1). */
+export interface TokenAnswer {
+  access_token: string;
+  token_type: 'Bearer';
+  expires_in: number;
+  refresh_token: string;
+  scope: string;
+}
+
+/** An agent a person connected, as Settings lists it. */
+export interface ConnectedAgent {
+  id: string;
+  client_name: string | null;
+  client_id: string;
+  scopes: string[];
+  org_id: string;
+  org_name: string;
+  personal: boolean;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+interface RequestRow {
+  client_id: string;
+  client_name: string | null;
+  redirect_uri: string;
+  state: string | null;
+  code_challenge: string;
+  resource: string;
+  expires_at: Date;
+}
+
+interface CodeRow {
+  id: string;
+  client_id: string;
+  redirect_uri: string;
+  code_challenge: string;
+  resource: string;
+  scopes: string[];
+  code_expires_at: Date;
+  code_redeemed_at: Date | null;
+}
+
+interface RefreshRow {
+  grant_id: string;
+  client_id: string;
+  resource: string;
+  scopes: string[];
+  used_at: Date | null;
+  expires_at: Date;
+}
+
+type Redeemed = { tokens: TokenAnswer } | { refused: OAuthError };
+
+const VERIFIER = /^[A-Za-z0-9\-._~]{43,128}$/;
+
+const requestEnded = (): DomainError =>
+  new DomainError('This request has ended. Start again from your agent.', 404, { code: 'request_ended' });
+
+const invalidGrant = (why: string): OAuthError => new OAuthError('invalid_grant', why);
+
+/** The approvals people give agents, and the codes and tokens each holds: only a hash of any secret is kept. */
+@Injectable()
+export class AgentGrantsService {
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly config: ConfigService<{ env: EnvConfig }, true>,
+  ) {}
+
+  /** This instance's agent sign-in addresses, refused while it is off. */
+  urls(): AgentSignInUrls {
+    const signIn = agentSignIn(this.config.get('env', { infer: true }));
+    if (!signIn.on) throw new DomainError(signIn.why, 404, { code: 'agent_sign_in_off' });
+    return signIn.urls;
+  }
+
+  /** Keeps `request` for a person to answer; the handle the consent page names it by. */
+  async openRequest(request: PendingRequest): Promise<string> {
+    const handle = mintSecret();
+    await rawQuery(
+      this.dataSource.manager,
+      `INSERT INTO agent_oauth_requests
+              (handle_hash, client_id, client_name, redirect_uri, state, code_challenge, resource, expires_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, now() + make_interval(secs => $8))`,
+      [
+        secretHash(handle),
+        request.clientId,
+        request.clientName,
+        request.redirectUri,
+        request.state,
+        request.codeChallenge,
+        request.resource,
+        REQUEST_TTL_S,
+      ],
+    );
+    return handle;
+  }
+
+  async readRequest(handle: string): Promise<RequestView> {
+    const [row] = await rawQuery<RequestRow>(
+      this.dataSource.manager,
+      'SELECT * FROM agent_oauth_requests WHERE handle_hash = $1 AND expires_at > now()',
+      [secretHash(handle)],
+    );
+    if (!row) throw requestEnded();
+    return {
+      client_id: row.client_id,
+      client_name: row.client_name,
+      redirect_host: new URL(row.redirect_uri).hostname,
+      expires_at: row.expires_at.toISOString(),
+    };
+  }
+
+  /** Approves a waiting request for `userId` in `orgId` with `scopes`: where to send the agent, carrying its code. */
+  async approve(userId: string, handle: string, scopes: unknown, orgId: unknown): Promise<string> {
+    const granted = grantableScopesOf(Array.isArray(scopes) ? (scopes as string[]) : null, 'agent');
+    if (typeof orgId !== 'string' || !isIdShape(orgId))
+      throw new DomainError('Not a member of this organization', 403);
+    const { issuer } = this.urls();
+    return this.dataSource.transaction(async (em) => {
+      const request = await this.takeRequest(em, handle);
+      const code = mintSecret(SECRET_PREFIX.code);
+      const made = await rawQuery<{ id: string }>(
+        em,
+        `INSERT INTO agent_grants (id, user_id, org_id, client_id, client_name, scopes, resource, redirect_uri,
+                                   code_challenge, code_hash, code_expires_at)
+         SELECT $1, m.user_id, m.org_id, $4, $5, $6::json, $7, $8, $9, $10, now() + make_interval(secs => $11)
+           FROM org_members m WHERE m.user_id = $2 AND m.org_id = $3
+         RETURNING id`,
+        [
+          newId(),
+          userId,
+          orgId,
+          request.client_id,
+          request.client_name,
+          JSON.stringify(granted),
+          request.resource,
+          request.redirect_uri,
+          request.code_challenge,
+          secretHash(code),
+          CODE_TTL_S,
+        ],
+      );
+      if (made.length === 0) throw new DomainError('Not a member of this organization', 403);
+      return authorizationResponse(request.redirect_uri, issuer, { code, state: request.state });
+    });
+  }
+
+  /** Denies a waiting request: where to send the agent, told it was refused. */
+  async deny(handle: string): Promise<string> {
+    const { issuer } = this.urls();
+    const request = await this.takeRequest(this.dataSource.manager, handle);
+    return authorizationResponse(request.redirect_uri, issuer, {
+      error: 'access_denied',
+      error_description: 'The person declined to connect this agent.',
+      state: request.state,
+    });
+  }
+
+  /** Redeems a code once, for `clientId` at the redirect URI, verifier and resource it was issued for; a second try disconnects the agent. */
+  async redeemCode(
+    clientId: string,
+    p: { code: string; redirectUri: string | undefined; codeVerifier: string | undefined; resource: string },
+  ): Promise<TokenAnswer> {
+    const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
+      const [grant] = await rawQuery<CodeRow>(
+        em,
+        `SELECT id, client_id, redirect_uri, code_challenge, resource, scopes, code_expires_at, code_redeemed_at
+           FROM agent_grants WHERE code_hash = $1 FOR UPDATE`,
+        [secretHash(p.code)],
+      );
+      if (!grant) return { refused: invalidGrant('The code is not one Sarati issued, or it has ended.') };
+      if (grant.code_redeemed_at) {
+        await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [grant.id]);
+        return {
+          refused: invalidGrant('The code was already used, so the agent it connected is disconnected.'),
+        };
+      }
+      const refused = this.codeFault(grant, clientId, p);
+      if (refused) return { refused };
+      await rawMutate(em, 'UPDATE agent_grants SET code_redeemed_at = now() WHERE id = $1', [grant.id]);
+      return { tokens: await this.issueTokens(em, grant.id, grant.scopes) };
+    });
+    if ('refused' in outcome) throw outcome.refused;
+    return outcome.tokens;
+  }
+
+  /** Swaps a refresh token for a new pair, once; presenting a used one disconnects the agent. */
+  async refresh(clientId: string, refreshToken: string, resource: string): Promise<TokenAnswer> {
+    const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
+      const [held] = await rawQuery<RefreshRow>(
+        em,
+        `SELECT t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at
+           FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
+          WHERE t.token_hash = $1 AND t.kind = 'refresh'
+          FOR UPDATE OF t, g`,
+        [secretHash(refreshToken)],
+      );
+      if (!held || held.client_id !== clientId) {
+        return { refused: invalidGrant('The refresh token is not one Sarati issued to this client.') };
+      }
+      if (held.used_at) {
+        await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [held.grant_id]);
+        return { refused: invalidGrant('The refresh token was already used, so the agent is disconnected.') };
+      }
+      if (held.expires_at.getTime() <= Date.now())
+        return { refused: invalidGrant('The refresh token has expired.') };
+      if (held.resource !== resource) {
+        return {
+          refused: new OAuthError(
+            'invalid_target',
+            'The resource is not the one this agent was approved for.',
+          ),
+        };
+      }
+      await rawMutate(em, 'UPDATE agent_tokens SET used_at = now() WHERE token_hash = $1', [
+        secretHash(refreshToken),
+      ]);
+      return { tokens: await this.issueTokens(em, held.grant_id, held.scopes) };
+    });
+    if ('refused' in outcome) throw outcome.refused;
+    return outcome.tokens;
+  }
+
+  /** Disconnects the agent `token` belongs to when `clientId` holds it (RFC 7009); a token it does not hold changes nothing. */
+  async revokeToken(clientId: string, token: string): Promise<void> {
+    await rawMutate(
+      this.dataSource.manager,
+      `DELETE FROM agent_grants g USING agent_tokens t
+        WHERE t.token_hash = $1 AND t.grant_id = g.id AND g.client_id = $2`,
+      [secretHash(token), clientId],
+    );
+  }
+
+  /** The agents `userId` connected, newest first. */
+  async connectedAgents(userId: string): Promise<ConnectedAgent[]> {
+    const rows = await rawQuery<
+      Omit<ConnectedAgent, 'created_at' | 'last_used_at'> & { created_at: Date; last_used_at: Date | null }
+    >(
+      this.dataSource.manager,
+      `SELECT g.id, g.client_name, g.client_id, g.scopes, g.org_id, o.name AS org_name,
+              o.id IS NOT DISTINCT FROM ${personalOrgIdSql('$1')} AS personal, g.created_at, g.last_used_at
+         FROM agent_grants g JOIN organizations o ON o.id = g.org_id
+        WHERE g.user_id = $1 AND g.code_redeemed_at IS NOT NULL
+        ORDER BY g.created_at DESC, g.id`,
+      [userId],
+    );
+    return rows.map((r) => ({
+      ...r,
+      created_at: r.created_at.toISOString(),
+      last_used_at: r.last_used_at?.toISOString() ?? null,
+    }));
+  }
+
+  /** Disconnects one of `userId`'s agents: its tokens stop working at once. */
+  async disconnect(userId: string, grantId: string): Promise<void> {
+    const gone = isIdShape(grantId)
+      ? await rawMutate(this.dataSource.manager, 'DELETE FROM agent_grants WHERE id = $1 AND user_id = $2', [
+          grantId,
+          userId,
+        ])
+      : 0;
+    if (gone === 0) throw new DomainError('Connected agent not found', 404);
+  }
+
+  private async takeRequest(em: EntityManager, handle: string): Promise<RequestRow> {
+    const [request] = await rawMutateReturning<RequestRow>(
+      em,
+      'DELETE FROM agent_oauth_requests WHERE handle_hash = $1 RETURNING *',
+      [secretHash(handle)],
+    );
+    if (!request || request.expires_at.getTime() <= Date.now()) throw requestEnded();
+    return request;
+  }
+
+  private codeFault(
+    grant: CodeRow,
+    clientId: string,
+    p: { redirectUri: string | undefined; codeVerifier: string | undefined; resource: string },
+  ): OAuthError | null {
+    if (grant.client_id !== clientId) return invalidGrant('The code was issued to another client.');
+    if (grant.code_expires_at.getTime() <= Date.now()) return invalidGrant('The code has expired.');
+    if (p.redirectUri !== grant.redirect_uri) {
+      return invalidGrant('The redirect_uri is not the one the code was issued for.');
+    }
+    if (!p.codeVerifier || !VERIFIER.test(p.codeVerifier)) {
+      return new OAuthError('invalid_request', 'A PKCE code_verifier of 43 to 128 characters is required.');
+    }
+    if (!sameDigest(pkceChallenge(p.codeVerifier), grant.code_challenge)) {
+      return invalidGrant('The code_verifier does not match the code_challenge.');
+    }
+    if (p.resource !== grant.resource) {
+      return new OAuthError('invalid_target', 'The resource is not the one the code was issued for.');
+    }
+    return null;
+  }
+
+  private async issueTokens(em: EntityManager, grantId: string, scopes: string[]): Promise<TokenAnswer> {
+    const access = mintSecret(SECRET_PREFIX.access);
+    const refresh = mintSecret(SECRET_PREFIX.refresh);
+    await rawQuery(
+      em,
+      `INSERT INTO agent_tokens (token_hash, grant_id, kind, expires_at)
+       VALUES ($1, $3, 'access', now() + make_interval(secs => $4)),
+              ($2, $3, 'refresh', now() + make_interval(secs => $5))`,
+      [secretHash(access), secretHash(refresh), grantId, ACCESS_TTL_S, REFRESH_TTL_S],
+    );
+    return {
+      access_token: access,
+      token_type: 'Bearer',
+      expires_in: ACCESS_TTL_S,
+      refresh_token: refresh,
+      scope: scopes.join(' '),
+    };
+  }
+}

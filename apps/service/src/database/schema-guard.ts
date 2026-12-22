@@ -301,6 +301,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='api_keys' AND column_name='idempotency_key_hash' AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='uq_api_keys_user_idempotency_key')",
   },
+  {
+    migration: '065_agent_sign_in.sql',
+    probe:
+      "SELECT 1 FROM pg_constraint WHERE conname = 'agent_tokens_grant_id_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_grants_membership_fkey') AND to_regclass('public.agent_oauth_clients') IS NOT NULL AND to_regclass('public.agent_oauth_requests') IS NOT NULL",
+  },
 ];
 
 /**

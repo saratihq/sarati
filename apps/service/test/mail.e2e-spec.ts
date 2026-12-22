@@ -1,10 +1,8 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { inspect, promisify } from 'node:util';
 
 import { type INestApplication, Logger } from '@nestjs/common';
@@ -30,6 +28,7 @@ import { SmtpTransport, type SmtpConfig } from '../src/mail/smtp.transport';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { pause } from './support/lock-probes';
+import { loopbackCertificate } from './support/loopback-tls';
 import { startMailCatcher, type MailCatcher, type MailCatcherOptions } from './support/mail-catcher';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { signUpConfirmed } from './support/sign-up';
@@ -116,36 +115,6 @@ async function linesLoggedDuring(act: () => Promise<void>): Promise<string> {
 }
 
 /** A self-signed certificate for 127.0.0.1, and its directory. */
-function loopbackCertificate(): { dir: string; key: string; cert: string; certPath: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'sarati-mail-tls-'));
-  const keyPath = join(dir, 'key.pem');
-  const certPath = join(dir, 'cert.pem');
-  execFileSync(
-    'openssl',
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'ec',
-      '-pkeyopt',
-      'ec_paramgen_curve:prime256v1',
-      '-nodes',
-      '-keyout',
-      keyPath,
-      '-out',
-      certPath,
-      '-days',
-      '1',
-      '-subj',
-      '/CN=127.0.0.1',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1',
-    ],
-    { stdio: 'ignore' },
-  );
-  return { dir, key: readFileSync(keyPath, 'utf8'), cert: readFileSync(certPath, 'utf8'), certPath };
-}
-
 describe('invite mail (e2e)', () => {
   let databaseUrl = '';
   let db: Client;

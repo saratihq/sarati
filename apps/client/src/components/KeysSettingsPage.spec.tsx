@@ -12,6 +12,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   setPlatformKey: vi.fn(),
   clearPlatformKey: vi.fn(),
   listApiKeys: vi.fn(),
+  listConnectedAgents: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@/lib/useComposerAvailable", () => ({ refreshComposerAvailability: vi.fn() }));
@@ -31,6 +32,7 @@ beforeEach(() => {
   useOrgs.setState({ orgs: [PERSONAL, ACME], loaded: true, activeOrgId: ACME.id });
   vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [PERSONAL, ACME] });
   vi.mocked(api.listApiKeys).mockResolvedValue({ api_keys: [], grantable_scopes: ["workflow:read"] });
+  vi.mocked(api.listConnectedAgents).mockResolvedValue({ connected_agents: [] });
   vi.mocked(api.listPlatformKeys).mockResolvedValue({
     keys: { composio_api_key: key(true), composio_webhook_secret: key(false), anthropic_api_key: key(false) },
     scope: "user",

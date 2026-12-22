@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bot } from "lucide-react";
+import * as api from "@/api/client";
 import { BACK_FLAG, ConnectAgentDialog, RESUME_FLAG, takeKeptChoice } from "@/components/ConnectAgentDialog";
 import { HEADER_PILL } from "@/components/HeaderLinks";
 import { Tooltip } from "@/components/ui/term";
@@ -17,7 +18,12 @@ interface Opened {
 /** The header's "Connect an agent": a quiet pill that opens the dialog, and reopens it when a confirm-it's-you round trip comes back. */
 export default function ConnectAgentButton() {
   const [opened, setOpened] = useState<Opened | null>(null);
+  const [signInResource, setSignInResource] = useState<string | null>();
   const button = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    void api.agentSignInResource().then(setSignInResource);
+  }, []);
 
   useEffect(() => {
     const resumed = takeResumeFlag(RESUME_FLAG);
@@ -50,6 +56,7 @@ export default function ConnectAgentButton() {
             resumed={opened.resumed}
             onClose={() => setOpened(null)}
             returnFocusTo={() => button.current}
+            signInResource={signInResource}
           />,
           document.body,
         )}

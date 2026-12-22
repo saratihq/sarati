@@ -6,7 +6,7 @@ import { type DataSource, IsNull } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { shownOnceRefusal } from '../common/idempotency.interceptor';
-import { GRANTABLE_SCOPES, NON_GRANTABLE_SCOPE, isApiScope } from '../auth/scopes';
+import { grantableScopesOf } from '../auth/scopes';
 import { newId, now } from '../database/ids';
 import { isUniqueViolationOf } from '../database/pg-errors';
 import { ApiKeyEntity } from '../database/entities/api-key.entity';
@@ -54,26 +54,7 @@ export class ApiKeysService {
     idempotencyKey: string | null = null,
   ): Promise<IssuedKey> {
     // A stored `null` means full authority; only legacy rows carry it and no new key may.
-    const requested = scopes && scopes.length > 0 ? [...new Set(scopes)] : null;
-    if (!requested) {
-      throw new DomainError(
-        `Choose what this key may do — an API key must name its scopes. Valid scopes: ${GRANTABLE_SCOPES.join(', ')}.`,
-        400,
-      );
-    }
-    const unknown = requested.filter((s) => !isApiScope(s));
-    if (unknown.length > 0) {
-      throw new DomainError(
-        `Unknown scope(s): ${unknown.join(', ')}. Valid scopes: ${GRANTABLE_SCOPES.join(', ')}.`,
-        400,
-      );
-    }
-    if (requested.includes(NON_GRANTABLE_SCOPE)) {
-      throw new DomainError(
-        `The "${NON_GRANTABLE_SCOPE}" scope cannot be granted to an API key — a key that issues keys can issue an unscoped one. Manage keys from a signed-in session.`,
-        400,
-      );
-    }
+    const requested = grantableScopesOf(scopes, 'API key');
 
     const personal = await this.orgs.personalOrgOf(this.dataSource.manager, userId);
     if (!personal) {

@@ -32,6 +32,7 @@ export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'oidc_login_states', column: 'user_id', held: byUser('oidc_login_states') },
   { table: 'oauth_states', column: 'user_id', held: byUser('oauth_states') },
   { table: 'api_keys', column: 'user_id', held: byUser('api_keys') },
+  { table: 'agent_grants', column: 'user_id', held: byUser('agent_grants') },
   { table: 'idempotency_keys', column: 'user_id', held: byUser('idempotency_keys') },
   { table: 'user_settings', column: 'user_id', held: byUser('user_settings') },
   { table: 'platform_secrets', column: 'user_id', held: byUser('platform_secrets') },
@@ -310,7 +311,8 @@ export async function markDeletion(sql: Sql, userId: string, openSignup: boolean
                            name = NULL, hashed_password = NULL, invite_token = NULL
                      WHERE c.user_id = $1 AND c.mailbox IS DISTINCT FROM canonical_email($3)),
           oidc AS (DELETE FROM oidc_login_states WHERE user_id = $1),
-          oauth AS (DELETE FROM oauth_states WHERE user_id = $1)
+          oauth AS (DELETE FROM oauth_states WHERE user_id = $1),
+          agents AS (DELETE FROM agent_grants WHERE user_id = $1)
      UPDATE users SET deleted_at = $4, name = $2, email_held_at_mark = ${ownAddressSql('users', '$5')},
             email_verified = false, email_vouched = false,
             hashed_password = NULL, password_checked_at = NULL, created_at = NULL, updated_at = now()

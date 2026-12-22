@@ -1,17 +1,18 @@
 import type { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NextFunction, Request, Response } from 'express';
-import { json } from 'express';
+import { json, urlencoded } from 'express';
 import { Logger } from 'nestjs-pino';
 
 import { genRequestId } from './common/request-id';
 import type { EnvConfig } from './config/env.config';
+import { OAUTH_PREFIX } from './mcp-auth/urls';
 import { INBOUND_PATHS, inboundBody } from './triggers/inbound-body';
 
 /**
  * Shared app wiring for main.ts and the e2e harness — identical middleware
  * order in tests and production:
- *   request-id → CORS → inbound body reader → JSON parser → routes.
+ *   request-id → CORS → inbound body reader → OAuth form parser → JSON parser → routes.
  */
 export function configureApp(app: INestApplication): EnvConfig {
   app.useLogger(app.get(Logger));
@@ -42,6 +43,10 @@ export function configureApp(app: INestApplication): EnvConfig {
 
   // Must precede json(), which then skips the request because its body is already read.
   app.use(INBOUND_PATHS, ...inboundBody(env.maxRequestBodyBytes));
+  app.use(
+    [`/${OAUTH_PREFIX}/token`, `/${OAUTH_PREFIX}/revoke`],
+    urlencoded({ extended: false, limit: '16kb' }),
+  );
   app.use(json({ limit: env.maxRequestBodyBytes }));
 
   app.enableShutdownHooks();

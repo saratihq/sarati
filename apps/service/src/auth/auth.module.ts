@@ -6,6 +6,7 @@ import { ApiKeysService } from '../api-keys/api-keys.service';
 import { ApiKeyVerifier } from '../api-keys/api-key.verifier';
 import type { EnvConfig } from '../config/env.config';
 import { MailModule } from '../mail/mail.module';
+import { AgentTokenVerifier } from '../mcp-auth/agent-token.verifier';
 import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
@@ -52,14 +53,19 @@ import { UserProvisioningService } from './user-provisioning.service';
     AuthSweeper,
     ApiKeysService,
     ApiKeyVerifier,
+    AgentTokenVerifier,
     UserProvisioningService,
     ScopeEnforcer,
     AuthGuard,
     // Tried in order; each owns a distinct token shape or issuer.
     {
       provide: TOKEN_VERIFIERS,
-      inject: [ApiKeyVerifier, LocalSessionVerifier],
-      useFactory: (apiKey: ApiKeyVerifier, local: LocalSessionVerifier) => [apiKey, local],
+      inject: [ApiKeyVerifier, AgentTokenVerifier, LocalSessionVerifier],
+      useFactory: (apiKey: ApiKeyVerifier, agent: AgentTokenVerifier, local: LocalSessionVerifier) => [
+        apiKey,
+        agent,
+        local,
+      ],
     },
   ],
   // ScopeEnforcer and SessionStore must stay exported — AuthGuard depends on them in every module that guards a controller.

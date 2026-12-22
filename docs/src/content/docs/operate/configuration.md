@@ -45,8 +45,9 @@ below.
 # The one address everything is reached through — change it when you put Sarati behind a domain.
 SARATI_URL=https://sarati.example.com
 
-# Where third parties send webhooks. It follows SARATI_URL; set it only when inbound traffic
-# arrives somewhere else, such as a tunnel in front of a laptop instance.
+# Where third parties send webhooks, and where agents sign in to /mcp. It follows SARATI_URL; set
+# it only when inbound traffic arrives somewhere else, such as a tunnel in front of a laptop
+# instance. Agent sign-in needs it https, or plain http on this machine.
 PUBLIC_BASE_URL=https://your-tunnel.example.com
 
 # trace | debug | info | warn | error. Empty → info.

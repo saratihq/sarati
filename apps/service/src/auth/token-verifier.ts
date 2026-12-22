@@ -2,8 +2,10 @@
 export interface VerifiedIdentity {
   /** A pre-resolved local user id (e.g. an API key already identifies its owner). */
   userId?: string;
-  /** Set only by the API-key verifier — its presence marks the caller as a key, not a session. */
+  /** Set by the API-key and agent-token verifiers — its presence marks the caller as a key, not a session. */
   apiKey?: { scopes: string[] | null; orgId: string };
+  /** Set only for an agent's access token: the one resource it may be spent at (RFC 8707), refused everywhere else. */
+  audience?: string;
   /** The session row an access token names; the guard accepts it only while that row is live. */
   sessionId?: string;
   /** When this token's holder last signed in or re-verified, as the token itself says. */

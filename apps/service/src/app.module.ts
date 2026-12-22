@@ -37,6 +37,7 @@ import { ConnectionsModule } from './connections/connections.module';
 import { ComposeModule } from './compose/compose.module';
 import { SubWorkflowModule } from './sub-workflow/sub-workflow.module';
 import { McpModule } from './mcp/mcp.module';
+import { McpAuthModule } from './mcp-auth/mcp-auth.module';
 import { PlatformModule } from './platform/platform.module';
 import { rateLimitKey } from './common/rate-limit-key';
 
@@ -111,6 +112,8 @@ import { rateLimitKey } from './common/rate-limit-key';
     SubWorkflowModule,
     // The Platform MCP surface (`/mcp`).
     McpModule,
+    // Agent sign-in: the OAuth authorization server for `/mcp`.
+    McpAuthModule,
     // The two optional platform API keys, set from Settings rather than the environment.
     PlatformModule,
     // Deleting an account: its mark, and the finish that runs in process.

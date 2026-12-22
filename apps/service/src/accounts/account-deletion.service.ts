@@ -520,6 +520,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       await rawQuery(
         tx,
         `WITH keys AS (DELETE FROM api_keys WHERE user_id = $1),
+              agents AS (DELETE FROM agent_grants WHERE user_id = $1),
               idem AS (DELETE FROM idempotency_keys WHERE user_id = $1),
               settings AS (DELETE FROM user_settings WHERE user_id = $1),
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
@@ -556,6 +557,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       tx,
       `WITH secrets AS (DELETE FROM platform_secrets WHERE org_id = $1),
             keys AS (DELETE FROM api_keys WHERE org_id = $1),
+            agents AS (DELETE FROM agent_grants WHERE org_id = $1),
             invites AS (DELETE FROM org_invites WHERE org_id = $1),
             events AS (DELETE FROM domain_events WHERE org_id = $1)
        SELECT 1`,

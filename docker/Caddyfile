@@ -57,6 +57,13 @@
 		}
 	}
 
+	# Where an agent discovers how to sign in to /mcp.
+	handle /.well-known/oauth-* {
+		reverse_proxy service:8001 {
+			header_up X-Forwarded-For {client_ip}
+		}
+	}
+
 	# The agent-facing MCP endpoint — streams, so no buffering.
 	handle /mcp* {
 		reverse_proxy service:8001 {

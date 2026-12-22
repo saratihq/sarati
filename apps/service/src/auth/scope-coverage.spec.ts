@@ -26,6 +26,11 @@ const PUBLIC_CONTROLLERS = [
   // needs a live single-use state bound to the tab that started it.
   'auth/sign-in/sign-in.controller.ts',
   'health/health.controller.ts',
+  // Discovery documents, public by RFC 8414 and RFC 9728; they name addresses and nothing else.
+  'mcp-auth/oauth-metadata.controller.ts',
+  // The authorization server's own endpoints are how an agent GETS a token: rate-limited, every code
+  // single-use, PKCE-bound and five minutes long, every refresh token rotated with reuse ending the agent.
+  'mcp-auth/oauth.controller.ts',
   // An invitee has no account yet on a self-hosted instance, so reading which org they were
   // invited to cannot require one; the token is the capability.
   'orgs/invite-preview.controller.ts',
@@ -40,6 +45,9 @@ const CAPABILITY_ROUTES = [
   '/api/chat/:workflowId/:env/events',
   '/api/hooks/:workflowId/:env',
   '/api/hooks/catch/:catchId',
+  '/api/oauth/requests/:handle',
+  '/api/oauth/requests/:handle/approve',
+  '/api/oauth/requests/:handle/deny',
   '/api/orgs/invites/:token',
   '/api/orgs/invites/:token/accept',
 ];

@@ -20,6 +20,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
+  agentSignInResource: vi.fn(),
 }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const { push } = vi.hoisted(() => ({ push: vi.fn() }));
@@ -30,6 +31,7 @@ const createApiKey = vi.mocked(api.createApiKey);
 const revokeApiKey = vi.mocked(api.revokeApiKey);
 const listCallable = vi.mocked(api.listCallableWorkflows);
 const reverifyPassword = vi.mocked(api.reverifyPassword);
+const agentSignInResource = vi.mocked(api.agentSignInResource);
 
 const KEY = "ork_Zq81secretvalue_d9";
 const ISSUED: api.IssuedApiKey = { id: "k-new", name: "Build agent · Dec 20, 14:32:05", key: KEY, prefix: "ork_Zq81", created_at: null };
@@ -90,6 +92,7 @@ beforeEach(() => {
   createApiKey.mockResolvedValue(ISSUED);
   revokeApiKey.mockResolvedValue(undefined);
   listCallable.mockResolvedValue({ workflows: [callable("greet_person"), callable("digest", true), callable("digest", true)] });
+  agentSignInResource.mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -803,5 +806,78 @@ describe("Connect an agent: with a key you already have", () => {
     await user.click(within(dialog).getByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(createApiKey).not.toHaveBeenCalled();
+  });
+});
+
+describe("Connect an agent: letting the agent sign in", () => {
+  const RESOURCE = "https://sarati.example/mcp";
+
+  async function openSigningIn(user: UserEvent) {
+    agentSignInResource.mockResolvedValue(RESOURCE);
+    render(<ConnectAgentButton />);
+    await waitFor(() => expect(agentSignInResource).toHaveBeenCalled());
+    await act(async () => {});
+    await user.click(screen.getByRole("button", { name: "Connect an agent" }));
+    return connect();
+  }
+
+  it("opens on the one line that adds Sarati, with no key, and makes none", async () => {
+    const user = setup();
+    const dialog = await openSigningIn(user);
+
+    expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+    expect(command()).not.toHaveTextContent("ork_");
+    expect(within(dialog).getByText(/opens Sarati in your browser\. Choose what it may do and in which workspace, then approve\./)).toBeInTheDocument();
+    await user.click(commandCopy());
+    expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
+
+    await user.click(within(dialog).getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("dialog", { name: "Connect an agent" })).not.toBeInTheDocument();
+    expect(createApiKey).not.toHaveBeenCalled();
+    expect(guard()).not.toBeInTheDocument();
+  });
+
+  it("gives Cursor and other clients only the address", async () => {
+    const user = setup();
+    const dialog = await openSigningIn(user);
+
+    await user.click(within(dialog).getByRole("tab", { name: "Cursor" }));
+    expect(JSON.parse(command().textContent ?? "")).toEqual({ mcpServers: { sarati: { url: RESOURCE } } });
+    await user.click(within(dialog).getByRole("tab", { name: "Other clients" }));
+    expect(command()).toHaveTextContent(RESOURCE);
+    expect(within(dialog).getByText("Add it as a remote MCP server in a client that signs in.")).toBeInTheDocument();
+  });
+
+  it("keeps the key as the other way, moving focus to the way back each time", async () => {
+    const user = setup();
+    const dialog = await openSigningIn(user);
+
+    await user.click(within(dialog).getByRole("button", { name: "Use an API key" }));
+    expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Let the agent sign in" })).toHaveFocus();
+
+    await user.click(within(dialog).getByRole("button", { name: "Let the agent sign in" }));
+    expect(within(dialog).getByRole("button", { name: "Use an API key" })).toHaveFocus();
+    expect(within(dialog).queryByRole("button", { name: "Create key" })).not.toBeInTheDocument();
+  });
+
+  it("offers no sign-in where this Sarati has it off", async () => {
+    const user = setup();
+    const dialog = await open(user);
+
+    expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Let the agent sign in" })).not.toBeInTheDocument();
+  });
+
+  it("comes back from confirming it's you to the key it was making", async () => {
+    agentSignInResource.mockResolvedValue(RESOURCE);
+    keepChoice("invoke");
+    window.history.replaceState(null, "", "/?connect-agent=1");
+    setup();
+    render(<ConnectAgentButton />);
+
+    const dialog = await screen.findByRole("dialog", { name: "Connect an agent" });
+    expect(within(dialog).getByRole("button", { name: "Create key" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
   });
 });
