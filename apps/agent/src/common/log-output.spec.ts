@@ -75,6 +75,7 @@ describe('LogOutputModule, as a stop ends', () => {
   });
 
   it('ends without the queued lines when nobody reads the log, as a direct write would hang', async () => {
+    jest.spyOn(fsPromises, 'stat').mockResolvedValue(fs.statSync('.'));
     logOutput.write('being written\n');
     logOutput.write('queued\n');
 
