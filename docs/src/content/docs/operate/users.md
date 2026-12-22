@@ -184,6 +184,9 @@ proves they own their address:
 - **Google and GitHub,** each once [configured](/operate/configuration/#sign-in-with-google-and-github),
   with an address Google or GitHub confirms.
 
+**From v0.2.43 on**, where Google or GitHub is one of them, the sign-up screen starts with their
+buttons. Where email is one too, **Continue with email** opens its form under them.
+
 Single sign-on is never governed by it: who your identity provider signs in is
 [its own setting](#single-sign-on). Each new account gets its personal workspace and joins no
 organization. An invite still works the same way, but for one thing: while the instance sends no
