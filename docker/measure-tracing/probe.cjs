@@ -14,9 +14,8 @@ process.on('SIGWINCH', async () => {
   gc();
   gc();
   const { heapUsed, external } = process.memoryUsage();
-  const options = process.env.NODE_OPTIONS ?? '';
   const entries = await tracing?.delivered();
-  console.log(`MEASURED ${JSON.stringify({ ...areas, used: heapUsed + external, options, ...entries })}`);
+  console.log(`MEASURED ${JSON.stringify({ ...areas, used: heapUsed + external, ...entries })}`);
 });
 
 if (process.env.M_STEP_CALLS) {

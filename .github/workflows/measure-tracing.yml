@@ -20,10 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: one, forms: 'off,slim,offcap,slimcap', rounds: 3, memory: '' }
-          - { part: two, forms: 'slimcap,offcap,slim,off', rounds: 3, memory: '' }
+          - { part: one, forms: 'off,slim,few', rounds: 3, memory: '' }
+          - { part: two, forms: 'few,slim,off', rounds: 3, memory: '' }
           # Node makes its area for new objects smaller by itself on a machine with 2 GB or less.
-          - { part: small, forms: 'off,slim', rounds: 6, memory: 2g }
+          - { part: small, forms: 'off,slim,few', rounds: 6, memory: 2g }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -41,6 +41,7 @@ jobs:
           OUT: ${{ runner.temp }}/${{ matrix.part }}.jsonl
           MACHINE: ${{ matrix.part }}
           MEMORY: ${{ matrix.memory }}
+          RECEIVER_MS: 400
       - uses: actions/upload-artifact@v4
         if: always()
         with:

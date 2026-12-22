@@ -1,4 +1,4 @@
-const { SpanKind, context, trace } = require('@opentelemetry/api');
+const { SpanKind, SpanStatusCode, context, trace } = require('@opentelemetry/api');
 const { AsyncLocalStorageContextManager } = require('@opentelemetry/context-async-hooks');
 const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-proto');
 const { registerInstrumentations } = require('@opentelemetry/instrumentation');
@@ -6,6 +6,11 @@ const { HttpInstrumentation } = require('@opentelemetry/instrumentation-http');
 const { PgInstrumentation } = require('@opentelemetry/instrumentation-pg');
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
+
+/** With fewer entries: none for these requests, and a fast query only counts on the request or step it belongs to. */
+const FEW = process.env.M_FEW === '1';
+const QUIET = new Set(['/api/health', '/api/ready', '/api/internal/platform-keys/anthropic']);
+const SLOW_MS = 5;
 
 const counts = { handed: 0, sent: 0, failed: 0 };
 
@@ -21,6 +26,8 @@ const SENT = {
   'db.query.text': withoutValues,
   'db.response.status_code': (v) => v,
   'error.type': (v) => v,
+  'sarati.queries.count': (v) => v,
+  'sarati.queries.ms': (v) => v,
 };
 
 /** Built from what is sent, since the packages' own names carry the database's name. */
@@ -57,6 +64,20 @@ function filtered(span) {
   };
 }
 
+const parents = new WeakMap();
+
+/** Adds a query to the request or step above it; answers whether that is all that is kept of it. */
+function summed(span) {
+  if (span.attributes['db.system.name'] === undefined) return false;
+  const above = parents.get(span);
+  const ms = span.duration[0] * 1000 + span.duration[1] / 1e6;
+  if (above?.attributes) {
+    above.setAttribute('sarati.queries.count', (above.attributes['sarati.queries.count'] ?? 0) + 1);
+    above.setAttribute('sarati.queries.ms', (above.attributes['sarati.queries.ms'] ?? 0) + ms);
+  }
+  return ms < SLOW_MS && span.status.code !== SpanStatusCode.ERROR;
+}
+
 const sender = new OTLPTraceExporter({ url: process.env.M_RECEIVER, timeoutMillis: 10_000 });
 const batch = new BatchSpanProcessor({
   exporter: {
@@ -78,8 +99,11 @@ const provider = new TracerProvider({
   resource: resourceFromAttributes({ 'service.name': process.env.M_NAME }),
   spanProcessors: [
     {
-      onStart: () => undefined,
+      onStart: (span, above) => {
+        if (FEW) parents.set(span, trace.getSpan(above));
+      },
       onEnd: (span) => {
+        if (FEW && summed(span)) return;
         counts.handed += 1;
         batch.onEnd(filtered(span));
       },
@@ -96,6 +120,7 @@ registerInstrumentations({
   instrumentations: [
     new HttpInstrumentation({
       disableOutgoingRequestInstrumentation: true,
+      ignoreIncomingRequestHook: (request) => FEW && QUIET.has(request.url.split('?')[0]),
       applyCustomAttributesOnSpan: (span, request) => {
         if (typeof request.route?.path === 'string') span.setAttribute('http.route', request.route.path);
       },

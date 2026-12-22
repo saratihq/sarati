@@ -1,4 +1,4 @@
-// usage: node measure.cjs <form,form,…> <rounds>. Forms: off, slim (tracing on), each with "cap" behind it for Node's area for new objects capped at 4 MB.
+// usage: node measure.cjs <form,form,…> <rounds>. Forms: off, slim (tracing on), few (slim with fewer entries). The receiver answers after $RECEIVER_MS.
 // Runs the built images on this machine's network and appends one JSON line per process and slot to $OUT.
 const { execFileSync } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
@@ -11,6 +11,7 @@ const rounds = Number(process.argv[3]);
 const { OUT, MEMORY } = process.env;
 const SETTLE = Number(process.env.SETTLE_MS ?? 30_000);
 const REST = Number(process.env.REST_MS ?? 60_000);
+const RECEIVER_MS = Number(process.env.RECEIVER_MS ?? 0);
 const REQUESTS = 1000;
 const RUNS = 100;
 
@@ -23,7 +24,7 @@ const STEP_TARGET = 8163;
 const MARK = `mark${randomBytes(6).toString('hex')}`;
 const VISITORS = '198.51.';
 let secrets = [];
-const receiver = { bodies: 0, bytes: 0, leaks: new Set(), route: false, sql: false };
+const receiver = { bodies: 0, bytes: 0, leaks: new Set(), route: false, sql: false, sums: false };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mb = (bytes) => Math.round((bytes / 1024 / 1024) * 10) / 10;
@@ -205,15 +206,9 @@ async function inside(name) {
 }
 
 async function slot(round, form) {
-  const capped = form.endsWith('cap');
-  const traced = form.startsWith('slim');
-  const command = [
-    ...(capped ? ['env', 'NODE_OPTIONS=--max-semi-space-size=4'] : []),
-    'node',
-    '-r',
-    '/measure/probe.cjs',
-    'dist/main.js',
-  ];
+  const traced = form !== 'off';
+  const few = form === 'few';
+  const command = ['node', '-r', '/measure/probe.cjs', 'dist/main.js'];
   const password = randomBytes(12).toString('hex');
   const shared = {
     SECRET_KEY: randomBytes(36).toString('base64url'),
@@ -221,8 +216,9 @@ async function slot(round, form) {
     CORS_ORIGINS: SERVICE,
     TRUST_PROXY_HOPS: '1',
     ...(traced ? { M_RECEIVER: `http://127.0.0.1:${RECEIVER}/v1/traces` } : {}),
+    ...(few ? { M_FEW: '1' } : {}),
   };
-  Object.assign(receiver, { bodies: 0, bytes: 0, route: false, sql: false });
+  Object.assign(receiver, { bodies: 0, bytes: 0, route: false, sql: false, sums: false });
   secrets = [MARK, VISITORS];
 
   run('db', 'postgres:16-alpine', {
@@ -305,9 +301,7 @@ async function slot(round, form) {
       ['agent', { requestsMs: agentMs }],
     ]) {
       const rest = held(pids[name]);
-      const { newArea, oldArea, used, options, sent = 0, failed = 0, lost = 0 } = await inside(name);
-      if (options.includes('--max-semi-space-size=4') !== capped)
-        throw new Error(`${name} started with "${options}" as ${form}`);
+      const { newArea, oldArea, used, sent = 0, failed = 0, lost = 0 } = await inside(name);
       if (failed || traced !== sent > 0)
         throw new Error(`${name} sent ${sent} entries and failed to send ${failed} as ${form}`);
       const line = {
@@ -337,8 +331,8 @@ async function slot(round, form) {
   }
   if (receiver.leaks.size)
     throw new Error(`a trace held what it must never hold: ${[...receiver.leaks].join(', ')}`);
-  if (traced && !(receiver.route && receiver.sql))
-    throw new Error('the search of the traces found no route or no SQL, so it proves nothing');
+  if (traced && !(receiver.route && (few ? receiver.sums : receiver.sql)))
+    throw new Error('the search of the traces found no route or no queries, so it proves nothing');
   if (traced)
     console.log(
       `searched ${receiver.bodies} deliveries, ${mb(receiver.bytes)} MB: nothing in them that must not be`,
@@ -358,7 +352,8 @@ function receive(req, res) {
         receiver.leaks.add(['a marked value', "a visitor's address", 'a session', "a workflow's id"][i]);
     receiver.route ||= body.includes('/api/workflows/:');
     receiver.sql ||= body.includes('SELECT ');
-    res.writeHead(200, { 'content-type': 'application/x-protobuf' }).end();
+    receiver.sums ||= body.includes('sarati.queries.count');
+    setTimeout(() => res.writeHead(200, { 'content-type': 'application/x-protobuf' }).end(), RECEIVER_MS);
   });
 }
 
