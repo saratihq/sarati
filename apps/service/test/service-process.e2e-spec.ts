@@ -1,63 +1,68 @@
 import { createServer as createHttpServer } from 'node:http';
-import { createServer, type AddressInfo, type Server, type Socket } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { dirname } from 'node:path';
 
-import { freePort, startService, THIS_SERVICE } from './support/service-process';
-import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+import { Client } from 'pg';
 
-/** Boots a service handed first the port `taken` listens on, and checks it came up on a port of its own. */
-async function bootsPast(taken: Server): Promise<void> {
-  await new Promise<void>((r) => taken.listen(0, '127.0.0.1', r));
-  const busy = (taken.address() as AddressInfo).port;
-  const ports = [busy];
-  const service = await startService(
-    { service: THIS_SERVICE, databaseUrl: await createE2eDatabase(ADMIN_URL) },
-    () => (ports.length ? Promise.resolve(ports.shift()!) : freePort()),
-  );
-  try {
-    await service.answered;
-    const port = Number(new URL(service.base).port);
-    expect(port).not.toBe(busy);
-    expect((await fetch(`${service.base}/api/health`)).ok).toBe(true);
-    expect(await service.listeningPorts()).toContain(port);
-  } finally {
-    await service.crash();
-  }
-}
+import { holdPort, startService, THIS_SERVICE } from './support/service-process';
+import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** The harness that boots a service in a process of its own. */
 describe('a spawned service (e2e)', () => {
-  it('boots on another port when a process that never answers took the one it was given', async () => {
-    const held: Socket[] = [];
-    const taken = createServer((socket) => held.push(socket));
+  it('has no address while it boots, however long that takes, then the one it listens on, from its first start', async () => {
+    const databaseUrl = await createE2eDatabase(ADMIN_URL);
+    const holder = new Client({ connectionString: databaseUrl });
+    await holder.connect();
+    await holder.query('BEGIN');
+    await holder.query('LOCK TABLE runtime_runs IN ACCESS EXCLUSIVE MODE');
+    const service = startService({ service: THIS_SERVICE, databaseUrl });
     try {
-      await bootsPast(taken);
+      await waitsOnALock(holder, 'runtime_runs');
+      expect(() => service.base).toThrow('no address before it answers');
+      expect(await service.listeningPorts()).toEqual([]);
+      const { pid } = service;
+      await holder.query('ROLLBACK');
+      await service.answered;
+      expect((await fetch(`${service.base}/api/health`)).ok).toBe(true);
+      expect(await service.listeningPorts()).toEqual([Number(new URL(service.base).port)]);
+      expect(service.pid).toBe(pid);
     } finally {
-      held.forEach((socket) => socket.destroy());
-      await new Promise((r) => taken.close(r));
+      await service.crash();
+      await holder.end();
     }
   }, 120_000);
 
-  it('boots on another port when a process that answers its health check took the one it was given', async () => {
-    let asked = 0;
-    const taken = createHttpServer((_req, res) => {
-      asked++;
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{"status":"ok"}');
-    });
-    try {
-      await bootsPast(taken);
-      expect(asked).toBeGreaterThan(0);
-    } finally {
-      taken.closeAllConnections();
-      await new Promise((r) => taken.close(r));
-    }
-  }, 120_000);
+  it('a port held for a server to come is given to no other, and is that server’s from then until it closes', async () => {
+    const held = await holdPort();
+    const listensOn = (port: number): Promise<string> =>
+      new Promise((resolve) => {
+        const other = createServer();
+        other.once('error', (err: NodeJS.ErrnoException) => resolve(err.code!));
+        other.listen(port, '127.0.0.1', () => other.close(() => resolve('listened')));
+      });
+    expect(await listensOn(held.port)).toBe('EADDRINUSE');
 
-  it('fails a boot that answers as soon as it cannot run lsof, naming it, and stops the service', async () => {
+    const server = createHttpServer((_req, res) => res.end('mine'));
+    try {
+      const handed = held.handTo(server);
+      // At once: a port let go first would be free for a moment.
+      expect(server.listening).toBe(true);
+      await handed;
+      expect((server.address() as AddressInfo).port).toBe(held.port);
+      expect(await (await fetch(`http://127.0.0.1:${held.port}/`)).text()).toBe('mine');
+      expect(await listensOn(held.port)).toBe('EADDRINUSE');
+    } finally {
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+    }
+    expect(await listensOn(held.port)).toBe('listened');
+  });
+
+  it('fails a boot as soon as it cannot run lsof, naming it, and stops the service', async () => {
     const databaseUrl = await createE2eDatabase(ADMIN_URL);
     const path = process.env.PATH!;
     process.env.PATH = dirname(process.execPath);
-    const service = await startService({ service: THIS_SERVICE, databaseUrl, env: { PATH: path } });
+    const service = startService({ service: THIS_SERVICE, databaseUrl, env: { PATH: path } });
     try {
       await expect(service.answered).rejects.toThrow(/lsof/);
       expect(() => process.kill(service.pid, 0)).toThrow('ESRCH');
@@ -67,3 +72,15 @@ describe('a spawned service (e2e)', () => {
     }
   }, 120_000);
 });
+
+/** Resolves once somebody waits for a lock on `table`; pg_locks is live even inside the transaction that holds it. */
+async function waitsOnALock(db: Client, table: string): Promise<void> {
+  for (let i = 0; i < 600; i++) {
+    const { rows } = await db.query(`SELECT 1 FROM pg_locks WHERE NOT granted AND relation = $1::regclass`, [
+      table,
+    ]);
+    if (rows.length > 0) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  throw new Error('nothing ever waited on the lock');
+}

@@ -165,7 +165,7 @@ describe('the recovery guard (e2e)', () => {
     try {
       await holder.query('BEGIN');
       await holder.query(lock.statement);
-      const started = await startService({ service: THIS_SERVICE, databaseUrl });
+      const started = startService({ service: THIS_SERVICE, databaseUrl });
       service = started;
       await held(started);
       await holder.query('ROLLBACK');
@@ -638,7 +638,7 @@ describe('the recovery guard (e2e)', () => {
       await holder.query(`UPDATE runtime_runs SET status = 'cancelled', finished_at = now() WHERE id = $1`, [
         scoped,
       ]);
-      const started = await startService({ service: THIS_SERVICE, databaseUrl });
+      const started = startService({ service: THIS_SERVICE, databaseUrl });
       service = started;
       // The cancel commits while the guard waits on the run's row to end it.
       await eventually(
