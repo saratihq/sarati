@@ -263,6 +263,36 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     expect(await since()).toEqual(at);
   });
 
+  it('a replaced cookie sent every 29 s ends the session once ten minutes have gone by since the renewal, however lately it was sent; a browser back after hours that renews and then loses its answers has those ten minutes too', async () => {
+    const goesBy = (jar: Jar, seconds: number): Promise<unknown> =>
+      db.query(
+        `UPDATE auth_sessions SET rotated_at = rotated_at - make_interval(secs => $2),
+                last_seen_at = last_seen_at - make_interval(secs => $2) WHERE id = $1`,
+        [sessionIdOf(jar), seconds],
+      );
+    const asksUntilRefused = async (jar: Jar, current: string): Promise<number> => {
+      for (let asked = 0; asked < 40; asked += 1) {
+        await goesBy(jar, 29);
+        const res = await refresh(jar);
+        if (res.status === 401) return asked;
+        expect(refreshCookieOf(res)?.value).toBe(current);
+      }
+      return Infinity;
+    };
+    const jar = await signIn(await person('ten-minutes'));
+    const current = refreshCookieOf(await refresh(jar).expect(200))!.value;
+    await goesBy(jar, 8 * 3600);
+    const next = refreshCookieOf(await refresh(jar, current).expect(200))!.value;
+
+    // The twentieth, 580 s on, starts the 30 s for the last time.
+    expect(await asksUntilRefused({ ...jar, cookie: current }, next)).toBe(21);
+    const { rows } = await db.query(`SELECT revoked_reason FROM auth_sessions WHERE id = $1`, [
+      sessionIdOf(jar),
+    ]);
+    expect(rows).toEqual([{ revoked_reason: 'refresh_reuse' }]);
+    await refresh(jar, next).expect(401);
+  });
+
   describe.each<[string, (jar: Jar, who: Account) => request.Test]>([
     [
       'signs out of every other device',
