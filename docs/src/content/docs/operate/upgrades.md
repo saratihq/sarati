@@ -70,10 +70,10 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they
-do here: each resumes a run this version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
-it was running when you went back runs again there, and coming back to this version picks it up
-where it was.
+**To v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**,
+runs carry on as they do here: each resumes a run this version started, on the same engine. Its
+approvals stay listed and answerable there, a **Wait** step wakes there, a step it was running when
+you went back runs again there, and coming back to this version picks it up where it was.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -163,6 +163,10 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.34** undoes what [v0.2.35 changed](#v0235). An agent that signed in is refused
+at `/mcp` with `401` there, and needs an [API key](/agents/api-keys/) to connect. Its approval stays,
+unread, and counts again when you come back within 30 days of its last use.
 
 **Going back to v0.2.32** undoes what [v0.2.33 changed](#v0233). `SARATI_CLIENT_IP_HEADER` is
 ignored there, whatever it holds, so one container behind a platform's edge counts every visitor as
@@ -317,6 +321,31 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.35
+
+**Five containers: re-run the installer.** `docker/Caddyfile` changed, and only the installer
+refreshes it, so `docker compose pull` alone is not enough this time. Behind the old file an agent
+can't find where to sign in, while one with an API key connects as before. One container gets the
+change with the new image.
+
+#### An agent can sign in, with no key to copy
+
+An agent that supports MCP authorization now needs only your instance's address. It opens a Sarati
+page in your browser, where you choose what it may do and approve it:
+[Sign in from the agent](/agents/mcp/#sign-in-from-the-agent).
+
+- **It turns on by itself** where [`PUBLIC_BASE_URL`](/operate/configuration/), which follows
+  `SARATI_URL` unless you set it, is `https`, or plain `http` on the machine itself, as on a default
+  install. Anywhere else the service logs `Agent sign-in is off:` and why as it starts, and agents
+  connect with a key.
+- **The upgrade connects no agent.** Each person approves their own, signed in, and it acts as them
+  at `/mcp` alone, in their personal workspace.
+- **API keys work as before,** and **Connect an agent** can still make one.
+- **An agent left unused for 30 days is disconnected** and has to be approved again. End one sooner
+  under **Settings → Keys → Connected agents**.
+- **The first start adds four tables,** `agent_oauth_clients`, `agent_oauth_requests`,
+  `agent_grants` and `agent_tokens`, and changes none you already have.
 
 ### v0.2.33
 
