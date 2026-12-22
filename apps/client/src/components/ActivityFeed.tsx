@@ -23,7 +23,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
-import { branchHasNothingNew } from "@/lib/branchChanges";
+import { branchHasNothingNew, newestVersion } from "@/lib/branchChanges";
 import { timeAgo } from "@/lib/format";
 import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
 import { warnSaved } from "@/lib/save-warnings";
@@ -81,13 +81,6 @@ function cardLinkProps(clickable: boolean, href: string, label: string, navigate
       if (e.key === "Enter" && e.target === e.currentTarget) navigate(href);
     },
   } as const;
-}
-
-// Newest version a branch owns: the inherited fork point counts only if it has no commits of its own.
-function newestVersion(versions: WorkflowVersionSummary[]): number | undefined {
-  const byNumber = (a: WorkflowVersionSummary, b: WorkflowVersionSummary) => b.version_number - a.version_number;
-  const native = versions.filter((v) => !v.is_fork_point).sort(byNumber);
-  return native[0]?.version_number ?? [...versions].sort(byNumber)[0]?.version_number;
 }
 
 function itemTime(iso: string | null | undefined): number {
@@ -226,8 +219,8 @@ function ReviewFeedCard({
     ])
       .then(([tv, sv]) => {
         if (cancelled) return;
-        const from = newestVersion(tv.versions);
-        const to = newestVersion(sv.versions);
+        const from = newestVersion(tv.versions)?.version_number;
+        const to = newestVersion(sv.versions)?.version_number;
         if (from === undefined || to === undefined) setDiffUnavailable(true);
         else setDiffVersions({ from, to });
         setResolved(true);
