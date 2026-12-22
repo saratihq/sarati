@@ -39,6 +39,20 @@ describe.each([":root", ".dark"] as const)("globals.css %s: the focus mark", (th
   });
 });
 
+// Each hue as words on its own tint; the blue's words there take its bright step.
+const WORDS_ON_TINT = [["success", "success-tint"], ["warning", "warning-tint"], ["danger", "danger-tint"], ["ai-bright", "ai-tint"], ["info", "info-tint"], ["violet", "violet-tint"]];
+
+describe.each([":root", ".dark"] as const)("globals.css %s: a hue's words on its own tint", (theme) => {
+  const tokens = tokensOf(theme);
+  const colour = (name: string) => rgbaOf(tokens[`--orchestr-${name}`]);
+  const seats = WORDS_ON_TINT.flatMap(([words, tint]) => SURFACES.map((surface) => [words, tint, surface] as const));
+
+  it.each(seats)("%s reads 4.5:1 or more on %s over %s, as WCAG 1.4.3 asks", (words, tint, surface) => {
+    const ground = over(colour(tint), colour(surface));
+    expect(contrast(colour(words), ground)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
 const ringedBy = () =>
   (/\n(:focus-visible(?:,\s*[^{},]+)*)\s*\{\s*outline: 2px solid var\(--orchestr-focus\);\s*outline-offset: 2px;\s*\}/.exec(css)?.[1] ?? "")
     .split(",")

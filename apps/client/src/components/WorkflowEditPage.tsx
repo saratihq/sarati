@@ -268,7 +268,7 @@ export default function WorkflowEditPage() {
               </span>
             )}
           </div>
-          <p className="text-[11px] m-0 leading-tight" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {branchProtected
               ? `${branch} is protected · start a branch and open a review to change it`
               : effectiveFromVersion

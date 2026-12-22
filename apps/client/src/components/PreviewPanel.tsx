@@ -235,7 +235,7 @@ export default function PreviewPanel({
       {bare && canEditIr && <ConnectCaptureBanner />}
       {!bare && (
         <>
-          <div className="flex items-center justify-between gap-3 mb-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-1.5">
             <div className="min-w-0">
               <h3
                 className="text-[17px] font-semibold m-0"
@@ -248,7 +248,7 @@ export default function PreviewPanel({
                     : "Review & refine"}
               </h3>
               <p
-                className="text-[12px] m-0 mt-1"
+                className="hidden sm:block text-[12px] m-0 mt-1"
                 style={{ color: "var(--orchestr-ink-muted)" }}
               >
                 {helper}
