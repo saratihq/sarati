@@ -61,7 +61,7 @@ export default function ChangedValue({
           {sign}
         </span>
       )}
-      <span style={{ textDecoration: side === "before" ? "line-through" : undefined }}>
+      <span style={{ textDecoration: side === "before" && !block ? "line-through" : undefined }}>
         {start > 0 && "…"}
         {parts(0, from, false)}
         {isPartly ? (

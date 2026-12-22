@@ -178,7 +178,7 @@ function testIsCurrent(result: ReviewTestSummary | null, detail: ReviewDetail | 
   );
 }
 
-/** A merge refused for conflicts, which the source takes and resolves first; it sits where that merge was asked for. */
+/** A merge refused for conflicts, which the source takes and resolves first; it takes the place of the button that asked. */
 interface UpdateOffer {
   source: string;
   target: string;
@@ -213,17 +213,21 @@ interface ReviewFeedCardProps {
 }
 
 function UpdateButton({
+  size,
   offer,
   busy,
   onUpdate,
 }: {
+  size: "xs" | "sm";
   offer: UpdateOffer;
   busy: boolean;
   onUpdate: (offer: UpdateOffer) => void;
 }) {
   return (
-    <Button size="xs" variant="secondary" disabled={busy} onClick={() => onUpdate(offer)}>
-      Update {offer.source} from {offer.target}
+    <Button size={size} variant="secondary" className="max-w-full" disabled={busy} onClick={() => onUpdate(offer)}>
+      <span className="truncate">
+        Update {offer.source} from {offer.target}
+      </span>
     </Button>
   );
 }
@@ -316,6 +320,7 @@ function ReviewFeedCard({
   const nothingToReview = actionable && detail?.up_to_date === true;
   // A protected merge needs an approval of the source's current version; an older one is stale.
   const approvalStale = status === "approved" && detail?.target_protected === true && detail.approval_current === false;
+  const canMerge = !nothingToReview && status === "approved" && !approvalStale;
   const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
   // Comments/approvals are rejected server-side once a review is merged/closed.
   const canCollaborate = actionable;
@@ -552,16 +557,7 @@ function ReviewFeedCard({
                   blocking={detail.merge_blocked_by_test}
                 />
               )}
-              {!nothingToReview && updateOffer && (
-                <div
-                  className="text-[11px] py-2 px-3 rounded-md flex items-center gap-3 flex-wrap"
-                  style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
-                >
-                  <span>{updateOffer.refusal}</span>
-                  <UpdateButton offer={updateOffer} busy={busy} onUpdate={onUpdate} />
-                </div>
-              )}
-              <div className="flex gap-2">
+              <div className="flex gap-2 flex-wrap">
                 {!nothingToReview && (
                   <>
                     <Button
@@ -580,10 +576,13 @@ function ReviewFeedCard({
                     >
                       Request changes
                     </Button>
-                    {status === "approved" && !approvalStale && (
+                    {canMerge && !updateOffer && (
                       <Button variant="secondary" size="sm" onClick={() => onMergeRequest(review)} disabled={busy}>
                         Merge
                       </Button>
+                    )}
+                    {canMerge && updateOffer && (
+                      <UpdateButton size="sm" offer={updateOffer} busy={busy} onUpdate={onUpdate} />
                     )}
                   </>
                 )}
@@ -591,6 +590,11 @@ function ReviewFeedCard({
                   Close
                 </Button>
               </div>
+              {canMerge && updateOffer && (
+                <p className="text-[11px]" style={{ color: "var(--orchestr-danger)" }}>
+                  {updateOffer.refusal}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -885,6 +889,7 @@ export default function ActivityFeed({
     setError(null);
     try {
       const recorded = await api.approveReview(workflowId, review.id, decision, comment, shownVersionId);
+      setUpdateOffer(null);
       if (decision === "rejected") toast.success("Changes requested");
       else if (recorded.review_status === "approved") toast.success("Review approved");
       else toast.info("Your approval is recorded", "The review still has changes requested.");
@@ -1392,7 +1397,7 @@ export default function ActivityFeed({
         >
           <span>{error}</span>
           {updateOffer?.reviewId === null && (
-            <UpdateButton offer={updateOffer} busy={busy} onUpdate={(offer) => void handleUpdateFrom(offer)} />
+            <UpdateButton size="xs" offer={updateOffer} busy={busy} onUpdate={(offer) => void handleUpdateFrom(offer)} />
           )}
         </div>
       )}

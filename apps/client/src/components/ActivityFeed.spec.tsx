@@ -765,6 +765,7 @@ describe("ActivityFeed protected merges", () => {
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Merge" }));
     const update = await screen.findByRole("button", { name: "Update lane from main" });
     expect(document.getElementById("feed-review-r1")).toContainElement(update);
+    expect(screen.queryByRole("button", { name: "Merge" })).not.toBeInTheDocument();
     await user.click(update);
 
     await vi.waitFor(() => expect(toast.dismiss).toHaveBeenCalledWith(7));
