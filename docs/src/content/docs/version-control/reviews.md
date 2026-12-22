@@ -82,7 +82,13 @@ An untested review says so — *"This review was never tested."*
 
 ## Approve
 
-Approve, or request changes.
+Approve, or request changes. Each reviewer's latest decision is the one that counts:
+
+- A request for changes holds until **the same person** approves. Nobody else's approval clears it, and
+  the card names who asked.
+- Request changes on your own review and the next approval clears it.
+- Someone who leaves the workspace takes their decisions with them. Their request for changes stops
+  holding the review, and their approval no longer carries it.
 
 **You cannot approve your own review while there is anyone else in the workspace.** Working alone,
 you can — otherwise a solo instance could never merge anything.
