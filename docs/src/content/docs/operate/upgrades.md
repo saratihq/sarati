@@ -166,7 +166,11 @@ duplicate if Composio sends it again.
 
 **Going back to v0.2.34** undoes what [v0.2.35 changed](#v0235). An agent that signed in is refused
 at `/mcp` with `401` there, and needs an [API key](/agents/api-keys/) to connect. Its approval stays,
-unread, and counts again when you come back within 30 days of its last use.
+unread, and counts again when you come back within 30 days of its last use. So an account you
+[hand over with `sarati-set-password`](/operate/users/#setting-a-password-from-the-server) there keeps
+the agents connected before that: once back, run the command on it again, which disconnects them.
+If the account has confirmed its address since, have its new holder revoke them instead, under
+**Settings → Keys → Connected agents**.
 
 **Going back to v0.2.32** undoes what [v0.2.33 changed](#v0233). `SARATI_CLIENT_IP_HEADER` is
 ignored there, whatever it holds, so one container behind a platform's edge counts every visitor as
