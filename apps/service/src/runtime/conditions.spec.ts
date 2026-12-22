@@ -25,7 +25,7 @@ describe('evaluateCondition', () => {
     expect(evaluateCondition({ left: '{{fetch.body.items}}', op: 'truthy' }, scope)).toBe(true);
   });
 
-  it('contains finds a long, repetitive text', () => {
+  it('contains looks for a long, repetitive text in time that grows with the texts, not with their product', () => {
     const half = 'a'.repeat(100_000);
     const started = performance.now();
     const found = evaluateCondition(
