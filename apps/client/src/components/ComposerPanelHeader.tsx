@@ -15,7 +15,7 @@ export default function ComposerPanelHeader({ onClose }: { onClose: () => void }
       </span>
       <span
         className="text-[9px] font-bold leading-none tracking-[0.06em] px-1.5 py-1 rounded"
-        style={{ background: "var(--orchestr-ai-tint)", color: "var(--orchestr-ai)" }}
+        style={{ background: "var(--orchestr-ai-tint)", color: "var(--orchestr-ai-bright)" }}
       >
         AI
       </span>

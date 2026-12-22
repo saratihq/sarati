@@ -19,7 +19,7 @@
  *    `faint` is decorative only.
  *  - Status hues are re-picked, not reused. #55c98a / #f5b453 are tuned for a
  *    near-black backdrop and wash out on white, so light uses darker ones whose
- *    words keep AA on their own tint (button.spec).
+ *    words keep AA on their own tint (globals.spec).
  *  - `action`/`accent` invert outright: a default button is white-on-dark in
  *    dark, and near-black-on-white in light.
  */
@@ -82,11 +82,11 @@
   --orchestr-accent-tint-strong: rgba(9, 9, 11, 0.11);
   --orchestr-success: #137236;
   --orchestr-success-tint: rgba(22, 163, 74, 0.12);
-  --orchestr-warning: #b45309;
+  --orchestr-warning: #a04808;
   --orchestr-warning-tint: rgba(180, 83, 9, 0.12);
   --orchestr-danger: #b21a1a;
   --orchestr-danger-tint: rgba(220, 38, 38, 0.1);
-  /* Blue — AI touchpoints, as text, icons and tint. */
+  /* Blue — AI touchpoints, as text, icons and tint; words on the tint take the bright step. */
   --orchestr-ai: #2563eb;
   --orchestr-ai-bright: #1d4ed8;
   --orchestr-ai-tint: rgba(37, 99, 235, 0.1);
@@ -191,7 +191,7 @@
   --orchestr-warning-tint: rgba(245, 180, 83, 0.1);
   --orchestr-danger: #ef7070;
   --orchestr-danger-tint: rgba(239, 112, 112, 0.1);
-  /* Blue — AI touchpoints, as text, icons and tint. */
+  /* Blue — AI touchpoints, as text, icons and tint; words on the tint take the bright step. */
   --orchestr-ai: #3b82f6;
   --orchestr-ai-bright: #60a5fa;
   --orchestr-ai-tint: rgba(59, 130, 246, 0.12);
