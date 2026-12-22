@@ -7,7 +7,7 @@ const { PgInstrumentation } = require('@opentelemetry/instrumentation-pg');
 const { resourceFromAttributes } = require('@opentelemetry/resources');
 const { BatchSpanProcessor, TracerProvider } = require('@opentelemetry/sdk-trace');
 
-const counts = { sent: 0, failed: 0 };
+const counts = { handed: 0, sent: 0, failed: 0 };
 
 /** SQL with every quoted text and number replaced. */
 const withoutValues = (sql) => sql.replace(/'(?:[^']|'')*'|(?<![\w$])\d+(?:\.\d+)?/g, '?');
@@ -79,7 +79,10 @@ const provider = new TracerProvider({
   spanProcessors: [
     {
       onStart: () => undefined,
-      onEnd: (span) => batch.onEnd(filtered(span)),
+      onEnd: (span) => {
+        counts.handed += 1;
+        batch.onEnd(filtered(span));
+      },
       shutdown: () => batch.shutdown(),
       forceFlush: () => batch.forceFlush(),
     },
@@ -111,4 +114,12 @@ const step = (body) =>
     }
   });
 
-module.exports = { counts, step };
+/** What became of the entries so far; the batch drops silently what comes on top of a full queue. */
+async function delivered() {
+  const { handed } = counts;
+  await batch.forceFlush();
+  const { sent, failed } = counts;
+  return { sent, failed, lost: Math.max(0, handed - sent - failed) };
+}
+
+module.exports = { delivered, step };

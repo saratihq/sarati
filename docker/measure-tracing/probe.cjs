@@ -7,7 +7,7 @@ const tracing = process.env.M_RECEIVER ? require('./tracing.cjs') : null;
 const area = (name) => v8.getHeapSpaceStatistics().find((s) => s.space_name === name).physical_space_size;
 
 // Not SIGUSR2: Nest takes that one for a stop.
-process.on('SIGWINCH', () => {
+process.on('SIGWINCH', async () => {
   const areas = { newArea: area('new_space'), oldArea: area('old_space') };
   v8.setFlagsFromString('--expose-gc');
   const gc = vm.runInNewContext('gc');
@@ -15,9 +15,8 @@ process.on('SIGWINCH', () => {
   gc();
   const { heapUsed, external } = process.memoryUsage();
   const options = process.env.NODE_OPTIONS ?? '';
-  console.log(
-    `MEASURED ${JSON.stringify({ ...areas, used: heapUsed + external, options, ...tracing?.counts })}`,
-  );
+  const entries = await tracing?.delivered();
+  console.log(`MEASURED ${JSON.stringify({ ...areas, used: heapUsed + external, options, ...entries })}`);
 });
 
 if (process.env.M_STEP_CALLS) {

@@ -305,11 +305,11 @@ async function slot(round, form) {
       ['agent', { requestsMs: agentMs }],
     ]) {
       const rest = held(pids[name]);
-      const { newArea, oldArea, used, options, sent = 0, failed = 0 } = await inside(name);
+      const { newArea, oldArea, used, options, sent = 0, failed = 0, lost = 0 } = await inside(name);
       if (options.includes('--max-semi-space-size=4') !== capped)
         throw new Error(`${name} started with "${options}" as ${form}`);
       if (failed || traced !== sent > 0)
-        throw new Error(`${name} sent ${sent} entries and lost ${failed} as ${form}`);
+        throw new Error(`${name} sent ${sent} entries and failed to send ${failed} as ${form}`);
       const line = {
         machine: process.env.MACHINE ?? 'here',
         memory: MEMORY || null,
@@ -326,6 +326,7 @@ async function slot(round, form) {
         newArea: mb(newArea),
         oldArea: mb(oldArea),
         sent,
+        lost,
         ...speed,
       };
       appendFileSync(OUT, `${JSON.stringify(line)}\n`);
