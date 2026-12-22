@@ -16,6 +16,7 @@ import { itemVarOf } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
+import { assertNoVarsRef } from './vars-ref';
 import {
   INTERNAL_ACTION_TYPE,
   PUBLIC_ACTION_TYPE,
@@ -112,7 +113,10 @@ function isSwitchNode(node: IRNode): boolean {
  *   pointing at it is a hard error; undefined skips the check.
  */
 export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: string): DagPlan {
-  for (const node of ir.nodes) assertStepKeyId(node.id);
+  for (const node of ir.nodes) {
+    assertStepKeyId(node.id);
+    assertNoVarsRef(node);
+  }
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
   const nameToId = new Map(ir.nodes.map((n) => [n.name, n.id]));
   const triggerIds = new Set(ir.nodes.filter(isTriggerNode).map((n) => n.id));

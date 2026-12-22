@@ -818,6 +818,28 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     await request(app.getHttpServer()).delete(`/api/workflows/${cwf}`).expect(200);
   });
 
+  it('a step that uses {{$vars…}} is refused at deploy, naming the step; other text in double braces saves as it is', async () => {
+    const doc = (text: string) => ({
+      version: '1',
+      name: 'vars',
+      description: '',
+      nodes: [node('trigger', 'orchestr:webhook'), node('post', 'text.concat', { texts: [text] })],
+      edges: [edge('e1', 'trigger', 'post')],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: { engine: 'orchestr' },
+    });
+    const deploy = (text: string) =>
+      request(app.getHttpServer())
+        .post('/api/deploy')
+        .send({ workflow_json: doc(text) });
+    const refused = await deploy('To {{ $vars.channel }}').expect(422);
+    expect(refused.body).toMatchObject({ code: 'needs_newer_version', node_id: 'post' });
+    expect(String(refused.body.detail)).toMatch(/uses \{\{\$vars\.channel\}\}, which needs a newer Sarati\./);
+
+    const saved = await deploy('{{$name}} and {{$varsity.team}}').expect(201);
+    await request(app.getHttpServer()).delete(`/api/workflows/${saved.body.workflow_id}`).expect(200);
+  });
+
   it('P1.3: an agent node with a malformed model (non-object) is rejected at commit (422)', async () => {
     // A lone connection-less agent is VALID (env-slot fallback) — it deploys.
     const base = {

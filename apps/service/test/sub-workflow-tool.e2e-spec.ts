@@ -511,6 +511,29 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     }
   });
 
+  it('(f) a sub-workflow whose version uses {{$vars…}} is an honest tool error, and nothing in it runs', async () => {
+    const saved = (
+      await db.query<{ id: string; doc: object }>(
+        `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1`,
+        [echoWfId],
+      )
+    ).rows[0]!;
+    const save = (doc: string) =>
+      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [saved.id, doc]);
+    const kept = JSON.stringify(saved.doc);
+    await save(kept.replaceAll('{{trigger.q}}', '{{$vars.q}}'));
+    try {
+      expect(toolStep(await runParent(echoWfId))?.output).toMatchObject({
+        error: {
+          message: expect.stringMatching(/can't run: .* uses \{\{\$vars\.q\}\}, which needs a newer/),
+        },
+      });
+    } finally {
+      await save(kept);
+    }
+    expect(toolStep(await runParent(echoWfId))?.output).toBe('SUB_RESULT:hello');
+  });
+
   it('(D1) a run that calls sub-workflows past the invocation budget errors cleanly (fan-out cap)', async () => {
     // max_steps (70) is above the budget, so the tree-wide budget — not depth — is the binding cap.
     strategy = alwaysCallTool;

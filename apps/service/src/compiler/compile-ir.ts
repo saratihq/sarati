@@ -47,6 +47,11 @@ export function isTriggerNode(
   return node.metadata?.trigger === true;
 }
 
+/** A Code step, whose text is run as it is written: no reference in it is filled. */
+export function isCodeNode(node: Pick<IRNode, 'node_type'>): boolean {
+  return node.node_type === ORCHESTR_CODE;
+}
+
 // The native canvas trigger kinds, spelled as literals rather than imported from
 // src/triggers, which the moat rules forbid. The trigger layer's constants carry the SAME values
 // and a compiler test guards that they stay in lockstep.
@@ -109,7 +114,7 @@ export function mapNode(node: IRNode, translate: (value: unknown) => unknown): R
       timeoutMs: Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_WAIT_TIMEOUT_MS,
     };
   }
-  if (node.node_type === ORCHESTR_CODE) return buildCodeNode(node);
+  if (isCodeNode(node)) return buildCodeNode(node);
   if (PUBLIC_ACTION_TYPE.test(node.node_type) || INTERNAL_ACTION_TYPE.test(node.node_type)) {
     // Parameters ARE the props; `connectionId` becomes the checkpoint-safe auth reference, and the
     // Policy fields are destructured OUT so they never leak to the provider.
