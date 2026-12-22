@@ -626,7 +626,7 @@ slot holds only once an owner assigns it there.
 ```
 
 The two Anthropic credentials are separate on purpose: the Settings key builds workflows, a
-connection runs them. See
+connection runs them. A step set to OpenAI, Gemini or Mistral names that provider instead. See
 [Connections](/build/connections/#the-ai-agent-step-needs-one-too).
 
 ## Test this branch refuses an environment
