@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as here from "@/api/client";
 import { renameEnvironment } from "@/api/environments";
 import { RENEWAL_WAIT_MS } from "@/api/session";
+import { webLocks } from "@/api/webLocks.testing";
 import { LOCAL_SESSION_COOKIE, localSessionId, readLocalSession } from "@/lib/localSession";
-import { announceSessionsChanged, onSessionsChanged } from "@/lib/sessionsChanged";
+import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 type Tab = typeof here;
 
@@ -73,24 +74,6 @@ function service(live: string) {
   return { state, held };
 }
 
-/** The browser's own lock, shared by every tab: one holder at a time, each waiter leaving once its signal says so. */
-function webLock() {
-  let last: Promise<unknown> = Promise.resolve();
-  const request = (_name: string, ...rest: unknown[]) => {
-    const work = rest.at(-1) as () => Promise<unknown>;
-    const signal = rest.length > 1 ? (rest[0] as { signal: AbortSignal }).signal : undefined;
-    const before = last;
-    const turn = new Promise<void>((resolve, reject) => {
-      void before.finally(() => resolve());
-      signal?.addEventListener("abort", () => reject(signal.reason as Error));
-    });
-    const done = turn.then(work);
-    last = Promise.allSettled([before, done]);
-    return done;
-  };
-  vi.stubGlobal("navigator", { locks: { request } });
-}
-
 const realLocation = window.location;
 let there: Tab;
 let navigatedTo: string[];
@@ -136,7 +119,7 @@ describe.each<[string, string, (tab: Tab) => Promise<unknown>, unknown]>([
   ["disconnecting a provider", "/auth/github/link", (tab) => tab.unlinkProvider("github"), undefined],
 ])("%s", (_name, path, act, says) => {
   it("stores the new token, tells every tab, and a save another tab sent meanwhile is made once", async () => {
-    webLock();
+    webLocks();
     const { state, held } = service("s");
     const heard = vi.fn();
     const stop = onSessionsChanged(heard);
@@ -156,6 +139,21 @@ describe.each<[string, string, (tab: Tab) => Promise<unknown>, unknown]>([
     expect(localSessionId()).toBe("s'");
     expect(heard).toHaveBeenCalledTimes(1);
     expect(navigatedTo).toEqual([]);
+    stop();
+  });
+
+  it("still answers, and signs nobody out, when the browser's storage is full", async () => {
+    webLocks();
+    service("s");
+    const heard = vi.fn();
+    const stop = onSessionsChanged(heard);
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const done = await act(here);
+    if (says) expect(done).toMatchObject(says);
+    expect(localSessionId()).toBe("s'");
+    expect(heard).toHaveBeenCalledTimes(1);
     stop();
   });
 });
@@ -211,7 +209,7 @@ it("a 401 to a request sent as the session before leaves the one this browser ho
 });
 
 it("a request a handler refused because the session got its new id then is not sent again, and nobody is signed out", async () => {
-  webLock();
+  webLocks();
   const { state, held } = service("s");
   const turningOff = settled(there.turnOffTwoStep({ totp: "123456" }));
   const letGo = held("/account/password");
@@ -229,7 +227,7 @@ it("a request a handler refused because the session got its new id then is not s
 
 describe("an act and a renewal", () => {
   it("take turns across tabs: the act waits for the renewal, and goes out with the token it brought", async () => {
-    webLock();
+    webLocks();
     const { state, held } = service("s");
     store(tokenOf("s", { inSeconds: 60 }));
     const letGo = held("/auth/session/refresh");
@@ -245,7 +243,7 @@ describe("an act and a renewal", () => {
   });
 
   it("whose own token is about to lapse, or refused, is renewed by the act, which never waits for itself", async () => {
-    webLock();
+    webLocks();
     const { state } = service("s");
     store(tokenOf("s", { inSeconds: 60 }));
     await changePassword(here);
@@ -257,8 +255,8 @@ describe("an act and a renewal", () => {
     expect(localSessionId()).toBe("s''");
   });
 
-  it("with no answer for ten seconds: the act is not sent and says so, and a sign-out is", async () => {
-    webLock();
+  it("with no answer for ten seconds: the act is not sent and says so, and a sign-out never waits for it", async () => {
+    webLocks();
     const { state, held } = service("s");
     store(tokenOf("s", { inSeconds: 60 }));
     const letGo = held("/auth/session/refresh");
@@ -270,7 +268,7 @@ describe("an act and a renewal", () => {
     expect(state.asked).not.toContain("/account/password");
 
     const leaving = here.signOut();
-    await pass(RENEWAL_WAIT_MS);
+    await pass();
     await leaving;
     expect(state.asked).toContain("/auth/session/sign-out");
     expect(navigatedTo).toEqual(["/login"]);
@@ -279,7 +277,7 @@ describe("an act and a renewal", () => {
 });
 
 it("a sign-out in one tab while another's act is under way ends the session under its new id", async () => {
-  webLock();
+  webLocks();
   const { state, held } = service("s");
   const letGo = held("/account/password");
   const acting = changePassword(here);
@@ -291,6 +289,40 @@ it("a sign-out in one tab while another's act is under way ends the session unde
   await Promise.all([acting, leaving]);
   expect(state.live).toBe("nobody");
   expect(readLocalSession()).toBeNull();
+});
+
+it("a sign-out waits for no act that is itself still waiting for a renewal", async () => {
+  webLocks();
+  const { state, held } = service("s");
+  store(tokenOf("s", { inSeconds: 60 }));
+  const letGo = held("/auth/session/refresh");
+  void settled(there.request("/workflows"));
+  void settled(changePassword(here));
+  await pass(3_000);
+  const leaving = there.signOut();
+  await pass();
+  expect(state.asked).toEqual(["/auth/session/refresh", "/auth/session/sign-out"]);
+  await leaving;
+  letGo();
+  await pass();
+  expect(readLocalSession()).toBeNull();
+});
+
+it("a sign-out waits ten seconds for another tab's act, then ends the session here all the same", async () => {
+  webLocks();
+  const { state, held } = service("s");
+  const letGo = held("/account/password");
+  void settled(changePassword(here));
+  await pass();
+  const leaving = there.signOut();
+  await pass(RENEWAL_WAIT_MS - 1);
+  expect(state.asked).toEqual(["/account/password"]);
+  await pass(1);
+  await leaving;
+  expect(state.asked).toContain("/auth/session/sign-out");
+  expect(readLocalSession()).toBeNull();
+  letGo();
+  await pass();
 });
 
 describe("without Web Locks, over plain http", () => {
@@ -332,18 +364,4 @@ it("a decision sent later goes with its account's token of now, and never with a
   expect(state.ran).toHaveLength(2);
   expect(readLocalSession()).toBe(tokenOf("t", { sub: "u2" }));
   expect(navigatedTo).toEqual([]);
-});
-
-it("other tabs hear that the session changed", () => {
-  window.localStorage.removeItem("sarati:sessions-changed");
-  announceSessionsChanged();
-  expect(window.localStorage.getItem("sarati:sessions-changed")).not.toBeNull();
-  const heard = vi.fn();
-  const stop = onSessionsChanged(heard);
-  window.dispatchEvent(new StorageEvent("storage", { key: "sarati:sessions-changed", newValue: "1" }));
-  window.dispatchEvent(new StorageEvent("storage", { key: "orchestr:active-org", newValue: "1" }));
-  expect(heard).toHaveBeenCalledTimes(1);
-  stop();
-  window.dispatchEvent(new StorageEvent("storage", { key: "sarati:sessions-changed", newValue: "2" }));
-  expect(heard).toHaveBeenCalledTimes(1);
 });

@@ -1107,19 +1107,60 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     expect(again).toBeEnabled();
   });
 
-  it("stops waiting for a confirmation after its limit without stopping it, and stays put when it lands late", async () => {
+  it("waits for a confirmation as long as it takes its turn and its answer, and goes on when it lands", async () => {
     vi.useFakeTimers();
     try {
       let answered: () => void = () => undefined;
       completeReverify.mockReturnValue(new Promise((resolve) => (answered = resolve)));
-      arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "reverify" }));
+      arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "reverify", return_to: "/settings/security" }));
+      render(<ProviderCallback provider="github" />);
+      await act(() => vi.advanceTimersByTimeAsync(session.RENEWAL_WAIT_MS + api.SIGN_IN_DEADLINE_MS - 1));
+      expect(screen.getByText("Finishing sign-in...")).toBeInTheDocument();
+      await act(async () => answered());
+      expect(router.replace).toHaveBeenCalledWith("/settings/security");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a connect its whole time for an answer after a renewal that got none", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise(() => undefined)));
+    const lapsing = `h.${btoa(JSON.stringify({ sid: "s", exp: Math.floor(Date.now() / 1000) + 30 }))}.s`;
+    writeLocalSession(lapsing, new Date(Date.now() + 3_600_000).toISOString());
+    try {
+      completeLink.mockImplementation(async () => {
+        await api.getAuthToken();
+        await new Promise((resolve) => setTimeout(resolve, api.SIGN_IN_DEADLINE_MS - 1));
+        return { connected: true, email: null };
+      });
+      arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "link", return_to: "/settings/security" }));
+      render(<ProviderCallback provider="github" />);
+      await act(() => vi.advanceTimersByTimeAsync(session.RENEWAL_WAIT_MS));
+      expect(completeLink).toHaveBeenCalledTimes(1);
+      await act(() => vi.advanceTimersByTimeAsync(api.SIGN_IN_DEADLINE_MS - 1));
+      expect(router.replace).toHaveBeenCalledWith("/settings/security");
+    } finally {
+      clearLocalSession();
+      session.dropRenewal();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("stops waiting for a connect after its limit without stopping it, and stays put when it lands late", async () => {
+    vi.useFakeTimers();
+    try {
+      let answered: (link: { connected: true; email: null }) => void = () => undefined;
+      completeLink.mockReturnValue(new Promise((resolve) => (answered = resolve)));
+      arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "link" }));
       render(<ProviderCallback provider="github" />);
       await act(() => vi.advanceTimersByTimeAsync(api.SIGN_IN_DEADLINE_MS - 1));
       expect(screen.getByText("Finishing sign-in...")).toBeInTheDocument();
       await act(() => vi.advanceTimersByTimeAsync(1));
-      expect(screen.getByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
-      await act(async () => answered());
-      expect(screen.getByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Connecting GitHub was interrupted" })).toBeInTheDocument();
+      await act(async () => answered({ connected: true, email: null }));
+      expect(screen.getByRole("heading", { name: "Connecting GitHub was interrupted" })).toBeInTheDocument();
       expect(router.replace).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();

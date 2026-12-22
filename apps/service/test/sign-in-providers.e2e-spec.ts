@@ -973,7 +973,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       expect(notLinked.body.code).toBe('oidc_not_linked');
     });
 
-    it('emails an address an invite vouched for, while no account has confirmed it, when Google is connected or disconnected, and an overridden one neither', async () => {
+    it('emails an address an invite vouched for, while no account has confirmed it, when Google is connected or disconnected, and an overridden one or a Clerk placeholder neither', async () => {
       const connectAndDisconnect = async (label: string, account: { session: string }): Promise<void> => {
         google.add(label, { email: `${label}@example.com` });
         const flow = await begin('google', { path: '/api/auth/google/link/start', token: account.session });
@@ -997,9 +997,17 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
 
       const overridden = await insertAccount(db, 'notices-overridden', SSO_SECRET_KEY, { vouched: true });
       await insertAccount(db, 'notices-prover', SSO_SECRET_KEY, { email: overridden.email });
-      await connectAndDisconnect('notices-overridden', overridden);
-      for (const subject of [connected, disconnected]) {
-        await expect(mail.to(overridden.email, subject, 1_000)).rejects.toThrow('reached the mail catcher');
+      const placeholder = await insertAccount(db, 'notices-placeholder', SSO_SECRET_KEY, {
+        email: 'user_placeholdernotices001@users.clerk.local',
+      });
+      for (const [label, account] of [
+        ['notices-overridden', overridden],
+        ['notices-placeholder', placeholder],
+      ] as const) {
+        await connectAndDisconnect(label, account);
+        for (const subject of [connected, disconnected]) {
+          await expect(mail.to(account.email, subject, 1_000)).rejects.toThrow('reached the mail catcher');
+        }
       }
     });
 

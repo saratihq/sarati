@@ -1,6 +1,7 @@
 import { atMost } from "@/lib/atMost";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionExpiresAt, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 const REFRESH_URL = `${apiBaseUrl}/api/auth/session/refresh`;
 
@@ -18,6 +19,9 @@ const ANSWER_ON_ITS_WAY_MS = 1_000;
 
 /** One renewal at a time across this browser's tabs: each renewal rotates the refresh cookie they share. */
 const REFRESH_LOCK = "sarati-session-refresh";
+
+/** Held too while an act replaces the session, so a sign-out waits for that and never for a renewal. */
+const ACT_LOCK = "sarati-session-act";
 
 /** A renewal's outcome: a fresh token, the session ended (and forgotten here), or no answer for now — `status` null when the service was unreachable. */
 export type Renewal =
@@ -53,16 +57,26 @@ export function refreshSession(stale: string): Promise<Renewal> {
   return inFlight;
 }
 
-/** Do `act`, which ends or replaces this browser's session, while no tab renews it, since a renewal's answer could put back the cookie the act gives up; `act` renews by the `renew` it is handed. `busy` answers instead when a renewal under way has no answer within {@link RENEWAL_WAIT_MS}. */
-export async function whileNoneRenews<T>(act: (renew: Renew) => Promise<T>, busy: () => Promise<T>): Promise<T> {
-  const locks = webLocks();
-  if (!locks) return act(renew);
+/** Do `act`, which ends or replaces this browser's session, while no tab renews or does another: an older answer landing after it would put the old cookie back, which ends the session. None renews until `act` ends; it renews by the `renew` it is handed. `busy` answers instead when the turn doesn't come within {@link RENEWAL_WAIT_MS}, which `renew` has no longer than either. */
+export function whileNoneRenews<T>(act: (renew: Renew) => Promise<T>, busy: () => Promise<T>): Promise<T> {
   const waited = AbortSignal.timeout(RENEWAL_WAIT_MS);
+  const replacing = () => act((stale) => renew(stale, waited));
+  return inLock(REFRESH_LOCK, waited, () => inLock(ACT_LOCK, waited, replacing, busy), busy);
+}
+
+/** Do `end`, which ends this browser's session, once no tab's act is still giving it a new id and cookie, or after {@link RENEWAL_WAIT_MS} all the same. */
+export function onceNoneActs(end: () => Promise<void>): Promise<void> {
+  return inLock(ACT_LOCK, AbortSignal.timeout(RENEWAL_WAIT_MS), end, end);
+}
+
+async function inLock<T>(name: string, waited: AbortSignal, work: () => Promise<T>, busy: () => Promise<T>): Promise<T> {
+  const locks = webLocks();
+  if (!locks) return work();
   let begun = false;
   try {
-    return await locks.request(REFRESH_LOCK, { signal: waited }, () => {
+    return await locks.request(name, { signal: waited }, () => {
       begun = true;
-      return act(renew);
+      return work();
     });
   } catch (e) {
     if (begun || !waited.aborted) throw e;
@@ -74,6 +88,9 @@ export async function whileNoneRenews<T>(act: (renew: Renew) => Promise<T>, busy
 export function dropRenewal(): void {
   asking?.abort();
 }
+
+// For a new session another tab takes up outside {@link whileNoneRenews}: a sign-in, which never waits for a renewal, and any where Web Locks are absent.
+if (typeof window !== "undefined") onSessionsChanged(dropRenewal);
 
 /** Whether this browser's refresh cookie named a live session, now taken up here — `unknown` when no answer said either way. */
 export type Resumed = "held" | "none" | "unknown";
@@ -108,20 +125,21 @@ interface Answer {
   grant: { token: string; session_expires_at: string } | null;
 }
 
-/** The service's answer about the refresh cookie, asked again each time one is held up and once more when one is lost; null when none came, or once this browser no longer holds `held`, which is what it was asked for. */
-async function ask(held: string | null): Promise<Answer | null> {
+/** The service's answer about the refresh cookie, asked again each time one is held up and once more when one is lost; null when none came, or once this browser no longer holds `held`, which is what it was asked for, or `until` ends the asking. */
+async function ask(held: string | null, until?: AbortSignal): Promise<Answer | null> {
   let lost = 0;
-  while (lost < 2 && readLocalSession() === held) {
-    const answer = await post();
+  while (lost < 2 && !until?.aborted && readLocalSession() === held) {
+    const answer = await post(until);
     if (answer === "lost") lost += 1;
     else if (answer !== "held_up") return answer;
   }
   return null;
 }
 
-async function post(): Promise<Answer | "lost" | "held_up"> {
+async function post(until?: AbortSignal): Promise<Answer | "lost" | "held_up"> {
   const request = new AbortController();
   asking = request;
+  until?.addEventListener("abort", () => request.abort());
   const timer = setTimeout(() => request.abort(), RENEWAL_RESEND_MS);
   try {
     const res = await fetch(REFRESH_URL, { method: "POST", credentials: "include", signal: request.signal });
@@ -148,12 +166,12 @@ function parsed(text: string): unknown {
   }
 }
 
-async function renew(stale: string): Promise<Renewal> {
+async function renew(stale: string, until?: AbortSignal): Promise<Renewal> {
   const held = readLocalSession();
   if (!held) return { kind: "ended" };
   // Another tab renewed it while this one waited for the lock.
   if (held !== stale && !dueForRefresh()) return { kind: "renewed", token: held };
-  const answer = await ask(held);
+  const answer = await ask(held, until);
   if (answer?.status === 401 && !webLocks()) await new Promise((resolve) => setTimeout(resolve, ANSWER_ON_ITS_WAY_MS));
   const now = readLocalSession();
   // Signed out, signed in again or confirmed meanwhile: the answer is about a token this browser has replaced.

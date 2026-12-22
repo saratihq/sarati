@@ -1,10 +1,10 @@
-import { dropRenewal, dueForRefresh, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
+import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
-import { announceSessionsChanged } from "@/lib/sessionsChanged";
+import { announceSessionsChanged, tellOtherTabs } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
@@ -35,16 +35,16 @@ export function setActiveOrgId(id: string | null): void {
 }
 
 /** The bearer token for this request: this browser's session, renewed when it is about to lapse, or null when signed out. */
-export async function getAuthToken(renew: Renew = refreshSession): Promise<string | null> {
+export async function getAuthToken(): Promise<string | null> {
   if (typeof window === "undefined") return null;
   const local = readLocalSession();
   if (!local) return null;
-  return dueForRefresh() ? renewedOr(local, renew) : local;
+  return dueForRefresh() ? renewedOr(local) : local;
 }
 
 // Renewed ahead of its lapse: until the service can answer, the token still in hand is used.
-async function renewedOr(local: string, renew: Renew): Promise<string | null> {
-  const renewal = await renew(local);
+async function renewedOr(local: string): Promise<string | null> {
+  const renewal = await refreshSession(local);
   if (renewal.kind === "renewed") return renewal.token;
   return renewal.kind === "ended" ? null : local;
 }
@@ -58,13 +58,13 @@ export interface Sender {
 }
 
 /** The sender a request made now would carry, for a decision sent later as it was made. */
-export async function currentSender(renew?: Renew): Promise<Sender> {
+export async function currentSender(): Promise<Sender> {
   const orgId = getActiveOrgId();
-  return { token: await getAuthToken(renew), orgId };
+  return { token: await getAuthToken(), orgId };
 }
 
 async function senderFor(config: RequestConfig): Promise<Sender> {
-  const sender = await currentSender(config.renew);
+  const sender = config.renew ? { token: readLocalSession(), orgId: getActiveOrgId() } : await currentSender();
   return config.workspace === undefined ? sender : { ...sender, orgId: config.workspace };
 }
 
@@ -109,7 +109,7 @@ export async function signOut(): Promise<void> {
     const held = readLocalSession();
     if (held) await endThisSession(held);
   };
-  await whileNoneRenews(end, end);
+  await onceNoneActs(end);
   forgetThisAccount();
   window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
 }
@@ -234,7 +234,7 @@ export interface RequestConfig {
   as?: Sender;
   /** Sends in this workspace instead of the active one, null for personal, still renewing the live session. */
   workspace?: string | null;
-  /** Renews by this, for a request sent {@link whileNoneRenews}. */
+  /** Sends the token in hand and renews by this only once it is refused, for a request sent {@link whileNoneRenews}, which asked for a renewal before its turn. */
   renew?: Renew;
 }
 
@@ -500,7 +500,7 @@ const SIGNED_OUT: Sender = { token: null, orgId: null };
 /** How long the service may take to say what sign-in it offers, to read or accept an invite, or to give up a sign-in, before it counts as unreachable. */
 export const ANSWER_DEADLINE_MS = 10_000;
 
-/** How long a sign-in or sign-up may take: the service itself waits up to 10 seconds for each answer from a provider or the bot check. */
+/** How long a sign-in, sign-up or confirmation may take: the service itself waits up to 10 seconds for each answer from a provider or the bot check. */
 export const SIGN_IN_DEADLINE_MS = 20_000;
 
 /** Unauthenticated: what sign-in this instance offers; sent signed out, so it never waits on a session's renewal. */
@@ -628,16 +628,26 @@ export async function changePassword(body: { current_password?: string; new_pass
   await endingOthers("/account/password", { method: "POST", body: JSON.stringify(body) });
 }
 
-/** An act that ends the account's other sessions; this one goes on under the new id and cookie its answer brings, which every tab then hears of. */
-async function endingOthers<T extends SessionGrant>(path: string, options: RequestInit): Promise<T> {
-  const answer = await whileNoneRenews(
+/** Do `act`, which gives this session a new cookie, in turn with every tab's renewals; it waits for one RENEWAL_WAIT_MS in all, its own included, and is never sent while one may still answer. */
+function inTurn<T>(act: (renew: Renew) => Promise<T>): Promise<T> {
+  // Asked first, so it has its turn before the act does.
+  const renewed = getAuthToken();
+  return whileNoneRenews(
     async (renew) => {
-      const answered = await request<T | undefined>(path, options, { renew });
-      // An older release a rollback brought back answers no session, and leaves this one as it is.
-      return answered?.token ? persistGrant(answered) : (answered as T);
+      await renewed;
+      return act(renew);
     },
     () => Promise.reject(new Error(UNREACHABLE)),
   );
+}
+
+/** An act that ends the account's other sessions; this one goes on under the new id and cookie its answer brings, which every tab then hears of. Never given up, since the answer alone keeps this browser signed in. */
+async function endingOthers<T extends SessionGrant>(path: string, options: RequestInit): Promise<T> {
+  const answer = await inTurn(async (renew) => {
+    const answered = await request<T | undefined>(path, options, { renew });
+    // An older release a rollback brought back answers no session, and leaves this one as it is.
+    return answered?.token ? persistGrant(answered) : (answered as T);
+  });
   announceSessionsChanged();
   return answer;
 }
@@ -646,6 +656,7 @@ async function endingOthers<T extends SessionGrant>(path: string, options: Reque
 function persistGrant<G extends SessionGrant>(grant: G): G {
   writeLocalSession(grant.token, grant.session_expires_at);
   dropRenewal();
+  tellOtherTabs();
   forgetSecondFactorStep();
   return grant;
 }
@@ -750,26 +761,24 @@ export async function unlinkProvider(provider: SignInProvider): Promise<void> {
 
 // ─── Sessions: confirming it's you, and where you're signed in ───
 
-/** Confirm it's you by the account's password; a wrong one is a 401 the dialog shows, never a sign-out. */
-export async function reverifyPassword(password: string): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify({ password }) },
-      { redirectOn401: false },
+async function confirmAt(path: string, body: unknown): Promise<void> {
+  await inTurn(async (renew) =>
+    persistGrant(
+      await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+        request<SessionGrant>(path, { method: "POST", body: JSON.stringify(body), signal }, { redirectOn401: false, renew }),
+      ),
     ),
   );
 }
 
+/** Confirm it's you by the account's password; a wrong one is a 401 the dialog shows, never a sign-out. */
+export async function reverifyPassword(password: string): Promise<void> {
+  await confirmAt("/auth/session/reverify", { password });
+}
+
 /** Confirm it's you by a second factor, the only way an account with two-step on can. Persists the renewed session. */
 export async function reverifySecondFactor(factor: SecondFactor): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify(factor) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt("/auth/session/reverify", factor);
 }
 
 // ─── Two-step verification: an authenticator app and backup codes ───
@@ -812,13 +821,7 @@ export async function startProviderReverify(provider: SignInProvider, bindingHas
 
 /** Finish confirming it's you through a provider. Persists the renewed session. */
 export async function completeProviderReverify(provider: SignInProvider, answer: ProviderAnswer): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      providerPath(provider, "reverify/complete"),
-      { method: "POST", body: JSON.stringify(answer) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt(providerPath(provider, "reverify/complete"), answer);
 }
 
 /** A browser signed in to this account. */
