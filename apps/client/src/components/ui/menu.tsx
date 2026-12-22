@@ -82,7 +82,7 @@ export function Menu({
             e.preventDefault();
             next();
           }}
-          className="w-56 rounded-lg py-1 z-[200] outline-none"
+          className="w-56 max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto rounded-lg py-1 z-[200] outline-none"
           style={{ background: "var(--orchestr-surface-raised)", border: "1px solid var(--orchestr-line)" }}
         >
           <OpenAfterClose.Provider value={(next) => (afterClose.current = next)}>{children}</OpenAfterClose.Provider>
