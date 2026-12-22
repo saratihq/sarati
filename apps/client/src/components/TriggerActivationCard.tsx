@@ -18,7 +18,7 @@ interface Scope {
 }
 
 interface HealthView {
-  /** When the activations running unheld were last polled; null when none is. */
+  /** When the activations running unheld were last polled or sent an event; null when nothing records either. */
   checked: string | null;
   /** The environments whose account holds the trigger back or holds it, and each one's reason, which names its fix. */
   heldBack: Array<{ environment: string; reason: string }>;
@@ -31,6 +31,19 @@ interface HealthView {
 
 function scopeOf(some: TriggerActivationHealth[], all: TriggerActivationHealth[]): Scope {
   return { environments: [...new Set(some.map((h) => h.environment))], everywhere: some.length === all.length };
+}
+
+const POLLED_KINDS = new Set<TriggerActivationHealth["kind"]>(["polling", "schedule"]);
+
+/** The latest poll or event. A webhook or chat is never polled and its calls aren't recorded here, so it has none. */
+function lastSign(running: TriggerActivationHealth[]): string | null {
+  const latest = running
+    .filter((h) => h.last_polled_at)
+    .reduce<TriggerActivationHealth | null>((a, b) => (a && a.last_polled_at! > b.last_polled_at! ? a : b), null);
+  if (latest) {
+    return `${POLLED_KINDS.has(latest.kind) ? "Last checked" : "Last event"} ${timeAgo(latest.last_polled_at)}`;
+  }
+  return running.some((h) => POLLED_KINDS.has(h.kind)) ? "Not polled yet" : null;
 }
 
 /** Runtime health across ACTIVE activations: where it listens, why any is held back or held, the most recent poll of those running unheld, and the last failure. */
@@ -48,9 +61,7 @@ function healthView(health: TriggerActivationHealth[] | null): HealthView | null
   const running = active.filter((h) => !h.held_back_by_slot);
   if (running.length === 0) return view;
 
-  const polls = running.map((h) => h.last_polled_at).filter((t): t is string => Boolean(t));
-  const lastPolled = polls.sort().at(-1) ?? null;
-  const checked = lastPolled ? `Last checked ${timeAgo(lastPolled)}` : "Not polled yet";
+  const checked = lastSign(running);
 
   const failed = running.filter((h) => h.last_error);
   if (failed.length === 0) return { ...view, checked };
@@ -164,7 +175,7 @@ export default function TriggerActivationCard({
       </div>
 
       {runtime && (
-        <div className="mt-1.5 flex flex-col gap-1">
+        <div className="mt-1.5 flex flex-col gap-1 empty:hidden">
           {runtime.heldBack.map((h, i) => (
             <span
               key={`${h.environment}-${i}`}

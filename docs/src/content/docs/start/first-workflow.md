@@ -90,11 +90,11 @@ Click **Daily digest** at the top to go back to the workflow. Click the branch s
 
 The view switches to the branch and tells you where it came from:
 
-> more-stories started from main v1 — this version is inherited, not a copy drifting behind.
+> more-stories starts from main v1. What you change here stays on this branch until you merge it.
 
 ## 10. Change one field
 
-Click the **main v1** card: it opens the branch in the editor. Open **Fetch Top Stories**, set
+Click **Open in the editor**. Open **Fetch Top Stories**, set
 **Limit** to `25`, and **Save to more-stories**.
 
 > **v1 saved on more-stories**\
