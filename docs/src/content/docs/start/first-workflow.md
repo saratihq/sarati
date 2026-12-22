@@ -6,12 +6,15 @@ description: Build a workflow, run it, then branch it, review it and merge it.
 Twelve minutes, no accounts to connect. You will build a workflow, fire it, change it on a branch,
 review the change, and merge it.
 
-Start from a running instance — see [Install](/start/install/).
+Follow it on [your own install](/start/install/) or on [try.sarati.io](https://try.sarati.io), our
+free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
+a month on one-click connections, and keeps no backups. This guide needs none of the three.
 
-## 1. Create the owner account
+## 1. Create your account
 
-Open <http://localhost:8080>. The first account is the owner; everyone after joins by invite
-([single sign-on](/operate/users/#single-sign-on) admits people differently).
+- **Your own install:** open <http://localhost:8080>. The first account is the owner; everyone after
+  joins by invite ([single sign-on](/operate/users/#single-sign-on) admits people differently).
+- **try.sarati.io:** [sign up](https://try.sarati.io/signup). You get a workspace of your own.
 
 ## 2. New workflow
 
@@ -24,8 +27,7 @@ Click **New workflow**. You land on the canvas with a **Trigger** step already p
 
 Click **+ Add step**, search `hacker`, and pick **Fetch Top Stories**.
 
-It carries a **No account needed** badge — it runs in-process with no credentials. The new step
-wires itself to the trigger.
+It needs no account: it runs in-process with no credentials. The new step wires itself to the trigger.
 
 <img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog, each entry badged with whether it needs an account." />
 <img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog, each entry badged with whether it needs an account." />
@@ -56,10 +58,11 @@ is only saved — an owner or admin publishes it.
 
 ## 7. Fire it
 
-Click the **Trigger** step and copy the webhook URL, then:
+Click the **Trigger** step and copy the webhook URL. It starts with your Sarati's address,
+`http://localhost:8080` or `https://try.sarati.io`. Then:
 
 ```bash
-curl -X POST http://localhost:8080/api/hooks/<workflow-id>/production \
+curl -X POST '<webhook URL>' \
   -H 'Content-Type: application/json' \
   -d '{"source":"terminal"}'
 ```
@@ -72,8 +75,8 @@ The webhook accepts and returns a run id. It does not wait for the workflow to f
 
 ## 8. See the run
 
-Open **Runs**. One row: `Completed · WEBHOOK · PRODUCTION · v1 · 1.6s`. Click it for the step log
-and the full output.
+Go back to the workflow with the arrow at the top left, and open **Runs**. One row:
+`Completed · WEBHOOK · PRODUCTION · v1 · 1.6s`. Click it for the step log and the full output.
 
 <img class="shot shot-dark" src="/shots/run-detail-dark.webp" alt="A completed run expanded to show its step log and full JSON output." />
 <img class="shot shot-light" src="/shots/run-detail-light.webp" alt="A completed run expanded to show its step log and full JSON output." />
@@ -82,7 +85,8 @@ That is the whole build-and-run loop. The rest is what makes it safe to change.
 
 ## 9. Branch it
 
-Click the branch selector (**main**) → **New branch**, type `more-stories`, click **Create**.
+Click **Daily digest** at the top to go back to the workflow. Click the branch selector (**main**) →
+**New branch**, type `more-stories`, click **Create**.
 
 The view switches to the branch and tells you where it came from:
 
@@ -90,16 +94,17 @@ The view switches to the branch and tells you where it came from:
 
 ## 10. Change one field
 
-**Start more-stories in the editor**, open **Fetch Top Stories**, set **Limit** to `25`, and
-**Save to more-stories**.
+Click the **main v1** card: it opens the branch in the editor. Open **Fetch Top Stories**, set
+**Limit** to `25`, and **Save to more-stories**.
 
-> v1 saved on more-stories — committed to this branch, merge into main when it's ready to release.
+> **v1 saved on more-stories**\
+> Committed to this branch — merge into main when it's ready to release.
 
 That is the branch's *own* v1. Main still has its v1, and production is untouched.
 
 ## 11. Read the diff
 
-Click **Compare**. One entry:
+Go back to the workflow, click **Compare**, then click the changed step. One field differs:
 
 | Step | Field | Before | After |
 |---|---|---|---|
@@ -112,22 +117,23 @@ A field, not a wall of text. Two people editing different fields of the same ste
 
 ## 12. Protect main
 
-In the branch selector, turn on protection for **main**.
+Go back to the workflow, open the branch selector, and click the lock beside **main**.
 
-Now try to merge `more-stories` straight in:
+Now try **Merge into main** on `more-stories`:
 
 > Branch 'main' is protected — merge it through an approved review
 
-And try editing main directly:
+And try editing main directly: pick **main** in the branch selector and click its **v1** card. **Save new
+version** is switched off, and the editor says why:
 
-> Branch 'main' is protected — commit to a branch and open a review to bring it in
+> main is protected · start a branch and open a review to change it
 
 There is no way around it.
 
 ## 13. Open a review, approve, merge
 
-Click **New review**, give it a title, **Create review**. Open **DETAILS** — the diff is right
-there, `1 change — main v1 → more-stories v1`.
+Back on the `more-stories` branch, click **New review**, give it a title, **Create review**. Open
+**DETAILS** — the diff is right there, `1 change — main v1 → more-stories v1`.
 
 <video class="shot shot-dark" src="/shots/review-merge-dark.webm" poster="/shots/review-merge-poster-dark.webp" width="1280" height="800" autoplay loop muted playsinline aria-label="A review showing the field-level diff, then approving it and merging."></video>
 <video class="shot shot-light" src="/shots/review-merge-light.webm" poster="/shots/review-merge-poster-light.webp" width="1280" height="800" autoplay loop muted playsinline aria-label="A review showing the field-level diff, then approving it and merging."></video>
@@ -146,7 +152,8 @@ Main is now on v2. Production is still on v1, and the trigger says so:
 
 > Live — head has unpublished changes
 
-Click **Publish v2**, then fire the webhook again — 25 stories this time.
+Click **Publish v2**. It shows what production will start doing; confirm it, then fire the webhook again.
+The step fetches 25 stories this time. **Runs** shows only the start of an output this long.
 
 | | Latest on main | Live in production |
 |---|---|---|

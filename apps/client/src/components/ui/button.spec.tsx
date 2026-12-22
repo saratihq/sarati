@@ -173,11 +173,11 @@ function colourIn(expression: string, tokens: Record<string, string>): Rgba {
   if (expression === "transparent") return [0, 0, 0, 0];
   const token = /^var\((--[\w-]+)\)$/.exec(expression);
   if (token) return rgbaOf(tokens[token[1]]);
-  const mix = /^color-mix\(in_srgb,(.+)_50%,(.+)\)$/.exec(expression);
+  const mix = /^color-mix\(in_srgb,(.+)_(\d+)%,(.+)\)$/.exec(expression);
   if (!mix) throw new Error(`not a colour this reads: ${expression}`);
-  const [a, b] = [colourIn(mix[1], tokens), colourIn(mix[2], tokens)];
-  const alpha = (a[3] + b[3]) / 2;
-  return [0, 1, 2].map((i) => (a[i] * a[3] + b[i] * b[3]) / 2 / alpha).concat(alpha) as Rgba;
+  const [a, b, share] = [colourIn(mix[1], tokens), colourIn(mix[3], tokens), Number(mix[2]) / 100];
+  const alpha = a[3] * share + b[3] * (1 - share);
+  return [0, 1, 2].map((i) => (a[i] * a[3] * share + b[i] * b[3] * (1 - share)) / alpha).concat(alpha) as Rgba;
 }
 
 function paintOf(classes: string[], utility: "bg" | "text" | "border", tokens: Record<string, string>): Rgba | null {
@@ -220,6 +220,28 @@ describe.each([":root", ".dark"] as const)("Button %s: what a held button paints
       expect(is / was).toBeGreaterThanOrEqual(0.85);
       expect(is / was).toBeLessThanOrEqual(1.15);
     });
+  });
+});
+
+const HOVER = "not-data-pending:not-data-disabled:hover:";
+
+describe.each([":root", ".dark"] as const)("Button %s: its words against its fill, 4.5:1 or more as WCAG 1.4.3 asks", (theme) => {
+  const tokens = tokensOf(theme);
+  const token = (name: string) => rgbaOf(tokens[`--orchestr-${name}`]);
+  const surfaces = ["surface", "surface-card", "surface-raised", "surface-node"].map((name) => [name, token(name)] as const);
+  const dangerZone = ["the danger zone", over(token("danger-tint"), token("surface"))] as const;
+  const seats = VARIANTS.flatMap((variant) =>
+    [...surfaces, ...(variant === "destructive" ? [dangerZone] : [])].map(([name, ground]) => [variant, name, ground] as const),
+  );
+
+  it.each(seats)("%s on %s, at rest and under the pointer", (variant, _name, ground) => {
+    const rest = buttonVariants({ variant }).split(" ");
+    const hovered = rest.flatMap((c) => (c.startsWith(HOVER) ? [c.slice(HOVER.length)] : []));
+
+    for (const classes of [rest, [...hovered, ...rest]]) {
+      const fill = over(paintOf(classes, "bg", tokens)!, ground);
+      expect(contrast(over(paintOf(classes, "text", tokens)!, fill), fill)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 

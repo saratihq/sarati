@@ -169,7 +169,7 @@ function coerceToDeclaredType(value: unknown, declaredType: string | undefined):
     return Number.isSafeInteger(n) ? n : value;
   }
   if (declaredType === 'number') {
-    if (text === '' || !/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(text)) return value;
+    if (text === '' || !/^[+-]?(\d+(?:\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(text)) return value;
     const n = Number(text);
     return Number.isFinite(n) ? n : value;
   }

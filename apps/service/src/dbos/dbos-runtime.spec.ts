@@ -67,6 +67,8 @@ const config = (env: Partial<EnvConfig>): ConfigService<{ env: EnvConfig }, true
 const jobs = { stop: () => Promise.resolve() } as unknown as JobsLifecycle;
 const code = { stop: () => Promise.resolve() } as unknown as CodeRunner;
 
+const PLAN = { id: 'plan', nodes: [] };
+
 // Every method the runtime offers, so one added later is held to the launch as well.
 const METHODS = Object.getOwnPropertyNames(DbosRuntime.prototype).filter(
   (name) => !['constructor', 'launched', 'notLaunched', 'outsideWorkflowOnceLaunched'].includes(name),
@@ -75,7 +77,13 @@ const METHODS = Object.getOwnPropertyNames(DbosRuntime.prototype).filter(
 function callEach(runtime: DbosRuntime): Array<{ method: string; call: Promise<unknown> }> {
   return METHODS.map((method) => {
     const fn = (runtime as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[method]!;
-    const call = fn.call(runtime, 'run', { runId: 'run', externalUserId: 'u' }, {}, 'key');
+    const call = fn.call(
+      runtime,
+      method === 'startDurably' ? PLAN : 'run',
+      { runId: 'run', externalUserId: 'u' },
+      {},
+      'key',
+    );
     call.catch(() => undefined);
     return { method, call };
   });
@@ -161,6 +169,67 @@ describe('DbosRuntime, held to the launch', () => {
 
     for (const { call } of callEach(runtime)) await call;
     expect(dbosCalled()).toBeGreaterThanOrEqual(METHODS.length);
+  });
+});
+
+describe('DbosRuntime, for data it would store', () => {
+  const runtimeWith = (maxRequestBodyBytes: number): DbosRuntime => {
+    const runtime = new DbosRuntime(
+      {} as DagInterpreter,
+      undefined,
+      undefined,
+      config({ maxRequestBodyBytes }),
+    );
+    runtime.launched();
+    return runtime;
+  };
+  const deep = JSON.parse(`${'['.repeat(300)}${']'.repeat(300)}`) as unknown;
+  const pieces = Array.from({ length: 500_000 }, () => ({}));
+  const refusal = (code: string) => ({ status: 400, details: { code } });
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('refuses a start whose trigger, pins or plan is nested too deeply or has too many pieces, and a plan too large to run, before DBOS sees it', async () => {
+    const runtime = runtimeWith(2_097_152);
+    const start = (data: Record<string, unknown>, plan: unknown = PLAN) =>
+      runtime.startDurably(plan as never, { externalUserId: 'u', runId: 'run', ...data });
+
+    await expect(start({ initialScope: { trigger: { a: deep } } })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    await expect(start({ initialScope: { trigger: pieces } })).rejects.toMatchObject(
+      refusal('data_too_many_pieces'),
+    );
+    await expect(start({ pins: { step: deep } })).rejects.toMatchObject(refusal('data_too_deep'));
+    await expect(start({}, { ...PLAN, nodes: [{ props: deep }] })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    const large = {
+      ...PLAN,
+      nodes: Array.from({ length: 10_001 }, (_, i) => ({ id: `s${i}`, kind: 'delay' })),
+    };
+    await expect(start({}, large)).rejects.toMatchObject(refusal('plan_too_large'));
+    expect(dbosCalled()).toBe(0);
+
+    await start({ initialScope: { trigger: { a: 1 } }, pins: { step: [1] } });
+    expect(DBOS.startWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the answer to a wait alike, and sets no maximum of pieces where no byte limit is set', async () => {
+    const runtime = runtimeWith(2_097_152);
+    await expect(runtime.sendEvent('run', 'approval', { note: deep })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    await expect(runtime.sendEvent('run', 'approval', pieces)).rejects.toMatchObject(
+      refusal('data_too_many_pieces'),
+    );
+    expect(dbosCalled()).toBe(0);
+
+    await runtimeWith(0).sendEvent('run', 'approval', pieces);
+    await expect(runtimeWith(0).sendEvent('run', 'approval', deep)).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    expect(DBOS.send).toHaveBeenCalledTimes(1);
   });
 });
 

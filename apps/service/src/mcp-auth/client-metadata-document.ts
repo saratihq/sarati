@@ -41,7 +41,8 @@ export function displayName(raw: unknown): string | null {
 }
 
 /** Whether `clientId` names a client metadata document: an https URL with a path, no fragment, credentials or dot segments. */
-export function isDocumentClientId(clientId: string): boolean {
+export function isDocumentClientId(clientId: unknown): clientId is string {
+  if (typeof clientId !== 'string') return false;
   if (clientId.length > MAX_CLIENT_ID_LENGTH || !clientId.startsWith('https://')) return false;
   let url: URL;
   try {

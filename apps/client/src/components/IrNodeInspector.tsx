@@ -23,6 +23,7 @@ import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
+import { Button } from "./ui/button";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
 
@@ -1364,7 +1365,7 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
             <div key={i} className="flex justify-end">
               <span
                 className="text-[11px] rounded-lg px-2 py-1 whitespace-pre-wrap break-words"
-                style={{ maxWidth: "85%", background: "var(--orchestr-ai)", color: "#fff" }}
+                style={{ maxWidth: "85%", background: "var(--orchestr-ai-fill)", color: "#fff" }}
               >
                 {turn.text}
               </span>
@@ -1445,16 +1446,9 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
             color: "var(--orchestr-ink)",
           }}
         />
-        <button
-          type="button"
-          onClick={send}
-          disabled={!input.trim() || busy || promoted === false}
-          aria-label="Send"
-          className="shrink-0 h-8 px-2.5 flex items-center gap-1 rounded-lg text-[11px] cursor-pointer disabled:opacity-50"
-          style={{ background: "var(--orchestr-ai)", color: "#fff", border: "none" }}
-        >
-          <Send size={12} /> Send
-        </button>
+        <Button variant="ai" size="sm" onClick={send} disabled={!input.trim() || busy || promoted === false}>
+          <Send className="size-3" /> Send
+        </Button>
       </div>
     </div>
   );
@@ -2097,22 +2091,12 @@ function WebhookVerifySection({
               {secretPresent === true ? " — a secret is saved." : secretPresent === false ? " — none saved yet." : "."}
             </p>
             <div className="flex gap-2 mt-1.5">
-              <button
-                onClick={() => void saveSecret()}
-                disabled={!secret.trim() || busy}
-                className="text-[11px] px-2 py-1 rounded-md cursor-pointer disabled:opacity-50"
-                style={{ background: "var(--orchestr-ai)", color: "#fff", border: "none" }}
-              >
+              <Button variant="ai" size="xs" onClick={() => void saveSecret()} disabled={!secret.trim() || busy}>
                 Save secret
-              </button>
-              <button
-                onClick={() => void clearSecret()}
-                disabled={busy}
-                className="text-[11px] px-2 py-1 rounded-md cursor-pointer bg-transparent disabled:opacity-50"
-                style={{ border: "1px solid var(--orchestr-line-strong)", color: "var(--orchestr-ink-muted)" }}
-              >
+              </Button>
+              <Button variant="secondary" size="xs" onClick={() => void clearSecret()} disabled={busy}>
                 Clear
-              </button>
+              </Button>
             </div>
           </div>
         </div>

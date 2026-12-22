@@ -132,6 +132,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       lineage: ctx.lineage,
       limits: ctx.limits,
       meter: ctx.meter,
+      calledRunsData: ctx.calledRunsData,
     });
 
     // The tool result is the terminal-node output, by the SAME rule the chat intake uses —

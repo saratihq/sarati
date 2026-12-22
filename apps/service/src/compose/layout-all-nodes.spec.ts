@@ -1,5 +1,5 @@
 import { emptySettings, type WorkflowIR } from '../ir/models';
-import { layoutAllNodes, separateOverlappingNodes } from './apply-ops';
+import { layoutAllNodes, repairDocumentLayout, separateOverlappingNodes } from './apply-ops';
 
 /** The node is 244 wide, so anything closer than that overlaps and the chain reads as one block. */
 const NODE_WIDTH = 244;
@@ -130,4 +130,52 @@ describe('repairing a document as it lands', () => {
     expect(ir.nodes[1]!.position).toEqual(second);
     expect(overlaps(ir)).toBe(false);
   });
+});
+
+describe('a place no canvas can show', () => {
+  const FAR = [1e300, -1e300, 1e17, Infinity, NaN];
+  const inReach = (ir: WorkflowIR): boolean =>
+    ir.nodes.every(({ position: { x, y } }) => Math.abs(x) <= 1_000_000 && Math.abs(y) <= 1_000_000);
+
+  it.each(FAR)('is brought back when steps share it: %d', (far) => {
+    for (const at of [
+      { x: 0, y: far },
+      { x: far, y: 0 },
+      { x: far, y: far },
+    ]) {
+      const ir = chain([{ ...at }, { ...at }, { ...at }]);
+      repairDocumentLayout(ir as unknown as Record<string, unknown>);
+      expect(inReach(ir)).toBe(true);
+      expect(overlaps(ir)).toBe(false);
+    }
+  });
+
+  it('moves only the step that holds it', () => {
+    const ir = chain([
+      { x: 0, y: 0 },
+      { x: 400, y: 50 },
+      { x: 0, y: 1e300 },
+    ]);
+    repairDocumentLayout(ir as unknown as Record<string, unknown>);
+    expect(ir.nodes.map((n) => n.position)).toEqual([
+      { x: 0, y: 0 },
+      { x: 400, y: 50 },
+      { x: 700, y: 50 },
+    ]);
+  });
+
+  it.each([undefined, null, 'one', NaN, 1e300, -5])(
+    'is never reached from an output that is not one: %p',
+    (port) => {
+      const ir = chain(Array.from({ length: 4 }, () => ({ x: 0, y: 0 })));
+      ir.edges = ir.edges.map((e) => ({ ...e, source_node_id: 'n0', source_port: port as number }));
+      repairDocumentLayout(ir as unknown as Record<string, unknown>);
+      expect(ir.nodes.map((n) => n.position)).toEqual([
+        { x: 0, y: 0 },
+        { x: 300, y: 0 },
+        { x: 300, y: 130 },
+        { x: 300, y: 260 },
+      ]);
+    },
+  );
 });

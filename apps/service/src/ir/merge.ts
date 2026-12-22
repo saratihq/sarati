@@ -318,30 +318,27 @@ function applyResolutions(
   target: WorkflowIR,
 ): void {
   const nodeLevel = applied.filter(({ conflict }) => conflict.field_path == null);
+  // The base holds the ancestor's version of an edit_delete node and neither version of an add/add one.
+  const resolved = new Set(nodeLevel.map(({ conflict }) => conflict.node_id));
+  base.nodes = base.nodes.filter((n) => !resolved.has(n.id));
+  base.edges = base.edges.filter((e) => !resolved.has(e.source_node_id) && !resolved.has(e.target_node_id));
   // Every resolved node is in place before any wiring is restored, so the result never depends on conflict order.
-  for (const { conflict, resolution } of nodeLevel)
-    placeResolvedNode(base, conflict, resolution, source, target);
   for (const { conflict, resolution } of nodeLevel) {
-    addIncidentEdges(base, conflict.node_id, wiringOf(conflict, resolution, source, target));
+    const node = resolvedNode(conflict, resolution, source, target);
+    if (node) base.nodes.push(node);
+  }
+  const present = new Set(base.nodes.map((n) => n.id));
+  const wired = new Set(base.edges.map((e) => JSON.stringify(edgeKey(e))));
+  const wiring = new Map([source, target].map((side) => [side, edgesAtNode(side)]));
+  for (const { conflict, resolution } of nodeLevel) {
+    const own = wiringOf(conflict, resolution, source, target).flatMap(
+      (side) => wiring.get(side)?.get(conflict.node_id) ?? [],
+    );
+    addEdges(base, own, present, wired);
   }
   for (const { conflict, resolution } of applied) {
     if (conflict.field_path != null) applyFieldResolution(base, conflict, resolution);
   }
-}
-
-// The base holds the ancestor's version of an edit_delete node and neither version of an add/add one.
-function placeResolvedNode(
-  base: WorkflowIR,
-  conflict: ConflictEntry,
-  resolution: MergeResolution,
-  source: WorkflowIR,
-  target: WorkflowIR,
-): void {
-  const nodeId = conflict.node_id;
-  base.nodes = base.nodes.filter((n) => n.id !== nodeId);
-  base.edges = base.edges.filter((e) => e.source_node_id !== nodeId && e.target_node_id !== nodeId);
-  const placed = resolvedNode(conflict, resolution, source, target);
-  if (placed) base.nodes.push(placed);
 }
 
 function resolvedNode(
@@ -395,15 +392,23 @@ function isWholeNode(value: unknown): value is Record<string, unknown> {
   );
 }
 
-function addIncidentEdges(base: WorkflowIR, nodeId: string, sides: WorkflowIR[]): void {
-  const present = new Set(base.nodes.map((n) => n.id));
-  const seen = new Set(base.edges.map((e) => JSON.stringify(edgeKey(e))));
-  for (const e of sides.flatMap((side) => side.edges)) {
+function edgesAtNode(side: WorkflowIR): Map<string, IREdge[]> {
+  const found = new Map<string, IREdge[]>();
+  for (const e of side.edges) {
+    for (const id of new Set([e.source_node_id, e.target_node_id])) {
+      const known = found.get(id);
+      if (known) known.push(e);
+      else found.set(id, [e]);
+    }
+  }
+  return found;
+}
+
+function addEdges(base: WorkflowIR, edges: IREdge[], present: ReadonlySet<string>, wired: Set<string>): void {
+  for (const e of edges) {
     const key = JSON.stringify(edgeKey(e));
-    const incident = e.source_node_id === nodeId || e.target_node_id === nodeId;
-    if (!incident || seen.has(key) || !present.has(e.source_node_id) || !present.has(e.target_node_id))
-      continue;
-    seen.add(key);
+    if (wired.has(key) || !present.has(e.source_node_id) || !present.has(e.target_node_id)) continue;
+    wired.add(key);
     base.edges.push(cloneIr<IREdge>(e));
   }
 }

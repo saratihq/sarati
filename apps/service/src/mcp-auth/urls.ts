@@ -3,6 +3,9 @@ import { isLoopbackHost, type EnvConfig } from '../config/env.config';
 /** The route prefix every agent sign-in endpoint is served under, no leading slash. */
 export const OAUTH_PREFIX = 'api/oauth';
 
+/** The path the MCP endpoint is served at, without its leading slash. */
+export const MCP_PREFIX = 'mcp';
+
 /** The client page a person approves an agent on. */
 export const CONSENT_PAGE = '/oauth/authorize';
 
@@ -44,6 +47,13 @@ function baseFault(raw: string): string | null {
   return `${OFF}: PUBLIC_BASE_URL must be https — agent sign-in sends its codes and tokens there; plain http only reaches this machine.`;
 }
 
+/** `path` without the slashes it ends in, read once from its end. */
+export function withoutTrailingSlashes(path: string): string {
+  let end = path.length;
+  while (end > 0 && path[end - 1] === '/') end--;
+  return path.slice(0, end);
+}
+
 /** Agent sign-in as PUBLIC_BASE_URL makes it: on wherever that is https, or http on this machine; off, fail-closed, otherwise. */
 export function agentSignIn(env: Pick<EnvConfig, 'publicBaseUrl'>): AgentSignIn {
   const raw = env.publicBaseUrl.trim();
@@ -51,10 +61,10 @@ export function agentSignIn(env: Pick<EnvConfig, 'publicBaseUrl'>): AgentSignIn 
   const fault = baseFault(raw);
   if (fault) return { on: false, why: fault };
   const base = new URL(raw);
-  const path = base.pathname.replace(/\/+$/, '');
+  const path = withoutTrailingSlashes(base.pathname);
   const issuer = `${base.origin}${path}`;
-  const resource = `${issuer}/mcp`;
-  const resourceMetadataPath = `/.well-known/oauth-protected-resource${path}/mcp`;
+  const resource = `${issuer}/${MCP_PREFIX}`;
+  const resourceMetadataPath = `/.well-known/oauth-protected-resource${path}/${MCP_PREFIX}`;
   return {
     on: true,
     urls: {

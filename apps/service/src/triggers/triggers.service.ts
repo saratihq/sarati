@@ -52,6 +52,7 @@ import { AgentStepBus, channelKey } from '../runtime/agent-step-bus';
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import { type AdmittedRun, isRunExists, type RunDispatchOptions, RunsService } from '../runs/runs.service';
+import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
@@ -214,10 +215,11 @@ export class TriggersService {
       }
     }
 
+    const trigger = coerceWebhookBody(inbound.body);
+    const refusal = triggerRefusal(trigger, this.config.get('env', { infer: true }).maxRequestBodyBytes);
+    if (refusal) throw refusal;
     const plan = this.webhookPlan(wf, ir);
-    return {
-      runIds: [await this.admitWebhookRun(wf, resolved, plan, coerceWebhookBody(inbound.body), newId())],
-    };
+    return { runIds: [await this.admitWebhookRun(wf, resolved, plan, trigger, newId())] };
   }
 
   /**
@@ -348,7 +350,9 @@ export class TriggersService {
         // An event its trigger keys is run under an id of its own, so a resend admits it once.
         const key = this.sdkWebhooks.eventKey(node.node_type, payload);
         const runId = key === null ? newId() : nameBasedId(row.id, epoch, key);
-        runIds.push(await this.admitWebhookRun(wf, resolved, plan, coerceWebhookBody(payload), runId));
+        runIds.push(
+          await this.admitWebhookRun(wf, resolved, plan, coerceWebhookBody(payload), runId, settledForAnApp),
+        );
       }
     }
     await delivery.commit();
@@ -783,28 +787,33 @@ export class TriggersService {
     runId: string,
     payload: unknown,
   ): Promise<AdmittedRun> {
-    return this.admitEvent(plan, {
-      externalUserId: row.connectionOwnerUserId ?? wf.userId ?? '',
-      runId,
-      initialScope: { trigger: payload },
-      workflowId: wf.id,
-      workflowVersionId: versionId,
-      source: 'trigger',
-      environment: env.name,
-      environmentId: env.id,
-      orgId: wf.orgId,
-    });
+    return this.admitEvent(
+      plan,
+      {
+        externalUserId: row.connectionOwnerUserId ?? wf.userId ?? '',
+        runId,
+        initialScope: { trigger: payload },
+        workflowId: wf.id,
+        workflowVersionId: versionId,
+        source: 'trigger',
+        environment: env.name,
+        environmentId: env.id,
+        orgId: wf.orgId,
+      },
+      settledForAnApp,
+    );
   }
 
-  // An event whose id already holds a run it cannot start again was admitted before, so it is acknowledged, not refused.
+  // An event `settled` calls done is acknowledged, not refused: one whose id already holds a run it cannot start again was admitted before.
   private async admitEvent(
     plan: DagPlan,
     opts: RunDispatchOptions & { runId: string },
+    settled: (err: unknown) => err is DomainError,
   ): Promise<AdmittedRun> {
     try {
       return await this.runs.admit(plan, opts);
     } catch (err) {
-      if (!isRunExists(err)) throw err;
+      if (!settled(err)) throw err;
       return { runId: opts.runId, outcome: () => Promise.reject(err) };
     }
   }
@@ -946,8 +955,9 @@ export class TriggersService {
     plan: DagPlan,
     eventPayload: unknown,
     runId: string,
+    settled: (err: unknown) => err is DomainError = isRunExists,
   ): Promise<string> {
-    await this.admitEvent(plan, {
+    const opts: RunDispatchOptions & { runId: string } = {
       externalUserId: wf.userId ?? '',
       runId,
       initialScope: { trigger: eventPayload },
@@ -957,7 +967,8 @@ export class TriggersService {
       ...(resolved.environmentId
         ? { environment: resolved.environment, environmentId: resolved.environmentId, orgId: wf.orgId }
         : {}),
-    });
+    };
+    await this.admitEvent(plan, opts, settled);
     return runId;
   }
 
@@ -995,6 +1006,11 @@ export class TriggersService {
       updated_at: row.updatedAt?.toISOString() ?? null,
     }));
   }
+}
+
+// An app's event refused for its own data is done too: its run is recorded as failed, and a resend or the next poll can't change it.
+function settledForAnApp(err: unknown): err is DomainError {
+  return isRunExists(err) || isDataRefusal(err);
 }
 
 /** Map an SDK `handleRequest` throw to the intake's status: 401 for a bad signature, else 400. */

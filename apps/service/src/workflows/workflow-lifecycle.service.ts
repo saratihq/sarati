@@ -14,6 +14,7 @@ import { WorkflowVersionTagEntity } from '../database/entities/workflow-version-
 import { EventsService } from '../events/events.service';
 import {
   assertAuthoredIrValid,
+  assertSavableSize,
   type AuthoringFacts,
   type ValidationError,
 } from '../compose/author-validation';
@@ -73,6 +74,7 @@ export class WorkflowLifecycleService {
    * Publish act (invariant #2).
    */
   async createDraft(input: DraftCreateInput, known?: AuthoringFacts): Promise<DraftCreateResult> {
+    assertSavableSize(input.irDoc);
     const { user, activeOrgId: orgId } = input.principal;
     // The creator's workspace is the one the workflow is made in, so its commit reads these same facts.
     const facts = known ?? (await this.catalog.authoringFacts(input.irDoc, { userId: user.id, orgId }));
@@ -135,6 +137,7 @@ export class WorkflowLifecycleService {
     // otherwise a document refused at save is accepted straight into production here.
     const userId = principal.user.id;
     const orgId = principal.activeOrgId;
+    assertSavableSize(irDoc);
     const facts = await this.catalog.authoringFacts(irDoc, { userId, orgId });
     const report = assertAuthoredIrValid(irDoc, facts);
     const name = typeof irDoc.name === 'string' && irDoc.name ? irDoc.name : 'Generated Workflow';

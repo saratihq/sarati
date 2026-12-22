@@ -1,10 +1,12 @@
-import { render, screen } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import Dashboard from "@/components/Dashboard";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
+import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/api/agent", async (importOriginal) => ({
@@ -24,9 +26,24 @@ const composerStatus = vi.mocked(agent.composerStatus);
 const listWorkflows = vi.mocked(api.listWorkflows);
 const listTemplates = vi.mocked(templatesApi.listTemplates);
 
+const page = (names: string[], total = names.length) => ({
+  workflows: names.map((name) => ({ id: name, name, active: true, node_count: 2, node_types: [] }) as unknown as api.WorkflowSummary),
+  total,
+  has_more: names.length < total,
+  offset: 0,
+  limit: 50,
+});
+const emptyState = () => screen.queryByText("Build your first workflow");
+const failure = () => screen.queryByRole("alert");
+const retry = () => screen.getByRole("button", { name: "Retry" });
+
+const unloaded = useWorkflow.getInitialState();
+
 beforeEach(() => {
+  useWorkflow.setState(unloaded, true);
   refreshComposerAvailability();
-  listWorkflows.mockResolvedValue({ workflows: [], total: 0, has_more: false, offset: 0, limit: 50 });
+  composerStatus.mockResolvedValue({ available: true });
+  listWorkflows.mockResolvedValue(page([]));
   listTemplates.mockResolvedValue({ templates: [] });
 });
 
@@ -37,5 +54,214 @@ describe("Dashboard on a fresh install", () => {
 
     expect(await screen.findByText("Build it on the canvas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New workflow" })).toHaveAttribute("data-variant", "ai");
+  });
+});
+
+describe("Dashboard when its list fails to load", () => {
+  it("says so in a plain sentence with a Retry, and calls nobody's workspace empty", async () => {
+    listWorkflows.mockRejectedValueOnce(new api.ApiError("Internal server error", 500));
+    render(<Dashboard />);
+
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't load your workflows."));
+    expect(screen.queryByText(/Internal server error/)).toBeNull();
+    expect(emptyState()).toBeNull();
+    expect(screen.getByRole("button", { name: "New workflow" })).toBeInTheDocument();
+
+    await userEvent.click(retry());
+
+    expect(await screen.findByText("Build your first workflow")).toBeInTheDocument();
+    expect(failure()).toBeNull();
+  });
+
+  it("shows the empty state only once a load has answered", async () => {
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(page([])))));
+    render(<Dashboard />);
+
+    expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+    expect(emptyState()).toBeNull();
+    answer();
+    expect(await screen.findByText("Build your first workflow")).toBeInTheDocument();
+  });
+
+  it("keeps the workflows on screen when a refresh fails, through a Retry that hands focus to them", async () => {
+    listWorkflows.mockResolvedValueOnce(page(["Order sync"]));
+    const { unmount } = render(<Dashboard />);
+    await screen.findByText("Order sync");
+    unmount();
+    listWorkflows.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    render(<Dashboard />);
+
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't refresh your workflows, so this list may be out of date."));
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(page(["Order sync", "Invoices"])))));
+    retry().focus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+    answer();
+
+    expect(await screen.findByText("Invoices")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("group", { name: "Your workflows" })).toHaveFocus());
+  });
+
+  it("a further page that fails is retried where it was asked for, and keeps the ones before it", async () => {
+    listWorkflows.mockResolvedValueOnce(page(["Order sync"], 2));
+    render(<Dashboard />);
+    listWorkflows.mockRejectedValueOnce(new api.ApiError("Internal server error", 500));
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't load more workflows."));
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+    listWorkflows.mockResolvedValueOnce({ ...page(["Invoices"]), total: 2, offset: 1 });
+    await userEvent.click(retry());
+
+    expect(await screen.findByText("Invoices")).toBeInTheDocument();
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+    expect(listWorkflows).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
+  });
+
+  it("forgets a failure once the dashboard is opened again, however late the old load gives up", async () => {
+    let giveUp = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((_, reject) => (giveUp = () => reject(new TypeError("Failed to fetch")))));
+    const first = render(<Dashboard />);
+    first.unmount();
+    listWorkflows.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const second = render(<Dashboard />);
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't load your workflows."));
+    second.unmount();
+
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(page(["Order sync"])))));
+    render(<Dashboard />);
+    expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+    expect(failure()).toBeNull();
+    await act(async () => giveUp());
+    expect(failure()).toBeNull();
+    await act(async () => answer());
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+  });
+
+  describe("while two loads of the list are out, as the logo starts them", () => {
+    const twoLoads = () => {
+      const [first, second] = [Promise.withResolvers<ReturnType<typeof page>>(), Promise.withResolvers<ReturnType<typeof page>>()];
+      listWorkflows.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      render(<Dashboard />);
+      void useWorkflow.getState().fetchWorkflows();
+      return { first, second };
+    };
+
+    it("shows the list the first one brought, whatever becomes of the second", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => first.resolve(page(["Order sync"])));
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+      expect(failure()).toBeNull();
+      await act(async () => second.reject(new TypeError("Failed to fetch")));
+
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+      expect(failure()).toHaveTextContent("Couldn't refresh your workflows, so this list may be out of date.");
+    });
+
+    it("shows it too when the second has already failed", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => second.reject(new TypeError("Failed to fetch")));
+      await act(async () => first.resolve(page(["Order sync"])));
+
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+    });
+
+    it("never puts it back over the newer list", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => second.resolve(page(["Invoices"])));
+      await act(async () => first.resolve(page(["Order sync"])));
+
+      expect(screen.getByText("Invoices")).toBeInTheDocument();
+      expect(screen.queryByText("Order sync")).toBeNull();
+    });
+  });
+
+  describe("once the workspace changed without a reload, as joining one does", () => {
+    const enter = (orgId: string | null) => act(() => api.setActiveOrgId(orgId));
+    const reopen = (view: ReturnType<typeof render>) => {
+      view.unmount();
+      enter("org-b");
+      return Promise.withResolvers<ReturnType<typeof page>>();
+    };
+    afterEach(() => api.setActiveOrgId(null));
+
+    it("never shows the list held from the one before, or a late one of it", async () => {
+      const late = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockResolvedValueOnce(page(["Order sync"], 2)).mockReturnValueOnce(late.promise);
+      const view = render(<Dashboard />);
+      await screen.findByText("Order sync");
+      void useWorkflow.getState().fetchWorkflows();
+      const own = reopen(view);
+      listWorkflows.mockReturnValueOnce(own.promise);
+      render(<Dashboard />);
+
+      expect(screen.queryByText("Order sync")).toBeNull();
+      expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+      await act(async () => late.resolve(page(["Order sync"])));
+      expect(screen.queryByText("Order sync")).toBeNull();
+      expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+      await act(async () => own.resolve(page(["Invoices"])));
+      expect(screen.getByText("Invoices")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["brings", (more: PromiseWithResolvers<ReturnType<typeof page>>) => more.resolve({ ...page(["Late"], 2), offset: 1 })],
+      ["fails to bring", (more: PromiseWithResolvers<ReturnType<typeof page>>) => more.reject(new TypeError("Failed to fetch"))],
+    ])("ignores what a further page asked for in the one before %s", async (_, settle) => {
+      const more = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockResolvedValueOnce(page(["Order sync"], 2)).mockReturnValueOnce(more.promise);
+      const view = render(<Dashboard />);
+      await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+      const own = reopen(view);
+      listWorkflows.mockReturnValueOnce(own.promise);
+      render(<Dashboard />);
+      await act(async () => own.resolve(page(["Invoices"], 2)));
+      await act(async () => settle(more));
+
+      expect(screen.queryByText("Late")).toBeNull();
+      expect(failure()).toBeNull();
+      expect(screen.getByText("Showing 1 of 2")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    });
+
+    it("says nothing of a load of the one before that fails late", async () => {
+      const late = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockReturnValueOnce(late.promise);
+      render(<Dashboard />);
+      enter("org-b");
+      await act(async () => late.reject(new TypeError("Failed to fetch")));
+
+      expect(failure()).toBeNull();
+    });
+  });
+
+  it("drops a further page asked for before a refresh put the list back to its first", async () => {
+    listWorkflows.mockResolvedValueOnce(page(["One"], 4));
+    render(<Dashboard />);
+    listWorkflows.mockResolvedValueOnce({ ...page(["Two"], 4), offset: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("Two");
+
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve({ ...page(["Three"], 4), offset: 2 }))));
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    listWorkflows.mockResolvedValueOnce(page(["One"], 4));
+    await act(() => useWorkflow.getState().fetchWorkflows());
+    await act(async () => answer());
+
+    expect(screen.queryByText("Three")).toBeNull();
+    expect(screen.getByText("Showing 1 of 4")).toBeInTheDocument();
+    listWorkflows.mockResolvedValueOnce({ ...page(["Two"], 4), offset: 1 });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Two")).toBeInTheDocument();
+    expect(listWorkflows).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
   });
 });

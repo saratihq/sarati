@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
+import { useWorkflow } from "@/store/useWorkflow";
 import { useWorkflowContext } from "./WorkflowDetail";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -12,6 +13,7 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 export default function WorkflowSettingsPage() {
   useDocumentTitle("Workflow settings");
   const { workflowId, workflowName, setWorkflowName } = useWorkflowContext();
+  const forgetWorkflow = useWorkflow((s) => s.forgetWorkflow);
   const router = useRouter();
 
   const [name, setName] = useState(workflowName);
@@ -52,6 +54,7 @@ export default function WorkflowSettingsPage() {
     setDeleting(true);
     try {
       await api.deleteWorkflow(workflowId);
+      forgetWorkflow(workflowId);
       toast.success(`Workflow "${name || workflowName}" deleted`);
       router.push("/");
     } catch (e) {

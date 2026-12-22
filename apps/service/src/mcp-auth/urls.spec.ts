@@ -1,4 +1,4 @@
-import { agentSignIn, canonicalResource } from './urls';
+import { agentSignIn, canonicalResource, withoutTrailingSlashes } from './urls';
 
 describe('agentSignIn', () => {
   it('builds every address from PUBLIC_BASE_URL, its trailing slash and default port folded', () => {
@@ -53,5 +53,26 @@ describe('canonicalResource', () => {
     expect(canonicalResource('HTTPS://Example.COM:443/mcp')).toBe('https://example.com/mcp');
     expect(canonicalResource('https://example.com/mcp#x')).toBeNull();
     expect(canonicalResource('/mcp')).toBeNull();
+  });
+});
+
+describe('withoutTrailingSlashes', () => {
+  it.each([
+    ['', ''],
+    ['/', ''],
+    ['///', ''],
+    ['/mcp', '/mcp'],
+    ['/mcp//', '/mcp'],
+    ['//a//b/', '//a//b'],
+  ])('reads %j as %j', (path, trimmed) => {
+    expect(withoutTrailingSlashes(path)).toBe(trimmed);
+    expect(path.replace(/\/+$/, '')).toBe(trimmed);
+  });
+
+  it('reads a long run of slashes before a letter once', () => {
+    const path = `${'/'.repeat(300_000)}a`;
+    const started = performance.now();
+    expect(withoutTrailingSlashes(path)).toBe(path);
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 });

@@ -95,6 +95,17 @@ describe('{{$account…}} in the action router', () => {
     expect(runOurs).toHaveBeenCalledTimes(1);
   });
 
+  it("refuses a step whose account references fill in more than four times the run's output maximum", async () => {
+    const account = { ...MAILBOX, name: 'n'.repeat(500) };
+    const { router, runOurs } = build({ 'u1:c1': { provider: 'gmail', account, checkedAt: new Date() } });
+    const step = send({ body: '{{$account.name}}'.repeat(2) }, { stepOutputMaxBytes: 200 });
+
+    await expect(router.runAction(step)).rejects.toMatchObject({ details: { code: 'step_input_too_large' } });
+    expect(runOurs).not.toHaveBeenCalled();
+    await router.runAction({ ...step, stepOutputMaxBytes: 0 });
+    expect(runOurs).toHaveBeenCalledTimes(1);
+  });
+
   it('asks the provider when it never has, stores the answer, then fills — a dry run asks for real', async () => {
     const { router, runOurs, recordAccount } = build({
       'u1:c1': { provider: 'gmail', account: null, checkedAt: null },

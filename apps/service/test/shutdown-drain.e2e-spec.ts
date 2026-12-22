@@ -2,14 +2,16 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import { Logger, type INestApplication } from '@nestjs/common';
+import { MODULE_METADATA } from '@nestjs/common/constants';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { LogOutputModule } from '../src/common/log-output';
 import { listenOnLoopback } from './support/listen';
-import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { bootService, STOP_BOUND_MS, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
@@ -83,6 +85,10 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
     for (const res of held.splice(0)) res.end();
     fixture.closeAllConnections();
     await new Promise((r) => fixture.close(r));
+  });
+
+  it('imports the module that writes the log out before any other, so Nest stops it last', () => {
+    expect((Reflect.getMetadata(MODULE_METADATA.IMPORTS, AppModule) as unknown[])[0]).toBe(LogOutputModule);
   });
 
   it('closing the service waits for a run whose step is in flight, which then completes with its database still there', async () => {
@@ -217,7 +223,12 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
       let again: ServiceProcess | undefined;
 
       beforeAll(async () => {
-        again = await bootService({ service: THIS_SERVICE, databaseUrl, env: { DBOS_ENABLED: 'false' } });
+        again = await bootService({
+          service: THIS_SERVICE,
+          databaseUrl,
+          env: { DBOS_ENABLED: 'false' },
+          preload: 'stuck-thread-pool',
+        });
       }, 90_000);
 
       afterAll(async () => {
@@ -225,7 +236,7 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
         for (const res of held.splice(0)) res.end();
       }, 30_000);
 
-      it('stops waiting for a run still in flight once 8 s are up, names it, and exits', async () => {
+      it('stops waiting for a run still in flight once 8 s are up, names it with every background thread stuck, and ends by the signal', async () => {
         const post = (path: string, body: unknown) =>
           fetch(`${again!.base}${path}`, {
             method: 'POST',
@@ -247,7 +258,10 @@ describe('shutdown waits for in-process runs (e2e, isolated DB, DBOS off)', () =
           () => held.length,
           (n) => n === 1,
         );
+        const signalled = Date.now();
         await again!.terminate();
+        expect(Date.now() - signalled).toBeLessThan(STOP_BOUND_MS);
+        expect(again!.exitCode()).toBeNull();
         expect(again!.log()).toContain(
           `stopped waiting for in-process run(s) still going 8000 ms into the stop: ${MOCK_USER_ID}:${runId}`,
         );

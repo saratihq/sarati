@@ -17,12 +17,12 @@ const buttonVariants = cva(
         ghost:
           "bg-transparent text-[var(--orchestr-ink-muted)] not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-accent-tint)] not-data-pending:not-data-disabled:hover:text-[var(--orchestr-ink)] held:text-[color:var(--orchestr-ink-muted)]/50",
         destructive:
-          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)] held:bg-[color:var(--orchestr-danger-tint)]/50 held:text-[color:var(--orchestr-danger)]/50",
+          "bg-[var(--orchestr-danger-tint)] text-[var(--orchestr-danger)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-danger)_18%,transparent)] not-data-pending:not-data-disabled:hover:text-[color-mix(in_srgb,var(--orchestr-danger)_80%,var(--orchestr-ink-strong))] held:bg-[color:var(--orchestr-danger-tint)]/50 held:text-[color:var(--orchestr-danger)]/50",
         success:
-          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)] held:bg-[color:var(--orchestr-success-tint)]/50 held:text-[color:var(--orchestr-success)]/50",
+          "bg-[var(--orchestr-success-tint)] text-[var(--orchestr-success)] not-data-pending:not-data-disabled:hover:bg-[color-mix(in_srgb,var(--orchestr-success)_18%,transparent)] not-data-pending:not-data-disabled:hover:text-[color-mix(in_srgb,var(--orchestr-success)_80%,var(--orchestr-ink-strong))] held:bg-[color:var(--orchestr-success-tint)]/50 held:text-[color:var(--orchestr-success)]/50",
         destructiveSolid:
           "bg-[var(--orchestr-danger)] text-[var(--orchestr-surface)] font-semibold not-data-pending:not-data-disabled:hover:bg-[color:var(--orchestr-danger)]/90 held:bg-[color:var(--orchestr-danger)]/50",
-        ai: "bg-[var(--orchestr-ai)] text-white not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-ai-bright)] held:bg-[color:var(--orchestr-ai)]/50 held:text-[color-mix(in_srgb,white_50%,var(--orchestr-surface))]",
+        ai: "bg-[var(--orchestr-ai-fill)] text-white not-data-pending:not-data-disabled:hover:bg-[var(--orchestr-ai-fill-hover)] held:bg-[color:var(--orchestr-ai-fill)]/50 held:text-[color-mix(in_srgb,white_50%,var(--orchestr-surface))]",
         link: "bg-transparent text-[var(--orchestr-ink)] underline-offset-4 not-data-pending:not-data-disabled:hover:underline p-0 h-auto held:text-[color:var(--orchestr-ink)]/50",
       },
       size: {

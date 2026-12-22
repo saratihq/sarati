@@ -6,6 +6,8 @@ import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irContentKey } from "@/lib/irCompare";
+import { newestVersion } from "@/lib/branchChanges";
+import type { DraftBase } from "@/lib/drafts";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -26,6 +28,9 @@ export interface Message {
   role: "user" | "ai";
   text: string;
 }
+
+/** Canvas coordinates by IR node id. */
+export type NodePositions = Record<string, { x: number; y: number }>;
 
 /** Canvas content-edit history: prior documents (past) and undone ones (future). */
 export interface CanvasHistory {
@@ -93,9 +98,14 @@ interface WorkflowState {
 
   // Dashboard state
   workflows: WorkflowSummary[];
-  dashboardLoading: boolean;
+  /** The workspace `workflows` is of, null for personal; undefined until a load is made. */
+  dashboardOrgId: string | null | undefined;
+  /** A load of the list has worked, so an empty `workflows` means there are none. */
+  dashboardLoaded: boolean;
   dashboardLoadingMore: boolean;
-  dashboardError: string | null;
+  /** The last load of the list failed; what was loaded before is kept. */
+  dashboardFailed: boolean;
+  dashboardMoreFailed: boolean;
   dashboardTotal: number;
   dashboardHasMore: boolean;
   dashboardOffset: number;
@@ -119,7 +129,8 @@ interface WorkflowState {
   redo: () => void;
 
   // Canvas/graph editing (Review step editor)
-  updateNodePosition: (name: string, x: number, y: number) => void;
+  /** Move steps, by IR node id, as one change: one document update and one pending layout save. */
+  updateNodePositions: (positions: NodePositions) => void;
   /** Seed a fresh built-in document (trigger only) for from-scratch authoring. */
   startScratch: () => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
@@ -182,6 +193,8 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
+  /** The version an earlier release opened instead of the branch's newest, because its number is higher: a draft without a base was made on it. */
+  editOpenedBefore: DraftBase | null;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -192,16 +205,20 @@ interface WorkflowState {
   discardAndLoadHead: () => Promise<void>;
   /** Close the branch-moved dialog without resolving (keeps local edits intact). */
   dismissBranchMoved: () => void;
-  /** Load an IR doc as unsaved working state; leaves `lastGeneratedJson` alone so Revert still targets the baseline. */
-  resumeDraftIr: (ir: Record<string, unknown>) => void;
+  /** Load an IR doc as unsaved working state, measured against what it was edited from: `base` when given, else the baseline already loaded. */
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => void;
 
   // View actions
   goToDashboard: () => void;
 
   // Dashboard actions
+  /** The dashboard came on screen: load its list, with nothing said yet about an earlier load that failed. */
+  openDashboard: () => Promise<void>;
+  /** Load the list again; a failure on screen stays until it answers. */
   fetchWorkflows: () => Promise<void>;
   loadMoreWorkflows: () => Promise<void>;
-  deleteWorkflow: (id: string) => Promise<void>;
+  /** Drop a deleted workflow from the loaded list, so the dashboard never shows it while it reloads. */
+  forgetWorkflow: (id: string) => void;
   selectWorkflow: (id: string | null) => void;
   fetchWorkflowConfig: (id: string) => Promise<ConfigurationResponse | null>;
   clearHighlight: () => void;
@@ -356,7 +373,7 @@ function clearDraft(): void {
 const pendingLayout: {
   wfId: string | null;
   branch: string;
-  positions: Record<string, { x: number; y: number }>;
+  positions: NodePositions;
 } = {
   wfId: null,
   branch: "main",
@@ -366,16 +383,14 @@ let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 function queueLayoutPatch(
   wfId: string,
   branch: string,
-  nodeId: string,
-  x: number,
-  y: number,
+  positions: NodePositions,
 ): void {
   if (pendingLayout.wfId !== wfId || pendingLayout.branch !== branch) {
     pendingLayout.wfId = wfId;
     pendingLayout.branch = branch;
     pendingLayout.positions = {};
   }
-  pendingLayout.positions[nodeId] = { x, y };
+  Object.assign(pendingLayout.positions, positions);
   if (layoutTimer) clearTimeout(layoutTimer);
   layoutTimer = setTimeout(() => {
     const { wfId: id, branch: br, positions } = pendingLayout;
@@ -386,6 +401,11 @@ function queueLayoutPatch(
       /* quiet: presentation only — reload shows the last persisted layout */
     });
   }, 900);
+}
+
+function openedBefore(versions: api.WorkflowVersionSummary[], newest?: api.WorkflowVersionSummary): DraftBase | null {
+  const fork = versions.find((v) => v.is_fork_point);
+  return fork && newest && fork.version_number > newest.version_number ? { versionId: fork.id, ir: fork.workflow_json } : null;
 }
 
 // ─── Canvas undo/redo history ───
@@ -477,6 +497,20 @@ function flushHistoryCommit(): void {
   commitHistorySnapshot();
 }
 
+// Loads of the dashboard's list can overlap: only the newest one's failure counts, and no list goes back over a newer one.
+let latestListLoad = 0;
+let shownListLoad = 0;
+const NO_LIST = {
+  workflows: [],
+  dashboardLoaded: false,
+  dashboardLoadingMore: false,
+  dashboardFailed: false,
+  dashboardMoreFailed: false,
+  dashboardTotal: 0,
+  dashboardHasMore: false,
+  dashboardOffset: 0,
+};
+
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
   step: "chat",
@@ -502,6 +536,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
+  editOpenedBefore: null,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -511,13 +546,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // Resume a refresh-interrupted draft — must stay LAST so it overrides the defaults above.
   ...(loadDraft() ?? {}),
 
-  workflows: [],
-  dashboardLoading: false,
-  dashboardLoadingMore: false,
-  dashboardError: null,
-  dashboardTotal: 0,
-  dashboardHasMore: false,
-  dashboardOffset: 0,
+  ...NO_LIST,
+  dashboardOrgId: undefined,
   highlightedWorkflowId: null,
   selectedWorkflowId: null,
   selectedConfig: null,
@@ -598,6 +628,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
+      editOpenedBefore: null,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -868,14 +899,14 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     });
   },
 
-  updateNodePosition: (name: string, x: number, y: number) => {
+  updateNodePositions: (positions) => {
     const s = get();
     if (!canEditIrGraph(s)) return;
-    // `name` is the IR node id; both mirrors are patched so Save persists the move.
+    // Both mirrors are patched so Save persists the move.
     const patch = (doc: Record<string, unknown>): Record<string, unknown> => ({
       ...doc,
       nodes: (doc.nodes as Array<Record<string, unknown>>).map((n) =>
-        n.id === name ? { ...n, position: { x, y } } : n,
+        Object.hasOwn(positions, n.id as string) ? { ...n, position: positions[n.id as string] } : n,
       ),
     });
     // Layout is presentation, not history: on a saved workflow a move never dirties the editor.
@@ -887,8 +918,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       workflowJson: patch(s.workflowJson as Record<string, unknown>),
       ...(savedHead ? {} : { dirty: true }),
     });
-    if (patchesLayout)
-      queueLayoutPatch(s.workflowId!, s.editBranch, name, x, y);
+    if (patchesLayout) queueLayoutPatch(s.workflowId!, s.editBranch, positions);
   },
 
   deleteWorkflowNode: (name: string) => {
@@ -1109,12 +1139,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       // Re-read the TRUE head: another commit may have landed since the 409, and merging onto anything
       // older 409s straight back.
       const resp = await api.listVersions(workflowId, editBranch);
-      const versions = resp.versions ?? [];
-      head = versions.length
-        ? versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          )
-        : undefined;
+      head = newestVersion(resp.versions ?? []);
       const theirs = head?.workflow_json;
       if (!head || !theirs || !Array.isArray((theirs as { nodes?: unknown[] }).nodes)) {
         throw new Error("The latest version has no editable graph to merge onto.");
@@ -1139,6 +1164,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       isLoading: false,
     });
     get().resumeDraftIr(merged);
+    // The merge is the undo floor: a document from before it lacks what it brought in, and would save over that.
+    set({ history: emptyHistory() });
+    primeHistoryBaseline(merged);
     if (conflicts.length > 0) {
       toast.warning(
         "Merged onto the latest version",
@@ -1183,11 +1211,10 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       }
       // Base edits on the branch HEAD; an explicit fromVersion bases the CONTENT on that old version
       // instead, but Save still appends a new head so history is never rewritten.
+      const newest = newestVersion(versions);
       const head = fromVersion
         ? versions.find((v) => v.version_number === fromVersion)
-        : versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          );
+        : newest;
       if (!head) {
         set({ isLoading: false });
         toast.error(
@@ -1218,11 +1245,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
+        editOpenedBefore: fromVersion ? null : openedBefore(versions, newest),
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
-        baseVersionId:
-          versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          ).id ?? null,
+        baseVersionId: newest?.id ?? null,
         branchMoved: null,
         dirty: false,
         step: "preview",
@@ -1247,7 +1272,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
   },
 
-  resumeDraftIr: (ir: Record<string, unknown>) => {
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => {
+    if (base) set({ baseVersionId: base.versionId, lastGeneratedJson: base.ir });
     set({
       workflowJson: ir,
       workflowIr: irGraph.isIrDocument(ir) ? ir : null,
@@ -1268,65 +1294,67 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
   // ─── Dashboard Actions ───
 
+  openDashboard: () => {
+    set({ dashboardFailed: false, dashboardMoreFailed: false });
+    return get().fetchWorkflows();
+  },
+
   fetchWorkflows: async () => {
-    set({ dashboardLoading: true, dashboardError: null });
+    const load = ++latestListLoad;
+    const orgId = api.getActiveOrgId();
+    // Joining a workspace enters it without a reload, so the list still held can be another one's.
+    if (get().dashboardOrgId !== orgId) set({ ...NO_LIST, dashboardOrgId: orgId });
     try {
       const result = await api.listWorkflows({ limit: 50, offset: 0 });
+      if (load < shownListLoad || orgId !== api.getActiveOrgId()) return;
+      shownListLoad = load;
       set({
         workflows: result.workflows,
         dashboardTotal: result.total,
         dashboardHasMore: result.has_more,
         dashboardOffset: result.offset + result.workflows.length,
-        dashboardLoading: false,
+        dashboardLoaded: true,
+        dashboardFailed: false,
+        dashboardMoreFailed: false,
       });
-    } catch (e) {
-      set({
-        dashboardLoading: false,
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to load workflows",
-      });
+    } catch {
+      if (load === latestListLoad && orgId === api.getActiveOrgId()) set({ dashboardFailed: true });
     }
   },
 
   loadMoreWorkflows: async () => {
-    const { dashboardLoadingMore, dashboardHasMore, dashboardOffset } = get();
+    const { dashboardLoadingMore, dashboardHasMore, dashboardOffset, dashboardOrgId } = get();
     if (dashboardLoadingMore || !dashboardHasMore) return;
-    set({ dashboardLoadingMore: true, dashboardError: null });
+    set({ dashboardLoadingMore: true });
     try {
       const result = await api.listWorkflows({
         limit: 50,
         offset: dashboardOffset,
       });
+      if (get().dashboardOrgId !== dashboardOrgId) return;
+      // A refresh since then put the list back to its first page, which this one no longer follows.
+      if (get().dashboardOffset !== dashboardOffset) {
+        set({ dashboardLoadingMore: false });
+        return;
+      }
       set((s) => ({
         workflows: [...s.workflows, ...result.workflows],
         dashboardTotal: result.total,
         dashboardHasMore: result.has_more,
         dashboardOffset: result.offset + result.workflows.length,
         dashboardLoadingMore: false,
+        dashboardMoreFailed: false,
       }));
-    } catch (e) {
-      set({
-        dashboardLoadingMore: false,
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to load more workflows",
-      });
+    } catch {
+      if (get().dashboardOrgId === dashboardOrgId) set({ dashboardLoadingMore: false, dashboardMoreFailed: true });
     }
   },
 
-  deleteWorkflow: async (id: string) => {
-    try {
-      await api.deleteWorkflow(id);
-      set((s) => ({
-        workflows: s.workflows.filter((w) => w.id !== id),
-        dashboardTotal: Math.max(0, s.dashboardTotal - 1),
-      }));
-    } catch (e) {
-      set({
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to delete workflow",
-      });
-    }
-  },
+  forgetWorkflow: (id: string) =>
+    set((s) => {
+      const workflows = s.workflows.filter((w) => w.id !== id);
+      return { workflows, dashboardTotal: s.dashboardTotal - (s.workflows.length - workflows.length) };
+    }),
 
   selectWorkflow: (id: string | null) => {
     set({ selectedWorkflowId: id, selectedConfig: null });

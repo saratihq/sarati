@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowSettingsPage from "@/components/WorkflowSettingsPage";
+import { useWorkflow } from "@/store/useWorkflow";
 
 const push = vi.fn();
 
@@ -18,6 +19,8 @@ vi.mock("@/components/WorkflowDetail", () => ({
 
 describe("WorkflowSettingsPage delete", () => {
   it("shows the delete in progress and blocks a second one until it settles", async () => {
+    const listed = ["wf-1", "wf-2"].map((id) => ({ id }) as api.WorkflowSummary);
+    useWorkflow.setState({ workflows: listed, dashboardTotal: 2 });
     let settle = (): void => undefined;
     vi.mocked(api.deleteWorkflow).mockReturnValueOnce(
       new Promise((resolve) => (settle = () => resolve({ status: "deleted" }))),
@@ -34,5 +37,7 @@ describe("WorkflowSettingsPage delete", () => {
     settle();
     await waitFor(() => expect(push).toHaveBeenCalledWith("/"));
     expect(api.deleteWorkflow).toHaveBeenCalledTimes(1);
+    // The dashboard it goes to shows what is loaded while it reloads.
+    expect(useWorkflow.getState()).toMatchObject({ workflows: [{ id: "wf-2" }], dashboardTotal: 1 });
   });
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Boxes, Layers, Plus, Search, Zap } from "lucide-react";
@@ -12,8 +12,11 @@ import TemplatesSection from "@/components/TemplatesSection";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { Button } from "@/components/ui/button";
 import { ChipGroup, type Chip } from "@/components/ui/chip-group";
+import { InlineError } from "@/components/ui/inline-error";
+import { RetryRegion } from "@/components/ui/retry-region";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { composerDisabledHint, useComposerAvailable } from "@/lib/useComposerAvailable";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 
 type Filter = "all" | "active" | "paused";
 
@@ -123,11 +126,13 @@ function FlowMotif() {
 export default function Dashboard() {
   useDocumentTitle("Dashboard");
   const workflows = useWorkflow((s) => s.workflows);
-  const dashboardLoading = useWorkflow((s) => s.dashboardLoading);
+  const loaded = useWorkflow((s) => s.dashboardLoaded);
   const dashboardLoadingMore = useWorkflow((s) => s.dashboardLoadingMore);
-  const dashboardError = useWorkflow((s) => s.dashboardError);
+  const failed = useWorkflow((s) => s.dashboardFailed);
+  const moreFailed = useWorkflow((s) => s.dashboardMoreFailed);
   const dashboardHasMore = useWorkflow((s) => s.dashboardHasMore);
   const dashboardTotal = useWorkflow((s) => s.dashboardTotal);
+  const openDashboard = useWorkflow((s) => s.openDashboard);
   const fetchWorkflows = useWorkflow((s) => s.fetchWorkflows);
   const loadMoreWorkflows = useWorkflow((s) => s.loadMoreWorkflows);
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -143,9 +148,13 @@ export default function Dashboard() {
   // Non-personal orgs get a marker in the heading: workflows there are shared with the whole org.
   const activeOrg = useOrgs(activeOrgOf);
 
-  useEffect(() => {
-    fetchWorkflows();
-  }, [fetchWorkflows]);
+  // Before the first paint, so an earlier failure never flashes.
+  useLayoutEffect(() => {
+    void openDashboard();
+  }, [openDashboard]);
+
+  const list = useRef<HTMLDivElement>(null);
+  const handBack = useRetryHandBack(!failed, () => list.current);
 
   // Batch-prefetch every integration icon the cards will render.
   useEffect(() => {
@@ -207,7 +216,7 @@ export default function Dashboard() {
             Manage, execute, and monitor your automations.
           </p>
         </div>
-        {workflows.length > 0 && (
+        {(workflows.length > 0 || failed) && (
           <div className="flex items-center gap-2.5">
             <Button
               variant="ai"
@@ -221,226 +230,233 @@ export default function Dashboard() {
       </div>
 
       {/* Error */}
-      {dashboardError && (
-        <div
-          className="py-3 px-4 rounded-xl mb-4"
-          style={{
-            background: "var(--orchestr-danger-tint)",
-            border: "1px solid var(--orchestr-danger-tint)",
-          }}
-        >
-          <span className="text-sm" style={{ color: "var(--orchestr-danger)" }}>
-            {dashboardError}
-          </span>
+      {failed && (
+        <div className="mb-4">
+          <InlineError
+            message={
+              workflows.length > 0
+                ? "Couldn't refresh your workflows, so this list may be out of date."
+                : "Couldn't load your workflows."
+            }
+            retry={{ handBack, load: fetchWorkflows }}
+          />
         </div>
       )}
 
-      {/* Loading */}
-      {dashboardLoading && (
-        <div className="flex flex-col items-center justify-center py-20 gap-4">
-          <SaratiLoader size={56} />
-          <p className="text-sm" style={{ color: "var(--orchestr-ink-muted)" }}>
-            Loading workflows...
-          </p>
-        </div>
-      )}
+      <div ref={list} role="group" aria-label="Your workflows" className="rounded-xl">
+        {/* Loading */}
+        {!loaded && !failed && (
+          <div className="flex flex-col items-center justify-center py-20 gap-4">
+            <SaratiLoader size={56} />
+            <p className="text-sm" style={{ color: "var(--orchestr-ink-muted)" }}>
+              Loading workflows...
+            </p>
+          </div>
+        )}
 
-      {/* Empty state */}
-      {!dashboardLoading && workflows.length === 0 && (
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="flex flex-col items-center pt-14 pb-20 text-center"
-        >
-          <FlowMotif />
-          <h3
-            className="text-[18px] font-semibold mt-6 mb-1.5"
-            style={{ color: "var(--orchestr-ink)" }}
+        {/* Empty state */}
+        {loaded && !failed && workflows.length === 0 && (
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="flex flex-col items-center pt-14 pb-20 text-center"
           >
-            Build your first workflow
-          </h3>
-          <p
-            className="text-[13px] m-0 max-w-[440px]"
-            style={{ color: "var(--orchestr-ink-muted)" }}
-          >
-            Version control, reviews, and a built-in runtime for your
-            automations
-            {composerHere
-              ? " — describe what you want and build it together."
-              : " — wire up your steps on the canvas and run them."}
-          </p>
-          <div className="mt-8 w-full max-w-[360px] text-left">
-            <div
-              className="rounded-2xl p-6 flex flex-col items-start"
-              style={{
-                background: "var(--orchestr-surface-card)",
-                border: "1px solid var(--orchestr-line)",
-              }}
+            <FlowMotif />
+            <h3
+              className="text-[18px] font-semibold mt-6 mb-1.5"
+              style={{ color: "var(--orchestr-ink)" }}
             >
+              Build your first workflow
+            </h3>
+            <p
+              className="text-[13px] m-0 max-w-[440px]"
+              style={{ color: "var(--orchestr-ink-muted)" }}
+            >
+              Version control, reviews, and a built-in runtime for your
+              automations
+              {composerHere
+                ? " — describe what you want and build it together."
+                : " — wire up your steps on the canvas and run them."}
+            </p>
+            <div className="mt-8 w-full max-w-[360px] text-left">
               <div
-                className="w-9 h-9 rounded-lg flex items-center justify-center mb-4"
+                className="rounded-2xl p-6 flex flex-col items-start"
                 style={{
-                  background: composerHere
-                    ? "var(--orchestr-ai-tint)"
-                    : "var(--orchestr-surface)",
-                  color: composerHere
-                    ? "var(--orchestr-ai)"
-                    : "var(--orchestr-ink-muted)",
-                }}
-              >
-                {composerHere ? <Plus size={17} /> : <Layers size={17} />}
-              </div>
-              <h4
-                className="text-[14px] font-semibold m-0 mb-1"
-                style={{ color: "var(--orchestr-ink)" }}
-              >
-                {composerHere
-                  ? "Describe it, we build it together"
-                  : "Build it on the canvas"}
-              </h4>
-              <p
-                className="text-[12px] m-0 mb-5 leading-relaxed"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                {composerHere ? (
-                  <>
-                    Tell the composer what you want in plain English — it drafts
-                    the workflow on the canvas, asks when it needs something,
-                    and tests it with you. Prefer to build by hand? Add steps
-                    from the catalog right there.
-                  </>
-                ) : (
-                  <>
-                    Add steps from the catalog, wire them together, and test the
-                    workflow as you go.
-                    {composer ? ` ${composerDisabledHint(composer)}.` : ""}
-                  </>
-                )}
-              </p>
-              <Button
-                variant="ai"
-                className="mt-auto"
-                onClick={() => router.push("/workflows/compose")}
-              >
-                <Plus size={14} />
-                New workflow
-              </Button>
-            </div>
-          </div>
-        </motion.div>
-      )}
-
-      {/* Populated dashboard */}
-      {!dashboardLoading && workflows.length > 0 && (
-        <>
-          {/* Stats */}
-          <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
-            <StatTile
-              label="Workflows"
-              value={dashboardTotal || workflows.length}
-              icon={<Layers size={15} />}
-            />
-            <StatTile
-              label="Active"
-              value={approx(stats.active)}
-              icon={<Zap size={15} />}
-            />
-            <StatTile
-              label="Nodes orchestrated"
-              value={approx(stats.nodes)}
-              icon={<Boxes size={15} />}
-            />
-          </div>
-
-          {/* Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-            <div className="relative w-full sm:w-[280px]">
-              <Search
-                size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                style={{ color: "var(--orchestr-ink-subtle)" }}
-              />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search workflows…"
-                className="w-full h-9 rounded-[10px] pl-9 pr-3 text-[13px] outline-none transition-colors"
-                style={{
-                  background: "var(--orchestr-surface-raised)",
+                  background: "var(--orchestr-surface-card)",
                   border: "1px solid var(--orchestr-line)",
-                  color: "var(--orchestr-ink)",
                 }}
+              >
+                <div
+                  className="w-9 h-9 rounded-lg flex items-center justify-center mb-4"
+                  style={{
+                    background: composerHere
+                      ? "var(--orchestr-ai-tint)"
+                      : "var(--orchestr-surface)",
+                    color: composerHere
+                      ? "var(--orchestr-ai)"
+                      : "var(--orchestr-ink-muted)",
+                  }}
+                >
+                  {composerHere ? <Plus size={17} /> : <Layers size={17} />}
+                </div>
+                <h4
+                  className="text-[14px] font-semibold m-0 mb-1"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  {composerHere
+                    ? "Describe it, we build it together"
+                    : "Build it on the canvas"}
+                </h4>
+                <p
+                  className="text-[12px] m-0 mb-5 leading-relaxed"
+                  style={{ color: "var(--orchestr-ink-muted)" }}
+                >
+                  {composerHere ? (
+                    <>
+                      Tell the composer what you want in plain English — it drafts
+                      the workflow on the canvas, asks when it needs something,
+                      and tests it with you. Prefer to build by hand? Add steps
+                      from the catalog right there.
+                    </>
+                  ) : (
+                    <>
+                      Add steps from the catalog, wire them together, and test the
+                      workflow as you go.
+                      {composer ? ` ${composerDisabledHint(composer)}.` : ""}
+                    </>
+                  )}
+                </p>
+                <Button
+                  variant="ai"
+                  className="mt-auto"
+                  onClick={() => router.push("/workflows/compose")}
+                >
+                  <Plus size={14} />
+                  New workflow
+                </Button>
+              </div>
+            </div>
+          </motion.div>
+        )}
+
+        {/* Populated dashboard */}
+        {workflows.length > 0 && (
+          <>
+            {/* Stats */}
+            <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 mb-6">
+              <StatTile
+                label="Workflows"
+                value={dashboardTotal || workflows.length}
+                icon={<Layers size={15} />}
+              />
+              <StatTile
+                label="Active"
+                value={approx(stats.active)}
+                icon={<Zap size={15} />}
+              />
+              <StatTile
+                label="Nodes orchestrated"
+                value={approx(stats.nodes)}
+                icon={<Boxes size={15} />}
               />
             </div>
-            <ChipGroup
-              kind="filter"
-              label="Show workflows"
-              chips={filterChips}
-              value={filter}
-              onChange={setFilter}
-            />
-          </div>
 
-          {/* Grid */}
-          {filtered.length === 0 ? (
-            <div className="flex flex-col items-center py-16 gap-3">
-              <p
-                className="text-sm m-0"
-                style={{ color: "var(--orchestr-ink-muted)" }}
-              >
-                No workflows match
-                {query.trim() ? ` “${query.trim()}”` : " this filter"}.
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQuery("");
-                  setFilter("all");
-                }}
-              >
-                Clear filters
-              </Button>
+            {/* Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+              <div className="relative w-full sm:w-[280px]">
+                <Search
+                  size={14}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  style={{ color: "var(--orchestr-ink-subtle)" }}
+                />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search workflows…"
+                  className="w-full h-9 rounded-[10px] pl-9 pr-3 text-[13px] outline-none transition-colors"
+                  style={{
+                    background: "var(--orchestr-surface-raised)",
+                    border: "1px solid var(--orchestr-line)",
+                    color: "var(--orchestr-ink)",
+                  }}
+                />
+              </div>
+              <ChipGroup
+                kind="filter"
+                label="Show workflows"
+                chips={filterChips}
+                value={filter}
+                onChange={setFilter}
+              />
             </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-              <AnimatePresence>
-                {filtered.map((wf, i) => (
-                  <motion.div
-                    key={wf.id}
-                    initial={{ opacity: 0, y: 12 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, scale: 0.96 }}
-                    transition={{ duration: 0.3, delay: i * 0.04 }}
+
+            {/* Grid */}
+            {filtered.length === 0 ? (
+              <div className="flex flex-col items-center py-16 gap-3">
+                <p
+                  className="text-sm m-0"
+                  style={{ color: "var(--orchestr-ink-muted)" }}
+                >
+                  No workflows match
+                  {query.trim() ? ` “${query.trim()}”` : " this filter"}.
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setQuery("");
+                    setFilter("all");
+                  }}
+                >
+                  Clear filters
+                </Button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                <AnimatePresence>
+                  {filtered.map((wf, i) => (
+                    <motion.div
+                      key={wf.id}
+                      initial={{ opacity: 0, y: 12 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, scale: 0.96 }}
+                      transition={{ duration: 0.3, delay: i * 0.04 }}
+                    >
+                      <WorkflowCard workflow={wf} />
+                    </motion.div>
+                  ))}
+                </AnimatePresence>
+              </div>
+            )}
+
+            {dashboardHasMore && (
+              <RetryRegion
+                error={moreFailed ? "Couldn't load more workflows." : null}
+                onRetry={loadMoreWorkflows}
+                className="mt-8"
+              >
+                <div className="flex flex-col items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    onClick={loadMoreWorkflows}
+                    disabled={dashboardLoadingMore}
                   >
-                    <WorkflowCard workflow={wf} />
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-            </div>
-          )}
+                    {dashboardLoadingMore ? "Loading…" : "Load more"}
+                  </Button>
+                  <span
+                    className="text-xs"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  >
+                    Showing {workflows.length} of {dashboardTotal}
+                  </span>
+                </div>
+              </RetryRegion>
+            )}
+          </>
+        )}
+      </div>
 
-          {dashboardHasMore && (
-            <div className="flex flex-col items-center mt-8 gap-2">
-              <Button
-                variant="secondary"
-                onClick={loadMoreWorkflows}
-                disabled={dashboardLoadingMore}
-              >
-                {dashboardLoadingMore ? "Loading…" : "Load more"}
-              </Button>
-              <span
-                className="text-xs"
-                style={{ color: "var(--orchestr-ink-subtle)" }}
-              >
-                Showing {workflows.length} of {dashboardTotal}
-              </span>
-            </div>
-          )}
-        </>
-      )}
-
-      {!dashboardLoading && <TemplatesSection />}
+      {(loaded || failed) && <TemplatesSection />}
     </div>
   );
 }
