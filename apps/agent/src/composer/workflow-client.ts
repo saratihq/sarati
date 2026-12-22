@@ -210,7 +210,7 @@ export class WorkflowServiceClient {
       }));
   }
 
-  /** The workflow's run history, newest first (the evolve flow's entry point). */
+  /** The workflow's run history, newest first (the evolve flow's entry point); each `run_id` is the handle that opens a teammate's run too. */
   async listRuns(
     workflowId: string,
     limit: number,
@@ -222,7 +222,7 @@ export class WorkflowServiceClient {
     const runs = (body as { runs?: Array<Record<string, unknown>> }).runs;
     return Array.isArray(runs)
       ? runs.map((r) => ({
-          run_id: typeof r.run_id === 'string' ? r.run_id : '',
+          run_id: typeof r.id === 'string' ? r.id : '',
           status: typeof r.status === 'string' ? r.status : 'unknown',
           error: typeof r.error === 'string' ? r.error : null,
           started_at: typeof r.started_at === 'string' ? r.started_at : null,

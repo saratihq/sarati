@@ -3,12 +3,15 @@ title: Runs
 description: What ran, on which version, and what each step produced.
 ---
 
-**Runs** lists every execution of a workflow, newest first.
+**Runs** lists a workflow's 50 newest runs, newest first. In a team workspace that is everyone's, a
+trigger's included, with what each step returned, for anyone in the workspace to open. **Runs I
+started** leaves only your own: those you ran yourself, not the ones a trigger you set up started. An
+API key or a connected agent lists and opens only the runs of the person it belongs to.
 
 | Column | |
 |---|---|
 | Status | Running, Waiting, Completed, Failed or Cancelled. Over the API a failed run is `error`. |
-| Source | What started it — webhook, schedule, manual, chat. |
+| Source | What started it — webhook, schedule, manual, chat — and who, when a teammate did. |
 | Environment | Which environment's pointer was used. |
 | Version | The exact version that ran. |
 | Started · Duration | |
@@ -27,7 +30,12 @@ id is at the bottom.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
-Link straight to a run by adding `?run=<run-id>` to the Runs URL.
+Link straight to a run by adding `?run=<run-id>` to the Runs URL. One older than the 50 listed opens
+above the list; one that has been deleted says it is gone.
+
+Over the API, `GET /api/runs` gives each run an `id` as well as its `run_id`. Use the `id` to open,
+cancel or answer a teammate's run; a `run_id` finds only your own. `started_by=me` lists only the runs
+you started, and `run=<id or run_id>` only that one.
 
 ## Dry runs
 

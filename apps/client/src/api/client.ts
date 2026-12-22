@@ -1930,6 +1930,14 @@ export interface RunSummary {
   version_number?: number | null;
 }
 
+/** One row of the Runs list, which holds teammates' runs too. */
+export interface ListedRun extends RunSummary {
+  /** Unique run handle (`<owner>:<run>`) — opens it whoever started it; `run_id` alone finds only the caller's own. */
+  id: string;
+  /** Whose run it is: who started it, or who set up the trigger that did. */
+  triggered_by: { id: string; email: string | null; name: string | null };
+}
+
 export interface RunStepInfo {
   node_id: string;
   /** Display name when the plan carries one; fall back to node_id. */
@@ -2017,9 +2025,15 @@ export interface WaitingRun {
 export async function listRuns(params?: {
   workflowId?: string;
   limit?: number;
-}): Promise<{ runs: RunSummary[] }> {
+  /** Only the runs the caller started, not those a trigger of theirs did. */
+  startedByMe?: boolean;
+  /** Only the runs of this `id` or `run_id`. */
+  run?: string;
+}): Promise<{ runs: ListedRun[] }> {
   const q = new URLSearchParams();
   if (params?.workflowId) q.set("workflow_id", params.workflowId);
+  if (params?.startedByMe) q.set("started_by", "me");
+  if (params?.run) q.set("run", params.run);
   if (params?.limit != null) q.set("limit", String(params.limit));
   const qs = q.toString();
   return request(`/runs${qs ? `?${qs}` : ""}`);

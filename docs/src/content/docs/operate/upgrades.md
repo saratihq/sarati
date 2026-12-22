@@ -328,6 +328,13 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.38
+
+**In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a
+trigger's and a teammate's test included, with what each step returned. Until now the list held only
+your own runs. This goes for the runs already kept, too: a test that read someone's own mail is then
+there for their teammates to open. **Runs I started** on that page lists only yours.
+
 ### v0.2.36
 
 There is no migration and no new setting, and v0.2.35's data works as it is. Steps, runs and workflows

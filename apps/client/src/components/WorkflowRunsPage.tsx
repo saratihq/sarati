@@ -15,12 +15,15 @@ import {
   X,
 } from "lucide-react";
 import * as api from "@/api/client";
-import type { RunDetail, RunStepInfo, RunSummary } from "@/api/client";
+import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
 import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useAuth } from "@/store/useAuth";
+import { activeTeamOf, useOrgs } from "@/store/useOrgs";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
+import { ChipGroup, type Chip } from "./ui/chip-group";
 import { useWorkflowContext } from "./WorkflowDetail";
 
 const LIST_POLL_MS = 3000;
@@ -251,7 +254,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
 }
 
 // The expanded panel under a clicked run — its step log.
-function RunDetailPanel({ detail, error }: { detail: RunDetail | null; error: string | null }) {
+function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDetail | null; error: string | null }) {
   if (error) {
     return (
       <div
@@ -316,12 +319,125 @@ function RunDetailPanel({ detail, error }: { detail: RunDetail | null; error: st
         )}
         <SubWorkflowLinks detail={detail} />
         <p className="text-[10px] m-0 mt-2 break-all" style={{ color: "var(--orchestr-ink-faint)" }}>
-          Run ID: {detail.run_id}
+          Run ID: {runId}
         </p>
       </div>
     </div>
   );
 }
+
+// Only a person's own run names them: a trigger's belongs to whoever set it up, who may have been asleep.
+const STARTED_BY_A_PERSON: ReadonlySet<string | null> = new Set(["manual", "api", "mcp", "review_test"]);
+
+function teammateWhoStarted(run: ListedRun, userId: string | null): string | null {
+  if (userId === null || run.triggered_by.id === userId || !STARTED_BY_A_PERSON.has(run.source)) return null;
+  return run.triggered_by.name || run.triggered_by.email || "a teammate";
+}
+
+/** What names a run to the API for this person: the short `run_id` only finds their own. */
+const handleOf = (run: ListedRun, userId: string | null): string =>
+  run.triggered_by.id === userId ? run.run_id : run.id;
+
+// One run of the list; open, with its step log under it.
+function RunRow({
+  run,
+  handle,
+  teammate,
+  isOpen,
+  onToggle,
+  detail,
+  error,
+}: {
+  run: ListedRun;
+  handle: string;
+  teammate: string | null;
+  isOpen: boolean;
+  onToggle: () => void;
+  detail: RunDetail | null;
+  error: string | null;
+}) {
+  return (
+    <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
+      <button
+        onClick={onToggle}
+        className="w-full grid grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px] gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors"
+        aria-expanded={isOpen}
+      >
+        <StatusDot status={run.status} dry={run.dry_run === true} />
+        <span className="min-w-0">
+          {run.source && (
+            <span
+              className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
+              style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
+            >
+              {run.source}
+            </span>
+          )}
+          {teammate && (
+            <span
+              className="block text-[11px] truncate mt-0.5"
+              style={{ color: "var(--orchestr-ink-subtle)" }}
+              title={teammate}
+            >
+              {`by ${teammate}`}
+            </span>
+          )}
+        </span>
+        {/* null environment = the Default pool — labeled, never blank. */}
+        <span className="min-w-0">
+          <span
+            className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
+            style={{
+              background: "var(--orchestr-accent-tint)",
+              color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
+            }}
+          >
+            {run.environment ?? "Default"}
+          </span>
+        </span>
+        {/* != null also covers the field being absent (service half may lag this UI). */}
+        <span
+          className="text-[12px] font-mono"
+          style={{
+            color:
+              run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
+          }}
+        >
+          {run.version_number != null ? `v${run.version_number}` : "—"}
+        </span>
+        <span className="text-[12px] whitespace-nowrap" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {timeAgo(run.started_at)}
+        </span>
+        <span className="text-[12px] font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
+          {formatDuration(run.duration_ms)}
+        </span>
+        <span
+          className="text-[12px] truncate"
+          style={{ color: run.error ? "var(--orchestr-danger)" : "var(--orchestr-ink-faint)" }}
+          title={run.error ?? undefined}
+        >
+          {run.error ?? ""}
+        </span>
+        {isOpen ? (
+          <ChevronDown size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
+        ) : (
+          <ChevronRight size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
+        )}
+      </button>
+      {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
+    </li>
+  );
+}
+
+type Shown = "everyone" | "me";
+const SHOWN: readonly Chip<Shown>[] = [
+  { value: "everyone", label: "Everyone's runs", short: "Everyone" },
+  { value: "me", label: "Runs I started", short: "Mine" },
+];
+
+/** The run a link names, by its `id` or the `run_id` alone. */
+const runNamed = (runs: ListedRun[], link: string): ListedRun | undefined =>
+  runs.find((r) => r.id === link) ?? runs.find((r) => r.run_id === link);
 
 // Run history for one workflow, newest first — polls while any run is in
 // flight and goes quiet once everything has settled.
@@ -329,40 +445,56 @@ export default function WorkflowRunsPage() {
   const { workflowId, workflowName } = useWorkflowContext();
   useDocumentTitle("Runs", workflowName);
 
-  const [runs, setRuns] = useState<RunSummary[] | null>(null);
+  const userId = useAuth((s) => s.user?.id ?? null);
+  const [runs, setRuns] = useState<ListedRun[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
+  const [shown, setShown] = useState<Shown>("everyone");
+  const team = useOrgs(activeTeamOf);
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
   const runParam = searchParams.get("run");
   const deepLinkConsumed = useRef(false);
+  // The linked run when the list doesn't hold it.
+  const [linked, setLinked] = useState<ListedRun | "gone" | null>(null);
+  const latestLoad = useRef(0);
 
   const load = useCallback(async () => {
+    const turn = ++latestLoad.current;
     try {
-      const res = await api.listRuns({ workflowId, limit: 50 });
-      setRuns(res.runs);
+      const { runs: listed } = await api.listRuns({ workflowId, limit: 50, startedByMe: shown === "me" });
+      const beside =
+        runParam && !runNamed(listed, runParam)
+          ? (runNamed((await api.listRuns({ workflowId, run: runParam })).runs, runParam) ?? "gone")
+          : null;
+      if (turn !== latestLoad.current) return;
+      setRuns(listed);
+      setLinked(beside);
       setListError(null);
     } catch (e) {
+      if (turn !== latestLoad.current) return;
       // Keep any data we already have — surface the error only when there's nothing to show.
       setRuns((prev) => {
         if (prev === null) setListError(e instanceof Error ? e.message : "Failed to load runs");
         return prev ?? [];
       });
     }
-  }, [workflowId]);
+  }, [workflowId, runParam, shown]);
 
   useEffect(() => {
     setRuns(null);
+    setLinked(null);
     setListError(null);
     setExpanded(null);
     load();
   }, [load]);
 
   // Auto-refresh while anything is running/waiting; stop once all settled.
-  const anyActive = runs?.some((r) => isActive(r.status)) ?? false;
+  const linkedRun = linked === "gone" ? null : linked;
+  const anyActive = [...(runs ?? []), ...(linkedRun ? [linkedRun] : [])].some((r) => isActive(r.status));
   useEffect(() => {
     if (!anyActive) return;
     const t = setInterval(load, LIST_POLL_MS);
@@ -371,13 +503,14 @@ export default function WorkflowRunsPage() {
 
   useEffect(() => {
     if (deepLinkConsumed.current || !runParam || !runs) return;
-    if (!runs.some((r) => r.run_id === runParam)) return;
+    const target = runNamed(runs, runParam) ?? linkedRun;
+    if (!target) return;
     deepLinkConsumed.current = true;
-    setExpanded(runParam);
+    setExpanded(target.id);
     requestAnimationFrame(() => {
-      document.getElementById(`run-${runParam}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+      document.getElementById(`run-${target.id}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
     });
-  }, [runParam, runs]);
+  }, [runParam, runs, linkedRun]);
 
   // Expanded run: fetch its step log, and keep re-fetching while it's active.
   const detailActive = expanded !== null && (detail === null || isActive(detail.status));
@@ -407,22 +540,58 @@ export default function WorkflowRunsPage() {
     };
   }, [expanded, detailActive]);
 
-  const toggle = (runId: string) => {
+  const toggle = (id: string) => {
     setDetail(null);
     setDetailError(null);
-    setExpanded((cur) => (cur === runId ? null : runId));
+    setExpanded((cur) => (cur === id ? null : id));
   };
+
+  const rowOf = (run: ListedRun) => ({
+    run,
+    handle: handleOf(run, userId),
+    teammate: teammateWhoStarted(run, userId),
+    isOpen: expanded === run.id,
+    onToggle: () => toggle(run.id),
+    detail,
+    error: detailError,
+  });
 
   return (
     <div>
-      <div className="flex items-center gap-3 mb-6">
-        <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">Runs</h2>
-        {anyActive && (
-          <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            auto-refreshing…
-          </span>
+      <div className="mb-6">
+        <div className="flex flex-wrap items-center gap-3 min-h-8">
+          <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">Runs</h2>
+          {anyActive && (
+            <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              auto-refreshing…
+            </span>
+          )}
+          {team && (
+            <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
+          )}
+        </div>
+        {team && (
+          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            {`Everyone in ${team} sees these runs and what each step returned.`}
+          </p>
         )}
       </div>
+
+      {linked && (
+        <div
+          className="rounded-xl overflow-hidden mb-4"
+          style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
+        >
+          <p className="text-[12px] m-0 py-2 px-3.5" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {linkedRun ? "The run your link opens" : "The run your link points to is gone, or you can't open it."}
+          </p>
+          {linkedRun && (
+            <ul className="list-none m-0 p-0 border-t" style={{ borderColor: "var(--orchestr-line)" }}>
+              <RunRow {...rowOf(linkedRun)} />
+            </ul>
+          )}
+        </div>
+      )}
 
       {runs === null ? (
         <div className="flex items-center justify-center py-16">
@@ -444,19 +613,25 @@ export default function WorkflowRunsPage() {
             color: "var(--orchestr-ink-muted)",
           }}
         >
-          No runs yet — start one with{" "}
-          <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
-            Run
-          </span>{" "}
-          in the{" "}
-          <Link
-            href={`/workflows/${workflowId}/edit`}
-            className="underline underline-offset-2"
-            style={{ color: "var(--orchestr-ink)" }}
-          >
-            editor
-          </Link>
-          .
+          {shown === "me" ? (
+            "You haven't started a run of this workflow yet."
+          ) : (
+            <>
+              No runs yet — start one with{" "}
+              <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
+                Run
+              </span>{" "}
+              in the{" "}
+              <Link
+                href={`/workflows/${workflowId}/edit`}
+                className="underline underline-offset-2"
+                style={{ color: "var(--orchestr-ink)" }}
+              >
+                editor
+              </Link>
+              .
+            </>
+          )}
         </div>
       ) : (
         <div
@@ -478,71 +653,9 @@ export default function WorkflowRunsPage() {
             <span />
           </div>
           <ul className="list-none m-0 p-0 divide-y" style={{ borderColor: "var(--orchestr-line)" }}>
-            {runs.map((run) => {
-              const isOpen = expanded === run.run_id;
-              return (
-                <li id={`run-${run.run_id}`} key={run.run_id} style={{ borderColor: "var(--orchestr-line)" }}>
-                  <button
-                    onClick={() => toggle(run.run_id)}
-                    className="w-full grid grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px] gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors"
-                    aria-expanded={isOpen}
-                  >
-                    <StatusDot status={run.status} dry={run.dry_run === true} />
-                    <span className="min-w-0">
-                      {run.source && (
-                        <span
-                          className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
-                          style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
-                        >
-                          {run.source}
-                        </span>
-                      )}
-                    </span>
-                    {/* null environment = the Default pool — labeled, never blank. */}
-                    <span className="min-w-0">
-                      <span
-                        className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
-                        style={{
-                          background: "var(--orchestr-accent-tint)",
-                          color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
-                        }}
-                      >
-                        {run.environment ?? "Default"}
-                      </span>
-                    </span>
-                    {/* != null also covers the field being absent (service half may lag this UI). */}
-                    <span
-                      className="text-[12px] font-mono"
-                      style={{
-                        color:
-                          run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
-                      }}
-                    >
-                      {run.version_number != null ? `v${run.version_number}` : "—"}
-                    </span>
-                    <span className="text-[12px] whitespace-nowrap" style={{ color: "var(--orchestr-ink-muted)" }}>
-                      {timeAgo(run.started_at)}
-                    </span>
-                    <span className="text-[12px] font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
-                      {formatDuration(run.duration_ms)}
-                    </span>
-                    <span
-                      className="text-[12px] truncate"
-                      style={{ color: run.error ? "var(--orchestr-danger)" : "var(--orchestr-ink-faint)" }}
-                      title={run.error ?? undefined}
-                    >
-                      {run.error ?? ""}
-                    </span>
-                    {isOpen ? (
-                      <ChevronDown size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
-                    ) : (
-                      <ChevronRight size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
-                    )}
-                  </button>
-                  {isOpen && <RunDetailPanel detail={detail} error={detailError} />}
-                </li>
-              );
-            })}
+            {runs.map((run) => (
+              <RunRow key={run.id} {...rowOf(run)} />
+            ))}
           </ul>
         </div>
       )}

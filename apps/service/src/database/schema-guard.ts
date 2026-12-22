@@ -341,6 +341,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     migration: '065_agent_sign_in.sql',
     probe: `SELECT 1 FROM pg_constraint WHERE conname = 'agent_tokens_grant_id_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_grants_membership_fkey') AND (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name || '.' || column_name IN (${AGENT_SIGN_IN_COLUMNS.map((c) => `'${c}'`).join(', ')})) = ${AGENT_SIGN_IN_COLUMNS.length}`,
   },
+  {
+    migration: '066_workflow_runs_newest_first.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_workflow_started'",
+  },
 ];
 
 /**

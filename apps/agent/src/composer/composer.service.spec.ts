@@ -1829,6 +1829,32 @@ describe('WorkflowServiceClient credentials', () => {
     expect(seen).toEqual(['203.0.113.9', '2001:db8:a:b::7', undefined]);
   });
 
+  it('names each listed run by the handle that opens it whoever started it, not by its bare run id', async () => {
+    const realFetch = global.fetch;
+    const asked: string[] = [];
+    global.fetch = (url) => {
+      asked.push(url as string);
+      const run = {
+        id: 'u-ada:nightly',
+        run_id: 'nightly',
+        status: 'error',
+        error: 'boom',
+        started_at: null,
+      };
+      const body = asked.length === 1 ? { runs: [run] } : { ...run, run_id: 'u-ada:nightly', steps: [] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    try {
+      const client = clientWith({ ...ENV, mockAuth: true });
+      const [listed] = await client.listRuns('wf-1', 5, NO_CALLER);
+      expect(listed).toEqual({ run_id: 'u-ada:nightly', status: 'error', error: 'boom', started_at: null });
+      await client.readRun('u-ada:nightly', NO_CALLER);
+    } finally {
+      global.fetch = realFetch;
+    }
+    expect(asked[1]).toMatch(/\/api\/runs\/u-ada%3Anightly$/);
+  });
+
   it("runs every call in the caller's workspace, and in their personal one when they name none", async () => {
     const seen = await headerOnEachCall('x-org-id', async (client) => {
       await client.searchCatalog('slack', 5, { token: 'jwt', orgId: 'org_team' });
