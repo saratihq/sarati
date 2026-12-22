@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toast, useToasts } from "@/lib/toast";
+import { sayCarriedError, toast, useToasts } from "@/lib/toast";
 
 const AUTO_DISMISS_MS = 5_000;
 const toasts = () => useToasts.getState().toasts;
@@ -164,5 +164,19 @@ describe("toast.undoable: leaving the page", () => {
     for (const open of [first, second]) {
       expect(open.onCommit).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe("toast: an error the tab is leaving with", () => {
+  it("is said here, and once more on the next page", () => {
+    toast.errorAcrossPages("Your edits weren't saved", "You were signed out.");
+    expect(toasts()).toMatchObject([{ kind: "error", title: "Your edits weren't saved" }]);
+
+    useToasts.setState({ toasts: [] });
+    sayCarriedError();
+    expect(toasts()).toMatchObject([{ kind: "error", title: "Your edits weren't saved", description: "You were signed out." }]);
+    useToasts.setState({ toasts: [] });
+    sayCarriedError();
+    expect(toasts()).toEqual([]);
   });
 });

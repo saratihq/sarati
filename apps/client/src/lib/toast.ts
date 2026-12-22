@@ -28,6 +28,20 @@ interface ToastState {
 
 let nextId = 1;
 
+const CARRIED_KEY = "sarati:carried-error";
+
+/** Says the error the page before this one left for it, once. */
+export function sayCarriedError(): void {
+  try {
+    const raw = window.sessionStorage.getItem(CARRIED_KEY);
+    window.sessionStorage.removeItem(CARRIED_KEY);
+    const { title, description } = JSON.parse(raw ?? "{}") as { title?: string; description?: string };
+    if (title) toast.error(title, description);
+  } catch {
+    // Storage blocked or tampered with: there is nothing to say.
+  }
+}
+
 const leaveHandlers = new Map<number, () => void>();
 let watchingPageHide = false;
 
@@ -56,6 +70,15 @@ export const useToasts = create<ToastState>((set, get) => ({
 export const toast = {
   success: (title: string, description?: string) => useToasts.getState().push("success", title, description),
   error: (title: string, description?: string) => useToasts.getState().push("error", title, description),
+  /** An error said here and again on the page this tab is on its way to, such as sign-in after the session ended. */
+  errorAcrossPages: (title: string, description?: string) => {
+    try {
+      window.sessionStorage.setItem(CARRIED_KEY, JSON.stringify({ title, description }));
+    } catch {
+      // Storage blocked: it is still said here.
+    }
+    return toast.error(title, description);
+  },
   info: (title: string, description?: string) => useToasts.getState().push("info", title, description),
   warning: (title: string, description?: string) => useToasts.getState().push("warning", title, description),
   dismiss: (id: number) => useToasts.getState().dismiss(id),

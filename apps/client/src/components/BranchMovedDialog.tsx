@@ -32,7 +32,7 @@ export function BranchMovedDialog({ onResolved }: { onResolved?: (saved?: SaveOu
     setPending("rebase");
     try {
       const saved = await rebaseOntoHead();
-      if (resolvedOk()) onResolved?.(saved);
+      if (saved?.kind !== "left" && resolvedOk()) onResolved?.(saved);
     } finally {
       setPending(null);
     }
