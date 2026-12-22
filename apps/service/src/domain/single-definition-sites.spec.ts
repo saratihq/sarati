@@ -48,6 +48,10 @@ const SINGLE_DEFINITION = [
   { symbol: 'servedWebhookUrl', definedIn: 'triggers/canvas/webhook-url.ts' },
   { symbol: 'webhookReach', definedIn: 'triggers/canvas/webhook-url.ts' },
   { symbol: 'sameWebhookIntake', definedIn: 'triggers/canvas/webhook-url.ts' },
+  // Constitution #15 — which review decisions stand, and what they make a review.
+  { symbol: 'standingDecisions', definedIn: 'reviews/standing-decisions.ts' },
+  { symbol: 'reviewStatusOf', definedIn: 'reviews/standing-decisions.ts' },
+  { symbol: 'liveReviewsOf', definedIn: 'reviews/standing-decisions.ts' },
   // Constitution #20 — whose daily invite emails an account shares, and whether an invite may be emailed.
   { symbol: 'admissionRootOf', definedIn: 'orgs/invite-mail-budget.ts' },
   { symbol: 'mailCapReached', definedIn: 'orgs/invite-mail-budget.ts' },

@@ -23,6 +23,7 @@ import { computeDiff } from '../ir/diff';
 import { threeWayMerge, type ConflictEntry, type MergeResolution, type MergeResult } from '../ir/merge';
 import type { WorkflowIR } from '../ir/models';
 import type { ReviewTestSummary } from '../reviews/review-test.types';
+import { liveReviewsOf } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 export interface BranchMergeOutcome {
@@ -351,23 +352,21 @@ export class BranchService {
     return tags.length;
   }
 
-  /** Where this pair's approvals stand for a protected merge: one covers the source's head, they cover an earlier version, or they predate versioned approvals. */
+  /** Where this pair's approvals stand for a protected merge: one covers the source's head, they cover an earlier version, or they predate versioned approvals; null when no review of it is approved. */
   async approvalStanding(
     em: EntityManager,
     workflowId: string,
     source: { id: string; headVersionId: string | null },
     target: { id: string },
-  ): Promise<ApprovalStanding> {
-    const [row] = await rawQuery<{ current: boolean | null; versioned: boolean | null }>(
-      em,
-      `SELECT bool_or(a.source_version_id = $4) AS current, bool_or(a.source_version_id IS NOT NULL) AS versioned
-         FROM workflow_reviews r JOIN review_approvals a ON a.review_id = r.id
-        WHERE r.workflow_id = $1 AND r.source_branch_id = $2 AND r.target_branch_id = $3 AND r.status = 'approved'
-          AND a.decision = 'approved'`,
-      [workflowId, source.id, target.id, source.headVersionId],
-    );
-    if (row?.current) return 'current';
-    return row?.versioned ? 'moved' : 'unversioned';
+  ): Promise<ApprovalStanding | null> {
+    const approvals = (await liveReviewsOf(em, workflowId, source.id, target.id))
+      .filter((review) => review.status === 'approved')
+      .flatMap((review) => review.decisions);
+    if (approvals.length === 0) return null;
+    if (source.headVersionId && approvals.some((a) => a.sourceVersionId === source.headVersionId)) {
+      return 'current';
+    }
+    return approvals.some((a) => a.sourceVersionId !== null) ? 'moved' : 'unversioned';
   }
 
   /** The failing test that would refuse merging `source` into `target` now — what the review card shows. */
@@ -570,12 +569,12 @@ export class BranchService {
 
     // Enforced here, not per caller, so BOTH merge entry points inherit it (constitution rows 5, 15).
     if (target.isProtected) {
-      if (!reviews.some((r) => r.status === 'approved')) {
+      const standing = await this.approvalStanding(em, workflowId, source, target);
+      if (standing === null) {
         throw new DomainError(
           `Branch '${targetBranchName}' is protected — merge it through an approved review`,
         );
       }
-      const standing = await this.approvalStanding(em, workflowId, source, target);
       if (standing !== 'current') {
         const why =
           standing === 'moved'

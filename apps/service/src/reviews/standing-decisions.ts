@@ -1,0 +1,107 @@
+import { In, Not, type EntityManager } from 'typeorm';
+
+import {
+  ENDED_REVIEW_STATUSES,
+  WorkflowReviewEntity,
+  type ReviewStatus,
+} from '../database/entities/review.entity';
+import { rawQuery } from '../database/raw-query';
+
+/** A reviewer's decision that still counts on a review. */
+export interface StandingDecision {
+  decision: 'approved' | 'rejected';
+  reviewerName: string | null;
+  /** Whether the review's own author made it. */
+  byAuthor: boolean;
+  /** The source head it was made on; null when it was made before approvals recorded one. */
+  sourceVersionId: string | null;
+}
+
+/** A review nobody has merged or closed, read by the decisions that stand on it. */
+export interface LiveReview {
+  id: string;
+  status: ReviewStatus;
+  decisions: StandingDecision[];
+}
+
+/**
+ * The decisions that stand on each review (constitution #15): each reviewer's latest, while they are in the
+ * workflow's workspace. The author's own request for changes stands only until someone else approves after it.
+ */
+export async function standingDecisions(
+  em: EntityManager,
+  reviewIds: string[],
+): Promise<Map<string, StandingDecision[]>> {
+  const rows = await rawQuery<{
+    review_id: string;
+    decision: StandingDecision['decision'];
+    reviewer_name: string | null;
+    by_author: boolean;
+    source_version_id: string | null;
+  }>(
+    em,
+    `WITH latest AS (
+       SELECT DISTINCT ON (a.review_id, a.reviewer_id)
+              a.review_id, a.decision, a.source_version_id, a.created_at,
+              u.name AS reviewer_name, a.reviewer_id = r.author_id AS by_author
+         FROM review_approvals a
+         JOIN workflow_reviews r ON r.id = a.review_id
+         JOIN workflows w ON w.id = r.workflow_id
+         JOIN users u ON u.id = a.reviewer_id
+        WHERE a.review_id = ANY($1::uuid[]) AND a.decision <> 'commented'
+          AND (r.status::text = ANY($2::text[])
+               OR (u.deleted_at IS NULL
+                   AND (w.org_id IS NULL OR EXISTS (
+                     SELECT 1 FROM org_members m WHERE m.org_id = w.org_id AND m.user_id = a.reviewer_id))))
+        ORDER BY a.review_id, a.reviewer_id, a.created_at DESC NULLS LAST, (a.decision = 'rejected') DESC
+     )
+     SELECT review_id, decision, source_version_id, reviewer_name, by_author
+       FROM latest own
+      WHERE NOT (own.by_author AND own.decision = 'rejected' AND EXISTS (
+              SELECT 1 FROM latest other
+               WHERE other.review_id = own.review_id AND NOT other.by_author
+                 AND other.decision = 'approved' AND other.created_at > own.created_at))
+      ORDER BY created_at`,
+    [reviewIds, [...ENDED_REVIEW_STATUSES]],
+  );
+  const standing = new Map<string, StandingDecision[]>(reviewIds.map((id) => [id, []]));
+  for (const row of rows) {
+    standing.get(row.review_id)?.push({
+      decision: row.decision,
+      reviewerName: row.reviewer_name,
+      byAuthor: row.by_author,
+      sourceVersionId: row.source_version_id,
+    });
+  }
+  return standing;
+}
+
+/** What its standing decisions make a review: rejected while one asks for changes, else approved once one approves; an ended review stays as it ended. */
+export function reviewStatusOf(
+  review: Pick<WorkflowReviewEntity, 'status'>,
+  standing: readonly StandingDecision[],
+): ReviewStatus {
+  if ((ENDED_REVIEW_STATUSES as readonly ReviewStatus[]).includes(review.status)) return review.status;
+  if (standing.some((d) => d.decision === 'rejected')) return 'rejected';
+  return standing.some((d) => d.decision === 'approved') ? 'approved' : 'open';
+}
+
+/** The reviews of `source` into `target` still under way. */
+export async function liveReviewsOf(
+  em: EntityManager,
+  workflowId: string,
+  sourceBranchId: string,
+  targetBranchId: string,
+): Promise<LiveReview[]> {
+  const reviews = await em.find(WorkflowReviewEntity, {
+    where: { workflowId, sourceBranchId, targetBranchId, status: Not(In([...ENDED_REVIEW_STATUSES])) },
+  });
+  const standing = await standingDecisions(
+    em,
+    reviews.map((r) => r.id),
+  );
+  return reviews.map((review) => {
+    const decisions = standing.get(review.id) ?? [];
+    return { id: review.id, status: reviewStatusOf(review, decisions), decisions };
+  });
+}

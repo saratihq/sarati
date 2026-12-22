@@ -329,6 +329,40 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     expect(refused.body.code).toBe('branch_protected');
   });
 
+  it('a workflow in no workspace has no members to ask, so its owner’s approval stands on a protected merge', async () => {
+    const http = () => request(app.getHttpServer());
+    const wf = (
+      await http()
+        .post('/api/deploy')
+        .send({ workflow_json: wfJson('No workspace', 'base') })
+        .expect(201)
+    ).body.workflow_id as string;
+    await http().post(`/api/workflows/${wf}/branches`).send({ name: 'lane' }).expect(201);
+    await http()
+      .post(`/api/workflows/${wf}/commit`)
+      .send({ workflow_json: wfJson('No workspace', 'lane-change'), branch: 'lane' })
+      .expect(201);
+    await http()
+      .patch(`/api/workflows/${wf}/branches/main/protection`)
+      .send({ is_protected: true })
+      .expect(200);
+    await db.query('UPDATE workflows SET org_id = NULL WHERE id = $1', [wf]);
+
+    const review = (
+      await http()
+        .post(`/api/workflows/${wf}/reviews`)
+        .send({ source_branch: 'lane', title: 'Lane' })
+        .expect(201)
+    ).body.id as string;
+    const approved = await http()
+      .post(`/api/workflows/${wf}/reviews/${review}/approve`)
+      .send({ decision: 'approved' })
+      .expect(201);
+    expect(approved.body.review_status).toBe('approved');
+    const merged = await http().post(`/api/workflows/${wf}/reviews/${review}/merge`).send({}).expect(201);
+    expect(merged.body.status).toBe('merged');
+  });
+
   it('merging the default branch into another lands, and keeps the default branch', async () => {
     const http = () => request(app.getHttpServer());
     const wf = (

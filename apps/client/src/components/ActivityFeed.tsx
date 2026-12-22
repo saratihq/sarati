@@ -10,6 +10,7 @@ import type {
   EnvPointer,
   MergeResolution,
   MergeResultResponse,
+  ChangesRequest,
   ReviewApproval,
   ReviewDetail,
   ReviewSummary,
@@ -84,6 +85,17 @@ function cardLinkProps(clickable: boolean, href: string, label: string, navigate
 }
 
 // Newest version a branch owns: the inherited fork point counts only if it has no commits of its own.
+/** Who still holds a review by asking for changes, and what clears it; null when nobody does. */
+function changesRequestedText(requests: ChangesRequest[]): string | null {
+  const reviewers = requests.filter((r) => !r.is_author).map((r) => r.reviewer_name || "Someone");
+  if (reviewers.length > 1) {
+    return `${reviewers.slice(0, -1).join(", ")} and ${reviewers.at(-1)} asked for changes — each clears theirs by approving.`;
+  }
+  if (reviewers.length === 1) return `${reviewers[0]} asked for changes — their approval clears it.`;
+  if (requests.length === 0) return null;
+  return `${requests[0].reviewer_name || "The author"} asked for changes on their own review — the next approval clears it.`;
+}
+
 function newestVersion(versions: WorkflowVersionSummary[]): number | undefined {
   const byNumber = (a: WorkflowVersionSummary, b: WorkflowVersionSummary) => b.version_number - a.version_number;
   const native = versions.filter((v) => !v.is_fork_point).sort(byNumber);
@@ -275,6 +287,7 @@ function ReviewFeedCard({
   const nothingToReview = actionable && detail?.up_to_date === true;
   // A protected merge needs an approval of the source's current version; an older one is stale.
   const approvalStale = status === "approved" && detail?.target_protected === true && detail.approval_current === false;
+  const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
   // Comments/approvals are rejected server-side once a review is merged/closed.
   const canCollaborate = actionable;
   // The thread's own length is the truth once loaded; the summary count covers the gap before that.
@@ -482,6 +495,14 @@ function ReviewFeedCard({
                   className="w-full py-1.5 px-2.5 rounded text-[12px] border-none outline-none resize-none"
                   style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink)" }}
                 />
+              )}
+              {!nothingToReview && changesRequested && (
+                <div
+                  className="text-[11px] py-2 px-3 rounded-md"
+                  style={{ background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" }}
+                >
+                  {changesRequested}
+                </div>
               )}
               {!nothingToReview && approvalStale && (
                 <div
@@ -826,8 +847,10 @@ export default function ActivityFeed({
     setBusy(true);
     setError(null);
     try {
-      await api.approveReview(workflowId, review.id, decision, comment, shownVersionId);
-      toast.success(decision === "approved" ? "Review approved" : "Changes requested");
+      const recorded = await api.approveReview(workflowId, review.id, decision, comment, shownVersionId);
+      if (decision === "rejected") toast.success("Changes requested");
+      else if (recorded.review_status === "approved") toast.success("Review approved");
+      else toast.info("Your approval is recorded", "The review still has changes requested.");
       onChanged();
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to submit approval");
