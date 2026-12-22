@@ -25,7 +25,8 @@ Drag cards to rearrange · drag port → port to wire steps · Delete removes a 
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
 
-Moving a step is presentation, not history — it does not create a version.
+Moving a step is presentation, not history: it creates no version. **Undo** still takes a move back,
+like an edit, and steps you moved together go back together.
 
 ## Use the keyboard
 

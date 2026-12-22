@@ -66,12 +66,12 @@ describe("moving steps on a saved workflow", () => {
     expect(patchLayout.mock.calls).toEqual([["wf-1", "lane", { fetch: { x: 15, y: 0 }, clean: { x: 315, y: 0 } }]]);
   });
 
-  it("is no edit: nothing to save, nothing to undo", () => {
+  it("is no edit: nothing to save, and one step to undo", () => {
     useWorkflow.getState().updateNodePositions({ fetch: { x: 40, y: 80 }, clean: { x: 340, y: 80 } });
     vi.runAllTimers();
 
     expect(useWorkflow.getState().dirty).toBe(false);
-    expect(useWorkflow.getState().history.past).toEqual([]);
+    expect(useWorkflow.getState().history.past).toHaveLength(1);
   });
 });
 

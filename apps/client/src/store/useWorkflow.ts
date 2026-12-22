@@ -8,7 +8,7 @@ import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
-import { irContentKey } from "@/lib/irCompare";
+import { irCanvasKey, irContentKey } from "@/lib/irCompare";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -33,7 +33,7 @@ export interface Message {
 /** Canvas coordinates by IR node id. */
 export type NodePositions = Record<string, { x: number; y: number }>;
 
-/** Canvas content-edit history: prior documents (past) and undone ones (future). */
+/** Canvas history, edits and moves alike: prior documents (past) and undone ones (future). */
 export interface CanvasHistory {
   past: Array<Record<string, unknown>>;
   future: Array<Record<string, unknown>>;
@@ -128,11 +128,11 @@ interface WorkflowState {
   reset: () => void;
 
   // ── Canvas undo/redo ──
-  /** Content-edit history (positions excluded — layout is presentation, not history). */
+  /** A step moved is a step to undo, like an edit; it still makes no version and is nothing to save. */
   history: CanvasHistory;
-  /** Revert to the previous committed content edit (no-op when the past is empty). */
+  /** Take the last edit or move back (no-op when the past is empty). */
   undo: () => void;
-  /** Re-apply the most recently undone content edit (no-op when the future is empty). */
+  /** Do the last undone edit or move again (no-op when the future is empty). */
   redo: () => void;
 
   // Canvas/graph editing (Review step editor)
@@ -410,6 +410,13 @@ function queueLayoutPatch(
   layoutTimer = setTimeout(sendPendingLayout, 900);
 }
 
+// Only the HEAD view of a saved workflow persists coordinates; a vN view's moves are ephemeral.
+function keepPlaces(positions: NodePositions): void {
+  const { workflowId, editorMode, editFromVersion, editBranch } = useWorkflow.getState();
+  if (editorMode !== "deployed" || !workflowId || editFromVersion !== null || Object.keys(positions).length === 0) return;
+  queueLayoutPatch(workflowId, editBranch, positions);
+}
+
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
@@ -453,20 +460,19 @@ function sayLeftUnsaved(name: unknown, reason: string, own: OwnDraft | null, e?:
 }
 
 // ─── Canvas undo/redo history ───
-// "Did the content change?" is answered ONLY by irContentKey (the vault rule), so a layout-only
-// drag shares its key and never creates an undo step.
-const HISTORY_LIMIT = 50;
+const HISTORY_LIMIT = 100;
 const HISTORY_COMMIT_MS = 400;
 
 function emptyHistory(): CanvasHistory {
   return { past: [], future: [] };
 }
 
-// The last document folded into history and its content key — the reference the next change is measured
+// The last document folded into history and its canvas key — the reference the next change is measured
 // against. Module-scoped so it never re-renders and never serialises into the session draft.
 let historyBaseline: Record<string, unknown> | null = null;
 let historyBaselineKey: string | null = null;
 let historyTimer: ReturnType<typeof setTimeout> | undefined;
+let settlingIsEdit = false;
 
 // Adopt a document as the history baseline, cancelling any pending debounced commit.
 function primeHistoryBaseline(doc: Record<string, unknown> | null): void {
@@ -475,7 +481,7 @@ function primeHistoryBaseline(doc: Record<string, unknown> | null): void {
     historyTimer = undefined;
   }
   historyBaseline = irGraph.isIrDocument(doc) ? doc : null;
-  historyBaselineKey = historyBaseline ? irContentKey(historyBaseline) : null;
+  historyBaselineKey = historyBaseline ? irCanvasKey(historyBaseline) : null;
 }
 
 // The baseline's content key, cached by reference: every edit is measured against the same saved document.
@@ -507,38 +513,30 @@ function historyRestorePatch(
   };
 }
 
-// Fold the current document into the past IFF its content differs from the baseline.
-function commitHistorySnapshot(): void {
-  const doc = useWorkflow.getState().workflowJson;
+// Fold the document into the past IFF the canvas differs from the baseline, without waiting for it to settle.
+function commitHistory(doc = useWorkflow.getState().workflowJson): void {
+  clearTimeout(historyTimer);
+  historyTimer = undefined;
   if (!irGraph.isIrDocument(doc)) return;
-  const key = irContentKey(doc);
-  // First sight of a document: adopt it as the baseline — there's nothing before it to return to.
-  if (historyBaselineKey === null) {
-    historyBaseline = doc;
-    historyBaselineKey = key;
-    return;
-  }
-  if (key === historyBaselineKey) return; // layout-only or no-op change
+  const key = irCanvasKey(doc);
   const previous = historyBaseline;
+  if (key === historyBaselineKey) return;
   historyBaseline = doc;
   historyBaselineKey = key;
+  // First sight of a document: there's nothing before it to return to.
+  if (!previous) return;
   useWorkflow.setState((s) => ({
-    history: {
-      past: previous
-        ? [...s.history.past, previous].slice(-HISTORY_LIMIT)
-        : s.history.past,
-      future: [], // a fresh edit invalidates the redo stack
-    },
+    // A fresh change invalidates the redo stack.
+    history: { past: [...s.history.past, previous].slice(-HISTORY_LIMIT), future: [] },
   }));
 }
 
-// Run the pending commit before an undo/redo reads the stacks, so an in-debounce edit gets its own step.
-function flushHistoryCommit(): void {
-  if (historyTimer) {
-    clearTimeout(historyTimer);
-    historyTimer = undefined;
-  }
-  commitHistorySnapshot();
+function restoreFromHistory(doc: Record<string, unknown>, history: CanvasHistory): void {
+  const { workflowJson: current, lastGeneratedJson } = useWorkflow.getState();
+  // Prime BEFORE setState(), so the commit the resulting change schedules sees no diff and stays a no-op.
+  primeHistoryBaseline(doc);
+  useWorkflow.setState(historyRestorePatch(doc, history, lastGeneratedJson));
+  keepPlaces(irGraph.movedSince(current ?? {}, doc));
 }
 
 // Loads of the dashboard's list can overlap: only the newest one's failure counts, and no list goes back over a newer one.
@@ -693,44 +691,25 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   },
 
   undo: () => {
-    flushHistoryCommit();
-    const s = get();
-    const { past, future } = s.history;
-    if (past.length === 0) return;
-    const previous = past[past.length - 1]!;
-    const current = s.workflowJson;
-    // Prime BEFORE set(), so the commit the resulting change schedules sees no diff and stays a no-op.
-    primeHistoryBaseline(previous);
-    set(
-      historyRestorePatch(
-        previous,
-        {
-          past: past.slice(0, -1),
-          future: current ? [...future, current] : future,
-        },
-        s.lastGeneratedJson,
-      ),
-    );
+    commitHistory();
+    const { workflowJson, history } = get();
+    const previous = history.past.at(-1);
+    if (!previous) return;
+    restoreFromHistory(previous, {
+      past: history.past.slice(0, -1),
+      future: workflowJson ? [...history.future, workflowJson] : history.future,
+    });
   },
 
   redo: () => {
-    flushHistoryCommit();
-    const s = get();
-    const { past, future } = s.history;
-    if (future.length === 0) return;
-    const next = future[future.length - 1]!;
-    const current = s.workflowJson;
-    primeHistoryBaseline(next);
-    set(
-      historyRestorePatch(
-        next,
-        {
-          past: current ? [...past, current].slice(-HISTORY_LIMIT) : past,
-          future: future.slice(0, -1),
-        },
-        s.lastGeneratedJson,
-      ),
-    );
+    commitHistory();
+    const { workflowJson, history } = get();
+    const next = history.future.at(-1);
+    if (!next) return;
+    restoreFromHistory(next, {
+      past: workflowJson ? [...history.past, workflowJson] : history.past,
+      future: history.future.slice(0, -1),
+    });
   },
 
   // ─── Canvas Editor Actions ───
@@ -963,16 +942,14 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         Object.hasOwn(positions, n.id as string) ? { ...n, position: positions[n.id as string] } : n,
       ),
     });
-    // Layout is presentation, not history: on a saved workflow a move never dirties the editor.
-    const savedHead = s.editorMode === "deployed" && s.workflowId !== null;
-    // Only the HEAD view persists coordinates; a vN view's moves are ephemeral. Neither arms Save.
-    const patchesLayout = savedHead && s.editFromVersion === null;
+    // Layout is presentation, never a version: on a saved workflow a move doesn't dirty the editor.
+    const saved = s.editorMode === "deployed" && s.workflowId !== null;
     set({
       workflowIr: patch(s.workflowIr as Record<string, unknown>),
       workflowJson: patch(s.workflowJson as Record<string, unknown>),
-      ...(savedHead ? {} : { dirty: true }),
+      ...(saved ? {} : { dirty: true }),
     });
-    if (patchesLayout) queueLayoutPatch(s.workflowId!, s.editBranch, positions);
+    keepPlaces(positions);
   },
 
   deleteWorkflowNode: (name: string) => {
@@ -1476,12 +1453,14 @@ useWorkflow.subscribe((state) => {
   draftSaveTimer = setTimeout(() => saveDraft(state), 400);
 });
 
-// Commit a canvas-history snapshot when the document's CONTENT settles; debounced so a burst of edits
-// collapses into one undo step, and deduped by irContentKey so layout-only moves create none.
-useWorkflow.subscribe((state) => {
-  if (!irGraph.isIrDocument(state.workflowJson)) return;
-  if (historyTimer) clearTimeout(historyTimer);
-  historyTimer = setTimeout(commitHistorySnapshot, HISTORY_COMMIT_MS);
+// One undo step is one settled change of the canvas: a burst of edits, or a burst of moves, never both.
+useWorkflow.subscribe((state, before) => {
+  if (state.workflowJson === before.workflowJson || !irGraph.isIrDocument(state.workflowJson)) return;
+  const isEdit = irContentKey(state.workflowJson) !== irContentKey(before.workflowJson);
+  if (historyTimer && isEdit !== settlingIsEdit) commitHistory(before.workflowJson);
+  settlingIsEdit = isEdit;
+  clearTimeout(historyTimer);
+  historyTimer = setTimeout(commitHistory, HISTORY_COMMIT_MS);
 });
 
 // Prime from a refresh-resumed draft so the first edit after a reload is undoable; history itself is
