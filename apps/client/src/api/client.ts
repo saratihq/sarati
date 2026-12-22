@@ -1821,7 +1821,8 @@ export interface RunTraceEntry {
   nodeId: string;
   /** The node's own id; absent from a service before it carried one. */
   node?: string;
-  output: unknown;
+  /** What a dry run's step returned, or did instead; a real run's are in its outputs alone. */
+  output?: unknown;
   /** Non-fatal honesty notes: inputs the rail ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[];
 }
@@ -1829,7 +1830,7 @@ export interface RunTraceEntry {
 /** The sync run response — it resolves only once the run has finished. */
 export interface RunIrResult {
   outputs?: Record<string, unknown>;
-  /** Ordered per-step log with each step's output + non-fatal honesty warnings. */
+  /** Ordered per-step log with non-fatal honesty warnings, and in a dry run each step's output. */
   trace?: RunTraceEntry[];
   error?: string | null;
   run_id?: string;

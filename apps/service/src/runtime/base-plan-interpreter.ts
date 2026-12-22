@@ -564,8 +564,7 @@ export abstract class BasePlanInterpreter {
         isPinned,
       );
       scope[node.id] = output;
-      const warnings = ctx.stepWarnings.of(stepKey);
-      ctx.trace.push({ nodeId: stepKey, node: node.id, output, ...(warnings.length ? { warnings } : {}) });
+      this.traced(ctx, stepKey, node.id, output);
     } catch (err) {
       // A fatal error, a cancel among them, unwinds the run: no error lane or continue-on-fail may absorb it.
       if (ctx.durable.isFatal(err)) throw err;
@@ -583,13 +582,13 @@ export abstract class BasePlanInterpreter {
       // successors and then ends the run. Never both lanes.
       if (runErrorLane) {
         scope[node.id] = captured;
-        ctx.trace.push({ nodeId: stepKey, node: node.id, output: captured });
+        this.traced(ctx, stepKey, node.id, captured);
         if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
         await runErrorLane();
         throw new ErrorLaneHalt();
       }
       scope[node.id] = captured;
-      ctx.trace.push({ nodeId: stepKey, node: node.id, output: captured });
+      this.traced(ctx, stepKey, node.id, captured);
       if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
     }
   }
@@ -612,7 +611,7 @@ export abstract class BasePlanInterpreter {
       return due && { slept_until: due.toISOString() };
     });
     // Still no scope output, but a dry run's trace accounts for every step it did not carry out.
-    if (ctx.dryRun) ctx.trace.push({ nodeId: stepKey, node: node.id, output: waited });
+    if (ctx.dryRun) this.traced(ctx, stepKey, node.id, waited);
   }
 
   /** Human-in-the-loop wait leaf — identical across interpreters. */
@@ -645,7 +644,17 @@ export abstract class BasePlanInterpreter {
       );
     });
     scope[node.id] = payload;
-    ctx.trace.push({ nodeId: stepKey, node: node.id, output: payload });
+    this.traced(ctx, stepKey, node.id, payload);
+  }
+
+  private traced(ctx: RunContext, stepKey: string, node: string, output: unknown): void {
+    const warnings = ctx.stepWarnings.of(stepKey);
+    ctx.trace.push({
+      nodeId: stepKey,
+      node,
+      ...(ctx.dryRun ? { output } : {}),
+      ...(warnings.length ? { warnings } : {}),
+    });
   }
 
   private parkHooks(ctx: RunContext, stepKey: string): ParkHooks {
@@ -1229,7 +1238,7 @@ export abstract class BasePlanInterpreter {
       await recorder.stepFinished(runId, stepKey, output, null);
     }
     await this.warn(ctx, stepKey, [...refs].map(unresolvedNote));
-    ctx.trace.push({ nodeId: stepKey, node: nodeId, output, warnings: ctx.stepWarnings.of(stepKey) });
+    this.traced(ctx, stepKey, nodeId, output);
   }
 
   /**
