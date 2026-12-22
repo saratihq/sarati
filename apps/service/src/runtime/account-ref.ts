@@ -1,3 +1,5 @@
+import { findReferences, replaceReferences, type ReferenceSpan } from './reference-scan';
+
 /** `{{$account.<field>}}`: the account a step RUNS AS, filled by the action router once `decideRunAs` has decided it (constitution #17, #18). */
 
 /** The reserved root — persisted in saved workflows, so renaming it is a data migration. */
@@ -8,7 +10,22 @@ export const ACCOUNT_REF_FIELDS = ['email', 'handle', 'id', 'name'] as const;
 
 export type AccountRefField = (typeof ACCOUNT_REF_FIELDS)[number];
 
-const ACCOUNT_REF = /\{\{\s*\$account\b\s*(?:\.\s*([^}]*?))?\s*\}\}/g;
+// What follows the `{{` of an account reference: the root, then its field or nothing.
+const ACCOUNT_ROOT = /\s*\$account\s*(?:\.|$)/y;
+
+/** Every `{{$account…}}` in `text`, in order, with the field it reads: `''` for one that names no field. */
+function* findAccountRefs(text: string): Generator<ReferenceSpan & { field: string }> {
+  for (const { start, end, content } of findReferences(text)) {
+    const opened = `{{${content}`;
+    // Of several `{{` before the `}}`, the reference starts at the first one the root follows.
+    for (let at = 0; at !== -1; at = opened.indexOf('{{', at + 1)) {
+      ACCOUNT_ROOT.lastIndex = at + 2;
+      if (!ACCOUNT_ROOT.test(opened)) continue;
+      yield { start: start + at, end, field: opened.slice(ACCOUNT_ROOT.lastIndex).trim() };
+      break;
+    }
+  }
+}
 
 export function isAccountRefField(field: string): field is AccountRefField {
   return (ACCOUNT_REF_FIELDS as readonly string[]).includes(field);
@@ -23,7 +40,7 @@ export function accountRefText(field: string): string {
 export function accountRefFields(value: unknown): string[] {
   const fields: string[] = [];
   visitStrings(value, (text) => {
-    for (const match of text.matchAll(ACCOUNT_REF)) fields.push((match[1] ?? '').trim());
+    for (const { field } of findAccountRefs(text)) fields.push(field);
   });
   return fields;
 }
@@ -31,7 +48,7 @@ export function accountRefFields(value: unknown): string[] {
 /** `value` with every `{{$account…}}` replaced by `read(field)`, which throws for a field it cannot fill. */
 export function fillAccountRefs(value: unknown, read: (field: string) => string): unknown {
   if (typeof value === 'string') {
-    return value.replace(ACCOUNT_REF, (_match, field: string | undefined) => read((field ?? '').trim()));
+    return replaceReferences(value, findAccountRefs(value), ({ field }) => read(field));
   }
   if (Array.isArray(value)) return value.map((v) => fillAccountRefs(v, read));
   if (value !== null && typeof value === 'object') {

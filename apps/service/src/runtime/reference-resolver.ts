@@ -7,9 +7,7 @@
  */
 
 import { isFileHandle } from './blob-store';
-
-const FULL_REF = /^\s*\{\{\s*([^}]+?)\s*\}\}\s*$/;
-const EMBEDDED_REF = /\{\{\s*([^}]+?)\s*\}\}/g;
+import { findReferences, replaceReferences, type FoundReference } from './reference-scan';
 
 /**
  * Optional honesty sink, called only for a FULL-STRING `{{ref}}` resolving to `undefined` — never
@@ -50,19 +48,23 @@ function resolveString(
   outputs: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
 ): unknown {
-  const full = FULL_REF.exec(str);
-  if (full) {
-    const ref = full[1] ?? '';
+  const [first] = findReferences(str);
+  if (first && str.slice(0, first.start).trim() === '' && str.slice(first.end).trim() === '') {
+    const ref = refOf(first);
     if (isReserved(ref)) return str;
     const value = lookup(ref, outputs); // whole string is one ref → keep the value's type
     // `null` is a real value, not a miss.
     if (value === undefined) onUnresolved?.(ref);
     return value;
   }
-  return str.replace(EMBEDDED_REF, (match, ref: string) =>
-    isReserved(ref) ? match : interpolate(lookup(ref, outputs)),
-  );
+  return replaceReferences(str, findReferences(str), (found) => {
+    const ref = refOf(found);
+    return isReserved(ref) ? str.slice(found.start, found.end) : interpolate(lookup(ref, outputs));
+  });
 }
+
+// Braces around nothing but spaces keep one, so the error quotes them as written: `{{ }}`.
+const refOf = ({ content }: FoundReference): string => content.trim() || content.slice(-1);
 
 function lookup(ref: string, outputs: Record<string, unknown>): unknown {
   const segments = ref
