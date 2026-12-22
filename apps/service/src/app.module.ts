@@ -11,6 +11,7 @@ import { AuthModule } from './auth/auth.module';
 import { LocalAuthModule } from './auth/local/local-auth.module';
 import { SignInModule } from './auth/sign-in/sign-in.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
+import { LogOutputModule, logOutput } from './common/log-output';
 import { genRequestId } from './common/request-id';
 import { REQUEST_LOG_SERIALIZERS } from './common/request-log-redaction';
 import { validateEnv, warnRetiredEnv, type EnvConfig } from './config/env.config';
@@ -43,6 +44,7 @@ import { rateLimitKey } from './common/rate-limit-key';
 
 @Module({
   imports: [
+    LogOutputModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [
@@ -54,6 +56,7 @@ import { rateLimitKey } from './common/rate-limit-key';
     }),
     LoggerModule.forRoot({
       pinoHttp: {
+        stream: logOutput,
         // Reuse the id assigned by the early express middleware (main.ts);
         // fall back to generating one (unit tests that skip main's setup).
         genReqId: (req, res) => {

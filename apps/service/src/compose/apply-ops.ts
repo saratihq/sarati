@@ -5,7 +5,9 @@ import {
   admitsTrigger,
   type AuthoringFacts,
   isToolEligibleTarget,
+  MAX_WORKFLOW_STEPS,
   NODE_ID_RE,
+  sizeProblem,
   uncheckedTriggerMessage,
   unknownTriggerTypeHint,
 } from './author-validation';
@@ -75,6 +77,8 @@ const X_PITCH = 300;
 const Y_PITCH = 130;
 const X0 = 60;
 const CENTER_Y = 300;
+/** Beyond it a step counts as not placed. */
+const MAX_COORDINATE = 1_000_000;
 
 const TRIGGER_TYPE = 'orchestr:trigger';
 const MAX_NODE_NAME = 80;
@@ -372,23 +376,34 @@ function layoutNewNodes(ir: WorkflowIR, newIds: Set<string>): void {
   const positioned = new Set(ir.nodes.filter((n) => !newIds.has(n.id)).map((n) => n.id));
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
 
-  const occupied = (x: number, y: number): boolean =>
-    ir.nodes.some((n) => positioned.has(n.id) && n.position.x === x && n.position.y === y);
+  const incomingOf = edgesBy(ir.edges, 'target_node_id');
+  const outgoingOf = edgesBy(ir.edges, 'source_node_id');
+
+  const slot = (x: number, y: number): string => `${x}:${y}`;
+  const placed = ir.nodes.filter((n) => positioned.has(n.id)).map((n) => n.position);
+  const occupied = new Set(placed.map(({ x, y }) => slot(x, y)));
+  let rightmost = placed.reduce((max, { x }) => Math.max(max, x), -Infinity);
+  // Where the last search down from a slot ended: a slot once taken stays taken.
+  const searchedTo = new Map<string, number>();
 
   const place = (node: IRNode, x: number, y: number): void => {
-    let slotY = y;
-    while (occupied(x, slotY)) slotY += Y_PITCH;
+    let slotY = searchedTo.get(slot(x, y)) ?? y;
+    // One try more than there are steps always finds a free slot.
+    for (let tries = 0; tries <= ir.nodes.length && occupied.has(slot(x, slotY)); tries += 1) {
+      slotY += Y_PITCH;
+    }
+    searchedTo.set(slot(x, y), slotY);
     node.position = { x, y: slotY };
     positioned.add(node.id);
+    occupied.add(slot(x, slotY));
+    rightmost = Math.max(rightmost, x);
   };
 
   let remaining = pending;
   for (let pass = 0; pass < pending.length + 1 && remaining.length > 0; pass += 1) {
     const deferred: IRNode[] = [];
     for (const node of remaining) {
-      const incoming = ir.edges.filter(
-        (e) => e.target_node_id === node.id && positioned.has(e.source_node_id),
-      );
+      const incoming = (incomingOf.get(node.id) ?? []).filter((e) => positioned.has(e.source_node_id));
       if (incoming.length > 0) {
         const anchor = incoming.reduce((a, b) => {
           const ax = byId.get(a.source_node_id)?.position.x ?? 0;
@@ -397,11 +412,11 @@ function layoutNewNodes(ir: WorkflowIR, newIds: Set<string>): void {
         });
         const src = byId.get(anchor.source_node_id);
         if (src) {
-          place(node, src.position.x + X_PITCH, src.position.y + anchor.source_port * Y_PITCH);
+          place(node, src.position.x + X_PITCH, src.position.y + rowOf(anchor) * Y_PITCH);
           continue;
         }
       }
-      const outgoing = ir.edges.find((e) => e.source_node_id === node.id && positioned.has(e.target_node_id));
+      const outgoing = outgoingOf.get(node.id)?.find((e) => positioned.has(e.target_node_id));
       if (outgoing) {
         const target = byId.get(outgoing.target_node_id);
         if (target) {
@@ -409,24 +424,34 @@ function layoutNewNodes(ir: WorkflowIR, newIds: Set<string>): void {
           continue;
         }
       }
-      const hasUnplacedNeighbor = ir.edges.some(
-        (e) =>
-          (e.target_node_id === node.id &&
-            newIds.has(e.source_node_id) &&
-            !positioned.has(e.source_node_id)) ||
-          (e.source_node_id === node.id && newIds.has(e.target_node_id) && !positioned.has(e.target_node_id)),
-      );
+      const waiting = (id: string): boolean => newIds.has(id) && !positioned.has(id);
+      const hasUnplacedNeighbor =
+        incomingOf.get(node.id)?.some((e) => waiting(e.source_node_id)) ||
+        outgoingOf.get(node.id)?.some((e) => waiting(e.target_node_id));
       if (hasUnplacedNeighbor && pass === 0) {
         deferred.push(node); // wait for its neighbor to land first
         continue;
       }
-      const rightmost = ir.nodes
-        .filter((n) => positioned.has(n.id))
-        .reduce((max, n) => Math.max(max, n.position.x), -Infinity);
       place(node, rightmost === -Infinity ? X0 : rightmost + X_PITCH, CENTER_Y);
     }
     remaining = deferred;
   }
+}
+
+// A port arrives as whatever the document says; what isn't a small count is the first output.
+function rowOf(edge: IREdge): number {
+  const port: unknown = edge.source_port;
+  return typeof port === 'number' && port >= 0 && port <= MAX_WORKFLOW_STEPS ? port : 0;
+}
+
+function edgesBy(edges: IREdge[], end: 'source_node_id' | 'target_node_id'): Map<string, IREdge[]> {
+  const found = new Map<string, IREdge[]>();
+  for (const e of edges) {
+    const known = found.get(e[end]);
+    if (known) known.push(e);
+    else found.set(e[end], [e]);
+  }
+  return found;
 }
 
 /**
@@ -445,10 +470,11 @@ function overlapping(a: IRNode, b: IRNode): boolean {
  * A deliberate layout never overlaps, so it is left byte-identical and the content key is unchanged.
  */
 export function separateOverlappingNodes(ir: WorkflowIR): boolean {
-  const clashing = new Set<string>();
-  for (let i = 0; i < ir.nodes.length; i += 1) {
-    for (let j = i + 1; j < ir.nodes.length; j += 1) {
-      if (overlapping(ir.nodes[i]!, ir.nodes[j]!)) clashing.add(ir.nodes[j]!.id);
+  const placed = ir.nodes.filter(isPlaced);
+  const clashing = new Set(ir.nodes.filter((node) => !isPlaced(node)).map((node) => node.id));
+  for (let i = 0; i < placed.length; i += 1) {
+    for (let j = i + 1; j < placed.length; j += 1) {
+      if (overlapping(placed[i]!, placed[j]!)) clashing.add(placed[j]!.id);
     }
   }
   if (clashing.size === 0) return false;
@@ -510,10 +536,14 @@ function applyOne(ir: WorkflowIR, op: ComposeOp, ctx: ApplyContext): string {
   }
 }
 
-/** A hand-built document (or one lifted from a read projection) can arrive without coordinates. */
+/** A hand-built document (or one lifted from a read projection) can arrive without coordinates, or with ones no canvas can show. */
 function isPlaced(node: IRNode): boolean {
   const position: unknown = node.position;
-  return isRecord(position) && typeof position.x === 'number' && typeof position.y === 'number';
+  return isRecord(position) && isCoordinate(position.x) && isCoordinate(position.y);
+}
+
+function isCoordinate(value: unknown): boolean {
+  return typeof value === 'number' && Math.abs(value) <= MAX_COORDINATE;
 }
 
 /** The node types a batch sets — what it asks the trigger list about. */
@@ -557,6 +587,9 @@ export function applyOpsDetailed(
       throw err;
     }
   });
+  // A workflow already over the maximum can still be edited down to it.
+  const tooLarge = sizeProblem(ir);
+  if (tooLarge && !(input && sizeProblem(input))) throw new ApplyOpsError(tooLarge.message);
   layoutNewNodes(ir, ctx.unplaced);
   return { ir, applied };
 }

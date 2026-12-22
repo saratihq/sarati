@@ -16,6 +16,7 @@ import { computeDiff, type IRDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import {
   assertAuthoredIrValid,
+  assertSavableSize,
   type AuthoringFacts,
   refWarningsOf,
   type ValidationError,
@@ -284,6 +285,7 @@ export class VersionsWriteService {
   /** Save a document as the branch's next version; `known` is the gate's facts its caller already read for it in this workflow's workspace. */
   async commit(input: CommitInput & { workflowId: string }, known?: AuthoringFacts): Promise<CommitResult> {
     const irData = documentOf(input);
+    assertSavableSize(irData);
     const facts = known ?? (await this.catalog.authoringFacts(irData, { workflowId: input.workflowId }));
 
     return this.dataSource.transaction(async (em) => {

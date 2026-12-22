@@ -65,7 +65,8 @@ const SINGLE_DEFINITION = [
   { symbol: 'ENDED_REVIEW_STATUSES', definedIn: 'database/entities/review.entity.ts' },
   { symbol: 'settlesWithin', definedIn: 'common/shutdown-deadline.ts' },
   // Constitution #28 — how big a step's output is.
-  { symbol: 'jsonBytesExceed', definedIn: 'runtime/step-output-cap.ts' },
+  { symbol: 'jsonBytesExceed', definedIn: 'runtime/stored-data.ts' },
+  { symbol: 'dataRefusal', definedIn: 'runtime/stored-data.ts' },
   // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, and which count an account's own password checks run under.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },

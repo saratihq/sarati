@@ -6,13 +6,18 @@ import { Logger } from 'nestjs-pino';
 
 import { genRequestId } from './common/request-id';
 import type { EnvConfig } from './config/env.config';
-import { OAUTH_PREFIX } from './mcp-auth/urls';
+import { MCP_PREFIX, OAUTH_PREFIX } from './mcp-auth/urls';
+import { dataRefusal } from './runtime/stored-data';
+import { HOOKS_PREFIX } from './triggers/canvas/webhook-url';
 import { INBOUND_PATHS, inboundBody } from './triggers/inbound-body';
+
+// A delivery's route knows whether an app sent it, whose refused event becomes a failed run; MCP answers in JSON-RPC.
+const JUDGE_THEIR_OWN: readonly string[] = [`/${HOOKS_PREFIX}/`, `/${MCP_PREFIX}/`];
 
 /**
  * Shared app wiring for main.ts and the e2e harness — identical middleware
  * order in tests and production:
- *   request-id → CORS → inbound body reader → OAuth form parser → JSON parser → routes.
+ *   request-id → CORS → inbound body reader → OAuth form parser → JSON parser → stored-data check → routes.
  */
 export function configureApp(app: INestApplication): EnvConfig {
   app.useLogger(app.get(Logger));
@@ -48,6 +53,11 @@ export function configureApp(app: INestApplication): EnvConfig {
     urlencoded({ extended: false, limit: '16kb' }),
   );
   app.use(json({ limit: env.maxRequestBodyBytes }));
+  // Before validation.
+  app.use((req: Request, _res: Response, next: NextFunction) => {
+    const judged = JUDGE_THEIR_OWN.some((prefix) => `${req.path}/`.startsWith(prefix));
+    next(judged ? undefined : (dataRefusal(req.body, env.maxRequestBodyBytes, 400) ?? undefined));
+  });
 
   app.enableShutdownHooks();
   return env;

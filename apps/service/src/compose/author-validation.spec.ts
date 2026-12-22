@@ -6,10 +6,12 @@ import {
   isToolEligibleTarget,
   NODE_ID_RE,
   refWarningsOf,
+  sizeProblem,
   triggerTypesOf,
   unconfiguredConnections,
   unknownTriggerTypeHint,
   validateAuthoredIr,
+  validateForSave,
   type AuthoringFacts,
 } from './author-validation';
 
@@ -534,5 +536,89 @@ describe('the one author-time gate', () => {
     } catch (err) {
       expect((err as DomainError).details?.node_type).toBe('ghost.vanished');
     }
+  });
+});
+
+describe('the maximum size of a saved workflow', () => {
+  const steps = (count: number) => Array.from({ length: count }, (_, i) => node({ id: `s${i}` }));
+  const switchOf = (cases: number) =>
+    node({
+      id: 'route',
+      name: 'Route',
+      node_type: 'orchestr:switch',
+      parameters: { cases: Array(cases).fill({}) },
+    });
+
+  it('allows the maximum and refuses one more, saying how many there are', () => {
+    expect(sizeProblem({ nodes: steps(1000), edges: Array(5000).fill({}) })).toBeNull();
+    expect(sizeProblem({ nodes: [switchOf(200)], edges: [] })).toBeNull();
+    expect(sizeProblem({ nodes: steps(1204), edges: [] })).toEqual({
+      code: 'too_many_steps',
+      message:
+        'This workflow has 1,204 steps, and the most is 1,000. Move part of it into a workflow of its own and call that.',
+    });
+    expect(sizeProblem({ nodes: [], edges: Array(5001).fill({}) })).toEqual({
+      code: 'too_many_connections',
+      message:
+        'This workflow has 5,001 connections, and the most is 5,000. Move part of it into a workflow of its own and call that.',
+    });
+    expect(sizeProblem({ nodes: [node(), switchOf(340)] })).toEqual({
+      code: 'too_many_cases',
+      message:
+        'The Switch "Route" has 340 cases, and the most is 200. Put the rest into a second Switch on its default output.',
+      node_id: 'route',
+      node_name: 'Route',
+      node_type: 'orchestr:switch',
+    });
+  });
+
+  it('reads a document that is not one as small, and leaves saying what is wrong to the gate', () => {
+    for (const ir of [
+      {},
+      { nodes: 'many', edges: null },
+      { nodes: [null, 7, { node_type: 'orchestr:switch' }] },
+    ]) {
+      expect(sizeProblem(ir)).toBeNull();
+    }
+  });
+
+  it('refuses a save without reading the rest, and is no part of what a saved version faces when it runs', () => {
+    const large = doc({ nodes: steps(1001) });
+    expect(validateForSave(large, FACTS).errors.map((e) => e.code)).toEqual(['too_many_steps']);
+    expect(() => assertAuthoredIrValid(large, FACTS)).toThrow('This workflow has 1,001 steps');
+    expect(validateAuthoredIr(large, FACTS).valid).toBe(true);
+  });
+
+  it('refuses a save whose steps share an error path too often to run, beside what else is wrong, and runs are asked at their start', () => {
+    const edge = (source: string, target: string, port_type = 'main') => ({
+      id: `${source}-${target}`,
+      source_node_id: source,
+      source_port: 0,
+      target_node_id: target,
+      target_port: 0,
+      port_type,
+    });
+    const shared = (sharing: number, path: number) => {
+      const ids = steps(sharing + path).map((n) => String(n.id));
+      const lane = ids.slice(sharing);
+      return doc({
+        nodes: steps(sharing + path),
+        edges: [
+          ...ids.slice(0, sharing).map((id) => edge(id, lane[0]!, 'error')),
+          ...lane.slice(1).map((id, i) => edge(lane[i]!, id)),
+        ],
+      });
+    };
+    const large = shared(200, 60);
+    expect(validateForSave(large, FACTS).errors).toEqual([
+      {
+        code: 'plan_too_large',
+        message:
+          'This workflow is too large to run: its steps and the error paths they share come to more than 10,000 steps. Let fewer steps share a long error path, or split the workflow.',
+      },
+    ]);
+    expect(() => assertAuthoredIrValid(large, FACTS)).toThrow('This workflow is too large to run');
+    expect(validateAuthoredIr(large, FACTS).valid).toBe(true);
+    expect(validateForSave(shared(300, 10), FACTS).valid).toBe(true);
   });
 });

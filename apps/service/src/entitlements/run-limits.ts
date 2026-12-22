@@ -53,6 +53,12 @@ export const RUN_LIMIT_REACHED = 'run_limit_reached';
 /** The `code` of an admission a workspace limit refused. */
 export const WORKSPACE_RUN_LIMIT = 'workspace_run_limit';
 
+/** The `code` of a step test refused because its workspace already runs its most. */
+export const WORKSPACE_TEST_LIMIT = 'workspace_test_limit';
+
+/** The step tests a workspace may run at once, however many runs it may. */
+export const MAX_RUNNING_TESTS = 20;
+
 const WORKSPACE_RETRY_AFTER_SECONDS = 30;
 
 const count = (n: number): string => n.toLocaleString('en-US');
@@ -154,6 +160,20 @@ export function workspaceRunLimit(metric: WorkspaceMetric, max: number): DomainE
     max,
     retry_after_s: WORKSPACE_RETRY_AFTER_SECONDS,
   });
+}
+
+/** The step tests a workspace held to `caps` may run at once: its runs' maximum, and never more than {@link MAX_RUNNING_TESTS}. */
+export function maxRunningTests(caps: WorkspaceRunLimits | undefined): number {
+  return Math.min(caps?.[WORKSPACE_RUNNING_RUNS] ?? MAX_RUNNING_TESTS, MAX_RUNNING_TESTS);
+}
+
+/** The refusal of a step test past the `max` its workspace may run at once. */
+export function workspaceTestLimit(max: number): DomainError {
+  return new DomainError(
+    `This workspace has ${plural(max, 'step test')} running, the most it may have at once. Wait for one to finish.`,
+    429,
+    { code: WORKSPACE_TEST_LIMIT, max, retry_after_s: WORKSPACE_RETRY_AFTER_SECONDS },
+  );
 }
 
 /** Whether `err` is an admission its workspace's caps refused. */
