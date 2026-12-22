@@ -680,6 +680,25 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
+  /** Constitution #24 and #30: one file writes the events of sign-ins and one those of agents and API keys, so none is written without its limits; only the trim and an account's deletion delete events. */
+  it('the events of sign-ins, agents and API keys are spelled only where they are written', () => {
+    const spelling = (events: RegExp): string[] =>
+      sources()
+        .filter((f) => spelledStrings(f.text).some((text) => events.test(text)))
+        .map((f) => f.rel)
+        .sort();
+    expect(spelling(/\buser\.(signed_in|session_revoked|sign_in_paused)\b/)).toEqual([
+      'auth/account-events.ts',
+    ]);
+    expect(spelling(/\b(agent\.(dis)?connected|api_key\.(created|revoked))\b/)).toEqual([
+      'auth/credential-events.ts',
+    ]);
+    expect(spelling(/DELETE FROM domain_events/)).toEqual([
+      'accounts/account-deletion.service.ts',
+      'auth/account-events.ts',
+    ]);
+  });
+
   /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkAccount` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()

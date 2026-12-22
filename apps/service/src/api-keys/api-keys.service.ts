@@ -6,9 +6,12 @@ import { type DataSource, IsNull } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { shownOnceRefusal } from '../common/idempotency.interceptor';
+import { type Credential, recordCredentialMade, recordCredentialsEnded } from '../auth/credential-events';
 import { grantableScopesOf } from '../auth/scopes';
 import { newId, now } from '../database/ids';
 import { isUniqueViolationOf } from '../database/pg-errors';
+import { rawMutateReturning } from '../database/raw-query';
+import { sqlOver } from '../database/sql-port';
 import { ApiKeyEntity } from '../database/entities/api-key.entity';
 import { OrgsService } from '../orgs/orgs.service';
 
@@ -81,7 +84,11 @@ export class ApiKeysService {
       createdAt: now(),
     });
     try {
-      await this.dataSource.manager.insert(ApiKeyEntity, row);
+      await this.dataSource.transaction(async (em) => {
+        await em.insert(ApiKeyEntity, row);
+        const made = { id: row.id, user_id: userId, org_id: personal.id, name };
+        await recordCredentialMade(sqlOver(em), 'api_key', made, requested);
+      });
     } catch (err) {
       if (isUniqueViolationOf(err, ONE_KEY_PER_ATTEMPT)) throw shownOnceRefusal();
       throw err;
@@ -109,22 +116,32 @@ export class ApiKeysService {
 
   /** Revokes the live key a create carrying `idempotencyKey` made: "none" when it made none, or that key is already revoked. */
   async revokeMadeBy(userId: string, idempotencyKey: string): Promise<'revoked' | 'none'> {
-    const res = await this.dataSource.manager.update(
-      ApiKeyEntity,
-      { userId, idempotencyKeyHash: hashKey(idempotencyKey), revokedAt: IsNull() },
-      { revokedAt: now() },
-    );
-    return res.affected ? 'revoked' : 'none';
+    const revoked = await this.end('user_id = $1 AND idempotency_key_hash = $2', [
+      userId,
+      hashKey(idempotencyKey),
+    ]);
+    return revoked ? 'revoked' : 'none';
   }
 
+  /** Revokes one of `userId`'s keys; one already revoked stays as it was. */
   async revoke(userId: string, keyId: string): Promise<void> {
-    // Ownership in the WHERE, not load-then-save, so it can't race a concurrent verify() write.
-    const res = await this.dataSource.manager.update(
-      ApiKeyEntity,
-      { id: keyId, userId },
-      { revokedAt: now() },
-    );
-    if (!res.affected) throw new DomainError('API key not found', 404);
+    if (await this.end('user_id = $1 AND id = $2::uuid', [userId, keyId])) return;
+    const known = await this.dataSource.manager.exists(ApiKeyEntity, { where: { id: keyId, userId } });
+    if (!known) throw new DomainError('API key not found', 404);
+  }
+
+  // Ownership and liveness in the WHERE, not load-then-save, so it can't race a concurrent verify() write.
+  private end(which: string, params: [userId: string, key: string]): Promise<boolean> {
+    return this.dataSource.transaction(async (em) => {
+      const ended = await rawMutateReturning<Credential>(
+        em,
+        `UPDATE api_keys SET revoked_at = now() WHERE ${which} AND revoked_at IS NULL
+         RETURNING id, user_id, org_id, name`,
+        params,
+      );
+      await recordCredentialsEnded(sqlOver(em), 'api_key', ended, 'holder');
+      return ended.length > 0;
+    });
   }
 
   /** Verify a key → owner, scopes, and issuing org. All three are needed to limit it. */

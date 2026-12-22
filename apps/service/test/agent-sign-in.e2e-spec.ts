@@ -47,12 +47,18 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
   const callback = 'http://127.0.0.1:33418/callback';
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (token: string, r: request.Test): request.Test => r.set('Authorization', `Bearer ${token}`);
+  let calls = 0;
+  /** An address of its own for each call, so a per-address limit is met only where a test means it. */
+  const elsewhere = (): Record<string, string> => {
+    calls += 1;
+    return { 'X-Forwarded-For': `10.0.${calls >> 8}.${calls & 255}` };
+  };
   const form = (path: string, fields: Record<string, string>): request.Test =>
-    http().post(path).type('form').send(fields);
+    http().post(path).set(elsewhere()).type('form').send(fields);
 
   /** Follows the SDK's authorization URL as the person's browser would: to the consent page, or wherever it is sent. */
   const authorize = async (url: URL | string): Promise<URL> => {
-    const res = await fetch(url, { redirect: 'manual' });
+    const res = await fetch(url, { redirect: 'manual', headers: elsewhere() });
     expect(res.status).toBe(302);
     return new URL(res.headers.get('location')!);
   };
@@ -788,6 +794,181 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       } finally {
         await new Promise((resolve) => host.close(resolve));
       }
+    });
+
+    describe('what is recorded of an agent', () => {
+      interface Recorded {
+        type: string;
+        org_id: string;
+        actor_user_id: string | null;
+        actor_type: string;
+        subject_type: string;
+        subject_id: string;
+        payload: Record<string, unknown>;
+      }
+      const recorded = async (who: Account): Promise<Recorded[]> =>
+        (
+          await db.query<Recorded>(
+            `SELECT type, org_id, actor_user_id, actor_type, subject_type, subject_id, payload FROM domain_events
+              WHERE type LIKE 'agent.%' AND payload ->> 'user_id' = $1 ORDER BY created_at, id`,
+            [who.id],
+          )
+        ).rows;
+      const connect = async (who: Account): Promise<{ id: string; code: string; tokens: TokenBody }> => {
+        const code = await codeFor(who);
+        const tokens = (await redeem(code).expect(200)).body as TokenBody;
+        const { rows } = await db.query<{ id: string }>('SELECT id FROM agent_grants WHERE code_hash = $1', [
+          hashOf(code),
+        ]);
+        return { id: rows[0]!.id, code, tokens };
+      };
+      const refusing = async (type: string, work: () => Promise<void>): Promise<void> => {
+        await db.query(
+          `CREATE FUNCTION refuse_agent_events() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`,
+        );
+        await db.query(
+          `CREATE TRIGGER refuse_agent_events BEFORE INSERT ON domain_events FOR EACH ROW
+           WHEN (NEW.type = '${type}') EXECUTE FUNCTION refuse_agent_events()`,
+        );
+        try {
+          await work();
+        } finally {
+          await db.query('DROP TRIGGER refuse_agent_events ON domain_events');
+          await db.query('DROP FUNCTION refuse_agent_events()');
+        }
+      };
+      /** Each way an agent ends: the reason recorded, who is named as having done it, and the act. */
+      const endings: Array<
+        [
+          string,
+          'user' | 'agent' | 'system',
+          (a: Awaited<ReturnType<typeof connect>>, who: Account) => Promise<unknown>,
+        ]
+      > = [
+        [
+          'holder',
+          'user',
+          (a, who) => as(who.session, http().delete(`/api/connected-agents/${a.id}`)).expect(200),
+        ],
+        [
+          'agent',
+          'agent',
+          (a) =>
+            form('/api/oauth/revoke', { token: a.tokens.refresh_token, client_id: clientId }).expect(200),
+        ],
+        ['code_reused', 'system', (a) => redeem(a.code).expect(400)],
+        [
+          'token_reused',
+          'system',
+          async (a) => {
+            const refresh = refreshWith(clientId);
+            const second = (await refresh(a.tokens.refresh_token).expect(200)).body as TokenBody;
+            await refresh(second.refresh_token).expect(200);
+            await refresh(a.tokens.refresh_token).expect(400);
+          },
+        ],
+        [
+          'expired',
+          'system',
+          async (a) => {
+            await db.query(
+              `UPDATE agent_tokens SET expires_at = now() - interval '1 second' WHERE grant_id = $1`,
+              [a.id],
+            );
+            await sweepAgentSignIn(app.get(DataSource).manager);
+          },
+        ],
+      ];
+
+      it('names it connected once its code is redeemed, never when only approved, with exactly its four keys and no secret', async () => {
+        const lea = await insertAccount(db, 'raw-recorded', SECRET_KEY);
+        const code = await codeFor(lea);
+        expect(await recorded(lea)).toEqual([]);
+        await redeem(code, { redirect_uri: `${callback}x` }).expect(400);
+        expect(await recorded(lea)).toEqual([]);
+
+        const tokens = (await redeem(code).expect(200)).body as TokenBody;
+        const [event, ...more] = await recorded(lea);
+        expect(more).toEqual([]);
+        expect(event).toEqual({
+          type: 'agent.connected',
+          org_id: lea.personalOrg,
+          actor_user_id: lea.id,
+          actor_type: 'user',
+          subject_type: 'agent',
+          subject_id: expect.any(String),
+          payload: { name: 'Raw agent', user_id: lea.id, client_id: clientId, scopes: BUILD },
+        });
+        for (const secret of [code, tokens.access_token, tokens.refresh_token]) {
+          expect(JSON.stringify(event)).not.toContain(secret.slice(0, 12));
+          expect(JSON.stringify(event)).not.toContain(hashOf(secret));
+        }
+      });
+
+      it.each(endings)(
+        'names it disconnected once, for the reason %s, done by the %s',
+        async (reason, actor, end) => {
+          const mia = await insertAccount(db, `raw-${reason}`, SECRET_KEY);
+          const agent = await connect(mia);
+          await end(agent, mia);
+          await mcpWith(agent.tokens.access_token).expect(401);
+          expect((await recorded(mia)).slice(1)).toEqual([
+            {
+              type: 'agent.disconnected',
+              org_id: mia.personalOrg,
+              actor_user_id: actor === 'system' ? null : mia.id,
+              actor_type: actor,
+              subject_type: 'agent',
+              subject_id: agent.id,
+              payload: { name: 'Raw agent', user_id: mia.id, client_id: clientId, reason },
+            },
+          ]);
+        },
+      );
+
+      it.each(endings)(
+        'ends it for the reason %s though its record is refused',
+        async (reason, _actor, end) => {
+          const ned = await insertAccount(db, `raw-lost-${reason}`, SECRET_KEY);
+          const agent = await connect(ned);
+          await refusing('agent.disconnected', async () => {
+            await end(agent, ned);
+          });
+          await mcpWith(agent.tokens.access_token).expect(401);
+          expect(await grantsOf(ned.id)).toBe(0);
+          expect((await recorded(ned)).map((e) => e.type)).toEqual(['agent.connected']);
+        },
+      );
+
+      it('connects none whose record is refused, and leaves its code good', async () => {
+        const oda = await insertAccount(db, 'raw-strict', SECRET_KEY);
+        const code = await codeFor(oda);
+        await refusing('agent.connected', async () => {
+          await redeem(code).expect(500);
+        });
+        expect(await recorded(oda)).toEqual([]);
+        await redeem(code).expect(200);
+        expect(await recorded(oda)).toHaveLength(1);
+      });
+
+      it('names nothing of an approval swept or ended before its code was redeemed, and names an agent with no name as such', async () => {
+        const pam = await insertAccount(db, 'raw-unredeemed', SECRET_KEY);
+        await codeFor(pam);
+        await db.query(
+          `UPDATE agent_grants SET code_expires_at = now() - interval '1 second' WHERE user_id = $1`,
+          [pam.id],
+        );
+        await sweepAgentSignIn(app.get(DataSource).manager);
+        expect(await grantsOf(pam.id)).toBe(0);
+        expect(await recorded(pam)).toEqual([]);
+
+        const nameless = (await register([callback], { client_name: undefined }).expect(201)).body
+          .client_id as string;
+        await redeem(await codeFor(pam, { client_id: nameless }), { client_id: nameless }).expect(200);
+        expect((await recorded(pam)).map((e) => e.payload)).toEqual([
+          { name: null, user_id: pam.id, client_id: nameless, scopes: BUILD },
+        ]);
+      });
     });
   });
 });

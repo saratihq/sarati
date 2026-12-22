@@ -4,26 +4,22 @@ import { Logger, type INestApplication } from '@nestjs/common';
 import { decodeJwt } from 'jose';
 import { Client } from 'pg';
 import type request from 'supertest';
-import { EntityManager } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { trimSignInEvents } from '../src/auth/account-events';
+import { recordSignInPaused, trimSignInEvents } from '../src/auth/account-events';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
 import { revokeSessions } from '../src/auth/sessions/session-rows';
 import { ACCOUNT_EVENT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { sqlOverClient } from '../src/database/sql-port';
+import { handOver } from '../src/scripts/operator-cli';
 import { insertAccount, type Account } from './support/accounts';
+import { insertApiKey } from './support/api-keys';
+import { refreshCookieOf } from './support/browser-jar';
 import { deferred, lockProbes, pause, reached } from './support/lock-probes';
 import { OidcBrowser } from './support/oidc-browser';
 import { type RealIdp, startRealIdp } from './support/oidc-idp';
-import {
-  REDIRECT_URI,
-  SSO_SECRET_KEY,
-  bootSsoApp,
-  from,
-  newBinding,
-  snapshotEnv,
-} from './support/sso-app';
+import { REDIRECT_URI, SSO_SECRET_KEY, bootSsoApp, from, newBinding, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 import { stepNow, totpNow, wrongTotpNow } from './support/totp';
 
@@ -44,6 +40,7 @@ describe('security events (e2e, isolated DB)', () => {
   let idp: RealIdp;
   let databaseUrl: string;
   let restoreEnv: () => void;
+  let deletionPass: () => Promise<unknown>;
   const errors: string[] = [];
 
   const probes = lockProbes(
@@ -61,6 +58,11 @@ describe('security events (e2e, isolated DB)', () => {
     (await login(who).expect(200)).body.token as string;
   const as = (token: string, req: request.Test): request.Test => req.set('Authorization', `Bearer ${token}`);
   const sid = (token: string): string => decodeJwt(token).sid as string;
+  /** When the session `token` belongs to signed in, as its records name it. */
+  const signedInAt = async (token: string): Promise<string> =>
+    (
+      await db.query<{ created_at: Date }>(`SELECT created_at FROM auth_sessions WHERE id = $1`, [sid(token)])
+    ).rows[0]!.created_at.toISOString();
   const me = (token: string): request.Test => as(token, from(app).get('/api/auth/me'));
   const secondFactor = (token: string, factor: Record<string, string>): request.Test =>
     from(app)
@@ -85,14 +87,21 @@ describe('security events (e2e, isolated DB)', () => {
       [userId, org, type, rows, ago, JSON.stringify({ seeded: true, ...extra })],
     );
 
-  const enrol = async (userId: string, token: string): Promise<{ secret: string; backupCodes: string[] }> => {
+  const enrol = async (
+    userId: string,
+    token: string,
+  ): Promise<{ secret: string; backupCodes: string[]; token: string }> => {
     const started = await as(token, from(app).post('/api/account/two-step/totp')).send({}).expect(200);
     const secret = started.body.secret as string;
     const confirmed = await as(token, from(app).post('/api/account/two-step/totp/confirm'))
       .send({ code: totpNow(secret) })
       .expect(200);
     await freshStep(userId);
-    return { secret, backupCodes: confirmed.body.backup_codes as string[] };
+    return {
+      secret,
+      backupCodes: confirmed.body.backup_codes as string[],
+      token: confirmed.body.token as string,
+    };
   };
   const freshStep = (userId: string): Promise<unknown> =>
     db.query(`UPDATE user_totp SET last_step = $2 WHERE user_id = $1`, [userId, stepNow() - 2]);
@@ -136,7 +145,9 @@ describe('security events (e2e, isolated DB)', () => {
       OIDC_CLIENT_ID: idp.clientId,
       OIDC_CLIENT_SECRET: idp.clientSecret,
     });
-    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
+    const deletion = app.get(AccountDeletionService);
+    deletionPass = deletion.sweep.bind(deletion);
+    jest.spyOn(deletion, 'sweep').mockResolvedValue();
     jest.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
       errors.push(String(message));
     });
@@ -162,7 +173,12 @@ describe('security events (e2e, isolated DB)', () => {
         org_id: ann.personalOrg,
         actor_type: 'system',
         type: 'user.signed_in',
-        payload: { session_id: sid(token), method: 'password', issuer: null, second_factor: null },
+        payload: {
+          signed_in_at: await signedInAt(token),
+          method: 'password',
+          issuer: null,
+          second_factor: null,
+        },
       },
     ]);
     await login({ email: ann.email, password: 'not-the-password' }).expect(401);
@@ -170,7 +186,12 @@ describe('security events (e2e, isolated DB)', () => {
 
     const made = await oidcSignIn('sub-new').then((res) => res.body);
     expect(await payloads(made.user.id as string, 'user.signed_in')).toEqual([
-      { session_id: sid(made.token as string), method: 'oidc', issuer: idp.issuer, second_factor: null },
+      {
+        signed_in_at: await signedInAt(made.token as string),
+        method: 'oidc',
+        issuer: idp.issuer,
+        second_factor: null,
+      },
     ]);
   });
 
@@ -193,7 +214,12 @@ describe('security events (e2e, isolated DB)', () => {
       .send({ email: 'invited@e2e.local', password: 'a-long-enough-passphrase-41', invite_token: token });
     expect(made.status).toBeLessThan(300);
     expect(await payloads(made.body.user.id as string, 'user.signed_in')).toEqual([
-      { session_id: sid(made.body.token as string), method: 'password', issuer: null, second_factor: null },
+      {
+        signed_in_at: await signedInAt(made.body.token as string),
+        method: 'password',
+        issuer: null,
+        second_factor: null,
+      },
     ]);
   });
 
@@ -209,13 +235,13 @@ describe('security events (e2e, isolated DB)', () => {
     const byCode = await secondFactor(second, { backup_code: backupCodes[0]! }).expect(200);
     expect((await payloads(bea.id, 'user.signed_in')).slice(1)).toEqual([
       {
-        session_id: sid(byApp.body.token as string),
+        signed_in_at: await signedInAt(byApp.body.token as string),
         method: 'password',
         issuer: null,
         second_factor: 'totp',
       },
       {
-        session_id: sid(byCode.body.token as string),
+        signed_in_at: await signedInAt(byCode.body.token as string),
         method: 'password',
         issuer: null,
         second_factor: 'backup_code',
@@ -227,7 +253,7 @@ describe('security events (e2e, isolated DB)', () => {
     const cal = await person('cal');
     const opened = await login(cal).expect(200);
     const here = opened.body.token as string;
-    const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
+    const opening = await signedInAt(here);
     await as(here, from(app).post('/api/auth/session/reverify')).send({ password: cal.password }).expect(200);
     const gone = await signIn(cal);
     await as(gone, from(app).post('/api/auth/session/sign-out')).set(SAME_SITE).expect(204);
@@ -242,12 +268,16 @@ describe('security events (e2e, isolated DB)', () => {
     await signIn(cal);
     await signIn(cal);
     const others = await as(here, from(app).post('/api/account/sessions/revoke-others')).expect(200);
-    expect(others.body).toEqual({ revoked: 2 });
+    expect(others.body.revoked).toBe(2);
+    // Kept under a new id, it is still the session that signed in then.
+    const cookie = `sarati_refresh=${refreshCookieOf(others)!.value}`;
+    const renewal = () => from(app).post('/api/auth/session/refresh').set('Cookie', cookie).set(SAME_SITE);
+    await renewal().expect(200);
     await db.query(`UPDATE auth_sessions SET rotated_at = now() - interval '5 minutes' WHERE id = $1`, [
-      sid(here),
+      sid(others.body.token as string),
     ]);
-    await from(app).post('/api/auth/session/refresh').set('Cookie', cookie).set(SAME_SITE).expect(401);
-    await signIn(cal);
+    await renewal().expect(401);
+    const last = await signIn(cal);
     await db.query('BEGIN');
     expect(await revokeSessions(sqlOverClient(db), cal.id, 'operator')).toBe(1);
     await db.query('COMMIT');
@@ -256,11 +286,11 @@ describe('security events (e2e, isolated DB)', () => {
     await db.query('COMMIT');
 
     expect(await payloads(cal.id, 'user.session_revoked')).toEqual([
-      { reason: 'revoked', sessions: 1, session_id: sid(phone) },
-      { reason: 'revoked', sessions: 1, session_id: sid(tablet) },
-      { reason: 'others_revoked', sessions: 2, session_id: null },
-      { reason: 'refresh_reuse', sessions: 1, session_id: sid(here) },
-      { reason: 'operator', sessions: 1, session_id: expect.any(String) },
+      { reason: 'revoked', sessions: 1, signed_in_at: await signedInAt(phone) },
+      { reason: 'revoked', sessions: 1, signed_in_at: await signedInAt(tablet) },
+      { reason: 'others_revoked', sessions: 2, signed_in_at: null },
+      { reason: 'refresh_reuse', sessions: 1, signed_in_at: opening },
+      { reason: 'operator', sessions: 1, signed_in_at: await signedInAt(last) },
     ]);
   });
 
@@ -327,8 +357,7 @@ describe('security events (e2e, isolated DB)', () => {
 
     it('of the second factor has a row of its own, at a sign-in and at confirming it’s you, though the wrong code’s own writes are rolled back', async () => {
       const gus = await person('gus');
-      const token = await signIn(gus);
-      const { secret } = await enrol(gus.id, token);
+      const { secret, token } = await enrol(gus.id, await signIn(gus));
       const wrongAtSignIn = async (codes: number): Promise<void> => {
         const step = (await login(gus).expect(200)).body.second_factor_token as string;
         for (let i = 0; i < codes; i++) await secondFactor(step, { totp: wrongTotpNow(secret) });
@@ -381,6 +410,7 @@ describe('security events (e2e, isolated DB)', () => {
       await seed(ida.id, ida.personalOrg, 'user.session_revoked', 20, '0 seconds');
       await seed(ida.id, ida.personalOrg, 'user.signed_in', 1, '1 day', { count: 7 });
       const tokens = [await signIn(ida), await signIn(ida), await signIn(ida)];
+      const lastSignIn = await signedInAt(tokens[2]!);
       await as(tokens[2]!, from(app).post('/api/account/sessions/revoke-others')).expect(200);
 
       const rows = await payloads(ida.id, 'user.signed_in');
@@ -390,7 +420,7 @@ describe('security events (e2e, isolated DB)', () => {
       expect(rows.filter((row) => row.count !== undefined)).toEqual([
         { seeded: true, count: 7 },
         {
-          session_id: sid(tokens[2]!),
+          signed_in_at: lastSignIn,
           method: 'password',
           issuer: null,
           second_factor: null,
@@ -501,6 +531,171 @@ describe('security events (e2e, isolated DB)', () => {
     });
   });
 
+  describe('an API key', () => {
+    const keyEvents = async (userId: string) =>
+      (
+        await db.query(
+          `SELECT type, org_id, actor_user_id, actor_type, subject_type, subject_id, payload FROM domain_events
+            WHERE type LIKE 'api_key.%' AND payload ->> 'user_id' = $1 ORDER BY created_at, id`,
+          [userId],
+        )
+      ).rows;
+    const make = (token: string, name: string, attempt: string = randomUUID()): request.Test =>
+      as(token, from(app).post('/api/api-keys'))
+        .set('Idempotency-Key', attempt)
+        .send({ name, scopes: ['workflow:read', 'run:dry'] });
+
+    it('is recorded as it is made and once as it is revoked, in the workspace it acts in, naming no part of it', async () => {
+      const may = await person('may');
+      const token = await signIn(may);
+      const attempt = randomUUID();
+      const { body: key } = await make(token, 'ci', attempt).expect(201);
+      await make(token, 'ci', attempt).expect(409);
+      const { body: other } = await make(token, 'other').expect(201);
+      const about = {
+        org_id: may.personalOrg,
+        actor_user_id: may.id,
+        actor_type: 'user',
+        subject_type: 'api_key',
+      };
+      const scopes = ['workflow:read', 'run:dry'];
+      expect(await keyEvents(may.id)).toEqual([
+        {
+          ...about,
+          type: 'api_key.created',
+          subject_id: key.id,
+          payload: { name: 'ci', user_id: may.id, scopes },
+        },
+        {
+          ...about,
+          type: 'api_key.created',
+          subject_id: other.id,
+          payload: { name: 'other', user_id: may.id, scopes },
+        },
+      ]);
+
+      await as(token, from(app).delete(`/api/api-keys/${key.id}`)).expect(200);
+      const revokedAt = async (): Promise<unknown> =>
+        (await db.query(`SELECT revoked_at FROM api_keys WHERE id = $1`, [key.id])).rows[0].revoked_at;
+      const first = await revokedAt();
+      await as(token, from(app).delete(`/api/api-keys/${key.id}`)).expect(200);
+      expect(await revokedAt()).toEqual(first);
+      await as(token, from(app).post('/api/api-keys/revoke-by-idempotency-key'))
+        .send({ idempotency_key: attempt })
+        .expect(200, { status: 'none' });
+      await as(token, from(app).delete(`/api/api-keys/${randomUUID()}`)).expect(404);
+      const stranger = await signIn(await person('stranger'));
+      await as(stranger, from(app).delete(`/api/api-keys/${other.id}`)).expect(404);
+
+      const events = await keyEvents(may.id);
+      expect(events.slice(2)).toEqual([
+        {
+          ...about,
+          type: 'api_key.revoked',
+          subject_id: key.id,
+          payload: { name: 'ci', user_id: may.id, reason: 'holder' },
+        },
+      ]);
+      expect(JSON.stringify(events)).not.toContain((key.key as string).slice(0, 8));
+    });
+
+    it('is not made when its record is refused, and is revoked all the same', async () => {
+      const nan = await person('nan');
+      const token = await signIn(nan);
+      const { body: key } = await make(token, 'kept').expect(201);
+      await db.query(
+        `CREATE FUNCTION refuse_key_events() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`,
+      );
+      await db.query(
+        `CREATE TRIGGER refuse_key_events BEFORE INSERT ON domain_events FOR EACH ROW
+         WHEN (NEW.type LIKE 'api_key.%') EXECUTE FUNCTION refuse_key_events()`,
+      );
+      try {
+        await make(token, 'never').expect(500);
+        await as(token, from(app).delete(`/api/api-keys/${key.id}`)).expect(200);
+      } finally {
+        await db.query('DROP TRIGGER refuse_key_events ON domain_events');
+        await db.query('DROP FUNCTION refuse_key_events()');
+      }
+      const { rows } = await db.query(
+        `SELECT name, revoked_at IS NOT NULL AS revoked FROM api_keys WHERE user_id = $1`,
+        [nan.id],
+      );
+      expect(rows).toEqual([{ name: 'kept', revoked: true }]);
+      expect((await keyEvents(nan.id)).map((e) => e.type)).toEqual(['api_key.created']);
+      expect(errors).toContain(`Lost the record api_key.revoked of account ${nan.id} (P0001)`);
+    });
+  });
+
+  it('an account the operator hands over has each provider, key and connected agent it loses recorded, by no person', async () => {
+    const ola = await insertAccount(db, 'ola', SSO_SECRET_KEY, { vouched: true });
+    await db.query(
+      `INSERT INTO user_identities (id, user_id, issuer, subject, created_at) VALUES (gen_random_uuid(), $1, $2, 'sub-ola', now())`,
+      [ola.id, idp.issuer],
+    );
+    await insertApiKey(db, ola.id, ola.personalOrg);
+    const agent = (redeemed: boolean): Promise<unknown> =>
+      db.query(
+        `INSERT INTO agent_grants (id, user_id, org_id, client_id, client_name, scopes, resource, redirect_uri, code_challenge, code_hash,
+                                   code_expires_at, code_redeemed_at)
+         VALUES (gen_random_uuid(), $1, $2, 'client-1', 'Agent', '["workflow:read"]', 'r', 'u', 'c', $3, now(), CASE WHEN $4 THEN now() END)`,
+        [ola.id, ola.personalOrg, randomUUID(), redeemed],
+      );
+    await agent(true);
+    await agent(false);
+    await db.query('BEGIN');
+    expect(await handOver(sqlOverClient(db), ola.id)).toEqual({ issuers: [idp.issuer], keys: 1, agents: 1 });
+    await db.query('COMMIT');
+
+    const { rows } = await db.query(
+      `SELECT type, actor_type, payload FROM domain_events
+        WHERE org_id = $1 AND type IN ('user.identity_unlinked', 'api_key.revoked', 'agent.disconnected') ORDER BY type`,
+      [ola.personalOrg],
+    );
+    expect(rows).toEqual([
+      {
+        type: 'agent.disconnected',
+        actor_type: 'system',
+        payload: { name: 'Agent', user_id: ola.id, client_id: 'client-1', reason: 'operator' },
+      },
+      {
+        type: 'api_key.revoked',
+        actor_type: 'system',
+        payload: { name: expect.any(String), user_id: ola.id, reason: 'operator' },
+      },
+      {
+        type: 'user.identity_unlinked',
+        actor_type: 'system',
+        payload: { issuer: idp.issuer, via: 'operator' },
+      },
+    ]);
+  });
+
+  it('a deleted account keeps none of its records, and a pause past its mark is not recorded', async () => {
+    const pat = await person('pat');
+    const token = await signIn(pat);
+    await as(token, from(app).post('/api/api-keys'))
+      .send({ name: 'ci', scopes: ['workflow:read'] })
+      .expect(201);
+    const held = async (): Promise<number> =>
+      (
+        await db.query<{ n: number }>(
+          `SELECT count(*)::int AS n FROM domain_events WHERE position($1 in subject_id) > 0 OR position($1 in payload::text) > 0`,
+          [pat.id],
+        )
+      ).rows[0]!.n;
+    expect(await held()).toBe(2);
+
+    await as(token, from(app).post('/api/account/deletion')).send({ confirm_email: pat.email }).expect(202);
+    const marked = await held();
+    await recordSignInPaused(app.get(DataSource), pat.id, 'password', new Date());
+    expect(await held()).toBe(marked);
+    expect(errors).toEqual([]);
+
+    await deletionPass();
+    expect(await held()).toBe(0);
+  });
+
   describe('the trim', () => {
     it('deletes the three sign-in types past ninety days, however many, and nothing else', async () => {
       const lee = await person('lee');
@@ -558,6 +753,9 @@ describe('security events (e2e, isolated DB)', () => {
         expect(spy.mock.calls.some(([text]) => /DELETE FROM domain_events WHERE id IN/.test(text))).toBe(
           true,
         );
+        const nextPass = await endedLongAgo('mia-again');
+        (Reflect.get(sweeper, 'run') as () => void).call(sweeper);
+        await eventually(swept(nextPass));
       } finally {
         spy.mockRestore();
         clearInterval(Reflect.get(sweeper, 'timer') as NodeJS.Timeout);

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { type Credential, recordCredentialMade } from '../auth/credential-events';
 import { grantableScopesOf } from '../auth/scopes';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { FernetError } from '../common/crypto/fernet';
@@ -11,8 +12,10 @@ import { pkceChallenge } from '../common/pkce';
 import type { EnvConfig } from '../config/env.config';
 import { isIdShape, newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
+import { sqlOver } from '../database/sql-port';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { authorizationResponse } from './authorization-response';
+import { disconnectAgents } from './disconnect-agents';
 import { OAuthError } from './oauth-error';
 import { mintSecret, sameDigest, SECRET_PREFIX, secretHash } from './secrets';
 import { agentSignIn, type AgentSignInUrls } from './urls';
@@ -72,8 +75,7 @@ interface RequestRow {
   expires_at: Date;
 }
 
-interface CodeRow {
-  id: string;
+interface CodeRow extends Credential {
   client_id: string;
   redirect_uri: string;
   code_challenge: string;
@@ -221,13 +223,14 @@ export class AgentGrantsService {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
       const [grant] = await rawQuery<CodeRow>(
         em,
-        `SELECT id, client_id, redirect_uri, code_challenge, resource, scopes, code_expires_at, code_redeemed_at
+        `SELECT id, user_id, org_id, client_name AS name, client_id, redirect_uri, code_challenge, resource, scopes,
+                code_expires_at, code_redeemed_at
            FROM agent_grants WHERE code_hash = $1 FOR UPDATE`,
         [secretHash(p.code)],
       );
       if (!grant) return { refused: notHeld('code') };
       if (grant.code_redeemed_at) {
-        await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [grant.id]);
+        await disconnectAgents(em, 'g.id = $1', [grant.id], 'code_reused');
         return {
           refused: invalidGrant('The code was already used, so the agent it connected is disconnected.'),
         };
@@ -235,6 +238,7 @@ export class AgentGrantsService {
       const refused = this.codeFault(grant, clientId, p);
       if (refused) return { refused };
       await rawMutate(em, 'UPDATE agent_grants SET code_redeemed_at = now() WHERE id = $1', [grant.id]);
+      await recordCredentialMade(sqlOver(em), 'agent', grant, grant.scopes);
       return { tokens: await this.issueTokens(em, grant.id, grant.scopes) };
     });
     if ('refused' in outcome) throw outcome.refused;
@@ -248,7 +252,7 @@ export class AgentGrantsService {
       if (!held || held.client_id !== clientId) return { refused: notHeld('refresh token') };
       const again = held.used_at ? this.successorOf(held) : null;
       if (held.used_at && !again) {
-        await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [held.grant_id]);
+        await disconnectAgents(em, 'g.id = $1', [held.grant_id], 'token_reused');
         return { refused: invalidGrant('The refresh token was already used, so the agent is disconnected.') };
       }
       if (held.expires_at.getTime() <= Date.now()) return { refused: notHeld('refresh token') };
@@ -268,12 +272,14 @@ export class AgentGrantsService {
 
   /** Disconnects the agent `token` belongs to when `clientId` holds it (RFC 7009); a token it does not hold changes nothing. */
   async revokeToken(clientId: string, token: string): Promise<void> {
-    await rawMutate(
-      this.dataSource.manager,
-      `DELETE FROM agent_grants g USING agent_tokens t
-        WHERE t.token_hash = $1 AND t.grant_id = g.id AND g.client_id = $2`,
-      [secretHash(token), clientId],
-    );
+    await this.dataSource.transaction((em) => {
+      return disconnectAgents(
+        em,
+        'g.client_id = $2 AND g.id = (SELECT t.grant_id FROM agent_tokens t WHERE t.token_hash = $1)',
+        [secretHash(token), clientId],
+        'agent',
+      );
+    });
   }
 
   /** The agents `userId` connected, newest first. */
@@ -298,10 +304,9 @@ export class AgentGrantsService {
   /** Disconnects one of `userId`'s agents: its tokens stop working at once. */
   async disconnect(userId: string, grantId: string): Promise<void> {
     const gone = isIdShape(grantId)
-      ? await rawMutate(this.dataSource.manager, 'DELETE FROM agent_grants WHERE id = $1 AND user_id = $2', [
-          grantId,
-          userId,
-        ])
+      ? await this.dataSource.transaction((em) => {
+          return disconnectAgents(em, 'g.id = $1 AND g.user_id = $2', [grantId, userId], 'holder');
+        })
       : 0;
     if (gone === 0) throw new DomainError('Connected agent not found', 404);
   }

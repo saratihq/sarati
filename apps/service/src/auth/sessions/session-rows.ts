@@ -52,7 +52,8 @@ export async function recordEndings(
   reason: RevokeReason,
 ): Promise<number> {
   const signedIn = ended.filter((row) => row.state === 'active').map((row) => row.created_at);
-  if (signedIn.length > 0 && reason !== 'signed_out') await recordSessionsRevoked(sql, userId, signedIn, reason);
+  if (signedIn.length > 0 && reason !== 'signed_out')
+    await recordSessionsRevoked(sql, userId, signedIn, reason);
   return signedIn.length;
 }
 

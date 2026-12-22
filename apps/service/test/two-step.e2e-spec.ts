@@ -461,6 +461,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
       new_password: 'a-new-long-enough-passphrase',
     });
     const step = stepOf(reset);
+    const asSession = await db.query(
+      `SELECT 1 FROM domain_events WHERE type = 'user.signed_in' AND subject_id = $1`,
+      [cy.id],
+    );
+    expect(asSession.rowCount).toBe(0);
     const spent = backupCodes[0]!;
     await secondFactor(step, { backup_code: spent.toLowerCase().replace(/-/g, ' ') }).expect(200);
     const again = stepOf(await login({ email: cy.email, password: 'a-new-long-enough-passphrase' }));
@@ -800,9 +805,15 @@ describe('two-step verification (e2e, isolated DB)', () => {
         ORDER BY created_at`,
       [ivy.id],
     );
+    const signedIn = (second_factor: string | null) => ({
+      type: 'user.signed_in',
+      payload: { method: 'password', issuer: null, second_factor, signed_in_at: expect.any(String) },
+    });
     expect(events.rows).toEqual([
       { type: 'user.backup_codes_regenerated', payload: {} },
+      signedIn('backup_code'),
       { type: 'user.two_step_disabled', payload: { via: 'user' } },
+      signedIn(null),
     ]);
   });
 
