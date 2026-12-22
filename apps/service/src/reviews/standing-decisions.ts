@@ -86,7 +86,7 @@ export function reviewStatusOf(
   return standing.some((d) => d.decision === 'approved') ? 'approved' : 'open';
 }
 
-/** The reviews of `source` into `target` still under way. */
+/** The reviews of `source` into `target` still under way: at most one, unless an earlier release opened more. */
 export async function liveReviewsOf(
   em: EntityManager,
   workflowId: string,

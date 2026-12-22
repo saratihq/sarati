@@ -23,6 +23,7 @@ import {
   liveReviewsOf,
   reviewStatusOf,
   standingDecisions,
+  type LiveReview,
   type StandingDecision,
 } from './standing-decisions';
 
@@ -34,8 +35,27 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 /** Machine code for a review of a branch whose every change the target already has. */
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
 
+/** Why a second review of the same branches is refused, and the way on; the code and id ride the message too, for a caller that reads only that. */
+function underWayMessage(review: LiveReview, source: string, target: string): string {
+  return `${wayOn(review, source, `The review of '${source}' into '${target}'`)}, or close it to start over. (${REVIEW_ALREADY_OPEN}: review ${review.id})`;
+}
+
+function wayOn({ status, decisions }: LiveReview, source: string, review: string): string {
+  if (status === 'approved') return `${review} is already approved. Merge that one`;
+  if (status !== 'rejected') return `${review} is already open. Use that one`;
+  const asked = decisions.filter((d) => d.decision === 'rejected');
+  const reviewers = asked.filter((d) => !d.byAuthor);
+  const names = new Intl.ListFormat('en').format(
+    (reviewers.length > 0 ? reviewers : asked).map((d) => d.reviewerName || 'Someone'),
+  );
+  if (reviewers.length === 0)
+    return `${review} is still under way: ${names} asked for changes on their own review. Fix '${source}' and get it approved`;
+  const whom = reviewers.length === 1 ? 'them' : 'each of them';
+  return `${review} is still under way: ${names} asked for changes. Fix '${source}' and have ${whom} approve it`;
+}
+
 /**
- * Reviews: one open review per (source, target) pair, status derived from the decisions that stand
+ * Reviews: one review under way per (source, target) pair, status derived from the decisions that stand
  * (constitution #15), merge under a FOR UPDATE NOWAIT lock, and every review id scoped to its workflow.
  */
 @Injectable()
@@ -63,18 +83,12 @@ export class ReviewsService {
         targetBranchName,
       );
 
-      const existing = (await liveReviewsOf(em, workflowId, source.id, target.id)).find(
-        (review) => review.status === 'open',
-      );
-      // Code and id ride the MESSAGE too: it is all the MCP surface forwards, and without them a
-      // non-interactive caller retries forever instead of reading the review it already opened.
-      if (existing) {
-        throw new DomainError(
-          `${REVIEW_ALREADY_OPEN}: an open review already exists for '${sourceBranchName}' → ` +
-            `'${targetBranchName}' — review ${existing.id}. Read that review instead of opening another.`,
-          409,
-          { code: REVIEW_ALREADY_OPEN, review_id: existing.id },
-        );
+      const [underWay] = await liveReviewsOf(em, workflowId, source.id, target.id);
+      if (underWay) {
+        throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName), 409, {
+          code: REVIEW_ALREADY_OPEN,
+          review_id: underWay.id,
+        });
       }
 
       if (await this.targetHasSource(em, source, target)) {

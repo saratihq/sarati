@@ -1294,6 +1294,33 @@ describe('every write under a workflow locks the workflow row first (e2e, isolat
     }
   });
 
+  it('two reviews of the same branches opened at once take turns: one opens, the other is refused with its id', async () => {
+    const org = await workspace('Review vs review');
+    const s = await diverged(org, 'review vs review');
+    await as(http().post(`/api/workflows/${s.wfId}/reviews/${s.reviewId}/close`), org)
+      .send({})
+      .expect(201);
+    const open = (title: string): Promise<request.Response> =>
+      as(http().post(`/api/workflows/${s.wfId}/reviews`), org)
+        .send({ source_branch: 'feat', title })
+        .then((res) => res);
+    const created = gateEmits('review.created', 'after');
+    try {
+      const first = open('first');
+      await created.arrived(0);
+      const second = open('second');
+      await lockWaiters(1);
+      created.release(0);
+      const opened = await first;
+      expect(opened.status).toBe(201);
+      const refused = await second;
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: 'review_already_open', review_id: opened.body.id });
+    } finally {
+      created.restore();
+    }
+  });
+
   it('opening a review from a branch being deleted waits for the delete, then says the branch is gone', async () => {
     const org = await workspace('Review vs branch delete');
     const s = await diverged(org, 'review vs branch delete');
