@@ -162,6 +162,60 @@ a switch of ten short cases to 63 million at most. Past 100 million the run ends
 this run compare too much data in all, loop rounds included…*, naming the step it was in. A workflow the
 run calls has a count of its own.
 
+The 16 MB a step may take in work a little differently in three steps. All cases of one **Switch** share
+them, and so do both sides of an **If**; a side that is nothing but one reference doesn't count. A
+**Code** step is given everything the steps before it returned, 32 MB at most.
+
+These have limits too:
+
+| What | At most |
+|---|---|
+| A text or JSON response a step reads from another service | four times `STEP_OUTPUT_MAX_BYTES`, 16 MB unless set |
+| A file a step reads, makes or downloads | 25 MB |
+| How deep a run's data or a step's output is nested | 200 levels |
+| What one run keeps in all: what started it, every result, each loop round, errors and warnings | 16 times `STEP_OUTPUT_MAX_BYTES` and never less than 32 MB, so 64 MB unless set; or about 450,000 short rows, whichever comes first. Many tiny values [count for more](/operate/troubleshooting/) |
+| What all workflows a run has called may keep together, while they are in progress at the same moment | as much as one run; one after the other, each has its own |
+| Tests of a single step at once, in one workspace | 20, or `WORKSPACE_MAX_RUNNING_RUNS` where that is lower; one more is refused until one finishes |
+| Warnings a step keeps | the first 20, each up to 200 characters, and how many more there were |
+| A password **Generate Password** makes | 4,096 characters |
+| The margin of a QR code | 100 modules |
+| A PDF a step makes | 10,000 pages |
+
+A run whose data is over the limit when it starts is refused: a webhook, form or chat call is answered
+`400`, and an agent or the API gets the same sentence as an error. An item a trigger finds itself, or an
+event from a connected app, becomes a failed run with the reason, and the trigger goes on with the next.
+A step over one fails like any other. An error output or *Continue* catches it; an If, a switch or a
+loop has neither, so there the run ends, once the steps running beside it are done. *Retry on failure*
+doesn't try data again that is too large or nested too deeply for the run: it would be refused again.
+
+Once a run holds the most it may, a further step with *Continue* still does its work, such as sending a
+mail, and is then marked failed. In a loop that can go on for many rounds before the run ends, so keep
+less from each step there instead of relying on *Continue*.
+
+[Workflow size](/operate/configuration/#workflow-size) lists how many steps, connections and cases a
+workflow may have. Running a change to a larger one before you save it is refused too.
+
+### Built-in steps
+
+Each of these steps also has 512 MB of memory and a maximum time, and only a few run at once on the
+whole install:
+
+| Steps | Time | At once | Waits up to |
+|---|---|---|---|
+| **Replace**, **Find** and **Find All** with **Use regular expression** on; those and **Split** on very long text; **Remove HTML Tags**, **Extract from HTML**, **HTML to Markdown**, **Markdown to HTML**, **Run JSONata Query**, **Convert XML to JSON**, **Convert JSON to XML**, **Text to QR Code**, **Generate RSA Signature** | 5 seconds | 2 | 60 seconds |
+| **Convert Excel to CSV** and every PDF step | 60 seconds | 1 | 120 seconds |
+
+- **Markdown to HTML** needs the most memory. A document of small tables with one row works up to about
+  75 KB, and a page of mixed content up to about 160 KB, or less when two large ones run at once. Fewer,
+  larger tables need far less.
+- They start a little later than other steps, by about a twentieth of a second, or a tenth for a PDF. You
+  notice it in a loop over thousands of items.
+- A step that waited too long fails with *Too many steps like this one are running. Try again in a moment.*
+- A step over one of its own limits fails with a message that says which. *Retry on failure*, where it is
+  on, does try it again, with the full time for each try.
+- A very large PNG may not fit into a PDF: one of 24 megapixels does, one of 48 does not. A JPEG of that
+  size does.
+
 ## How long runs are kept
 
 A finished run is deleted 14 days after it finishes, with its steps, the files they stored and its
