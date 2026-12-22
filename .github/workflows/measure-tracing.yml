@@ -1,0 +1,62 @@
+# For the draft pull request only, and removed before it is merged: what tracing costs in memory inside the images our build makes.
+name: measure tracing
+
+on:
+  pull_request:
+    paths: ['docker/measure-tracing/**', '.github/workflows/measure-tracing.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: measure-tracing-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: one, forms: 'off,slim,offcap,slimcap', rounds: 3, memory: '' }
+          - { part: two, forms: 'slimcap,offcap,slim,off', rounds: 3, memory: '' }
+          # Node makes its area for new objects smaller by itself on a machine with 2 GB or less.
+          - { part: small, forms: 'off,slim', rounds: 6, memory: 2g }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: |
+          for app in service agent; do
+            docker build -f "apps/$app/Dockerfile" -t "ghcr.io/saratihq/sarati-$app:latest" .
+          done
+          docker pull -q postgres:16-alpine
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: docker/measure-tracing
+      - run: node docker/measure-tracing/measure.cjs '${{ matrix.forms }}' ${{ matrix.rounds }}
+        env:
+          OUT: ${{ runner.temp }}/${{ matrix.part }}.jsonl
+          MACHINE: ${{ matrix.part }}
+          MEMORY: ${{ matrix.memory }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: measured-${{ matrix.part }}
+          path: ${{ runner.temp }}/${{ matrix.part }}.jsonl
+
+  result:
+    needs: slots
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: measured-*
+          merge-multiple: true
+          path: measured
+      - run: node docker/measure-tracing/evaluate.cjs measured/*.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
