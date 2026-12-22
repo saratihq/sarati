@@ -960,27 +960,20 @@ export interface ConnectedAgent {
   client_name: string | null;
   client_id: string;
   scopes: string[];
-  org_id: string;
-  org_name: string;
-  personal: boolean;
   created_at: string;
   last_used_at: string | null;
 }
 
-// The answer names its own workspace, so a stale active one must not refuse it.
+// An agent is approved for the personal workspace whichever is active, so a stale active one must not refuse it.
 const ANY_WORKSPACE = { workspace: null };
 
 export async function readAgentRequest(handle: string): Promise<AgentRequest> {
   return request(`/oauth/requests/${encodeURIComponent(handle)}`, undefined, ANY_WORKSPACE);
 }
 
-/** Approves an agent's request with `scopes` in `orgId`: where to send the browser back to the agent. */
-export async function approveAgentRequest(handle: string, scopes: readonly string[], orgId: string): Promise<{ redirect_to: string }> {
-  return request(
-    `/oauth/requests/${encodeURIComponent(handle)}/approve`,
-    { method: "POST", body: JSON.stringify({ scopes, org_id: orgId }) },
-    ANY_WORKSPACE,
-  );
+/** Approves an agent's request with `scopes`, in your personal workspace: where to send the browser back to the agent. */
+export async function approveAgentRequest(handle: string, scopes: readonly string[]): Promise<{ redirect_to: string }> {
+  return request(`/oauth/requests/${encodeURIComponent(handle)}/approve`, { method: "POST", body: JSON.stringify({ scopes }) }, ANY_WORKSPACE);
 }
 
 export async function denyAgentRequest(handle: string): Promise<{ redirect_to: string }> {

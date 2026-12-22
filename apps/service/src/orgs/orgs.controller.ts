@@ -18,9 +18,9 @@ import type { Request } from 'express';
 import { AuthGuard } from '../auth/auth.guard';
 import {
   isOrgPinned,
-  KEY_SCOPED_TO_OTHER_ORG,
   reachesOrg,
   requirePrincipal,
+  scopedToOtherOrg,
   type Principal,
 } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
@@ -279,12 +279,12 @@ export class OrgsController {
     const org = await this.mgmt.orgById(orgId);
     const membership = await this.mgmt.membershipOf(org.id, principal.user.id);
     if (!membership) throw new DomainError('Not a member of this organization', 403);
-    if (!reachesOrg(principal, org.id)) throw new DomainError(KEY_SCOPED_TO_OTHER_ORG, 403);
+    if (!reachesOrg(principal, org.id)) throw new DomainError(scopedToOtherOrg(principal), 403);
     return { org, role: membership.role };
   }
 
   private requireUnpinned(principal: Principal): void {
-    if (isOrgPinned(principal)) throw new DomainError(KEY_SCOPED_TO_OTHER_ORG, 403);
+    if (isOrgPinned(principal)) throw new DomainError(scopedToOtherOrg(principal), 403);
   }
 
   private async requireManager(

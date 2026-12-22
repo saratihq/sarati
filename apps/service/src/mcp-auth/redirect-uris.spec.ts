@@ -1,4 +1,4 @@
-import { redirectUriFault, redirectUriRegistered } from './redirect-uris';
+import { isLoopbackRedirectUri, redirectUriFault, redirectUriRegistered } from './redirect-uris';
 
 describe('redirectUriFault', () => {
   it('takes https and loopback http, and nothing else', () => {
@@ -17,10 +17,30 @@ describe('redirectUriFault', () => {
       'https://user:pass@agent.example/cb',
       'javascript:alert(1)',
       'relative/cb',
+      'https://agent.example/c b',
+      'http://127.0.0.1/cb\u0000',
+      'https://agent.example/cb\n',
+      `https://agent.example/${'a'.repeat(2048)}`,
       '',
       42,
     ]) {
       expect(redirectUriFault(bad)).not.toBeNull();
+    }
+  });
+});
+
+describe('isLoopbackRedirectUri', () => {
+  it('is http on localhost, 127.0.0.1 or [::1] alone', () => {
+    for (const loopback of ['http://127.0.0.1:5000/cb', 'http://localhost/cb', 'http://[::1]:9/cb']) {
+      expect(isLoopbackRedirectUri(loopback)).toBe(true);
+    }
+    for (const other of [
+      'https://127.0.0.1/cb',
+      'https://agent.example/cb',
+      'http://localhost.agent.example/cb',
+      'x',
+    ]) {
+      expect(isLoopbackRedirectUri(other)).toBe(false);
     }
   });
 });

@@ -10,12 +10,12 @@ const SWEEPS = [
            AND NOT EXISTS (SELECT 1 FROM agent_tokens t WHERE t.grant_id = g.id AND t.expires_at >= now()))`,
   'DELETE FROM agent_tokens WHERE expires_at < now()',
   `DELETE FROM agent_oauth_clients c
-    WHERE c.created_at < now() - interval '30 days'
+    WHERE c.created_at < now() - CASE WHEN c.granted_at IS NULL THEN interval '24 hours' ELSE interval '30 days' END
       AND NOT EXISTS (SELECT 1 FROM agent_grants g WHERE g.client_id = c.client_id)
       AND NOT EXISTS (SELECT 1 FROM agent_oauth_requests r WHERE r.client_id = c.client_id)`,
 ];
 
-/** Deletes requests nobody answered, agents whose code was never redeemed or whose every token has expired, expired tokens, and registered clients unused for 30 days. */
+/** Deletes requests nobody answered, agents whose code was never redeemed or whose every token has expired, expired tokens, and registered clients with no agent: a day after registering when never approved, 30 days when once approved. */
 export async function sweepAgentSignIn(em: EntityManager): Promise<void> {
   for (const sweep of SWEEPS) await rawMutate(em, sweep);
 }

@@ -14,9 +14,6 @@ class ApproveDto {
   @IsArray()
   @IsString({ each: true })
   scopes!: string[];
-
-  @IsString()
-  org_id!: string;
 }
 
 /** A person's answer to an agent asking to connect: only a signed-in person gives one, and approving needs them to have confirmed it is them recently. */
@@ -43,7 +40,7 @@ export class ConsentController {
     const principal = requirePrincipal(req);
     // An approval outlives every session, as a key does, so a stolen access token must not be enough to give one.
     assertRecentlyVerified(principal);
-    return { redirect_to: await this.grants.approve(principal.user.id, handle, body.scopes, body.org_id) };
+    return { redirect_to: await this.grants.approve(principal.user.id, handle, body.scopes) };
   }
 
   @CapabilityPath()

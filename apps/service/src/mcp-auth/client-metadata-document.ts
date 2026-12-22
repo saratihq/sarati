@@ -1,11 +1,17 @@
-import { guardedFetch, type FetchLikeResponse } from '@sarati/actions-sdk';
+import {
+  guardedFetch,
+  ssrfAllowedHostsFromEnv,
+  type FetchLike,
+  type FetchLikeResponse,
+} from '@sarati/actions-sdk';
 
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { MAX_REDIRECT_URIS, redirectUriFault } from './redirect-uris';
 
 const DOCUMENT_TIMEOUT_MS = 5_000;
-const DOCUMENT_MAX_BYTES = 5 * 1024;
+/** The most a client's metadata may weigh, fetched as a document or sent to be registered. */
+export const MAX_CLIENT_METADATA_BYTES = 5 * 1024;
 const MAX_CLIENT_ID_LENGTH = 2048;
 const MAX_CLIENT_NAME_LENGTH = 120;
 
@@ -66,7 +72,8 @@ function header(res: FetchLikeResponse, name: string): string | null {
 
 async function cappedText(res: FetchLikeResponse): Promise<string> {
   const declared = Number(header(res, 'content-length') ?? '0');
-  if (declared > DOCUMENT_MAX_BYTES) throw new ClientRefused('its metadata document is larger than 5 KB');
+  if (declared > MAX_CLIENT_METADATA_BYTES)
+    throw new ClientRefused('its metadata document is larger than 5 KB');
   const body = (res as Partial<Pick<Response, 'body'>>).body;
   if (!body) return res.text();
   const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
@@ -76,7 +83,7 @@ async function cappedText(res: FetchLikeResponse): Promise<string> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > DOCUMENT_MAX_BYTES) {
+    if (size > MAX_CLIENT_METADATA_BYTES) {
       await reader.cancel();
       throw new ClientRefused('its metadata document is larger than 5 KB');
     }
@@ -118,19 +125,32 @@ export function clientFromDocument(clientId: string, document: unknown): OAuthCl
   return { clientId, clientName, redirectUris, secretHash: null };
 }
 
-/** Fetches the metadata document `clientId` names over the SSRF-guarded hop, bounded in time and size and never following a redirect, with how long it may be kept. */
+/** The SSRF-guarded hop with no operator allowlist: an anonymous caller names the host, so one the allowlist lets past the guard is refused outright. */
+export const publicDocumentFetch: FetchLike = (input, init) => {
+  const host = new URL(String(input)).hostname.replace(/^\[|\]$/g, '');
+  if (ssrfAllowedHostsFromEnv().includes(host)) {
+    return Promise.reject(
+      new ClientRefused(`its host ${host} is on the allowlist, so it is not a public one`),
+    );
+  }
+  return guardedFetch(input, init);
+};
+
+/** Fetches the metadata document `clientId` names over `fetchImpl`, bounded in time and size and never following a redirect, with how long it may be kept. */
 export async function fetchClientDocument(
   clientId: string,
+  fetchImpl: FetchLike,
 ): Promise<{ client: OAuthClient; keepSeconds: number }> {
   let res: FetchLikeResponse;
   try {
-    res = await guardedFetch(clientId, {
+    res = await fetchImpl(clientId, {
       method: 'GET',
       headers: { accept: 'application/json' },
       signal: AbortSignal.timeout(DOCUMENT_TIMEOUT_MS),
       redirect: 'manual',
     });
   } catch (err) {
+    if (err instanceof ClientRefused) throw err;
     throw new ClientRefused(`its metadata document could not be fetched: ${errorMessage(err)}`);
   }
   if (res.status !== 200) throw new ClientRefused(`its metadata document answered ${res.status}, not 200`);

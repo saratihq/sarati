@@ -20,6 +20,8 @@ const CODE_TTL_S = 5 * 60;
 /** How long an agent's access token lasts. */
 export const ACCESS_TTL_S = 60 * 60;
 const REFRESH_TTL_S = 30 * 24 * 60 * 60;
+/** How long after a rotation the refresh token it replaced still gets a new pair, for processes that share one agent's credential. */
+export const REFRESH_GRACE_S = 60;
 
 /** An authorization request waiting on a person's answer. */
 export interface PendingRequest {
@@ -54,9 +56,6 @@ export interface ConnectedAgent {
   client_name: string | null;
   client_id: string;
   scopes: string[];
-  org_id: string;
-  org_name: string;
-  personal: boolean;
   created_at: string;
   last_used_at: string | null;
 }
@@ -83,6 +82,7 @@ interface CodeRow {
 }
 
 interface RefreshRow {
+  token_hash: string;
   grant_id: string;
   client_id: string;
   resource: string;
@@ -152,11 +152,9 @@ export class AgentGrantsService {
     };
   }
 
-  /** Approves a waiting request for `userId` in `orgId` with `scopes`: where to send the agent, carrying its code. */
-  async approve(userId: string, handle: string, scopes: unknown, orgId: unknown): Promise<string> {
+  /** Approves a waiting request for `userId` with `scopes`, in their personal workspace as a key is (constitution row 24): where to send the agent, carrying its code. */
+  async approve(userId: string, handle: string, scopes: unknown): Promise<string> {
     const granted = grantableScopesOf(Array.isArray(scopes) ? (scopes as string[]) : null, 'agent');
-    if (typeof orgId !== 'string' || !isIdShape(orgId))
-      throw new DomainError('Not a member of this organization', 403);
     const { issuer } = this.urls();
     return this.dataSource.transaction(async (em) => {
       const request = await this.takeRequest(em, handle);
@@ -165,13 +163,12 @@ export class AgentGrantsService {
         em,
         `INSERT INTO agent_grants (id, user_id, org_id, client_id, client_name, scopes, resource, redirect_uri,
                                    code_challenge, code_hash, code_expires_at)
-         SELECT $1, m.user_id, m.org_id, $4, $5, $6::json, $7, $8, $9, $10, now() + make_interval(secs => $11)
-           FROM org_members m WHERE m.user_id = $2 AND m.org_id = $3
+         SELECT $1, m.user_id, m.org_id, $3, $4, $5::json, $6, $7, $8, $9, now() + make_interval(secs => $10)
+           FROM org_members m WHERE m.user_id = $2 AND m.org_id = ${personalOrgIdSql('$2')}
          RETURNING id`,
         [
           newId(),
           userId,
-          orgId,
           request.client_id,
           request.client_name,
           JSON.stringify(granted),
@@ -182,7 +179,16 @@ export class AgentGrantsService {
           CODE_TTL_S,
         ],
       );
-      if (made.length === 0) throw new DomainError('Not a member of this organization', 403);
+      if (made.length === 0) {
+        throw new DomainError(
+          'This account has no personal workspace, so no agent can be connected to it.',
+          409,
+          { code: 'no_personal_workspace' },
+        );
+      }
+      await rawMutate(em, 'UPDATE agent_oauth_clients SET granted_at = now() WHERE client_id = $1', [
+        request.client_id,
+      ]);
       return authorizationResponse(request.redirect_uri, issuer, { code, state: request.state });
     });
   }
@@ -226,12 +232,12 @@ export class AgentGrantsService {
     return outcome.tokens;
   }
 
-  /** Swaps a refresh token for a new pair, once; presenting a used one disconnects the agent. */
+  /** Swaps a refresh token for a new pair, once — or again within {@link REFRESH_GRACE_S} of that, while no later rotation has happened in its grant; any other reuse disconnects the agent. */
   async refresh(clientId: string, refreshToken: string, resource: string): Promise<TokenAnswer> {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
       const [held] = await rawQuery<RefreshRow>(
         em,
-        `SELECT t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at
+        `SELECT t.token_hash, t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at
            FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
           WHERE t.token_hash = $1 AND t.kind = 'refresh'
           FOR UPDATE OF t, g`,
@@ -240,7 +246,7 @@ export class AgentGrantsService {
       if (!held || held.client_id !== clientId) {
         return { refused: invalidGrant('The refresh token is not one Sarati issued to this client.') };
       }
-      if (held.used_at) {
+      if (held.used_at && !(await this.withinGrace(em, held))) {
         await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [held.grant_id]);
         return { refused: invalidGrant('The refresh token was already used, so the agent is disconnected.') };
       }
@@ -254,9 +260,11 @@ export class AgentGrantsService {
           ),
         };
       }
-      await rawMutate(em, 'UPDATE agent_tokens SET used_at = now() WHERE token_hash = $1', [
-        secretHash(refreshToken),
-      ]);
+      if (!held.used_at) {
+        await rawMutate(em, 'UPDATE agent_tokens SET used_at = clock_timestamp() WHERE token_hash = $1', [
+          held.token_hash,
+        ]);
+      }
       return { tokens: await this.issueTokens(em, held.grant_id, held.scopes) };
     });
     if ('refused' in outcome) throw outcome.refused;
@@ -279,11 +287,10 @@ export class AgentGrantsService {
       Omit<ConnectedAgent, 'created_at' | 'last_used_at'> & { created_at: Date; last_used_at: Date | null }
     >(
       this.dataSource.manager,
-      `SELECT g.id, g.client_name, g.client_id, g.scopes, g.org_id, o.name AS org_name,
-              o.id IS NOT DISTINCT FROM ${personalOrgIdSql('$1')} AS personal, g.created_at, g.last_used_at
-         FROM agent_grants g JOIN organizations o ON o.id = g.org_id
-        WHERE g.user_id = $1 AND g.code_redeemed_at IS NOT NULL
-        ORDER BY g.created_at DESC, g.id`,
+      `SELECT id, client_name, client_id, scopes, created_at, last_used_at
+         FROM agent_grants
+        WHERE user_id = $1 AND code_redeemed_at IS NOT NULL
+        ORDER BY created_at DESC, id`,
       [userId],
     );
     return rows.map((r) => ({
@@ -302,6 +309,20 @@ export class AgentGrantsService {
         ])
       : 0;
     if (gone === 0) throw new DomainError('Connected agent not found', 404);
+  }
+
+  /** Whether a used refresh token is the last one its grant rotated, rotated within the grace; read after its grant is locked, so a rotation just committed counts. */
+  private async withinGrace(em: EntityManager, held: RefreshRow): Promise<boolean> {
+    const [row] = await rawQuery<{ within: boolean }>(
+      em,
+      `SELECT t.used_at > clock_timestamp() - make_interval(secs => $2)
+              AND NOT EXISTS (SELECT 1 FROM agent_tokens later
+                               WHERE later.grant_id = t.grant_id AND later.kind = 'refresh'
+                                 AND later.used_at > t.used_at) AS within
+         FROM agent_tokens t WHERE t.token_hash = $1`,
+      [held.token_hash, REFRESH_GRACE_S],
+    );
+    return row?.within === true;
   }
 
   private async takeRequest(em: EntityManager, handle: string): Promise<RequestRow> {

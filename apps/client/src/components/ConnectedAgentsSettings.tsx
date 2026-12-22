@@ -13,7 +13,6 @@ import { scopeLabel } from "@/lib/apiKeyScopes";
 import { formatDate } from "@/lib/format";
 import { CHOICE_TITLE, choiceOf } from "@/lib/mcpConnect";
 import { toast } from "@/lib/toast";
-import { orgLabel } from "@/store/useOrgs";
 
 /** The name an agent gave itself, or where it said it lives when it gave none. */
 export function agentName(agent: Pick<ConnectedAgent, "client_name" | "client_id">): string {
@@ -49,9 +48,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
             label={agentName(agent)}
             detail={
               <>
-                <span className="block text-[11px]">
-                  {mayDo(agent.scopes)} · {orgLabel({ is_personal: agent.personal, name: agent.org_name })}
-                </span>
+                <span className="block text-[11px]">{mayDo(agent.scopes)}</span>
                 <span className="block text-[11px] mt-0.5">
                   connected {formatDate(agent.created_at)} ·{" "}
                   {agent.last_used_at ? `last used ${formatDate(agent.last_used_at)}` : "never used"}
@@ -69,7 +66,7 @@ function AgentList({ agents, onRevoke }: { agents: ConnectedAgent[]; onRevoke: (
   );
 }
 
-/** Keys → Connected agents: the agents you approved when they signed in, what each may do and where, and Revoke. */
+/** Keys → Connected agents: the agents you approved when they signed in, what each may do, and Revoke. */
 export default function ConnectedAgentsSettings() {
   const [agents, setAgents] = useState<ConnectedAgent[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +100,7 @@ export default function ConnectedAgentsSettings() {
     <SettingsSection
       id="connected-agents"
       title="Connected agents"
-      description="Agents you approved when they signed in. Each acts as you, in the workspace you chose, until you revoke it."
+      description="Agents you approved when they signed in. Each acts as you, in your personal workspace, until you revoke it."
     >
       <RetryRegion error={error} onRetry={load}>
         {agents === null ? <SettingsSkeleton label="Loading your connected agents" /> : <AgentList agents={agents} onRevoke={setConfirmRevoke} />}

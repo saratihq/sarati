@@ -6,21 +6,28 @@ import { AgentGrantsService } from './agent-grants.service';
 import { authorizationResponse } from './authorization-response';
 import { ClientRefused, type OAuthClient } from './client-metadata-document';
 import { OAuthClients } from './oauth-clients.service';
-import { redirectUriRegistered } from './redirect-uris';
+import { isLoopbackRedirectUri, redirectUriFault, redirectUriRegistered } from './redirect-uris';
 import { agentSignIn, canonicalResource, CONSENT_PAGE } from './urls';
 
 const MAX_STATE_LENGTH = 2048;
+const STATE = /^[\x20-\x7e]*$/;
 const CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const REPEATED = Symbol('repeated');
 
-/** Why the consent page shows a problem instead of a request: nothing is sent to a client Sarati could not identify. */
-type Problem = 'unavailable' | 'client' | 'redirect';
+/** Why the consent page shows a problem instead of a request: nothing is sent to a client Sarati could not identify, nor to a web address it did not ask a person about. */
+type Problem = 'unavailable' | 'client' | 'redirect' | 'request';
 
 type Fault = { error: string; description: string };
 
 function single(value: unknown): string | undefined | typeof REPEATED {
   if (value === undefined) return undefined;
   return typeof value === 'string' ? value : REPEATED;
+}
+
+/** The state to send back: one the request sent once, as at most 2048 printable ASCII characters (RFC 6749 VSCHAR). */
+function stateOf(query: Record<string, unknown>): string | null {
+  const state = single(query.state);
+  return typeof state === 'string' && state.length <= MAX_STATE_LENGTH && STATE.test(state) ? state : null;
 }
 
 function requestFault(query: Record<string, unknown>, resource: string): Fault | null {
@@ -43,8 +50,11 @@ function requestFault(query: Record<string, unknown>, resource: string): Fault |
   if (canonicalResource(String(asked)) !== resource) {
     return { error: 'invalid_target', description: `Tokens are issued only for ${resource}` };
   }
-  if (String(read('state') ?? '').length > MAX_STATE_LENGTH) {
-    return { error: 'invalid_request', description: `state is longer than ${MAX_STATE_LENGTH} characters.` };
+  if (read('state') !== undefined && stateOf(query) === null) {
+    return {
+      error: 'invalid_request',
+      description: `state must be at most ${MAX_STATE_LENGTH} printable ASCII characters.`,
+    };
   }
   return null;
 }
@@ -68,27 +78,33 @@ export class AuthorizationService {
     const client = await this.client(single(query.client_id));
     if (!client) return this.consentPage({ problem: 'client' });
     const redirectUri = single(query.redirect_uri);
-    if (typeof redirectUri !== 'string' || !redirectUriRegistered(client.redirectUris, redirectUri)) {
+    if (
+      typeof redirectUri !== 'string' ||
+      redirectUriFault(redirectUri) !== null ||
+      !redirectUriRegistered(client.redirectUris, redirectUri)
+    ) {
       this.logger.warn(
         `Agent sign-in refused: a redirect_uri the client ${client.clientId} did not register`,
       );
       return this.consentPage({ problem: 'redirect' });
     }
     const { issuer, resource } = signIn.urls;
-    const state = single(query.state);
     const fault = requestFault(query, resource);
     if (fault) {
+      this.logger.warn(`Agent sign-in refused a request from ${client.clientId}: ${fault.description}`);
+      // Only a loopback address is sent the refusal unasked: anyone can register a web one (OAuth 2.1 §7.12.2).
+      if (!isLoopbackRedirectUri(redirectUri)) return this.consentPage({ problem: 'request' });
       return authorizationResponse(redirectUri, issuer, {
         error: fault.error,
         error_description: fault.description,
-        state: typeof state === 'string' ? state : null,
+        state: stateOf(query),
       });
     }
     const handle = await this.grants.openRequest({
       clientId: client.clientId,
       clientName: client.clientName,
       redirectUri,
-      state: typeof state === 'string' ? state : null,
+      state: stateOf(query),
       codeChallenge: String(query.code_challenge),
       resource,
     });

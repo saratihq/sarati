@@ -1,17 +1,18 @@
 -- 065 — agent sign-in: an MCP client connects through Sarati's own OAuth authorization server for its `/mcp`, with one
--- browser approval and no key to copy. `agent_oauth_clients` holds each client a Dynamic Client Registration made (a client
--- named by its metadata document's URL needs no row); `agent_oauth_requests` each authorization request waiting on a
--- person's answer; `agent_grants` each approval — the agent a person connected, in the one workspace they chose, with the
--- scopes they chose — and `agent_tokens` the access and refresh tokens it holds. Only the SHA-256 of a request's handle, a
--- client secret, a code or a token is kept. A grant names its holder's membership of its workspace, so leaving or being
--- removed from that workspace, or its deletion, deletes the grant and its tokens with it. Every table and constraint is
--- made only while missing, so a re-run takes no lock and changes nothing.
+-- browser approval and no key to copy. `agent_oauth_clients` holds each client a Dynamic Client Registration made, and
+-- when a person last approved it (a client named by its metadata document's URL needs no row); `agent_oauth_requests`
+-- each authorization request waiting on a person's answer; `agent_grants` each approval — the agent a person connected,
+-- in their personal workspace as a key is, with the scopes they chose — and `agent_tokens` the access and refresh tokens
+-- it holds. Only the SHA-256 of a request's handle, a client secret, a code or a token is kept. A grant names its
+-- holder's membership of that workspace, so its deletion, or the account's, deletes the grant and its tokens with it.
+-- Every table and constraint is made only while missing, so a re-run takes no lock and changes nothing.
 
 CREATE TABLE IF NOT EXISTS public.agent_oauth_clients (
     client_id character varying(64) NOT NULL,
     client_name character varying(120),
     redirect_uris json NOT NULL,
     secret_hash character varying(64),
+    granted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT agent_oauth_clients_pkey PRIMARY KEY (client_id)
 );

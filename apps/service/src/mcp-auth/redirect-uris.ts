@@ -16,11 +16,20 @@ const parse = (raw: string): URL | null => {
 
 const isLoopback = (url: URL): boolean => url.protocol === 'http:' && isLoopbackHost(url.hostname);
 
-/** Why `raw` cannot be a redirect URI, or null: it must be https, or http on a loopback host, with no fragment or credentials. */
+const SPACE_OR_CONTROL = /[\p{Cc}\s]/u;
+
+/** Whether `raw` sends the browser back to the person's own computer: http on localhost, 127.0.0.1 or [::1]. */
+export function isLoopbackRedirectUri(raw: string): boolean {
+  const url = parse(raw);
+  return url !== null && isLoopback(url);
+}
+
+/** Why `raw` cannot be a redirect URI, or null: it must be https, or http on a loopback host, with no fragment, credentials, spaces or control characters. */
 export function redirectUriFault(raw: unknown): string | null {
   if (typeof raw !== 'string' || !raw) return 'a redirect URI must be a non-empty string';
   if (raw.length > MAX_REDIRECT_URI_LENGTH)
     return `a redirect URI is longer than ${MAX_REDIRECT_URI_LENGTH} characters`;
+  if (SPACE_OR_CONTROL.test(raw)) return 'a redirect URI carries a space or a control character';
   const url = parse(raw);
   if (!url) return 'a redirect URI is not an absolute URL';
   if (raw.includes('#')) return 'a redirect URI carries a fragment';

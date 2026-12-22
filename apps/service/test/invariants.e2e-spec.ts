@@ -12,9 +12,10 @@ import { AccountDeletionService } from '../src/accounts/account-deletion.service
 import { deletionFinished } from '../src/accounts/account-deletion.sql';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
-import { KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
+import { AGENT_SCOPED_TO_OTHER_ORG, KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
 import { configureApp } from '../src/bootstrap';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
+import { pkceChallenge } from '../src/common/pkce';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
 import { ConnectionsService } from '../src/connections/connections.service';
@@ -25,6 +26,7 @@ import {
 } from '../src/entitlements/entitlements';
 import { computeDiff } from '../src/ir/diff';
 import { sqlOverClient } from '../src/database/sql-port';
+import { AgentGrantsService } from '../src/mcp-auth/agent-grants.service';
 import { utcMonthOf } from '../src/platform/composio-usage.service';
 import { PlatformKeysService } from '../src/platform/platform-keys.service';
 import type { WorkflowIR } from '../src/ir/models';
@@ -38,7 +40,7 @@ import { composioToolFor } from '../src/providers/sdk-actions.registry';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { AgentProcess } from '../../agent/src/testing/composer-harness';
-import { insertAccount } from './support/accounts';
+import { insertAccount, sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
 import { ir, irNode, webhookDoc } from './support/golden-docs';
@@ -1472,12 +1474,15 @@ describe('domain invariants (the constitution)', () => {
   });
 });
 
-/** Constitution row 24, as only an API key sees it: MOCK_AUTH, which the suite above runs under, verifies no key. */
+/** Constitution row 24, as only an API key or an agent sees it: MOCK_AUTH, which the suite above runs under, verifies neither. */
 describe('domain invariants (the constitution), through an API key', () => {
   let app: INestApplication;
   let db: Client;
   const ada = randomUUID();
   const home = randomUUID();
+  const secret = 'invariant-24-agent-secret-key-for-hs256-sessions';
+  const agentEnv = { LOCAL_AUTH_ENABLED: 'true', SECRET_KEY: secret, PUBLIC_BASE_URL: 'http://127.0.0.1:1' };
+  let before: Record<string, string | undefined> = {};
   let team = '';
   const http = () => request(app.getHttpServer());
   const as = (key: string, r: request.Test): request.Test => r.set('Authorization', `Bearer ${key}`);
@@ -1496,6 +1501,8 @@ describe('domain invariants (the constitution), through an API key', () => {
     process.env.MOCK_AUTH = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    before = Object.fromEntries(Object.keys(agentEnv).map((name) => [name, process.env[name]]));
+    Object.assign(process.env, agentEnv);
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
@@ -1508,6 +1515,10 @@ describe('domain invariants (the constitution), through an API key', () => {
     await db.end();
     await app.close();
     process.env.DATABASE_URL = ADMIN_URL;
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   it('invariant 24: an API key acts only in the one org it is issued for — never another its holder belongs to, never one it names, and the database holds no key without one', async () => {
@@ -1550,6 +1561,47 @@ describe('domain invariants (the constitution), through an API key', () => {
     await as(inTeam, http().patch(`/api/orgs/${home}`).send({ name: 'Renamed' })).expect(403);
     await as(inTeam, http().post('/api/orgs').send({ name: 'Another' })).expect(403);
     expect((await db.query(`SELECT 1 FROM organizations WHERE name = 'Another'`)).rows).toEqual([]);
+  });
+
+  it("invariant 24: an agent is approved for its holder's personal workspace whatever the approval names, and acts only there — never in another org its holder belongs to", async () => {
+    const grants = app.get(AgentGrantsService);
+    const { resource } = grants.urls();
+    const verifier = randomUUID().repeat(2);
+    const redirectUri = 'http://127.0.0.1:9/callback';
+    const handle = await grants.openRequest({
+      clientId: 'urn:invariant-24',
+      clientName: 'Invariant agent',
+      redirectUri,
+      state: null,
+      codeChallenge: pkceChallenge(verifier),
+      resource,
+    });
+    const approved = await as(
+      await sessionFor(db, ada, secret),
+      http().post(`/api/oauth/requests/${handle}/approve`),
+    )
+      .send({ scopes: ['workflow:read'], org_id: team })
+      .expect(200);
+    expect(
+      (await db.query(`SELECT org_id FROM agent_grants WHERE client_id = 'urn:invariant-24'`)).rows,
+    ).toEqual([{ org_id: home }]);
+    const code = new URL(approved.body.redirect_to as string).searchParams.get('code')!;
+    const { access_token } = await grants.redeemCode('urn:invariant-24', {
+      code,
+      redirectUri,
+      codeVerifier: verifier,
+      resource,
+    });
+    const mcp = (orgId?: string): request.Test => {
+      const call = as(access_token, http().post('/mcp'))
+        .set('Accept', 'application/json, text/event-stream')
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+      return orgId ? call.set('X-Org-Id', orgId) : call;
+    };
+    await mcp().expect(200);
+    await mcp(home).expect(200);
+    const refused = await mcp(team).expect(403);
+    expect(refused.body.detail).toBe(AGENT_SCOPED_TO_OTHER_ORG);
   });
 });
 

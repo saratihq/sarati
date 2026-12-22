@@ -546,7 +546,7 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
           <section>
             <StepHeading n={2}>Approve it in your browser</StepHeading>
             <p className="text-[11px] leading-4 m-0" style={MUTED}>
-              When it first connects, the agent opens Sarati in your browser. Choose what it may do and in which workspace, then approve.
+              When it first connects, the agent opens Sarati in your browser. Choose what it may do, then approve.
             </p>
           </section>
           <p className="text-[11px] leading-4 m-0" style={MUTED}>

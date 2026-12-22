@@ -21,7 +21,7 @@ import { InvalidTokenError, TokenExpiredError } from './auth.errors';
 import { readBearer } from './bearer';
 import { SCOPE_METADATA } from './scope.decorator';
 import { ScopeEnforcer } from './scope-enforcer';
-import { attachPrincipal, KEY_SCOPED_TO_OTHER_ORG, reachesOrg, type Principal } from './principal';
+import { attachPrincipal, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
 import { SessionStore } from './sessions/session-store';
 import { TOKEN_VERIFIERS, type TokenVerifier, type VerifiedIdentity } from './token-verifier';
 import { UserProvisioningService } from './user-provisioning.service';
@@ -29,7 +29,7 @@ import { UserProvisioningService } from './user-provisioning.service';
 /** Who a verified token turned out to be: the account, and for a session, its row. */
 interface Resolved {
   user: UserEntity;
-  apiKey?: { scopes: string[] | null; orgId: string };
+  apiKey?: VerifiedIdentity['apiKey'];
   sessionId: string | null;
 }
 
@@ -161,6 +161,7 @@ export class AuthGuard implements CanActivate {
           activeOrgRole: active.role,
           scopes: apiKey.scopes,
           keyOrgId: apiKey.orgId,
+          holder: apiKey.holder,
         }
       : {
           kind: 'user',
@@ -170,7 +171,8 @@ export class AuthGuard implements CanActivate {
           signedInAt,
           sessionId: resolved.sessionId,
         };
-    if (requested && !reachesOrg(principal, requested)) throw new DomainError(KEY_SCOPED_TO_OTHER_ORG, 403);
+    if (requested && !reachesOrg(principal, requested))
+      throw new DomainError(scopedToOtherOrg(principal), 403);
     attachPrincipal(req, principal);
     return principal;
   }

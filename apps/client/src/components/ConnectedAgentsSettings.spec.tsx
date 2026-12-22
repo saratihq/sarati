@@ -20,9 +20,6 @@ const agent = (over: Partial<api.ConnectedAgent> = {}): api.ConnectedAgent => ({
   client_name: "Claude Code",
   client_id: "8b1f2d0e-0000-4000-8000-000000000001",
   scopes: ["workflow:read", "workflow:write", "run:dry"],
-  org_id: "org_me",
-  org_name: "Me",
-  personal: true,
   created_at: "2026-12-20T10:00:00.000Z",
   last_used_at: null,
   ...over,
@@ -36,11 +33,11 @@ beforeEach(() => {
 });
 
 describe("ConnectedAgentsSettings", () => {
-  it("lists each agent by its name, with what it may do, where, and when it was connected and used", async () => {
+  it("lists each agent by its name, with what it may do and when it was connected and used", async () => {
     listConnectedAgents.mockResolvedValue({
       connected_agents: [
         agent(),
-        agent({ id: "g2", client_name: "Cursor", scopes: ["workflow:invoke"], org_id: "org_acme", org_name: "Acme", personal: false, last_used_at: "2026-12-21T09:00:00.000Z" }),
+        agent({ id: "g2", client_name: "Cursor", scopes: ["workflow:invoke"], last_used_at: "2026-12-21T09:00:00.000Z" }),
         agent({ id: "g3", client_name: null, client_id: "https://agent.example/client.json", scopes: ["workflow:read"] }),
       ],
     });
@@ -48,8 +45,8 @@ describe("ConnectedAgentsSettings", () => {
 
     const rows = await within(section()).findAllByRole("listitem");
     expect(rows.map((row) => row.textContent)).toEqual([
-      expect.stringContaining("Claude CodeBuild with an agent · Personalconnected Dec 20, 2026 · never used"),
-      expect.stringContaining("CursorOnly call my workflow tools · Acmeconnected Dec 20, 2026 · last used Dec 21, 2026"),
+      expect.stringContaining("Claude CodeBuild with an agentconnected Dec 20, 2026 · never used"),
+      expect.stringContaining("CursorOnly call my workflow toolsconnected Dec 20, 2026 · last used Dec 21, 2026"),
       expect.stringContaining("agent.example"),
     ]);
   });

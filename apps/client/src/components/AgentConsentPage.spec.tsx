@@ -10,7 +10,6 @@ vi.mock("@/api/client", async (importOriginal) => ({
   readAgentRequest: vi.fn(),
   approveAgentRequest: vi.fn(),
   denyAgentRequest: vi.fn(),
-  listOrgs: vi.fn(),
   getLocalAuthStatus: vi.fn(),
   authMe: vi.fn(),
   reverifyPassword: vi.fn(),
@@ -23,11 +22,8 @@ vi.mock("next/navigation", () => ({
 const readAgentRequest = vi.mocked(api.readAgentRequest);
 const approveAgentRequest = vi.mocked(api.approveAgentRequest);
 const denyAgentRequest = vi.mocked(api.denyAgentRequest);
-const listOrgs = vi.mocked(api.listOrgs);
 const reverifyPassword = vi.mocked(api.reverifyPassword);
 
-const PERSONAL: api.OrgSummary = { id: "org_me", name: "Me", is_personal: true, role: "owner" };
-const ACME: api.OrgSummary = { id: "org_acme", name: "Acme", is_personal: false, role: "member" };
 const REQUEST: api.AgentRequest = {
   client_id: "8b1f2d0e-0000-4000-8000-000000000001",
   client_name: "Claude Code",
@@ -69,7 +65,6 @@ beforeEach(() => {
   });
   writeLocalSession("a-sarati-session", new Date(Date.now() + 3_600_000).toISOString());
   readAgentRequest.mockResolvedValue(REQUEST);
-  listOrgs.mockResolvedValue({ orgs: [PERSONAL, ACME] });
   approveAgentRequest.mockResolvedValue({ redirect_to: BACK });
   denyAgentRequest.mockResolvedValue({ redirect_to: `${BACK.split("?")[0]}?error=access_denied` });
   at("/oauth/authorize?request=h1");
@@ -93,22 +88,20 @@ describe("AgentConsentPage: the request", () => {
     expect(screen.getByText("Returns you to this computer (127.0.0.1)")).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /Build with an agent/ })).toBeChecked();
     expect(screen.getByRole("radio", { name: /Only call my workflow tools/ })).not.toBeChecked();
-    const workspace = screen.getByRole("combobox", { name: "In which workspace?" });
-    expect(workspace).toHaveValue(PERSONAL.id);
-    expect(within(workspace).getAllByRole("option").map((o) => o.textContent)).toEqual(["Personal", "Acme"]);
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.getByText("It acts as you in your personal workspace until you revoke it in Settings › Keys.")).toBeInTheDocument();
     expect(approve()).toHaveAttribute("data-variant", "ai");
     expect(readAgentRequest).toHaveBeenCalledWith("h1");
   });
 
-  it("approves with the choice's own scopes in the workspace picked, then sends the browser back to the agent", async () => {
+  it("approves with the choice's own scopes, then sends the browser back to the agent", async () => {
     const user = userEvent.setup();
     render(<AgentConsentPage />);
 
     await user.click(await screen.findByRole("radio", { name: /Only call my workflow tools/ }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "In which workspace?" }), ACME.id);
     await user.click(approve());
 
-    expect(approveAgentRequest).toHaveBeenCalledWith("h1", ["workflow:invoke"], ACME.id);
+    expect(approveAgentRequest).toHaveBeenCalledWith("h1", ["workflow:invoke"]);
     expect(await screen.findByRole("heading", { name: "Approved" })).toBeInTheDocument();
     expect(navigatedTo).toEqual([BACK]);
   });
@@ -127,12 +120,16 @@ describe("AgentConsentPage: the request", () => {
 
   it("says why an approval failed and stays to try again", async () => {
     const user = userEvent.setup();
-    approveAgentRequest.mockRejectedValueOnce(new api.ApiError("Not a member of this organization", 403));
+    approveAgentRequest.mockRejectedValueOnce(
+      new api.ApiError("This account has no personal workspace, so no agent can be connected to it.", 409, "no_personal_workspace", {
+        code: "no_personal_workspace",
+      }),
+    );
     render(<AgentConsentPage />);
 
     await user.click(await screen.findByRole("button", { name: "Approve" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Not a member of this organization");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account has no personal workspace");
     expect(navigatedTo).toEqual([]);
     expect(approve()).toBeEnabled();
   });
@@ -180,26 +177,18 @@ describe("AgentConsentPage: confirming it's you", () => {
     await user.type(await within(confirm).findByLabelText("Password"), "pw{Enter}");
 
     await waitFor(() => expect(approveAgentRequest).toHaveBeenCalledTimes(2));
-    expect(approveAgentRequest.mock.calls[1]).toEqual(["h1", ["workflow:invoke"], PERSONAL.id]);
+    expect(approveAgentRequest.mock.calls[1]).toEqual(["h1", ["workflow:invoke"]]);
     expect(await screen.findByRole("heading", { name: "Approved" })).toBeInTheDocument();
   });
 
-  it("comes back from a round trip with the choice and workspace it left with, waiting for Approve", async () => {
-    at(`/oauth/authorize?request=h1&approve-agent=1&choice=invoke&workspace=${ACME.id}`);
+  it("comes back from a round trip with the choice it left with, waiting for Approve", async () => {
+    at("/oauth/authorize?request=h1&approve-agent=1&choice=invoke");
     render(<AgentConsentPage />);
 
     expect(await screen.findByRole("radio", { name: /Only call my workflow tools/ })).toBeChecked();
-    expect(screen.getByRole("combobox", { name: "In which workspace?" })).toHaveValue(ACME.id);
     expect(screen.getByText("You confirmed it’s you. Press Approve to connect the agent.")).toBeInTheDocument();
     expect(approveAgentRequest).not.toHaveBeenCalled();
     expect(realLocation.search).toBe("?request=h1");
-  });
-
-  it("ignores a workspace it came back with that you no longer belong to", async () => {
-    at("/oauth/authorize?request=h1&approve-agent=1&choice=build&workspace=org_gone");
-    render(<AgentConsentPage />);
-
-    expect(await screen.findByRole("combobox", { name: "In which workspace?" })).toHaveValue(PERSONAL.id);
   });
 });
 
@@ -207,6 +196,7 @@ describe("AgentConsentPage: when there is nothing to answer", () => {
   it.each([
     ["client", "This agent can’t connect", /couldn’t confirm which agent this is/],
     ["redirect", "This agent can’t connect", /somewhere it never registered/],
+    ["request", "This agent can’t connect", /a sign-in request Sarati can’t accept/],
     ["unavailable", "Agent sign-in is off", /connect to it with an API key/],
   ])("explains ?problem=%s without asking the service", async (problem, title, line) => {
     at(`/oauth/authorize?problem=${problem}`);

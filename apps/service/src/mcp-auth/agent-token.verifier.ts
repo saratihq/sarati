@@ -7,7 +7,7 @@ import type { TokenVerifier, VerifiedIdentity } from '../auth/token-verifier';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { SECRET_PREFIX, secretHash } from './secrets';
 
-/** An agent's access token resolves to its holder, scoped and pinned to one workspace exactly as an API key is, and bound to its one resource. */
+/** An agent's access token resolves to its holder, scoped and pinned to their personal workspace exactly as an API key is, and bound to its one resource. */
 @Injectable()
 export class AgentTokenVerifier implements TokenVerifier {
   readonly name = 'agent-token';
@@ -41,7 +41,7 @@ export class AgentTokenVerifier implements TokenVerifier {
     );
     return {
       userId: held.user_id,
-      apiKey: { scopes: held.scopes, orgId: held.org_id },
+      apiKey: { scopes: held.scopes, orgId: held.org_id, holder: 'agent' },
       audience: held.resource,
     };
   }

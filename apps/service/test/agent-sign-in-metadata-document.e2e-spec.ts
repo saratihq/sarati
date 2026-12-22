@@ -2,12 +2,19 @@ import { rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
 
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import type { FetchLike } from '@sarati/actions-sdk';
 import { Client } from 'pg';
+import { Agent, fetch as undiciFetch } from 'undici';
 
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import { CLIENT_DOCUMENT_FETCH } from '../src/mcp-auth/oauth-clients.service';
 import { insertAccount, type Account } from './support/accounts';
 import { loopbackCertificate } from './support/loopback-tls';
 import { startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
-import { freePort, startService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { freePort } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'agent-sign-in-cimd-e2e-secret-key-for-hs256-sessions';
@@ -16,11 +23,13 @@ const BUILD = ['workflow:read', 'workflow:write', 'run:dry'];
 
 type Document = { status?: number; headers?: Record<string, string>; body: (self: string) => unknown };
 
-describe('agent sign-in with a client metadata document (e2e, its own service trusting a loopback https host)', () => {
+describe('agent sign-in with a client metadata document (e2e, a loopback https host reached through the test-only document fetch)', () => {
   let tls: ReturnType<typeof loopbackCertificate>;
   let host: Server;
   let origin: string;
-  let service: ServiceProcess;
+  let trusting: Agent;
+  let app: INestApplication;
+  let base: string;
   let db: Client;
   let ada: Account;
   let callback: string;
@@ -35,13 +44,13 @@ describe('agent sign-in with a client metadata document (e2e, its own service tr
   };
   const rawAuthorize = (clientId: string, redirectUri = callback): Promise<URL> =>
     authorize(
-      `${service.base}/api/oauth/authorize?${new URLSearchParams({
+      `${base}/api/oauth/authorize?${new URLSearchParams({
         response_type: 'code',
         client_id: clientId,
         redirect_uri: redirectUri,
         code_challenge: 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
         code_challenge_method: 'S256',
-        resource: `${service.base}/mcp`,
+        resource: `${base}/mcp`,
       }).toString()}`,
     );
 
@@ -89,52 +98,60 @@ describe('agent sign-in with a client metadata document (e2e, its own service tr
     await db.connect();
     ada = await insertAccount(db, 'cimd', SECRET_KEY);
     const port = await freePort();
-    const started = await startService(
-      {
-        service: THIS_SERVICE,
-        databaseUrl,
-        env: {
-          MOCK_AUTH: 'false',
-          LOCAL_AUTH_ENABLED: 'true',
-          DBOS_ENABLED: 'false',
-          SECRET_KEY,
-          FRONTEND_URL: FRONTEND,
-          PUBLIC_BASE_URL: `http://127.0.0.1:${port}`,
-          NODE_EXTRA_CA_CERTS: tls.certPath,
-        },
-      },
-      () => Promise.resolve(port),
-    );
-    await started.answered;
-    service = started;
-  }, 90_000);
+    base = `http://127.0.0.1:${port}`;
+    Object.assign(process.env, {
+      DATABASE_URL: databaseUrl,
+      PGBOSS_ENABLED: 'false',
+      THROTTLE_LIMIT: '10000',
+      MOCK_AUTH: 'false',
+      DBOS_ENABLED: 'false',
+      LOCAL_AUTH_ENABLED: 'true',
+      SECRET_KEY,
+      PUBLIC_BASE_URL: base,
+      FRONTEND_URL: FRONTEND,
+    });
+    trusting = new Agent({ connect: { ca: tls.cert } });
+    const documentFetch: FetchLike = (input, init) =>
+      undiciFetch(String(input), { ...init, dispatcher: trusting });
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(CLIENT_DOCUMENT_FETCH)
+      .useValue(documentFetch)
+      .compile();
+    app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
+    configureApp(app);
+    await app.init();
+    await app.listen(port, '127.0.0.1');
+  }, 60_000);
 
   afterAll(async () => {
-    await service?.terminate();
+    await app?.close();
+    await trusting?.close();
     await db?.end();
     await new Promise((resolve) => host?.close(resolve));
     if (tls) rmSync(tls.dir, { recursive: true, force: true });
+    process.env.DATABASE_URL = ADMIN_URL;
+    for (const name of ['PUBLIC_BASE_URL', 'FRONTEND_URL']) delete process.env[name];
   });
 
   it('signs an agent in by its metadata document URL alone, fetching the document once while its Cache-Control keeps it', async () => {
     const agent = new TestAgent(callback, 'Document agent', urlOf('/agent.json'));
-    const mcp = `${service.base}/mcp`;
+    const mcp = `${base}/mcp`;
     const transport = await startSignIn(mcp, agent);
     expect(agent.authorizationUrl!.searchParams.get('client_id')).toBe(urlOf('/agent.json'));
     const consent = await authorize(agent.authorizationUrl!);
     const handle = consent.searchParams.get('request')!;
 
-    const view = await fetch(`${service.base}/api/oauth/requests/${handle}`, {
+    const view = await fetch(`${base}/api/oauth/requests/${handle}`, {
       headers: { Authorization: `Bearer ${ada.session}` },
     });
     expect(await view.json()).toMatchObject({
       client_id: urlOf('/agent.json'),
       client_name: 'Document agent',
     });
-    const approved = await fetch(`${service.base}/api/oauth/requests/${handle}/approve`, {
+    const approved = await fetch(`${base}/api/oauth/requests/${handle}/approve`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${ada.session}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scopes: BUILD, org_id: ada.personalOrg }),
+      body: JSON.stringify({ scopes: BUILD }),
     });
     expect(approved.status).toBe(200);
     await transport.finishAuth(

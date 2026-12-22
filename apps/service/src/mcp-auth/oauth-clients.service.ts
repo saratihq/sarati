@@ -1,5 +1,6 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import type { FetchLike } from '@sarati/actions-sdk';
 import type { DataSource } from 'typeorm';
 
 import { isRecord } from '../common/json-util';
@@ -10,13 +11,18 @@ import {
   displayName,
   fetchClientDocument,
   isDocumentClientId,
+  MAX_CLIENT_METADATA_BYTES,
   type OAuthClient,
+  publicDocumentFetch,
 } from './client-metadata-document';
 import { OAuthError } from './oauth-error';
 import { MAX_REDIRECT_URIS, redirectUriFault } from './redirect-uris';
 import { mintSecret, SECRET_PREFIX, secretHash } from './secrets';
 
 const CACHED_DOCUMENTS = 500;
+
+/** Test-only fetch in place of {@link publicDocumentFetch}, so an e2e reaches its loopback document host without the operator allowlist. */
+export const CLIENT_DOCUMENT_FETCH = Symbol('CLIENT_DOCUMENT_FETCH');
 
 type AuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post';
 const AUTH_METHODS: readonly AuthMethod[] = ['none', 'client_secret_basic', 'client_secret_post'];
@@ -85,7 +91,10 @@ function grantTypesOf(body: Record<string, unknown>): string[] {
 export class OAuthClients {
   private readonly documents = new Map<string, { client: OAuthClient; keptUntil: number }>();
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    @Inject(CLIENT_DOCUMENT_FETCH) private readonly fetchImpl: FetchLike | undefined,
+  ) {}
 
   /** The client `clientId` names, refused when Sarati cannot identify it. */
   async resolve(clientId: unknown): Promise<OAuthClient> {
@@ -114,6 +123,9 @@ export class OAuthClients {
   /** Registers a client from its metadata (RFC 7591), refused in that RFC's terms when the metadata cannot be honoured. */
   async register(body: unknown): Promise<RegisteredClient> {
     if (!isRecord(body)) throw new OAuthError('invalid_client_metadata', 'The body must be a JSON object');
+    if (Buffer.byteLength(JSON.stringify(body)) > MAX_CLIENT_METADATA_BYTES) {
+      throw new OAuthError('invalid_client_metadata', 'The client metadata is larger than 5 KB');
+    }
     const redirectUris = redirectUrisOf(body);
     const method = authMethodOf(body);
     const grantTypes = grantTypesOf(body);
@@ -143,7 +155,10 @@ export class OAuthClients {
     const cached = this.documents.get(clientId);
     if (cached && cached.keptUntil > Date.now()) return cached.client;
     this.documents.delete(clientId);
-    const { client, keepSeconds } = await fetchClientDocument(clientId);
+    const { client, keepSeconds } = await fetchClientDocument(
+      clientId,
+      this.fetchImpl ?? publicDocumentFetch,
+    );
     if (keepSeconds > 0) {
       if (this.documents.size >= CACHED_DOCUMENTS) this.documents.delete(this.documents.keys().next().value!);
       this.documents.set(clientId, { client, keptUntil: Date.now() + keepSeconds * 1000 });

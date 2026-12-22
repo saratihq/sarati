@@ -23,13 +23,13 @@ claude mcp add --transport http --scope user sarati http://localhost:8080/mcp
 ```
 
 The first time the agent connects it opens a Sarati page in your browser. Sign in if you need to,
-choose what the agent may do and in which workspace, and approve. The agent then holds a token for
-`/mcp` alone: it cannot call the rest of Sarati's API. Approving needs you to have confirmed it's you
-in the last 10 minutes, as making a key does.
+choose what the agent may do, and approve. Like a key, the agent acts as you in your personal
+workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
+API. Approving needs you to have confirmed it's you in the last 10 minutes, as making a key does.
 
 The page shows the name the agent gives itself, which Sarati cannot check, and the address it sends
 you back to. Every agent you approve is listed under **Settings → Keys → Connected agents**, where
-**Revoke** cuts it off at once. Leaving the workspace, or deleting it or your account, ends it too.
+**Revoke** cuts it off at once. Deleting your account ends it too.
 
 This works on any instance whose [`PUBLIC_BASE_URL`](/operate/configuration/) is `https`, or plain
 `http` on the machine itself. Otherwise the service says at boot that agent sign-in is off, and

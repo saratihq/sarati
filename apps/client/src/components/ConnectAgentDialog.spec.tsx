@@ -827,7 +827,7 @@ describe("Connect an agent: letting the agent sign in", () => {
 
     expect(command()).toHaveTextContent(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
     expect(command()).not.toHaveTextContent("ork_");
-    expect(within(dialog).getByText(/opens Sarati in your browser\. Choose what it may do and in which workspace, then approve\./)).toBeInTheDocument();
+    expect(within(dialog).getByText(/opens Sarati in your browser\. Choose what it may do, then approve\./)).toBeInTheDocument();
     await user.click(commandCopy());
     expect(writeText).toHaveBeenCalledWith(`claude mcp add --transport http --scope user sarati ${RESOURCE}`);
 

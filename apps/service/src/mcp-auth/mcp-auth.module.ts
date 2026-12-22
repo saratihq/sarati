@@ -5,7 +5,7 @@ import { AgentGrantsService } from './agent-grants.service';
 import { AuthorizationService } from './authorization.service';
 import { ConnectedAgentsController } from './connected-agents.controller';
 import { ConsentController } from './consent.controller';
-import { OAuthClients } from './oauth-clients.service';
+import { CLIENT_DOCUMENT_FETCH, OAuthClients } from './oauth-clients.service';
 import { OAuthMetadataController } from './oauth-metadata.controller';
 import { OAuthController } from './oauth.controller';
 import { TokenEndpoint } from './token-endpoint.service';
@@ -14,6 +14,12 @@ import { TokenEndpoint } from './token-endpoint.service';
 @Module({
   imports: [AuthModule],
   controllers: [OAuthMetadataController, OAuthController, ConsentController, ConnectedAgentsController],
-  providers: [AgentGrantsService, AuthorizationService, OAuthClients, TokenEndpoint],
+  providers: [
+    AgentGrantsService,
+    AuthorizationService,
+    OAuthClients,
+    TokenEndpoint,
+    { provide: CLIENT_DOCUMENT_FETCH, useValue: undefined },
+  ],
 })
 export class McpAuthModule {}

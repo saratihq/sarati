@@ -1,8 +1,10 @@
 import {
   cacheSeconds,
+  ClientRefused,
   clientFromDocument,
   displayName,
   isDocumentClientId,
+  publicDocumentFetch,
 } from './client-metadata-document';
 
 const URL_ID = 'https://agent.example/oauth/client.json';
@@ -74,5 +76,23 @@ describe('cacheSeconds', () => {
     expect(cacheSeconds(null)).toBe(300);
     expect(cacheSeconds('no-store')).toBe(0);
     expect(cacheSeconds('private, max-age=600')).toBe(0);
+  });
+});
+
+describe('publicDocumentFetch', () => {
+  const allowlist = process.env.ORCHESTR_HTTP_ALLOWED_HOSTS;
+  afterEach(() => {
+    if (allowlist === undefined) delete process.env.ORCHESTR_HTTP_ALLOWED_HOSTS;
+    else process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = allowlist;
+  });
+
+  it('refuses a host the operator allowlist lets past the SSRF guard, and leaves every other private one to that guard', async () => {
+    process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = 'wiki.internal,10.0.0.5,::1';
+    for (const url of ['https://wiki.internal/c.json', 'https://10.0.0.5/c.json', 'https://[::1]/c.json']) {
+      await expect(publicDocumentFetch(url, { method: 'GET' })).rejects.toBeInstanceOf(ClientRefused);
+    }
+    await expect(publicDocumentFetch('https://10.0.0.6/c.json', { method: 'GET' })).rejects.toMatchObject({
+      code: 'ssrf_blocked',
+    });
   });
 });

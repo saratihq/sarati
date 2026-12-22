@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer, type AddressInfo } from 'node:net';
 
 import {
   Client as McpClient,
@@ -9,9 +10,11 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { sweepAgentSignIn } from '../src/mcp-auth/agent-sign-in-sweep';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
@@ -27,6 +30,7 @@ const INVOKE = ['workflow:invoke'];
 const ELEVEN_MINUTES_MS = 11 * 60_000;
 
 const challengeOf = (verifier: string): string => createHash('sha256').update(verifier).digest('base64url');
+const hashOf = (secret: string): string => createHash('sha256').update(secret).digest('hex');
 
 describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
   let app: INestApplication;
@@ -49,30 +53,32 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
     expect(`${consent.origin}${consent.pathname}`).toBe(`${FRONTEND}/oauth/authorize`);
     return consent.searchParams.get('request')!;
   };
-  const approve = (session: string, handle: string, scopes: string[], orgId: string): request.Test =>
-    as(session, http().post(`/api/oauth/requests/${handle}/approve`)).send({ scopes, org_id: orgId });
-
-  /** Signs `agent` in as `who` through the SDK, approving `scopes` in `orgId`; the authorization response it was sent. */
-  const signIn = async (
-    agent: TestAgent,
-    who: Account,
+  const approve = (
+    session: string,
+    handle: string,
     scopes: string[],
-    orgId = who.personalOrg,
-  ): Promise<URL> => {
+    extra: Record<string, unknown> = {},
+  ): request.Test =>
+    as(session, http().post(`/api/oauth/requests/${handle}/approve`)).send({ scopes, ...extra });
+
+  /** Signs `agent` in as `who` through the SDK, approving `scopes`; the authorization response it was sent. */
+  const signIn = async (agent: TestAgent, who: Account, scopes: string[]): Promise<URL> => {
     const transport = await startSignIn(mcp, agent);
     const approved = await approve(
       who.session,
       handleOf(await authorize(agent.authorizationUrl!)),
       scopes,
-      orgId,
     ).expect(200);
     const answer = new URL(approved.body.redirect_to as string);
     await transport.finishAuth(answer.searchParams);
     return answer;
   };
+  let registrations = 0;
+  /** Registers from an address of its own, so the hourly per-address limit is met only where a test means it. */
   const register = (redirectUris: string[], extra: Record<string, unknown> = {}): request.Test =>
     http()
       .post('/api/oauth/register')
+      .set('X-Forwarded-For', `198.51.100.${(registrations += 1)}`)
       .send({
         client_name: 'Raw agent',
         redirect_uris: redirectUris,
@@ -231,15 +237,17 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
         (connected.body.connected_agents as Array<Record<string, unknown>>).map((a) => [
           a.client_name,
           a.scopes,
-          a.personal,
         ]),
       ).toEqual([
-        ['Tools agent', INVOKE, true],
-        ['Build agent', BUILD, true],
+        ['Tools agent', INVOKE],
+        ['Build agent', BUILD],
       ]);
+      expect(
+        (await db.query('SELECT DISTINCT org_id FROM agent_grants WHERE user_id = $1', [ada.id])).rows,
+      ).toEqual([{ org_id: ada.personalOrg }]);
     });
 
-    it('refreshes an expired access token through the SDK, rotating the refresh token; reusing the old one disconnects the agent', async () => {
+    it('refreshes an expired access token through the SDK, rotating the refresh token; within a minute the one it replaced gets a new pair in the same agent, after that it disconnects the agent', async () => {
       const bo = await insertAccount(db, 'sdk-refresh', SECRET_KEY);
       const agent = new TestAgent(callback);
       await signIn(agent, bo, BUILD);
@@ -257,16 +265,52 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect(second.access_token).not.toBe(first.access_token);
 
       const clientId = agent.clientInformation()!.client_id;
-      const reused = await form('/api/oauth/token', {
-        grant_type: 'refresh_token',
-        refresh_token: first.refresh_token!,
-        client_id: clientId,
-        resource: mcp,
-      }).expect(400);
-      expect(reused.body.error).toBe('invalid_grant');
+      const reuse = (): request.Test =>
+        form('/api/oauth/token', {
+          grant_type: 'refresh_token',
+          refresh_token: first.refresh_token!,
+          client_id: clientId,
+          resource: mcp,
+        });
+      const sibling = (await reuse().expect(200)).body as { access_token: string; refresh_token: string };
+      expect([sibling.access_token, sibling.refresh_token]).not.toContain(second.access_token);
+      expect(sibling.refresh_token).not.toBe(second.refresh_token);
+      expect(await grantsOf(bo.id)).toBe(1);
+      await mcpWith(second.access_token).expect(200);
+      await mcpWith(sibling.access_token).expect(200);
+
+      await db.query(
+        `UPDATE agent_tokens SET used_at = used_at - interval '61 seconds' WHERE token_hash = $1`,
+        [hashOf(first.refresh_token!)],
+      );
+      expect((await reuse().expect(400)).body.error).toBe('invalid_grant');
       expect(await grantsOf(bo.id)).toBe(0);
       await mcpWith(second.access_token).expect(401);
+      await mcpWith(sibling.access_token).expect(401);
       await expect(toolsOf(mcp, agent)).rejects.toBeInstanceOf(UnauthorizedError);
+    });
+
+    it('disconnects the agent when a refresh token is reused after a later rotation in its grant, even within the minute', async () => {
+      const di = await insertAccount(db, 'sdk-refresh-twice', SECRET_KEY);
+      const agent = new TestAgent(callback);
+      await signIn(agent, di, BUILD);
+      const clientId = agent.clientInformation()!.client_id;
+      const refresh = (token: string): request.Test =>
+        form('/api/oauth/token', {
+          grant_type: 'refresh_token',
+          refresh_token: token,
+          client_id: clientId,
+          resource: mcp,
+        });
+      const first = agent.tokens()!.refresh_token!;
+      const second = (await refresh(first).expect(200)).body as {
+        access_token: string;
+        refresh_token: string;
+      };
+      const third = (await refresh(second.refresh_token).expect(200)).body as { access_token: string };
+      expect((await refresh(first).expect(400)).body.error).toBe('invalid_grant');
+      expect(await grantsOf(di.id)).toBe(0);
+      await mcpWith(third.access_token).expect(401);
     });
 
     it('disconnects an agent from Settings, and one through the revocation endpoint: its next call is refused', async () => {
@@ -312,7 +356,6 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
         who.session,
         handleOf(await authorize(authorizationUrl(params(overrides)))),
         BUILD,
-        who.personalOrg,
       ).expect(200);
       return new URL(approved.body.redirect_to as string).searchParams.get('code')!;
     };
@@ -359,6 +402,37 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect((await authorize(authorizationUrl(noResource))).searchParams.get('error')).toBe(
         'invalid_target',
       );
+      for (const state of ['nul\u0000state', 'line\nbreak', 'é', 's'.repeat(2049)]) {
+        const sent = await authorize(authorizationUrl(params({ state })));
+        expect(`${sent.origin}${sent.pathname}`).toBe(callback);
+        expect([sent.searchParams.get('error'), sent.searchParams.has('state')]).toEqual([
+          'invalid_request',
+          false,
+        ]);
+      }
+    });
+
+    it('sends a faulty request from a client with a web redirect URI to the consent page, never to that URI', async () => {
+      const web = 'https://agent.example/callback';
+      const webClient = (await register([web]).expect(201)).body.client_id as string;
+      const missingType = params({ client_id: webClient, redirect_uri: web });
+      delete (missingType as Partial<Record<string, string>>).response_type;
+      for (const query of [
+        missingType,
+        params({ client_id: webClient, redirect_uri: web, response_type: 'token' }),
+        params({ client_id: webClient, redirect_uri: web, code_challenge_method: 'plain' }),
+        params({ client_id: webClient, redirect_uri: web, resource: 'https://elsewhere.example/mcp' }),
+        params({ client_id: webClient, redirect_uri: web, state: 'nul\u0000state' }),
+      ]) {
+        expect((await authorize(authorizationUrl(query))).href).toBe(
+          `${FRONTEND}/oauth/authorize?problem=request`,
+        );
+      }
+      expect(
+        (
+          await authorize(authorizationUrl(params({ client_id: webClient, redirect_uri: web })))
+        ).searchParams.get('request'),
+      ).toBeTruthy();
     });
 
     it('never sends the browser to a redirect URI the client did not register, nor for a client Sarati cannot identify', async () => {
@@ -378,6 +452,24 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
         (await authorize(authorizationUrl(params({ redirect_uri: otherPort.href })))).searchParams.get(
           'request',
         ),
+      ).toBeTruthy();
+
+      const longest = `http://127.0.0.1/${'a'.repeat(2048 - 'http://127.0.0.1/'.length)}`;
+      const longClient = (await register([longest]).expect(201)).body.client_id as string;
+      for (const [client, redirectUri] of [
+        [longClient, longest.replace('127.0.0.1/', '127.0.0.1:65535/')],
+        [clientId, `${otherPort.href}\u0000`],
+        [clientId, `${callback} `],
+      ]) {
+        const sent = await authorize(
+          authorizationUrl(params({ client_id: client!, redirect_uri: redirectUri! })),
+        );
+        expect(sent.href).toBe(`${FRONTEND}/oauth/authorize?problem=redirect`);
+      }
+      expect(
+        (
+          await authorize(authorizationUrl(params({ client_id: longClient, redirect_uri: longest })))
+        ).searchParams.get('request'),
       ).toBeTruthy();
     });
 
@@ -416,22 +508,16 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect(refused.headers['www-authenticate']).toMatch(/^Bearer error="invalid_token"/);
     });
 
-    it('approves only from a session confirmed in the last 10 minutes, never with a key, and only in a workspace the person belongs to', async () => {
+    it('approves only from a session confirmed in the last 10 minutes, never with a key, and only in the person’s own personal workspace', async () => {
       const fay = await insertAccount(db, 'raw-reverify', SECRET_KEY);
       const handle = handleOf(await authorize(authorizationUrl(params())));
       const stale = await sessionFor(db, fay.id, SECRET_KEY, { verifiedAgoMs: ELEVEN_MINUTES_MS });
-      expect((await approve(stale, handle, BUILD, fay.personalOrg).expect(403)).body.code).toBe(
-        'reauth_required',
-      );
+      expect((await approve(stale, handle, BUILD).expect(403)).body.code).toBe('reauth_required');
       const key = await insertApiKey(db, fay.id, fay.personalOrg);
-      expect((await approve(key, handle, BUILD, fay.personalOrg).expect(403)).body.code).toBe(
-        'session_required',
+      expect((await approve(key, handle, BUILD).expect(403)).body.code).toBe('session_required');
+      expect((await approve(fay.session, handle, ['key:manage']).expect(400)).body.detail).toMatch(
+        /cannot be granted/,
       );
-      const stranger = await insertAccount(db, 'raw-stranger', SECRET_KEY);
-      await approve(fay.session, handle, BUILD, stranger.personalOrg).expect(403);
-      expect(
-        (await approve(fay.session, handle, ['key:manage'], fay.personalOrg).expect(400)).body.detail,
-      ).toMatch(/cannot be granted/);
       expect(await grantsOf(fay.id)).toBe(0);
 
       const view = await as(fay.session, http().get(`/api/oauth/requests/${handle}`)).expect(200);
@@ -440,10 +526,19 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
         client_id: clientId,
         redirect_host: '127.0.0.1',
       });
-      await approve(fay.session, handle, BUILD, fay.personalOrg).expect(200);
-      expect((await approve(fay.session, handle, BUILD, fay.personalOrg).expect(404)).body.code).toBe(
-        'request_ended',
-      );
+      const team = (await app.get(OrgManagementService).createOrg(fay.id, 'Fay team')).id;
+      const stranger = await insertAccount(db, 'raw-stranger', SECRET_KEY);
+      for (const named of [team, stranger.personalOrg]) {
+        const another = handleOf(await authorize(authorizationUrl(params())));
+        await approve(fay.session, another, BUILD, { org_id: named }).expect(200);
+      }
+      await approve(fay.session, handle, BUILD).expect(200);
+      expect((await approve(fay.session, handle, BUILD).expect(404)).body.code).toBe('request_ended');
+      expect((await db.query('SELECT org_id FROM agent_grants WHERE user_id = $1', [fay.id])).rows).toEqual([
+        { org_id: fay.personalOrg },
+        { org_id: fay.personalOrg },
+        { org_id: fay.personalOrg },
+      ]);
     });
 
     it('sends a denial back as access_denied with the issuer and state', async () => {
@@ -459,46 +554,21 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       await as(gus.session, http().get(`/api/oauth/requests/${handle}`)).expect(404);
     });
 
-    it('ends an agent with its workspace membership, its workspace and its account', async () => {
-      const hal = await insertAccount(db, 'raw-leave', SECRET_KEY);
+    it('keeps an agent when its holder leaves a team, and ends it with their account', async () => {
+      const hal = await insertAccount(db, 'raw-team-owner', SECRET_KEY);
       const team = (await app.get(OrgManagementService).createOrg(hal.id, 'Team')).id;
       const ivy = await insertAccount(db, 'raw-member', SECRET_KEY);
       await addMember(db, team, ivy.id, 'member');
-      const tokenIn = async (who: Account, orgId: string): Promise<string> => {
-        const approved = await approve(
-          who.session,
-          handleOf(await authorize(authorizationUrl(params()))),
-          BUILD,
-          orgId,
-        ).expect(200);
-        const code = new URL(approved.body.redirect_to as string).searchParams.get('code')!;
-        return (await redeem(code).expect(200)).body.access_token as string;
-      };
-      const teamAccess = await tokenIn(ivy, team);
-      const personalAccess = await tokenIn(ivy, ivy.personalOrg);
-      const ownerAccess = await tokenIn(hal, team);
-      const listed = await as(ivy.session, http().get('/api/connected-agents')).expect(200);
-      const places = (listed.body.connected_agents as Array<{ org_name: string; personal: boolean }>).map(
-        (a) => [a.org_name, a.personal],
-      );
-      expect(places).toHaveLength(2);
-      expect(places).toContainEqual(['Team', false]);
-      expect(places).toContainEqual([expect.any(String), true]);
+      const access = (await redeem(await codeFor(ivy)).expect(200)).body.access_token as string;
 
       await as(ivy.session, http().delete(`/api/orgs/${team}/members/${ivy.id}`)).expect(200);
-      await mcpWith(teamAccess).expect(401);
-      await mcpWith(personalAccess).expect(200);
-      await mcpWith(ownerAccess).expect(200);
-
-      await as(hal.session, http().delete(`/api/orgs/${team}`)).expect(200);
-      await mcpWith(ownerAccess).expect(401);
+      await mcpWith(access).expect(200);
 
       await as(ivy.session, http().post('/api/account/deletion'))
         .send({ confirm_email: ivy.email })
         .expect(202);
-      await mcpWith(personalAccess).expect(401);
+      await mcpWith(access).expect(401);
       expect(await grantsOf(ivy.id)).toBe(0);
-      expect(await grantsOf(hal.id)).toBe(0);
     });
 
     it('registers only https or loopback redirect URIs, and at most 20 clients an hour from one address', async () => {
@@ -513,10 +583,98 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       }).expect(201);
       expect(confidential.body.client_secret).toMatch(/^scs_/);
 
+      const clients = async (): Promise<number> =>
+        (await db.query<{ n: number }>('SELECT count(*)::int AS n FROM agent_oauth_clients')).rows[0]!.n;
+      const registered = await clients();
+      const long = (n: number): string => `https://agent.example/${String(n).repeat(1990)}`;
+      for (const [uris, extra] of [
+        [[long(1), long(2), long(3)], {}],
+        [['https://agent.example/cb'], { client_name: 'n'.repeat(5 * 1024) }],
+        [['https://agent.example/cb'], { padding: 'p'.repeat(5 * 1024) }],
+      ] as Array<[string[], Record<string, unknown>]>) {
+        expect((await register(uris, extra).expect(400)).body).toEqual({
+          error: 'invalid_client_metadata',
+          error_description: 'The client metadata is larger than 5 KB',
+        });
+      }
+      await register([long(1), long(2)]).expect(201);
+      expect(await clients()).toBe(registered + 1);
+
       const from = '203.0.113.20';
       for (let i = 0; i < 20; i++) await register([callback]).set('X-Forwarded-For', from).expect(201);
       await register([callback]).set('X-Forwarded-For', from).expect(429);
       await register([callback]).set('X-Forwarded-For', '203.0.113.21').expect(201);
+    });
+
+    it('forgets a registration nobody approved after a day, and one once approved after 30 days with no agent left', async () => {
+      const kit = await insertAccount(db, 'raw-sweep', SECRET_KEY);
+      const fresh = (await register([callback]).expect(201)).body.client_id as string;
+      const unapproved = (await register([callback]).expect(201)).body.client_id as string;
+      const approved = (await register([callback]).expect(201)).body.client_id as string;
+      const handle = handleOf(await authorize(authorizationUrl(params({ client_id: approved }))));
+      await approve(kit.session, handle, BUILD).expect(200);
+      await db.query('DELETE FROM agent_grants WHERE user_id = $1', [kit.id]);
+      const age = async (client: string, interval: string): Promise<void> => {
+        await db.query(
+          `UPDATE agent_oauth_clients SET created_at = now() - $2::interval WHERE client_id = $1`,
+          [client, interval],
+        );
+      };
+      await age(fresh, '23 hours');
+      await age(unapproved, '25 hours');
+      await age(approved, '25 hours');
+      const kept = async (): Promise<string[]> =>
+        (
+          await db.query<{ client_id: string }>(
+            'SELECT client_id FROM agent_oauth_clients WHERE client_id = ANY($1)',
+            [[fresh, unapproved, approved]],
+          )
+        ).rows
+          .map((r) => r.client_id)
+          .sort();
+
+      await sweepAgentSignIn(app.get(DataSource).manager);
+      expect(await kept()).toEqual([fresh, approved].sort());
+      await age(approved, '31 days');
+      await sweepAgentSignIn(app.get(DataSource).manager);
+      expect(await kept()).toEqual([fresh]);
+    });
+
+    it('fetches no client metadata document from a host the operator allowlist lets past the SSRF guard, nor another private one, and tells the caller only that the client is unknown', async () => {
+      expect(process.env.ORCHESTR_HTTP_ALLOWED_HOSTS?.split(',')).toEqual(
+        expect.arrayContaining(['127.0.0.1', 'localhost']),
+      );
+      let connections = 0;
+      const host = createServer((socket) => {
+        connections += 1;
+        socket.destroy();
+      });
+      await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
+      const port = (host.address() as AddressInfo).port;
+      try {
+        for (const documentUrl of [
+          `https://127.0.0.1:${port}/agent.json`,
+          `https://localhost:${port}/agent.json`,
+          `https://[::ffff:7f00:1]:${port}/agent.json`,
+        ]) {
+          expect((await authorize(authorizationUrl(params({ client_id: documentUrl })))).href).toBe(
+            `${FRONTEND}/oauth/authorize?problem=client`,
+          );
+          const token = await form('/api/oauth/token', {
+            grant_type: 'refresh_token',
+            refresh_token: 'srt_never-issued',
+            client_id: documentUrl,
+            resource: mcp,
+          }).expect(401);
+          expect(token.body).toEqual({
+            error: 'invalid_client',
+            error_description: 'The client is not one Sarati knows.',
+          });
+        }
+        expect(connections).toBe(0);
+      } finally {
+        await new Promise((resolve) => host.close(resolve));
+      }
     });
   });
 });

@@ -10,11 +10,9 @@ import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
 import { InlineError } from "@/components/ui/inline-error";
-import { SETTINGS_SELECT } from "@/components/ui/settings-section";
 import { CHOICE_SCOPES, isAgentChoice, type AgentChoice } from "@/lib/mcpConnect";
 import { resumeHref, takeResumeFlag, takeResumeParam } from "@/lib/resumeFlag";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
-import { orgLabel } from "@/store/useOrgs";
 
 /** The flag a confirm-it's-you round trip comes back with, to approve with the choice it carries. */
 export const APPROVE_FLAG = "approve-agent";
@@ -28,7 +26,7 @@ const MUTED = { color: "var(--orchestr-ink-muted)" };
 const INK = { color: "var(--orchestr-ink)" };
 
 /** Why the service sent a person here without a request to answer. */
-type Problem = "client" | "redirect" | "unavailable" | "missing" | "ended";
+type Problem = "client" | "redirect" | "request" | "unavailable" | "missing" | "ended";
 
 const PROBLEM: Record<Problem, { title: string; line: string }> = {
   client: {
@@ -38,6 +36,10 @@ const PROBLEM: Record<Problem, { title: string; line: string }> = {
   redirect: {
     title: "This agent can’t connect",
     line: "The agent asked to send you somewhere it never registered. Start again from your agent, or connect it with an API key.",
+  },
+  request: {
+    title: "This agent can’t connect",
+    line: "The agent sent a sign-in request Sarati can’t accept. Start again from your agent, or connect it with an API key.",
   },
   unavailable: {
     title: "Agent sign-in is off",
@@ -53,7 +55,7 @@ type Load =
   | { kind: "loading" }
   | { kind: "failed"; message: string }
   | { kind: "problem"; problem: Problem }
-  | { kind: "ready"; request: api.AgentRequest; orgs: api.OrgSummary[] }
+  | { kind: "ready"; request: api.AgentRequest }
   | { kind: "leaving"; approved: boolean };
 
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -99,7 +101,6 @@ function AgentCard({ request }: { request: api.AgentRequest }) {
 
 interface Kept {
   choice?: AgentChoice;
-  orgId?: string;
   confirmed: boolean;
 }
 
@@ -107,8 +108,7 @@ interface Kept {
 function takeKept(): Kept {
   const confirmed = takeResumeFlag(APPROVE_FLAG);
   const choice = takeResumeParam("choice");
-  const orgId = takeResumeParam("workspace") ?? undefined;
-  return { choice: isAgentChoice(choice) ? choice : undefined, orgId, confirmed };
+  return { choice: isAgentChoice(choice) ? choice : undefined, confirmed };
 }
 
 function useConsentLoad(handle: string | null, problem: string | null) {
@@ -119,8 +119,7 @@ function useConsentLoad(handle: string | null, problem: string | null) {
   const fetchIt = useCallback(async () => {
     if (!handle) return;
     try {
-      const [request, { orgs }] = await Promise.all([api.readAgentRequest(handle), api.listOrgs()]);
-      setLoad({ kind: "ready", request, orgs });
+      setLoad({ kind: "ready", request: await api.readAgentRequest(handle) });
     } catch (e) {
       setLoad(ended(e) ? { kind: "problem", problem: "ended" } : { kind: "failed", message: messageOf(e, "Couldn’t load the agent’s request") });
     }
@@ -135,27 +134,22 @@ function useConsentLoad(handle: string | null, problem: string | null) {
 function Consent({
   handle,
   request,
-  orgs,
   kept,
   onLeave,
   onEnded,
 }: {
   handle: string;
   request: api.AgentRequest;
-  orgs: api.OrgSummary[];
   kept: Kept;
   onLeave: (approved: boolean) => void;
   onEnded: () => void;
 }) {
-  const personal = orgs.find((o) => o.is_personal) ?? orgs[0];
   const [choice, setChoice] = useState<AgentChoice>(kept.choice ?? "build");
-  const [orgId, setOrgId] = useState(() => orgs.find((o) => o.id === kept.orgId)?.id ?? personal?.id ?? "");
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [reverifying, setReverifying] = useState(false);
   const [note, setNote] = useState(kept.confirmed);
   const choiceHeading = useId();
-  const workspaceField = useId();
 
   const answer = async (approved: boolean) => {
     setBusy(approved ? "approve" : "deny");
@@ -163,7 +157,7 @@ function Consent({
     setNote(false);
     try {
       const { redirect_to } = approved
-        ? await api.approveAgentRequest(handle, CHOICE_SCOPES[choice], orgId)
+        ? await api.approveAgentRequest(handle, CHOICE_SCOPES[choice])
         : await api.denyAgentRequest(handle);
       onLeave(approved);
       window.location.assign(redirect_to);
@@ -187,16 +181,6 @@ function Consent({
           What may it do?
         </h2>
         <AgentChoiceGroup labelledBy={choiceHeading} choice={choice} onChoose={setChoice} held={busy !== null} />
-        <label htmlFor={workspaceField} className="block text-xs font-medium mt-4 mb-1.5" style={INK}>
-          In which workspace?
-        </label>
-        <select id={workspaceField} value={orgId} onChange={(e) => setOrgId(e.target.value)} className={`${SETTINGS_SELECT} w-full`}>
-          {orgs.map((o) => (
-            <option key={o.id} value={o.id}>
-              {orgLabel(o)}
-            </option>
-          ))}
-        </select>
       </fieldset>
       {note && (
         <p role="status" className="text-xs m-0 mt-4" style={MUTED}>
@@ -209,7 +193,7 @@ function Consent({
         </p>
       )}
       <div className="flex flex-col gap-2 mt-5">
-        <Button variant="ai" className="w-full" disabled={!orgId} pending={busy === "approve"} onClick={() => void answer(true)}>
+        <Button variant="ai" className="w-full" pending={busy === "approve"} onClick={() => void answer(true)}>
           {busy === "approve" ? "Approving…" : "Approve"}
         </Button>
         <Button variant="ghost" className="w-full" pending={busy === "deny"} disabled={busy === "approve"} onClick={() => void answer(false)}>
@@ -217,12 +201,12 @@ function Consent({
         </Button>
       </div>
       <p className="text-[11px] leading-4 text-center m-0 mt-4" style={MUTED}>
-        It acts as you in that workspace until you revoke it in Settings › Keys.
+        It acts as you in your personal workspace until you revoke it in Settings › Keys.
       </p>
       <ReverifyDialog
         open={reverifying}
         why={WHY_REVERIFY}
-        returnTo={resumeHref(here, APPROVE_FLAG, { choice, workspace: orgId })}
+        returnTo={resumeHref(here, APPROVE_FLAG, { choice })}
         back={{ to: here, label: "Back to the agent’s request" }}
         onConfirmed={() => {
           setReverifying(false);
@@ -234,7 +218,7 @@ function Consent({
   );
 }
 
-/** Where a person answers an agent asking to connect to Sarati's MCP endpoint: what it may do, in which workspace, then Approve or Deny. */
+/** Where a person answers an agent asking to connect to Sarati's MCP endpoint: what it may do in their personal workspace, then Approve or Deny. */
 export default function AgentConsentPage() {
   const params = useSearchParams();
   const handle = params.get("request");
@@ -278,7 +262,6 @@ export default function AgentConsentPage() {
             key={kept.confirmed ? "kept" : "fresh"}
             handle={handle}
             request={load.request}
-            orgs={load.orgs}
             kept={kept}
             onLeave={leave}
             onEnded={end}

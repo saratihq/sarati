@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 import type { EnvConfig } from '../config/env.config';
@@ -44,6 +44,8 @@ function basicCredentials(authorization: string | undefined): { id: string; secr
 /** The token and revocation endpoints: who the client is, then what it asks for. */
 @Injectable()
 export class TokenEndpoint {
+  private readonly logger = new Logger(TokenEndpoint.name);
+
   constructor(
     private readonly clients: OAuthClients,
     private readonly grants: AgentGrantsService,
@@ -111,9 +113,9 @@ export class TokenEndpoint {
     try {
       client = await this.clients.resolve(clientId);
     } catch (err) {
-      if (err instanceof ClientRefused)
-        throw clientRefused(`The client is not one Sarati knows: ${err.message}.`);
-      throw err;
+      if (!(err instanceof ClientRefused)) throw err;
+      this.logger.warn(`Agent sign-in refused a client at the token endpoint: ${err.message}`);
+      throw clientRefused('The client is not one Sarati knows.');
     }
     const secret = basic?.secret ?? form.client_secret;
     if (

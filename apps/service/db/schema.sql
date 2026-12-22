@@ -2137,6 +2137,7 @@ CREATE TABLE public.agent_oauth_clients (
     client_name character varying(120),
     redirect_uris json NOT NULL,
     secret_hash character varying(64),
+    granted_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT agent_oauth_clients_pkey PRIMARY KEY (client_id)
 );

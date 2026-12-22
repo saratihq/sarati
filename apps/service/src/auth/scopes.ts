@@ -37,11 +37,11 @@ export function scopeSatisfied(held: readonly string[] | null, required: ApiScop
   return held.includes(required);
 }
 
+/** What holds a bearer credential that acts as its person: an API key, or an agent they approved. */
+export type KeyHolder = 'API key' | 'agent';
+
 /** `scopes` as a new key or agent may be granted them, each once; refused when none is named, one is unknown, or one is `key:manage`. */
-export function grantableScopesOf(
-  scopes: readonly string[] | null | undefined,
-  holder: 'API key' | 'agent',
-): string[] {
+export function grantableScopesOf(scopes: readonly string[] | null | undefined, holder: KeyHolder): string[] {
   const requested = scopes && scopes.length > 0 ? [...new Set(scopes)] : null;
   const valid = `Valid scopes: ${GRANTABLE_SCOPES.join(', ')}.`;
   if (!requested) {
