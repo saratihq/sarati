@@ -13,9 +13,11 @@ import {
   transportFailure,
 } from '@sarati/actions-sdk';
 
+import { ANSWER_TOO_LARGE, cappedText } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
-import { composioFetch } from '../connections/composio-http';
+import { answerTooLarge, composioAnswerLimit, composioFetch } from '../connections/composio-http';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 
 /** Headers that must not ride to the proxy — it issues its own request and attaches the real credential itself. */
 const STRIPPED_REQUEST_HEADERS = new Set([
@@ -31,6 +33,8 @@ const STRIPPED_REQUEST_HEADERS = new Set([
 /** Envelope headers describing the provider↔proxy wire, not our synthetic body. */
 const STRIPPED_RESPONSE_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding']);
 
+const READS = new Set(['GET', 'HEAD']);
+
 const DEFAULT_BASE_URL = 'https://backend.composio.dev';
 const DEFAULT_TIMEOUT_MS = 60_000;
 
@@ -43,6 +47,8 @@ export interface ComposioProxyTransportOptions {
   charge: () => Promise<void>;
   baseUrl?: string;
   timeoutMs?: number;
+  /** STEP_OUTPUT_MAX_BYTES as the instance has it, which bounds an answer; absent, the default. */
+  stepOutputMaxBytes?: number;
   fetchImpl?: FetchLike;
 }
 
@@ -84,6 +90,7 @@ export class ComposioProxyTransport implements Transport {
   private readonly baseUrl: string;
   private readonly origin: string;
   private readonly timeoutMs: number;
+  private readonly maxAnswerBytes: number;
   private readonly fetchImpl: FetchLike | undefined;
 
   constructor(options: ComposioProxyTransportOptions) {
@@ -107,6 +114,7 @@ export class ComposioProxyTransport implements Transport {
     this.baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
     this.origin = new URL(this.baseUrl).origin;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.maxAnswerBytes = composioAnswerLimit(options.stepOutputMaxBytes ?? DEFAULT_STEP_OUTPUT_MAX_BYTES);
     this.fetchImpl = options.fetchImpl;
   }
 
@@ -143,9 +151,11 @@ export class ComposioProxyTransport implements Transport {
         throw this.broken(err, 'request');
       });
       status = res.status;
-      text = await res.text().catch((err: unknown) => {
-        throw this.broken(err, 'response');
-      });
+      text = await cappedText(res, this.maxAnswerBytes, () => this.tooLarge(request, res.status)).catch(
+        (err: unknown) => {
+          throw this.broken(err, 'response');
+        },
+      );
     } finally {
       clearTimeout(timer);
       if (request.signal) request.signal.removeEventListener('abort', onAbort);
@@ -183,6 +193,16 @@ export class ComposioProxyTransport implements Transport {
       headers,
       data: envelope.data,
     };
+  }
+
+  private tooLarge(request: NormalizedRequest, status: number): ActionError {
+    return new ActionError({
+      code: 'provider_error',
+      message: answerTooLarge(this.maxAnswerBytes, !READS.has(request.method.toUpperCase())),
+      status,
+      retryable: false,
+      detail: { code: ANSWER_TOO_LARGE },
+    });
   }
 
   // Classified as the direct rail's hop is, so a write that may have reached Composio is never sent again.

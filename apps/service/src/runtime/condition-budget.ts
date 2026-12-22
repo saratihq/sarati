@@ -1,3 +1,4 @@
+import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { exceeds, isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 
@@ -27,9 +28,8 @@ export function conditionsTooLarge(where?: string): DomainError {
 
 /** Whether `err` refuses a condition, or a step, for the size of what it reads: the same data is refused again. */
 export function isTooLargeToRead(err: unknown): boolean {
-  return (
-    isStepInputTooLarge(err) || (err instanceof DomainError && err.details?.code === CONDITIONS_TOO_LARGE)
-  );
+  const code = err instanceof DomainError ? err.details?.code : undefined;
+  return isStepInputTooLarge(err) || code === CONDITIONS_TOO_LARGE || code === ANSWER_TOO_LARGE;
 }
 
 /** What all of one run's conditions may still read, counted in glue, and the size of each value they printed. */

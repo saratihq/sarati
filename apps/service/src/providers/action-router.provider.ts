@@ -1,7 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 
+import { ANSWER_TOO_LARGE } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { refusalDetails } from '../common/refusal-details';
 import { type AccountIdentity } from '../connections/account-identity';
 import { ComposioExecutionProvider } from '../connections/composio-execution.provider';
 import { ConnectionsService, type ManagedConnectionRef } from '../connections/connections.service';
@@ -113,10 +115,12 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
         orgId: input.orgId ?? null,
       }).catch((err: unknown) => {
         const limit = monthlyLimitOf(err);
+        const tooLarge = refusalDetails(err, ANSWER_TOO_LARGE);
+        const reason = tooLarge ? 'its answer is too large to read' : errorMessage(err);
         throw new DomainError(
-          `Sarati couldn't ask ${stored.provider} which account this step runs as: ${errorMessage(err)}`,
+          `Sarati couldn't ask ${stored.provider} which account this step runs as: ${reason}`,
           limit ? 429 : 400,
-          limit?.details,
+          limit?.details ?? tooLarge ?? undefined,
         );
       }));
     return { ...input, props: accountRefs.fill((name) => accountValue(account, name, stored.provider)) };

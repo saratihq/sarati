@@ -1,5 +1,6 @@
 import { ActionError, type FetchLikeResponse, guardedFetch, redactSecrets } from '@sarati/actions-sdk';
 
+import { cappedText } from '../common/capped-text';
 import { isRecord } from '../common/json-util';
 
 import type { OAuthProviderConfig } from './oauth-providers';
@@ -21,6 +22,7 @@ export interface OAuthTokenSet {
 export class OAuthExchangeError extends Error {}
 
 const TOKEN_TIMEOUT_MS = 30_000;
+const TOKEN_ANSWER_MAX_BYTES = 1024 * 1024;
 const REFUSED_GRANT = new Set([400, 401, 403]);
 const TRY_LATER = new Set([408, 429]);
 
@@ -94,7 +96,17 @@ async function postToken(tokenUrl: string, params: Record<string, string>): Prom
   }
   let text: string;
   try {
-    text = await res.text();
+    text = await cappedText(
+      res,
+      TOKEN_ANSWER_MAX_BYTES,
+      () =>
+        new ActionError({
+          code: 'http_error',
+          message: `the token endpoint ${origin} answered with more than 1 MB, which no token answer needs; check the token URL`,
+          retryable: false,
+          status: res.status,
+        }),
+    );
   } catch (err) {
     throw unanswered(origin, err, true);
   }

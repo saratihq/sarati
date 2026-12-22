@@ -5,6 +5,7 @@ import {
   type FetchLikeResponse,
 } from '@sarati/actions-sdk';
 
+import { cappedText } from '../common/capped-text';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
 import { MAX_REDIRECT_URIS, redirectUriFault } from './redirect-uris';
@@ -71,28 +72,6 @@ function header(res: FetchLikeResponse, name: string): string | null {
   return value;
 }
 
-async function cappedText(res: FetchLikeResponse): Promise<string> {
-  const declared = Number(header(res, 'content-length') ?? '0');
-  if (declared > MAX_CLIENT_METADATA_BYTES)
-    throw new ClientRefused('its metadata document is larger than 5 KB');
-  const body = (res as Partial<Pick<Response, 'body'>>).body;
-  if (!body) return res.text();
-  const reader = body.getReader() as ReadableStreamDefaultReader<Uint8Array>;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_CLIENT_METADATA_BYTES) {
-      await reader.cancel();
-      throw new ClientRefused('its metadata document is larger than 5 KB');
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
 function stringList(value: unknown): string[] | null {
   return Array.isArray(value) && value.every((v) => typeof v === 'string') ? value : null;
 }
@@ -157,7 +136,12 @@ export async function fetchClientDocument(
   if (res.status !== 200) throw new ClientRefused(`its metadata document answered ${res.status}, not 200`);
   let document: unknown;
   try {
-    document = JSON.parse(await cappedText(res));
+    const text = await cappedText(
+      res,
+      MAX_CLIENT_METADATA_BYTES,
+      () => new ClientRefused('its metadata document is larger than 5 KB'),
+    );
+    document = JSON.parse(text);
   } catch (err) {
     if (err instanceof ClientRefused) throw err;
     throw new ClientRefused(`its metadata document is not JSON: ${errorMessage(err)}`);
