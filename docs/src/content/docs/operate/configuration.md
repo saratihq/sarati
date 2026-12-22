@@ -540,8 +540,9 @@ AUTH_GITHUB_CLIENT_SECRET=
 3. Click **Register application**, generate a client secret on the app's page, and copy the client
    ID and secret into `.env`.
 
-Whether GitHub's user access tokens expire makes no difference: Sarati reads the account and its
-verified addresses once, then revokes the token.
+**Expire user access tokens** makes no difference, on or off: during each sign-in Sarati uses the
+access token to read the account and its verified addresses, then revokes it. While it is on, GitHub
+sends a refresh token too, which Sarati never uses or stores.
 
 - **Each pair goes together:** setting one of `AUTH_GOOGLE_CLIENT_ID` and `AUTH_GOOGLE_CLIENT_SECRET`
   without the other stops the service at boot and names the missing one — never its value. The same

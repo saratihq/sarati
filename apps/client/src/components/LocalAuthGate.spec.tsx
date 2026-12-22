@@ -180,7 +180,7 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("asks the service again when it could not be reached", async () => {
     const retry = vi.fn();
-    statusHook.mockReturnValue({ status: null, error: "Can't reach the Sarati server.", retry });
+    statusHook.mockReturnValue({ status: null, error: new Error("Can't reach the Sarati server."), retry });
     render(<LocalAuthGate variant="signin" />);
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledTimes(1);

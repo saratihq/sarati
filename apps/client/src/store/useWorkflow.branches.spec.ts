@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
@@ -93,5 +95,69 @@ describe("an editor stuck on the version its branch was cut from", () => {
     branchHolds(version("lane-6", 6, "Sixth"), mainV4);
     await store().loadForEdit("wf-1", "lane");
     expect(store().editOpenedBefore).toBeNull();
+  });
+});
+
+describe("the undo history around a colleague's version", () => {
+  const pair = (one: string, two: string, y = 0) => ({
+    ...docOf(one),
+    nodes: [
+      ...docOf(one).nodes,
+      { id: "send", name: two, node_type: "orchestr:code", parameters: {}, position: { x: 300, y } },
+    ],
+  });
+  const toolbar = () => renderHook(() => useCanvasHistory()).result.current;
+  const names = () => (store().workflowJson as ReturnType<typeof docOf>).nodes.map((n) => n.name);
+  const saves = () => vi.mocked(api.commitVersion).mock.calls.map(([, sent]) => sent.workflow_json);
+  const rename = (id: string, name: string) => {
+    store().updateIrNode(id, { name });
+    vi.advanceTimersByTime(400);
+  };
+  const v1 = { ...version("main-1", 1, ""), workflow_json: pair("One", "Two") };
+  const bens = { ...version("main-2", 2, ""), workflow_json: pair("One", "Ben's", 120) };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    branchHolds(v1);
+    await store().loadForEdit("wf-1");
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("starts at the merged version after a rebase, so neither Undo nor Redo takes the colleague's change out", async () => {
+    rename("fetch", "Ada's");
+    rename("fetch", "Ada's second");
+    store().undo();
+    expect(toolbar()).toMatchObject({ canUndo: true, canRedo: true });
+    branchHolds(bens, v1);
+    serviceHeadIs("main-2", 2);
+    const merged = pair("Ada's", "Ben's", 120);
+    vi.mocked(api.composeMerge).mockResolvedValue({ merged, conflicts: [] });
+    expect(await store().saveDeployedEdits()).toEqual({ kind: "moved" });
+    expect(await store().rebaseOntoHead()).toMatchObject({ kind: "committed", versionNumber: 3 });
+    vi.advanceTimersByTime(400);
+
+    expect(toolbar()).toMatchObject({ canUndo: false, canRedo: false });
+    store().undo();
+    store().redo();
+    expect(store().workflowJson).toEqual(merged);
+
+    rename("fetch", "Ada's third");
+    store().undo();
+    expect(store().workflowJson).toEqual(merged);
+  });
+
+  it("keeps the step before Continue draft: undone, the newer version is back, and saving the draft still asks to merge", async () => {
+    branchHolds(bens, v1);
+    serviceHeadIs("main-2", 2);
+    await store().loadForEdit("wf-1");
+    store().resumeDraftIr(pair("Ada's", "Two"), { versionId: v1.id, ir: v1.workflow_json });
+    vi.advanceTimersByTime(400);
+
+    store().undo();
+    expect(names()).toEqual(["One", "Ben's"]);
+    store().redo();
+    expect(names()).toEqual(["Ada's", "Two"]);
+    expect(await store().saveDeployedEdits()).toEqual({ kind: "moved" });
+    expect(saves()).toHaveLength(1);
   });
 });

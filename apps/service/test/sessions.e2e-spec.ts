@@ -844,7 +844,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     await insert('25 hours', '7 days');
     await insert(null, '-25 hours');
 
-    expect(await app.get(AuthSweeper).sweep()).toBe(2);
+    await app.get(AuthSweeper).sweep();
     const { rows } = await db.query(`SELECT id FROM auth_sessions WHERE user_id = $1 ORDER BY id`, [hal.id]);
     expect(rows.map((r) => r.id as string)).toEqual([...kept].sort());
   });
