@@ -42,9 +42,16 @@ export default function WorkflowEditPage() {
   const [savedPastFromVersion, setSavedPastFromVersion] = useState(false);
   const editContextKey = `${id}|${branch}|${fromVersion ?? ""}`;
   const [lastContextKey, setLastContextKey] = useState(editContextKey);
+  // What the canvas was opened on; a new object loads it again.
+  const [opened, setOpened] = useState({ fromVersion });
   if (editContextKey !== lastContextKey) {
     setLastContextKey(editContextKey);
-    setSavedPastFromVersion(false);
+    // The save took ?v= out of the address itself, and the canvas is already what that address shows.
+    const savedInPlace = savedPastFromVersion && lastContextKey.startsWith(editContextKey);
+    if (!savedInPlace) {
+      setOpened({ fromVersion });
+      setSavedPastFromVersion(false);
+    }
   }
   const effectiveFromVersion = savedPastFromVersion ? undefined : fromVersion;
   // A workflow just saved from a template opens with the steps left before it runs on its own.
@@ -91,9 +98,10 @@ export default function WorkflowEditPage() {
 
   useEffect(() => {
     if (!id) return;
-    const draftKey = `${branch === "main" ? id : `${id}@${branch}`}${fromVersion ? `#v${fromVersion}` : ""}`;
+    const openedVersion = opened.fromVersion;
+    const draftKey = `${branch === "main" ? id : `${id}@${branch}`}${openedVersion ? `#v${openedVersion}` : ""}`;
     let active = true;
-    loadForEdit(id, branch, fromVersion).then((ok) => {
+    loadForEdit(id, branch, openedVersion).then((ok) => {
       if (!active) return;
       if (!ok) {
         clearDraft(userIdRef.current, draftKey); // a dead workflow's draft dies with it
@@ -119,7 +127,7 @@ export default function WorkflowEditPage() {
       active = false;
       reset();
     };
-  }, [id, branch, fromVersion, loadForEdit, reset]);
+  }, [id, branch, opened, loadForEdit, reset]);
 
   const backToOverview = () =>
     router.push(`/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`);
@@ -183,11 +191,9 @@ export default function WorkflowEditPage() {
       clearDraft(userId, draftId ?? null);
       setCommitMessage("");
       if (fromVersion) {
-        // Strip ?v= without a router nav — the load effect's cleanup would
-        // reset the store and blank the canvas.
+        setSavedPastFromVersion(true);
         const query = onMain ? "" : `?branch=${encodeURIComponent(branch)}`;
         window.history.replaceState(null, "", `/workflows/${id}/edit${query}`);
-        setSavedPastFromVersion(true);
       }
     }
   };

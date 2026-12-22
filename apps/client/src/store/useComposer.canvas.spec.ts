@@ -457,6 +457,7 @@ describe("what a save reports", () => {
       id: "v1",
       version_number: 1,
       no_changes: true,
+      workflow_json: useWorkflow.getState().workflowJson,
       ref_warnings: ["{{missing.field}} won't resolve"],
     } as Awaited<ReturnType<typeof api.commitVersion>>);
 

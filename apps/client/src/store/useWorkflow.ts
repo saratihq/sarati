@@ -1087,7 +1087,15 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       baseVersionId: version.id,
       lastGeneratedJson: workflowJson,
       dirty: dirtyAgainst(get().workflowJson ?? workflowJson, workflowJson),
+      // The canvas is the branch head from here on, so its moves are stored.
+      editFromVersion: null,
     });
+    const now = get();
+    if (now.workflowId === workflowId && now.editBranch === editBranch && now.workflowJson) {
+      // A save that found nothing new kept the head's own layout; any other stored the one it was sent.
+      const moved = irGraph.movedSince(version.no_changes ? version.workflow_json : workflowJson, now.workflowJson);
+      if (Object.keys(moved).length > 0) queueLayoutPatch(workflowId, editBranch, moved);
+    }
 
     if (version.no_changes) {
       set({ isLoading: false });

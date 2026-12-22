@@ -77,6 +77,7 @@ const runsAs = (state: api.StepAccountState, accounts: string[]) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  search = "";
   localStorage.clear();
   useWorkflow.getState().reset();
   vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
@@ -188,6 +189,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
       id: "v1",
       version_number: 1,
       no_changes: true,
+      workflow_json: useWorkflow.getState().workflowJson,
     } as Awaited<ReturnType<typeof api.commitVersion>>);
 
     await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
@@ -313,6 +315,54 @@ describe("WorkflowEditPage once a save goes through", () => {
 
     await user.keyboard("{Enter}");
     expect(api.commitVersion).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WorkflowEditPage from an older version", () => {
+  // Next hands an address the page writes itself back through useSearchParams, like a navigation.
+  beforeEach(() => {
+    vi.spyOn(window.history, "replaceState").mockImplementation((_data, _title, url) => {
+      search = new URL(String(url), window.location.href).search;
+    });
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: docOf("first@example.test") },
+        { id: "v2", version_number: 2, workflow_json: docOf("second@example.test") },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    search = "?v=1";
+  });
+
+  const saveAnEdit = async () => {
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as Awaited<
+      ReturnType<typeof api.commitVersion>
+    >);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await waitFor(() => expect(search).toBe(""));
+  };
+
+  it("becomes the newest once saved, on the canvas it already shows", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    await saveAnEdit();
+    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+
+    expect(recipient()).toBe("new@example.test");
+    expect(api.listVersions).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens that older version again when asked to after the save", async () => {
+    const { rerender } = render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    await saveAnEdit();
+    rerender(<WorkflowEditPage />);
+    search = "?v=1";
+    rerender(<WorkflowEditPage />);
+
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    expect(api.listVersions).toHaveBeenCalledTimes(2);
   });
 });
 
