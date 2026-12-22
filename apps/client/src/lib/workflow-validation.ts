@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { isNativeOrTriggerType, opDropsRight } from "@/lib/constants";
+import { humanizeKey } from "@/lib/format";
 import type { NodeParamSchema } from "@/api/client";
 
 // Pre-deploy required-field validation: walks the IR against each node's catalog schema so the
@@ -11,8 +12,10 @@ import type { NodeParamSchema } from "@/api/client";
 export interface MissingField {
   nodeId: string;
   nodeName: string;
-  /** Raw param key; humanize for display. */
+  /** Raw param key. */
   field: string;
+  /** The field as the step's settings call it. */
+  label: string;
   /** A ready-to-show sentence, set only where the raw `field` key can't explain the requirement. */
   message?: string;
 }
@@ -62,37 +65,37 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
   const type = node.node_type;
   const params = node.parameters ?? {};
   const out: MissingField[] = [];
-  const add = (field: string, message: string) =>
-    out.push({ nodeId: node.id, nodeName, field, message });
+  const add = (field: string, label: string, message: string) =>
+    out.push({ nodeId: node.id, nodeName, field, label, message });
 
   if (type === "orchestr:loop") {
     // Default mode (loops predating `mode`) is items — mirror LoopEditor.
     if (params.mode === "while") {
       const condition = (params.condition ?? {}) as Record<string, unknown>;
       if (isEmpty(condition.left)) {
-        add("condition", `${nodeName}: set the condition the loop repeats while true.`);
+        add("condition", "Condition", `${nodeName}: set the condition the loop repeats while true.`);
       }
       // The infinite-loop guard: the service rejects a missing / ≤0 / non-integer cap.
       const cap = params.max_iterations;
       if (!(typeof cap === "number" && Number.isInteger(cap) && cap >= 1)) {
-        add("max_iterations", `${nodeName}: max iterations must be a whole number ≥ 1.`);
+        add("max_iterations", "Max iterations", `${nodeName}: max iterations must be a whole number ≥ 1.`);
       }
     } else if (isEmpty(params.items)) {
-      add("items", `${nodeName}: set the Items collection to loop over.`);
+      add("items", "Items", `${nodeName}: set the Items collection to loop over.`);
     }
   } else if (type === "orchestr:switch") {
     const cases = Array.isArray(params.cases) ? params.cases : [];
     if (cases.length === 0) {
-      add("cases", `${nodeName}: add at least one case to route on.`);
+      add("cases", "Cases", `${nodeName}: add at least one case to route on.`);
     } else {
       cases.forEach((raw, i) => {
         const c = (raw !== null && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-        const label = `${nodeName}: case ${i + 1}`;
-        if (isEmpty(c.left)) add(`cases.${i}.left`, `${label} needs a value to test.`);
+        const which = `${nodeName}: case ${i + 1}`;
+        if (isEmpty(c.left)) add(`cases.${i}.left`, `Case ${i + 1} left`, `${which} needs a value to test.`);
         // The engine drops `right` for the unary ops, so require it only for binary ones.
-        if (isEmpty(c.op)) add(`cases.${i}.op`, `${label} needs an operator.`);
+        if (isEmpty(c.op)) add(`cases.${i}.op`, `Case ${i + 1} op`, `${which} needs an operator.`);
         else if (!opDropsRight(String(c.op)) && isEmpty(c.right)) {
-          add(`cases.${i}.right`, `${label} needs a value to compare against.`);
+          add(`cases.${i}.right`, `Case ${i + 1} right`, `${which} needs a value to compare against.`);
         }
       });
     }
@@ -101,7 +104,7 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
     // hook flags an incomplete binary IF. Mirror IfEditor: `op` defaults to the binary "eq" when unset.
     const op = typeof params.op === "string" ? params.op : "eq";
     if (!opDropsRight(op) && isEmpty(params.right)) {
-      add("right", `${nodeName}: set the value this condition compares against.`);
+      add("right", "Right", `${nodeName}: set the value this condition compares against.`);
     }
   } else if (type === "orchestr:schedule") {
     // The service only parses schedule props at ACTIVATION, where a bad shape means the trigger silently
@@ -109,11 +112,11 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
     const hasCron = params.cron !== undefined;
     const hasInterval = params.interval_minutes !== undefined;
     if (hasCron && hasInterval) {
-      add("cron", `${nodeName}: set an interval OR a cron, not both — the engine refuses the pair.`);
+      add("cron", "Cron expression", `${nodeName}: set an interval OR a cron, not both — the engine refuses the pair.`);
     } else if (hasCron) {
       const cron = typeof params.cron === "string" ? params.cron.trim() : "";
       if (cron === "" || !/^\S+(\s+\S+){4}$/.test(cron)) {
-        add("cron", `${nodeName}: the cron needs 5 fields (minute hour day-of-month month day-of-week).`);
+        add("cron", "Cron expression", `${nodeName}: the cron needs 5 fields (minute hour day-of-month month day-of-week).`);
       }
     } else {
       const interval = params.interval_minutes;
@@ -121,6 +124,7 @@ function nodeTypeMissing(node: IrNodeShape, nodeName: string): MissingField[] {
       if (!(typeof interval === "number" && Number.isInteger(interval) && interval >= 1 && interval <= 525_600)) {
         add(
           "interval_minutes",
+          "Run every (minutes)",
           `${nodeName}: set how often it runs (a whole number of minutes, 1 to 525600).`,
         );
       }
@@ -159,25 +163,26 @@ export async function collectMissingRequired(
           nodeId: node.id,
           nodeName,
           field: "node_type",
+          label: "not in the catalog",
           message: `${nodeName}: unrecognized type “${type}” — not in the catalog; it can’t run (likely removed or renamed).`,
         });
       }
       continue;
     }
     for (const key of requiredKeys(entry.parameters ?? {})) {
-      if (owned.has(key)) continue;
-      if (isEmpty(params[key])) missing.push({ nodeId: node.id, nodeName, field: key });
+      if (owned.has(key) || !isEmpty(params[key])) continue;
+      missing.push({ nodeId: node.id, nodeName, field: key, label: entry.parameters?.[key]?.label ?? humanizeKey(key) });
     }
   }
   return missing;
 }
 
-/** Live required-field validation for the current document; recomputes on shape/param changes, not drags. */
+/** Live required-field validation for the current document; recomputes on shape/param/name changes, not drags. */
 export function useMissingRequired(ir: Record<string, unknown> | null): MissingField[] {
   const [missing, setMissing] = useState<MissingField[]>([]);
   // Signature over only what validation reads, so a position move can't re-run the walk.
   const signature = useMemo(
-    () => JSON.stringify(irNodes(ir).map((n) => [n.id, n.node_type, n.parameters])),
+    () => JSON.stringify(irNodes(ir).map((n) => [n.id, n.name, n.node_type, n.parameters])),
     [ir],
   );
   useEffect(() => {

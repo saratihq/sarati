@@ -11,7 +11,8 @@ import ComposerBar from "@/components/ComposerBar";
 import ComposerPanelHeader from "@/components/ComposerPanelHeader";
 import ComposerOpener from "@/components/ComposerOpener";
 import InlineRename from "@/components/InlineRename";
-import PreviewPanel from "@/components/PreviewPanel";
+import MissingFields from "@/components/MissingFields";
+import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
@@ -124,6 +125,7 @@ function ComposeNewWorkflow() {
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
   const missing = useMissingRequired(workflowJson);
+  const canvas = useRef<CanvasHandle>(null);
   // Once the agent's save created the workflow, Save MUST disarm — clicking again would duplicate it.
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;
 
@@ -209,7 +211,7 @@ function ComposeNewWorkflow() {
   return (
     <div className="h-screen flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
       <header
-        className="shrink-0 h-14 flex items-center gap-3 px-6"
+        className="shrink-0 min-h-14 flex flex-wrap items-center gap-x-3 gap-y-2 px-6 py-2"
         style={{ borderBottom: "1px solid var(--orchestr-line)" }}
       >
         <Button
@@ -222,7 +224,7 @@ function ComposeNewWorkflow() {
           <ArrowLeft size={15} />
         </Button>
         <div className="w-px h-5 shrink-0" style={{ background: "var(--orchestr-line)" }} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-[200px]">
           <div className="flex items-center gap-2 min-w-0">
             {/* Local-only until the first Save creates the workflow row; a rename while that is under way would reach neither. */}
             <InlineRename
@@ -236,13 +238,13 @@ function ComposeNewWorkflow() {
               }}
             />
           </div>
-          <p className="text-[11px] m-0 leading-tight" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {fromTemplate
               ? "From a template · Save keeps it as a draft until you publish it"
               : "New workflow · Save creates the first version on Sarati"}
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
           {error && (
             <span className="text-[12px] truncate max-w-[360px]" style={{ color: "var(--orchestr-danger)" }}>
               {error}
@@ -254,9 +256,7 @@ function ComposeNewWorkflow() {
             </span>
           )}
           {hasSteps && missing.length > 0 && !error && (
-            <span className="text-[11px]" style={{ color: "var(--orchestr-warning)" }}>
-              {missing.length} required field{missing.length !== 1 ? "s" : ""} missing
-            </span>
+            <MissingFields missing={missing} onOpen={(nodeId) => canvas.current?.openStep(nodeId)} />
           )}
           <Button size="sm" onClick={() => void handleCreate()} disabled={!canCreate}>
             <Rocket size={13} />
@@ -291,7 +291,7 @@ function ComposeNewWorkflow() {
         </aside>
         {composerHere && <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />}
         <main ref={canvasArea} className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
-          {seeded && <PreviewPanel scratch bare />}
+          {seeded && <PreviewPanel ref={canvas} scratch bare />}
           {!seeded && templateSlug && template.state === "loading" && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">
               <SaratiLoader size={44} />

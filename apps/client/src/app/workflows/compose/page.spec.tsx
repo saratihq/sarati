@@ -1,10 +1,12 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Ref } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
+import type { CanvasHandle } from "@/components/PreviewPanel";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
 import { useComposer } from "@/store/useComposer";
@@ -23,7 +25,15 @@ vi.mock("@/api/templates", async (importOriginal) => ({
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
 vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: true }) }));
 vi.mock("@/components/ComposerBar", () => ({ default: () => null }));
-vi.mock("@/components/PreviewPanel", () => ({ default: () => null }));
+const openStep = vi.hoisted(() => vi.fn());
+vi.mock("@/components/PreviewPanel", async () => {
+  const { useImperativeHandle } = await import("react");
+  function PreviewPanel({ ref }: { ref?: Ref<CanvasHandle> }) {
+    useImperativeHandle(ref, () => ({ openStep }), []);
+    return null;
+  }
+  return { default: PreviewPanel };
+});
 vi.mock("@/api/agent", async (importOriginal) => ({
   ...(await importOriginal<typeof agent>()),
   composerAttach: vi.fn(),
@@ -311,7 +321,8 @@ describe("the composer's offer to save, on the compose page", () => {
     render(<ComposeNewWorkflowPage />);
     await waitFor(() => expect(ids()).toEqual(["trigger"]));
     act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, sendReport("")])));
-    expect(await screen.findByText("1 required field missing")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("button", { name: "Fill in to save: Email me the report: Subject" }));
+    expect(openStep.mock.calls).toEqual([[sendReport("").id]]);
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
 
     await act(() => useComposer.getState().acceptOffer("live"));

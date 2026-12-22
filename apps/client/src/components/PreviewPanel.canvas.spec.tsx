@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import PreviewPanel from "@/components/PreviewPanel";
+import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -61,9 +61,10 @@ async function openEditor(wires: [from: string, to: string][] = []): Promise<voi
     const doc = { ...useWorkflow.getState().workflowJson, edges };
     useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc), lastGeneratedJson: structuredClone(doc) });
   }
-  render(<PreviewPanel bare />);
+  render(<PreviewPanel ref={canvas} bare />);
   await waitFor(() => expect(step("shape").style.visibility).not.toBe("hidden"));
 }
+const canvas: { current: CanvasHandle | null } = { current: null };
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", Sized);
@@ -594,5 +595,31 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
     act(() => (document.activeElement as HTMLElement).blur());
     await userEvent.keyboard("{Delete}");
     expect(ids()).toEqual(canvas ? ["fetch", "file"] : ALL);
+  });
+});
+
+describe("the page around the canvas opening a step", () => {
+  const title = () => screen.getByRole("textbox", { name: "Step title" });
+
+  it("selects it and puts focus in its settings, and Escape hands focus to the step", async () => {
+    await openEditor();
+    fireEvent.click(step("fetch"));
+    act(() => canvas.current!.openStep("file"));
+
+    await waitFor(() => expect(selected()).toEqual(["file"]));
+    expect(title()).toHaveValue("file");
+    expect(settings()).toContainElement(document.activeElement as HTMLElement);
+
+    await userEvent.keyboard("{Escape}");
+    expect(settings()).not.toBeInTheDocument();
+    await waitFor(() => expect(step("file")).toHaveFocus());
+  });
+
+  it("puts focus back in the settings of a step already open", async () => {
+    await openEditor();
+    act(() => canvas.current!.openStep("file"));
+    act(() => (document.activeElement as HTMLElement).blur());
+    act(() => canvas.current!.openStep("file"));
+    expect(settings()).toContainElement(document.activeElement as HTMLElement);
   });
 });

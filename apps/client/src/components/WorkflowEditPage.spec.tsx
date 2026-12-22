@@ -1,7 +1,9 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { Ref } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import type { CanvasHandle } from "@/components/PreviewPanel";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { toast } from "@/lib/toast";
@@ -21,9 +23,15 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
 vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: false }) }));
 // The canvas itself needs a layout engine jsdom lacks; the banner is the part that reads the document.
+const openStep = vi.hoisted(() => vi.fn());
 vi.mock("./PreviewPanel", async () => {
+  const { useImperativeHandle } = await import("react");
   const { default: ConnectCaptureBanner } = await import("./ConnectCaptureBanner");
-  return { default: () => <ConnectCaptureBanner /> };
+  function PreviewPanel({ ref }: { ref?: Ref<CanvasHandle> }) {
+    useImperativeHandle(ref, () => ({ openStep }), []);
+    return <ConnectCaptureBanner />;
+  }
+  return { default: PreviewPanel };
 });
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -613,6 +621,22 @@ describe("WorkflowEditPage from an older version", () => {
 
     await waitFor(() => expect(recipient()).toBe("first@example.test"));
     expect(api.listVersions).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("WorkflowEditPage with a required field emptied", () => {
+  it("names the field and its step beside a held Save, and opens that step on a click", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "" } }));
+
+    const line = await screen.findByRole("button", { name: "Fill in to save: Email the report: To" });
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(line);
+    expect(openStep.mock.calls).toEqual([["send_report"]]);
+
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "a@example.test" } }));
+    await waitFor(() => expect(line).not.toBeInTheDocument());
   });
 });
 

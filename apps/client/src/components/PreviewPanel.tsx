@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Undo2, Redo2 } from "lucide-react";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
@@ -66,15 +66,23 @@ function escapeIsForSurface(
   );
 }
 
+/** What the page around the canvas can ask of it. */
+export interface CanvasHandle {
+  /** Selects the step and opens its settings, with focus in them. */
+  openStep: (nodeId: string) => void;
+}
+
 /** The Review workspace — a real editor: drag, wire ports, add steps, configure in the inspector. */
 // `scratch` (build page) speaks building rather than editing; `bare` (compose)
 // drops the AI chrome but keeps the manual editing tools.
 export default function PreviewPanel({
   scratch = false,
   bare = false,
+  ref,
 }: {
   scratch?: boolean;
   bare?: boolean;
+  ref?: Ref<CanvasHandle>;
 }) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowIr = useWorkflow((s) => s.workflowIr);
@@ -146,6 +154,16 @@ export default function PreviewPanel({
   const handleNodeKeyOpen = useCallback((id: string) => {
     setSlot({ kind: "inspector", nodeId: id, byKey: true });
   }, []);
+  useImperativeHandle(
+    ref,
+    () => ({
+      openStep: (id) => {
+        selectOnCanvas([id]);
+        handleNodeKeyOpen(id);
+      },
+    }),
+    [selectOnCanvas, handleNodeKeyOpen],
+  );
   const closeSlot = useCallback(() => setSlot(null), []);
   // Focus the panel held, or React Flow blurred for the same Escape, goes back to the step; anywhere else it stays.
   const closeInspector = useCallback((nodeId: string) => {

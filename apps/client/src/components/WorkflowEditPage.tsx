@@ -22,7 +22,8 @@ import { SaratiLoader } from "./SaratiLogo";
 import ComposerBar from "./ComposerBar";
 import ComposerPanelHeader from "./ComposerPanelHeader";
 import ComposerOpener from "./ComposerOpener";
-import PreviewPanel from "./PreviewPanel";
+import MissingFields from "./MissingFields";
+import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
 import SetupChecklist from "./SetupChecklist";
 
 /** Standalone editor for a live workflow — loads a branch head, saves a new version, autosaves to a per-user draft. */
@@ -154,6 +155,7 @@ export default function WorkflowEditPage() {
   // Deploy gate: the same per-node required-field walk the compose page's
   // Create gate uses, so an incomplete node is caught here, not at run time.
   const missing = useMissingRequired(workflowJson);
+  const canvas = useRef<CanvasHandle>(null);
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
@@ -232,7 +234,7 @@ export default function WorkflowEditPage() {
       style={{ background: "var(--orchestr-surface)" }}
     >
       <header
-        className="shrink-0 h-14 flex items-center gap-3 px-6"
+        className="shrink-0 min-h-14 flex flex-wrap items-center gap-x-3 gap-y-2 px-6 py-2"
         style={{ borderBottom: "1px solid var(--orchestr-line)" }}
       >
         <Button
@@ -245,7 +247,7 @@ export default function WorkflowEditPage() {
           <ArrowLeft size={15} />
         </Button>
         <div className="w-px h-5 shrink-0" style={{ background: "var(--orchestr-line)" }} />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1 basis-[200px]">
           <div className="flex items-center gap-2 min-w-0">
             <InlineRename
               workflowId={id}
@@ -280,7 +282,7 @@ export default function WorkflowEditPage() {
               : "Editing the live workflow · saves commit a new version on Sarati"}
           </p>
         </div>
-        <div className="ml-auto flex items-center gap-2.5">
+        <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
           {dirty && (
             <span className="text-[11px] flex items-center gap-1.5 shrink-0" style={{ color: "var(--orchestr-warning)" }}>
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: "var(--orchestr-warning)" }} />
@@ -298,7 +300,7 @@ export default function WorkflowEditPage() {
               onChange={(e) => setCommitMessage(e.target.value)}
               placeholder="What changed? (optional)"
               aria-label="Version comment"
-              className="h-8 w-[220px] px-2.5 rounded-lg text-[12px] outline-none"
+              className="h-8 min-w-0 flex-1 basis-[150px] sm:flex-none sm:w-[220px] px-2.5 rounded-lg text-[12px] outline-none"
               style={{
                 background: "var(--orchestr-surface-card)",
                 border: "1px solid var(--orchestr-line)",
@@ -307,9 +309,7 @@ export default function WorkflowEditPage() {
             />
           )}
           {dirty && missing.length > 0 && !branchProtected && (
-            <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-warning)" }}>
-              {missing.length} required field{missing.length !== 1 ? "s" : ""} missing
-            </span>
+            <MissingFields missing={missing} onOpen={(nodeId) => canvas.current?.openStep(nodeId)} />
           )}
           <Button
             size="sm"
@@ -374,7 +374,7 @@ export default function WorkflowEditPage() {
           </aside>
           <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />
           <main className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
-            <PreviewPanel bare />
+            <PreviewPanel ref={canvas} bare />
           </main>
         </div>
       ) : (
@@ -399,7 +399,7 @@ export default function WorkflowEditPage() {
           )}
           {state === "ready" && workflowJson && (
             <div className="flex-1 min-h-0">
-              <PreviewPanel />
+              <PreviewPanel ref={canvas} />
             </div>
           )}
         </main>
