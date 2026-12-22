@@ -2,6 +2,8 @@
 // keeps its own, so no tab writes over or drops another's; keyed per user so two accounts never cross-read.
 // localStorage-backed, so deliberately single-device.
 
+import type { WorkflowVersionSummary } from "@/api/client";
+
 /** What unsaved edits were made on: the version a save of them is checked against, and the document they changed. */
 export interface DraftBase {
   versionId: string;
@@ -34,7 +36,7 @@ export function draftKeyOf(userId: string, workflowId: string | null, editor: st
 }
 
 // A draft an earlier release kept has no editor in its key: that release had one slot per workflow.
-const isDraftOf = (rest: string, workflowId: string) => rest.replace(/^~[^:]*:/, "") === workflowId;
+const slotIn = (rest: string) => rest.replace(/^~[^:]*:/, "");
 
 /** SSR-safe: nothing to read/write without a real user + a `window`. */
 function storage(userId: string | null | undefined): Storage | null {
@@ -47,21 +49,15 @@ function storage(userId: string | null | undefined): Storage | null {
   }
 }
 
-let refused = false;
-
-/** The browser would not take the last draft it was given, so nobody may be told that one is kept. */
-export const draftRefused = (): boolean => refused;
-
 /** Stores the draft under `key`; false when the browser would not take it: storage full, or blocked. */
 export function saveDraft(userId: string | null | undefined, key: string, draft: WorkflowDraft): boolean {
   try {
     const store = storage(userId);
     store?.setItem(key, JSON.stringify(draft));
-    refused = store === null;
+    return store !== null;
   } catch {
-    refused = true;
+    return false;
   }
-  return !refused;
 }
 
 // localStorage can hold hand-edited or stale-schema data — a malformed draft reads as "no draft".
@@ -82,16 +78,42 @@ function parseDraft(key: string, raw: string | null): StoredDraft | null {
   }
 }
 
+function draftKeys(store: Storage, userId: string, isWanted: (slot: string) => boolean): string[] {
+  const prefix = accountPrefix(userId);
+  return Array.from({ length: store.length }, (_, i) => store.key(i) ?? "").filter(
+    (key) => key.startsWith(prefix) && isWanted(slotIn(key.slice(prefix.length))),
+  );
+}
+
 /** Every draft this account keeps of the workflow in this browser, newest first. */
 export function loadDrafts(userId: string | null | undefined, workflowId: string | null): StoredDraft[] {
   const store = storage(userId);
   if (!store) return [];
-  const prefix = accountPrefix(userId!);
-  return Array.from({ length: store.length }, (_, i) => store.key(i) ?? "")
-    .filter((key) => key.startsWith(prefix) && isDraftOf(key.slice(prefix.length), workflowId ?? "scratch"))
+  return draftKeys(store, userId!, (slot) => slot === (workflowId ?? "scratch"))
     .map((key) => parseDraft(key, store.getItem(key)))
     .filter((draft) => draft !== null)
     .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+/** Forgets every draft this account keeps of a workflow it can't open again: its branches' and older versions' too. */
+export function dropDraftsOf(userId: string | null | undefined, workflowId: string): void {
+  const store = storage(userId);
+  if (!store) return;
+  const isOfIt = (slot: string) => slot === workflowId || slot.startsWith(`${workflowId}@`) || slot.startsWith(`${workflowId}#`);
+  for (const key of draftKeys(store, userId!, isOfIt)) dropDraft(userId, key);
+}
+
+/** The draft with what it was edited from. One without it is from an earlier release, which opened the highest version number: so, the highest there was when it was kept. */
+export function withBase(draft: StoredDraft, versions: WorkflowVersionSummary[], openedFrom?: Record<string, unknown>): StoredDraft {
+  const madeAt = (v: WorkflowVersionSummary) => Date.parse(v.created_at ?? "");
+  const dated = versions.filter((v) => !Number.isNaN(madeAt(v)));
+  if (draft.base || dated.length === 0) return draft;
+  const by = dated.filter((v) => madeAt(v) <= Date.parse(draft.savedAt));
+  const base =
+    by.length > 0
+      ? by.reduce((a, b) => (b.version_number > a.version_number ? b : a))
+      : dated.reduce((a, b) => (madeAt(b) < madeAt(a) ? b : a));
+  return { ...draft, base: { versionId: base.id, ir: openedFrom ?? base.workflow_json } };
 }
 
 export function dropDraft(userId: string | null | undefined, key: string): void {

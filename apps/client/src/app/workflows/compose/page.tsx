@@ -67,6 +67,7 @@ function ComposeNewWorkflow() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const createdId = useWorkflow((s) => s.workflowId);
   const deploy = useWorkflow((s) => s.deploy);
+  const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
   const error = useWorkflow((s) => s.error);
   const streaming = useComposer((s) => s.streaming);
@@ -108,9 +109,9 @@ function ComposeNewWorkflow() {
 
   // The composer names the plan it just described, so a save never files it as "Untitled workflow".
   useEffect(() => {
-    if (!suggestedName || renamedByHand.current) return;
-    setName(suggestedName);
-  }, [suggestedName]);
+    if (!suggestedName || renamedByHand.current || createdId) return;
+    setName(suggestedName.trim());
+  }, [suggestedName, createdId]);
 
   // Every op_applied replaces the canvas document with the agent's, which carries the seeded name —
   // so the chosen name is re-asserted onto it rather than set once.
@@ -138,10 +139,11 @@ function ComposeNewWorkflow() {
 
   // A stored draft is never written over before the person answers "Resume your draft?"; an untouched template is not a draft.
   const edited = templateIr ? irContentKey(workflowJson) !== irContentKey(templateIr) : hasSteps;
-  const keepsDraft = edited && resumeDraft === null && !createdId;
+  // Once the workflow exists, what was edited since it was sent is a draft of that workflow.
+  const keepsDraft = (createdId ? dirty : edited) && resumeDraft === null;
   const draft = useDraftAutosave({
     userId,
-    workflowId: null,
+    workflowId: createdId,
     ir: workflowJson,
     name,
     enabled: keepsDraft,
@@ -173,10 +175,9 @@ function ComposeNewWorkflow() {
   const manualNav = useRef(false);
   useEffect(() => {
     if (createdId && !streaming && !manualNav.current) {
-      draft.drop(); // the version now exists — consume the draft
       router.replace(editorUrl(createdId, useWorkflow.getState().templateSlug));
     }
-  }, [createdId, streaming, router, draft]);
+  }, [createdId, streaming, router]);
 
   const handleBack = () => {
     if (keepsDraft && draft.flush()) toast.success("Draft saved");
@@ -194,16 +195,10 @@ function ComposeNewWorkflow() {
     }
     manualNav.current = true;
     setWorkflowDocName(name.trim() || docName || UNTITLED_WORKFLOW);
-    const sent = useWorkflow.getState().workflowJson;
-    const outcome = await deploy();
-    if (outcome.left) {
-      // The draft that leaving kept is this workflow now, unless it was edited since.
-      if (outcome.created) draft.drop(sent);
-      return;
-    }
+    const { left } = await deploy();
+    if (left) return;
     const created = useWorkflow.getState().workflowId;
     if (created) {
-      draft.drop(); // the version now exists — consume the draft
       adoptSessionForWorkflow(created); // the conversation follows the workflow
       router.replace(editorUrl(created, useWorkflow.getState().templateSlug));
     } else {
@@ -229,8 +224,10 @@ function ComposeNewWorkflow() {
         <div className="w-px h-5 shrink-0" style={{ background: "var(--orchestr-line)" }} />
         <div className="min-w-0">
           <div className="flex items-center gap-2 min-w-0">
-            {/* Local-only until the first Save creates the workflow row. */}
+            {/* Local-only until the first Save creates the workflow row; a rename while that is under way would reach neither. */}
             <InlineRename
+              workflowId={createdId ?? undefined}
+              canRename={!isLoading}
               name={name || docName || UNTITLED_WORKFLOW}
               onRenamed={(next) => {
                 renamedByHand.current = true;

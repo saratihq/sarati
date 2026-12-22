@@ -178,7 +178,7 @@ async function openEditor(
     workflow_id: "wf-1",
     versions: [{ id: "v1", version_number: 1, workflow_json: head }],
   } as Awaited<ReturnType<typeof api.listVersions>>);
-  expect(await useWorkflow.getState().loadForEdit("wf-1", branch)).toBe(true);
+  expect(await useWorkflow.getState().loadForEdit("wf-1", branch)).toMatchObject({ kind: "open" });
   const lastSeq = log.at(-1)?.seq ?? 0;
   composerAttach.mockImplementationOnce(async function* () {
     yield { event: "session", data: { session_id: "s-1" }, seq: lastSeq } as agent.SequencedComposerEvent;
@@ -400,7 +400,7 @@ describe("a new workflow after a branch editor", () => {
       workflow_id: "wf-1",
       versions: [{ id: "v1", version_number: 1, workflow_json: withDigest }],
     } as Awaited<ReturnType<typeof api.listVersions>>);
-    expect(await useWorkflow.getState().loadForEdit("wf-1", "lane")).toBe(true);
+    expect(await useWorkflow.getState().loadForEdit("wf-1", "lane")).toMatchObject({ kind: "open" });
 
     useWorkflow.getState().reset();
     useWorkflow.getState().startScratch();

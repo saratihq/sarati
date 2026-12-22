@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import * as drafts from "@/lib/drafts";
+import * as autosave from "@/lib/useDraftAutosave";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import * as localSession from "@/lib/localSession";
 import { LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useWorkflow } from "@/store/useWorkflow";
@@ -35,6 +37,13 @@ const moved = new api.ApiError("moved", 409, "branch_moved", {
   current_head_version_number: 9,
   base_version_id: "a-1",
 });
+
+/** The draft of the editor on screen, and what became of it. */
+const itsDraft = (fate: autosave.DraftFate) => {
+  const own = { flush: vi.fn(), adopt: vi.fn(), drop: vi.fn(), fate: () => fate };
+  vi.spyOn(autosave, "draftOnScreen").mockReturnValueOnce(own);
+  return own;
+};
 
 /** A save of "Orders" the service has not answered yet, sent from the editor that is open. */
 function heldSave() {
@@ -76,7 +85,7 @@ describe("a save answered after its editor was left", () => {
     const before = store();
     save.goesThrough();
 
-    expect(await save.saved).toEqual({ kind: "left", stored: true });
+    expect(await save.saved).toEqual({ kind: "left" });
     expect(store()).toBe(before);
     expect(store()).toMatchObject({ workflowId: "b", baseVersionId: "b-3", dirty: true, editFromVersion: 2 });
     expect(vi.mocked(toast.success).mock.calls).toEqual([['v2 of "Orders" saved on Sarati', expect.any(String)]]);
@@ -116,27 +125,42 @@ describe("a save answered after its editor was left", () => {
     ["fails", new Error("The service is unreachable."), "The service is unreachable."],
     ["finds a newer version", moved, "Someone saved a newer version while you were editing."],
   ])("says which workflow it did not save when it %s, on no other's canvas", async (_, refusal, why) => {
+    const own = itsDraft("kept");
     const save = heldSave();
     store().reset();
     await open("b");
     const before = store();
     save.fails(refusal);
 
-    expect(await save.saved).toEqual({ kind: "left", stored: false });
+    expect(await save.saved).toEqual({ kind: "left" });
     expect(store()).toBe(before);
     expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', `${why} Your edits are kept as a draft.`]]);
+    expect(own.drop).not.toHaveBeenCalled();
   });
 
-  it("promises no draft the browser would not keep", async () => {
-    vi.spyOn(drafts, "draftRefused").mockReturnValue(true);
+  it.each([
+    ["the browser refused", "refused", " This browser couldn't keep a draft of your edits."],
+    ["you dropped since", "none", ""],
+  ] as const)("promises no draft that %s", async (_, fate, said) => {
+    itsDraft(fate);
     const save = heldSave();
     store().reset();
     save.fails(new Error("The service is unreachable."));
     await save.saved;
 
-    expect(vi.mocked(toast.error).mock.calls).toEqual([
-      ['Couldn\'t save "Orders"', "The service is unreachable. This browser couldn't keep a draft of your edits."],
-    ]);
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', `The service is unreachable.${said}`]]);
+  });
+
+  it.each([false, true])("drops the draft that leaving kept of what it saved, whoever asked for it (nothing new: %s)", async (nothingNew) => {
+    const own = itsDraft("kept");
+    const answer = Promise.withResolvers<api.WorkflowVersionSummary>();
+    vi.mocked(api.commitVersion).mockReturnValueOnce(answer.promise);
+    const saved = store().saveDeployedEdits();
+    store().reset();
+    answer.resolve({ id: "a-2", version_number: 2, workflow_json: docOf("Orders", "Fetch orders"), no_changes: nothingNew });
+    await saved;
+
+    expect(own.drop.mock.calls).toEqual([[docOf("Orders", "Fetch orders")]]);
   });
 
   it("puts no rebased document on another workflow's canvas", async () => {
@@ -152,7 +176,7 @@ describe("a save answered after its editor was left", () => {
     const before = store();
     merge.resolve({ merged: docOf("Orders", "Merged"), conflicts: [] });
 
-    expect(await rebased).toEqual({ kind: "left", stored: false });
+    expect(await rebased).toEqual({ kind: "left" });
     expect(store()).toBe(before);
     expect(api.commitVersion).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', expect.any(String)]]);
@@ -167,8 +191,9 @@ describe("a session that ends during a save", () => {
 
   it.each([
     ["in the editor", () => undefined, { kind: "failed", message: "This session has ended" }],
-    ["somewhere else by then", () => store().reset(), { kind: "left", stored: false }],
+    ["somewhere else by then", () => store().reset(), { kind: "left" }],
   ])("is told where it takes the person, %s", async (_, meanwhile, outcome) => {
+    itsDraft("kept");
     const save = heldSave();
     meanwhile();
     save.fails(signedOut);
@@ -178,18 +203,22 @@ describe("a session that ends during a save", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
-  it("promises no draft the browser would not keep", async () => {
-    vi.spyOn(drafts, "draftRefused").mockReturnValue(true);
+  it.each([
+    ["the browser refused", "refused", ", and this browser couldn't keep a draft of them."],
+    ["is not there", "none", "."],
+  ] as const)("promises no draft that %s", async (_, fate, said) => {
+    itsDraft(fate);
     const save = heldSave();
     save.fails(signedOut);
     await save.saved;
 
-    expect(told()).toEqual([["Your edits weren't saved", expect.stringContaining("couldn't keep a draft of them")]]);
+    expect(told()).toEqual([["Your edits weren't saved", `You were signed out before the save went through${said}`]]);
   });
 
   it("is told for a workflow being created too", async () => {
+    itsDraft("kept");
     vi.mocked(api.deployWorkflow).mockRejectedValueOnce(signedOut);
-    expect(await store().deploy()).toEqual({ created: false, left: false });
+    expect(await store().deploy()).toEqual({ left: false });
     expect(told()).toEqual(lost);
   });
 
@@ -227,6 +256,7 @@ describe("a workflow created after its page was left", () => {
   ])("does not touch the editor open by then when it %s created", async (_, works) => {
     store().reset();
     useWorkflow.setState({ workflowJson: docOf("Fresh") });
+    const own = itsDraft("kept");
     const answer = Promise.withResolvers<api.DeployResult>();
     vi.mocked(api.deployWorkflow).mockReturnValueOnce(answer.promise);
     const created = store().deploy();
@@ -235,9 +265,34 @@ describe("a workflow created after its page was left", () => {
     if (works) answer.resolve({ workflow_id: "new", workflow_url: "", name: "Fresh", version_number: 1, activated: true });
     else answer.reject(new Error("The service is unreachable."));
 
-    expect(await created).toEqual({ created: works, left: true });
+    expect(await created).toEqual({ left: true });
     expect(store()).toMatchObject({ workflowId: "b", workflowName: "Copy", isLoading: false, step: "preview", stripReady: true, error: null });
+    expect(own.drop.mock.calls).toEqual(works ? [[docOf("Fresh")]] : []);
     if (!works) expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Fresh"', "The service is unreachable. Your edits are kept as a draft."]]);
+  });
+});
+
+describe("a workflow that doesn't open", () => {
+  it.each([
+    ["the service has no such workflow for you", new api.ApiError("Workflow a not found", 404), true],
+    ["nothing answers for the service", new api.ApiError("Application not found", 404), false],
+    ["your session ended", new api.ApiError("This session has ended", 401, "session_ended"), false],
+    ["the service failed", new api.ApiError("Internal server error", 500), false],
+    ["there is no connection", new Error("Can't reach the Sarati server."), false],
+  ])("is gone only when that is the service's answer: %s", async (_, refusal, gone) => {
+    vi.mocked(api.getWorkflow).mockRejectedValueOnce(refusal);
+    expect(await open("a")).toEqual({ kind: "failed", gone });
+  });
+});
+
+describe("a workflow deleted from here", () => {
+  it("takes its drafts with it, and no other's", () => {
+    vi.spyOn(localSession, "localSessionUserId").mockReturnValue("user_1");
+    const keep = (id: string) => saveDraft("user_1", draftKeyOf("user_1", id, "x"), { ir: docOf(id), name: id, savedAt: "2026-10-01T09:00:00.000Z" });
+    for (const id of ["a", "a@lane", "b"]) keep(id);
+    store().forgetWorkflow("a");
+
+    expect(["a", "a@lane", "b"].map((id) => loadDrafts("user_1", id).length)).toEqual([0, 0, 1]);
   });
 });
 
@@ -251,7 +306,7 @@ describe("a workflow that opens slowly", () => {
     await open("b");
     slow.resolve({ name: "Orders" } as api.WorkflowDetailResponse);
 
-    expect(await opened).toBe(false);
+    expect(await opened).toEqual({ kind: "failed", gone: false });
     expect(store()).toMatchObject({ workflowId: "b", workflowName: "Copy" });
   });
 });

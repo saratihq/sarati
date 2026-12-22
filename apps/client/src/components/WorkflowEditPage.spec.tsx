@@ -366,13 +366,83 @@ describe("WorkflowEditPage with another tab on the same workflow", () => {
 });
 
 describe("WorkflowEditPage that can't open its workflow", () => {
-  it("keeps the draft: signed out and offline look the same as gone", async () => {
-    saveDraft("user-1", draftKeyOf("user-1", "wf-1", "left"), unsaved);
-    vi.mocked(api.getWorkflow).mockRejectedValue(new api.ApiError("This session has ended", 401, "session_ended"));
+  it.each([
+    ["keeps its drafts while signed out", new api.ApiError("This session has ended", 401, "session_ended"), 1],
+    ["drops its drafts once it is gone, or no longer yours to read: nobody could open them", new api.ApiError("Workflow wf-1 not found", 404), 0],
+  ])("%s", async (_, refusal, left) => {
+    const slots = ["wf-1", "wf-1@lane", "wf-1#v1"];
+    for (const slot of slots) saveDraft("user-1", draftKeyOf("user-1", slot, "left"), unsaved);
+    saveDraft("user-1", draftKeyOf("user-1", "wf-2", "left"), unsaved);
+    vi.mocked(api.getWorkflow).mockRejectedValue(refusal);
     render(<WorkflowEditPage />);
 
     await screen.findByText(/open this workflow for editing/);
-    expect(storedDraft()).toMatchObject(unsaved);
+    expect([...slots, "wf-2"].map((slot) => loadDrafts("user-1", slot).length)).toEqual([left, left, left, 1]);
+  });
+});
+
+describe("WorkflowEditPage once nothing is unsaved", () => {
+  const edit = (to: string) => act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to } }));
+  const openWithADraft = async () => {
+    const view = render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    edit("new@example.test");
+    await pastAutosave();
+    expect(storedDrafts()).toHaveLength(1);
+    return view;
+  };
+
+  it("keeps no draft of edits you took back", async () => {
+    const { unmount } = await openWithADraft();
+    edit("ops@example.test");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    unmount();
+    expect(storedDrafts()).toEqual([]);
+  });
+
+  it("keeps no draft of edits the composer saved", async () => {
+    const { unmount } = await openWithADraft();
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await act(async () => void (await useWorkflow.getState().saveDeployedEdits()));
+    unmount();
+    expect(storedDrafts()).toEqual([]);
+  });
+});
+
+describe("WorkflowEditPage with a draft an earlier release kept", () => {
+  const older = docOf("older@example.test");
+  const versionsMadeOn = (first: string, second: string) =>
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v2", version_number: 2, workflow_json: head, created_at: second },
+        { id: "v1", version_number: 1, workflow_json: older, created_at: first },
+      ],
+    });
+
+  it.each([
+    ["before the newest version is saved against the one it was made on, so that one is merged with", "2026-10-02T09:00:00.000Z", "v1"],
+    ["after the newest version is saved against that one", "2026-09-30T09:00:00.000Z", "v2"],
+  ])("%s", async (_, second, base) => {
+    versionsMadeOn("2026-09-29T09:00:00.000Z", second);
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as api.WorkflowVersionSummary);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+
+    expect(vi.mocked(api.commitVersion).mock.lastCall![1].base_version_id).toBe(base);
+  });
+
+  it("asks nothing about one that is just the older version, and drops it", async () => {
+    versionsMadeOn("2026-09-29T09:00:00.000Z", "2026-10-02T09:00:00.000Z");
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, ir: older }));
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    await waitFor(() => expect(storedDrafts()).toEqual([]));
+
+    expect(screen.queryByText("Resume your draft?")).toBeNull();
+    expect(recipient()).toBe("ops@example.test");
   });
 });
 
@@ -485,6 +555,7 @@ describe("WorkflowEditPage from an older version", () => {
 
     expect(recipient()).toBe("new@example.test");
     expect(api.listVersions).toHaveBeenCalledTimes(1);
+    expect(["wf-1", "wf-1#v1"].flatMap((slot) => loadDrafts("user-1", slot))).toEqual([]);
   });
 
   it("opens that older version again when asked to after the save", async () => {

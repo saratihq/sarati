@@ -1,0 +1,101 @@
+import { renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { toast } from "@/lib/toast";
+import { draftOnScreen, useDraftAutosave } from "@/lib/useDraftAutosave";
+
+vi.mock("@/lib/toast", () => ({ toast: { error: vi.fn() } }));
+
+const docOf = (title: string) => ({ nodes: [{ id: "fetch", name: title }], edges: [] });
+const edited = (title: string, workflowId: string | null = "wf_1") => ({
+  userId: "user_1",
+  workflowId,
+  ir: docOf(title),
+  name: "Orders",
+  enabled: true,
+});
+const openEditor = (props: Parameters<typeof useDraftAutosave>[0]) => renderHook(useDraftAutosave, { initialProps: props });
+const titles = (workflowId: string | null = "wf_1") => loadDrafts("user_1", workflowId).map((d) => (d.ir as ReturnType<typeof docOf>).nodes[0]!.name);
+const storageIsFull = () =>
+  vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  window.localStorage.clear();
+});
+afterEach(() => vi.useRealTimers());
+
+describe("an editor's own draft", () => {
+  it("goes with the last unsaved edit, and leaves another tab's alone", () => {
+    saveDraft("user_1", draftKeyOf("user_1", "wf_1", "other"), { ir: docOf("Theirs"), name: "Orders", savedAt: "2026-10-01T09:00:00.000Z" });
+    const { rerender, unmount } = openEditor(edited("Mine"));
+    vi.advanceTimersByTime(800);
+    expect(titles()).toEqual(["Mine", "Theirs"]);
+
+    rerender({ ...edited("Saved"), enabled: false });
+    expect(titles()).toEqual(["Theirs"]);
+    unmount();
+    expect(titles()).toEqual(["Theirs"]);
+  });
+
+  it("stays when its page goes on to another workflow and comes back, until the person is asked", () => {
+    const { rerender } = openEditor(edited("On the first"));
+    rerender({ ...edited("Clean", "wf_2"), enabled: false });
+    rerender({ ...edited("Clean"), enabled: false });
+    expect(titles()).toEqual(["On the first"]);
+  });
+
+  it("of a new workflow goes once that exists; what is edited since is the workflow's", () => {
+    const { rerender, unmount } = openEditor(edited("Sent", null));
+    vi.advanceTimersByTime(800);
+    expect(titles(null)).toEqual(["Sent"]);
+
+    rerender({ ...edited("Sent", "wf_1"), enabled: false });
+    expect([titles(null), titles()]).toEqual([[], []]);
+    rerender(edited("Edited since"));
+    unmount();
+    expect([titles(null), titles()]).toEqual([[], ["Edited since"]]);
+  });
+});
+
+describe("what became of an editor's draft", () => {
+  it("is kept: written there and then while the editor is open, and still there once it closed", () => {
+    const { unmount } = openEditor(edited("Not autosaved yet"));
+    const own = draftOnScreen()!;
+    expect(titles()).toEqual([]);
+    expect(own.fate()).toBe("kept");
+    expect(titles()).toEqual(["Not autosaved yet"]);
+    unmount();
+    expect(draftOnScreen()).toBeNull();
+    expect(own.fate()).toBe("kept");
+  });
+
+  it("is refused though an older one of it is stored, and says nothing of another editor's", () => {
+    const first = openEditor(edited("Kept", "wf_2"));
+    const kept = draftOnScreen()!;
+    first.unmount();
+    const { rerender, unmount } = openEditor(edited("Older"));
+    vi.advanceTimersByTime(800);
+    const own = draftOnScreen()!;
+    const room = storageIsFull();
+    rerender(edited("Newer"));
+    unmount();
+
+    expect([own.fate(), kept.fate()]).toEqual(["refused", "kept"]);
+    room.mockRestore();
+    openEditor(edited("Third", "wf_3")).unmount();
+    expect([own.fate(), kept.fate()]).toEqual(["refused", "kept"]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("is none once the person dropped it, and is not written back", () => {
+    const { unmount } = openEditor(edited("Mine"));
+    const own = draftOnScreen()!;
+    unmount();
+    window.localStorage.clear();
+    expect(own.fate()).toBe("none");
+    expect(titles()).toEqual([]);
+  });
+});

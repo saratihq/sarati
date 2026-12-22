@@ -12,7 +12,7 @@ import { BranchMovedDialog } from "@/components/BranchMovedDialog";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
+import { dropDraft, dropDraftsOf, loadDrafts, withBase, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
@@ -101,22 +101,27 @@ export default function WorkflowEditPage() {
     const openedVersion = opened.fromVersion;
     const draftKey = `${branch === "main" ? id : `${id}@${branch}`}${openedVersion ? `#v${openedVersion}` : ""}`;
     let active = true;
-    loadForEdit(id, branch, openedVersion).then((ok) => {
+    loadForEdit(id, branch, openedVersion).then((opening) => {
       if (!active) return;
-      if (!ok) {
-        // Any draft stays: a load also fails while signed out or offline.
+      const uid = userIdRef.current;
+      if (opening.kind === "failed") {
+        // Signed out or offline, the drafts stay: only those of a workflow nobody can open here again go.
+        if (opening.gone) dropDraftsOf(uid, id);
         setFailedId(id);
         return;
       }
       setLoadedId(id);
-      // Draft resume: a draft matching the freshly-loaded head is nothing to
-      // resume, so drop it silently. The newest other one is asked about.
-      const uid = userIdRef.current;
-      const head = irContentKey(useWorkflow.getState().workflowJson);
-      for (const kept of loadDrafts(uid, draftKey)) {
-        if (irContentKey(kept.ir) === head) dropDraft(uid, kept.key);
+      // A draft that changes nothing, on what is open or on what it was made on, is dropped silently.
+      // The newest other one is asked about.
+      const canvas = useWorkflow.getState().workflowJson!;
+      const unsaved: StoredDraft[] = [];
+      for (const stored of loadDrafts(uid, draftKey)) {
+        const kept = withBase(stored, opening.versions, openedVersion ? canvas : undefined);
+        const changes = [canvas, kept.base?.ir].every((doc) => irContentKey(doc) !== irContentKey(kept.ir));
+        if (changes) unsaved.push(kept);
+        else dropDraft(uid, kept.key);
       }
-      setResumeDraft(loadDrafts(uid, draftKey)[0] ?? null);
+      setResumeDraft(unsaved[0] ?? null);
     });
     // Clear the deployed-edit state on the way out so it can't leak into the
     // generate pipeline, which renders from the same store.
@@ -188,17 +193,12 @@ export default function WorkflowEditPage() {
       );
       return;
     }
-    const sent = useWorkflow.getState().workflowJson;
     const saved = await saveDeployedEdits(commitMessage);
-    if (saved.kind === "left") {
-      if (saved.stored) draft.drop(sent);
-      return;
-    }
+    if (saved.kind === "left") return;
     noteUnchanged(saved);
     // saveDeployedEdits clears `dirty` and toasts the minted version; the
     // editor stays on the canvas because a save is a checkpoint, not an exit.
     if (!useWorkflow.getState().dirty) {
-      draft.drop();
       setCommitMessage("");
       if (fromVersion) {
         setSavedPastFromVersion(true);
@@ -414,11 +414,9 @@ export default function WorkflowEditPage() {
         />
       )}
 
-      {/* Optimistic-concurrency guard: a 409 from either save path surfaces the same
-          rebase/discard dialog; resolving drops the now-stale autosaved draft. */}
+      {/* Optimistic-concurrency guard: a 409 from either save path surfaces the same rebase/discard dialog. */}
       <BranchMovedDialog
         onResolved={(saved) => {
-          draft.drop();
           if (saved) noteUnchanged(saved);
         }}
       />

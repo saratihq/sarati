@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { draftKeyOf, dropDraft, loadDrafts, saveDraft } from "@/lib/drafts";
+import type { WorkflowVersionSummary } from "@/api/client";
+import { draftKeyOf, dropDraft, dropDraftsOf, loadDrafts, saveDraft, withBase } from "@/lib/drafts";
 import type { WorkflowDraft } from "@/lib/drafts";
 
 const draft = (name = "My flow"): WorkflowDraft => ({
@@ -50,6 +51,65 @@ describe("drafts: one per open editor", () => {
   it("never lets one account read another's draft on a shared browser", () => {
     keep("user_1", "wf_1", "a", draft("Mine"));
     expect(names("user_2", "wf_1")).toEqual([]);
+  });
+});
+
+describe("dropDraftsOf", () => {
+  it("forgets every draft of the workflow, whichever editor, branch, version or release kept it, and nothing else", () => {
+    const others = ["wf_10", "wf_2", null];
+    for (const id of ["wf_1", "wf_1@lane", "wf_1#v2", "wf_1@lane#v2", ...others]) keep("user_1", id, "a", draft(String(id)));
+    keep("user_1", "wf_1", "b");
+    keep("user_2", "wf_1", "a");
+    window.localStorage.setItem("orchestr:draft:user_1:wf_1@old", JSON.stringify(draft("Earlier")));
+    window.localStorage.setItem("theme", "dark");
+    dropDraftsOf("user_1", "wf_1");
+
+    const left = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)).sort();
+    expect(left).toEqual([
+      "orchestr:draft:user_1:~a:scratch",
+      "orchestr:draft:user_1:~a:wf_10",
+      "orchestr:draft:user_1:~a:wf_2",
+      "orchestr:draft:user_2:~a:wf_1",
+      "theme",
+    ]);
+  });
+});
+
+describe("withBase: a draft an earlier release kept", () => {
+  const version = (id: string, n: number, time: string, isFork = false): WorkflowVersionSummary => ({
+    id,
+    version_number: n,
+    workflow_json: { doc: id },
+    created_at: `2026-03-10T${time}:00.000Z`,
+    is_fork_point: isFork,
+  });
+  const [v1, v2, v3] = [version("v1", 1, "10:00"), version("v2", 2, "11:00"), version("v3", 3, "13:00")];
+  const kept = { ...draft(), key: "k" };
+  const baseOf = (versions: WorkflowVersionSummary[], from = kept) => withBase(from, versions).base?.versionId;
+
+  it("was made on the newest version there was by then, so one saved since is merged with", () => {
+    expect(withBase(kept, [v3, v2, v1])).toEqual({ ...kept, base: { versionId: "v2", ir: { doc: "v2" } } });
+  });
+
+  it("on a branch, was made on the version the branch was cut from while that had the higher number", () => {
+    const fork = version("main-4", 4, "09:00", true);
+    expect(baseOf([v1, fork])).toBe("main-4");
+    expect(baseOf([version("own-4", 4, "10:00"), fork])).toBe("own-4");
+    expect(baseOf([version("own-5", 5, "10:00"), v1, fork])).toBe("own-5");
+  });
+
+  it("was made on the first version when this device's clock says it is older than all of them", () => {
+    expect(baseOf([v3, v2, v1], { ...kept, savedAt: "2026-03-10T09:00:00.000Z" })).toBe("v1");
+  });
+
+  it("continued from an older version, changed that version's document", () => {
+    expect(withBase(kept, [v3, v2, v1], { doc: "opened" }).base).toEqual({ versionId: "v2", ir: { doc: "opened" } });
+  });
+
+  it("is left as it is when nothing says how old the versions are, and so is one that has a base", () => {
+    expect(withBase(kept, [{ ...v1, created_at: null }])).toEqual(kept);
+    const based = { ...kept, base: { versionId: "v0", ir: {} } };
+    expect(withBase(based, [v3, v2, v1])).toEqual(based);
   });
 });
 

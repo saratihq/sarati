@@ -77,7 +77,7 @@ describe("BranchMovedDialog", () => {
     act(() => useWorkflow.setState({ branchMoved: MOVED }));
     await userEvent.click(screen.getByRole("button", { name: "Rebase onto latest" }));
     act(() => useWorkflow.getState().reset());
-    await act(async () => rebasing.resolve({ kind: "left", stored: false }));
+    await act(async () => rebasing.resolve({ kind: "left" }));
 
     expect(onResolved).not.toHaveBeenCalled();
   });

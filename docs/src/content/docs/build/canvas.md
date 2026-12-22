@@ -77,7 +77,13 @@ See [Save, version, publish](/version-control/save-version-publish/).
 
 They are kept as a draft in this browser, and offered when you open the workflow again: **Continue
 draft** or **Start fresh**. The draft stays when a save fails after you left, or when your session
-ends. Each tab keeps its own.
+ends. Each tab keeps its own. It goes once nothing is unsaved, or when the workflow is deleted.
+
+Edits you made on a branch, or starting from an older version, are offered only when you open that
+branch or that version again.
 
 A draft is not a version, and no other browser or device sees it. If someone saved a newer version
 since, saving the draft asks before it merges the two.
+
+Signing out leaves your drafts in this browser. No other account is offered them, but somebody who
+uses the same browser and knows where to look can read them.

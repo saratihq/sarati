@@ -1,20 +1,20 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import { draftKeyOf, draftRefused, dropDraft, loadDrafts, saveDraft, type DraftBase, type StoredDraft, type WorkflowDraft } from "@/lib/drafts";
+import { useEffect, useMemo, useRef } from "react";
+import { draftKeyOf, dropDraft, loadDrafts, saveDraft, type DraftBase, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
 import { toast } from "@/lib/toast";
 
 interface AutosaveParams {
   /** Namespaces the draft per user (the session's user id). Nullish ⇒ nothing is written. */
   userId: string | null | undefined;
-  /** null ⇒ the draft of a new workflow (build-from-scratch). */
+  /** null ⇒ the draft of a new workflow (build-from-scratch), until it is created. */
   workflowId: string | null;
   /** The working document to persist (store's `workflowJson`). */
   ir: Record<string, unknown> | null;
   /** Name to persist alongside the IR (typed name on scratch; workflow name on edit). */
   name: string;
-  /** Only auto-save when there's real work: `dirty` (edit) or `hasSteps` (scratch). */
+  /** Whether there is unsaved work to keep; the editor's own draft goes as soon as there is none. */
   enabled: boolean;
   /** The template a new workflow started from, kept with its draft. */
   template?: string | null;
@@ -30,64 +30,101 @@ export interface OwnDraft {
   adopt: (draft: StoredDraft) => void;
   /** Forget it; given the document a save took, only while it still holds just that. */
   drop: (saved?: unknown) => void;
+  /** What became of the edits: in the browser now, refused by it, or neither, as when the person has dropped the draft since. */
+  fate: () => DraftFate;
 }
 
-function write({ userId, workflowId, ir, name, enabled, template, base }: AutosaveParams, editor: string): boolean {
-  if (!enabled || !userId || !ir) return false;
-  const draft: WorkflowDraft = {
-    ir,
-    name,
-    savedAt: new Date().toISOString(),
-    ...(template ? { template } : {}),
-    ...(base ? { base } : {}),
-  };
-  const warned = draftRefused();
-  const kept = saveDraft(userId, draftKeyOf(userId, workflowId, editor), draft);
-  if (!kept && !warned) {
+export type DraftFate = "kept" | "refused" | "none";
+
+let onScreen: OwnDraft | null = null;
+
+/** The draft of the editor on screen. A save asks for it as it starts, as it can be answered after that editor was left. */
+export const draftOnScreen = (): OwnDraft | null => onScreen;
+
+let warned = false;
+
+function warnOnce(refused: boolean): void {
+  if (refused && !warned) {
     toast.error("This browser can't keep a draft", "Its storage is full or blocked. Save your edits before you leave, or they are lost.");
   }
-  return kept;
+  warned = refused;
 }
 
-/** Debounced auto-save of the editor's working state to a resumable draft, flushed on tab hide and however else the editor is left. */
+function ownDraft(userId: string | null | undefined, workflowId: string | null) {
+  // Each opening of an editor is its own, so none touches a draft it hasn't asked about.
+  const key = userId ? draftKeyOf(userId, workflowId, Math.random().toString(36).slice(2, 10)) : null;
+  const stored = () => loadDrafts(userId, workflowId).find((d) => d.key === key);
+  let latest: AutosaveParams | null = null;
+  let refused = false;
+  const own: OwnDraft & { update: (params: AutosaveParams) => void } = {
+    update: (params) => {
+      latest = params;
+    },
+    flush: () => {
+      if (!key || !latest?.enabled || !latest.ir) return false;
+      const { ir, name, template, base } = latest;
+      refused = !saveDraft(userId, key, {
+        ir,
+        name,
+        savedAt: new Date().toISOString(),
+        ...(template ? { template } : {}),
+        ...(base ? { base } : {}),
+      });
+      warnOnce(refused);
+      return !refused;
+    },
+    adopt: ({ key: from, ...draft }) => {
+      if (key && saveDraft(userId, key, draft)) dropDraft(userId, from);
+    },
+    drop: (saved) => {
+      if (!key) return;
+      const kept = saved === undefined ? undefined : stored();
+      if (saved === undefined || (kept && irContentKey(kept.ir) === irContentKey(saved))) dropDraft(userId, key);
+    },
+    fate: () => {
+      if (onScreen === own) own.flush();
+      if (refused) return "refused";
+      return stored() ? "kept" : "none";
+    },
+  };
+  return own;
+}
+
+/** Debounced auto-save of the editor's unsaved work to a resumable draft, flushed on tab hide and however else the editor is left. */
 export function useDraftAutosave(params: AutosaveParams): OwnDraft {
   const { userId, workflowId, ir, name, enabled, template, base } = params;
-  const [editor] = useState(() => Math.random().toString(36).slice(2, 10));
-  // Kept current in an effect, so the flush paths never assign a ref in render or read stale data.
-  const latest = useRef(params);
+  const own = useMemo(() => ownDraft(userId, workflowId), [userId, workflowId]);
+  const ofNewWorkflow = useRef<OwnDraft | null>(null);
 
-  // Before the ref moves on: the editor is closing, or its page went on to another workflow.
-  useEffect(() => () => void write(latest.current, editor), [userId, workflowId, editor]);
-
+  // Its cleanup: the editor is closing, or its page went on to another workflow.
   useEffect(() => {
-    latest.current = params;
-  });
+    onScreen = own;
+    // The new workflow exists now, so a draft of a new one would make a second.
+    if (workflowId !== null) ofNewWorkflow.current?.drop();
+    ofNewWorkflow.current = workflowId === null ? own : null;
+    return () => {
+      own.flush();
+      if (onScreen === own) onScreen = null;
+    };
+  }, [own, workflowId]);
+
+  useEffect(() => own.update(params));
 
   // Each change resets the timer; persist after 800ms idle.
   useEffect(() => {
-    if (!enabled || !userId || !ir) return;
-    const t = setTimeout(() => write({ userId, workflowId, ir, name, enabled, template, base }, editor), 800);
+    if (!enabled) {
+      own.drop();
+      return;
+    }
+    const t = setTimeout(own.flush, 800);
     return () => clearTimeout(t);
-  }, [enabled, userId, workflowId, ir, name, template, base, editor]);
+  }, [own, enabled, ir, name, template, base]);
 
   useEffect(() => {
-    const onHide = () => void write(latest.current, editor);
+    const onHide = () => void own.flush();
     window.addEventListener("pagehide", onHide);
     return () => window.removeEventListener("pagehide", onHide);
-  }, [editor]);
+  }, [own]);
 
-  return useMemo(() => {
-    const own = userId ? draftKeyOf(userId, workflowId, editor) : null;
-    return {
-      flush: () => write(latest.current, editor),
-      adopt: ({ key, ...draft }) => {
-        if (own && saveDraft(userId, own, draft)) dropDraft(userId, key);
-      },
-      drop: (saved) => {
-        if (!own) return;
-        const kept = saved === undefined ? undefined : loadDrafts(userId, workflowId).find((d) => d.key === own);
-        if (saved === undefined || (kept && irContentKey(kept.ir) === irContentKey(saved))) dropDraft(userId, own);
-      },
-    };
-  }, [userId, workflowId, editor]);
+  return own;
 }

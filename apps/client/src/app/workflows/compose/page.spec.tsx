@@ -138,13 +138,105 @@ describe("the compose page once its workflow exists", () => {
     expect(storedDrafts()).toEqual([]);
   });
 
-  it("nor when the composer's own save made it", async () => {
+  const created: api.DeployResult = { workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true };
+  const rename = (name: string) => act(() => useWorkflow.getState().updateIrNode("build_digest", { name }));
+  const save = () => userEvent.click(screen.getByRole("button", { name: "Save" }));
+  const composerSaves = async () => {
+    act(() => void useComposer.getState().acceptOffer("live"));
+    await waitFor(() => expect(api.deployWorkflow).toHaveBeenCalled());
+  };
+
+  it.each([
+    ["the header's Save", save],
+    ["the composer", composerSaves],
+  ])("keeps what you edit meanwhile as a draft of it, made by %s, up to the moment its editor opens", async (_, make) => {
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
     const view = await openWithWork();
-    await act(async () => useWorkflow.setState({ workflowId: "wf-9" }));
-    await waitFor(() => expect(replace).toHaveBeenCalled());
+    await make();
+    rename("Edited while it was sent");
+    await act(async () => answer.resolve(created));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/workflows/wf-9/edit"));
+    expect(storedDrafts()).toEqual([]);
+    rename("Edited while its editor opened");
     view.unmount();
 
     expect(storedDrafts()).toEqual([]);
+    expect(loadDrafts("user-1", "wf-9").map((d) => d.ir)).toEqual([
+      docOf([trigger, step("build_digest", "Edited while its editor opened")]),
+    ]);
+  });
+
+  it.each([
+    ["the header's Save", save],
+    ["the composer", composerSaves],
+  ])("keeps none when you edited nothing, made by %s", async (_, make) => {
+    vi.mocked(api.deployWorkflow).mockResolvedValue(created);
+    const view = await openWithWork();
+    await make();
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    view.unmount();
+
+    expect([storedDrafts(), loadDrafts("user-1", "wf-9")]).toEqual([[], []]);
+  });
+
+  it.each([
+    ["drops the draft it was made from", false],
+    ["keeps the draft you went on editing", true],
+  ])("left while the composer makes it, %s", async (_, editedSince) => {
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
+    const view = await openWithWork();
+    await composerSaves();
+    if (editedSince) rename("Build it twice");
+    view.unmount();
+    expect(storedDrafts()).toHaveLength(1);
+    await act(async () => answer.resolve(created));
+
+    expect(storedDrafts()).toHaveLength(editedSince ? 1 : 0);
+  });
+
+  it("names it as the composer planned it, without that passing for an edit", async () => {
+    vi.mocked(api.deployWorkflow).mockResolvedValue(created);
+    const view = await openWithWork();
+    act(() => useComposer.setState({ suggestedName: " Daily digest " }));
+    await save();
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    act(() => useComposer.setState({ suggestedName: "Another plan" }));
+    rename("Edited since");
+    view.unmount();
+
+    expect(vi.mocked(api.deployWorkflow).mock.lastCall![0].name).toBe("Daily digest");
+    expect(loadDrafts("user-1", "wf-9").map((d) => d.ir.name)).toEqual(["Daily digest"]);
+  });
+
+  it("keeps none of an edit you took back before its editor opened", async () => {
+    vi.mocked(api.deployWorkflow).mockResolvedValue(created);
+    const view = await openWithWork();
+    await save();
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    const sent = (useWorkflow.getState().workflowJson!.nodes as Array<{ id: string; name: string }>).find((n) => n.id === "build_digest")!.name;
+    rename("Changed my mind");
+    rename(sent);
+    view.unmount();
+
+    expect(loadDrafts("user-1", "wf-9")).toEqual([]);
+  });
+
+  it("can't be renamed while it is sent, and renaming it after that renames the workflow", async () => {
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
+    vi.spyOn(api, "updateWorkflow").mockResolvedValue({} as Awaited<ReturnType<typeof api.updateWorkflow>>);
+    await openWithWork();
+    expect(screen.getByRole("button", { name: /rename/i })).toBeInTheDocument();
+    await save();
+    expect(screen.queryByRole("button", { name: /rename/i })).toBeNull();
+    await act(async () => answer.resolve(created));
+    await userEvent.click(await screen.findByRole("button", { name: /rename/i }));
+    await userEvent.clear(screen.getByRole("textbox", { name: "Workflow name" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Workflow name" }), "Morning digest{Enter}");
+
+    expect(vi.mocked(api.updateWorkflow).mock.calls).toEqual([["wf-9", { name: "Morning digest" }]]);
   });
 });
 
