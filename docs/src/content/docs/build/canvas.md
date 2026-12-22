@@ -72,3 +72,12 @@ live workflow is untouched"*.
 If nothing changed, no version is created — Sarati compares the content, not the file.
 
 See [Save, version, publish](/version-control/save-version-publish/).
+
+### Edits you have not saved
+
+They are kept as a draft in this browser, and offered when you open the workflow again: **Continue
+draft** or **Start fresh**. The draft stays when a save fails after you left, or when your session
+ends. Each tab keeps its own.
+
+A draft is not a version, and no other browser or device sees it. If someone saved a newer version
+since, saving the draft asks before it merges the two.

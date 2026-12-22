@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, GitBranch } from "lucide-react";
 import InlineRename from "./InlineRename";
@@ -12,7 +12,7 @@ import { BranchMovedDialog } from "@/components/BranchMovedDialog";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { loadDraft, clearDraft, type WorkflowDraft } from "@/lib/drafts";
+import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
@@ -79,7 +79,7 @@ export default function WorkflowEditPage() {
   // for free when the id changes.
   const [loadedId, setLoadedId] = useState<string | null>(null);
   const [failedId, setFailedId] = useState<string | null>(null);
-  const [resumeDraft, setResumeDraft] = useState<WorkflowDraft | null>(null);
+  const [resumeDraft, setResumeDraft] = useState<StoredDraft | null>(null);
   // Collapsible, never unmounted: display-toggling keeps the composer's SSE
   // stream and thread alive.
   const [panelOpen, setPanelOpen] = useState(false);
@@ -104,22 +104,19 @@ export default function WorkflowEditPage() {
     loadForEdit(id, branch, openedVersion).then((ok) => {
       if (!active) return;
       if (!ok) {
-        clearDraft(userIdRef.current, draftKey); // a dead workflow's draft dies with it
+        // Any draft stays: a load also fails while signed out or offline.
         setFailedId(id);
         return;
       }
       setLoadedId(id);
       // Draft resume: a draft matching the freshly-loaded head is nothing to
-      // resume, so clear it silently.
+      // resume, so drop it silently. The newest other one is asked about.
       const uid = userIdRef.current;
-      const draft = loadDraft(uid, draftKey);
-      const head = useWorkflow.getState().workflowJson;
-      if (draft && head && irContentKey(draft.ir) === irContentKey(head)) {
-        clearDraft(uid, draftKey);
-        setResumeDraft(null);
-        return;
+      const head = irContentKey(useWorkflow.getState().workflowJson);
+      for (const kept of loadDrafts(uid, draftKey)) {
+        if (irContentKey(kept.ir) === head) dropDraft(uid, kept.key);
       }
-      setResumeDraft(draft);
+      setResumeDraft(loadDrafts(uid, draftKey)[0] ?? null);
     });
     // Clear the deployed-edit state on the way out so it can't leak into the
     // generate pipeline, which renders from the same store.
@@ -134,12 +131,19 @@ export default function WorkflowEditPage() {
 
   // A stored draft is never written over before the person answers "Resume your draft?".
   const keepsDraft = dirty && state === "ready" && resumeDraft === null;
-  const flushDraft = useDraftAutosave({
+  const baseVersionId = useWorkflow((s) => s.baseVersionId);
+  const baseline = useWorkflow((s) => s.lastGeneratedJson);
+  const base = useMemo(
+    () => (baseVersionId && baseline ? { versionId: baseVersionId, ir: baseline } : null),
+    [baseVersionId, baseline],
+  );
+  const draft = useDraftAutosave({
     userId,
     workflowId: draftId ?? null,
     ir: workflowJson,
     name: workflowName ?? "",
     enabled: keepsDraft,
+    base,
   });
 
   // Deploy gate: the same per-node required-field walk the compose page's
@@ -184,14 +188,17 @@ export default function WorkflowEditPage() {
       );
       return;
     }
+    const sent = useWorkflow.getState().workflowJson;
     const saved = await saveDeployedEdits(commitMessage);
-    // Left meanwhile: the draft stays, and is dropped on the next opening if the save took it.
-    if (saved.kind === "left") return;
+    if (saved.kind === "left") {
+      if (saved.stored) draft.drop(sent);
+      return;
+    }
     noteUnchanged(saved);
     // saveDeployedEdits clears `dirty` and toasts the minted version; the
     // editor stays on the canvas because a save is a checkpoint, not an exit.
     if (!useWorkflow.getState().dirty) {
-      clearDraft(userId, draftId ?? null);
+      draft.drop();
       setCommitMessage("");
       if (fromVersion) {
         setSavedPastFromVersion(true);
@@ -203,21 +210,19 @@ export default function WorkflowEditPage() {
 
   const handleResume = () => {
     if (!resumeDraft) return;
-    resumeDraftIr(resumeDraft.ir); // loads the draft IR, marks dirty
+    resumeDraftIr(resumeDraft.ir, resumeDraft.base); // loads the draft IR, marks dirty
+    draft.adopt(resumeDraft);
     setResumeDraft(null);
   };
   const handleStartFresh = () => {
-    clearDraft(userId, draftId ?? null); // edit → the freshly-loaded head stays
+    if (resumeDraft) dropDraft(userId, resumeDraft.key); // edit → the freshly-loaded head stays
     setResumeDraft(null);
   };
 
   // Back never asks: flush the draft synchronously (the debounce may not have
   // fired) and confirm with a toast.
   const handleBack = () => {
-    if (keepsDraft) {
-      flushDraft();
-      toast.success("Draft saved");
-    }
+    if (keepsDraft && draft.flush()) toast.success("Draft saved");
     backToOverview();
   };
 
@@ -413,7 +418,7 @@ export default function WorkflowEditPage() {
           rebase/discard dialog; resolving drops the now-stale autosaved draft. */}
       <BranchMovedDialog
         onResolved={(saved) => {
-          clearDraft(userId, draftId ?? null);
+          draft.drop();
           if (saved) noteUnchanged(saved);
         }}
       />

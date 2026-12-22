@@ -2,6 +2,8 @@
 
 import { create } from "zustand";
 import * as api from "@/api/client";
+import { draftRefused, type DraftBase } from "@/lib/drafts";
+import { readLocalSession } from "@/lib/localSession";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
@@ -48,7 +50,7 @@ export type SaveOutcome =
   | { kind: "moved" }
   | { kind: "failed"; message: string }
   /** It answered after its editor was left: a toast has said how it went, and what is on screen now is not about it. */
-  | { kind: "left" };
+  | { kind: "left"; stored: boolean };
 
 /** The head-moved-under-us facts a 409 `branch_moved` carries. */
 export interface BranchMovedState {
@@ -205,7 +207,8 @@ interface WorkflowState {
   /** Close the branch-moved dialog without resolving (keeps local edits intact). */
   dismissBranchMoved: () => void;
   /** Load an IR doc as unsaved working state; leaves `lastGeneratedJson` alone so Revert still targets the baseline. */
-  resumeDraftIr: (ir: Record<string, unknown>) => void;
+  /** Puts a document on the canvas; a stored draft brings what it was edited from, so a newer version is merged with, not undone. */
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => void;
 
   // View actions
   goToDashboard: () => void;
@@ -406,9 +409,26 @@ function queueLayoutPatch(
 // Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
 let editSession = 0;
 
-function sayNotSaved(name: unknown, reason: string): SaveOutcome {
-  toast.error(`Couldn't save "${String(name)}"`, reason);
-  return { kind: "left" };
+const reasonOf = (e: unknown, otherwise: string): string => (e instanceof Error ? e.message : otherwise);
+
+const endedSession = (e: unknown): boolean => e instanceof api.ApiError && e.status === 401 && readLocalSession() === null;
+
+// A session that ended has the tab on its way to sign-in, so what it cost is said there too, without naming a workflow.
+function sayNotSaved(title: string, reason: string, e?: unknown): void {
+  if (endedSession(e)) {
+    toast.errorAcrossPages(
+      "Your edits weren't saved",
+      `You were signed out before the save went through${draftRefused() ? ", and this browser couldn't keep a draft of them." : ". Your draft is kept on this device — sign in to go on from it."}`,
+    );
+    return;
+  }
+  toast.error(title, reason);
+}
+
+function sayLeftUnsaved(name: unknown, reason: string, e?: unknown): SaveOutcome {
+  const draft = draftRefused() ? "This browser couldn't keep a draft of your edits." : "Your edits are kept as a draft.";
+  sayNotSaved(`Couldn't save "${String(name)}"`, `${reason.replace(/[.\s]*$/, ".")} ${draft}`, e);
+  return { kind: "left", stored: false };
 }
 
 // ─── Canvas undo/redo history ───
@@ -594,10 +614,10 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       warnInactiveTrigger(deployResult);
       return { created: true, left: left() };
     } catch (e) {
-      const error = e instanceof Error ? e.message : "Failed to create workflow";
-      if (left()) toast.error(`Couldn't create "${String(workflowJson.name)}"`, error);
+      const error = reasonOf(e, "Failed to create workflow");
+      if (left() || endedSession(e)) sayLeftUnsaved(workflowJson.name, error, e);
       // Restore the strip so Deploy stays reachable after a failure.
-      else set({ isLoading: false, stripReady: true, error });
+      if (!left()) set({ isLoading: false, stripReady: true, error });
       return { created: false, left: left() };
     }
   },
@@ -1089,9 +1109,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       });
     } catch (e) {
       const moved = api.asBranchMoved(e);
-      const reason = e instanceof Error ? e.message : "The save didn't go through.";
+      const reason = reasonOf(e, "The save didn't go through.");
       if (left()) {
-        return sayNotSaved(workflowJson.name, moved ? "Someone saved a newer version while you were editing." : reason);
+        return sayLeftUnsaved(workflowJson.name, moved ? "Someone saved a newer version while you were editing." : reason, e);
       }
       set({ isLoading: false });
       // Branch moved: hand off to BranchMovedDialog. `dirty` stays set so the edits survive for the rebase.
@@ -1105,7 +1125,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         });
         return { kind: "moved" };
       }
-      toast.error("Couldn't save your edits", reason);
+      sayNotSaved("Couldn't save your edits", reason, e);
       return { kind: "failed", message: reason };
     } finally {
       unfollow();
@@ -1128,7 +1148,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
 
     if (version.no_changes) {
-      if (left()) return { kind: "left" };
+      if (left()) return { kind: "left", stored: true };
       return { kind: "unchanged", matches: version.version_number, branch: editBranch };
     }
 
@@ -1147,7 +1167,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         "Saved as the latest version — Publish it to make it live",
       );
     }
-    if (left()) return { kind: "left" };
+    if (left()) return { kind: "left", stored: true };
     return { kind: "committed", versionNumber: version.version_number, branch: editBranch };
   },
 
@@ -1185,13 +1205,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       const base = lastGeneratedJson ?? theirs;
       ({ merged, conflicts } = await api.composeMerge(base, workflowJson, theirs));
     } catch (e) {
-      const reason = e instanceof Error ? e.message : "The rebase didn't go through.";
-      if (left()) return sayNotSaved(workflowJson.name, reason);
+      const reason = reasonOf(e, "The rebase didn't go through.");
+      if (left()) return sayLeftUnsaved(workflowJson.name, reason, e);
       set({ isLoading: false });
-      toast.error("Couldn't rebase onto the latest version", reason);
+      sayNotSaved("Couldn't rebase onto the latest version", reason, e);
       return { kind: "failed", message: reason }; // leave the dialog open so the user can retry or discard
     }
-    if (left()) return sayNotSaved(workflowJson.name, "You left before your edits were on top of the latest version.");
+    if (left()) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.");
 
     // Land on the fresh head: the moved-on doc is the new baseline and the base id advances, so the
     // re-commit's guard passes.
@@ -1314,7 +1334,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
   },
 
-  resumeDraftIr: (ir: Record<string, unknown>) => {
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => {
+    if (base) set({ baseVersionId: base.versionId, lastGeneratedJson: base.ir });
     set({
       workflowJson: ir,
       workflowIr: irGraph.isIrDocument(ir) ? ir : null,

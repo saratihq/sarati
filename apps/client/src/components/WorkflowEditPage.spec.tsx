@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { toast } from "@/lib/toast";
 import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
@@ -50,11 +52,17 @@ const unsaved = { ir: docOf("my-unsaved-edit@example.test"), name: "Report", sav
 
 const recipient = (): unknown =>
   (useWorkflow.getState().workflowJson as ReturnType<typeof docOf>).nodes[0]!.parameters.to;
-const storedDraft = (): unknown => JSON.parse(localStorage.getItem(draftKey) ?? "null");
+const storedDrafts = () => loadDrafts("user-1", "wf-1");
+const storedDraft = () => storedDrafts()[0] ?? null;
 const params = (): Record<string, unknown> =>
   (useWorkflow.getState().workflowJson as ReturnType<typeof docOf>).nodes[0]!.parameters as Record<string, unknown>;
 // Longer than the autosave's idle debounce.
 const pastAutosave = () => act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+/** The browser's storage as it is once full. */
+const refuseDrafts = () =>
+  vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
 const branchIsProtected = (isProtected: boolean) =>
   vi.mocked(api.listBranches).mockResolvedValue({
     branches: [{ name: "main", is_protected: isProtected }],
@@ -115,7 +123,7 @@ describe("WorkflowEditPage writes nothing for the person on open", () => {
       expect(params().connectionId).toBeUndefined();
       expect(useWorkflow.getState().dirty).toBe(false);
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
-      expect(localStorage.getItem(draftKey)).toBeNull();
+      expect(storedDraft()).toBeNull();
     },
   );
 
@@ -144,7 +152,7 @@ describe("WorkflowEditPage with a stored draft", () => {
     expect(useWorkflow.getState().dirty).toBe(true);
     await pastAutosave();
     act(() => void window.dispatchEvent(new Event("pagehide")));
-    expect(storedDraft()).toEqual(unsaved);
+    expect(storedDraft()).toMatchObject(unsaved);
 
     first.unmount();
     render(<WorkflowEditPage />);
@@ -158,7 +166,7 @@ describe("WorkflowEditPage with a stored draft", () => {
     render(<WorkflowEditPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Start fresh" }));
     expect(recipient()).toBe("ops@example.test");
-    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(storedDraft()).toBeNull();
 
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     await pastAutosave();
@@ -318,31 +326,127 @@ describe("WorkflowEditPage once a save goes through", () => {
   });
 });
 
+describe("WorkflowEditPage with another tab on the same workflow", () => {
+  // Another tab's editor, seen from here: only what it keeps in the browser.
+  const otherTab = draftKeyOf("user-1", "wf-1", "other");
+  const otherTabKeeps = () => saveDraft("user-1", otherTab, { ...unsaved, base: { versionId: "v1", ir: head } });
+
+  it("leaves that tab's draft alone while it autosaves, saves and rebases its own", async () => {
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    otherTabKeeps();
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "here@example.test" } }));
+    await pastAutosave();
+    expect(storedDrafts().map((d) => d.ir)).toEqual([docOf("here@example.test"), unsaved.ir]);
+
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await waitFor(() => expect(storedDrafts().map((d) => d.key)).toEqual([otherTab]));
+  });
+
+  it("takes that tab's draft over when asked to, to be saved against the version it was edited from", async () => {
+    saveDraft("user-1", otherTab, { ...unsaved, base: { versionId: "v0", ir: docOf("older@example.test") } });
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+
+    expect(recipient()).toBe("my-unsaved-edit@example.test");
+    expect(useWorkflow.getState().baseVersionId).toBe("v0");
+    expect(storedDrafts()).toEqual([expect.objectContaining({ ir: unsaved.ir, base: { versionId: "v0", ir: docOf("older@example.test") } })]);
+    expect(storedDraft()?.key).not.toBe(otherTab);
+  });
+
+  it("asks about the newest draft that isn't what the workflow already holds, and drops the ones that are", async () => {
+    otherTabKeeps();
+    saveDraft("user-1", draftKeyOf("user-1", "wf-1", "saved"), { ...unsaved, ir: head, savedAt: "2026-10-02T09:00:00.000Z" });
+    render(<WorkflowEditPage />);
+
+    await screen.findByText("Resume your draft?");
+    expect(storedDrafts().map((d) => d.key)).toEqual([otherTab]);
+  });
+});
+
+describe("WorkflowEditPage that can't open its workflow", () => {
+  it("keeps the draft: signed out and offline look the same as gone", async () => {
+    saveDraft("user-1", draftKeyOf("user-1", "wf-1", "left"), unsaved);
+    vi.mocked(api.getWorkflow).mockRejectedValue(new api.ApiError("This session has ended", 401, "session_ended"));
+    render(<WorkflowEditPage />);
+
+    await screen.findByText(/open this workflow for editing/);
+    expect(storedDraft()).toMatchObject(unsaved);
+  });
+});
+
+describe("WorkflowEditPage in a browser with no room for a draft", () => {
+  const edit = (to: string) => act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to } }));
+
+  it("says so once, while the edits can still be saved, and never that a draft was saved", async () => {
+    const room = refuseDrafts();
+    const failed = vi.spyOn(toast, "error");
+    const succeeded = vi.spyOn(toast, "success");
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    edit("a@example.test");
+    await pastAutosave();
+    edit("b@example.test");
+    await pastAutosave();
+    expect(failed.mock.calls).toEqual([["This browser can't keep a draft", expect.stringContaining("Save your edits before you leave")]]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(succeeded).not.toHaveBeenCalled();
+    room.mockRestore();
+    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(succeeded.mock.calls).toEqual([["Draft saved"]]);
+    expect(storedDraft()).toMatchObject({ ir: docOf("b@example.test") });
+  });
+});
+
 describe("WorkflowEditPage left while it saves", () => {
-  const leaveWhileSaving = async () => {
+  const leaveWhileSaving = async (leave = () => userEvent.click(screen.getByRole("button", { name: "Back to workflow" }))) => {
     const { unmount } = render(<WorkflowEditPage />);
     await screen.findByRole("button", { name: /Save new version/ });
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
     vi.mocked(api.commitVersion).mockReturnValue(answer.promise);
     await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
-    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    await leave();
     unmount();
     return answer;
   };
+  const v2 = { id: "v2", version_number: 2 } as api.WorkflowVersionSummary;
 
-  it("keeps the draft of your edits when the save then fails", async () => {
-    const answer = await leaveWhileSaving();
+  it.each([
+    ["the Back button", undefined],
+    ["the browser's own", async () => undefined],
+  ])("keeps the draft of your edits when the save then fails, left by %s", async (_, leave) => {
+    const answer = await leaveWhileSaving(leave);
     await act(async () => answer.reject(new Error("The service is unreachable.")));
 
-    expect(storedDraft()).toMatchObject({ ir: docOf("new@example.test") });
+    expect(storedDrafts()).toEqual([
+      expect.objectContaining({ ir: docOf("new@example.test"), base: { versionId: "v1", ir: head } }),
+    ]);
+  });
+
+  it("drops the draft once the save took it", async () => {
+    const answer = await leaveWhileSaving();
+    await act(async () => answer.resolve(v2));
+
+    expect(storedDraft()).toBeNull();
+  });
+
+  it("keeps a draft you went on editing during the save", async () => {
+    const answer = await leaveWhileSaving(async () =>
+      act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "later@example.test" } })),
+    );
+    await act(async () => answer.resolve(v2));
+
+    expect(storedDraft()).toMatchObject({ ir: docOf("later@example.test") });
   });
 
   it("leaves the address you went to alone when it saved from an older version", async () => {
     search = "?v=1";
     const replaced = vi.spyOn(window.history, "replaceState");
     const answer = await leaveWhileSaving();
-    await act(async () => answer.resolve({ id: "v2", version_number: 2 } as Awaited<ReturnType<typeof api.commitVersion>>));
+    await act(async () => answer.resolve(v2));
 
     expect(replaced).not.toHaveBeenCalled();
   });

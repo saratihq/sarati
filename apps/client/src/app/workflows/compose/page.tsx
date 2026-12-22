@@ -17,7 +17,7 @@ import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
-import { clearDraft, loadDraft, type WorkflowDraft } from "@/lib/drafts";
+import { dropDraft, loadDrafts, type StoredDraft } from "@/lib/drafts";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { hasStepBeyondTrigger, useMissingRequired } from "@/lib/workflow-validation";
@@ -127,25 +127,7 @@ function ComposeNewWorkflow() {
   const canCreate = !isLoading && !streaming && hasSteps && missing.length === 0 && !createdId;
 
   // `undefined` until looked up; /workflows/build shares this per-user scratch slot, so autosave must never clobber it.
-  const [resumeDraft, setResumeDraft] = useState<WorkflowDraft | null | undefined>(undefined);
-  const decided = useRef(false);
-  const templateSlugAtOpen = useRef(templateSlug);
-  useEffect(() => {
-    if (decided.current || !userId) return;
-    decided.current = true;
-    Promise.resolve().then(() => {
-      const draft = loadDraft(userId, null);
-      // The person's own draft of this very template is theirs to continue, not a question.
-      if (draft?.template && draft.template === templateSlugAtOpen.current) {
-        startFromTemplate(draft.ir, draft.template);
-        setName(draft.name);
-        setResumeDraft(null);
-        return;
-      }
-      setResumeDraft(draft);
-    });
-  }, [userId, startFromTemplate]);
-
+  const [resumeDraft, setResumeDraft] = useState<StoredDraft | null | undefined>(undefined);
   const templateIr = templateSlug && template.state === "ready" ? template.ir : null;
   // A template seeds the canvas once nothing stored is left to ask about.
   useEffect(() => {
@@ -156,8 +138,8 @@ function ComposeNewWorkflow() {
 
   // A stored draft is never written over before the person answers "Resume your draft?"; an untouched template is not a draft.
   const edited = templateIr ? irContentKey(workflowJson) !== irContentKey(templateIr) : hasSteps;
-  const keepsDraft = edited && resumeDraft === null;
-  const flushDraft = useDraftAutosave({
+  const keepsDraft = edited && resumeDraft === null && !createdId;
+  const draft = useDraftAutosave({
     userId,
     workflowId: null,
     ir: workflowJson,
@@ -166,21 +148,38 @@ function ComposeNewWorkflow() {
     template: fromTemplate,
   });
 
+  const decided = useRef(false);
+  const templateSlugAtOpen = useRef(templateSlug);
+  useEffect(() => {
+    if (decided.current || !userId) return;
+    decided.current = true;
+    Promise.resolve().then(() => {
+      const drafts = loadDrafts(userId, null);
+      // The person's own draft of this very template is theirs to continue, not a question.
+      const ofTemplate = drafts.find((d) => d.template && d.template === templateSlugAtOpen.current);
+      if (ofTemplate?.template) {
+        startFromTemplate(ofTemplate.ir, ofTemplate.template);
+        setName(ofTemplate.name);
+        draft.adopt(ofTemplate);
+        setResumeDraft(null);
+        return;
+      }
+      setResumeDraft(drafts[0] ?? null);
+    });
+  }, [userId, startFromTemplate, draft]);
+
   // Follow a composer-driven save to the editor, where it reattaches. A manual Save navigates itself,
   // so the ref keeps this effect from racing it.
   const manualNav = useRef(false);
   useEffect(() => {
     if (createdId && !streaming && !manualNav.current) {
-      clearDraft(userId, null); // the version now exists — consume the draft
+      draft.drop(); // the version now exists — consume the draft
       router.replace(editorUrl(createdId, useWorkflow.getState().templateSlug));
     }
-  }, [createdId, streaming, router, userId]);
+  }, [createdId, streaming, router, draft]);
 
   const handleBack = () => {
-    if (keepsDraft) {
-      flushDraft();
-      toast.success("Draft saved");
-    }
+    if (keepsDraft && draft.flush()) toast.success("Draft saved");
     router.push("/");
   };
 
@@ -199,12 +198,12 @@ function ComposeNewWorkflow() {
     const outcome = await deploy();
     if (outcome.left) {
       // The draft that leaving kept is this workflow now, unless it was edited since.
-      if (outcome.created && irContentKey(loadDraft(userId, null)?.ir) === irContentKey(sent)) clearDraft(userId, null);
+      if (outcome.created) draft.drop(sent);
       return;
     }
     const created = useWorkflow.getState().workflowId;
     if (created) {
-      clearDraft(userId, null); // the version now exists — consume the draft
+      draft.drop(); // the version now exists — consume the draft
       adoptSessionForWorkflow(created); // the conversation follows the workflow
       router.replace(editorUrl(created, useWorkflow.getState().templateSlug));
     } else {
@@ -333,13 +332,14 @@ function ComposeNewWorkflow() {
           message={`You have an unsaved workflow from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh on a blank canvas.`}
           onContinue={() => {
             resumeDraftIr(resumeDraft.ir);
+            draft.adopt(resumeDraft);
             setStoreTemplate(resumeDraft.template ?? null);
             setName(resumeDraft.name);
             setResumeDraft(null);
           }}
           onStartFresh={() => {
             // A fresh start clears both layers of unsaved work: the canvas draft and the durable composer conversation.
-            clearDraft(userId, null);
+            dropDraft(userId, resumeDraft.key);
             void clearThread(undefined);
             startScratch();
             setName("");
@@ -358,12 +358,13 @@ function ComposeNewWorkflow() {
             window.history.replaceState(null, "", "/workflows/compose");
             startScratch();
             resumeDraftIr(resumeDraft.ir);
+            draft.adopt(resumeDraft);
             setStoreTemplate(resumeDraft.template ?? null);
             setName(resumeDraft.name);
             setResumeDraft(null);
           }}
           onStartFresh={() => {
-            clearDraft(userId, null);
+            dropDraft(userId, resumeDraft.key);
             void clearThread(undefined);
             setResumeDraft(null);
           }}

@@ -6,6 +6,7 @@ import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
+import { loadDrafts } from "@/lib/drafts";
 import { useComposer } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -61,7 +62,8 @@ const unsaved = {
   savedAt: "2026-10-01T09:00:00.000Z",
 };
 const ids = () => (useWorkflow.getState().workflowJson as { nodes: Array<{ id: string }> }).nodes.map((n) => n.id);
-const storedDraft = (): unknown => JSON.parse(localStorage.getItem(draftKey) ?? "null");
+const storedDrafts = () => loadDrafts("user-1", null);
+const storedDraft = () => storedDrafts()[0] ?? null;
 // Longer than the autosave's idle debounce.
 const pastAutosave = () => act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
 
@@ -116,6 +118,36 @@ describe("the compose page left while it creates the workflow", () => {
   });
 });
 
+describe("the compose page once its workflow exists", () => {
+  const openWithWork = async () => {
+    const view = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    act(() => useWorkflow.getState().resumeDraftIr(unsaved.ir));
+    await pastAutosave();
+    expect(storedDrafts()).toHaveLength(1);
+    return view;
+  };
+
+  it("leaves no draft of it behind, which would make a second one", async () => {
+    vi.mocked(api.deployWorkflow).mockResolvedValue({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true });
+    const view = await openWithWork();
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    view.unmount();
+
+    expect(storedDrafts()).toEqual([]);
+  });
+
+  it("nor when the composer's own save made it", async () => {
+    const view = await openWithWork();
+    await act(async () => useWorkflow.setState({ workflowId: "wf-9" }));
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    view.unmount();
+
+    expect(storedDrafts()).toEqual([]);
+  });
+});
+
 describe("the compose page with a stored draft", () => {
   it("never writes over it before the person answers, even when a composer batch lands meanwhile", async () => {
     localStorage.setItem(draftKey, JSON.stringify(unsaved));
@@ -125,7 +157,7 @@ describe("the compose page with a stored draft", () => {
     act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("send", "Send it")])));
     await pastAutosave();
     act(() => void window.dispatchEvent(new Event("pagehide")));
-    expect(storedDraft()).toEqual(unsaved);
+    expect(storedDraft()).toMatchObject(unsaved);
 
     await userEvent.click(screen.getByRole("button", { name: "Continue draft" }));
     expect(ids()).toEqual(["trigger", "build_digest"]);
@@ -253,7 +285,7 @@ describe("the compose page opened from a template", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Keep your draft" }));
     expect(ids()).toEqual(["trigger", "build_digest"]);
     expect(useWorkflow.getState().templateSlug).toBeNull();
-    expect(storedDraft()).toEqual(unsaved);
+    expect(storedDraft()).toMatchObject(unsaved);
   });
 
   it("asks before replacing a stored draft: using the template clears it", async () => {
@@ -275,7 +307,7 @@ describe("the compose page opened from a template", () => {
     expect(screen.queryByText("Keep your draft?")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Start blank instead" }));
     expect(await screen.findByText("Resume your draft?")).toBeInTheDocument();
-    expect(storedDraft()).toEqual(unsaved);
+    expect(storedDraft()).toMatchObject(unsaved);
   });
 
   it("says a template the release lacks isn't there, with nothing to retry", async () => {

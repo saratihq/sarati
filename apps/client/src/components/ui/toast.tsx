@@ -2,7 +2,8 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 import { CheckCircle2, AlertTriangle, Info, X } from "lucide-react";
-import { useToasts, type ToastKind } from "@/lib/toast";
+import { useEffect } from "react";
+import { sayCarriedError, useToasts, type ToastKind } from "@/lib/toast";
 
 // Renders the toast stack; state and the `toast.*` helpers live in lib/toast.ts.
 
@@ -16,6 +17,7 @@ const KIND_STYLE: Record<ToastKind, { color: string; tint: string; Icon: typeof 
 export function Toaster() {
   const toasts = useToasts((s) => s.toasts);
   const dismiss = useToasts((s) => s.dismiss);
+  useEffect(sayCarriedError, []);
 
   return (
     <div className="fixed bottom-5 right-5 z-[400] flex flex-col gap-2 w-[340px] max-w-[calc(100vw-40px)]">

@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import * as drafts from "@/lib/drafts";
+import { LOCAL_SESSION_COOKIE } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { useWorkflow } from "@/store/useWorkflow";
 
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
+vi.mock("@/lib/toast", () => ({
+  toast: { success: vi.fn(), error: vi.fn(), errorAcrossPages: vi.fn(), info: vi.fn(), warning: vi.fn() },
+}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   getWorkflow: vi.fn(),
@@ -72,7 +76,7 @@ describe("a save answered after its editor was left", () => {
     const before = store();
     save.goesThrough();
 
-    expect(await save.saved).toEqual({ kind: "left" });
+    expect(await save.saved).toEqual({ kind: "left", stored: true });
     expect(store()).toBe(before);
     expect(store()).toMatchObject({ workflowId: "b", baseVersionId: "b-3", dirty: true, editFromVersion: 2 });
     expect(vi.mocked(toast.success).mock.calls).toEqual([['v2 of "Orders" saved on Sarati', expect.any(String)]]);
@@ -118,9 +122,21 @@ describe("a save answered after its editor was left", () => {
     const before = store();
     save.fails(refusal);
 
-    expect(await save.saved).toEqual({ kind: "left" });
+    expect(await save.saved).toEqual({ kind: "left", stored: false });
     expect(store()).toBe(before);
-    expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', why]]);
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', `${why} Your edits are kept as a draft.`]]);
+  });
+
+  it("promises no draft the browser would not keep", async () => {
+    vi.spyOn(drafts, "draftRefused").mockReturnValue(true);
+    const save = heldSave();
+    store().reset();
+    save.fails(new Error("The service is unreachable."));
+    await save.saved;
+
+    expect(vi.mocked(toast.error).mock.calls).toEqual([
+      ['Couldn\'t save "Orders"', "The service is unreachable. This browser couldn't keep a draft of your edits."],
+    ]);
   });
 
   it("puts no rebased document on another workflow's canvas", async () => {
@@ -136,10 +152,71 @@ describe("a save answered after its editor was left", () => {
     const before = store();
     merge.resolve({ merged: docOf("Orders", "Merged"), conflicts: [] });
 
-    expect(await rebased).toEqual({ kind: "left" });
+    expect(await rebased).toEqual({ kind: "left", stored: false });
     expect(store()).toBe(before);
     expect(api.commitVersion).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', expect.any(String)]]);
+  });
+});
+
+describe("a session that ends during a save", () => {
+  const signedOut = new api.ApiError("This session has ended", 401, "session_ended");
+  const told = () => vi.mocked(toast.errorAcrossPages).mock.calls;
+  const lost = [["Your edits weren't saved", expect.stringContaining("Your draft is kept on this device")]];
+  afterEach(() => void (document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`));
+
+  it.each([
+    ["in the editor", () => undefined, { kind: "failed", message: "This session has ended" }],
+    ["somewhere else by then", () => store().reset(), { kind: "left", stored: false }],
+  ])("is told where it takes the person, %s", async (_, meanwhile, outcome) => {
+    const save = heldSave();
+    meanwhile();
+    save.fails(signedOut);
+
+    expect(await save.saved).toEqual(outcome);
+    expect(told()).toEqual(lost);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("promises no draft the browser would not keep", async () => {
+    vi.spyOn(drafts, "draftRefused").mockReturnValue(true);
+    const save = heldSave();
+    save.fails(signedOut);
+    await save.saved;
+
+    expect(told()).toEqual([["Your edits weren't saved", expect.stringContaining("couldn't keep a draft of them")]]);
+  });
+
+  it("is told for a workflow being created too", async () => {
+    vi.mocked(api.deployWorkflow).mockRejectedValueOnce(signedOut);
+    expect(await store().deploy()).toEqual({ created: false, left: false });
+    expect(told()).toEqual(lost);
+  });
+
+  it("is not blamed on a 401 that left it standing", async () => {
+    document.cookie = `${LOCAL_SESSION_COOKIE}=held; Path=/`;
+    const save = heldSave();
+    save.fails(new api.ApiError("Couldn't set up your account", 401, "provisioning_failed"));
+    await save.saved;
+    expect(told()).toEqual([]);
+    expect(vi.mocked(toast.error).mock.calls).toEqual([["Couldn't save your edits", "Couldn't set up your account"]]);
+  });
+});
+
+describe("a stored draft resumed after a newer version", () => {
+  it("is saved against the version it was edited from, and merged from that version's document", async () => {
+    const base = { versionId: "a-0", ir: docOf("Orders", "Older") };
+    store().resumeDraftIr(docOf("Orders", "Mine"), base);
+    expect(store()).toMatchObject({ baseVersionId: "a-0", dirty: true });
+    const save = heldSave();
+    expect(vi.mocked(api.commitVersion).mock.lastCall![1].base_version_id).toBe("a-0");
+    save.fails(moved);
+    await save.saved;
+    vi.mocked(api.composeMerge).mockResolvedValueOnce({ merged: docOf("Orders", "Both"), conflicts: [] });
+    vi.mocked(api.commitVersion).mockResolvedValueOnce({ id: "a-2", version_number: 2 } as api.WorkflowVersionSummary);
+    await store().rebaseOntoHead();
+
+    expect(api.composeMerge).toHaveBeenCalledWith(base.ir, docOf("Orders", "Mine"), docOf("Orders"));
   });
 });
 
@@ -160,7 +237,7 @@ describe("a workflow created after its page was left", () => {
 
     expect(await created).toEqual({ created: works, left: true });
     expect(store()).toMatchObject({ workflowId: "b", workflowName: "Copy", isLoading: false, step: "preview", stripReady: true, error: null });
-    if (!works) expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t create "Fresh"', "The service is unreachable."]]);
+    if (!works) expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Fresh"', "The service is unreachable. Your edits are kept as a draft."]]);
   });
 });
 

@@ -1,8 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import { localSessionUserId } from "@/lib/localSession";
 
-/** The signed-in user id for per-user client storage (drafts), read off this browser's session. */
+/** The user id for per-user client storage (drafts): whoever was signed in when the page opened, since its edits are theirs even after the session ends under it. */
 export function useSessionUserId(): string | null {
-  return localSessionUserId();
+  const [userId] = useState(localSessionUserId);
+  return userId;
 }
