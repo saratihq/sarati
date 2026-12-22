@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { motion } from "framer-motion";
 import { Loader2 } from "lucide-react";
 import * as api from "@/api/client";
@@ -330,7 +330,7 @@ function CodeStep({ pending, onPendingChange, busy, setBusy, mode, onChanged, on
   const { error } = step;
   const { ended } = pending;
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     (ended ? endedRef.current : codeRef.current)?.focus();
   }, [ended]);
 

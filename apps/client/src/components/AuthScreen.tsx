@@ -86,6 +86,8 @@ export interface AuthScreenProps {
   signInHref: string;
   /** Where "Continue without the invite" goes when the invite refuses the address; set where sign-up is open. */
   withoutInviteHref?: string;
+  /** It follows a "Try again", which held focus and is gone, so its heading takes it. */
+  retried?: boolean;
   footer?: ReactNode;
   /** Called once it signs in: with the grant, or null when a second step carried on in the session this browser already holds. */
   onSignedIn: (grant: api.LocalSessionGrant | null) => void | Promise<void>;
@@ -200,7 +202,7 @@ export function AuthScreen(props: AuthScreenProps) {
 
   return (
     <AuthShell title={props.documentTitle}>
-      <AuthHeading title={props.title} subtitle={props.subtitle} />
+      <AuthHeading title={props.title} subtitle={props.subtitle} focus={props.retried && "once"} />
       {providerButtons(!password)}
       {providers.length > 0 && password && <OrDivider />}
       {password && (

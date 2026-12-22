@@ -278,6 +278,8 @@ export class GithubFake extends LoopbackProvider<GithubAccount> {
   readonly clientSecret = 'github-fake-client-secret';
   /** Tokens the revoke endpoint was asked to end. */
   readonly revoked: string[] = [];
+  /** The refresh tokens sent beside access tokens, as GitHub sends them while the app expires its tokens. */
+  readonly refreshTokens: string[] = [];
   /** An `error` the token endpoint answers with 200, as GitHub does, instead of a token. */
   tokenError: string | null = null;
   /** The scope a token is granted. */
@@ -340,7 +342,16 @@ export class GithubFake extends LoopbackProvider<GithubAccount> {
       });
     const token = `gho_${randomBytes(18).toString('hex')}`;
     this.tokens.set(token, pending.login);
-    return json({ access_token: token, token_type: 'bearer', scope: this.grantedScope });
+    const refreshToken = `ghr_${randomBytes(38).toString('hex')}`;
+    this.refreshTokens.push(refreshToken);
+    return json({
+      access_token: token,
+      expires_in: 28800,
+      refresh_token: refreshToken,
+      refresh_token_expires_in: 15897600,
+      token_type: 'bearer',
+      scope: this.grantedScope,
+    });
   }
 
   private read(req: FakeRequest): Reply {

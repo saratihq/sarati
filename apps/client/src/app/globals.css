@@ -18,8 +18,8 @@
  *    `ink-muted` is held at 4.5:1 (AA body text); `subtle` is meta text;
  *    `faint` is decorative only.
  *  - Status hues are re-picked, not reused. #55c98a / #f5b453 are tuned for a
- *    near-black backdrop and wash out on white, so light uses the darker
- *    600-weight equivalents that keep AA against a white card.
+ *    near-black backdrop and wash out on white, so light uses darker ones whose
+ *    words keep AA on their own tint (button.spec).
  *  - `action`/`accent` invert outright: a default button is white-on-dark in
  *    dark, and near-black-on-white in light.
  */
@@ -39,7 +39,7 @@
   --muted-foreground: rgba(9, 9, 11, 0.62);
   --accent: rgba(9, 9, 11, 0.06);
   --accent-foreground: #18181b;
-  --destructive: #dc2626;
+  --destructive: #b21a1a;
   --border: rgba(9, 9, 11, 0.1);
   --input: rgba(9, 9, 11, 0.14);
   --ring: rgba(9, 9, 11, 0.2);
@@ -80,17 +80,19 @@
   --orchestr-accent-bright: #09090b;
   --orchestr-accent-tint: rgba(9, 9, 11, 0.06);
   --orchestr-accent-tint-strong: rgba(9, 9, 11, 0.11);
-  --orchestr-success: #16a34a;
+  --orchestr-success: #137236;
   --orchestr-success-tint: rgba(22, 163, 74, 0.12);
   --orchestr-warning: #b45309;
   --orchestr-warning-tint: rgba(180, 83, 9, 0.12);
-  --orchestr-danger: #dc2626;
+  --orchestr-danger: #b21a1a;
   --orchestr-danger-tint: rgba(220, 38, 38, 0.1);
-  /* Blue — the AI touchpoint + primary CTA. Held one step darker than dark
-     mode's #3b82f6 so white label text on a filled button clears AA. */
+  /* Blue — AI touchpoints, as text, icons and tint. */
   --orchestr-ai: #2563eb;
   --orchestr-ai-bright: #1d4ed8;
   --orchestr-ai-tint: rgba(37, 99, 235, 0.1);
+  /* The solid brand blue under white words, the same in both themes so they clear AA. */
+  --orchestr-ai-fill: #2563eb;
+  --orchestr-ai-fill-hover: #1d4ed8;
   /* Keyboard focus: 3:1 or more against every surface and tint (globals.spec). */
   --orchestr-focus: #1d4ed8;
 
@@ -189,10 +191,12 @@
   --orchestr-warning-tint: rgba(245, 180, 83, 0.1);
   --orchestr-danger: #ef7070;
   --orchestr-danger-tint: rgba(239, 112, 112, 0.1);
-  /* Blue — used only on AI-touchpoint surfaces (chat send, AI badge) */
+  /* Blue — AI touchpoints, as text, icons and tint. */
   --orchestr-ai: #3b82f6;
   --orchestr-ai-bright: #60a5fa;
   --orchestr-ai-tint: rgba(59, 130, 246, 0.12);
+  --orchestr-ai-fill: #2563eb;
+  --orchestr-ai-fill-hover: #1d4ed8;
   --orchestr-focus: #60a5fa;
 
   /* Chrome hue (see :root) — near-white here, so every furniture rule keeps the

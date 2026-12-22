@@ -77,6 +77,7 @@ const runsAs = (state: api.StepAccountState, accounts: string[]) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  search = "";
   localStorage.clear();
   useWorkflow.getState().reset();
   vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
@@ -162,6 +163,48 @@ describe("WorkflowEditPage with a stored draft", () => {
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     await pastAutosave();
     await waitFor(() => expect(storedDraft()).toMatchObject({ ir: docOf("new@example.test") }));
+  });
+});
+
+describe("WorkflowEditPage on a branch cut from a higher-numbered version", () => {
+  const forked = docOf("as-on-main@example.test");
+  const slot = "orchestr:draft:user-1:wf-1@lane";
+  const saveFrom = async () => {
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await userEvent.click(screen.getByRole("button", { name: /Save to lane/ }));
+    return vi.mocked(api.commitVersion).mock.lastCall![1].base_version_id;
+  };
+  beforeEach(() => {
+    search = "?branch=lane";
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "lane-1", version_number: 1, workflow_json: head },
+        { id: "main-4", version_number: 4, workflow_json: forked, is_fork_point: true },
+      ],
+    });
+  });
+
+  it("saves a draft an earlier release kept there against the version that release had opened, so it never undoes the branch's own", async () => {
+    localStorage.setItem(slot, JSON.stringify(unsaved));
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+
+    expect(await saveFrom()).toBe("main-4");
+  });
+
+  it("saves a draft made on the branch's own version against that one, with nothing to ask", async () => {
+    const first = render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save to lane/ });
+    expect(recipient()).toBe("ops@example.test");
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    await pastAutosave();
+    first.unmount();
+    expect(JSON.parse(localStorage.getItem(slot)!)).toMatchObject({ base: { versionId: "lane-1", ir: head } });
+
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+    expect(await saveFrom()).toBe("lane-1");
   });
 });
 

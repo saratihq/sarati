@@ -2,8 +2,9 @@ import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
 import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
 import { PassThroughDurableStep, type DurableStep } from '../providers/durable-step';
 import { substrate } from '../providers/durable-step.testkit';
+import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { MeteredDurableStep } from './run-meter';
-import { jsonBytesExceed, OutputCappedDurableStep, stepOutputTooLarge } from './step-output-cap';
+import { jsonBytesExceed, stepOutputTooLarge } from './step-output-cap';
 
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
 const KIB_64 = 65_536;

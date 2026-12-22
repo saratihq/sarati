@@ -61,10 +61,11 @@ export interface NamedAccount {
   issuers: string[];
 }
 
-/** What handing a vouched account over ended: the issuers it was connected to and how many API keys were revoked. */
+/** What handing a vouched account over ended: the issuers it was connected to, how many API keys were revoked and how many agents were disconnected, an approval whose code was never redeemed being none. */
 export interface HandedOver {
   issuers: string[];
   keys: number;
+  agents: number;
 }
 
 /** How a lookup answers a deleted account, and whether it locks the rows it reads. */
@@ -139,19 +140,21 @@ export function assertPasswordSignsIn(account: NamedAccount): void {
 
 /** In the caller's transaction, under the row lock its password write took: when an invite only vouched for `userId`'s address, disconnect every provider and every connected agent and revoke every API key, so the password the operator set is its only way in (constitution row 31); null when the address is not vouched. */
 export async function handOver(sql: Sql, userId: string): Promise<HandedOver | null> {
-  const [ended] = await sql<{ vouched: boolean; issuers: string[]; keys: number }>(
+  const [ended] = await sql<{ vouched: boolean; issuers: string[]; keys: number; agents: number }>(
     `WITH account AS (SELECT id FROM users WHERE id = $1 AND email_vouched),
           identities AS (DELETE FROM user_identities i USING account a WHERE i.user_id = a.id RETURNING i.issuer),
           keys AS (UPDATE api_keys k SET revoked_at = now() FROM account a
                     WHERE k.user_id = a.id AND k.revoked_at IS NULL RETURNING k.id),
-          agents AS (DELETE FROM agent_grants g USING account a WHERE g.user_id = a.id)
+          agents AS (DELETE FROM agent_grants g USING account a WHERE g.user_id = a.id
+                     RETURNING g.code_redeemed_at)
      SELECT EXISTS (SELECT 1 FROM account) AS vouched,
             ARRAY(SELECT issuer FROM identities ORDER BY issuer) AS issuers,
-            (SELECT count(*) FROM keys)::int AS keys`,
+            (SELECT count(*) FROM keys)::int AS keys,
+            (SELECT count(code_redeemed_at) FROM agents)::int AS agents`,
     [userId],
   );
   if (!ended?.vouched) return null;
   for (const issuer of ended.issuers)
     await emitAccountEvent(sql, userId, 'user.identity_unlinked', { issuer });
-  return { issuers: ended.issuers, keys: ended.keys };
+  return { issuers: ended.issuers, keys: ended.keys, agents: ended.agents };
 }

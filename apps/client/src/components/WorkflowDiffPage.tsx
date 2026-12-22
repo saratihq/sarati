@@ -149,6 +149,18 @@ export default function WorkflowDiffPage() {
         const allHead = [...hv.versions].sort((a, b) => b.version_number - a.version_number);
         const allBase = [...bv.versions].sort((a, b) => b.version_number - a.version_number);
 
+        // A branch's only save has nothing before it there, so it is compared with the version the branch was cut from.
+        const forkPoint = hv.versions.find((v) => v.is_fork_point);
+        if (!isCrossBranch && baseParam === null && nativeHead.length === 1 && forkPoint?.fork_source_branch) {
+          const next = new URLSearchParams(params);
+          next.set("from_branch", forkPoint.fork_source_branch);
+          next.set("to_branch", headBranch);
+          next.set("base", String(forkPoint.version_number));
+          next.set("head", String(nativeHead[0].version_number));
+          setParams(next);
+          return;
+        }
+
         const newestHead = nativeHead[0]?.version_number ?? allHead[0].version_number;
         const newestBase = nativeBase[0]?.version_number ?? allBase[0]?.version_number ?? newestHead;
         const previousOnHead = nativeHead[1]?.version_number ?? allHead[1]?.version_number ?? newestHead;
@@ -173,9 +185,15 @@ export default function WorkflowDiffPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId, baseBranch, headBranch, isCrossBranch]);
 
+  const baseVersion = useMemo(() => findVersion(baseVersions, baseParam), [baseVersions, baseParam]);
+  const headVersion = useMemo(() => findVersion(headVersions, headParam), [headVersions, headParam]);
+
+  const baseId = baseVersion?.id;
+  const headId = headVersion?.id;
+
   // Fetch diff whenever base/head change (version mode only).
   useEffect(() => {
-    if (!workflowId || baseParam === null || headParam === null) return;
+    if (!workflowId || baseParam === null || headParam === null || !baseId || !headId) return;
     if (baseParam === headParam && !isCrossBranch) {
       // Same-version shortcut: report an empty diff without a network call.
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -188,16 +206,16 @@ export default function WorkflowDiffPage() {
         branch: isCrossBranch ? undefined : baseBranch,
         fromBranch: isCrossBranch ? baseBranch : undefined,
         toBranch: isCrossBranch ? headBranch : undefined,
+        // The version a branch was cut from is listed on it, but its number is another branch's.
+        fromVersionId: baseId,
+        toVersionId: headId,
       })
       .then((res) => !cancelled && setDiff(res))
       .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Failed to load diff"));
     return () => {
       cancelled = true;
     };
-  }, [workflowId, baseParam, headParam, baseBranch, headBranch, isCrossBranch]);
-
-  const baseVersion = useMemo(() => findVersion(baseVersions, baseParam), [baseVersions, baseParam]);
-  const headVersion = useMemo(() => findVersion(headVersions, headParam), [headVersions, headParam]);
+  }, [workflowId, baseParam, headParam, baseId, headId, baseBranch, headBranch, isCrossBranch]);
 
   const baseJson = baseVersion?.workflow_json;
   const headJson = headVersion?.workflow_json;

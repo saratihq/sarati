@@ -46,7 +46,7 @@ async function main(): Promise<void> {
     assertPasswordSignsIn(user);
     if (user.email_vouched) {
       process.stdout.write(
-        `${user.email} is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it is disconnected and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${user.id}\n`,
+        `${user.email} is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it and every agent signed in to it is disconnected, and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${user.id}\n`,
       );
     }
 
@@ -84,7 +84,7 @@ async function main(): Promise<void> {
 function endedLine(ended: HandedOver | null): string {
   if (!ended) return '';
   const providers = ended.issuers.length > 0 ? ended.issuers.join(', ') : 'none';
-  return ` Disconnected: ${providers}. API keys revoked: ${ended.keys}.`;
+  return ` Disconnected: ${providers}. Agents disconnected: ${ended.agents}. API keys revoked: ${ended.keys}.`;
 }
 
 runCli(main);
