@@ -35,8 +35,9 @@ Tab to a step, then:
 |---|---|
 | Enter or Space | Opens the step's settings, with focus in them. |
 | Escape | Closes the settings and goes back to the step. |
-| Arrow keys | Move the selected steps. Hold Shift for bigger moves. |
-| Delete or Backspace | Removes the selected step. |
+| ⌘ Enter (Ctrl Enter on Windows and Linux) | Adds the step to the ones selected. |
+| Arrow keys | Move the step, and the ones selected with it. Hold Shift for bigger moves. |
+| Delete or Backspace | Removes the step, and the ones selected with it. |
 
 ## Rename a step
 

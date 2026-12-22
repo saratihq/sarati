@@ -486,8 +486,9 @@ function flushHistoryCommit(): void {
   commitHistorySnapshot();
 }
 
-// Only the newest load of the dashboard's list answers for it; one it overtook, slow to fail, says nothing.
+// Loads of the dashboard's list can overlap: only the newest one's failure counts, and no list goes back over a newer one.
 let latestListLoad = 0;
+let shownListLoad = 0;
 
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
@@ -1289,7 +1290,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const load = ++latestListLoad;
     try {
       const result = await api.listWorkflows({ limit: 50, offset: 0 });
-      if (load !== latestListLoad) return;
+      if (load < shownListLoad) return;
+      shownListLoad = load;
       set({
         workflows: result.workflows,
         dashboardTotal: result.total,

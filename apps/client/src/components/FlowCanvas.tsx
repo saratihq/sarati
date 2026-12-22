@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, useEffect, useState, useMemo, useCallback, useRef, type FocusEvent, type KeyboardEvent } from "react";
+import { memo, useEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -727,14 +728,18 @@ function FlowCanvasInner({
     [onNodeKeyOpen, stepAt],
   );
 
-  // The arrow keys and Delete act on the selected steps, so the one the keyboard reaches is selected, unless it already is.
-  const handleStepFocus = useCallback(
-    (e: FocusEvent<HTMLDivElement>) => {
-      if (!onNodeKeyOpen || !e.target.matches(":focus-visible")) return;
+  // The arrow keys and Delete act on the selected steps, so the one they are pressed on is selected just before
+  // React Flow hears them. Not on focus: Delete is heard page-wide, and would take a step the keyboard had left.
+  const handleStepActKey = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      const removes = (e.key === "Delete" || e.key === "Backspace") && !e.shiftKey;
+      if (!onNodeKeyOpen || !(removes || e.key.startsWith("Arrow")) || e.metaKey || e.ctrlKey || e.altKey) return;
       const node = stepAt(e.target);
       if (!node || node.selected) return;
-      rfStoreApi.setState({ nodesSelectionActive: false });
-      rfStoreApi.getState().addSelectedNodes([node.id]);
+      flushSync(() => {
+        rfStoreApi.setState({ nodesSelectionActive: false });
+        rfStoreApi.getState().addSelectedNodes([node.id]);
+      });
     },
     [onNodeKeyOpen, stepAt, rfStoreApi],
   );
@@ -861,7 +866,7 @@ function FlowCanvasInner({
         height: fill ? "100%" : height,
       }}
       onKeyDown={handleStepKey}
-      onFocus={handleStepFocus}
+      onKeyDownCapture={handleStepActKey}
     >
       <ReactFlow
         nodes={rfNodes}

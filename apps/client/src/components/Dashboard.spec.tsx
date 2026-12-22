@@ -146,6 +146,44 @@ describe("Dashboard when its list fails to load", () => {
     expect(screen.getByText("Order sync")).toBeInTheDocument();
   });
 
+  describe("while two loads of the list are out, as the logo starts them", () => {
+    const twoLoads = () => {
+      const [first, second] = [Promise.withResolvers<ReturnType<typeof page>>(), Promise.withResolvers<ReturnType<typeof page>>()];
+      listWorkflows.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      render(<Dashboard />);
+      void useWorkflow.getState().fetchWorkflows();
+      return { first, second };
+    };
+
+    it("shows the list the first one brought, whatever becomes of the second", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => first.resolve(page(["Order sync"])));
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+      expect(failure()).toBeNull();
+      await act(async () => second.reject(new TypeError("Failed to fetch")));
+
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+      expect(failure()).toHaveTextContent("Couldn't refresh your workflows, so this list may be out of date.");
+    });
+
+    it("shows it too when the second has already failed", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => second.reject(new TypeError("Failed to fetch")));
+      await act(async () => first.resolve(page(["Order sync"])));
+
+      expect(screen.getByText("Order sync")).toBeInTheDocument();
+    });
+
+    it("never puts it back over the newer list", async () => {
+      const { first, second } = twoLoads();
+      await act(async () => second.resolve(page(["Invoices"])));
+      await act(async () => first.resolve(page(["Order sync"])));
+
+      expect(screen.getByText("Invoices")).toBeInTheDocument();
+      expect(screen.queryByText("Order sync")).toBeNull();
+    });
+  });
+
   it("drops a further page asked for before a refresh put the list back to its first", async () => {
     listWorkflows.mockResolvedValueOnce(page(["One"], 4));
     render(<Dashboard />);

@@ -41,7 +41,18 @@ const step = (id: string) => document.querySelector<HTMLElement>(`.react-flow__n
 const selected = () => Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node.selected"), (el) => el.dataset.id);
 const settings = () => screen.queryByRole("region", { name: "Step settings" });
 
-async function openEditor(): Promise<void> {
+async function openEditor(wires: [from: string, to: string][] = []): Promise<void> {
+  const edges = wires.map(([from, to]) => ({
+    id: `${from}-${to}`,
+    source_node_id: from,
+    target_node_id: to,
+    source_output: "main",
+    target_input: "main",
+  }));
+  if (edges.length > 0) {
+    const doc = { ...useWorkflow.getState().workflowJson, edges };
+    useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc), lastGeneratedJson: structuredClone(doc) });
+  }
   render(<PreviewPanel bare />);
   await waitFor(() => expect(step("shape").style.visibility).not.toBe("hidden"));
 }
@@ -120,41 +131,64 @@ describe("moving steps on the canvas", () => {
 });
 
 describe("a step the keyboard reaches", () => {
-  // jsdom settles :focus-visible only after focus has arrived, so a test says how it came.
-  const focusComesBy = (how: "keyboard" | "pointer") => {
-    const matches = HTMLElement.prototype.matches;
-    vi.spyOn(HTMLElement.prototype, "matches").mockImplementation(function (this: HTMLElement, selector) {
-      return selector === ":focus-visible" ? how === "keyboard" && this === document.activeElement : matches.call(this, selector);
-    });
-  };
   const tabTo = async (id: string) => {
     for (let i = 0; i < 20 && document.activeElement !== step(id); i++) await userEvent.tab();
     expect(step(id)).toHaveFocus();
   };
 
   it("is moved by the arrow keys straight away, with no other step", async () => {
-    focusComesBy("keyboard");
     await openEditor();
     fireEvent.click(step("fetch"));
     await tabTo("shape");
-    expect(selected()).toEqual(["shape"]);
+    expect(selected()).toEqual(["fetch"]);
     await userEvent.keyboard("{ArrowDown}");
 
+    expect(selected()).toEqual(["shape"]);
     await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
     expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { shape: { x: 300, y: 5 } }]]);
   });
 
-  it("is selected by no other focus, such as a pointer's", async () => {
-    focusComesBy("pointer");
+  it.each(["Delete", "Backspace"])("is removed by %s straight away, and no other step with it", async (key) => {
     await openEditor();
     fireEvent.click(step("fetch"));
-    act(() => step("shape").focus());
+    await tabTo("shape");
+    await userEvent.keyboard(`{${key}}`);
 
-    expect(selected()).toEqual(["fetch"]);
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "file"]);
+  });
+
+  // Delete is heard on the whole page, so a step still selected would go from wherever it is pressed.
+  it.each(["Delete", "Backspace"])("is not removed by %s once the keyboard has gone past it", async (key) => {
+    await openEditor([["fetch", "shape"]]);
+    await tabTo("fetch");
+    await userEvent.tab({ shift: true });
+    expect(document.activeElement).toHaveClass("react-flow__edge");
+    await userEvent.keyboard(`{${key}}`);
+    screen.getByRole("button", { name: /Add step/ }).focus();
+    await userEvent.keyboard(`{${key}}`);
+
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
+    expect(useWorkflow.getState().workflowJson).toMatchObject({ edges: [{ source_node_id: "fetch" }] });
+  });
+
+  it.each([
+    ["Ctrl", "Control", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"],
+    ["Cmd on a Mac", "Meta", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"],
+  ])("is added to the ones selected by %s and Enter, and they move together", async (_, key, machine) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(machine);
+    await openEditor();
+    await tabTo("fetch");
+    await userEvent.keyboard(`{${key}>}{Enter}{/${key}}`);
+    await tabTo("shape");
+    await userEvent.keyboard(`{${key}>}{Enter}{/${key}}`);
+    expect(selected()).toEqual(["fetch", "shape"]);
+    await userEvent.keyboard("{ArrowDown}");
+
+    await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
+    expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { fetch: { x: 0, y: 5 }, shape: { x: 300, y: 5 } }]]);
   });
 
   it("is moved and removed by them after its settings were opened and closed", async () => {
-    focusComesBy("keyboard");
     await openEditor();
     await tabTo("shape");
     await userEvent.keyboard("{Enter}");
@@ -170,7 +204,6 @@ describe("a step the keyboard reaches", () => {
   });
 
   it("keeps the steps selected with it", async () => {
-    focusComesBy("keyboard");
     await openEditor();
     selectTwo();
     await tabTo("shape");
