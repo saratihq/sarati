@@ -38,20 +38,28 @@ function messageOf(err: unknown): string {
   return errorMessage(err);
 }
 
+// The id a call is answered under; null for a batch or a notification.
+function callId(body: unknown): string | number | null {
+  return isRecord(body) && (typeof body.id === 'string' || typeof body.id === 'number') ? body.id : null;
+}
+
 // What every call is answered once the handler has closed, while HTTP still serves the rest of a stop.
 function stoppingResponse(body: unknown): Response {
-  const id = isRecord(body) && (typeof body.id === 'string' || typeof body.id === 'number') ? body.id : null;
-  return new Response(
-    JSON.stringify({
-      jsonrpc: '2.0',
-      id,
-      error: { code: -32000, message: 'The service is stopping; call again once it is back' },
-    }),
-    {
-      status: 503,
-      headers: { 'content-type': 'application/json', 'retry-after': String(RETRY_AFTER_SECONDS) },
-    },
-  );
+  const error = { code: -32000, message: 'The service is stopping; call again once it is back' };
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id: callId(body), error }), {
+    status: 503,
+    headers: { 'content-type': 'application/json', 'retry-after': String(RETRY_AFTER_SECONDS) },
+  });
+}
+
+/** What a call whose data no run could store is answered; a client shows its person an error it can match to its call. */
+export function refusedCallResponse(body: unknown, refusal: DomainError): Response {
+  const id = callId(body);
+  const error = { code: -32602, message: refusal.message, data: refusal.details };
+  return new Response(JSON.stringify({ jsonrpc: '2.0', id, error }), {
+    status: id === null ? refusal.status : 200,
+    headers: { 'content-type': 'application/json' },
+  });
 }
 
 /** A DomainError's machine-readable fields, so a failure reaches the agent as data, not prose. */

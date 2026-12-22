@@ -25,6 +25,17 @@ describe('evaluateCondition', () => {
     expect(evaluateCondition({ left: '{{fetch.body.items}}', op: 'truthy' }, scope)).toBe(true);
   });
 
+  it('contains finds a long, repetitive text', () => {
+    const half = 'a'.repeat(100_000);
+    const started = performance.now();
+    const found = evaluateCondition(
+      { left: '{{t.text}}', op: 'contains', right: '{{t.wanted}}' },
+      { t: { text: 'a'.repeat(400_000), wanted: `${half}b${half}` } },
+    );
+    expect(found).toBe(false);
+    expect(performance.now() - started).toBeLessThan(1_000);
+  });
+
   it('contains works for strings and arrays', () => {
     expect(evaluateCondition({ left: '{{fetch.body.name}}', op: 'contains', right: 'idg' }, scope)).toBe(
       true,

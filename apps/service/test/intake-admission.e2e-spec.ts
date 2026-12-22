@@ -11,7 +11,7 @@ import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { nameBasedId } from '../src/database/ids';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
-import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
+import { SDK_WEBHOOK_FETCH, SdkWebhookProvider } from '../src/providers/sdk-webhook.provider';
 import { type ReapResult, RunReaperService } from '../src/runs/run-reaper.service';
 import { RunRetentionService } from '../src/runs/run-retention.service';
 import { ADMISSION_EPOCH_KEY } from '../src/triggers/activation-store';
@@ -91,6 +91,14 @@ function workflowDoc(name: string, trigger: { type: string; parameters?: Record<
     metadata: {},
   };
 }
+
+/** A category inside a category, 300 levels down, as a badly built export sends it. */
+const categories = JSON.parse(`${'{"category":'.repeat(300)}"shoes"${'}'.repeat(300)}`) as Record<
+  string,
+  unknown
+>;
+const REFUSED =
+  "Workflow can't run: it could not be started: This data is nested too deeply: more than 200 levels.";
 
 const INTAKES = ['a native environment webhook', 'a registered SDK webhook', 'a Composio delivery'] as const;
 type IntakeName = (typeof INTAKES)[number];
@@ -218,8 +226,12 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
       .send(raw);
   };
 
-  const composioDelivery = (webhookId: string, instance: string): request.Test => {
-    const raw = JSON.stringify({ metadata: { trigger_id: instance }, data: { action: 'push' } });
+  const composioDelivery = (
+    webhookId: string,
+    instance: string,
+    data: Record<string, unknown> = { action: 'push' },
+  ): request.Test => {
+    const raw = JSON.stringify({ metadata: { trigger_id: instance }, data });
     const ts = String(Math.floor(Date.now() / 1000));
     const signature =
       'v1,' + createHmac('sha256', COMPOSIO_SECRET).update(`${webhookId}.${ts}.${raw}`).digest('base64');
@@ -765,6 +777,77 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await runsOf(pollWf)).toHaveLength(2);
   });
 
+  it('a Composio delivery nested too deeply is acknowledged once, a failed run left in each workflow it is for', async () => {
+    const answered = await composioDelivery('msg_deep', SHARED_INSTANCE, { categories }).expect(202);
+    expect(answered.body).toEqual({ status: 'accepted', fired: 2 });
+    for (const wf of sharedWfs) {
+      const scoped = await composioRunId(wf, 'msg_deep');
+      expect(await runRow(scoped)).toMatchObject({ status: 'error', error: REFUSED });
+      expect(await workflowStatus(scoped)).toBeNull();
+    }
+    expect(await claimOf('msg_deep')).toEqual({ admitted: true });
+    await composioDelivery('msg_deep', SHARED_INSTANCE, { categories }).expect(202, {
+      status: 'accepted',
+      fired: 0,
+      duplicate: true,
+    });
+    await composioDelivery('msg_after_deep', SHARED_INSTANCE).expect(202, { status: 'accepted', fired: 2 });
+  });
+
+  it('a registered SDK webhook acknowledges an event nested too deeply, and runs the others of its delivery', async () => {
+    jest
+      .spyOn(app.get(SdkWebhookProvider), 'handleRequest')
+      .mockResolvedValueOnce([{ id: 'cus_a' }, { id: 'cus_b', categories }, { id: 'cus_c' }]);
+    const answered = (await sendStripe('evt_several').expect(202)).body as {
+      fired: number;
+      run_ids: string[];
+    };
+    expect(answered.fired).toBe(3);
+    const [a, b, c] = answered.run_ids.map((id) => `${MOCK_USER_ID}:${id}`);
+    await workflowSucceeded(a!);
+    await workflowSucceeded(c!);
+    expect(await runRow(b!)).toMatchObject({ status: 'error', error: REFUSED });
+    expect(await workflowStatus(b!)).toBeNull();
+  });
+
+  it('a native environment webhook nested too deeply is answered 400 and records no run; the deepest allowed one runs', async () => {
+    const before = await runsOf(nativeWf);
+    const refused = await http().post(`/api/hooks/${nativeWf}/production`).send(categories).expect(400);
+    expect(refused.body).toEqual({
+      detail: 'This data is nested too deeply: more than 200 levels.',
+      code: 'data_too_deep',
+    });
+    await http()
+      .post(`/api/hooks/${nativeWf}/production`)
+      .set('x-github-event', 'push')
+      .type('form')
+      .send({ payload: JSON.stringify(categories) })
+      .expect(400);
+    const pieces = await http()
+      .post(`/api/hooks/${nativeWf}/production`)
+      .set('Content-Type', 'application/json')
+      .send(`[${'{},'.repeat(500_000)}{}]`)
+      .expect(400);
+    expect(pieces.body).toEqual({
+      detail: 'This data has too many small pieces to store: split it into smaller parts.',
+      code: 'data_too_many_pieces',
+    });
+    expect(await runsOf(nativeWf)).toEqual(before);
+
+    for (const [open, close] of [
+      ['{"category":', '}'],
+      ['[', ']'],
+    ] as const) {
+      const deepest = `${open.repeat(200)}1${close.repeat(200)}`;
+      const res = await http()
+        .post(`/api/hooks/${nativeWf}/production`)
+        .set('Content-Type', 'application/json')
+        .send(deepest)
+        .expect(202);
+      await workflowSucceeded(`${MOCK_USER_ID}:${res.body.run_id as string}`);
+    }
+  });
+
   it('a schedule tick whose run cannot be admitted keeps its cursor, and the next poll admits that tick exactly once', async () => {
     const activation = await activationOf(scheduleWf);
     const lastFire = new Date(Date.now() - 61 * 60_000).toISOString();
@@ -823,6 +906,36 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(others).toEqual([]);
     await workflowSucceeded(after!.id);
     expect(await stepsOf(after!.id)).toEqual(['say']);
+  });
+
+  it('a poll of three items whose second is nested too deeply runs the other two, leaves the second a failed run, and never yields it again', async () => {
+    const activation = await activationOf(pollWf);
+    const before = (await runsOf(pollWf)).map((r) => r.id);
+    const epoch = await epochOf(activation);
+    const runOf = (item: string, at = epoch) =>
+      `${MOCK_USER_ID}:${nameBasedId(activation, at, `id:${item}`)}`;
+    const items = [{ id: 'order-1' }, { id: 'order-2', categories }, { id: 'order-3' }];
+    feeds.set('/after', items);
+
+    await app.get(TriggersService).runActivationPollCycle();
+    const runs = (await runsOf(pollWf)).filter((r) => !before.includes(r.id));
+    expect(runs.map((r) => r.id).sort()).toEqual(
+      ['order-1', 'order-2', 'order-3'].map((i) => runOf(i)).sort(),
+    );
+    for (const item of ['order-1', 'order-3']) {
+      await workflowSucceeded(runOf(item));
+      expect(await stepsOf(runOf(item))).toEqual(['say']);
+    }
+    expect(await runRow(runOf('order-2'))).toMatchObject({ status: 'error', error: REFUSED });
+    expect(await workflowStatus(runOf('order-2'))).toBeNull();
+    expect(await lastErrorOf(activation)).toBeNull();
+
+    const next = await epochOf(activation);
+    expect(next).not.toBe(epoch);
+    feeds.set('/after', [...items, { id: 'order-4' }]);
+    await app.get(TriggersService).runActivationPollCycle();
+    await workflowSucceeded(runOf('order-4', next));
+    expect(await runsOf(pollWf)).toHaveLength(before.length + 4);
   });
 
   it('a registered SDK webhook set up again by a change of its account runs a delivery whose key a run of its earlier setup was named by', async () => {

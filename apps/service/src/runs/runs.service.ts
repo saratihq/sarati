@@ -63,6 +63,7 @@ import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
+import type { CalledRunsData } from '../runtime/stored-data';
 import { reachesRun, runReachSql, type RunAccess } from './run-access';
 import { SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
@@ -775,6 +776,8 @@ export class RunsService implements OnApplicationShutdown {
       limits: RunLimits | null;
       /** The run tree's budget, which the child's steps are charged to. */
       meter: RunMeter | null;
+      /** What the run tree's called runs hold together, which the child adds to. */
+      calledRunsData: CalledRunsData;
     },
   ): Promise<RunResult> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
@@ -816,6 +819,7 @@ export class RunsService implements OnApplicationShutdown {
           subWorkflowLineage: [...opts.lineage, scoped],
           limits: opts.limits,
           ...(opts.meter ? { meter: opts.meter } : {}),
+          calledRunsData: opts.calledRunsData,
         });
       } finally {
         this.waiters.delete(scoped);

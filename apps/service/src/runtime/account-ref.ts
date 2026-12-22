@@ -1,4 +1,5 @@
 import { findReferences, replaceReferences, type ReferenceSpan } from './reference-scan';
+import { StepInputBudget } from './step-input-budget';
 
 /** `{{$account.<field>}}`: the account a step RUNS AS, filled by the action router once `decideRunAs` has decided it (constitution #17, #18). */
 
@@ -46,17 +47,14 @@ export function accountRefFields(value: unknown): string[] {
 }
 
 /** `value` with every `{{$account…}}` replaced by `read(field)`, which throws for a field it cannot fill. */
-export function fillAccountRefs(value: unknown, read: (field: string) => string): unknown {
-  if (typeof value === 'string') {
-    return replaceReferences(value, findAccountRefs(value), ({ field }) => read(field));
-  }
-  if (Array.isArray(value)) return value.map((v) => fillAccountRefs(v, read));
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(value)) out[key] = fillAccountRefs(v, read);
-    return out;
-  }
-  return value;
+export function fillAccountRefs(
+  value: unknown,
+  read: (field: string) => string,
+  budget = new StepInputBudget(),
+): unknown {
+  return budget.fill(value, (text) =>
+    replaceReferences(text, findAccountRefs(text), ({ field }) => budget.takeText(read(field))),
+  );
 }
 
 function visitStrings(value: unknown, visit: (text: string) => void): void {

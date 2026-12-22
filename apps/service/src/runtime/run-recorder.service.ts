@@ -885,6 +885,14 @@ function cappedValue(value: unknown): unknown {
   } satisfies TruncatedValue;
 }
 
+/** A value to show while its run goes on: itself when it would be stored whole, else the head of its JSON. */
+export function headWhenLarge(value: unknown): unknown {
+  const stored = cappedValue(value);
+  const cut = stored === value ? null : truncatedValueOf(stored);
+  // Copied: a slice would keep the whole text it was cut from in memory.
+  return cut ? Buffer.from(cut.preview).toString() : value;
+}
+
 /** JSON for storage, size-capped — an oversized payload keeps a head, never a failed write. */
 function cappedJson(value: unknown): string {
   return JSON.stringify(cappedValue(value)) ?? 'null';

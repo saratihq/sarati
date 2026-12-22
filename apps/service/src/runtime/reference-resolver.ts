@@ -8,6 +8,7 @@
 
 import { isFileHandle } from './blob-store';
 import { findReferences, replaceReferences, type FoundReference } from './reference-scan';
+import { StepInputBudget } from './step-input-budget';
 
 /**
  * Optional honesty sink, called only for a FULL-STRING `{{ref}}` resolving to `undefined` — never
@@ -19,24 +20,22 @@ export function resolveReferences(
   props: Record<string, unknown>,
   outputs: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
+  budget = new StepInputBudget(),
 ): Record<string, unknown> {
-  return resolveReference(props, outputs, onUnresolved) as Record<string, unknown>;
+  return resolveReference(props, outputs, onUnresolved, budget) as Record<string, unknown>;
 }
 
-/** Resolve a single value (type preserved); strings/arrays/objects recurse, anything else passes through. */
+/**
+ * Resolve a single value (type preserved); strings/arrays/objects recurse, anything else passes through.
+ * What is filled in is counted against `budget`; a value that is exactly one reference copies nothing, so it is not.
+ */
 export function resolveReference(
   value: unknown,
   outputs: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
+  budget = new StepInputBudget(),
 ): unknown {
-  if (typeof value === 'string') return resolveString(value, outputs, onUnresolved);
-  if (Array.isArray(value)) return value.map((v) => resolveReference(v, outputs, onUnresolved));
-  if (value !== null && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, v] of Object.entries(value)) out[key] = resolveReference(v, outputs, onUnresolved);
-    return out;
-  }
-  return value;
+  return budget.fill(value, (text) => resolveString(text, outputs, budget, onUnresolved));
 }
 
 // `$`-prefixed refs are RESERVED and left untouched: the provider fills `$auth` later, so the
@@ -46,6 +45,7 @@ const isReserved = (ref: string): boolean => ref.trim().startsWith('$');
 function resolveString(
   str: string,
   outputs: Record<string, unknown>,
+  budget: StepInputBudget,
   onUnresolved?: UnresolvedRefSink,
 ): unknown {
   const [first] = findReferences(str);
@@ -59,7 +59,7 @@ function resolveString(
   }
   return replaceReferences(str, findReferences(str), (found) => {
     const ref = refOf(found);
-    return isReserved(ref) ? str.slice(found.start, found.end) : interpolate(lookup(ref, outputs));
+    return isReserved(ref) ? str.slice(found.start, found.end) : interpolate(lookup(ref, outputs), budget);
   });
 }
 
@@ -86,15 +86,14 @@ function lookup(ref: string, outputs: Record<string, unknown>): unknown {
   return current;
 }
 
-function interpolate(value: unknown): string {
+function interpolate(value: unknown, budget: StepInputBudget): string {
   if (value === null || value === undefined) return '';
-  if (typeof value === 'string') return value;
+  if (typeof value === 'string') return budget.takeText(value);
   if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint')
-    return String(value);
+    return budget.takeText(String(value));
   // A file is bytes, not text — embedding it would stringify the handle to noise and lose the file.
   if (isFileHandle(value)) {
     throw new Error('a file cannot be embedded in a string — reference it directly, e.g. {{step.file}}');
   }
-  // Objects/arrays serialize to JSON; symbols/functions fall through to ''.
-  return JSON.stringify(value) ?? '';
+  return budget.takeJson(value);
 }

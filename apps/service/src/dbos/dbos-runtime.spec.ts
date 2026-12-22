@@ -164,6 +164,63 @@ describe('DbosRuntime, held to the launch', () => {
   });
 });
 
+describe('DbosRuntime, for data it would store', () => {
+  const PLAN = { id: 'plan', nodes: [] };
+  const runtimeWith = (maxRequestBodyBytes: number): DbosRuntime => {
+    const runtime = new DbosRuntime(
+      {} as DagInterpreter,
+      undefined,
+      undefined,
+      config({ maxRequestBodyBytes }),
+    );
+    runtime.launched();
+    return runtime;
+  };
+  const deep = JSON.parse(`${'['.repeat(300)}${']'.repeat(300)}`) as unknown;
+  const pieces = Array.from({ length: 500_000 }, () => ({}));
+  const refusal = (code: string) => ({ status: 400, details: { code } });
+
+  beforeEach(() => jest.clearAllMocks());
+
+  it('refuses a start whose trigger, pins or plan is nested too deeply or has too many pieces, before DBOS sees it', async () => {
+    const runtime = runtimeWith(2_097_152);
+    const start = (data: Record<string, unknown>, plan: unknown = PLAN) =>
+      runtime.startDurably(plan as never, { externalUserId: 'u', runId: 'run', ...data });
+
+    await expect(start({ initialScope: { trigger: { a: deep } } })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    await expect(start({ initialScope: { trigger: pieces } })).rejects.toMatchObject(
+      refusal('data_too_many_pieces'),
+    );
+    await expect(start({ pins: { step: deep } })).rejects.toMatchObject(refusal('data_too_deep'));
+    await expect(start({}, { ...PLAN, nodes: [{ props: deep }] })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    expect(dbosCalled()).toBe(0);
+
+    await start({ initialScope: { trigger: { a: 1 } }, pins: { step: [1] } });
+    expect(DBOS.startWorkflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses the answer to a wait alike, and sets no maximum of pieces where no byte limit is set', async () => {
+    const runtime = runtimeWith(2_097_152);
+    await expect(runtime.sendEvent('run', 'approval', { note: deep })).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    await expect(runtime.sendEvent('run', 'approval', pieces)).rejects.toMatchObject(
+      refusal('data_too_many_pieces'),
+    );
+    expect(dbosCalled()).toBe(0);
+
+    await runtimeWith(0).sendEvent('run', 'approval', pieces);
+    await expect(runtimeWith(0).sendEvent('run', 'approval', deep)).rejects.toMatchObject(
+      refusal('data_too_deep'),
+    );
+    expect(DBOS.send).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('DbosRuntime, for retention', () => {
   const launched = (): DbosRuntime => {
     const runtime = new DbosRuntime({} as DagInterpreter);

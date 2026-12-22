@@ -1,6 +1,8 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { DBOS, Error as DbosErrors, StatusString, type WorkflowStatus } from '@dbos-inc/dbos-sdk';
 
+import type { EnvConfig } from '../config/env.config';
 import type { RunLimits } from '../entitlements/run-limits';
 import type { DurableStep } from '../providers/durable-step';
 import type { RunOptions } from '../runtime/base-plan-interpreter';
@@ -8,6 +10,7 @@ import type { DagPlan } from '../runtime/dag-plan';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
+import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
 import { RecoveryGuard } from './recovery-guard';
 import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
@@ -159,12 +162,16 @@ function alreadyHeld(err: unknown): boolean {
 export class DbosRuntime {
   private readonly launch: Promise<void>;
   private settleLaunch!: { launched: () => void; refused: (reason: Error) => void };
+  // Bare, outside the app, no byte limit is set.
+  private readonly maxBytes: number;
 
   constructor(
     interpreter: DagInterpreter,
     @Optional() recorder?: RunRecorderService,
     @Optional() guard?: RecoveryGuard,
+    @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
   ) {
+    this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
     activeRecorder = recorder ?? null;
     activeGuard = guard ?? null;
@@ -182,8 +189,10 @@ export class DbosRuntime {
     this.settleLaunch.refused(reason);
   }
 
-  /** Resume a run suspended on a `waitForEvent` node; safe to call before it reaches the wait. A repeat of `key` is dropped. */
+  /** Resume a run suspended on a `waitForEvent` node; safe to call before it reaches the wait. A repeat of `key` is dropped, and a payload DBOS can't store is refused. */
   async sendEvent(runId: string, topic: string, payload: unknown, key?: string): Promise<void> {
+    const refusal = dataRefusal(payload, this.maxBytes, 400);
+    if (refusal) throw refusal;
     await this.outsideWorkflowOnceLaunched();
     return DBOS.send(runId, payload, topic, key);
   }
@@ -194,7 +203,7 @@ export class DbosRuntime {
     return DBOS.cancelWorkflow(runId);
   }
 
-  /** Start a run durably, resolving once its workflow is persisted; `runId` is the idempotency key, so a run already on it starts nothing new. */
+  /** Start a run durably, resolving once its workflow is persisted; `runId` is the idempotency key, so a run already on it starts nothing new. Data DBOS can't store is refused. */
   async startDurably(
     plan: DagPlan,
     opts: {
@@ -209,6 +218,12 @@ export class DbosRuntime {
       limits?: RunLimits;
     },
   ): Promise<DurableRun> {
+    for (const data of Object.values(opts.initialScope ?? {})) {
+      const refusal = triggerRefusal(data, this.maxBytes);
+      if (refusal) throw refusal;
+    }
+    const refusal = dataRefusal(opts.pins, this.maxBytes, 400) ?? dataRefusal(plan, this.maxBytes, 400);
+    if (refusal) throw refusal;
     await this.outsideWorkflowOnceLaunched();
     try {
       const handle = await DBOS.startWorkflow(runPlanV2Workflow, { workflowID: opts.runId })({
