@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:https';
 import type { AddressInfo } from 'node:net';
@@ -21,7 +22,17 @@ const SECRET_KEY = 'agent-sign-in-cimd-e2e-secret-key-for-hs256-sessions';
 const FRONTEND = 'http://127.0.0.1:3997';
 const BUILD = ['workflow:read', 'workflow:write', 'run:dry'];
 
-type Document = { status?: number; headers?: Record<string, string>; body: (self: string) => unknown };
+type Document = {
+  status?: number;
+  headers?: Record<string, string>;
+  body: (self: string) => unknown;
+  silent?: boolean;
+};
+
+const NOT_HELD = {
+  error: 'invalid_grant',
+  error_description: 'The refresh token is not one Sarati issued to this client, or it has ended.',
+};
 
 describe('agent sign-in with a client metadata document (e2e, a loopback https host reached through the test-only document fetch)', () => {
   let tls: ReturnType<typeof loopbackCertificate>;
@@ -54,11 +65,70 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
       }).toString()}`,
     );
 
+  const named = (self: string): Record<string, unknown> => ({
+    client_id: self,
+    client_name: 'Document agent',
+    redirect_uris: [callback],
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  });
+  const approve = async (consent: URL): Promise<URLSearchParams> => {
+    const res = await fetch(`${base}/api/oauth/requests/${consent.searchParams.get('request')}/approve`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${ada.session}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scopes: BUILD }),
+    });
+    expect(res.status).toBe(200);
+    return new URL(((await res.json()) as { redirect_to: string }).redirect_to).searchParams;
+  };
+  /** Signs an agent in by the document at `path`, never cached; `beforeCode` runs once it is approved and before its code is exchanged. */
+  const signIn = async (path: string, beforeCode: () => void = () => undefined): Promise<TestAgent> => {
+    documents.set(path, { headers: { 'cache-control': 'no-store' }, body: named });
+    const agent = new TestAgent(callback, 'Document agent', urlOf(path));
+    const transport = await startSignIn(`${base}/mcp`, agent);
+    const answer = await approve(await authorize(agent.authorizationUrl!));
+    beforeCode();
+    await transport.finishAuth(answer);
+    return agent;
+  };
+  const form = async (
+    path: string,
+    fields: Record<string, string>,
+  ): Promise<{ status: number; body: unknown }> => {
+    const res = await fetch(`${base}${path}`, { method: 'POST', body: new URLSearchParams(fields) });
+    const text = await res.text();
+    return { status: res.status, body: text ? JSON.parse(text) : null };
+  };
+  const refresh = (clientId: string, token: string, extra = {}): ReturnType<typeof form> =>
+    form('/api/oauth/token', {
+      grant_type: 'refresh_token',
+      refresh_token: token,
+      client_id: clientId,
+      resource: `${base}/mcp`,
+      ...extra,
+    });
+  const rowsOf = async (agentUrl: string): Promise<unknown[]> =>
+    (
+      await db.query(
+        `SELECT g.id, t.token_hash, t.used_at, t.expires_at FROM agent_grants g JOIN agent_tokens t ON t.grant_id = g.id
+          WHERE g.client_id = $1 ORDER BY t.token_hash`,
+        [agentUrl],
+      )
+    ).rows;
+  const expireAccess = (agentUrl: string): Promise<unknown> =>
+    db.query(
+      `UPDATE agent_tokens SET expires_at = now() - interval '1 second'
+        WHERE kind = 'access' AND grant_id IN (SELECT id FROM agent_grants WHERE client_id = $1)`,
+      [agentUrl],
+    );
+
   beforeAll(async () => {
     tls = loopbackCertificate();
     host = createServer({ key: tls.key, cert: tls.cert }, (req, res) => {
       fetched.push(req.url ?? '');
       const doc = documents.get(req.url ?? '');
+      if (doc?.silent) return;
       if (!doc) {
         res.writeHead(404).end();
         return;
@@ -69,14 +139,6 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
     origin = `https://127.0.0.1:${(host.address() as AddressInfo).port}`;
     callback = `http://127.0.0.1:${await freePort()}/callback`;
-    const named = (self: string): Record<string, unknown> => ({
-      client_id: self,
-      client_name: 'Document agent',
-      redirect_uris: [callback],
-      grant_types: ['authorization_code', 'refresh_token'],
-      response_types: ['code'],
-      token_endpoint_auth_method: 'none',
-    });
     documents.set('/agent.json', { headers: { 'cache-control': 'max-age=600' }, body: named });
     documents.set('/uncached.json', { headers: { 'cache-control': 'no-store' }, body: named });
     documents.set('/mismatch.json', {
@@ -127,6 +189,7 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     await app?.close();
     await trusting?.close();
     await db?.end();
+    host?.closeAllConnections();
     await new Promise((resolve) => host?.close(resolve));
     if (tls) rmSync(tls.dir, { recursive: true, force: true });
     process.env.DATABASE_URL = ADMIN_URL;
@@ -139,24 +202,15 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     const transport = await startSignIn(mcp, agent);
     expect(agent.authorizationUrl!.searchParams.get('client_id')).toBe(urlOf('/agent.json'));
     const consent = await authorize(agent.authorizationUrl!);
-    const handle = consent.searchParams.get('request')!;
 
-    const view = await fetch(`${base}/api/oauth/requests/${handle}`, {
+    const view = await fetch(`${base}/api/oauth/requests/${consent.searchParams.get('request')}`, {
       headers: { Authorization: `Bearer ${ada.session}` },
     });
     expect(await view.json()).toMatchObject({
       client_id: urlOf('/agent.json'),
       client_name: 'Document agent',
     });
-    const approved = await fetch(`${base}/api/oauth/requests/${handle}/approve`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${ada.session}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ scopes: BUILD }),
-    });
-    expect(approved.status).toBe(200);
-    await transport.finishAuth(
-      new URL(((await approved.json()) as { redirect_to: string }).redirect_to).searchParams,
-    );
+    await transport.finishAuth(await approve(consent));
 
     expect(await toolsOf(mcp, agent)).toContain('orchestr_list_workflows');
     expect(fetched.filter((path) => path === '/agent.json')).toEqual(['/agent.json']);
@@ -193,5 +247,133 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     expect((await rawAuthorize(urlOf('/agent.json'), 'https://attacker.example/callback')).href).toBe(
       `${FRONTEND}/oauth/authorize?problem=redirect`,
     );
+  });
+
+  describe('once an agent is connected', () => {
+    const outages: [string, Document | undefined][] = [
+      ['never answers', { silent: true, body: () => ({}) }],
+      ['answers 503', { status: 503, body: () => ({}) }],
+      ['answers 429', { status: 429, body: () => ({}) }],
+      ['is gone', undefined],
+    ];
+    const breakDocument = (path: string, outage: Document | undefined): void => {
+      if (outage) documents.set(path, outage);
+      else documents.delete(path);
+    };
+
+    it.each(outages)(
+      'keeps it connected while its document %s: refresh, its grace and revoke all hold',
+      async (_, outage) => {
+        const path = `/outage-${outages.findIndex(([, o]) => o === outage)}.json`;
+        const url = urlOf(path);
+        const agent = await signIn(path);
+        breakDocument(path, outage);
+        const reads = fetched.length;
+
+        const first = agent.tokens()!;
+        await expireAccess(url);
+        expect(await toolsOf(`${base}/mcp`, agent)).toContain('orchestr_list_workflows');
+        const second = agent.tokens()!;
+        expect(second.refresh_token).not.toBe(first.refresh_token);
+        expect(await refresh(url, first.refresh_token!)).toMatchObject({
+          status: 200,
+          body: { access_token: second.access_token, refresh_token: second.refresh_token },
+        });
+
+        const third = await refresh(url, second.refresh_token!);
+        expect(third.status).toBe(200);
+        expect(await form('/api/oauth/revoke', { token: second.refresh_token!, client_id: url })).toEqual({
+          status: 200,
+          body: null,
+        });
+        expect(await rowsOf(url)).toEqual([]);
+        expect(await refresh(url, (third.body as { refresh_token: string }).refresh_token)).toEqual({
+          status: 400,
+          body: NOT_HELD,
+        });
+        expect(fetched.length).toBe(reads);
+      },
+    );
+
+    it('ends it when a refresh token is reused past its minute, its document unreachable or not', async () => {
+      const url = urlOf('/reused.json');
+      const agent = await signIn('/reused.json');
+      documents.delete('/reused.json');
+      const first = agent.tokens()!.refresh_token!;
+      expect((await refresh(url, first)).status).toBe(200);
+      await db.query(
+        `UPDATE agent_tokens SET used_at = used_at - interval '61 seconds'
+          WHERE used_at IS NOT NULL AND grant_id IN (SELECT id FROM agent_grants WHERE client_id = $1)`,
+        [url],
+      );
+      expect(await refresh(url, first)).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+      expect(await rowsOf(url)).toEqual([]);
+    });
+
+    it('exchanges the code of an agent whose document went away after it was approved, and reads the document again for the next approval', async () => {
+      const agent = await signIn('/approved.json', () => documents.delete('/approved.json'));
+      expect(await toolsOf(`${base}/mcp`, agent)).toContain('orchestr_list_workflows');
+      expect((await rawAuthorize(urlOf('/approved.json'))).href).toBe(
+        `${FRONTEND}/oauth/authorize?problem=client`,
+      );
+    });
+
+    it('answers a refresh token that is unknown, expired, revoked or another client’s alike, and leaves the rightful agent’s grant as it was', async () => {
+      const url = urlOf('/rightful.json');
+      const agent = await signIn('/rightful.json');
+      const token = agent.tokens()!.refresh_token!;
+      const before = await rowsOf(url);
+      const reads = fetched.length;
+
+      for (const stranger of [
+        urlOf('/agent.json'),
+        urlOf('/never-existed.json'),
+        'https://agent.example/x.json',
+      ]) {
+        expect(await refresh(stranger, token)).toEqual({ status: 400, body: NOT_HELD });
+        expect(await refresh(stranger, 'srt_never-issued')).toEqual({ status: 400, body: NOT_HELD });
+        expect(await form('/api/oauth/revoke', { token, client_id: stranger })).toEqual({
+          status: 200,
+          body: null,
+        });
+        expect(await form('/api/oauth/revoke', { token: 'srt_never-issued', client_id: stranger })).toEqual({
+          status: 200,
+          body: null,
+        });
+      }
+      expect(await refresh(url, 'srt_never-issued')).toEqual({ status: 400, body: NOT_HELD });
+      expect(await rowsOf(url)).toEqual(before);
+      expect(fetched.length).toBe(reads);
+
+      const rotated = await refresh(url, token);
+      expect(rotated.status).toBe(200);
+      const live = (rotated.body as { refresh_token: string }).refresh_token;
+      await db.query(
+        `UPDATE agent_tokens SET expires_at = now() - interval '1 second'
+          WHERE used_at IS NULL AND grant_id IN (SELECT id FROM agent_grants WHERE client_id = $1)`,
+        [url],
+      );
+      expect(await refresh(url, live)).toEqual({ status: 400, body: NOT_HELD });
+      await db.query('DELETE FROM agent_grants WHERE client_id = $1', [url]);
+      expect(await refresh(url, live)).toEqual({ status: 400, body: NOT_HELD });
+    });
+
+    it('refuses a secret from an agent named by a document, which has none, and a client_id that is neither registered nor a document URL', async () => {
+      const agent = await signIn('/secretive.json');
+      const before = await rowsOf(urlOf('/secretive.json'));
+      const unknown = { error: 'invalid_client', error_description: 'The client is not one Sarati knows.' };
+      expect(
+        await refresh(urlOf('/secretive.json'), agent.tokens()!.refresh_token!, {
+          client_secret: 'scs_made-up',
+        }),
+      ).toEqual({
+        status: 401,
+        body: { error: 'invalid_client', error_description: 'Client authentication failed.' },
+      });
+      for (const id of ['agent', randomUUID(), 'http://agent.example/x.json', `${origin}/`]) {
+        expect(await refresh(id, agent.tokens()!.refresh_token!)).toEqual({ status: 401, body: unknown });
+      }
+      expect(await rowsOf(urlOf('/secretive.json'))).toEqual(before);
+    });
   });
 });

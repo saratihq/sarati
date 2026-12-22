@@ -583,6 +583,31 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect(await grantsOf(dee.id)).toBe(0);
     });
 
+    it('answers a code that is unknown, expired or another client’s alike, and leaves it good for the client it was issued to', async () => {
+      const lou = await insertAccount(db, 'code-not-held', SECRET_KEY);
+      const code = await codeFor(lou);
+      const other = (await register([callback]).expect(201)).body.client_id as string;
+      const refused = async (...args: Parameters<typeof redeem>): Promise<void> => {
+        expect((await redeem(...args).expect(400)).body).toEqual({
+          error: 'invalid_grant',
+          error_description: 'The code is not one Sarati issued to this client, or it has ended.',
+        });
+      };
+      for (const client_id of [other, 'https://agent.example/client.json']) {
+        await refused(code, { client_id });
+        await refused('sac_never-issued', { client_id });
+      }
+      await redeem(code).expect(200);
+
+      const late = await codeFor(lou);
+      await db.query(
+        `UPDATE agent_grants SET code_expires_at = now() - interval '1 second'
+          WHERE user_id = $1 AND code_redeemed_at IS NULL`,
+        [lou.id],
+      );
+      await refused(late);
+    });
+
     it('binds a token to /mcp alone: the REST API refuses it, and /mcp refuses one bound to another resource', async () => {
       const eve = await insertAccount(db, 'raw-audience', SECRET_KEY);
       const access = (await redeem(await codeFor(eve)).expect(200)).body.access_token as string;
@@ -728,7 +753,7 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect(await kept()).toEqual([fresh]);
     });
 
-    it('fetches no client metadata document from a host the operator allowlist lets past the SSRF guard, nor another private one, and tells the caller only that the client is unknown', async () => {
+    it('fetches no client metadata document from a host the operator allowlist lets past the SSRF guard, nor another private one, and none at all for a token request, whose answer says nothing about the client', async () => {
       expect(process.env.ORCHESTR_HTTP_ALLOWED_HOSTS?.split(',')).toEqual(
         expect.arrayContaining(['127.0.0.1', 'localhost']),
       );
@@ -753,10 +778,10 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
             refresh_token: 'srt_never-issued',
             client_id: documentUrl,
             resource: mcp,
-          }).expect(401);
+          }).expect(400);
           expect(token.body).toEqual({
-            error: 'invalid_client',
-            error_description: 'The client is not one Sarati knows.',
+            error: 'invalid_grant',
+            error_description: 'The refresh token is not one Sarati issued to this client, or it has ended.',
           });
         }
         expect(connections).toBe(0);

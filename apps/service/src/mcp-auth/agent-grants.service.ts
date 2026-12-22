@@ -104,6 +104,10 @@ const requestEnded = (): DomainError =>
 
 const invalidGrant = (why: string): OAuthError => new OAuthError('invalid_grant', why);
 
+/** One answer for a code or token that is unknown, expired, revoked or another client's, so a refusal tells a stranger nothing about it. */
+const notHeld = (what: 'code' | 'refresh token'): OAuthError =>
+  invalidGrant(`The ${what} is not one Sarati issued to this client, or it has ended.`);
+
 /** The approvals people give agents, and the codes and tokens each holds: only a hash of any secret is kept. */
 @Injectable()
 export class AgentGrantsService {
@@ -221,7 +225,7 @@ export class AgentGrantsService {
            FROM agent_grants WHERE code_hash = $1 FOR UPDATE`,
         [secretHash(p.code)],
       );
-      if (!grant) return { refused: invalidGrant('The code is not one Sarati issued, or it has ended.') };
+      if (!grant) return { refused: notHeld('code') };
       if (grant.code_redeemed_at) {
         await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [grant.id]);
         return {
@@ -241,16 +245,13 @@ export class AgentGrantsService {
   async refresh(clientId: string, refreshToken: string, resource: string): Promise<TokenAnswer> {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
       const held = await this.lockedRefresh(em, secretHash(refreshToken));
-      if (!held || held.client_id !== clientId) {
-        return { refused: invalidGrant('The refresh token is not one Sarati issued to this client.') };
-      }
+      if (!held || held.client_id !== clientId) return { refused: notHeld('refresh token') };
       const again = held.used_at ? this.successorOf(held) : null;
       if (held.used_at && !again) {
         await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [held.grant_id]);
         return { refused: invalidGrant('The refresh token was already used, so the agent is disconnected.') };
       }
-      if (held.expires_at.getTime() <= Date.now())
-        return { refused: invalidGrant('The refresh token has expired.') };
+      if (held.expires_at.getTime() <= Date.now()) return { refused: notHeld('refresh token') };
       if (held.resource !== resource) {
         return {
           refused: new OAuthError(
@@ -384,8 +385,7 @@ export class AgentGrantsService {
     clientId: string,
     p: { redirectUri: string | undefined; codeVerifier: string | undefined; resource: string },
   ): OAuthError | null {
-    if (grant.client_id !== clientId) return invalidGrant('The code was issued to another client.');
-    if (grant.code_expires_at.getTime() <= Date.now()) return invalidGrant('The code has expired.');
+    if (grant.client_id !== clientId || grant.code_expires_at.getTime() <= Date.now()) return notHeld('code');
     if (p.redirectUri !== grant.redirect_uri) {
       return invalidGrant('The redirect_uri is not the one the code was issued for.');
     }
