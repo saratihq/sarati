@@ -20,6 +20,22 @@ describe('built-in step limits (e2e)', () => {
     return { status: res.status, text: await res.text() };
   }
 
+  /** What `work` answers, and the longest the service took over a health check meanwhile. */
+  async function alongsideHealth<T>(work: Promise<T>): Promise<{ answer: T; slowestMs: number }> {
+    let slowestMs = 0;
+    let done = false;
+    const answer = work.finally(() => (done = true));
+    answer.catch(() => undefined); // the health check below may fail first
+    while (!done) {
+      const started = Date.now();
+      const res = await fetch(`${service.base}/api/health`, { signal: AbortSignal.timeout(10_000) });
+      expect(res.status).toBe(200);
+      slowestMs = Math.max(slowestMs, Date.now() - started);
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return { answer: await answer, slowestMs };
+  }
+
   const pattern = { text: `${'a'.repeat(40)}!`, pattern: '^(a+)+$', useRegex: true };
   const tookTooLong = (what: string): string =>
     `This ${what} took too long. Make it simpler, or give it less data.`;
@@ -44,8 +60,9 @@ describe('built-in step limits (e2e)', () => {
       'header \\"x-title\\" has a line break',
     ],
   ])('%s names its limit', async (nodeType, parameters, message) => {
-    const answer = await testStep(nodeType, parameters);
+    const { answer, slowestMs } = await alongsideHealth(testStep(nodeType, parameters));
     expect(answer).toMatchObject({ status: 422, text: expect.stringContaining(message) as string });
+    expect(slowestMs).toBeLessThan(2_000);
   });
 
   it.each([
@@ -56,7 +73,8 @@ describe('built-in step limits (e2e)', () => {
     ],
     ['http.parse_url', { url: `https://example.com/?${'a&'.repeat(400_000)}b=last` }, '"b":"last"'],
   ])('%s takes a large input', async (nodeType, parameters, result) => {
-    const answer = await testStep(nodeType, parameters);
+    const { answer, slowestMs } = await alongsideHealth(testStep(nodeType, parameters));
     expect(answer).toMatchObject({ status: 201, text: expect.stringContaining(result) as string });
+    expect(slowestMs).toBeLessThan(2_000);
   });
 });

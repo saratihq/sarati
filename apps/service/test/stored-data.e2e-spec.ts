@@ -138,6 +138,7 @@ describe('data nested too deeply or in too many pieces (e2e, DBOS on)', () => {
       [edgeOn('shop', 'tell', 1, 'error')],
     );
     expect(JSON.stringify(caught.body.outputs?.tell)).toContain(TOO_DEEP);
+    await http().get('/api/health').expect(200);
   }, 60_000);
 
   it('steps whose data adds up to more than one run may hold end the run at the step that goes over', async () => {

@@ -351,6 +351,7 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       const run = await post('/api/runs/from-ir', { workflow_ir: { ...doc, nodes } });
       expect([run.status, run.body.code]).toEqual([400, 'plan_too_large']);
       expect(run.body.detail).toContain('come to more than 4 MB');
+      await http().get('/api/health').expect(200);
     }, 30_000);
   });
 
