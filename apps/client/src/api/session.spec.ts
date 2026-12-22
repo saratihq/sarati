@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { dueForRefresh, refreshSession, resumeSession } from "@/api/session";
-import { LOCAL_SESSION_COOKIE, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { dropRenewal, dueForRefresh, refreshSession, RENEWAL_RESEND_MS, RENEWAL_WAIT_MS, resumeSession } from "@/api/session";
+import { clearLocalSession, LOCAL_SESSION_COOKIE, readLocalSession, writeLocalSession } from "@/lib/localSession";
 
 const REFRESH = "http://localhost:8001/api/auth/session/refresh";
 const DAY_AHEAD = () => new Date(Date.now() + 86_400_000).toISOString();
@@ -48,7 +48,7 @@ describe("refreshSession", () => {
 
     const renewed = { kind: "renewed", token: fresh };
     await expect(Promise.all([refreshSession(stale), refreshSession(stale)])).resolves.toEqual([renewed, renewed]);
-    expect(fetchMock.mock.calls).toEqual([[REFRESH, { method: "POST", credentials: "include" }]]);
+    expect(fetchMock.mock.calls).toEqual([[REFRESH, { method: "POST", credentials: "include", signal: expect.any(AbortSignal) }]]);
     expect(readLocalSession()).toBe(fresh);
   });
 
@@ -113,13 +113,177 @@ describe("refreshSession", () => {
   });
 });
 
+describe("a renewal the service holds up", () => {
+  const unavailable = { kind: "unavailable", status: null, body: null };
+
+  /** Requests held until answered by `answer`, or given up by this browser. */
+  function held() {
+    const requests: { signal: AbortSignal; answer: (res: Response) => void }[] = [];
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      const signal = init.signal!;
+      return new Promise<Response>((resolve, reject) => {
+        requests.push({ signal, answer: resolve });
+        signal.addEventListener("abort", () => reject(signal.reason as Error));
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return requests;
+  }
+
+  /** What `promise` has come to by now. */
+  function outcome<T>(promise: Promise<T>): { value?: T } {
+    const seen: { value?: T } = {};
+    void promise.then((value) => (seen.value = value));
+    return seen;
+  }
+
+  /** The browser's own locks, shared by every tab: one holder at a time. */
+  function sharedLock() {
+    let last: Promise<unknown> = Promise.resolve();
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: (_name: string, work: () => Promise<unknown>) => (last = last.then(work, work)),
+      },
+    });
+  }
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(async () => {
+    clearLocalSession();
+    dropRenewal();
+    await vi.advanceTimersByTimeAsync(RENEWAL_RESEND_MS);
+    vi.useRealTimers();
+  });
+
+  it("stops keeping a page waiting after ten seconds, keeping the session, and answers the next caller at once", async () => {
+    const stale = token(30);
+    writeLocalSession(stale, DAY_AHEAD());
+    const requests = held();
+    const first = outcome(refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS - 1);
+    expect(first.value).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.value).toEqual(unavailable);
+
+    const next = outcome(refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(next.value).toEqual(unavailable);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.signal.aborted).toBe(false);
+    expect(readLocalSession()).toBe(stale);
+  });
+
+  it("goes on by itself, one request at a time, each asked again inside the service's 30 seconds, and its answer renews the session", async () => {
+    const stale = token(30);
+    const fresh = token(600, "u1-fresh");
+    writeLocalSession(stale, DAY_AHEAD());
+    const requests = held();
+    void refreshSession(stale);
+    expect(RENEWAL_RESEND_MS).toBeLessThan(30_000);
+    await vi.advanceTimersByTimeAsync(3 * RENEWAL_RESEND_MS);
+    expect(requests.map(({ signal }) => signal.aborted)).toEqual([true, true, true, false]);
+    expect(readLocalSession()).toBe(stale);
+
+    requests[3]!.answer(grant(fresh));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readLocalSession()).toBe(fresh);
+    await expect(refreshSession(stale)).resolves.toEqual({ kind: "renewed", token: fresh });
+    expect(requests).toHaveLength(4);
+  });
+
+  it("asks again when the answer began and its body never came", async () => {
+    const stale = token(30);
+    const fresh = token(600, "u1-fresh");
+    writeLocalSession(stale, DAY_AHEAD());
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      const cut = () => new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+      return Promise.resolve(fetchMock.mock.calls.length === 1 ? ({ ok: true, status: 200, json: cut } as unknown as Response) : grant(fresh));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    void refreshSession(stale);
+    await vi.advanceTimersByTimeAsync(RENEWAL_RESEND_MS);
+    expect(readLocalSession()).toBe(fresh);
+  });
+
+  it("ends the session on a refusal whose body never comes", async () => {
+    const stale = token(30);
+    writeLocalSession(stale, DAY_AHEAD());
+    const never = () => new Promise(() => undefined);
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, text: never, json: never }) as unknown as Response));
+    const renewal = outcome(refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(renewal.value).toEqual({ kind: "ended" });
+    expect(readLocalSession()).toBeNull();
+  });
+
+  it("keeps every other tab from sending the same cookie while it goes on, and hands them its answer", async () => {
+    sharedLock();
+    vi.resetModules();
+    const otherTab = await import("@/api/session");
+    const stale = token(30);
+    const fresh = token(600, "u1-fresh");
+    writeLocalSession(stale, DAY_AHEAD());
+    const requests = held();
+    const here = outcome(refreshSession(stale));
+    const there = outcome(otherTab.refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS);
+    expect([here.value, there.value]).toEqual([unavailable, unavailable]);
+    await vi.advanceTimersByTimeAsync(RENEWAL_RESEND_MS);
+    expect(requests.filter(({ signal }) => !signal.aborted)).toHaveLength(1);
+
+    requests.at(-1)!.answer(grant(fresh));
+    await vi.advanceTimersByTimeAsync(0);
+    const sent = requests.length;
+    await expect(otherTab.refreshSession(stale)).resolves.toEqual({ kind: "renewed", token: fresh });
+    expect(requests).toHaveLength(sent);
+  });
+
+  it.each([
+    ["signs in again or is confirmed", token(600, "u2"), { kind: "renewed", token: expect.any(String) as string }],
+    ["signs out", null, { kind: "ended" }],
+  ])("drops its answer when the browser %s meanwhile", async (_how, next, says) => {
+    const stale = token(30);
+    writeLocalSession(stale, DAY_AHEAD());
+    const requests = held();
+    const renewal = outcome(refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(0);
+    if (next) writeLocalSession(next, DAY_AHEAD());
+    else clearLocalSession();
+    requests[0]!.answer(grant(token(600, "u1-late")));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readLocalSession()).toBe(next);
+    expect(renewal.value).toEqual(says);
+  });
+
+  it("is given up at once when a new session lands here, whose cookie a late answer would replace", async () => {
+    const stale = token(30);
+    writeLocalSession(stale, DAY_AHEAD());
+    const requests = held();
+    const renewal = outcome(refreshSession(stale));
+    await vi.advanceTimersByTimeAsync(0);
+    const next = token(600, "u2");
+    writeLocalSession(next, DAY_AHEAD());
+    dropRenewal();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests.map(({ signal }) => signal.aborted)).toEqual([true]);
+    expect(renewal.value).toEqual({ kind: "renewed", token: next });
+  });
+
+  it("leaves whether this browser holds a session unknown after ten seconds", async () => {
+    held();
+    const resumed = outcome(resumeSession());
+    await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS);
+    expect(resumed.value).toBe("unknown");
+  });
+});
+
 describe("resumeSession", () => {
   it("takes up the session the refresh cookie names though nothing here holds its token", async () => {
     const fresh = token(600, "u-resumed");
     const fetchMock = vi.fn(() => Promise.resolve(grant(fresh)));
     vi.stubGlobal("fetch", fetchMock);
     await expect(resumeSession()).resolves.toBe("held");
-    expect(fetchMock.mock.calls).toEqual([[REFRESH, { method: "POST", credentials: "include" }]]);
+    expect(fetchMock.mock.calls).toEqual([[REFRESH, { method: "POST", credentials: "include", signal: expect.any(AbortSignal) }]]);
     expect(readLocalSession()).toBe(fresh);
   });
 

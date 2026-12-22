@@ -12,7 +12,7 @@ import { sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { MailPaused, pauseDetails } from '../../mail/mail-pause';
 import { Mailer } from '../../mail/mailer';
-import { mailboxOf } from '../../mail/recipient';
+import { takesMail } from '../../mail/recipient';
 import { passwordResetCodeMail, resetUseProviderMail } from '../../mail/templates/password';
 import { markPasswordChecked } from '../credentials';
 import { type ChallengeSend, EmailChallenges, type PendingCode, pendingOf } from '../email-challenges';
@@ -62,9 +62,9 @@ export class ResetCodes {
     });
   }
 
-  /** Email what `send` owes once its transaction has committed: its code, or the note for an account that signs in only through the identity provider; nothing to an address with no account. */
+  /** Email what `send` owes once its transaction has committed: its code, or the note for an account that signs in only through the identity provider; nothing to an address with no account or one that gets no mail. */
   mail(send: ChallengeSend): void {
-    if (send.userId === null) return;
+    if (send.userId === null || !takesMail(send.email)) return;
     const { frontendUrl } = this.config.get('env', { infer: true });
     const code = send.code;
     const purpose = code === null ? 'reset_use_provider' : 'password_reset_code';
@@ -86,7 +86,7 @@ export class ResetCodes {
       await markPasswordChecked(sqlOver(this.dataSource.manager), user.id, user.hashedPassword);
       return;
     }
-    if (!this.available || mailboxOf(user.email) === null || !user.emailVerified) {
+    if (!this.available || !takesMail(user.email) || !user.emailVerified) {
       throw breachedAtSignIn('Ask an owner of this Sarati to set a new one for you.', {});
     }
     const live = await this.challenges.liveCode(user.id, 'password_reset', meta.network);

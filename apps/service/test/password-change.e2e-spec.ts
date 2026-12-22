@@ -160,6 +160,18 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       expect(notice.text).toContain('Every other device signed in to the account was signed out.');
     });
 
+    it('changes the password of an account at a Clerk placeholder address, which signs in with it, and mails that address nothing', async () => {
+      const email = 'user_placeholderpassword01@users.clerk.local';
+      const pia = await insertAccount(db, 'placeholder-pia', SECRET_KEY, { email });
+      await login(email, pia.password).expect(200);
+      await change(pia.session, { current_password: pia.password, new_password: NEW_PASSWORD }).expect(204);
+      await login(email, NEW_PASSWORD).expect(200);
+      const next = await person('placeholder-after');
+      await change(next.session, { current_password: next.password, new_password: NEW_PASSWORD }).expect(204);
+      await catcher.to(next.email, PASSWORD_CHANGED_SUBJECT);
+      expect(catcher.messages.filter((m) => m.to.includes(email))).toEqual([]);
+    });
+
     it('refuses a wrong current password without signing out, and counts it toward the pause', async () => {
       const bo = await person('change-bo');
       const res = await change(bo.session, {

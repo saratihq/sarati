@@ -95,7 +95,9 @@ const SINGLE_DEFINITION = [
   // Constitution #20 — who holds an address confirmed, whose address is its own and so takes its notices, and who holds one vouched for by an invite.
   { symbol: 'confirmedAtSql', definedIn: 'accounts/own-address.ts' },
   { symbol: 'ownAddressSql', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'noticeTo', definedIn: 'accounts/own-address.ts' },
   { symbol: 'noticeAddressOf', definedIn: 'accounts/own-address.ts' },
+  { symbol: 'takesMail', definedIn: 'mail/recipient.ts' },
   { symbol: 'vouchedAt', definedIn: 'auth/local/admission.service.ts' },
 ] as const;
 

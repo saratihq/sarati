@@ -15,6 +15,16 @@ type Details = Record<string, unknown>;
 /** What a code was sent for, as its errors name it. */
 export type CodeSubject = "sign-up" | "reset" | "email change" | "confirmation" | "sign-in";
 
+/** What a sign-up says once it is refused after an earlier try got no answer, which may have made the account. */
+export const MAYBE_SIGNED_UP: AuthErrorCopy = {
+  title: "Your account may already be made",
+  body: "An earlier try got no answer, but it may have worked. Sign in with the password you chose.",
+  action: "sign_in",
+};
+
+/** Whether `err` leaves unknown what the service did: nothing answered, or something in front of it did. */
+export const unheard = (err: unknown): boolean => !(err instanceof ApiError) || (err.status >= 500 && err.code === undefined);
+
 /** The codes that refuse a new password itself, so the screen shows them on its field. */
 export const NEW_PASSWORD_CODES: ReadonlySet<string> = new Set(["password_too_short", "password_too_long", "password_breached"]);
 

@@ -9,6 +9,7 @@ import {
   CodeErrorActions,
   CodeHint,
   CodeInput,
+  codeOf,
   EmailPauseNotice,
   EndedStep,
   endsOn,
@@ -19,7 +20,7 @@ import {
 } from "@/components/EmailedCode";
 import { AuthAlert } from "@/components/LocalAuthForm";
 import { Button } from "@/components/ui/button";
-import type { AuthErrorCopy } from "@/lib/authErrors";
+import { MAYBE_SIGNED_UP, type AuthErrorCopy } from "@/lib/authErrors";
 
 const SIGN_UP_LAPSED: AuthErrorCopy = {
   title: "This sign-up has expired",
@@ -34,6 +35,17 @@ const SIGN_UP: CodeStepRules = {
   ends: endsOn("signup_closed", "email_taken"),
   send: api.resendSignUpCode,
 };
+
+/** The rules once a code got no answer: one that worked is spent, so the next, refused before it was to stop working, or a resend, finds the sign-up gone. */
+function afterUnheard({ expiresAt }: PendingCode): CodeStepRules {
+  const spent = (err: unknown) => codeOf(err) === "code_expired" && Date.now() < expiresAt;
+  return {
+    ...SIGN_UP,
+    lapsed: MAYBE_SIGNED_UP,
+    explain: (err) => (spent(err) ? MAYBE_SIGNED_UP : undefined),
+    ends: (err, during) => spent(err) || SIGN_UP.ends(err, during),
+  };
+}
 
 export interface SignUpCodeStepProps {
   pending: PendingCode;
@@ -62,7 +74,7 @@ export function SignUpCodeStep({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState<"verify" | "resend" | null>(null);
   const codeRef = useRef<HTMLInputElement>(null);
-  const step = useCodeStep(pending, onPendingChange, SIGN_UP);
+  const step = useCodeStep(pending, onPendingChange, pending.unheard ? afterUnheard(pending) : SIGN_UP);
   const { error } = step;
 
   const verify = async (digits: string) => {

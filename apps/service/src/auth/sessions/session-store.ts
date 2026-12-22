@@ -420,10 +420,12 @@ export class SessionStore {
       const gracedProof = this.gracedProof(cookie.secret, row);
       if (gracedProof) {
         const rotatedTo = nextRefreshSecret(row.id, cookie.secret, this.secret);
-        const grant = refreshMatches(rotatedTo.secret, row.refresh_hash)
-          ? await this.issue(session, rotatedTo.secret)
-          : await this.access({ ...session, authenticatedAt: gracedProof });
-        return { ended: false, grant };
+        if (!refreshMatches(rotatedTo.secret, row.refresh_hash)) {
+          return { ended: false, grant: await this.access({ ...session, authenticatedAt: gracedProof }) };
+        }
+        // This answer may be lost as the last one was, so the grace runs again from it.
+        await rawMutate(em, 'UPDATE auth_sessions SET rotated_at = now() WHERE id = $1', [row.id]);
+        return { ended: false, grant: await this.issue(session, rotatedTo.secret) };
       }
       if (issuedFor(row.id, cookie.secret, this.secret)) {
         await this.revoke(row.user_id, row.id, 'refresh_reuse', em);

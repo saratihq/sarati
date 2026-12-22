@@ -235,7 +235,7 @@ describe("ApiKeysSettings", () => {
     await user.tab();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(screen.queryByText("CI deploy")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Revoke Nightly export" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Revoke Nightly export" })).toHaveFocus());
 
     await user.keyboard("{Enter}");
     await user.tab();

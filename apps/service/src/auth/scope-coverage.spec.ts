@@ -50,6 +50,7 @@ const CAPABILITY_ROUTES = [
   '/api/oauth/requests/:handle/deny',
   '/api/orgs/invites/:token',
   '/api/orgs/invites/:token/accept',
+  '/api/orgs/invites/:token/membership',
 ];
 
 const PLACEHOLDER = 'path-credential';

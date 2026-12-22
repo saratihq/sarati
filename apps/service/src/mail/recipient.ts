@@ -10,6 +10,9 @@ const MAX_LOCAL_LENGTH = 64;
 const LOCAL_PART = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/i;
 const DOMAIN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
+/** The domain of the address Clerk sign-in stored when it could not read a person's own; no mail reaches it. */
+export const CLERK_PLACEHOLDER_DOMAIN = 'users.clerk.local';
+
 interface Parsed {
   local: string;
   /** The domain as it was given. */
@@ -48,6 +51,12 @@ export function mailboxOf(address: string): string | null {
 /** The domain mail to `address` is delivered at, in ASCII as UTS-46 maps it, or null when mail cannot be delivered to it. */
 export function mailDomainOf(address: string): string | null {
   return parse(address)?.ascii ?? null;
+}
+
+/** Whether the address an account holds can get mail: one mail can be delivered to, and not a Clerk placeholder. */
+export function takesMail(address: string): boolean {
+  const domain = mailDomainOf(address);
+  return domain !== null && domain !== CLERK_PLACEHOLDER_DOMAIN;
 }
 
 /** `raw` as a domain in ASCII as UTS-46 maps it, whichever of its forms and letter cases it is written in; empty when UTS-46 refuses it. */

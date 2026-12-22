@@ -143,7 +143,7 @@ describe("SessionsSettings", () => {
 
     await act(async () => signing.resolve());
     await waitFor(() => expect(screen.queryByText("Safari on iPhone")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Sign out Firefox on Linux" })).toHaveFocus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Sign out Firefox on Linux" })).toHaveFocus());
   });
 
   it("shows Sign out of all other devices as busy, holding each device's Sign out, while it signs the others out", async () => {
