@@ -43,6 +43,9 @@ importers:
       pg:
         specifier: ^8.22.0
         version: 8.22.0
+      pino:
+        specifier: ^9.14.0
+        version: 9.14.0
       pino-http:
         specifier: ^10.3.0
         version: 10.5.0
@@ -264,6 +267,9 @@ importers:
       pg-boss:
         specifier: ^10.1.0
         version: 10.4.2
+      pino:
+        specifier: ^9.14.0
+        version: 9.14.0
       pino-http:
         specifier: ^10.3.0
         version: 10.5.0

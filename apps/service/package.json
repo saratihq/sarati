@@ -62,6 +62,7 @@
     "nodemailer": "10.6.6",
     "pg": "^8.13.0",
     "pg-boss": "^10.1.0",
+    "pino": "^9.14.0",
     "pino-http": "^10.3.0",
     "quickjs-emscripten": "^0.32.0",
     "reflect-metadata": "^0.2.2",

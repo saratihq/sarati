@@ -159,6 +159,26 @@ jobs:
         run: sh docker/check-steps.sh http://localhost:8093
       - name: The one-container proxy logs a request as its time, status and visitor, never its address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-proxy-log.sh one one-bundled
+      - name: In the one-container install, the service and the composer start again after a stop nobody asked the container for
+        run: |
+          # Both run `node dist/main.js`, so each is told by its directory, which only its own user may read.
+          pid_of() {
+            docker exec -u node -w / one-bundled sh -c 'for p in /proc/[0-9]*; do test "$(readlink "$p/cwd")" != "/opt/sarati/$1" || echo "${p#/proc/}"; done' sh "$1"
+          }
+          for app in service:/api/ready agent:/api/composer/status; do
+            name=${app%%:*}
+            old=$(pid_of "$name")
+            test "$(echo "$old" | wc -w)" -eq 1 || { echo "::error::expected one $name process, got '$old'"; exit 1; }
+            docker exec one-bundled kill -TERM "$old"
+            for i in $(seq 1 60); do
+              new=$(pid_of "$name")
+              test -n "$new" && test "$new" != "$old" && curl -fsS "http://localhost:8093${app#*:}" >/dev/null 2>&1 && break
+              sleep 1
+            done
+            test -n "$new" && test "$new" != "$old" && curl -fsS "http://localhost:8093${app#*:}" >/dev/null \
+              || { echo "::error::the $name stayed down after it was stopped (was $old, now '$new')"; docker logs one-bundled 2>&1 | tail -60; exit 1; }
+            echo "$name: process $old ended, $new answers"
+          done
       - name: Stopping the one-container install stops its service at once, even with a stream held open through its proxy
         run: |
           # The proxy stops with the service, so a stream held open through it is ended by the service's own stop, not cut by the proxy's kill.
