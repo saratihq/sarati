@@ -14,33 +14,10 @@ import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { lockProbes } from './support/lock-probes';
 import { listenOnLoopback } from './support/listen';
+import { toolDoc } from './support/tool-workflow';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'connect-an-agent-e2e-secret-key-for-hs256-sessions';
-
-const toolDoc = (toolName: string): Record<string, unknown> => ({
-  version: '1.0',
-  name: toolName,
-  description: '',
-  nodes: [
-    {
-      id: 'trigger',
-      name: 'Callable',
-      node_type: 'orchestr:tool_trigger',
-      type_version: 1,
-      parameters: {
-        tool_name: toolName,
-        description: 'Answers with what it was sent.',
-        inputs: [{ name: 'who', type: 'string', description: 'Who it is for', required: true }],
-      },
-      position: { x: 0, y: 0 },
-      metadata: {},
-    },
-  ],
-  edges: [],
-  settings: { execution_order: 'v1', extra: {} },
-  metadata: {},
-});
 
 describe('connect an agent (e2e, isolated DB, real sessions)', () => {
   let app: INestApplication;

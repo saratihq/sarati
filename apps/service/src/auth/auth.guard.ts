@@ -1,22 +1,27 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Inject,
   Injectable,
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Reflector } from '@nestjs/core';
 import type { Request, Response } from 'express';
 
 import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import type { UserEntity } from '../database/entities/user.entity';
+import { bearerChallenge, PROTECTED_RESOURCE, type BearerError } from '../mcp-auth/protected-resource';
+import { agentSignIn } from '../mcp-auth/urls';
 import { OrgsService } from '../orgs/orgs.service';
 import { InvalidTokenError, TokenExpiredError } from './auth.errors';
 import { readBearer } from './bearer';
+import { SCOPE_METADATA } from './scope.decorator';
 import { ScopeEnforcer } from './scope-enforcer';
-import { attachPrincipal, KEY_SCOPED_TO_OTHER_ORG, reachesOrg, type Principal } from './principal';
+import { attachPrincipal, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
 import { SessionStore } from './sessions/session-store';
 import { TOKEN_VERIFIERS, type TokenVerifier, type VerifiedIdentity } from './token-verifier';
 import { UserProvisioningService } from './user-provisioning.service';
@@ -24,8 +29,14 @@ import { UserProvisioningService } from './user-provisioning.service';
 /** Who a verified token turned out to be: the account, and for a session, its row. */
 interface Resolved {
   user: UserEntity;
-  apiKey?: { scopes: string[] | null; orgId: string };
+  apiKey?: VerifiedIdentity['apiKey'];
   sessionId: string | null;
+}
+
+/** The OAuth protected resource a route serves while agent sign-in is on: the audience a token must name there. */
+interface Served {
+  audience: string;
+  challenge: (error?: BearerError) => string;
 }
 
 /** Runs the verifier chain and attaches the principal, carrying the request's active org (X-Org-Id → personal). */
@@ -40,6 +51,7 @@ export class AuthGuard implements CanActivate {
     private readonly orgs: OrgsService,
     @Inject(TOKEN_VERIFIERS) private readonly verifiers: readonly TokenVerifier[],
     private readonly scopes: ScopeEnforcer,
+    private readonly reflector: Reflector,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -52,9 +64,11 @@ export class AuthGuard implements CanActivate {
       return true;
     }
 
+    const res = context.switchToHttp().getResponse<Response>();
+    const served = this.served(context, env);
     const credential = readBearer(req.headers.authorization);
     if (credential.kind === 'absent') {
-      context.switchToHttp().getResponse<Response>().setHeader('WWW-Authenticate', 'Bearer');
+      res.setHeader('WWW-Authenticate', served?.challenge() ?? 'Bearer');
       // `no_credentials` says the CLIENT sent no Bearer credential — not that a stored session is dead.
       throw new UnauthorizedException({ detail: 'Not authenticated', code: 'no_credentials' });
     }
@@ -65,12 +79,16 @@ export class AuthGuard implements CanActivate {
       for (const verifier of this.verifiers) {
         const identity = await verifier.verify(credential.token);
         if (!identity) continue;
+        if (identity.audience !== undefined && identity.audience !== served?.audience)
+          throw new InvalidTokenError(
+            'An agent access token was presented somewhere other than its resource',
+          );
         const resolved = await this.resolve(identity);
         if (!resolved)
           throw new InvalidTokenError('Token identity did not resolve to a live session and user');
         const principal = await this.attach(req, resolved, identity.authenticatedAt ?? null);
         // Here, not a global guard: Nest runs those before any principal exists.
-        this.scopes.enforce(principal, context);
+        this.enforceScopes(principal, context, served, res);
         return true;
       }
       throw new InvalidTokenError('No verifier accepted the token');
@@ -78,6 +96,7 @@ export class AuthGuard implements CanActivate {
       if (err instanceof TokenExpiredError || err instanceof InvalidTokenError) {
         // Operator-only: the 401 body stays generic so it tells an attacker nothing about the token.
         this.logger.warn(`Token rejected: ${err.message}`);
+        if (served) res.setHeader('WWW-Authenticate', served.challenge('invalid_token'));
       }
       if (err instanceof TokenExpiredError) {
         throw new UnauthorizedException({ detail: 'Token expired', code: 'token_expired' });
@@ -85,6 +104,34 @@ export class AuthGuard implements CanActivate {
       if (err instanceof InvalidTokenError) {
         throw new UnauthorizedException({ detail: 'Invalid token', code: 'token_rejected' });
       }
+      throw err;
+    }
+  }
+
+  /** The protected resource this route is, or undefined for every other route and while agent sign-in is off, when no token names it. */
+  private served(context: ExecutionContext, env: EnvConfig): Served | undefined {
+    const targets = [context.getHandler(), context.getClass()];
+    if (!this.reflector.getAllAndOverride<boolean>(PROTECTED_RESOURCE, targets)) return undefined;
+    const signIn = agentSignIn(env);
+    if (!signIn.on) return undefined;
+    const scopes = this.reflector.getAllAndOverride<string[] | undefined>(SCOPE_METADATA, targets) ?? [];
+    return {
+      audience: signIn.urls.resource,
+      challenge: (error) => bearerChallenge(signIn.urls, scopes, error),
+    };
+  }
+
+  private enforceScopes(
+    principal: Principal,
+    context: ExecutionContext,
+    served: Served | undefined,
+    res: Response,
+  ): void {
+    try {
+      this.scopes.enforce(principal, context);
+    } catch (err) {
+      if (served && err instanceof ForbiddenException)
+        res.setHeader('WWW-Authenticate', served.challenge('insufficient_scope'));
       throw err;
     }
   }
@@ -114,6 +161,7 @@ export class AuthGuard implements CanActivate {
           activeOrgRole: active.role,
           scopes: apiKey.scopes,
           keyOrgId: apiKey.orgId,
+          holder: apiKey.holder,
         }
       : {
           kind: 'user',
@@ -123,7 +171,8 @@ export class AuthGuard implements CanActivate {
           signedInAt,
           sessionId: resolved.sessionId,
         };
-    if (requested && !reachesOrg(principal, requested)) throw new DomainError(KEY_SCOPED_TO_OTHER_ORG, 403);
+    if (requested && !reachesOrg(principal, requested))
+      throw new DomainError(scopedToOtherOrg(principal), 403);
     attachPrincipal(req, principal);
     return principal;
   }

@@ -330,6 +330,21 @@ describe("request: 401 handling", () => {
     expect(navigatedTo).toEqual(["/login"]);
   });
 
+  it("comes back to the page it left once signed in again", async () => {
+    Object.defineProperty(globalThis, "location", {
+      configurable: true,
+      value: {
+        origin: realLocation.origin,
+        href: `${realLocation.origin}/oauth/authorize?request=h1`,
+        assign: (url: string) => void navigatedTo.push(url),
+      },
+    });
+    document.cookie = `${LOCAL_SESSION_COOKIE}=dead; Path=/`;
+    mockFetch(jsonResponse(401, { detail: "expired", code: "token_rejected" }));
+    await expect(request("/x")).rejects.toThrow("expired");
+    expect(navigatedTo).toEqual([`/login?redirect_url=${encodeURIComponent("/oauth/authorize?request=h1")}`]);
+  });
+
   it("stays put when the caller owns the 401 — a sign-in form must keep its error", async () => {
     document.cookie = `${LOCAL_SESSION_COOKIE}=live; Path=/`;
     mockFetch(jsonResponse(401, { detail: "Incorrect email or password." }));

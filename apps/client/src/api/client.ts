@@ -2,6 +2,7 @@ import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
+import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
@@ -152,7 +153,7 @@ const retryAfterIn = (res: Response): number | undefined => {
  * would destroy a working credential, and /login could not sign them back in anyway.
  *
  * When the credential IS dead the session is dropped BEFORE the redirect, or /login re-authenticates
- * with the dead token and bounces straight back.
+ * with the dead token and bounces straight back; sign-in then returns to the page it left.
  */
 function handleUnauthorized(code: string | undefined): void {
   // `no_credentials` with a session in hand means we failed to attach it — our bug, not their
@@ -164,7 +165,9 @@ function handleUnauthorized(code: string | undefined): void {
   }
   clearLocalSession();
   if (typeof window !== "undefined") {
-    window.location.assign("/login");
+    const { pathname, search } = new URL(window.location.href);
+    const back = sameOriginPath(pathname + search, window.location.origin);
+    window.location.assign(signInHrefFor(back && !back.startsWith("/login") ? back : "/"));
   }
 }
 
@@ -943,6 +946,48 @@ export async function revokeApiKeyMadeBy(idempotencyKey: string): Promise<"revok
   return status;
 }
 
+/** An agent waiting for a person to answer it: its name is its own, unverified. */
+export interface AgentRequest {
+  client_id: string;
+  client_name: string | null;
+  redirect_host: string;
+  expires_at: string;
+}
+
+/** An agent a person connected by signing in, as Settings lists it. */
+export interface ConnectedAgent {
+  id: string;
+  client_name: string | null;
+  client_id: string;
+  scopes: string[];
+  created_at: string;
+  last_used_at: string | null;
+}
+
+// An agent is approved for the personal workspace whichever is active, so a stale active one must not refuse it.
+const ANY_WORKSPACE = { workspace: null };
+
+export async function readAgentRequest(handle: string): Promise<AgentRequest> {
+  return request(`/oauth/requests/${encodeURIComponent(handle)}`, undefined, ANY_WORKSPACE);
+}
+
+/** Approves an agent's request with `scopes`, in your personal workspace: where to send the browser back to the agent. */
+export async function approveAgentRequest(handle: string, scopes: readonly string[]): Promise<{ redirect_to: string }> {
+  return request(`/oauth/requests/${encodeURIComponent(handle)}/approve`, { method: "POST", body: JSON.stringify({ scopes }) }, ANY_WORKSPACE);
+}
+
+export async function denyAgentRequest(handle: string): Promise<{ redirect_to: string }> {
+  return request(`/oauth/requests/${encodeURIComponent(handle)}/deny`, { method: "POST" }, ANY_WORKSPACE);
+}
+
+export async function listConnectedAgents(): Promise<{ connected_agents: ConnectedAgent[] }> {
+  return request("/connected-agents");
+}
+
+export async function disconnectAgent(agentId: string): Promise<void> {
+  await request(`/connected-agents/${encodeURIComponent(agentId)}`, { method: "DELETE" });
+}
+
 /** Peek an invite (org + role) without consuming it — powers the join preview. */
 export async function previewOrgInvite(
   token: string,
@@ -1155,6 +1200,23 @@ export function apiOrigin(
   page: string = typeof window === "undefined" ? "http://localhost:8001" : window.location.origin,
 ): string {
   return new URL(base || "/", page).href.replace(/\/+$/, "");
+}
+
+let signInResource: Promise<string | null> | null = null;
+
+/** The MCP address an agent signs in to, or null when this Sarati has agent sign-in off; asked once a page load, again after a failure. */
+export function agentSignInResource(): Promise<string | null> {
+  signInResource ??= fetch(`${apiOrigin()}/.well-known/oauth-protected-resource/mcp`)
+    .then(async (res) => {
+      if (!res.ok) return null;
+      const { resource } = (await res.json()) as { resource?: unknown };
+      return typeof resource === "string" ? resource : null;
+    })
+    .catch(() => {
+      signInResource = null;
+      return null;
+    });
+  return signInResource;
 }
 
 /** Absolute URL on the API host for a service-relative path like `/api/hooks/catch/:id`. */

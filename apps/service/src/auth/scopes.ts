@@ -1,3 +1,5 @@
+import { DomainError } from '../common/domain-error';
+
 /** API-key capability scopes. Sessions are not scope-limited; keys are. */
 export const API_SCOPES = [
   'workflow:read',
@@ -33,4 +35,28 @@ export function scopeSatisfied(held: readonly string[] | null, required: ApiScop
   if (required === NON_GRANTABLE_SCOPE) return false;
   if (held === null) return true;
   return held.includes(required);
+}
+
+/** What holds a bearer credential that acts as its person: an API key, or an agent they approved. */
+export type KeyHolder = 'API key' | 'agent';
+
+/** `scopes` as a new key or agent may be granted them, each once; refused when none is named, one is unknown, or one is `key:manage`. */
+export function grantableScopesOf(scopes: readonly string[] | null | undefined, holder: KeyHolder): string[] {
+  const requested = scopes && scopes.length > 0 ? [...new Set(scopes)] : null;
+  const valid = `Valid scopes: ${GRANTABLE_SCOPES.join(', ')}.`;
+  if (!requested) {
+    throw new DomainError(
+      `Choose what this ${holder === 'API key' ? 'key' : 'agent'} may do — an ${holder} must name its scopes. ${valid}`,
+      400,
+    );
+  }
+  const unknown = requested.filter((s) => !isApiScope(s));
+  if (unknown.length > 0) throw new DomainError(`Unknown scope(s): ${unknown.join(', ')}. ${valid}`, 400);
+  if (requested.includes(NON_GRANTABLE_SCOPE)) {
+    throw new DomainError(
+      `The "${NON_GRANTABLE_SCOPE}" scope cannot be granted to an ${holder} — a key that issues keys can issue an unscoped one. Manage keys from a signed-in session.`,
+      400,
+    );
+  }
+  return requested;
 }

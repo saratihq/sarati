@@ -3,6 +3,42 @@ import { Pool } from 'pg';
 
 import { PG_POOL } from './tokens';
 
+const AGENT_SIGN_IN_COLUMNS = [
+  ...['client_id', 'client_name', 'redirect_uris', 'secret_hash', 'granted_at', 'created_at'].map(
+    (c) => `agent_oauth_clients.${c}`,
+  ),
+  ...[
+    'handle_hash',
+    'client_id',
+    'client_name',
+    'redirect_uri',
+    'state',
+    'code_challenge',
+    'resource',
+    'expires_at',
+    'created_at',
+  ].map((c) => `agent_oauth_requests.${c}`),
+  ...[
+    'id',
+    'user_id',
+    'org_id',
+    'client_id',
+    'client_name',
+    'scopes',
+    'resource',
+    'redirect_uri',
+    'code_challenge',
+    'code_hash',
+    'code_expires_at',
+    'code_redeemed_at',
+    'last_used_at',
+    'created_at',
+  ].map((c) => `agent_grants.${c}`),
+  ...['token_hash', 'grant_id', 'kind', 'expires_at', 'used_at', 'successor_sealed', 'created_at'].map(
+    (c) => `agent_tokens.${c}`,
+  ),
+];
+
 /**
  * Boot-time schema canaries so a database behind the code fails fast. Every new file in
  * db/migrations/ MUST add one canary here probing the artifact it creates.
@@ -300,6 +336,10 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     migration: '064_api_key_idempotency.sql',
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='api_keys' AND column_name='idempotency_key_hash' AND EXISTS (SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='uq_api_keys_user_idempotency_key')",
+  },
+  {
+    migration: '065_agent_sign_in.sql',
+    probe: `SELECT 1 FROM pg_constraint WHERE conname = 'agent_tokens_grant_id_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'agent_grants_membership_fkey') AND (SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name || '.' || column_name IN (${AGENT_SIGN_IN_COLUMNS.map((c) => `'${c}'`).join(', ')})) = ${AGENT_SIGN_IN_COLUMNS.length}`,
   },
 ];
 

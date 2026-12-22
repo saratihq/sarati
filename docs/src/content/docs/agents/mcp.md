@@ -11,13 +11,36 @@ agent can be talked past.
 
 ## Connect
 
-In the app, **Connect an agent** in the header does this for you: it shows your instance's address,
-makes a key for building or for calling your workflow tools, and puts it into a ready setup for
-Claude Code, Cursor or another client. The key is shown once, there.
+In the app, **Connect an agent** in the header does this for you: it shows your instance's address
+and the one line that adds it to Claude Code, Cursor or another client.
 
-Clients that speak Streamable HTTP point straight at the endpoint, with an
-[API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. No other header carries
-it, and a request without it is refused with `401`. `http://localhost:8080` is a default install's
+### Sign in from the agent
+
+An agent that supports MCP authorization needs only the address. In Claude Code:
+
+```bash
+claude mcp add --transport http --scope user sarati http://localhost:8080/mcp
+```
+
+The first time the agent connects it opens a Sarati page in your browser. Sign in if you need to,
+choose what the agent may do, and approve. Like a key, the agent acts as you in your personal
+workspace, and only there. It holds a token for `/mcp` alone: it cannot call the rest of Sarati's
+API. Approving needs you to have confirmed it's you in the last 10 minutes, as making a key does.
+
+The page shows the name the agent gives itself, which Sarati cannot check, and the address it sends
+you back to. Every agent you approve is listed under **Settings → Keys → Connected agents**, where
+**Revoke** cuts it off at once. Deleting your account ends it too.
+
+This works on any instance whose [`PUBLIC_BASE_URL`](/operate/configuration/) is `https`, or plain
+`http` on the machine itself. Otherwise the service says at boot that agent sign-in is off, and
+agents connect with a key.
+
+### Connect with a key
+
+Clients that cannot sign in point straight at the endpoint, with an
+[API key](/agents/api-keys/) in an `Authorization: Bearer ork_…` header. **Connect an agent** can
+make one for building or for calling your workflow tools; it is shown once, there. No other header
+carries it, and a request without it is refused with `401`. `http://localhost:8080` is a default install's
 address; use your instance's [`SARATI_URL`](/operate/configuration/). In Claude Code:
 
 ```bash
@@ -62,8 +85,8 @@ Both variables are required. `SARATI_BASE_URL` may include `/mcp` or omit it.
 
 ## The key decides the tool list
 
-The tool list is filtered by the [key's scopes](/agents/api-keys/), and the server refuses anything
-beyond them whether or not a tool was listed. Connecting at all takes `workflow:read` or
+The tool list is filtered by the [key's scopes](/agents/api-keys/), or by the choice you approved an
+agent with, and the server refuses anything beyond them whether or not a tool was listed. Connecting at all takes `workflow:read` or
 `workflow:invoke`; the other scopes add tools to a key that holds one of those.
 
 | Scope | Tools it adds |

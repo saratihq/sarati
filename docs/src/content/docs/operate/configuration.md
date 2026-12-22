@@ -45,8 +45,9 @@ below.
 # The one address everything is reached through — change it when you put Sarati behind a domain.
 SARATI_URL=https://sarati.example.com
 
-# Where third parties send webhooks. It follows SARATI_URL; set it only when inbound traffic
-# arrives somewhere else, such as a tunnel in front of a laptop instance.
+# Where third parties send webhooks, and where agents sign in to /mcp. It follows SARATI_URL; set
+# it only when inbound traffic arrives somewhere else, such as a tunnel in front of a laptop
+# instance. Agent sign-in needs it https, or plain http on this machine.
 PUBLIC_BASE_URL=https://your-tunnel.example.com
 
 # trace | debug | info | warn | error. Empty → info.
@@ -693,6 +694,8 @@ to a private address is refused, and every redirect is checked again.
 - **Your own OAuth clients:** an OAuth client entered in the Connect dialog has its endpoints checked
   when you connect, where a host this server cannot resolve is refused too. Its token endpoint is
   checked again on every token exchange, and a token exchange never follows a redirect.
+- **Agent sign-in:** the metadata document an agent names as its client ID is fetched only from a
+  public address, since anyone can name one. No entry here lets one in: a host listed here is refused.
 - **Letting a host in:** add its bare hostname or address. Entries are matched after URL
   normalisation: `127.0.0.1` also covers `127.1`, but not `localhost` or any IPv6 spelling, which
   need entries of their own. An entry covers every port and scheme on its host, so one written with a

@@ -2,7 +2,7 @@ import { ForbiddenException } from '@nestjs/common';
 
 import type { OrgRole } from '../database/entities/organization.entity';
 import type { UserEntity } from '../database/entities/user.entity';
-import { scopeSatisfied, type ApiScope } from './scopes';
+import { scopeSatisfied, type ApiScope, type KeyHolder } from './scopes';
 
 /** The authenticated caller; `activeOrgId` is the request's tenancy context (guard-validated X-Org-Id → personal org). */
 type PrincipalBase = {
@@ -24,12 +24,23 @@ export type ApiKeyPrincipal = PrincipalBase & {
   scopes: string[] | null;
   /** The one org the key acts in (constitution row 24). */
   keyOrgId: string;
+  holder: KeyHolder;
 };
 
 export type Principal = UserPrincipal | ApiKeyPrincipal;
 
 /** The refusal when a key issued for one org is used against another. */
 export const KEY_SCOPED_TO_OTHER_ORG = 'This API key is scoped to a different organization';
+
+/** The refusal when an agent, approved in its holder's personal workspace, is used against another org. */
+export const AGENT_SCOPED_TO_OTHER_ORG = 'This agent acts only in your personal workspace';
+
+/** The refusal for a principal held to one org that asks for another, worded for what holds it. */
+export function scopedToOtherOrg(principal: Principal): string {
+  return principal.kind === 'api_key' && principal.holder === 'agent'
+    ? AGENT_SCOPED_TO_OTHER_ORG
+    : KEY_SCOPED_TO_OTHER_ORG;
+}
 
 /** Whether the principal may act in this org at all: a key acts only in the one org it is issued for (constitution row 24). */
 export function reachesOrg(principal: Principal, orgId: string | null): boolean {

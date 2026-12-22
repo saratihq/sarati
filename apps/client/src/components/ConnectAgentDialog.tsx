@@ -1,10 +1,11 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bot, Check, Copy, Eye, EyeOff, ShieldCheck, TriangleAlert, Wrench } from "lucide-react";
 import * as api from "@/api/client";
+import { AgentChoiceGroup } from "@/components/AgentChoiceGroup";
 import { KeyProblemAlert } from "@/components/KeyProblemAlert";
 import { ReverifyDialog } from "@/components/ReverifyDialog";
 import { Button } from "@/components/ui/button";
@@ -14,7 +15,7 @@ import { InlineError } from "@/components/ui/inline-error";
 import { ShownOnceFrame } from "@/components/ui/shown-once";
 import { scopeLabel } from "@/lib/apiKeyScopes";
 import { copyText, manualCopyOf, type ManualCopy } from "@/lib/clipboard";
-import { agentKeyName, CHOICE_SCOPES, clientSetup, mcpAddress, type AgentChoice, type AgentClient } from "@/lib/mcpConnect";
+import { agentKeyName, CHOICE_SCOPES, clientSetup, isAgentChoice, mcpAddress, signInSetup, type AgentChoice, type AgentClient } from "@/lib/mcpConnect";
 import { resumeHref } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { toast } from "@/lib/toast";
@@ -27,8 +28,6 @@ export const RESUME_FLAG = "connect-agent";
 export const BACK_FLAG = "connect-agent-back";
 
 const KEPT_CHOICE = "sarati:connect-agent";
-
-const isChoice = (value: unknown): value is AgentChoice => value === "build" || value === "invoke";
 
 /** Keeps the choice across a confirm-it's-you round trip. */
 export function keepChoice(choice: AgentChoice): void {
@@ -45,7 +44,7 @@ export function takeKeptChoice(): AgentChoice | undefined {
     const raw = window.sessionStorage.getItem(KEPT_CHOICE);
     window.sessionStorage.removeItem(KEPT_CHOICE);
     const kept: unknown = raw ? (JSON.parse(raw) as { choice?: unknown }).choice : undefined;
-    return isChoice(kept) ? kept : undefined;
+    return isAgentChoice(kept) ? kept : undefined;
   } catch {
     return undefined;
   }
@@ -124,82 +123,6 @@ function AddressStep({ address }: { address: string }) {
   );
 }
 
-function ChoiceCard({
-  value,
-  choice,
-  title,
-  held,
-  onChoose,
-  children,
-  extra,
-}: {
-  value: AgentChoice;
-  choice: AgentChoice;
-  title: string;
-  held: boolean;
-  onChoose: (choice: AgentChoice) => void;
-  children: ReactNode;
-  extra?: ReactNode;
-}) {
-  const checked = value === choice;
-  const id = useId();
-  const radio = useRef<HTMLInputElement>(null);
-  const [titled, described, more] = [`${id}-title`, `${id}-description`, `${id}-more`];
-  // The whole card chooses, as its label does; a control inside it, like Retry, keeps its own click.
-  const chooseFromCard = (e: MouseEvent<HTMLDivElement>) => {
-    if ((e.target as Element).closest("button, a, input, label")) return;
-    radio.current?.focus();
-    radio.current?.click();
-  };
-  return (
-    <div
-      className={`rounded-xl p-2.5 ${held ? "cursor-not-allowed" : "cursor-pointer"} ${held && !checked ? "opacity-60" : ""}`}
-      style={{
-        background: checked ? "var(--orchestr-accent-tint)" : "transparent",
-        border: `1px solid ${checked ? "var(--orchestr-line-strong)" : "var(--orchestr-line)"}`,
-      }}
-      onClick={chooseFromCard}
-    >
-      <label className="block cursor-[inherit]">
-        <span className="flex items-center gap-2">
-          <span className="relative flex shrink-0">
-            <input
-              ref={radio}
-              type="radio"
-              name="connect-agent-choice"
-              value={value}
-              checked={checked}
-              disabled={held}
-              aria-labelledby={titled}
-              aria-describedby={extra ? `${described} ${more}` : described}
-              onChange={() => onChoose(value)}
-              className="peer appearance-none m-0 w-[15px] h-[15px] rounded-full border-[1.5px] border-[var(--orchestr-ink-subtle)] checked:border-[var(--orchestr-ink)] checked:bg-[var(--orchestr-ink)] cursor-[inherit]"
-            />
-            <Check
-              size={10}
-              strokeWidth={3}
-              aria-hidden
-              className="absolute inset-0 m-auto hidden peer-checked:block pointer-events-none"
-              style={{ color: "var(--orchestr-surface)" }}
-            />
-          </span>
-          <span id={titled} className="text-xs leading-4 font-semibold" style={INK}>
-            {title}
-          </span>
-        </span>
-        <span id={described} className="block mt-1.5 pl-[23px] text-[11px] leading-4" style={MUTED}>
-          {children}
-        </span>
-      </label>
-      {extra && (
-        <div id={more} className="mt-1.5 pl-[23px]">
-          {extra}
-        </div>
-      )}
-    </div>
-  );
-}
-
 function CountLine({ count, onRetry }: { count: Count; onRetry: () => Promise<void> }) {
   const line = useRef<HTMLDivElement>(null);
   const retry = useRetryHandBack(count.kind !== "failed", () => line.current);
@@ -233,10 +156,20 @@ function CountLine({ count, onRetry }: { count: Count; onRetry: () => Promise<vo
   );
 }
 
-function Footer({ mode }: { mode: AgentChoice | "existing" }) {
+type How = "sign-in" | "key";
+
+function Footer({ mode }: { mode: AgentChoice | "existing" | "sign-in" }) {
   return (
     <p className="flex items-start gap-2 mt-4 pb-1 text-[11px] leading-4 m-0" style={MUTED}>
       <ShieldCheck size={13} aria-hidden className="shrink-0 mt-px" />
+      {mode === "sign-in" && (
+        <span>
+          No agent can merge, promote or publish, so nothing it does goes live without a person. Revoke it any time in Settings › Keys.{" "}
+          <a className={LINK} href={DOCS_MCP} target="_blank" rel="noreferrer noopener">
+            MCP guide
+          </a>
+        </span>
+      )}
       {mode === "build" && (
         <span>
           No agent can merge, promote or publish, so nothing it does goes live without a person.{" "}
@@ -269,16 +202,24 @@ function Footer({ mode }: { mode: AgentChoice | "existing" }) {
   );
 }
 
+const signInHintOf = (client: AgentClient): string => {
+  if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
+  if (client === "other") return "Add it as a remote MCP server in a client that signs in.";
+  return "Run in a terminal. It loads in every project.";
+};
+
 const hintOf = (client: AgentClient, existing: boolean): string => {
   if (client === "cursor") return "Paste into ~/.cursor/mcp.json.";
   if (client === "other") return "For clients that start a local command (stdio). Needs Node.";
   return existing ? "Replace ork_… with your key, then run it in a terminal." : "Run in a terminal. It loads in every project.";
 };
 
-const manualCopyCopy = (manual: ManualCopy): string =>
-  manual.by === "touch"
+const manualCopyCopy = (manual: ManualCopy, withKey: boolean): string => {
+  if (manual.by !== "touch") return `Copy didn’t work here. The command is selected — press ${manual.keys}.`;
+  return withKey
     ? "Copy didn’t work here. The key is showing — touch and hold the command, then choose Copy."
-    : `Copy didn’t work here. The command is selected — press ${manual.keys}.`;
+    : "Copy didn’t work here. Touch and hold the command, then choose Copy.";
+};
 
 function KeyText({ issued, shown }: { issued: api.IssuedApiKey | null; shown: boolean }) {
   if (!issued) return <span style={{ color: "var(--orchestr-warning)" }}>{PLACEHOLDER}</span>;
@@ -306,7 +247,9 @@ function Unbroken({ text }: { text: string }) {
 }
 
 interface SetupProps {
-  baseUrl: string;
+  /** Each client's setup, with `SLOT` where a key goes. */
+  setupOf: (client: AgentClient) => string;
+  hintOf: (client: AgentClient) => string;
   issued: api.IssuedApiKey | null;
   /** A key just made, so the setup sits in the shown-once frame. */
   shownOnce: boolean;
@@ -322,14 +265,14 @@ interface SetupProps {
   preRef: React.RefObject<HTMLPreElement | null>;
 }
 
-function ClientSetup({ baseUrl, issued, shownOnce, client, onClient, shown, onShown, copied, failed, onCopy, copyRef, preRef }: SetupProps) {
+function ClientSetup({ setupOf, hintOf, issued, shownOnce, client, onClient, shown, onShown, copied, failed, onCopy, copyRef, preRef }: SetupProps) {
   const idBase = useId();
   return (
     <>
       <ChipGroup kind="tabs" label="Client" idBase={idBase} chips={CLIENTS} value={client} onChange={onClient} className="inline-flex mb-2.5" />
       <SetupFrame shownOnce={shownOnce}>
         {CLIENTS.map(({ value }) => {
-          const [before, after] = clientSetup(value, baseUrl, SLOT).split(SLOT);
+          const [before, after] = setupOf(value).split(SLOT);
           const active = value === client;
           return (
             <div key={value} role="tabpanel" id={chipPanelId(idBase, value)} aria-labelledby={chipTabId(idBase, value)} hidden={!active}>
@@ -341,18 +284,22 @@ function ClientSetup({ baseUrl, issued, shownOnce, client, onClient, shown, onSh
                   style={INK}
                 >
                   <Unbroken text={before} />
-                  <KeyText issued={issued} shown={shown} />
-                  <Unbroken text={after} />
+                  {after !== undefined && (
+                    <>
+                      <KeyText issued={issued} shown={shown} />
+                      <Unbroken text={after} />
+                    </>
+                  )}
                 </pre>
                 <div className="flex flex-col items-stretch gap-1.5 pt-2 pb-1.5 pr-1.5 pl-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:pt-1.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
                   {active && failed ? (
                     <p role="alert" className="flex items-start gap-1.5 text-[11px] leading-4 m-0 min-w-0" style={INK}>
                       <TriangleAlert size={13} aria-hidden className="shrink-0 mt-[1.5px]" style={{ color: "var(--orchestr-warning)" }} />
-                      <span>{manualCopyCopy(failed)}</span>
+                      <span>{manualCopyCopy(failed, issued !== null)}</span>
                     </p>
                   ) : (
                     <p className="text-[11px] leading-4 m-0 min-w-0" style={MUTED}>
-                      {hintOf(value, !issued)}
+                      {hintOf(value)}
                     </p>
                   )}
                   <div className="flex justify-end gap-1 shrink-0">
@@ -462,17 +409,23 @@ interface ConnectAgentDialogProps {
   onClose: () => void;
   /** Where focus goes on close, when the control that opened it is gone. */
   returnFocusTo?: () => HTMLElement | null | undefined;
+  /** The MCP address an agent signs in to; absent while unknown, null where agent sign-in is off. */
+  signInResource?: string | null;
 }
 
-/** Connect an agent: this Sarati's MCP address, a key made for what the agent may do, shown once inside each client's ready setup. */
+/** Connect an agent: the one line that lets an agent sign in, or this Sarati's MCP address and a key made for what the agent may do, shown once inside each client's ready setup. */
 export function ConnectAgentDialog(props: ConnectAgentDialogProps) {
   if (!props.open) return null;
   return <ConnectAgentBody {...props} />;
 }
 
-function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocusTo }: ConnectAgentDialogProps) {
+function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocusTo, signInResource }: ConnectAgentDialogProps) {
   const router = useRouter();
   const [baseUrl] = useState(() => api.apiOrigin());
+  const [how, setHow] = useState<How>(() => (signInResource && !resumed && initialChoice === undefined ? "sign-in" : "key"));
+  const toKeyButton = useRef<HTMLButtonElement>(null);
+  const toSignInButton = useRef<HTMLButtonElement>(null);
+  const switchedHow = useRef(false);
   const [choice, setChoice] = useState<AgentChoice>(initialChoice ?? "build");
   const [existing, setExisting] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
@@ -486,7 +439,8 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
   const newKeyButton = useRef<HTMLButtonElement>(null);
   const moved = useRef<"existing" | "choose" | null>(null);
   const key = issued?.key ?? null;
-  const command = (c: AgentClient) => clientSetup(c, baseUrl, key?.key ?? PLACEHOLDER);
+  const signingIn = how === "sign-in" && Boolean(signInResource);
+  const command = (c: AgentClient) => (signingIn ? signInSetup(c, signInResource!) : clientSetup(c, baseUrl, key?.key ?? PLACEHOLDER));
   const copying = useCommandCopy(command, client, key);
   const busy = attempt.busy;
 
@@ -495,6 +449,12 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
   useEffect(() => {
     if (key) copying.copyRef.current?.focus();
   }, [key, copying.copyRef]);
+
+  useEffect(() => {
+    if (!switchedHow.current) return;
+    switchedHow.current = false;
+    (how === "sign-in" ? toKeyButton : toSignInButton).current?.focus();
+  }, [how]);
 
   useEffect(() => {
     const to = moved.current;
@@ -544,6 +504,63 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
     setClient(next);
   };
 
+  const switchHow = (to: How) => {
+    switchedHow.current = true;
+    copying.clearFailed();
+    setHow(to);
+  };
+
+  if (signingIn) {
+    return (
+      <ConfirmDialog
+        open
+        wide="Connection steps"
+        title="Connect an agent"
+        lead={{ icon: <Bot size={16} />, tone: "accent" }}
+        message="Use Sarati from Claude Code, Cursor or any MCP client. The agent acts as you."
+        confirmLabel="Done"
+        cancelLabel={null}
+        returnFocusTo={returnFocusTo}
+        onConfirm={onClose}
+        onCancel={onClose}
+      >
+        <div className="flex flex-col gap-5">
+          <section>
+            <StepHeading n={1}>Add Sarati to your client</StepHeading>
+            <ClientSetup
+              setupOf={(c) => signInSetup(c, signInResource!)}
+              hintOf={signInHintOf}
+              issued={null}
+              shownOnce={false}
+              client={client}
+              onClient={onClient}
+              shown={false}
+              onShown={copying.setShown}
+              copied={copying.flash}
+              failed={copying.failed}
+              onCopy={() => void copying.copy()}
+              copyRef={copying.copyRef}
+              preRef={copying.preRef}
+            />
+          </section>
+          <section>
+            <StepHeading n={2}>Approve it in your browser</StepHeading>
+            <p className="text-[11px] leading-4 m-0" style={MUTED}>
+              When it first connects, the agent opens Sarati in your browser. Choose what it may do, then approve.
+            </p>
+          </section>
+          <p className="text-[11px] leading-4 m-0" style={MUTED}>
+            Client can’t sign in?{" "}
+            <button ref={toKeyButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={() => switchHow("key")}>
+              Use an API key
+            </button>
+          </p>
+        </div>
+        <Footer mode="sign-in" />
+      </ConfirmDialog>
+    );
+  }
+
   const stage = key ? "issued" : existing ? "existing" : "choose";
   const footerMode = stage === "existing" ? "existing" : (issued?.choice ?? choice);
 
@@ -578,6 +595,8 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
               problem={attempt.problem}
               hints={!attempt.final}
               setupButton={setupButton}
+              signInButton={signInResource ? toSignInButton : null}
+              onSignIn={() => switchHow("sign-in")}
               onExisting={() => switchTo("existing")}
               onSettings={toSettings}
             />
@@ -604,7 +623,8 @@ function ConnectAgentBody({ initialChoice, resumed = false, onClose, returnFocus
             <section>
               <StepHeading n={3}>Add Sarati to your client</StepHeading>
               <ClientSetup
-                baseUrl={baseUrl}
+                setupOf={(c) => clientSetup(c, baseUrl, SLOT)}
+                hintOf={(c) => hintOf(c, !key)}
                 issued={key}
                 shownOnce={stage === "issued"}
                 client={client}
@@ -691,6 +711,8 @@ function ChooseStep({
   problem,
   hints,
   setupButton,
+  signInButton,
+  onSignIn,
   onExisting,
   onSettings,
 }: {
@@ -704,6 +726,9 @@ function ChooseStep({
   /** Offers a key you already have, or one made in Settings. */
   hints: boolean;
   setupButton: React.RefObject<HTMLButtonElement | null>;
+  /** Where agent sign-in is on, the way back to it. */
+  signInButton: React.RefObject<HTMLButtonElement | null> | null;
+  onSignIn: () => void;
   onExisting: () => void;
   onSettings: (e: { preventDefault: () => void }) => void;
 }) {
@@ -713,21 +738,13 @@ function ChooseStep({
       <StepHeading n={2} id={heading}>
         What may the agent do?
       </StepHeading>
-      <div role="radiogroup" aria-labelledby={heading} className="grid gap-1.5">
-        <ChoiceCard value="build" choice={choice} title="Build with an agent" held={held} onChoose={onChoose}>
-          Read, create and edit workflows, and test them with dry runs. Reads in a dry run are real.
-        </ChoiceCard>
-        <ChoiceCard
-          value="invoke"
-          choice={choice}
-          title="Only call my workflow tools"
-          held={held}
-          onChoose={onChoose}
-          extra={<CountLine count={count} onRetry={reload} />}
-        >
-          Workflows you publish that start with the “Called by another workflow” trigger and have a description become its tools. Each call runs the live workflow for real. It can’t read or edit anything.
-        </ChoiceCard>
-      </div>
+      <AgentChoiceGroup
+        labelledBy={heading}
+        choice={choice}
+        onChoose={onChoose}
+        held={held}
+        invokeExtra={<CountLine count={count} onRetry={reload} />}
+      />
       {note && (
         <p className="flex items-start gap-2 mt-2.5 text-xs leading-4 m-0" style={MUTED}>
           <Check size={13} aria-hidden className="shrink-0 mt-[1.5px]" style={{ color: "var(--orchestr-success)" }} />
@@ -737,7 +754,15 @@ function ChooseStep({
       {problem && <KeyProblemAlert problem={problem} className="mt-2.5" />}
       {hints && (
         <>
-          <p className="text-[11px] leading-4 mt-2 m-0" style={MUTED}>
+          {signInButton && (
+            <p className="text-[11px] leading-4 mt-2 m-0" style={MUTED}>
+              Rather not copy a key?{" "}
+              <button ref={signInButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={onSignIn}>
+                Let the agent sign in
+              </button>
+            </p>
+          )}
+          <p className={`text-[11px] leading-4 ${signInButton ? "mt-0.5" : "mt-2"} m-0`} style={MUTED}>
             Already have a key?{" "}
             <button ref={setupButton} type="button" className={`${LINK} bg-transparent border-none p-0 cursor-pointer text-[11px]`} onClick={onExisting}>
               Set up with it

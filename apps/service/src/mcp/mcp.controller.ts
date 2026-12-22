@@ -8,11 +8,14 @@ import { AuthGuard } from '../auth/auth.guard';
 import { principalOf } from '../auth/principal';
 import { Scope } from '../auth/scope.decorator';
 import type { EnvConfig } from '../config/env.config';
+import { ProtectedResource } from '../mcp-auth/protected-resource';
+import { MCP_DOOR_SCOPES } from './door-scopes';
 import { sendWebResponse, toWebRequest } from './http/express-bridge';
 import { McpHandlerService } from './mcp-handler.service';
 
 /** Streamable HTTP transport for the Platform MCP surface. */
 @Controller('mcp')
+@ProtectedResource()
 @UseGuards(AuthGuard)
 export class McpController {
   private readonly allowedOrigins: string[];
@@ -29,8 +32,7 @@ export class McpController {
   }
 
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
-  // Either scope opens a session; the tool list itself is filtered per token beyond this door.
-  @Scope('workflow:read', 'workflow:invoke')
+  @Scope(...MCP_DOOR_SCOPES)
   @All()
   async handle(@Req() req: Request, @Res() res: Response): Promise<void> {
     const request = toWebRequest(req);

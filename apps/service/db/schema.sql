@@ -2129,6 +2129,84 @@ CREATE TABLE public.user_backup_codes (
 CREATE INDEX ix_user_backup_codes_unused ON public.user_backup_codes USING btree (user_id) WHERE used_at IS NULL;
 
 --
+-- Name: agent_oauth_clients; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.agent_oauth_clients (
+    client_id character varying(64) NOT NULL,
+    client_name character varying(120),
+    redirect_uris json NOT NULL,
+    secret_hash character varying(64),
+    granted_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_oauth_clients_pkey PRIMARY KEY (client_id)
+);
+
+--
+-- Name: agent_oauth_requests; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.agent_oauth_requests (
+    handle_hash character varying(64) NOT NULL,
+    client_id character varying(2048) NOT NULL,
+    client_name character varying(120),
+    redirect_uri character varying(2048) NOT NULL,
+    state character varying(2048),
+    code_challenge character varying(128) NOT NULL,
+    resource character varying(2048) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_oauth_requests_pkey PRIMARY KEY (handle_hash)
+);
+
+--
+-- Name: agent_grants; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.agent_grants (
+    id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    client_id character varying(2048) NOT NULL,
+    client_name character varying(120),
+    scopes json NOT NULL,
+    resource character varying(2048) NOT NULL,
+    redirect_uri character varying(2048) NOT NULL,
+    code_challenge character varying(128) NOT NULL,
+    code_hash character varying(64) NOT NULL,
+    code_expires_at timestamp with time zone NOT NULL,
+    code_redeemed_at timestamp with time zone,
+    last_used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_grants_pkey PRIMARY KEY (id),
+    CONSTRAINT uq_agent_grants_code_hash UNIQUE (code_hash),
+    CONSTRAINT agent_grants_membership_fkey FOREIGN KEY (org_id, user_id) REFERENCES public.org_members(org_id, user_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_agent_grants_user_id ON public.agent_grants USING btree (user_id);
+
+CREATE INDEX ix_agent_grants_membership ON public.agent_grants USING btree (org_id, user_id);
+
+--
+-- Name: agent_tokens; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.agent_tokens (
+    token_hash character varying(64) NOT NULL,
+    grant_id uuid NOT NULL,
+    kind character varying(16) NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    successor_sealed text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_tokens_pkey PRIMARY KEY (token_hash),
+    CONSTRAINT agent_tokens_kind_check CHECK (((kind)::text = ANY ((ARRAY['access'::character varying, 'refresh'::character varying])::text[]))),
+    CONSTRAINT agent_tokens_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_grants(id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_agent_tokens_grant_id ON public.agent_tokens USING btree (grant_id);
+
+--
 -- PostgreSQL database dump complete
 --
 

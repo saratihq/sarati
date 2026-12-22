@@ -28,3 +28,13 @@ describe("next.config redirects", () => {
     }
   });
 });
+
+describe("next.config headers", () => {
+  it("lets no other site frame the page that approves an agent, and leaks its request to none", async () => {
+    const response = await unstable_getResponseFromNextConfig({ url: `${ORIGIN}/oauth/authorize?request=h1`, nextConfig });
+    expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+    expect(response.headers.get("x-frame-options")).toBe("DENY");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+});

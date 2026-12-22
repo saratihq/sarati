@@ -137,13 +137,14 @@ export function assertPasswordSignsIn(account: NamedAccount): void {
   throw new Error(`${why}. Nothing was changed. It signs in with ${waysInOf(account)}.${removal}`);
 }
 
-/** In the caller's transaction, under the row lock its password write took: when an invite only vouched for `userId`'s address, disconnect every provider and revoke every API key, so the password the operator set is its only way in (constitution row 31); null when the address is not vouched. */
+/** In the caller's transaction, under the row lock its password write took: when an invite only vouched for `userId`'s address, disconnect every provider and every connected agent and revoke every API key, so the password the operator set is its only way in (constitution row 31); null when the address is not vouched. */
 export async function handOver(sql: Sql, userId: string): Promise<HandedOver | null> {
   const [ended] = await sql<{ vouched: boolean; issuers: string[]; keys: number }>(
     `WITH account AS (SELECT id FROM users WHERE id = $1 AND email_vouched),
           identities AS (DELETE FROM user_identities i USING account a WHERE i.user_id = a.id RETURNING i.issuer),
           keys AS (UPDATE api_keys k SET revoked_at = now() FROM account a
-                    WHERE k.user_id = a.id AND k.revoked_at IS NULL RETURNING k.id)
+                    WHERE k.user_id = a.id AND k.revoked_at IS NULL RETURNING k.id),
+          agents AS (DELETE FROM agent_grants g USING account a WHERE g.user_id = a.id)
      SELECT EXISTS (SELECT 1 FROM account) AS vouched,
             ARRAY(SELECT issuer FROM identities ORDER BY issuer) AS issuers,
             (SELECT count(*) FROM keys)::int AS keys`,

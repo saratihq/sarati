@@ -13,6 +13,8 @@ export class ApiKeyVerifier implements TokenVerifier {
   async verify(token: string): Promise<VerifiedIdentity | null> {
     if (!token.startsWith('ork_')) return null; // not our token shape
     const result = await this.apiKeys.verify(token);
-    return result ? { userId: result.userId, apiKey: { scopes: result.scopes, orgId: result.orgId } } : null;
+    return result
+      ? { userId: result.userId, apiKey: { scopes: result.scopes, orgId: result.orgId, holder: 'API key' } }
+      : null;
   }
 }

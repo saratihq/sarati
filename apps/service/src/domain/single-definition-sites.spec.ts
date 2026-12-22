@@ -879,7 +879,7 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
     expect(callers('sameWebhookIntake')).toEqual(['triggers/canvas/activation-row.ts']);
     expect(callers('webhookReach')).toEqual(['templates/templates.service.ts']);
-    expect(readers).toEqual(['config/env.config.ts', 'triggers/canvas/webhook-url.ts']);
+    expect(readers).toEqual(['config/env.config.ts', 'mcp-auth/urls.ts', 'triggers/canvas/webhook-url.ts']);
   });
 
   /** Constitution #25: whose Composio key and webhook secret a call uses has one answer, and only one client holds the key. */
