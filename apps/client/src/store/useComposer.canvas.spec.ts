@@ -393,6 +393,183 @@ describe("a reattach restores the conversation, never the canvas", () => {
   });
 });
 
+describe("a canvas that changes while a merge is out", () => {
+  const titled = (step: ReturnType<typeof node>, name: string) => ({ ...step, name });
+  const steps = (first: unknown, last: unknown, ...more: unknown[]) => docOf([trigger, first, last, ...more], withReport.edges as unknown[]);
+  const saved = steps(digest, report);
+  const colleagues = steps(digest, titled(report, "Ben's"));
+  const composers = steps(digest, report, summarize);
+  const names = (): unknown[] => (canvas().nodes as Node[]).slice(1).map((n) => n.name);
+  const edit = (id: string, name: string) => useWorkflow.getState().updateIrNode(id, { name });
+  const landing = (ir: Doc, seq = 3): agent.SequencedComposerEvent => ({ event: "op_applied", data: { ops: [], ir }, seq });
+
+  /** The merge the next caller waits for; every later one is answered at once. */
+  function heldMerge() {
+    const gate = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    composeMerge.mockImplementationOnce(async (base, ours, theirs) => {
+      const answer = await serviceMerge(base, ours, theirs);
+      asked.resolve();
+      await gate.promise;
+      return answer;
+    });
+    return { asked: asked.promise, answer: () => gate.resolve(), fail: () => gate.reject(new Error("The service is unreachable.")) };
+  }
+
+  /** A turn under way on the saved workflow, with an edit made since it began, so its batch has to be merged. */
+  async function turnUnderWay(...batches: Doc[]) {
+    await openEditor(saved, { log: [] });
+    const land = Promise.withResolvers<void>();
+    composerStream.mockImplementationOnce(async function* () {
+      yield { event: "session", data: { session_id: "s-1" }, seq: 1 };
+      edit("build_digest", "Ada's");
+      await land.promise;
+      for (const [i, ir] of batches.entries()) yield landing(ir, i + 3);
+    });
+    const over = useComposer.getState().send("Add a summary");
+    await vi.waitFor(() => expect(names()).toEqual(["Ada's", "Email me the report"]));
+    return { land: () => land.resolve(), over };
+  }
+
+  async function colleagueSavedFirst() {
+    const body = { code: "branch_moved", current_head_version_id: "v2", current_head_version_number: 2, base_version_id: "v1" };
+    commitVersion.mockImplementation(async (_id, sent) => {
+      if (sent.base_version_id === "v1") throw new api.ApiError("moved", 409, "branch_moved", body);
+      return { id: "v3", version_number: 3, workflow_json: sent.workflow_json! };
+    });
+    listVersions.mockResolvedValue({ workflow_id: "wf-1", versions: [{ id: "v2", version_number: 2, workflow_json: colleagues }] });
+    expect(await useWorkflow.getState().saveDeployedEdits()).toEqual({ kind: "moved" });
+  }
+
+  it("keeps the colleague's change a rebase brought in while the composer's merge was out", async () => {
+    const turn = await turnUnderWay(composers);
+    const merge = heldMerge();
+    turn.land();
+    await merge.asked;
+    await colleagueSavedFirst();
+    await useWorkflow.getState().rebaseOntoHead();
+    expect(names()).toEqual(["Ada's", "Ben's"]);
+    merge.answer();
+    await turn.over;
+
+    expect(names()).toEqual(["Ada's", "Ben's", "Summarize"]);
+    expect(useWorkflow.getState()).toMatchObject({ baseVersionId: "v3", dirty: true });
+  });
+
+  it("keeps the step the composer put down while the rebase's merge was out, and saves it too", async () => {
+    const turn = await turnUnderWay(composers);
+    await colleagueSavedFirst();
+    const merge = heldMerge();
+    const rebased = useWorkflow.getState().rebaseOntoHead();
+    await merge.asked;
+    turn.land();
+    await turn.over;
+    expect(names()).toEqual(["Ada's", "Email me the report", "Summarize"]);
+    merge.answer();
+
+    expect(await rebased).toMatchObject({ kind: "committed", versionNumber: 3 });
+    expect(names()).toEqual(["Ada's", "Ben's", "Summarize"]);
+    expect(commitVersion.mock.lastCall![1]).toMatchObject({ workflow_json: canvas(), base_version_id: "v2" });
+    expect(useWorkflow.getState()).toMatchObject({ dirty: false, history: { past: [], future: [] } });
+  });
+
+  const another = docOf([trigger, summarize], []);
+
+  it.each([
+    ["another workflow", another],
+    ["the same one, opened again", saved],
+  ])("puts nothing of a turn left meanwhile on %s, nor its batches that had arrived by then", async (_, next) => {
+    const turn = await turnUnderWay(composers, composers);
+    const merge = heldMerge();
+    turn.land();
+    await merge.asked;
+    await openEditor(next, { log: [] });
+    merge.answer();
+    await turn.over;
+
+    expect(idsOf(canvas())).toEqual(idsOf(next));
+    expect(useWorkflow.getState().dirty).toBe(false);
+    expect(composeMerge).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["another workflow", another],
+    ["the same one, opened again", saved],
+  ])("puts nothing of a joined turn left meanwhile on %s either", async (_, next) => {
+    const merge = heldMerge();
+    const joined = openEditor(saved, {
+      log: [{ event: "user_message", data: { text: "Add a summary" }, seq: 1 }],
+      turnBase: saved,
+      meanwhile: () => edit("build_digest", "Ada's"),
+      live: [landing(composers), landing(composers, 4)],
+    });
+    await merge.asked;
+    await openEditor(next, { log: [] });
+    merge.answer();
+    await joined;
+
+    expect(idsOf(canvas())).toEqual(idsOf(next));
+    expect(useWorkflow.getState().dirty).toBe(false);
+  });
+
+  it("keeps a step moved meanwhile where it was put", async () => {
+    const turn = await turnUnderWay(composers);
+    const merge = heldMerge();
+    turn.land();
+    await merge.asked;
+    useWorkflow.getState().updateNodePositions({ build_digest: { x: 5, y: 7 } });
+    merge.answer();
+    await turn.over;
+
+    expect((canvas().nodes as Array<Node & { position: unknown }>)[1]!.position).toEqual({ x: 5, y: 7 });
+    expect(idsOf(canvas())).toContain("summarize");
+  });
+
+  it("tells the composer only of the collisions in what was put down", async () => {
+    const reworded = steps(digest, { ...report, parameters: { ...report.parameters, subject: "Weekly digest" } });
+    const turn = await turnUnderWay(reworded);
+    useWorkflow.getState().deleteWorkflowNode("send_report");
+    const merge = heldMerge();
+    turn.land();
+    await merge.asked;
+    useWorkflow.setState({ workflowJson: { ...canvas(), nodes: [...(canvas().nodes as unknown[]), report], edges: saved.edges } });
+    merge.answer();
+    await turn.over;
+
+    expect(paramsOf(canvas(), "send_report")?.subject).toBe("Weekly digest");
+    expect(composerStream).toHaveBeenCalledTimes(1);
+  });
+
+  it("merges the next batch from the same start when one could not be merged, so nothing the composer did is taken for removed", async () => {
+    const turn = await turnUnderWay(composers, composers);
+    const merge = heldMerge();
+    turn.land();
+    await merge.asked;
+    merge.fail();
+    await turn.over;
+
+    expect(names()).toEqual(["Ada's", "Email me the report", "Summarize"]);
+    expect(composeMerge.mock.calls.map(([base]) => irContentKey(base))).toEqual([irContentKey(saved), irContentKey(saved)]);
+  });
+
+  it("holds for a turn joined under way too, from the canvas that turn began on", async () => {
+    const merge = heldMerge();
+    const joined = openEditor(saved, {
+      log: [{ event: "user_message", data: { text: "Add a summary" }, seq: 1 }],
+      turnBase: saved,
+      meanwhile: () => edit("build_digest", "Ada's"),
+      live: [landing(composers)],
+    });
+    await merge.asked;
+    edit("send_report", "Later");
+    merge.answer();
+    await joined;
+
+    expect(names()).toEqual(["Ada's", "Later", "Summarize"]);
+    expect(composeMerge.mock.calls.map(([base]) => irContentKey(base))).toEqual([irContentKey(saved), irContentKey(saved)]);
+  });
+});
+
 describe("a new workflow after a branch editor", () => {
   it("tells the composer its canvas is on main", async () => {
     getWorkflow.mockResolvedValue({ name: "Daily digest" } as Awaited<ReturnType<typeof api.getWorkflow>>);
