@@ -14,14 +14,18 @@ export interface IndexedStep<T extends Step> {
   app: string[];
   name: string[];
   type: string[];
+  /** The app's and name's words before {@link singular}. */
+  written: string[];
   text: string;
 }
 
+const ARTICLES = new Set(["a", "an", "the"]);
+
 const singular = (word: string) => (word.length > 3 && /[^su]s$/.test(word) ? word.slice(0, -1) : word);
 
-function wordsOf(text: string): string[] {
-  return (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map(singular);
-}
+const writtenWordsOf = (text: string): string[] => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const wordsOf = (text: string): string[] => writtenWordsOf(text).map(singular);
 
 /** Prepares `steps` for {@link searchSteps}, once per catalog. */
 export function indexSteps<T extends Step>(steps: readonly T[]): IndexedStep<T>[] {
@@ -29,12 +33,17 @@ export function indexSteps<T extends Step>(steps: readonly T[]): IndexedStep<T>[
     const app = wordsOf(step.category);
     const name = wordsOf(step.name);
     const type = wordsOf(step.type);
-    return { step, app, name, type, text: [...app, ...name, ...type, ...wordsOf(step.description)].join(" ") };
+    const written = writtenWordsOf(`${step.name} ${step.category}`);
+    const text = [...app, ...name, ...type, ...wordsOf(step.description)].join(" ");
+    return { step, app, name, type, written, text };
   });
 }
 
-function wordScore({ app, name, type }: IndexedStep<Step>, word: string): number {
+function wordScore({ app, name, type, written }: IndexedStep<Step>, typed: string): number {
+  const word = singular(typed);
   const shown = [...name, ...app];
+  // "news" is not "new": an app or name holding the plural as typed outranks any match on its singular.
+  if (word !== typed && written.some((w) => w.includes(typed))) return written.includes(typed) ? 5 : 4;
   if (shown.includes(word)) return 3;
   if (shown.some((w) => w.startsWith(word))) return 2;
   return type.some((w) => w.startsWith(word)) ? 1 : 0;
@@ -42,15 +51,19 @@ function wordScore({ app, name, type }: IndexedStep<Step>, word: string): number
 
 /** The steps holding every word of `query`: those of an app it names first, then the closest match, then our own actions before Composio's. */
 export function searchSteps<T extends Step>(index: readonly IndexedStep<T>[], query: string): T[] {
-  const words = wordsOf(query);
-  if (words.length === 0) return index.map(({ step }) => step);
+  if (query.trim() === "") return index.map(({ step }) => step);
+  const all = writtenWordsOf(query);
+  const meant = all.filter((word) => !ARTICLES.has(word));
+  const typed = meant.length > 0 ? meant : all;
+  if (typed.length === 0) return [];
+  const words = typed.map(singular);
   return index
     .filter(({ text }) => words.every((word) => text.includes(word)))
     .map((indexed) => ({
       step: indexed.step,
       rank: [
         indexed.app.length > 0 && indexed.app.every((word) => words.includes(word)) ? 0 : 1,
-        -words.reduce((sum, word) => sum + wordScore(indexed, word), 0),
+        -typed.reduce((sum, word) => sum + wordScore(indexed, word), 0),
         indexed.step.rail === "composio" ? 1 : 0,
         indexed.name.length,
       ],

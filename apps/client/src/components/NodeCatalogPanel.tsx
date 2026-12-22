@@ -31,6 +31,9 @@ export async function catalogEntryFor(nodeType: string): Promise<NodeTypeEntry |
   return catalogCache.find((e) => e.type === nodeType) ?? null;
 }
 
+// A control step runs here by nature; on it the label would only push out what the step does.
+const saysNoAccount = (e: NodeTypeEntry) => e.support?.tier === "no_account" && e.rail !== "control";
+
 /** The build palette — search the action catalog and add steps; stays open across adds. */
 export default function NodeCatalogPanel({
   onAdd,
@@ -115,7 +118,7 @@ export default function NodeCatalogPanel({
             <button
               key={e.type}
               onClick={() => onAdd(e)}
-              title={e.support?.reason}
+              title={saysNoAccount(e) ? undefined : e.support?.reason}
               className="w-full text-left rounded-lg px-2.5 py-2 cursor-pointer bg-transparent hover:bg-[var(--orchestr-accent-tint)] border-none block"
             >
               <div className="flex items-center gap-2">
@@ -131,9 +134,8 @@ export default function NodeCatalogPanel({
                 <SupportBadge support={e.support} />
               </div>
               <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                {/* A control step runs here by nature; on it the label would only push out what the step does. */}
-                {e.support?.tier === "no_account" && e.rail !== "control" && (
-                  <span style={{ color: "var(--orchestr-ink-muted)" }}>{`${e.support.reason} · `}</span>
+                {saysNoAccount(e) && (
+                  <span style={{ color: "var(--orchestr-ink-muted)" }}>{`${e.support?.reason} · `}</span>
                 )}
                 {e.description}
               </div>

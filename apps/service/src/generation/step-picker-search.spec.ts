@@ -28,6 +28,10 @@ describe("the editor's step search over the catalog GET /api/node-types serves",
     ['gmail prof', 'gmail.get_profile'],
     ['wait', 'orchestr:wait_for_duration'],
     ['ai agent', 'orchestr:agent'],
+    ['news', 'hackernews.fetch_top_stories'],
+    ['trello create cards', 'trello.add_cards'],
+    ['send an email', 'gmail.send_email'],
+    ['send a slack message', 'slack.send_channel_message'],
   ])('%s puts %s first', (query, type) => {
     expect(typesFor(query)[0]).toBe(type);
   });
@@ -38,6 +42,25 @@ describe("the editor's step search over the catalog GET /api/node-types serves",
     const send = typesFor('slack send message');
     expect(send.indexOf('slack.send_message')).toBeGreaterThan(0);
     expect(send.indexOf('slackbot.send_message')).toBeGreaterThan(send.indexOf('slack.send_message'));
+  });
+
+  it.each(['news', 'cards', 'boards', 'webhooks'])(
+    'ranks every step whose name or app says "%s" above one that only says its singular',
+    (plural) => {
+      const says = searchSteps(index, plural).map(({ name, category }) =>
+        `${name} ${category}`.toLowerCase().includes(plural),
+      );
+      expect(says[0]).toBe(true);
+      expect(says).toContain(false);
+      expect(says.lastIndexOf(true)).toBeLessThan(says.indexOf(false));
+    },
+  );
+
+  it('ignores a, an and the beside other words, and searches for one typed alone', () => {
+    expect(typesFor('send an email')).toEqual(typesFor('send email'));
+    expect(typesFor('add the row to a sheet')).toEqual(typesFor('add row to sheet'));
+    expect(typesFor('the')).not.toHaveLength(steps.length);
+    expect(typesFor('the')).not.toHaveLength(0);
   });
 
   it('finds every step by its own app and name, typed in either order', () => {
@@ -54,5 +77,7 @@ describe("the editor's step search over the catalog GET /api/node-types serves",
     expect(typesFor('  ')).toEqual(steps.map((step) => step.type));
     expect(typesFor('gmail zzyzx')).toEqual([]);
     expect(typesFor('日本語')).toEqual([]);
+    expect(typesFor('&')).toEqual([]);
+    expect(typesFor(' 🎉 ')).toEqual([]);
   });
 });

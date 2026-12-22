@@ -81,9 +81,10 @@ describe("NodeCatalogPanel: what a step needs", () => {
       named("AI Agent", { tier: "needs_setup", reason: "Needs your own OAuth app or API key connected first" }),
     ]);
 
-    expect(await screen.findByRole("button", { name: /Fetch stories/ })).toHaveTextContent(
-      "Fetch storiesslackNo account needed · Posts in a channel.",
-    );
+    const noAccount = await screen.findByRole("button", { name: /Fetch stories/ });
+    expect(noAccount).toHaveTextContent("Fetch storiesslackNo account needed · Posts in a channel.");
+    expect(noAccount).toHaveAccessibleDescription("");
+    expect(screen.getByRole("button", { name: /Send message/ })).toHaveAttribute("title", "One-click managed sign-in available");
     expect(screen.getByRole("button", { name: /^If/ })).toHaveTextContent(/^IfslackPosts in a channel\.$/);
     expect(screen.getByRole("button", { name: /Send message/ })).toHaveTextContent(/^Send messageslackPosts in a channel\.$/);
     expect(screen.getByRole("button", { name: /AI Agent/ })).toHaveTextContent(/^AI AgentslackNeeds setupPosts in a channel\.$/);
@@ -118,6 +119,9 @@ describe("NodeCatalogPanel: its search", () => {
     expect(screen.queryByRole("button", { name: /List labels/ })).toBeNull();
 
     await user.type(search, " zzz");
+    expect(screen.getByText("No matching steps.")).toBeInTheDocument();
+    await user.clear(search);
+    await user.type(search, "&");
     expect(screen.getByText("No matching steps.")).toBeInTheDocument();
   });
 });

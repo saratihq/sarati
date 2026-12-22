@@ -334,6 +334,23 @@ describe("the step's account, as the run would decide it", () => {
     );
   });
 
+  it.each([
+    ["needs_setup", "Needs setup", answer({}), false],
+    ["needs_setup", "Needs setup", none, true],
+    ["needs_setup", "Needs setup", answer({ state: "stale", message: "pick one" }), true],
+    ["limited", "Limited", answer({}), true],
+  ] as const)("a %s step's %s badge goes once an account it can run as is there: %#", async (tier, badge, account, stays) => {
+    const entry = (await catalogEntry(""))!;
+    catalogEntry.mockResolvedValue({ ...entry, support: { tier, reason: "Why it is badged" } });
+    runAsAccounts.mockResolvedValue({ steps: [account] });
+    openStep({});
+    await screen.findByTestId("connection-run-as");
+    await waitFor(() => {
+      expect(screen.queryAllByText(badge)).toHaveLength(stays ? 1 : 0);
+      expect(screen.queryAllByTitle("Why it is badged")).toHaveLength(stays ? 2 : 0);
+    });
+  });
+
   it("an AI Agent's help line says a promoted run always uses its slot, and a pick pins only a Default run", async () => {
     const claude: Connection = { ...mine, id: "conn-claude", provider: "claude", auth_type: "byo", account: null };
     listConnections.mockResolvedValue({ connections: [claude] });
