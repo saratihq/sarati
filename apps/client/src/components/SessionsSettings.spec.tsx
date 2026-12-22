@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import SessionsSettings from "@/components/SessionsSettings";
+import { draftKeyOf, saveDraft } from "@/lib/drafts";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
@@ -187,6 +188,21 @@ describe("SessionsSettings", () => {
     await user.click(await screen.findByRole("button", { name: "Sign out of this device" }));
     expect(api.signOut).toHaveBeenCalledTimes(1);
     expect(endSession).not.toHaveBeenCalled();
+  });
+
+  it("asks before signing this browser out deletes unsaved edits, and hands focus back to that row", async () => {
+    writeLocalSession(`h.${btoa(JSON.stringify({ sub: "u1" })).replace(/=+$/, "")}.s`, new Date(Date.now() + 86_400_000).toISOString());
+    saveDraft("u1", draftKeyOf("u1", "wf_1", "a"), { ir: { nodes: [] }, name: "Orders", savedAt: "2026-12-22T09:00:00.000Z" });
+    const user = userEvent.setup();
+    render(<SessionsSettings />);
+
+    const button = await screen.findByRole("button", { name: "Sign out of this device" });
+    await user.click(button);
+    expect(screen.getByRole("dialog", { name: "Sign out?" })).toHaveTextContent("Your unsaved edits to “Orders” will be deleted");
+    expect(api.signOut).not.toHaveBeenCalled();
+    await user.keyboard("{Escape}");
+    expect(button).toHaveFocus();
+    localStorage.clear();
   });
 
   it("says so, and lets you try again, when signing this browser out did not finish", async () => {

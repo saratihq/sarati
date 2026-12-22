@@ -8,7 +8,9 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
 import { SettingsRowHeader } from "@/components/ui/settings-row";
 import { SettingsCard, SettingsSection } from "@/components/ui/settings-section";
+import { dropEveryDraft } from "@/lib/drafts";
 import { keepInView } from "@/lib/keepInView";
+import { localSessionUserId } from "@/lib/localSession";
 import { resumeHref, takeResumeFlag } from "@/lib/resumeFlag";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
@@ -74,9 +76,11 @@ export default function DeleteAccountSettings() {
 
   const confirm = async (typed: string) => {
     setStage({ kind: "deleting" });
+    const userId = localSessionUserId();
     try {
       await api.deleteAccount(typed.trim());
       api.forgetDeletedSession();
+      dropEveryDraft(userId);
       window.location.assign("/account-deleted");
     } catch (e) {
       if (e instanceof api.ApiError && e.code === "reauth_required") {

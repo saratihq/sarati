@@ -169,7 +169,7 @@ function ConfirmDialogBody({
         <h2 className="text-[15px] font-semibold m-0 mb-2" style={{ color: "var(--orchestr-ink)" }}>
           {title}
         </h2>
-        <p id={messageId} className="text-[13px] m-0 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
+        <p id={messageId} className="text-[13px] m-0 leading-relaxed break-words" style={{ color: "var(--orchestr-ink-muted)" }}>
           {message}
         </p>
         {wide ? (

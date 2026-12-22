@@ -8,13 +8,12 @@ import { useWorkflow } from "@/store/useWorkflow";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
-import { signOut } from "@/lib/signOut";
-import { toast } from "@/lib/toast";
 import { OrgMenuSection, CreateOrgModal } from "@/components/OrgSwitcher";
 import { Menu, MenuHeading, MenuItem, MenuSeparator } from "@/components/ui/menu";
 import { SaratiLockup } from "@/components/SaratiLogo";
 import Dashboard from "@/components/Dashboard";
 import ApprovalsNavButton from "@/components/ApprovalsNavButton";
+import { useSignOut } from "@/components/SignOutQuestion";
 import ConnectAgentButton from "@/components/ConnectAgentButton";
 import { GitHubStarLink, HelpMenu } from "@/components/HeaderLinks";
 
@@ -25,11 +24,11 @@ interface LayoutProps {
 export default function Layout({ children }: LayoutProps) {
   const goToDashboard = useWorkflow((s) => s.goToDashboard);
   const user = useAuth((s) => s.user);
-  const clearProfile = useAuth((s) => s.clearProfile);
   const loadMe = useAuth((s) => s.loadMe);
   const router = useRouter();
   const [showCreateOrg, setShowCreateOrg] = useState(false);
   const userMenuButton = useRef<HTMLButtonElement>(null);
+  const { signOutHere, question } = useSignOut(() => userMenuButton.current);
   const fetchOrgs = useOrgs((s) => s.fetchOrgs);
 
   // Warm the org list and the signed-in profile once per page load (both deduped in their
@@ -42,15 +41,6 @@ export default function Layout({ children }: LayoutProps) {
   const leaveToDashboard = () => {
     goToDashboard();
     router.push("/");
-  };
-
-  const handleLogout = async () => {
-    try {
-      await signOut();
-      clearProfile();
-    } catch (e) {
-      toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);
-    }
   };
 
   const userInitial = user?.name?.charAt(0)?.toUpperCase() || "U";
@@ -120,9 +110,9 @@ export default function Layout({ children }: LayoutProps) {
               <Settings size={13} />
               Settings
             </MenuItem>
-            <MenuItem onSelect={() => void handleLogout()}>
+            <MenuItem opensDialog onSelect={() => void signOutHere()}>
               <LogOut size={13} />
-              Log out
+              Sign out
             </MenuItem>
           </Menu>
         </div>
@@ -147,7 +137,7 @@ export default function Layout({ children }: LayoutProps) {
 
       {/* Create-organization modal — sibling of the menu (survives its close) */}
       <CreateOrgModal open={showCreateOrg} onClose={() => setShowCreateOrg(false)} returnFocusTo={userMenuButton} />
-
+      {question}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { draftKeyOf, dropEveryDraft, loadDrafts, saveDraft } from "@/lib/drafts";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 import { draftOnScreen, useDraftAutosave } from "@/lib/useDraftAutosave";
 
@@ -57,6 +58,62 @@ describe("an editor's own draft", () => {
     rerender(edited("Edited since"));
     unmount();
     expect([titles(null), titles()]).toEqual([[], ["Edited since"]]);
+  });
+});
+
+describe("an editor still open in another tab when its person signs out", () => {
+  const signIn = (sub: string) => writeLocalSession(`h.${btoa(JSON.stringify({ sub })).replace(/=+$/, "")}.s`, new Date(Date.now() + 3_600_000).toISOString());
+  const signOutOnPurpose = () => {
+    clearLocalSession();
+    dropEveryDraft("user_1");
+  };
+
+  beforeEach(() => signIn("user_1"));
+  afterEach(clearLocalSession);
+
+  it("doesn't write its draft back once they agreed to lose it, however it is left", () => {
+    const { rerender, unmount } = openEditor(edited("Agreed to lose"));
+    vi.advanceTimersByTime(800);
+    signOutOnPurpose();
+    window.dispatchEvent(new Event("pagehide"));
+    rerender(edited("Typed since"));
+    vi.advanceTimersByTime(800);
+    unmount();
+    expect(titles()).toEqual([]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("nor when another account signs in here next", () => {
+    const { unmount } = openEditor(edited("Agreed to lose"));
+    signOutOnPurpose();
+    signIn("user_2");
+    unmount();
+    expect(titles()).toEqual([]);
+  });
+
+  it("keeps its draft when the session ended by itself, though they once signed out here", () => {
+    signOutOnPurpose();
+    vi.advanceTimersByTime(60_000);
+    signIn("user_1");
+    const { unmount } = openEditor(edited("Kept"));
+    clearLocalSession();
+    unmount();
+    expect(titles()).toEqual(["Kept"]);
+  });
+
+  it("keeps it again once the same person is back, also if that session then ends by itself", () => {
+    const { rerender, unmount } = openEditor(edited("Agreed to lose"));
+    vi.advanceTimersByTime(800);
+    signOutOnPurpose();
+    vi.advanceTimersByTime(60_000);
+    signIn("user_1");
+    rerender(edited("Since coming back"));
+    vi.advanceTimersByTime(800);
+    expect(titles()).toEqual(["Since coming back"]);
+    clearLocalSession();
+    rerender(edited("After it ended"));
+    unmount();
+    expect(titles()).toEqual(["After it ended"]);
   });
 });
 
