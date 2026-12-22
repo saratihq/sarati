@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { repairDocumentLayout } from '../compose/apply-ops';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { DataSource } from 'typeorm';
+import type { DataSource, EntityManager } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
@@ -19,6 +19,7 @@ import {
 } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { EnvPointersService } from './env-pointers.service';
+import { eventPayloadOf, type WorkflowSource } from './example-workflow';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { lockDeletable } from '../triggers/trigger-release';
 import { VersionsWriteService } from './versions-write.service';
@@ -45,14 +46,33 @@ export interface DeployCreateOptions {
   live: boolean;
 }
 
-/** A created draft: its workflow, the default branch it lives on, and its v1. */
-export interface DraftCreateResult {
+/** A workflow to create with its v1 live. */
+export interface LiveCreateInput {
+  /** The creator: identity, and the tenancy the workflow is attributed to (`activeOrgId`). */
+  principal: Principal;
+  irDoc: Record<string, unknown>;
+  /** The server's own word for where it came from, never a request's; 'generated' when absent. */
+  source?: WorkflowSource;
+}
+
+/** A created workflow, the default branch it lives on, and its v1. */
+export interface CreateResult {
   workflow: WorkflowEntity;
   branchName: string;
   version: WorkflowVersionEntity;
   refWarnings: string[];
   /** The author gate's warnings about v1. */
   warnings: ValidationError[];
+}
+
+function assertHasNodes(irDoc: Record<string, unknown>): void {
+  if (!Array.isArray(irDoc.nodes) || irDoc.nodes.length === 0) {
+    throw new DomainError('workflow_json must be a WorkflowIR document with a non-empty nodes array');
+  }
+}
+
+function nameOf(irDoc: Record<string, unknown>): string {
+  return typeof irDoc.name === 'string' && irDoc.name ? irDoc.name : 'Generated Workflow';
 }
 
 /** Workflow lifecycle: create from an IR document, delete, metadata save, tenancy attribution. */
@@ -72,7 +92,7 @@ export class WorkflowLifecycleService {
    * author-time gate as every other version, and nothing goes live — release stays the explicit
    * Publish act (invariant #2).
    */
-  async createDraft(input: DraftCreateInput, known?: AuthoringFacts): Promise<DraftCreateResult> {
+  async createDraft(input: DraftCreateInput, known?: AuthoringFacts): Promise<CreateResult> {
     const { user, activeOrgId: orgId } = input.principal;
     // The creator's workspace is the one the workflow is made in, so its commit reads these same facts.
     const facts = known ?? (await this.catalog.authoringFacts(input.irDoc, { userId: user.id, orgId }));
@@ -128,117 +148,128 @@ export class WorkflowLifecycleService {
     irDoc: Record<string, unknown>,
     opts: DeployCreateOptions,
   ): Promise<Record<string, unknown>> {
-    if (!Array.isArray(irDoc.nodes) || irDoc.nodes.length === 0) {
-      throw new DomainError('workflow_json must be a WorkflowIR document with a non-empty nodes array');
-    }
-    // This route mints a version AND makes it live, so it faces the same author-time gate as commit —
-    // otherwise a document refused at save is accepted straight into production here.
-    const userId = principal.user.id;
-    const orgId = principal.activeOrgId;
-    const facts = await this.catalog.authoringFacts(irDoc, { userId, orgId });
-    const report = assertAuthoredIrValid(irDoc, facts);
-    const name = typeof irDoc.name === 'string' && irDoc.name ? irDoc.name : 'Generated Workflow';
-    const author = principal.user.name;
-
-    if (
-      !opts.live ||
-      (await this.envPointers.promoteRightMissing(this.dataSource.manager, orgId, principal))
-    ) {
-      const draft = await this.createDraft(
-        { principal, name, irDoc, commitMessage: 'Initial version' },
-        facts,
-      );
-      return {
-        workflow_id: draft.workflow.id,
-        workflow_url: '',
-        name,
-        version_number: draft.version.versionNumber,
-        is_live: false,
-        activated: false,
-        activation_error: null,
-        ref_warnings: draft.refWarnings,
-        warnings: draft.warnings,
-      };
-    }
-
-    const workflowId = await this.dataSource.transaction(async (em) => {
-      if (orgId) await lockOrgForWrite(em, orgId);
-      const production = await this.envPointers.productionFor(em, orgId);
-      const wf = em.create(WorkflowEntity, {
-        id: newId(),
-        name,
-        description: '',
-        userId,
-        orgId,
-        source: 'generated',
-        createdAt: now(),
-        updatedAt: now(),
-      });
-      await em.save(WorkflowEntity, wf);
-
-      const branch = await this.versionsWrite.ensureDefaultBranch(em, wf);
-      repairDocumentLayout(irDoc);
-      const version = em.create(WorkflowVersionEntity, {
-        id: newId(),
-        workflowId: wf.id,
-        versionNumber: 1,
-        workflowJson: irDoc,
-        workflowIr: irDoc,
-        commitMessage: 'Initial version',
-        author: author ?? null,
-        authorId: author ? userId : null,
-        branchId: branch.id,
-        createdAt: now(),
-      });
-      await em.save(WorkflowVersionEntity, version);
-
-      wf.activeVersionId = version.id;
-      branch.headVersionId = version.id;
-      await em.save(WorkflowEntity, wf);
-      await em.save(WorkflowBranchEntity, branch);
-      await this.envPointers.setPointer(em, wf.id, production, version.id);
-
-      await em.save(
-        em.create(WorkflowVersionTagEntity, {
-          id: newId(),
-          workflowId: wf.id,
-          versionId: version.id,
-          tag: 'latest',
-          branchId: branch.id,
-          activated: true,
-          createdAt: now(),
-        }),
-      );
-
-      await this.events.emit(em, {
-        orgId,
-        actorUserId: userId,
-        type: 'workflow.created',
-        subjectType: 'workflow',
-        subjectId: wf.id,
-        payload: { deployed: true },
-      });
-
-      return wf.id;
+    assertHasNodes(irDoc);
+    const facts = await this.catalog.authoringFacts(irDoc, {
+      userId: principal.user.id,
+      orgId: principal.activeOrgId,
     });
-
-    // The prod pointer moved (committed), so this route owes the same reconcile as promote — and
-    // it WAITS for it, because the response below reports the activation rather than asserting it.
-    await this.triggerSignals.reconcileNow(workflowId);
-    const activation = await this.activationStateOf(workflowId);
+    const live = opts.live
+      ? await this.dataSource.transaction(async (em) => {
+          return this.deployLiveIn(em, { principal, irDoc }, facts);
+        })
+      : null;
+    const created =
+      live ??
+      (await this.createDraft(
+        { principal, name: nameOf(irDoc), irDoc, commitMessage: 'Initial version' },
+        facts,
+      ));
+    const activation = live
+      ? await this.startTriggersOf(created.workflow.id)
+      : { activated: false, error: null };
 
     return {
-      workflow_id: workflowId,
+      workflow_id: created.workflow.id,
       workflow_url: '',
-      name,
-      version_number: 1,
-      is_live: true,
+      name: created.workflow.name,
+      version_number: created.version.versionNumber,
+      is_live: live !== null,
       activated: activation.activated,
       activation_error: activation.error,
       // Broken data refs and the gate's warnings surface at save, not at run time.
-      ref_warnings: report.ref_warnings,
+      ref_warnings: created.refWarnings,
+      warnings: created.warnings,
+    };
+  }
+
+  /**
+   * Create a workflow with its v1 live, inside the CALLER's transaction; null, with nothing written, for someone
+   * who may not change what runs. `facts` are the author gate's, read before it opened, and once it has committed
+   * the caller owes {@link startTriggersOf}.
+   */
+  async deployLiveIn(
+    em: EntityManager,
+    { principal, irDoc, source = 'generated' }: LiveCreateInput,
+    facts: AuthoringFacts,
+  ): Promise<CreateResult | null> {
+    assertHasNodes(irDoc);
+    // This mints a version AND makes it live, so it faces the same author-time gate as commit —
+    // otherwise a document refused at save is accepted straight into production here.
+    const report = assertAuthoredIrValid(irDoc, facts);
+    const orgId = principal.activeOrgId;
+    if (await this.envPointers.promoteRightMissing(em, orgId, principal)) return null;
+
+    if (orgId) await lockOrgForWrite(em, orgId);
+    const production = await this.envPointers.productionFor(em, orgId);
+    const { id: userId, name: author } = principal.user;
+    const wf = em.create(WorkflowEntity, {
+      id: newId(),
+      name: nameOf(irDoc),
+      description: '',
+      userId,
+      orgId,
+      source,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await em.save(WorkflowEntity, wf);
+
+    const branch = await this.versionsWrite.ensureDefaultBranch(em, wf);
+    repairDocumentLayout(irDoc);
+    const version = em.create(WorkflowVersionEntity, {
+      id: newId(),
+      workflowId: wf.id,
+      versionNumber: 1,
+      workflowJson: irDoc,
+      workflowIr: irDoc,
+      commitMessage: 'Initial version',
+      author: author ?? null,
+      authorId: author ? userId : null,
+      branchId: branch.id,
+      createdAt: now(),
+    });
+    await em.save(WorkflowVersionEntity, version);
+
+    wf.activeVersionId = version.id;
+    branch.headVersionId = version.id;
+    await em.save(WorkflowEntity, wf);
+    await em.save(WorkflowBranchEntity, branch);
+    await this.envPointers.setPointer(em, wf.id, production, version.id);
+
+    await em.save(
+      em.create(WorkflowVersionTagEntity, {
+        id: newId(),
+        workflowId: wf.id,
+        versionId: version.id,
+        tag: 'latest',
+        branchId: branch.id,
+        activated: true,
+        createdAt: now(),
+      }),
+    );
+
+    await this.events.emit(em, {
+      orgId,
+      actorUserId: userId,
+      type: 'workflow.created',
+      subjectType: 'workflow',
+      subjectId: wf.id,
+      payload: eventPayloadOf(wf, { deployed: true }),
+    });
+
+    return {
+      workflow: wf,
+      branchName: branch.name,
+      version,
+      refWarnings: report.ref_warnings,
       warnings: report.warnings,
     };
+  }
+
+  /** Starts a new live workflow's triggers, once its create has committed, and WAITS, so its caller reports the activation rather than asserting it. */
+  async startTriggersOf(workflowId: string): Promise<{ activated: boolean; error: string | null }> {
+    await this.triggerSignals.reconcileNow(workflowId);
+    return this.activationStateOf(workflowId);
   }
 
   /** What the reconcile actually stood up: any activation left carrying an error is not live. */

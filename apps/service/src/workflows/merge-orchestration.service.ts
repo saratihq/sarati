@@ -9,6 +9,7 @@ import { EventsService } from '../events/events.service';
 import { now } from '../database/ids';
 import type { ConflictEntry, MergeResolution } from '../ir/merge';
 import { BranchService, type MergePair } from './branch.service';
+import { eventPayloadOf } from './example-workflow';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 
 /** Machine code for a merge whose target already has every change on the source. */
@@ -151,7 +152,7 @@ export class MergeOrchestrationService {
         type: 'review.merged',
         subjectType: 'review',
         subjectId: review.id,
-        payload: { merged_version_id: mergedVersionId, via: 'branch_merge' },
+        payload: eventPayloadOf(wf, { merged_version_id: mergedVersionId, via: 'branch_merge' }),
       });
     }
     return reviews.map((r) => r.id);

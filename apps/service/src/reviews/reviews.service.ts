@@ -18,6 +18,7 @@ import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { EventsService } from '../events/events.service';
 import type { MergeResolution } from '../ir/merge';
 import { BranchService, type ApprovalStanding, type MergePair } from './../workflows/branch.service';
+import { eventPayloadOf } from '../workflows/example-workflow';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
 import {
   liveReviewsOf,
@@ -76,54 +77,75 @@ export class ReviewsService {
   ): Promise<WorkflowReviewEntity> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
-      const { source, target } = await this.branches.lockBranchPair(
+      return this.createReviewIn(
         em,
         workflowId,
         sourceBranchName,
         targetBranchName,
-      );
-
-      const [underWay] = await liveReviewsOf(em, workflowId, source.id, target.id);
-      if (underWay) {
-        throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName), 409, {
-          code: REVIEW_ALREADY_OPEN,
-          review_id: underWay.id,
-        });
-      }
-
-      if (await this.targetHasSource(em, source, target)) {
-        throw new DomainError(
-          `'${sourceBranchName}' has no changes that '${targetBranchName}' doesn't already have — there is nothing to review.`,
-          409,
-          { code: NOTHING_TO_REVIEW },
-        );
-      }
-
-      const review = em.create(WorkflowReviewEntity, {
-        id: newId(),
-        workflowId,
-        sourceBranchId: source.id,
-        targetBranchId: target.id,
         title,
-        description,
-        status: 'open',
         authorId,
-        createdAt: now(),
-        updatedAt: now(),
-      });
-      await em.save(WorkflowReviewEntity, review);
-
-      const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-      await this.events.emit(em, {
-        orgId: wf?.orgId ?? null,
-        actorUserId: authorId,
-        type: 'review.created',
-        subjectType: 'review',
-        subjectId: review.id,
-        payload: { source: sourceBranchName, target: targetBranchName },
-      });
-      return review;
+        description,
+      );
     });
+  }
+
+  /** Same create, inside the CALLER's transaction, which holds the workflow row. */
+  async createReviewIn(
+    em: EntityManager,
+    workflowId: string,
+    sourceBranchName: string,
+    targetBranchName: string,
+    title: string,
+    authorId: string,
+    description: string | null,
+  ): Promise<WorkflowReviewEntity> {
+    const { source, target } = await this.branches.lockBranchPair(
+      em,
+      workflowId,
+      sourceBranchName,
+      targetBranchName,
+    );
+
+    const [underWay] = await liveReviewsOf(em, workflowId, source.id, target.id);
+    if (underWay) {
+      throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName), 409, {
+        code: REVIEW_ALREADY_OPEN,
+        review_id: underWay.id,
+      });
+    }
+
+    if (await this.targetHasSource(em, source, target)) {
+      throw new DomainError(
+        `'${sourceBranchName}' has no changes that '${targetBranchName}' doesn't already have — there is nothing to review.`,
+        409,
+        { code: NOTHING_TO_REVIEW },
+      );
+    }
+
+    const review = em.create(WorkflowReviewEntity, {
+      id: newId(),
+      workflowId,
+      sourceBranchId: source.id,
+      targetBranchId: target.id,
+      title,
+      description,
+      status: 'open',
+      authorId,
+      createdAt: now(),
+      updatedAt: now(),
+    });
+    await em.save(WorkflowReviewEntity, review);
+
+    const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
+    await this.events.emit(em, {
+      orgId: wf?.orgId ?? null,
+      actorUserId: authorId,
+      type: 'review.created',
+      subjectType: 'review',
+      subjectId: review.id,
+      payload: eventPayloadOf(wf, { source: sourceBranchName, target: targetBranchName }),
+    });
+    return review;
   }
 
   async listReviews(
@@ -297,6 +319,7 @@ export class ReviewsService {
         type: `review.${decision}`,
         subjectType: 'review',
         subjectId: review.id,
+        payload: eventPayloadOf(wf),
       });
       return { approval, reviewStatus: review.status };
     });
@@ -368,7 +391,7 @@ export class ReviewsService {
             type: 'review.merged',
             subjectType: 'review',
             subjectId: review.id,
-            payload: { merged_version_id: result.mergedVersionId },
+            payload: eventPayloadOf(wf, { merged_version_id: result.mergedVersionId }),
           });
           return { status: 'merged', merged_version_id: result.mergedVersionId, warnings: result.warnings };
         })
@@ -430,6 +453,7 @@ export class ReviewsService {
         type: 'review.closed',
         subjectType: 'review',
         subjectId: review.id,
+        payload: eventPayloadOf(wf),
       });
     });
   }
