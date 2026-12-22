@@ -115,6 +115,15 @@ describe("Menu: typing", () => {
   });
 });
 
+describe("Menu: more choices than fit", () => {
+  it("is no taller than the room Radix measures under its button, and scrolls", async () => {
+    const menu = await openWith(userEvent.setup());
+    const room = "--radix-dropdown-menu-content-available-height";
+    expect(menu.style.getPropertyValue(room)).not.toBe("");
+    expect(menu).toHaveClass(`max-h-(${room})`, "overflow-y-auto");
+  });
+});
+
 describe("Menu: the highlighted choice", () => {
   it("leaves its focus ring to the stylesheet, which keeps it where forced colors take the fill away", async () => {
     const user = userEvent.setup();
