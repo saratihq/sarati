@@ -241,10 +241,17 @@ function unconfirmedAddress(provider: Provider, detail: string, title = "This in
 async function accountExists(provider: Provider, err: api.ApiError): Promise<Failure> {
   const ways = (err.body as { ways_in?: unknown } | null)?.ways_in;
   if (provider === "oidc") {
-    const passwords = await api
-      .getLocalAuthStatus()
-      .then((s) => s.enabled)
-      .catch(() => false);
+    const passwords = await api.getLocalAuthStatus().then(
+      (s) => s.enabled,
+      () => null,
+    );
+    if (passwords === null) {
+      return {
+        title: "You already have an account",
+        body: "An account with this email exists. Sign in to it another way, then connect single sign-on in Settings → Security, or ask an operator to connect it.",
+        action: "login",
+      };
+    }
     return {
       title: "You already have an account",
       body: passwords
@@ -266,6 +273,7 @@ async function accountExists(provider: Provider, err: api.ApiError): Promise<Fai
     };
   }
   const status = await api.getLocalAuthStatus().catch(() => null);
+  const ask = status ? ownerAsk(status.enabled, false) : "help you sign in to it";
   if (status?.password_reset) {
     return {
       title: "You already have an account",
@@ -275,19 +283,37 @@ async function accountExists(provider: Provider, err: api.ApiError): Promise<Fai
   }
   return {
     title: "You already have an account",
-    body: `${exists}, with no way to sign in yet. Ask an owner of this Sarati to ${ownerAsk(status?.enabled !== false, false)}, ${thenConnect}`,
+    body: `${exists}, with no way to sign in yet. Ask an owner of this Sarati to ${ask}, ${thenConnect}`,
     action: "login",
   };
 }
 
-/** Whether strangers may make an account through `provider` here, so an unusable invite isn't called the only way in. */
-async function openTo(provider: Provider): Promise<boolean> {
+/** Whether strangers may make an account through `provider` here, so an unusable invite isn't called the only way in; null when the service didn't say. */
+async function openTo(provider: Provider): Promise<boolean | null> {
   if (provider === "oidc") return false;
-  return api
-    .getLocalAuthStatus()
-    .then((s) => s.open_signup?.includes(provider) === true)
-    .catch(() => false);
+  return api.getLocalAuthStatus().then(
+    (s) => s.open_signup?.includes(provider) === true,
+    () => null,
+  );
 }
+
+const NOT_ADMITTED = {
+  open: {
+    title: "This invite can't be used",
+    body: "It expired, was already used, or was withdrawn. Ask whoever invited you for a new one.",
+    action: "login",
+  },
+  closed: {
+    title: "This instance is invite-only",
+    body: "Accounts here are made through an invite. Ask an owner for an invite link, then open it to join.",
+    action: "login",
+  },
+  unknown: {
+    title: "No account was made",
+    body: "If you opened an invite link, it expired, was already used, or was withdrawn. Ask whoever invited you, or an owner, for a new one.",
+    action: "login",
+  },
+} satisfies Record<string, Failure>;
 
 async function serviceFailure(provider: Provider, err: unknown): Promise<Failure> {
   const code = err instanceof api.ApiError ? err.code : undefined;
@@ -340,7 +366,7 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
         action: provider === "oidc" ? "login" : "choose_account",
         ...(provider === "github" ? { help: GITHUB_EMAILS } : {}),
       };
-    case "signup_closed":
+    case "signup_closed": {
       if (ownAccountOf(err)) {
         return {
           title: "This invite can't be used",
@@ -349,17 +375,10 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
           withoutInvite: true,
         };
       }
-      return (await openTo(provider))
-        ? {
-            title: "This invite can't be used",
-            body: "It expired, was already used, or was withdrawn. Ask whoever invited you for a new one.",
-            action: "login",
-          }
-        : {
-            title: "This instance is invite-only",
-            body: "Accounts here are made through an invite. Ask an owner for an invite link, then open it to join.",
-            action: "login",
-          };
+      const open = await openTo(provider);
+      if (open === null) return NOT_ADMITTED.unknown;
+      return open ? NOT_ADMITTED.open : NOT_ADMITTED.closed;
+    }
     case "email_domain_not_allowed":
     case "email_not_allowed":
       return {

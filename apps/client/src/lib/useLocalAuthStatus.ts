@@ -7,7 +7,7 @@ import * as api from "@/api/client";
 export interface LocalAuthGateState {
   status: api.LocalAuthStatus | null;
   /** Set when the service couldn't be asked — the caller decides what to fall back to. */
-  error: string | null;
+  error: Error | null;
 }
 
 /** Ask the service which sign-in it offers — password, single sign-on, first-run setup — once per mount, and again on `retry`. */
@@ -24,7 +24,7 @@ export function useLocalAuthStatus(): LocalAuthGateState & { retry: () => void }
         alive &&
         setState({
           status: null,
-          error: e instanceof Error ? e.message : "Couldn't reach the Sarati server.",
+          error: e instanceof Error ? e : new Error("Couldn't reach the Sarati server."),
         }),
       );
     return () => {
