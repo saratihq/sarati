@@ -184,7 +184,10 @@ export default function WorkflowEditPage() {
       );
       return;
     }
-    noteUnchanged(await saveDeployedEdits(commitMessage));
+    const saved = await saveDeployedEdits(commitMessage);
+    // Left meanwhile: the draft stays, and is dropped on the next opening if the save took it.
+    if (saved.kind === "left") return;
+    noteUnchanged(saved);
     // saveDeployedEdits clears `dirty` and toasts the minted version; the
     // editor stays on the canvas because a save is a checkpoint, not an exit.
     if (!useWorkflow.getState().dirty) {

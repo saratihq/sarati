@@ -493,6 +493,20 @@ describe("what a save reports", () => {
     expect(useWorkflow.getState().dirty).toBe(true);
   });
 
+  it("a save answered after the editor was left tells the composer on screen by then nothing", async () => {
+    useWorkflow.getState().deleteWorkflowNode("build_digest");
+    commitVersion.mockImplementation(async () => {
+      useWorkflow.getState().reset();
+      return { id: "v2", version_number: 2 } as Awaited<ReturnType<typeof api.commitVersion>>;
+    });
+    composerStream.mockClear();
+
+    await useComposer.getState().acceptOffer("live", "wf-1");
+
+    expect(composerStream).not.toHaveBeenCalled();
+    expect(useComposer.getState()).toMatchObject({ failure: null, accepting: false });
+  });
+
   it("an edit made while the save is in flight stays unsaved", async () => {
     useWorkflow.getState().updateIrNode("build_digest", { parameters: { language: "js", code: "return 2;" } });
     commitVersion.mockImplementation(async () => {

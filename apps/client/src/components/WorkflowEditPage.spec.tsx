@@ -318,6 +318,36 @@ describe("WorkflowEditPage once a save goes through", () => {
   });
 });
 
+describe("WorkflowEditPage left while it saves", () => {
+  const leaveWhileSaving = async () => {
+    const { unmount } = render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
+    vi.mocked(api.commitVersion).mockReturnValue(answer.promise);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    unmount();
+    return answer;
+  };
+
+  it("keeps the draft of your edits when the save then fails", async () => {
+    const answer = await leaveWhileSaving();
+    await act(async () => answer.reject(new Error("The service is unreachable.")));
+
+    expect(storedDraft()).toMatchObject({ ir: docOf("new@example.test") });
+  });
+
+  it("leaves the address you went to alone when it saved from an older version", async () => {
+    search = "?v=1";
+    const replaced = vi.spyOn(window.history, "replaceState");
+    const answer = await leaveWhileSaving();
+    await act(async () => answer.resolve({ id: "v2", version_number: 2 } as Awaited<ReturnType<typeof api.commitVersion>>));
+
+    expect(replaced).not.toHaveBeenCalled();
+  });
+});
+
 describe("WorkflowEditPage from an older version", () => {
   // Next hands an address the page writes itself back through useSearchParams, like a navigation.
   beforeEach(() => {

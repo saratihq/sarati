@@ -86,6 +86,36 @@ beforeEach(() => {
   });
 });
 
+describe("the compose page left while it creates the workflow", () => {
+  const leaveWhileCreating = async (meanwhile?: () => void) => {
+    const { unmount } = render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, step("build_digest", "Build the digest")])));
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    if (meanwhile) act(meanwhile);
+    await userEvent.click(screen.getByRole("button", { name: "Back to dashboard" }));
+    unmount();
+    expect(storedDraft()).not.toBeNull();
+    useWorkflow.setState({ workflowId: "wf-2" });
+    await act(async () => answer.resolve({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true }));
+  };
+
+  it("opens no editor over the one you went to, and drops the draft it was made from", async () => {
+    await leaveWhileCreating();
+
+    expect(replace).not.toHaveBeenCalled();
+    expect(storedDraft()).toBeNull();
+  });
+
+  it("keeps a draft you went on editing", async () => {
+    await leaveWhileCreating(() => useWorkflow.getState().updateIrNode("build_digest", { name: "Build it twice" }));
+
+    expect(storedDraft()).toMatchObject({ ir: { nodes: [{}, { name: "Build it twice" }] } });
+  });
+});
+
 describe("the compose page with a stored draft", () => {
   it("never writes over it before the person answers, even when a composer batch lands meanwhile", async () => {
     localStorage.setItem(draftKey, JSON.stringify(unsaved));

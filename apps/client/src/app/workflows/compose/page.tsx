@@ -195,7 +195,13 @@ function ComposeNewWorkflow() {
     }
     manualNav.current = true;
     setWorkflowDocName(name.trim() || docName || UNTITLED_WORKFLOW);
-    await deploy();
+    const sent = useWorkflow.getState().workflowJson;
+    const outcome = await deploy();
+    if (outcome.left) {
+      // The draft that leaving kept is this workflow now, unless it was edited since.
+      if (outcome.created && irContentKey(loadDraft(userId, null)?.ir) === irContentKey(sent)) clearDraft(userId, null);
+      return;
+    }
     const created = useWorkflow.getState().workflowId;
     if (created) {
       clearDraft(userId, null); // the version now exists — consume the draft

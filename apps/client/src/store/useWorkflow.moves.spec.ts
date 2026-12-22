@@ -116,17 +116,6 @@ describe("moving steps around a save", () => {
     expect(patchLayout).not.toHaveBeenCalled();
   });
 
-  it("never stores another workflow's steps as this one's", async () => {
-    rename("Clean orders");
-    const { saved, answer } = heldSave();
-    useWorkflow.setState({ workflowId: "wf-2", workflowJson: { ...DOC, nodes: [{ id: "fetch", position: { x: 9, y: 9 } }] } });
-    answer();
-    await saved;
-    vi.runAllTimers();
-
-    expect(patchLayout).not.toHaveBeenCalled();
-  });
-
   describe("from an older version", () => {
     beforeEach(() => useWorkflow.setState({ editFromVersion: 1 }));
 

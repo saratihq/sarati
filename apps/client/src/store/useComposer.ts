@@ -470,7 +470,8 @@ export const useComposer = create<ComposerStore>((set, get) => {
           // The agent's own document carries the seeded name, so the plan's name is stamped on
           // before the create — this chip saves without the compose page's header in the loop.
           nameUnsavedWorkflow(get().suggestedName);
-          await useWorkflow.getState().deploy();
+          const { left } = await useWorkflow.getState().deploy();
+          if (left) return;
           const { workflowId: createdId, error: deployError, createdLive, templateSlug } = useWorkflow.getState();
           if (deployError || !createdId) {
             set({ failure: deployError ?? "Couldn't create the workflow." });
@@ -486,7 +487,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
         // Save ≠ Live: commit a new version, never publish.
         const outcome = await useWorkflow.getState().saveDeployedEdits();
         // BranchMovedDialog now owns the resolution — bail quietly rather than stack a failure on it.
-        if (outcome.kind === "moved") return;
+        if (outcome.kind === "moved" || outcome.kind === "left") return;
         await get().send(saveNote(outcome), workflowId);
         if (outcome.kind === "failed") set({ failure: `Couldn't save: ${outcome.message}` });
       } catch (e) {
@@ -664,7 +665,7 @@ async function createRefusal(doc: Record<string, unknown> | null): Promise<{ fai
 }
 
 // What the composer is told a save chip did — never a version that wasn't minted.
-function saveNote(outcome: Exclude<SaveOutcome, { kind: "moved" }>): string {
+function saveNote(outcome: Exclude<SaveOutcome, { kind: "moved" | "left" }>): string {
   if (outcome.kind === "failed") return `(canvas note) Nothing was saved — the save failed: ${outcome.message}`;
   if (outcome.kind === "unchanged") {
     const matched =
