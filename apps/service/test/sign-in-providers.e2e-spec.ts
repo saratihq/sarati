@@ -650,7 +650,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         child.stdin?.end(`${password}\n${password}\n`);
       });
 
-    it('hands an account an invite only vouched for to the password sarati-set-password sets by its id, disconnecting Google and revoking its API keys with it, so neither signs in again, and leaves a confirmed account’s Google connected', async () => {
+    it('hands an account an invite only vouched for to the password sarati-set-password sets by its id, disconnecting Google and its agents and revoking its API keys with it, so none signs in again, and leaves a confirmed account’s Google connected', async () => {
       const squatter = await vouchedSignUp('cmo@example.com');
       const confirmed = await insertAccount(db, 'handover-confirmed', SSO_SECRET_KEY);
       google.add('cmo-squatter', { email: 'squatter.cmo@example.com' });
@@ -672,6 +672,12 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       ).body.key as string;
       const viaKey = () => from(app).get('/api/workflows').set('Authorization', `Bearer ${key}`);
       await viaKey().expect(200);
+      await db.query(
+        `INSERT INTO agent_grants (id, user_id, org_id, client_id, scopes, resource, redirect_uri, code_challenge, code_hash, code_expires_at)
+         SELECT gen_random_uuid(), $1, o.id, 'urn:handover', '["workflow:read"]', 'http://127.0.0.1/mcp', 'http://127.0.0.1/cb', 'challenge', 'handover', now()
+           FROM organizations o WHERE o.personal_owner_id = $1`,
+        [squatter.id],
+      );
       expect((await signIn('google', 'cmo-squatter')).body.user.id).toBe(squatter.id);
 
       const handedTo = 'the-mailbox-owner-sets-this-one';
@@ -679,9 +685,9 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       expect({ code: set.code, lines: set.out.split('\n') }).toEqual({
         code: 0,
         lines: [
-          `cmo@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it is disconnected and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${squatter.id}`,
+          `cmo@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it and every agent signed in to it is disconnected, and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${squatter.id}`,
           'New password for cmo@example.com (min 12 chars): Repeat it: ',
-          `Password updated for cmo@example.com. Every session was signed out. Disconnected: ${GOOGLE_ISSUER}. API keys revoked: 1.`,
+          `Password updated for cmo@example.com. Every session was signed out. Disconnected: ${GOOGLE_ISSUER}. Agents disconnected: 1. API keys revoked: 1.`,
           '',
         ],
       });
@@ -691,6 +697,9 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         code: 'signup_closed',
       });
       await viaKey().expect(401);
+      expect((await db.query('SELECT 1 FROM agent_grants WHERE user_id = $1', [squatter.id])).rowCount).toBe(
+        0,
+      );
       const login = await from(app)
         .post('/api/auth/local/login')
         .send({ email: 'cmo@example.com', password: handedTo })
@@ -769,7 +778,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       expect(await setting).toEqual({
         code: 1,
         out: [
-          `cro@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it is disconnected and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${vouched.id}`,
+          `cro@example.com is only vouched for by an invite, never proven. Setting its password hands it over: every provider connected to it and every agent signed in to it is disconnected, and every API key of it revoked, so the password you set is its only way in. If whoever asked didn't make this account, stop now and delete it instead: sarati-delete-account ${vouched.id}`,
           `New password for cro@example.com (min 12 chars): Repeat it: ${overriddenRefusal('cro@example.com', vouched.id, 'nothing')}`,
         ].join('\n'),
       });
