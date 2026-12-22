@@ -14,7 +14,7 @@ import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
-const ir = (step: string): Record<string, unknown> => ({
+const ir = (step: string, breaks = false): Record<string, unknown> => ({
   version: '1',
   name: 'Standing decisions',
   description: '',
@@ -28,8 +28,32 @@ const ir = (step: string): Record<string, unknown> => ({
       position: { x: 0, y: 0 },
       metadata: {},
     },
+    ...(breaks
+      ? [
+          {
+            id: 'check',
+            name: 'Check',
+            node_type: 'orchestr:code',
+            type_version: 1,
+            parameters: { language: 'js', code: "throw new Error('boom');" },
+            position: { x: 300, y: 0 },
+            metadata: {},
+          },
+        ]
+      : []),
   ],
-  edges: [],
+  edges: breaks
+    ? [
+        {
+          id: 'e1',
+          source_node_id: 'trigger',
+          source_port: 0,
+          target_node_id: 'check',
+          target_port: 0,
+          port_type: 'main',
+        },
+      ]
+    : [],
   settings: { execution_order: 'v1', extra: {} },
   metadata: { engine: 'orchestr' },
 });
@@ -121,17 +145,24 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
       .send({ name: 'lane' })
       .expect(201);
 
-    const commit = async (step: string): Promise<void> => {
-      const { body } = await as(author, http().get(`${wf}/branches/lane/head`)).expect(200);
+    const headOf = async (branch: string): Promise<string> =>
+      (await as(author, http().get(`${wf}/branches/${branch}/head`)).expect(200)).body.head.version_id;
+    const commit = async (step: string, breaks = false): Promise<void> => {
       await as(author, http().post(`${wf}/commit`))
-        .send({ workflow_ir: ir(step), branch: 'lane', base_version_id: body.head.version_id })
+        .send({ workflow_ir: ir(step, breaks), branch: 'lane', base_version_id: await headOf('lane') })
         .expect(201);
     };
     await commit('first try');
     const opened = await as(author, http().post(`${wf}/reviews`))
       .send({ source_branch: 'lane', target_branch: 'main', title: 'Lane' })
       .expect(201);
-    const review = `${wf}/reviews/${opened.body.id as string}`;
+    let review = `${wf}/reviews/${opened.body.id as string}`;
+    const openAnother = (): request.Test =>
+      as(author, http().post(`${wf}/reviews`)).send({
+        source_branch: 'lane',
+        target_branch: 'main',
+        title: 'Again',
+      });
 
     const merge = (door: Door): request.Test =>
       door === 'the review'
@@ -145,12 +176,31 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
       ben,
       commit,
       merge,
-      openAnother: (): request.Test =>
-        as(author, http().post(`${wf}/reviews`)).send({
-          source_branch: 'lane',
-          target_branch: 'main',
-          title: 'Again',
-        }),
+      openAnother,
+      headOf,
+      /** Opens a review into main of a new branch made from lane's own head, and answers its id. */
+      openFromTwin: async (): Promise<string> => {
+        await as(author, http().post(`${wf}/branches`))
+          .send({ name: 'twin', from_version_id: await headOf('lane') })
+          .expect(201);
+        const twin = await as(author, http().post(`${wf}/reviews`))
+          .send({ source_branch: 'twin', target_branch: 'main', title: 'Twin' })
+          .expect(201);
+        return twin.body.id;
+      },
+      testVerdict: async (reviewId: string): Promise<string> =>
+        (
+          await as(author, http().post(`${wf}/reviews/${reviewId}/test`))
+            .send({})
+            .expect(201)
+        ).body.verdict,
+      /** Closes the review and opens another of the same branches, which every later step is on. */
+      startOver: async (): Promise<void> => {
+        await as(author, http().post(`${review}/close`))
+          .send({})
+          .expect(201);
+        review = `${wf}/reviews/${(await openAnother().expect(201)).body.id as string}`;
+      },
       /** Records a decision and answers what it leaves the review as. */
       decide: async (who: Person, decision: Decision): Promise<string> =>
         (
@@ -353,13 +403,105 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
     },
   );
 
-  it('a review open again because its reviewer left is still the one open review of its branches', async () => {
+  const HELD_BY_MAYA =
+    "The review of 'lane' into 'main' is still under way: Maya asked for changes. Fix 'lane' and have them approve it";
+
+  it.each<[string, Array<['maya' | 'ben' | 'author', Decision]>, string]>([
+    ['open', [], "The review of 'lane' into 'main' is already open. Use that one"],
+    [
+      'approved',
+      [['ben', 'approved']],
+      "The review of 'lane' into 'main' is already approved. Merge that one",
+    ],
+    ['held by a reviewer', [['maya', 'rejected']], HELD_BY_MAYA],
+    [
+      'held by a reviewer another approved over',
+      [
+        ['maya', 'rejected'],
+        ['ben', 'approved'],
+      ],
+      HELD_BY_MAYA,
+    ],
+    [
+      'held by a reviewer and its author',
+      [
+        ['author', 'rejected'],
+        ['maya', 'rejected'],
+      ],
+      HELD_BY_MAYA,
+    ],
+    [
+      'held by two reviewers',
+      [
+        ['maya', 'rejected'],
+        ['ben', 'rejected'],
+      ],
+      "The review of 'lane' into 'main' is still under way: Maya and Ben asked for changes. Fix 'lane' and have each of them approve it",
+    ],
+    [
+      'held by its author',
+      [['author', 'rejected']],
+      "The review of 'lane' into 'main' is still under way: Ana asked for changes on their own review. Fix 'lane' and get it approved",
+    ],
+  ])(
+    'a second review of the same branches is refused while the first is %s, saying the way on',
+    async (_, decisions, wayOn) => {
+      const r = await underReview();
+      for (const [who, decision] of decisions) await r.decide(r[who], decision);
+      expect((await r.openAnother().expect(409)).body).toMatchObject({
+        code: 'review_already_open',
+        review_id: r.reviewId,
+        detail: `${wayOn}, or close it to start over. (review_already_open: review ${r.reviewId})`,
+      });
+      expect(await r.listed()).toHaveLength(1);
+    },
+  );
+
+  it('a review open again because its reviewer left still refuses a second one', async () => {
     const r = await underReview();
     await r.decide(r.maya, 'rejected');
     await r.leaves(r.maya);
     expect((await r.openAnother().expect(409)).body).toMatchObject({
       code: 'review_already_open',
       review_id: r.reviewId,
+    });
+  });
+
+  it('a held review can be closed to start over, and the new one needs its own approval at both doors', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'rejected');
+    await r.startOver();
+    expect((await r.listed()).map((review) => review.status).sort()).toEqual(['closed', 'open']);
+    await r.refusedAtBothDoors();
+    await r.decide(r.ben, 'approved');
+    await r.lands('the review');
+  });
+
+  it('a merged review does not refuse the next one of the same branches', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'approved');
+    await r.lands('the review');
+    await r.commit('the next change');
+    await r.openAnother().expect(201);
+    expect((await r.listed()).map((review) => review.status).sort()).toEqual(['merged', 'open']);
+  });
+
+  it("a failing test run from the review of a second branch at lane's head refuses lane at both doors", async () => {
+    const r = await underReview();
+    await r.commit('breaks when run', true);
+    await r.decide(r.maya, 'approved');
+    const twinId = await r.openFromTwin();
+    expect(await r.headOf('twin')).toBe(await r.headOf('lane'));
+    expect(await r.testVerdict(twinId)).toBe('red');
+    for (const door of DOORS) {
+      expect((await r.merge(door).expect(400)).body).toMatchObject({
+        code: 'merge_test_failing',
+        review_id: twinId,
+      });
+    }
+    expect(await r.detail()).toMatchObject({
+      status: 'approved',
+      merge_blocked_by_test: { review_id: twinId, title: 'Twin', source_branch: 'twin' },
     });
   });
 

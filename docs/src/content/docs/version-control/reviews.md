@@ -13,6 +13,15 @@ helps, context for reviewers.
 It appears in the workflow's activity feed alongside the versions, showing `source → target`,
 comment count and approvals.
 
+Two branches have one review at a time. While it is open, approved or waiting on requested changes,
+opening another is refused, and the message says what the first one needs:
+
+> The review of 'your-branch' into 'main' is still under way: Maya asked for changes. Fix 'your-branch'
+> and have them approve it, or close it to start over.
+
+Commits to your branch show up in the review already open, so a fix never needs a new one. To start
+over, close the first review. It stays in the activity feed as closed.
+
 <img class="shot shot-dark" src="/shots/review-diff-dark.webp" alt="An open review with its field-level diff, test panel and approve controls." />
 <img class="shot shot-light" src="/shots/review-diff-light.webp" alt="An open review with its field-level diff, test panel and approve controls." />
 
