@@ -20,6 +20,14 @@ describe("drafts: per-user keying", () => {
     expect(loadDraft("user_1", "wf_1")).toEqual(draft());
   });
 
+  it("keeps what the draft was edited from, and drops a base it can't read", () => {
+    const base = { versionId: "v-1", ir: { nodes: [] } };
+    saveDraft("user_1", "wf_1", { ...draft(), base });
+    expect(loadDraft("user_1", "wf_1")).toEqual({ ...draft(), base });
+    window.localStorage.setItem("orchestr:draft:user_1:wf_1", JSON.stringify({ ...draft(), base: { versionId: 1 } }));
+    expect(loadDraft("user_1", "wf_1")).toEqual(draft());
+  });
+
   it("keeps the build-from-scratch draft separate from a workflow's", () => {
     saveDraft("user_1", null, draft("Scratch"));
     saveDraft("user_1", "wf_1", draft("Workflow"));

@@ -6,6 +6,8 @@ import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irContentKey } from "@/lib/irCompare";
+import { newestVersion } from "@/lib/branchChanges";
+import type { DraftBase } from "@/lib/drafts";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -182,6 +184,8 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
+  /** The version an earlier release opened instead of the branch's newest, because its number is higher: a draft without a base was made on it. */
+  editOpenedBefore: DraftBase | null;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -192,8 +196,8 @@ interface WorkflowState {
   discardAndLoadHead: () => Promise<void>;
   /** Close the branch-moved dialog without resolving (keeps local edits intact). */
   dismissBranchMoved: () => void;
-  /** Load an IR doc as unsaved working state; leaves `lastGeneratedJson` alone so Revert still targets the baseline. */
-  resumeDraftIr: (ir: Record<string, unknown>) => void;
+  /** Load an IR doc as unsaved working state, measured against what it was edited from: `base` when given, else the baseline already loaded. */
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => void;
 
   // View actions
   goToDashboard: () => void;
@@ -388,6 +392,11 @@ function queueLayoutPatch(
   }, 900);
 }
 
+function openedBefore(versions: api.WorkflowVersionSummary[], newest?: api.WorkflowVersionSummary): DraftBase | null {
+  const fork = versions.find((v) => v.is_fork_point);
+  return fork && newest && fork.version_number > newest.version_number ? { versionId: fork.id, ir: fork.workflow_json } : null;
+}
+
 // ─── Canvas undo/redo history ───
 // "Did the content change?" is answered ONLY by irContentKey (the vault rule), so a layout-only
 // drag shares its key and never creates an undo step.
@@ -502,6 +511,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
+  editOpenedBefore: null,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -598,6 +608,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
+      editOpenedBefore: null,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -1109,12 +1120,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       // Re-read the TRUE head: another commit may have landed since the 409, and merging onto anything
       // older 409s straight back.
       const resp = await api.listVersions(workflowId, editBranch);
-      const versions = resp.versions ?? [];
-      head = versions.length
-        ? versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          )
-        : undefined;
+      head = newestVersion(resp.versions ?? []);
       const theirs = head?.workflow_json;
       if (!head || !theirs || !Array.isArray((theirs as { nodes?: unknown[] }).nodes)) {
         throw new Error("The latest version has no editable graph to merge onto.");
@@ -1183,11 +1189,10 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       }
       // Base edits on the branch HEAD; an explicit fromVersion bases the CONTENT on that old version
       // instead, but Save still appends a new head so history is never rewritten.
+      const newest = newestVersion(versions);
       const head = fromVersion
         ? versions.find((v) => v.version_number === fromVersion)
-        : versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          );
+        : newest;
       if (!head) {
         set({ isLoading: false });
         toast.error(
@@ -1218,11 +1223,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
+        editOpenedBefore: fromVersion ? null : openedBefore(versions, newest),
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
-        baseVersionId:
-          versions.reduce((a, b) =>
-            b.version_number > a.version_number ? b : a,
-          ).id ?? null,
+        baseVersionId: newest?.id ?? null,
         branchMoved: null,
         dirty: false,
         step: "preview",
@@ -1247,7 +1250,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
   },
 
-  resumeDraftIr: (ir: Record<string, unknown>) => {
+  resumeDraftIr: (ir: Record<string, unknown>, base?: DraftBase) => {
+    if (base) set({ baseVersionId: base.versionId, lastGeneratedJson: base.ir });
     set({
       workflowJson: ir,
       workflowIr: irGraph.isIrDocument(ir) ? ir : null,
