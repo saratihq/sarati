@@ -1,3 +1,8 @@
+import { NodeTypesController } from '../generation/node-types.controller';
+import { VectorStore } from '../generation/vector-store';
+import type { SdkActionsProvider } from './sdk-actions.provider';
+import type { SdkPollingProvider } from './sdk-polling.provider';
+import type { SdkWebhookProvider } from './sdk-webhook.provider';
 import { deriveSupport, type SupportFacts, supportFacts } from './support-tier';
 
 /** Support-tier derivation + precedence, driven off the REAL committed sources so a drift breaks the test, not the badge. */
@@ -7,14 +12,20 @@ describe('support-tier', () => {
   });
 
   describe('deriveSupport', () => {
-    it('auth:none → instant, regardless of app facts (utility apps are never "limited")', () => {
+    it('auth:none → no_account, regardless of app facts (utility apps are never "limited")', () => {
       const s = deriveSupport({ type: 'http.send_request', auth: 'none' }, facts([]));
-      expect(s).toEqual({ tier: 'instant', reason: 'No account needed' });
+      expect(s).toEqual({ tier: 'no_account', reason: 'No account needed' });
     });
 
-    it('control nodes (orchestr:if) → instant', () => {
+    it('control nodes (orchestr:if) → no_account', () => {
       const s = deriveSupport({ type: 'orchestr:if', auth: 'none' }, facts([]));
-      expect(s.tier).toBe('instant');
+      expect(s.tier).toBe('no_account');
+    });
+
+    it('the AI Agent → needs_setup like every other AI step, though its row declares no auth', () => {
+      const s = deriveSupport({ type: 'orchestr:agent', auth: 'none' }, facts([]));
+      expect(s).toEqual(deriveSupport({ type: 'claude.generate_text', auth: 'connection' }, facts([])));
+      expect(s.tier).toBe('needs_setup');
     });
 
     it('managed app → instant (one-click managed connect)', () => {
@@ -44,6 +55,20 @@ describe('support-tier', () => {
       const s = deriveSupport({ type: 'gmail.send_email', auth: 'connection' }, facts(['gmail']));
       expect(s.tier).toBe('instant');
     });
+  });
+
+  it('every step of the catalog marked no_account takes no account, and every step that takes one is not', () => {
+    const steps = new NodeTypesController(
+      new VectorStore(),
+      {} as SdkActionsProvider,
+      {} as SdkPollingProvider,
+      {} as SdkWebhookProvider,
+    ).list().node_types;
+    const takesAnAccount = (step: (typeof steps)[number]) =>
+      step.auth === 'connection' || 'connectionId' in step.parameters;
+
+    expect(steps.filter((step) => (step.support.tier === 'no_account') === takesAnAccount(step))).toEqual([]);
+    expect(steps.filter((step) => step.support.tier === 'no_account').length).toBeGreaterThan(50);
   });
 
   describe('supportFacts', () => {

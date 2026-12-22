@@ -92,7 +92,8 @@ function exampleConfig(parameters: Record<string, unknown>): Record<string, unkn
 
 function honestyWarnings(entry: CatalogEntry, groups: readonly RequiredGroup[]): string[] {
   const warnings: string[] = [];
-  if (entry.support.tier !== 'instant') warnings.push(`${entry.support.tier}: ${entry.support.reason}.`);
+  const { tier, reason } = entry.support;
+  if (tier === 'limited' || tier === 'needs_setup') warnings.push(`${tier}: ${reason}.`);
   for (const group of groups) {
     warnings.push(
       `The published schema marks none of these required, but a call without one fails: ${group.oneOf.join(', ')} (${group.label}).`,

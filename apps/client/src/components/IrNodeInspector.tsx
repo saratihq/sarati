@@ -4318,6 +4318,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
 
   if (!node) return null;
   const params = node.parameters ?? {};
+  const setUp = schema?.support?.tier === "needs_setup" && account?.message === null;
+  const support = setUp ? undefined : schema?.support;
   // Each of these node types owns its own params through a dedicated editor below, so the generic
   // field form must exclude them (see the filter under `keys`).
   const isSwitch = node.node_type === "orchestr:switch";
@@ -4759,10 +4761,10 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             className="text-[10px] mt-0.5 flex items-center gap-1.5 min-w-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            <span className="truncate" title={schema?.support?.reason}>
+            <span className="truncate" title={support?.reason}>
               {getNodeTypeLabel(node.node_type ?? "")}
             </span>
-            <SupportBadge support={schema?.support} />
+            <SupportBadge support={support} />
             <span aria-hidden>·</span>
             {/* The node id IS the reference key, so it's shown to make `{{id}}` legible. */}
             <span className="font-mono truncate" title={`Reference this step as {{${node.id}}}`}>

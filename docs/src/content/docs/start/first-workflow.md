@@ -24,11 +24,11 @@ Click **New workflow**. You land on the canvas with a **Trigger** step already p
 
 Click **+ Add step**, search `hacker`, and pick **Fetch Top Stories**.
 
-It carries a **No account needed** badge — it runs in-process with no credentials. The new step
-wires itself to the trigger.
+It says **No account needed** — it runs in-process with no credentials. The new step wires itself to
+the trigger.
 
-<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog, each entry badged with whether it needs an account." />
-<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog, each entry badged with whether it needs an account." />
+<img class="shot shot-dark" src="/shots/catalog-search-dark.webp" alt="The step catalog searched for hacker, showing Fetch Top Stories marked No account needed." />
+<img class="shot shot-light" src="/shots/catalog-search-light.webp" alt="The step catalog searched for hacker, showing Fetch Top Stories marked No account needed." />
 
 ## 4. Test it before it exists anywhere
 

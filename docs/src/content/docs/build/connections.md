@@ -3,8 +3,8 @@ title: Connections
 description: Give a step an account — one-click, or your own key.
 ---
 
-Many steps need no account at all. The catalog says which: **No account needed** or **One-click
-managed sign-in available**.
+Many steps need no account at all, and the catalog marks those **No account needed**. Most others take
+one click to sign in; one marked **Needs setup** takes your own API key or OAuth app.
 
 When a step does need one, the workflow never holds the credential. It names the app; the
 [environment](/run/environments/) supplies the account.

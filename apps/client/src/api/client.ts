@@ -2156,7 +2156,7 @@ export interface NodeTypeOptions {
 
 /** Derived support tier for a built-in-engine app/action (H7): how ready it is to run. */
 export interface NodeTypeSupport {
-  tier: "instant" | "needs_setup" | "limited";
+  tier: "no_account" | "instant" | "needs_setup" | "limited";
   reason?: string;
 }
 
@@ -2179,6 +2179,8 @@ export interface NodeTypeEntry {
   type: string;
   category: string;
   description: string;
+  /** What runs it: our own action, Composio's, or a control step's own engine. */
+  rail?: "sdk" | "composio" | "control";
   auth: string;
   parameters: Record<string, NodeParamSchema>;
   example_config?: Record<string, unknown>;
