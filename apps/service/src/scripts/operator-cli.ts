@@ -2,7 +2,7 @@ import { Client } from 'pg';
 
 import { ACCOUNT_DELETED } from '../accounts/deleted-user';
 import { ownAddressSql } from '../accounts/own-address';
-import { emitAccountEvent } from '../auth/account-events';
+import { recordOperatorIdentity } from '../auth/account-events';
 import { errorMessage } from '../common/error-message';
 import { openSignupOf } from '../config/env.config';
 import type { Sql } from '../database/sql-port';
@@ -154,7 +154,6 @@ export async function handOver(sql: Sql, userId: string): Promise<HandedOver | n
     [userId],
   );
   if (!ended?.vouched) return null;
-  for (const issuer of ended.issuers)
-    await emitAccountEvent(sql, userId, 'user.identity_unlinked', { issuer });
+  for (const issuer of ended.issuers) await recordOperatorIdentity(sql, userId, issuer, 'unlinked');
   return { issuers: ended.issuers, keys: ended.keys, agents: ended.agents };
 }

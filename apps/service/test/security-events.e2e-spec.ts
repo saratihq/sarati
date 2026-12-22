@@ -1,0 +1,568 @@
+import { randomUUID } from 'node:crypto';
+
+import { Logger, type INestApplication } from '@nestjs/common';
+import { decodeJwt } from 'jose';
+import { Client } from 'pg';
+import type request from 'supertest';
+import { EntityManager } from 'typeorm';
+
+import { AccountDeletionService } from '../src/accounts/account-deletion.service';
+import { trimSignInEvents } from '../src/auth/account-events';
+import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
+import { revokeSessions } from '../src/auth/sessions/session-rows';
+import { ACCOUNT_EVENT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
+import { sqlOverClient } from '../src/database/sql-port';
+import { insertAccount, type Account } from './support/accounts';
+import { deferred, lockProbes, pause, reached } from './support/lock-probes';
+import { OidcBrowser } from './support/oidc-browser';
+import { type RealIdp, startRealIdp } from './support/oidc-idp';
+import {
+  REDIRECT_URI,
+  SSO_SECRET_KEY,
+  bootSsoApp,
+  from,
+  newBinding,
+  snapshotEnv,
+} from './support/sso-app';
+import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+import { stepNow, totpNow, wrongTotpNow } from './support/totp';
+
+const SAME_SITE = { 'Sec-Fetch-Site': 'same-origin' };
+const COUNTING = /AS shared\s+FROM domain_events/;
+
+interface Recorded {
+  org_id: string;
+  actor_type: string;
+  type: string;
+  payload: Record<string, unknown>;
+}
+
+/** Who signed in, whose session was ended for them and whose sign-in was paused, each written to `domain_events` without an address and never at the cost of the act it records (constitution rows 29, 30 and 33). */
+describe('security events (e2e, isolated DB)', () => {
+  let app: INestApplication;
+  let db: Client;
+  let idp: RealIdp;
+  let databaseUrl: string;
+  let restoreEnv: () => void;
+  const errors: string[] = [];
+
+  const probes = lockProbes(
+    () => app,
+    () => db,
+  );
+  const person = async (label: string): Promise<Account> => {
+    const account = await insertAccount(db, label, SSO_SECRET_KEY);
+    await db.query(`DELETE FROM auth_sessions WHERE user_id = $1`, [account.id]);
+    return account;
+  };
+  const login = (who: { email: string; password: string }): request.Test =>
+    from(app).post('/api/auth/local/login').send({ email: who.email, password: who.password });
+  const signIn = async (who: { email: string; password: string }): Promise<string> =>
+    (await login(who).expect(200)).body.token as string;
+  const as = (token: string, req: request.Test): request.Test => req.set('Authorization', `Bearer ${token}`);
+  const sid = (token: string): string => decodeJwt(token).sid as string;
+  const me = (token: string): request.Test => as(token, from(app).get('/api/auth/me'));
+  const secondFactor = (token: string, factor: Record<string, string>): request.Test =>
+    from(app)
+      .post('/api/auth/session/second-factor')
+      .send({ second_factor_token: token, ...factor });
+
+  const recorded = async (userId: string, type: string): Promise<Recorded[]> =>
+    (
+      await db.query<Recorded>(
+        `SELECT org_id, actor_type, type, payload FROM domain_events WHERE subject_id = $1 AND type = $2 ORDER BY created_at, id`,
+        [userId, type],
+      )
+    ).rows;
+  const payloads = async (userId: string, type: string): Promise<Array<Record<string, unknown>>> =>
+    (await recorded(userId, type)).map((row) => row.payload);
+
+  const seed = (userId: string, org: string, type: string, rows: number, ago: string, extra = {}) =>
+    db.query(
+      `INSERT INTO domain_events (id, org_id, actor_user_id, actor_type, type, subject_type, subject_id, payload, created_at)
+       SELECT gen_random_uuid(), $2, $1::uuid, 'system', $3, 'user', $1::text, $6::json, now() - $5::interval
+         FROM generate_series(1, $4)`,
+      [userId, org, type, rows, ago, JSON.stringify({ seeded: true, ...extra })],
+    );
+
+  const enrol = async (userId: string, token: string): Promise<{ secret: string; backupCodes: string[] }> => {
+    const started = await as(token, from(app).post('/api/account/two-step/totp')).send({}).expect(200);
+    const secret = started.body.secret as string;
+    const confirmed = await as(token, from(app).post('/api/account/two-step/totp/confirm'))
+      .send({ code: totpNow(secret) })
+      .expect(200);
+    await freshStep(userId);
+    return { secret, backupCodes: confirmed.body.backup_codes as string[] };
+  };
+  const freshStep = (userId: string): Promise<unknown> =>
+    db.query(`UPDATE user_totp SET last_step = $2 WHERE user_id = $1`, [userId, stepNow() - 2]);
+
+  const eventually = async (check: () => Promise<boolean>): Promise<void> => {
+    for (let i = 0; i < 200; i++) {
+      if (await check()) return;
+      await pause(25);
+    }
+    throw new Error('never came true');
+  };
+
+  const oidcSignIn = async (subject: string): Promise<request.Response> => {
+    const { binding, bindingHash } = newBinding();
+    const started = await from(app)
+      .post('/api/auth/oidc/start')
+      .send({ binding_hash: bindingHash })
+      .expect(200);
+    const back = await new OidcBrowser().authorize(
+      started.body.authorize_url as string,
+      REDIRECT_URI,
+      subject,
+    );
+    return from(app)
+      .post('/api/auth/oidc/complete')
+      .send({ state: back.state, code: back.code, iss: back.iss, binding });
+  };
+
+  beforeAll(async () => {
+    restoreEnv = snapshotEnv();
+    idp = await startRealIdp({
+      redirectUri: REDIRECT_URI,
+      accounts: { 'sub-new': { email: 'new.person@example.com', email_verified: true, name: 'New Person' } },
+    });
+    databaseUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    app = await bootSsoApp(databaseUrl, {
+      LOCAL_AUTH_ENABLED: 'true',
+      OIDC_ISSUER: idp.issuer,
+      OIDC_CLIENT_ID: idp.clientId,
+      OIDC_CLIENT_SECRET: idp.clientSecret,
+    });
+    jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
+    jest.spyOn(Logger.prototype, 'error').mockImplementation((message: unknown) => {
+      errors.push(String(message));
+    });
+  }, 60_000);
+
+  beforeEach(() => {
+    errors.length = 0;
+  });
+
+  afterAll(async () => {
+    jest.restoreAllMocks();
+    await app?.close();
+    await db?.end();
+    await idp?.stop();
+    restoreEnv();
+  });
+
+  it('a sign-in is recorded once in the account’s own workspace, naming how, with exactly its four keys', async () => {
+    const ann = await person('ann');
+    const token = await signIn(ann);
+    expect(await recorded(ann.id, 'user.signed_in')).toEqual([
+      {
+        org_id: ann.personalOrg,
+        actor_type: 'system',
+        type: 'user.signed_in',
+        payload: { session_id: sid(token), method: 'password', issuer: null, second_factor: null },
+      },
+    ]);
+    await login({ email: ann.email, password: 'not-the-password' }).expect(401);
+    expect(await recorded(ann.id, 'user.signed_in')).toHaveLength(1);
+
+    const made = await oidcSignIn('sub-new').then((res) => res.body);
+    expect(await payloads(made.user.id as string, 'user.signed_in')).toEqual([
+      { session_id: sid(made.token as string), method: 'oidc', issuer: idp.issuer, second_factor: null },
+    ]);
+  });
+
+  it('an account opened through an invite is signed in, and recorded, as it is made', async () => {
+    const owner = await person('owner');
+    const org = randomUUID();
+    await db.query(`INSERT INTO organizations (id, name, created_at) VALUES ($1, 'Acme', now())`, [org]);
+    await db.query(
+      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
+      [org, owner.id],
+    );
+    const token = randomUUID().replaceAll('-', '');
+    await db.query(
+      `INSERT INTO org_invites (id, org_id, email, role, token, created_by, created_at, expires_at)
+       VALUES (gen_random_uuid(), $1, 'invited@e2e.local', 'member', $2, $3, now(), now() + interval '7 days')`,
+      [org, token, owner.id],
+    );
+    const made = await from(app)
+      .post('/api/auth/local/register')
+      .send({ email: 'invited@e2e.local', password: 'a-long-enough-passphrase-41', invite_token: token });
+    expect(made.status).toBeLessThan(300);
+    expect(await payloads(made.body.user.id as string, 'user.signed_in')).toEqual([
+      { session_id: sid(made.body.token as string), method: 'password', issuer: null, second_factor: null },
+    ]);
+  });
+
+  it('a second-factor step records nothing until its code opens the session, which names the factor it was', async () => {
+    const bea = await person('bea');
+    const { secret, backupCodes } = await enrol(bea.id, await signIn(bea));
+    const step = async (): Promise<string> =>
+      (await login(bea).expect(200)).body.second_factor_token as string;
+    const [first, second] = [await step(), await step()];
+    expect(await payloads(bea.id, 'user.signed_in')).toHaveLength(1);
+
+    const byApp = await secondFactor(first, { totp: totpNow(secret) }).expect(200);
+    const byCode = await secondFactor(second, { backup_code: backupCodes[0]! }).expect(200);
+    expect((await payloads(bea.id, 'user.signed_in')).slice(1)).toEqual([
+      {
+        session_id: sid(byApp.body.token as string),
+        method: 'password',
+        issuer: null,
+        second_factor: 'totp',
+      },
+      {
+        session_id: sid(byCode.body.token as string),
+        method: 'password',
+        issuer: null,
+        second_factor: 'backup_code',
+      },
+    ]);
+  });
+
+  it('every ending but a sign-out is recorded, one row an act, with its reason and how many sessions it ended', async () => {
+    const cal = await person('cal');
+    const opened = await login(cal).expect(200);
+    const here = opened.body.token as string;
+    const cookie = String(opened.headers['set-cookie']).split(';')[0]!;
+    await as(here, from(app).post('/api/auth/session/reverify')).send({ password: cal.password }).expect(200);
+    const gone = await signIn(cal);
+    await as(gone, from(app).post('/api/auth/session/sign-out')).set(SAME_SITE).expect(204);
+    await me(gone).expect(401);
+    expect(await payloads(cal.id, 'user.session_revoked')).toEqual([]);
+    expect(await payloads(cal.id, 'user.signed_in')).toHaveLength(2);
+
+    const phone = await signIn(cal);
+    const tablet = await signIn(cal);
+    await as(here, from(app).delete(`/api/account/sessions/${sid(phone)}`)).expect(204);
+    await as(tablet, from(app).delete(`/api/account/sessions/${sid(tablet)}`)).expect(204);
+    await signIn(cal);
+    await signIn(cal);
+    const others = await as(here, from(app).post('/api/account/sessions/revoke-others')).expect(200);
+    expect(others.body).toEqual({ revoked: 2 });
+    await db.query(`UPDATE auth_sessions SET rotated_at = now() - interval '5 minutes' WHERE id = $1`, [
+      sid(here),
+    ]);
+    await from(app).post('/api/auth/session/refresh').set('Cookie', cookie).set(SAME_SITE).expect(401);
+    await signIn(cal);
+    await db.query('BEGIN');
+    expect(await revokeSessions(sqlOverClient(db), cal.id, 'operator')).toBe(1);
+    await db.query('COMMIT');
+    await db.query('BEGIN');
+    expect(await revokeSessions(sqlOverClient(db), cal.id, 'operator')).toBe(0);
+    await db.query('COMMIT');
+
+    expect(await payloads(cal.id, 'user.session_revoked')).toEqual([
+      { reason: 'revoked', sessions: 1, session_id: sid(phone) },
+      { reason: 'revoked', sessions: 1, session_id: sid(tablet) },
+      { reason: 'others_revoked', sessions: 2, session_id: null },
+      { reason: 'refresh_reuse', sessions: 1, session_id: sid(here) },
+      { reason: 'operator', sessions: 1, session_id: expect.any(String) },
+    ]);
+  });
+
+  it('a waiting second-factor step that ends is no session, so it records nothing', async () => {
+    const dot = await person('dot');
+    await enrol(dot.id, await signIn(dot));
+    await login(dot).expect(200);
+    await db.query(
+      `UPDATE auth_sessions SET revoked_at = now(), revoked_reason = 'signed_out' WHERE user_id = $1 AND state = 'active'`,
+      [dot.id],
+    );
+    await db.query('BEGIN');
+    expect(await revokeSessions(sqlOverClient(db), dot.id, 'operator')).toBe(0);
+    await db.query('COMMIT');
+    expect(await payloads(dot.id, 'user.session_revoked')).toEqual([]);
+  });
+
+  describe('a pause', () => {
+    const tenWrong = async (email: string): Promise<void> => {
+      for (let i = 0; i < 10; i++) await login({ email, password: `wrong-password-${i}` }).expect(401);
+    };
+    const endPause = (): Promise<unknown> =>
+      db.query(
+        `UPDATE sign_in_failures SET paused_until = now() - interval '1 second' WHERE paused_until IS NOT NULL`,
+      );
+
+    it('is recorded for the account alone, and one that starts again the same day raises its row’s count', async () => {
+      const eve = await person('eve');
+      await tenWrong(eve.email);
+      await eventually(async () => (await payloads(eve.id, 'user.sign_in_paused')).length === 1);
+      const [first] = await payloads(eve.id, 'user.sign_in_paused');
+      expect(first).toEqual({
+        factor: 'password',
+        paused_until: expect.any(String),
+        count: 1,
+        last_at: expect.any(String),
+      });
+      await login(eve).expect(401);
+
+      await endPause();
+      await tenWrong(eve.email);
+      await eventually(async () => (await payloads(eve.id, 'user.sign_in_paused'))[0]!.count === 2);
+      const again = await payloads(eve.id, 'user.sign_in_paused');
+      expect(again).toHaveLength(1);
+      expect(Date.parse(again[0]!.paused_until as string)).toBeGreaterThan(
+        Date.parse(first!.paused_until as string),
+      );
+
+      const before = await db.query(`SELECT 1 FROM domain_events WHERE type = 'user.sign_in_paused'`);
+      await tenWrong('nobody.at.all@e2e.local');
+      await pause(300);
+      const after = await db.query(`SELECT 1 FROM domain_events WHERE type = 'user.sign_in_paused'`);
+      expect(after.rowCount).toBe(before.rowCount);
+    });
+
+    it('is not recorded when the tenth password is right', async () => {
+      const fay = await person('fay');
+      for (let i = 0; i < 9; i++)
+        await login({ email: fay.email, password: `wrong-${i}-password` }).expect(401);
+      await signIn(fay);
+      await pause(300);
+      expect(await payloads(fay.id, 'user.sign_in_paused')).toEqual([]);
+    });
+
+    it('of the second factor has a row of its own, at a sign-in and at confirming it’s you, though the wrong code’s own writes are rolled back', async () => {
+      const gus = await person('gus');
+      const token = await signIn(gus);
+      const { secret } = await enrol(gus.id, token);
+      const wrongAtSignIn = async (codes: number): Promise<void> => {
+        const step = (await login(gus).expect(200)).body.second_factor_token as string;
+        for (let i = 0; i < codes; i++) await secondFactor(step, { totp: wrongTotpNow(secret) });
+      };
+      await wrongAtSignIn(5);
+      await wrongAtSignIn(5);
+      await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused')).length === 1);
+
+      await endPause();
+      for (let i = 0; i < 10; i++) {
+        await as(token, from(app).post('/api/auth/session/reverify')).send({ totp: wrongTotpNow(secret) });
+      }
+      await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused'))[0]!.count === 2);
+      await tenWrong(gus.email);
+      await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused')).length === 2);
+      expect(
+        (await payloads(gus.id, 'user.sign_in_paused')).map(({ factor, count }) => ({ factor, count })),
+      ).toEqual([
+        { factor: 'second_factor', count: 2 },
+        { factor: 'password', count: 1 },
+      ]);
+    });
+  });
+
+  describe('twenty rows a day', () => {
+    it('holds for two sign-ins at the same moment: one is the twentieth, the other starts the shared row', async () => {
+      const hal = await person('hal');
+      await seed(hal.id, hal.personalOrg, 'user.signed_in', 19, '0 seconds');
+      const counted = probes.holdQuery(COUNTING, 'after');
+      try {
+        const first = signIn(hal);
+        await reached(counted.arrived, 'the first sign-in');
+        // Without the account's lock the second counts nineteen too, and settles while the first is held.
+        const second = signIn(hal);
+        await probes.lockWaiters(1, { until: second });
+        counted.release();
+        await Promise.all([first, second]);
+      } finally {
+        counted.restore();
+      }
+      const rows = await payloads(hal.id, 'user.signed_in');
+      expect(rows.filter((row) => row.count === undefined)).toHaveLength(20);
+      expect(rows.filter((row) => row.count !== undefined).map((row) => row.count)).toEqual([1]);
+      expect(errors).toEqual([]);
+    });
+
+    it('leaves the first twenty as they were, counts the rest in one row naming the last, and starts again the next day', async () => {
+      const ida = await person('ida');
+      await seed(ida.id, ida.personalOrg, 'user.signed_in', 20, '0 seconds');
+      await seed(ida.id, ida.personalOrg, 'user.session_revoked', 20, '0 seconds');
+      await seed(ida.id, ida.personalOrg, 'user.signed_in', 1, '1 day', { count: 7 });
+      const tokens = [await signIn(ida), await signIn(ida), await signIn(ida)];
+      await as(tokens[2]!, from(app).post('/api/account/sessions/revoke-others')).expect(200);
+
+      const rows = await payloads(ida.id, 'user.signed_in');
+      expect(rows.filter((row) => row.count === undefined)).toEqual(
+        Array.from({ length: 20 }, () => ({ seeded: true })),
+      );
+      expect(rows.filter((row) => row.count !== undefined)).toEqual([
+        { seeded: true, count: 7 },
+        {
+          session_id: sid(tokens[2]!),
+          method: 'password',
+          issuer: null,
+          second_factor: null,
+          count: 3,
+          last_at: expect.any(String),
+        },
+      ]);
+      expect((await payloads(ida.id, 'user.session_revoked')).at(-1)).toMatchObject({
+        sessions: 2,
+        count: 1,
+      });
+    });
+  });
+
+  describe('a record that can’t be written', () => {
+    it('is lost alone: the person is signed in, the session is ended, and the log names the event and the account, never the address', async () => {
+      const jan = await person('jan');
+      await db.query(
+        `CREATE FUNCTION refuse_sign_in_events() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN RAISE EXCEPTION 'refused for ${jan.email}'; END $$`,
+      );
+      await db.query(
+        `CREATE TRIGGER refuse_sign_in_events BEFORE INSERT ON domain_events FOR EACH ROW
+         WHEN (NEW.type IN ('user.signed_in', 'user.session_revoked', 'user.sign_in_paused'))
+         EXECUTE FUNCTION refuse_sign_in_events()`,
+      );
+      try {
+        const here = await signIn(jan);
+        const phone = await signIn(jan);
+        await me(here).expect(200);
+        await as(here, from(app).delete(`/api/account/sessions/${sid(phone)}`)).expect(204);
+        await me(phone).expect(401);
+      } finally {
+        await db.query('DROP TRIGGER refuse_sign_in_events ON domain_events');
+        await db.query('DROP FUNCTION refuse_sign_in_events()');
+      }
+      expect(await recorded(jan.id, 'user.signed_in')).toEqual([]);
+      expect(errors).toEqual([
+        `Lost the record user.signed_in of account ${jan.id} (P0001)`,
+        `Lost the record user.signed_in of account ${jan.id} (P0001)`,
+        `Lost the record user.session_revoked of account ${jan.id} (P0001)`,
+      ]);
+    });
+
+    const signInTook = async (who: Account): Promise<number> => {
+      const began = Date.now();
+      await signIn(who);
+      return Date.now() - began;
+    };
+
+    it('is given up after a quarter of a second behind a lock, the table’s or the account’s', async () => {
+      const kim = await person('kim');
+      const side = new Client({ connectionString: databaseUrl });
+      await side.connect();
+      const behind = async (lock: string, params: unknown[] = []): Promise<number> => {
+        await side.query('BEGIN');
+        await side.query(lock, params);
+        const took = await signInTook(kim);
+        await side.query('ROLLBACK');
+        return took;
+      };
+      try {
+        for (const took of [
+          await behind('LOCK TABLE domain_events IN SHARE MODE'),
+          await behind('SELECT pg_advisory_xact_lock($1, hashtext($2))', [ACCOUNT_EVENT_LOCK_SPACE, kim.id]),
+        ]) {
+          expect(took).toBeGreaterThanOrEqual(250);
+          expect(took).toBeLessThan(1_000);
+        }
+      } finally {
+        await side.end();
+      }
+      expect(await recorded(kim.id, 'user.signed_in')).toEqual([]);
+      const lost = `Lost the record user.signed_in of account ${kim.id} (55P03)`;
+      expect(errors).toEqual([lost, lost]);
+    });
+
+    it('is given up after a second in all when the database is slow, and leaves the transaction its own limits', async () => {
+      const lou = await person('lou');
+      await db.query(
+        `CREATE FUNCTION slow_events() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$`,
+      );
+      await db.query(
+        `CREATE TRIGGER slow_events BEFORE INSERT ON domain_events FOR EACH ROW
+         WHEN (NEW.type = 'user.signed_in') EXECUTE FUNCTION slow_events()`,
+      );
+      try {
+        const took = await signInTook(lou);
+        expect(took).toBeGreaterThanOrEqual(900);
+        expect(took).toBeLessThan(3_000);
+      } finally {
+        await db.query('DROP TRIGGER slow_events ON domain_events');
+        await db.query('DROP FUNCTION slow_events()');
+      }
+      expect(errors).toEqual([`Lost the record user.signed_in of account ${lou.id} (57014)`]);
+
+      await db.query('BEGIN');
+      await db.query(`SET LOCAL statement_timeout = '7s'`);
+      await db.query(`SET LOCAL lock_timeout = '6s'`);
+      expect(await revokeSessions(sqlOverClient(db), lou.id, 'operator')).toBe(1);
+      const limits = await db.query(
+        `SELECT current_setting('statement_timeout') AS statement, current_setting('lock_timeout') AS lock_wait`,
+      );
+      expect(limits.rows).toEqual([{ statement: '7s', lock_wait: '6s' }]);
+      await db.query('COMMIT');
+      expect(await payloads(lou.id, 'user.session_revoked')).toHaveLength(1);
+    });
+  });
+
+  describe('the trim', () => {
+    it('deletes the three sign-in types past ninety days, however many, and nothing else', async () => {
+      const lee = await person('lee');
+      const types = ['user.signed_in', 'user.session_revoked', 'user.sign_in_paused'];
+      await seed(lee.id, lee.personalOrg, 'user.signed_in', 2_300, '91 days');
+      for (const type of types) {
+        await seed(lee.id, lee.personalOrg, type, 1, '91 days');
+        await seed(lee.id, lee.personalOrg, type, 1, '89 days');
+      }
+      const kept = ['user.password_changed', 'user.email_changed', 'user.provisioned', 'org.invite_emailed'];
+      for (const type of kept) await seed(lee.id, lee.personalOrg, type, 1, '400 days');
+
+      expect(await trimSignInEvents(app.get(EntityManager))).toBe(2_303);
+      const { rows } = await db.query<{ type: string; n: number }>(
+        `SELECT type, count(*)::int AS n FROM domain_events WHERE subject_id = $1 GROUP BY type ORDER BY type`,
+        [lee.id],
+      );
+      expect(rows).toEqual([...kept, ...types].sort().map((type) => ({ type, n: 1 })));
+    });
+
+    const endedLongAgo = async (label: string): Promise<string> => {
+      const who = await person(label);
+      await db.query(
+        `INSERT INTO auth_sessions (id, user_id, method, refresh_hash, authenticated_at, expires_at)
+         VALUES (gen_random_uuid(), $1, 'password', repeat('0', 64), now() - interval '9 days', now() - interval '2 days')`,
+        [who.id],
+      );
+      return who.id;
+    };
+    const swept = (userId: string) => async (): Promise<boolean> =>
+      (await db.query(`SELECT 1 FROM auth_sessions WHERE user_id = $1`, [userId])).rowCount === 0;
+
+    it.each([
+      ['hangs', () => deferred().promise.then(() => undefined)],
+      ['fails', () => Promise.reject(new Error('the trim broke'))],
+    ])('that %s holds up nothing else the sweeper does', async (_how, trim) => {
+      const userId = await endedLongAgo('mia');
+      const query = EntityManager.prototype.query;
+      const spy = jest.spyOn(EntityManager.prototype, 'query').mockImplementation(function (
+        this: EntityManager,
+        text: string,
+        params?: Parameters<EntityManager['query']>[1],
+      ) {
+        return /DELETE FROM domain_events WHERE id IN/.test(text) ? trim() : query.call(this, text, params);
+      });
+      const sweeper = new AuthSweeper(
+        ...([
+          Reflect.get(app.get(AuthSweeper), 'dataSource'),
+          Reflect.get(app.get(AuthSweeper), 'deadline'),
+        ] as ConstructorParameters<typeof AuthSweeper>),
+      );
+      try {
+        sweeper.onApplicationBootstrap();
+        await eventually(swept(userId));
+        expect(spy.mock.calls.some(([text]) => /DELETE FROM domain_events WHERE id IN/.test(text))).toBe(
+          true,
+        );
+      } finally {
+        spy.mockRestore();
+        clearInterval(Reflect.get(sweeper, 'timer') as NodeJS.Timeout);
+        clearInterval(Reflect.get(sweeper, 'trimTimer') as NodeJS.Timeout);
+      }
+    });
+  });
+});

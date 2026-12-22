@@ -57,6 +57,7 @@ export class SecondFactorSignIn {
         em,
         token,
         attempt,
+        'totp' in factor ? 'totp' : 'backup_code',
         async (judging) => {
           const proof = await proveSecondFactor(sqlOver(judging), turn, factor, this.seal);
           if (proof === 'off') throw secondFactorExpired();

@@ -78,3 +78,13 @@ export const TWO_STEP_SETUP_TTL_MS = 30 * 60_000;
 /** Backup codes one set holds, and the random bytes of each (persisted: their format and hash). */
 export const BACKUP_CODE_COUNT = 10;
 export const BACKUP_CODE_BYTES = 10;
+
+/** How long a record of a sign-in, an ended session or a pause is kept. */
+export const SIGN_IN_EVENT_KEPT_DAYS = 90;
+
+/** The sign-ins, and the ended sessions, of one account that each get a row of their own in a UTC day; the rest of that day share one. */
+export const SIGN_IN_EVENT_ROWS_PER_DAY = 20;
+
+/** The most recording one of them may take, and may wait for any one lock, before the record is given up: the longest a queue of sign-ins on one account holds its connections for it. */
+export const SIGN_IN_EVENT_WAIT_MS = 1_000;
+export const SIGN_IN_EVENT_LOCK_WAIT_MS = 250;

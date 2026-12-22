@@ -1,11 +1,12 @@
 import { createHmac, hkdfSync } from 'node:crypto';
 
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { noticeAddressOf, ownAddressSql } from '../../accounts/own-address';
+import { ShutdownDeadline, settlesWithin } from '../../common/shutdown-deadline';
 import type { EnvConfig } from '../../config/env.config';
 import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import { rawMutate, rawQuery } from '../../database/raw-query';
@@ -14,6 +15,7 @@ import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { heldAddress, heldMailboxOf } from '../../mail/recipient';
 import { signInPausedMail } from '../../mail/templates/password';
 import { twoStepPausedMail } from '../../mail/templates/two-step';
+import { recordSignInPaused } from '../account-events';
 import { FAILURE_WINDOW_MS, FAILURES_BEFORE_PAUSE, FAILURES_KEPT_MS, SIGN_IN_PAUSE_MS } from '../limits';
 import { verifyPassword } from './password';
 
@@ -97,6 +99,8 @@ export interface SecondFactorTurn {
   readonly codesLeft: number;
   /** How long the account's second factor pauses should this code — the one that pauses it — be wrong; null for every other code. */
   readonly pausesForS: number | null;
+  /** When that pause would end; null for every other code. */
+  readonly pausedUntil: Date | null;
   /** Where to tell the account its second factor paused, should this code — the one that paused it — be wrong; null for every other code, and for an address that is not the account's own. */
   readonly pauseNotice: { to: string; pausedUntil: Date } | null;
   readonly [SECOND_FACTOR_TURN]: true;
@@ -125,12 +129,20 @@ export function sweepSignInFailures(em: EntityManager): Promise<number> {
 
 /** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at its address while that is its own; an account whose address is not its own has the passwords it gives itself counted under its id instead ({@link accountFailureKeyOf}). */
 @Injectable()
-export class SignInFailures {
+export class SignInFailures implements OnModuleDestroy {
+  private readonly recording = new Set<Promise<void>>();
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly dispatcher: MailDispatcher,
+    private readonly deadline: ShutdownDeadline,
   ) {}
+
+  /** Waits, within the stop's deadline, for every pause still being recorded. */
+  async onModuleDestroy(): Promise<void> {
+    await settlesWithin(Promise.all(this.recording), this.deadline.remainingMs());
+  }
 
   /** `password` proven the password of `holder`, the account password sign-in at `email` reaches or null for none, for {@link settle} to sign in with; null when it is not: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
   check(email: string, password: string, holder: PasswordHolder | null): Promise<ProvenPassword | null> {
@@ -183,7 +195,10 @@ export class SignInFailures {
     const right = await verifyPassword(password, hash ?? DUMMY_HASH);
     if (!holder || hash === null) return null;
     if (right) return { userId: holder.id, hashedPassword: hash, typedAt, [PROVEN_PASSWORD]: true };
-    if (turn.pausedUntil) await this.mailPaused(holder.id, turn.pausedUntil);
+    if (turn.pausedUntil) {
+      this.recordPaused(holder.id, 'password', turn.pausedUntil);
+      await this.mailPaused(holder.id, turn.pausedUntil);
+    }
     return null;
   }
 
@@ -197,6 +212,7 @@ export class SignInFailures {
         key,
         codesLeft: Math.max(0, FAILURES_BEFORE_PAUSE - turn.failures),
         pausesForS: turn.pausedUntil && seconds(SIGN_IN_PAUSE_MS),
+        pausedUntil: turn.pausedUntil,
         pauseNotice: turn.pausedUntil && (await this.noticeOf(userId, turn.pausedUntil)),
         [SECOND_FACTOR_TURN]: true,
       };
@@ -209,8 +225,9 @@ export class SignInFailures {
     return { pausedForS: Math.max(1, paused?.for_s ?? 1) };
   }
 
-  /** Email the account of `turn` that its second factor is paused, when the wrong code `turn` counted is the one that paused it; once a pause. */
+  /** Record that the second factor of `turn`'s account is paused, and email it, when the wrong code `turn` counted is the one that paused it; once a pause. */
   secondFactorWrong(turn: SecondFactorTurn): void {
+    if (turn.pausedUntil) this.recordPaused(turn.userId, 'second_factor', turn.pausedUntil);
     const notice = turn.pauseNotice;
     if (!notice) return;
     const { frontendUrl } = this.config.get('env', { infer: true });
@@ -223,6 +240,14 @@ export class SignInFailures {
       },
       () => Promise.resolve(twoStepPausedMail({ pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl })),
     );
+  }
+
+  // Off the request: a wrong code's own transaction may hold the account's row, and an answer takes no longer for an address with an account.
+  private recordPaused(userId: string, factor: 'password' | 'second_factor', until: Date): void {
+    const recorded: Promise<void> = recordSignInPaused(this.dataSource, userId, factor, until).finally(() => {
+      this.recording.delete(recorded);
+    });
+    this.recording.add(recorded);
   }
 
   private async mailPaused(userId: string, pausedUntil: Date): Promise<void> {
