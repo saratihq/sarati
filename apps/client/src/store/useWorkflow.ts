@@ -1145,6 +1145,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       isLoading: false,
     });
     get().resumeDraftIr(merged);
+    // The merge is the undo floor: a document from before it lacks what it brought in, and would save over that.
+    set({ history: emptyHistory() });
+    primeHistoryBaseline(merged);
     if (conflicts.length > 0) {
       toast.warning(
         "Merged onto the latest version",
