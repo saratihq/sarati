@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { keepAttempt } from "@/lib/keptAttempts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { signOut } from "@/lib/signOut";
@@ -24,7 +25,12 @@ beforeEach(() => {
 afterEach(() => {
   clearLocalSession();
   sessionStorage.clear();
+  localStorage.clear();
 });
+
+const keepDraft = () =>
+  saveDraft("u1", draftKeyOf("u1", "wf_1", "a"), { ir: { nodes: [] }, name: "Orders", savedAt: "2026-12-22T09:00:00.000Z" });
+const drafts = () => loadDrafts("u1", "wf_1").length;
 
 describe("signOut", () => {
   it("revokes the key an attempt this tab holds made before the session ends", async () => {
@@ -36,5 +42,31 @@ describe("signOut", () => {
   it("rejects, as the service's sign-out does, when the session didn't end", async () => {
     vi.mocked(api.signOut).mockRejectedValue(new Error("Sarati didn't confirm it, so this device is still signed in."));
     await expect(signOut()).rejects.toThrow("still signed in");
+  });
+
+  it("deletes the drafts of whoever is signed in, once the session has ended and its token is forgotten", async () => {
+    writeLocalSession(`h.${btoa(JSON.stringify({ sub: "u1" })).replace(/=+$/, "")}.s`, new Date(Date.now() + 3_600_000).toISOString());
+    keepDraft();
+    let during = 0;
+    vi.mocked(api.signOut).mockImplementation(async () => {
+      clearLocalSession();
+      during = drafts();
+    });
+    await signOut();
+    expect([during, drafts()]).toEqual([1, 0]);
+  });
+
+  it("deletes the drafts of the person it asked, when another tab ended their session meanwhile", async () => {
+    clearLocalSession();
+    keepDraft();
+    await signOut("u1");
+    expect(drafts()).toBe(0);
+  });
+
+  it("keeps every draft when the session didn't end", async () => {
+    keepDraft();
+    vi.mocked(api.signOut).mockRejectedValue(new Error("Can't reach the Sarati server."));
+    await expect(signOut("u1")).rejects.toThrow("Can't reach");
+    expect(drafts()).toBe(1);
   });
 });

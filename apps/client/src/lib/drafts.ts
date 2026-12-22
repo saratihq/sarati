@@ -3,6 +3,8 @@
 // localStorage-backed, so deliberately single-device.
 
 import type { WorkflowVersionSummary } from "@/api/client";
+import { irContentKey } from "@/lib/irCompare";
+import { localSessionUserId } from "@/lib/localSession";
 
 /** What unsaved edits were made on: the version a save of them is checked against, and the document they changed. */
 export interface DraftBase {
@@ -46,6 +48,18 @@ function storage(userId: string | null | undefined): Storage | null {
   } catch {
     // Storage disabled (private mode / blocked cookies) — drafts just no-op.
     return null;
+  }
+}
+
+const signedOutKey = (userId: string) => `orchestr:drafts-deleted:${userId}`;
+
+/** Whether this account signed out here on purpose, deleting its drafts, since `seenSignedIn`, and hasn't come back. */
+export function draftsDeletedSince(userId: string, seenSignedIn: number): boolean {
+  if (localSessionUserId() === userId) return false;
+  try {
+    return Number(storage(userId)?.getItem(signedOutKey(userId)) ?? 0) >= seenSignedIn;
+  } catch {
+    return false;
   }
 }
 
@@ -101,6 +115,37 @@ export function dropDraftsOf(userId: string | null | undefined, workflowId: stri
   if (!store) return;
   const isOfIt = (slot: string) => slot === workflowId || slot.startsWith(`${workflowId}@`) || slot.startsWith(`${workflowId}#`);
   for (const key of draftKeys(store, userId!, isOfIt)) dropDraft(userId, key);
+}
+
+/** The workflows this account has unsaved edits to in this browser, newest first, each once; "" for one without a name. */
+export function unsavedWorkflows(userId: string | null | undefined): string[] {
+  const store = storage(userId);
+  if (!store) return [];
+  const names = new Map<string, string>();
+  const drafts = draftKeys(store, userId!, () => true)
+    .map((key) => parseDraft(key, store.getItem(key)))
+    .filter((draft) => draft !== null)
+    .filter((draft) => !draft.base || irContentKey(draft.ir) !== irContentKey(draft.base.ir))
+    .sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+  for (const draft of drafts) {
+    const slot = slotIn(draft.key.slice(accountPrefix(userId!).length));
+    // Two drafts of new workflows are two workflows; two of a saved one, on its branches or versions, are one.
+    const workflow = slot === "scratch" ? draft.key : slot.replace(/[@#].*$/, "");
+    if (!names.has(workflow)) names.set(workflow, draft.name.trim());
+  }
+  return [...names.values()];
+}
+
+/** Forgets every draft this account keeps in this browser, for good: no other open tab writes its own back. */
+export function dropEveryDraft(userId: string | null | undefined): void {
+  const store = storage(userId);
+  if (!store) return;
+  for (const key of draftKeys(store, userId!, () => true)) dropDraft(userId, key);
+  try {
+    store.setItem(signedOutKey(userId!), String(Date.now()));
+  } catch {
+    /* ignore */
+  }
 }
 
 /** The draft with what it was edited from. One without it is from an earlier release, which opened the highest version number: so, the highest there was when it was kept. */

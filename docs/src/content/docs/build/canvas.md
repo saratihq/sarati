@@ -86,5 +86,9 @@ branch or that version again.
 A draft is not a version, and no other browser or device sees it. If someone saved a newer version
 since, saving the draft asks before it merges the two.
 
-Signing out leaves your drafts in this browser. No other account is offered them, but somebody who
-uses the same browser and knows where to look can read them.
+Signing out deletes your drafts from this browser. If you have any, Sarati names the workflows and
+asks first. Deleting your account deletes them too.
+
+When your session ends by itself, or is signed out from another device, the drafts stay. No other
+account is offered them, but somebody who uses the same browser and knows where to look can read
+them.

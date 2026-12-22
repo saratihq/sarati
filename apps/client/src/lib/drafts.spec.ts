@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { WorkflowVersionSummary } from "@/api/client";
-import { draftKeyOf, dropDraft, dropDraftsOf, loadDrafts, saveDraft, withBase } from "@/lib/drafts";
+import { draftKeyOf, dropDraft, dropDraftsOf, dropEveryDraft, loadDrafts, saveDraft, unsavedWorkflows, withBase } from "@/lib/drafts";
 import type { WorkflowDraft } from "@/lib/drafts";
 
 const draft = (name = "My flow"): WorkflowDraft => ({
@@ -72,6 +72,49 @@ describe("dropDraftsOf", () => {
       "orchestr:draft:user_2:~a:wf_1",
       "theme",
     ]);
+  });
+});
+
+describe("unsavedWorkflows and dropEveryDraft", () => {
+  const at = (minute: number, d: WorkflowDraft): WorkflowDraft => ({ ...d, savedAt: `2026-03-10T12:0${minute}:00.000Z` });
+
+  it("names each workflow with unsaved edits once, newest first, whatever branch, version or tab they are on", () => {
+    keep("user_1", "wf_1", "a", at(1, draft("Orders")));
+    keep("user_1", "wf_1@lane", "b", at(2, draft("Orders")));
+    keep("user_1", "wf_1#v2", "c", at(3, draft("Orders")));
+    keep("user_1", "wf_2", "a", at(4, draft("Leads")));
+    keep("user_2", "wf_3", "a", at(5, draft("Somebody else's")));
+    expect(unsavedWorkflows("user_1")).toEqual(["Leads", "Orders"]);
+  });
+
+  it("counts every new workflow as its own, named or not", () => {
+    keep("user_1", null, "a", at(1, draft("Weekly report")));
+    keep("user_1", null, "b", at(2, draft("  ")));
+    keep("user_1", null, "c", at(3, draft("")));
+    expect(unsavedWorkflows("user_1")).toEqual(["", "", "Weekly report"]);
+  });
+
+  it("leaves out a draft that changes nothing on the version it was made on", () => {
+    const base = { versionId: "v-1", ir: draft().ir };
+    keep("user_1", "wf_1", "a", { ...draft("Unchanged"), base });
+    keep("user_1", "wf_2", "a", { ...draft("Changed"), ir: { nodes: [], edges: [] }, base });
+    expect(unsavedWorkflows("user_1")).toEqual(["Changed"]);
+  });
+
+  it("forgets every draft this account keeps here, and nothing of another account", () => {
+    for (const id of ["wf_1", "wf_1@lane", "wf_2#v2", null]) keep("user_1", id, "a");
+    keep("user_2", "wf_1", "a");
+    window.localStorage.setItem("theme", "dark");
+    dropEveryDraft("user_1");
+    expect([unsavedWorkflows("user_1"), unsavedWorkflows("user_2")]).toEqual([[], ["My flow"]]);
+    expect(window.localStorage.getItem("theme")).toBe("dark");
+  });
+
+  it.each([null, undefined, ""])("has nothing to name or forget for the signed-out id %s", (userId) => {
+    keep("user_1", "wf_1", "a");
+    expect(unsavedWorkflows(userId)).toEqual([]);
+    dropEveryDraft(userId);
+    expect(unsavedWorkflows("user_1")).toEqual(["My flow"]);
   });
 });
 

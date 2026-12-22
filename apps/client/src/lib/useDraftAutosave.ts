@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useRef } from "react";
-import { draftKeyOf, dropDraft, loadDrafts, saveDraft, type DraftBase, type StoredDraft } from "@/lib/drafts";
+import { draftKeyOf, draftsDeletedSince, dropDraft, loadDrafts, saveDraft, type DraftBase, type StoredDraft } from "@/lib/drafts";
 import { irContentKey } from "@/lib/irCompare";
+import { localSessionUserId } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
 
 interface AutosaveParams {
@@ -58,12 +59,15 @@ function ownDraft(userId: string | null | undefined, workflowId: string | null) 
   const stored = () => loadDrafts(userId, workflowId).find((d) => d.key === key);
   let latest: AutosaveParams | null = null;
   let refused = false;
+  let seenSignedIn = Date.now();
   const own: OwnDraft & { update: (params: AutosaveParams) => void } = {
     update: (params) => {
       latest = params;
     },
     flush: () => {
       if (!key || !latest?.enabled || !latest.ir) return false;
+      if (draftsDeletedSince(userId!, seenSignedIn)) return false;
+      if (localSessionUserId() === userId) seenSignedIn = Date.now();
       const { ir, name, template, base } = latest;
       refused = !saveDraft(userId, key, {
         ir,

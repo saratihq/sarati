@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { renderInApp } from "@/components/AppProviders.testing";
 import DeleteAccountSettings from "@/components/DeleteAccountSettings";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { holdEnter } from "@/lib/heldEnter.testing";
 import { keepInView } from "@/lib/keepInView";
 import * as flow from "@/lib/providerFlow";
@@ -114,6 +115,26 @@ describe("DeleteAccountSettings", () => {
     await waitFor(() => expect(navigatedTo).toEqual(["/account-deleted"]));
     expect(deleteAccount).toHaveBeenCalledWith("me@example.com");
     expect(forgetDeletedSession).toHaveBeenCalled();
+  });
+
+  it.each([
+    ["deleted, this account's drafts go from this browser and another account's stay", true, [0, 1]],
+    ["not deleted, every draft stays", false, [1, 1]],
+  ])("once the account is %s", async (_, deleted, left) => {
+    writeLocalSession(`h.${btoa(JSON.stringify({ sub: "u1" })).replace(/=+$/, "")}.s`, new Date(Date.now() + 86_400_000).toISOString());
+    for (const id of ["u1", "u2"]) saveDraft(id, draftKeyOf(id, "wf_1", "a"), { ir: { nodes: [] }, name: "Orders", savedAt: "2026-12-22T09:00:00.000Z" });
+    forgetDeletedSession.mockImplementationOnce(clearLocalSession);
+    if (!deleted) deleteAccount.mockRejectedValueOnce(new Error("Service unavailable"));
+    previewAccountDeletion.mockResolvedValue(preview());
+    const user = userEvent.setup();
+    render(<DeleteAccountSettings />);
+    await user.click(screen.getByRole("button", { name: "Delete account" }));
+    await user.type(await screen.findByPlaceholderText("me@example.com"), "me@example.com{Enter}");
+
+    if (deleted) await waitFor(() => expect(navigatedTo).toEqual(["/account-deleted"]));
+    else expect(await screen.findByText("Service unavailable")).toBeInTheDocument();
+    expect(["u1", "u2"].map((id) => loadDrafts(id, "wf_1").length)).toEqual(left);
+    localStorage.clear();
   });
 
   it("names every blocker and offers no way to confirm", async () => {

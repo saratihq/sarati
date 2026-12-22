@@ -10,11 +10,11 @@ import { ROW_PADDING, SettingsList, SettingsSection, SettingsSkeleton } from "@/
 import { describeDevice, isMobileDevice } from "@/lib/device";
 import { formatDate, timeAgo } from "@/lib/format";
 import { SETTINGS_PAGE } from "@/lib/settingsRoutes";
-import { signOut } from "@/lib/signOut";
 import { issuerTitle } from "@/lib/signInProviders";
 import { useSessionsChanged } from "@/lib/sessionsChanged";
 import { toast } from "@/lib/toast";
 import { ReverifyDialog } from "./ReverifyDialog";
+import { useSignOut } from "./SignOutQuestion";
 
 const SUBTLE = { color: "var(--orchestr-ink-subtle)" } as const;
 
@@ -99,6 +99,8 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
   const [busy, setBusy] = useState<string | null>(null);
   const [waiting, setWaiting] = useState<Ending | null>(null);
 
+  const { signOutHere, signingOut, question } = useSignOut();
+
   const load = useCallback(async () => {
     try {
       setSessions(await api.listSessions());
@@ -137,16 +139,6 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
     }
   };
 
-  const signOutHere = async (here: api.DeviceSession) => {
-    setBusy(here.id);
-    try {
-      await signOut();
-    } catch (e) {
-      toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);
-      setBusy(null);
-    }
-  };
-
   if (hidden) return null;
 
   return (
@@ -157,13 +149,14 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
         ) : (
           <SessionRows
             sessions={sessions}
-            busy={busy}
-            onSignOut={(s) => void (s.current ? signOutHere(s) : end({ kind: "one", session: s }))}
+            busy={signingOut ? (sessions.find((s) => s.current)?.id ?? null) : busy}
+            onSignOut={(s) => void (s.current ? signOutHere() : end({ kind: "one", session: s }))}
             onSignOutOthers={() => void end({ kind: "others" })}
           />
         )}
       </RetryRegion>
 
+      {question}
       <ReverifyDialog
         open={waiting !== null}
         why={

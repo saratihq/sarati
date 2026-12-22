@@ -1,9 +1,11 @@
 import { Fragment, StrictMode } from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import Layout from "@/components/Layout";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 
@@ -13,6 +15,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listOrgs: vi.fn(),
   listWaitingRuns: vi.fn(),
   listCallableWorkflows: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 const PERSONAL: api.OrgSummary = { id: "p1", name: "Me", is_personal: true, role: "owner" };
@@ -97,7 +100,7 @@ describe("Layout: the account menu", () => {
 
     expect(trigger).toHaveAttribute("aria-haspopup", "menu");
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Create organization", "Settings", "Log out"]);
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Create organization", "Settings", "Sign out"]);
     expect(within(menu).getByRole("menuitemradio", { name: /Personal/ })).toHaveAttribute("aria-checked", "true");
   });
 
@@ -110,9 +113,39 @@ describe("Layout: the account menu", () => {
     await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(screen.getByRole("menuitem", { name: "Settings" })).toHaveFocus();
     await user.keyboard("{End}");
-    expect(screen.getByRole("menuitem", { name: "Log out" })).toHaveFocus();
+    expect(screen.getByRole("menuitem", { name: "Sign out" })).toHaveFocus();
     await user.keyboard("{Home}");
     expect(personal).toHaveFocus();
+  });
+
+  it("signs out at once without unsaved edits; with them it asks first, by keyboard alone, and a no hands focus back", async () => {
+    writeLocalSession(`h.${btoa(JSON.stringify({ sub: "u1" })).replace(/=+$/, "")}.s`, new Date(Date.now() + 86_400_000).toISOString());
+    saveDraft("u1", draftKeyOf("u1", "wf_1", "a"), { ir: { nodes: [] }, name: "Orders", savedAt: "2026-12-22T09:00:00.000Z" });
+    const user = userEvent.setup();
+    const { trigger } = await openByKeyboard(user);
+    await user.keyboard("{End}{Enter}");
+    expect(await screen.findByRole("dialog", { name: "Sign out?" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(trigger).toHaveFocus();
+    expect([vi.mocked(api.signOut).mock.calls.length, loadDrafts("u1", "wf_1").length]).toEqual([0, 1]);
+
+    localStorage.clear();
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu", { name: "User menu" });
+    await user.keyboard("{End}{Enter}");
+    await waitFor(() => expect(api.signOut).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    clearLocalSession();
+  });
+
+  it("hands focus back to the User menu when signing out at once fails", async () => {
+    vi.mocked(api.signOut).mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    const user = userEvent.setup();
+    const { trigger } = await openByKeyboard(user);
+    await user.keyboard("{End}{Enter}");
+    await waitFor(() => expect(api.signOut).toHaveBeenCalledTimes(1));
+    expect(trigger).toHaveFocus();
   });
 
   const withOrganizations = () => {
