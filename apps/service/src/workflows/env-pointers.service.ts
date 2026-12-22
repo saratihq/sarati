@@ -5,7 +5,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { principalScopes, type Principal } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
-import { compileProblem } from '../compose/author-validation';
+import { runProblem } from '../compose/author-validation';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
@@ -358,13 +358,13 @@ export class EnvPointersService {
     return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, 'pessimistic_read');
   }
 
-  /** Refuse a promote, publish or restore of a version that doesn't compile, or whose steps or app triggers the environment's slots can't serve, by the run-as slot rule; creating a workflow asks neither here. */
+  /** Refuse a promote, publish or restore of a version that doesn't compile or is too large to run, or whose steps or app triggers the environment's slots can't serve, by the run-as slot rule; creating a workflow asks neither here. */
   async assertEnvCanRun(
     em: EntityManager,
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
   ): Promise<void> {
-    const problem = compileProblem(version.workflowIr ?? version.workflowJson, version.workflowId);
+    const problem = runProblem(version.workflowIr ?? version.workflowJson, version.workflowId);
     if (problem) {
       const { message, ...details } = problem;
       throw new DomainError(`Version ${version.versionNumber} can't run: ${message}`, 422, details);

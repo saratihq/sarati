@@ -10,6 +10,7 @@ import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagPlan } from '../runtime/dag-plan';
 import { planRefusal } from '../runtime/plan-size';
+import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { NATIVE_TRIGGER_TYPES, type UnreadListing } from '../triggers/trigger-catalog.service';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
@@ -313,9 +314,16 @@ function checkEdges(
   }
 }
 
-/** Why this document doesn't compile, naming the step at fault where one is; null when it does. */
-export function compileProblem(ir: Record<string, unknown>, workflowId?: string): ValidationError | null {
-  return compiled(ir, workflowId).problem;
+/** Why no run of this document can start: it doesn't compile, naming the step at fault where one is, or it is too large; null when one can. A call starts one of any size, so size is not asked of a document others may call. */
+export function runProblem(ir: Record<string, unknown>, workflowId?: string): ValidationError | null {
+  const { plan, problem } = compiled(ir, workflowId);
+  if (problem) return problem;
+  return contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+}
+
+function planSizeProblem(plan: DagPlan): ValidationError | null {
+  const refusal = planRefusal(plan);
+  return refusal && { code: String(refusal.details?.code), message: refusal.message };
 }
 
 function compiled(
@@ -443,9 +451,8 @@ export function validateForSave(
     return { valid: false, errors: [tooLarge], warnings: [], ref_warnings: [], unconfigured_connections: [] };
   }
   const { report, plan } = gate(ir, facts, workflowId);
-  const refusal = plan && planRefusal(plan);
-  if (!refusal) return report;
-  const error = { code: String(refusal.details?.code), message: refusal.message };
+  const error = plan && planSizeProblem(plan);
+  if (!error) return report;
   return { ...report, valid: false, errors: [...report.errors, error] };
 }
 

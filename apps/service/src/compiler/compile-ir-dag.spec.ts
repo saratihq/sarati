@@ -163,6 +163,8 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     const trigger = { ...act('t'), node_type: 'orchestr:trigger' };
     const FORWARD = ' A run only moves forward — to repeat steps, put them in the body of a Loop.';
     const RETRY = ' To try a step again, set its Retry on failure instead.';
+    const LOOPS_BY_ITSELF =
+      'Loop "loop" repeats its body by itself — leave the last step of the body unconnected.';
     const nextItem = (step: string) =>
       ` To go on to the next item when "${step}" fails, remove its error output and set it to Continue.`;
     const refusals: Array<[string, IRNode[], IREdge[], string, string]> = [
@@ -185,6 +187,27 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
         [trigger, { ...loopNode('loop'), name: 'Each order' }, act('a')],
         [edge('t', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
         'These steps form a cycle: "Each order" → "a" → "Each order". Loop "Each order" repeats its body by itself — leave the last step of the body unconnected.',
+        'loop',
+      ],
+      [
+        'a loop body wired back to a step before the loop, which comes first',
+        [trigger, act('pre'), loopNode('loop'), act('a')],
+        [edge('t', 'pre'), edge('pre', 'loop'), edge('loop', 'a'), edge('a', 'pre')],
+        `These steps form a cycle: "pre" → "loop" → "a" → "pre". ${LOOPS_BY_ITSELF}`,
+        'pre',
+      ],
+      [
+        'a loop that comes first in the body of another, its own body wired back to it',
+        [trigger, loopNode('outer'), loopNode('loop'), act('a')],
+        [edge('t', 'outer'), edge('outer', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
+        `These steps form a cycle: "loop" → "a" → "loop". ${LOOPS_BY_ITSELF}`,
+        'loop',
+      ],
+      [
+        'a loop that comes first after an error output, its body wired back to it',
+        [trigger, act('pre'), loopNode('loop'), act('a')],
+        [edge('t', 'pre'), errEdge('pre', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
+        `These steps form a cycle: "loop" → "a" → "loop". ${LOOPS_BY_ITSELF}`,
         'loop',
       ],
       [

@@ -150,9 +150,9 @@ saved. Saving it again asks for it to be within the maximum.
 When several steps share an error path, a run holds a copy of that path for each of them. Counted that
 way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share an error path of 10
 come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
-share a long error path, or split the workflow. One saved before still opens and publishes, and
-still runs when another workflow calls it. Started on its own, each run of it fails with that reason
-until it is saved smaller.
+share a long error path, or split the workflow. One saved before still opens. Each
+run of it fails with that reason, and publishing or promoting it is refused, until it is saved smaller.
+One that others call as a step still goes live, and still runs there.
 
 ## Run history and step output
 
