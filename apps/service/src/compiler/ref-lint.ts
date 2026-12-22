@@ -1,5 +1,5 @@
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
-import { findReferences } from '../runtime/reference-scan';
+import { referencesIn } from '../runtime/reference-scan';
 import { isTriggerNode } from './compile-ir';
 
 /**
@@ -57,20 +57,6 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   return bindings;
 }
 
-function collectRefs(value: unknown, sink: (ref: string) => void): void {
-  if (typeof value === 'string') {
-    for (const { content } of findReferences(value)) sink(content.trim());
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const v of value) collectRefs(v, sink);
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const v of Object.values(value)) collectRefs(v, sink);
-  }
-}
-
 /** Lint one IR document's data refs into human sentences; the commit still succeeds. A node `accountRefsWarnedElsewhere` matches gets no `{{$account…}}` warning here. */
 export function lintDataRefs(
   irDoc: Record<string, unknown>,
@@ -87,14 +73,16 @@ export function lintDataRefs(
     // Trigger parameters configure the trigger; they are never resolved against the run scope.
     if (isTriggerNode(node)) continue;
 
-    collectRefs(node.parameters, (ref) => {
-      const root = ref.split('.')[0]?.trim() ?? '';
-      if (!root || root.startsWith('$') || root === 'trigger') return;
-      if (!REF_ROOT.test(root)) return;
-      if (loopBindings.has(root)) return; // a loop body alias (item/…Index/loopRound/loopPrev)
+    const { filled, instructions } = fieldsOf(node);
+    for (const { content } of referencesIn(filled)) {
+      const ref = content.trim();
+      const root = rootOf(ref);
+      if (!root || root.startsWith('$') || root === 'trigger') continue;
+      if (!REF_ROOT.test(root)) continue;
+      if (loopBindings.has(root)) continue; // a loop body alias (item/…Index/loopRound/loopPrev)
 
       const dedupeKey = `${node.id}\0${root}`;
-      if (seen.has(dedupeKey)) return;
+      if (seen.has(dedupeKey)) continue;
 
       const target = byId.get(root);
       let warning: string | null = null;
@@ -111,9 +99,33 @@ export function lintDataRefs(
         seen.add(dedupeKey);
         warnings.push(warning);
       }
-    });
+    }
+
+    const isKnown = (root: string): boolean =>
+      root === 'trigger' || loopBindings.has(root) || (byId.has(root) && root !== node.id);
+    warnings.push(...lintInstructions(node.name, instructions, isKnown));
   }
   return warnings;
+}
+
+// Braces around no known name are the author's own text, such as a template the instructions talk about.
+function lintInstructions(name: string, instructions: unknown, isKnown: (root: string) => boolean): string[] {
+  for (const { content } of referencesIn(instructions)) {
+    if (!isKnown(rootOf(content))) continue;
+    return [
+      `"${name}" has {{${content.trim()}}} in its system prompt, where references are not filled in — put it in "Task / user message" instead`,
+    ];
+  }
+  return [];
+}
+
+const rootOf = (ref: string): string => ref.split('.')[0]?.trim() ?? '';
+
+/** A step's fields apart from an AI step's instructions, which go to its model exactly as they are written. */
+function fieldsOf(node: LintNode): { filled: unknown; instructions?: unknown } {
+  if (node.node_type !== 'orchestr:agent') return { filled: node.parameters };
+  const { system_prompt: instructions, ...filled } = node.parameters;
+  return { filled, instructions };
 }
 
 /** `{{$account…}}` is filled only on an app step, and only with a field an account has; which account is its run's to decide. */
@@ -122,7 +134,11 @@ function lintAccountRefs(node: LintNode): string[] {
   if (fields.length === 0) return [];
   if (isTriggerNode(node) || node.node_type.startsWith('orchestr:')) {
     const ref = accountRefText(fields[0] ?? '');
-    return [`"${node.name}" uses ${ref}, but only an app step that runs as a connected account can`];
+    const instead =
+      node.node_type === 'orchestr:call_workflow' ? ' — use it in the app step of the workflow it calls' : '';
+    return [
+      `"${node.name}" uses ${ref}, but only an app step that runs as a connected account can${instead}`,
+    ];
   }
   return fields
     .filter((field) => !isAccountRefField(field))

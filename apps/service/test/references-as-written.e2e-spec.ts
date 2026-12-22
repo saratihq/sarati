@@ -113,6 +113,11 @@ describe('references are filled as the workflow writes them (e2e)', () => {
       const text = body.join('\r\n\r\n').trim();
       return /transfer-encoding: base64/i.test(head) ? Buffer.from(text, 'base64').toString('utf8') : text;
     });
+  const warningsOf = (run: Record<string, unknown>, nodeId: string): string[] =>
+    (run.steps as Array<{ node_id: string; warnings: string[] | null }>)
+      .filter((step) => step.node_id === nodeId)
+      .flatMap((step) => step.warnings ?? []);
+
   beforeAll(async () => {
     process.env.DATABASE_URL = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: process.env.DATABASE_URL });
@@ -276,10 +281,13 @@ describe('references are filled as the workflow writes them (e2e)', () => {
       ),
     );
     toolInput = { body: `${MESSAGE} {{trigger.chatInput}}` };
-    await chat(workflow, 'hello');
+    const { run_id } = await chat(workflow, 'hello');
 
     expect(sent[0]?.raw).toContain('To: owner@e2e.local');
     expect(sent[0]?.raw).toContain('Subject: With a note');
     expect(mailed()).toEqual([`${MESSAGE} {{trigger.chatInput}}`]);
+    expect(warningsOf(await finished(run_id), 'assistant')).toEqual([
+      'The AI wrote {{note}} for a tool, and it was sent as text. If you meant it to be filled in, put it in "Task / user message".',
+    ]);
   });
 });

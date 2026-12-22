@@ -328,6 +328,20 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.37
+
+#### Only a reference written in the workflow is filled in
+
+[Text that comes in with a run](/build/data/#insert-a-reference) — a form, a chat message, an app's
+answer — now reaches every step exactly as it came. References in your steps' own fields are filled in
+as before, beside such text too.
+
+- **A reference an AI Agent's model writes for a tool is sent as text.** The step then shows a warning
+  naming it; put it in **Task / user message** if you meant it to be filled in.
+- **`{{$account.email}}` in a Call workflow step's input is passed on as text.** Use it in the app step
+  of the workflow it calls instead. Saving such a workflow warns you.
+- **Saving warns about a reference in an AI Agent's system prompt,** which was never filled in there.
+
 ### v0.2.36
 
 There is no migration and no new setting, and v0.2.35's data works as it is. Steps, runs and workflows

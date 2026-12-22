@@ -7,7 +7,7 @@ import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
 import { DeterminismError } from '../providers/durable-step';
-import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
+import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
 
 /**
@@ -928,6 +928,86 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
     expect(calls[0]).toEqual({
       actionId: 'slack.send_message',
       props: { channel: '#ops', text: undefined, thread: 'a' },
+    });
+  });
+
+  describe('what the model writes for a tool', () => {
+    const said = async (...inputs: unknown[]) => {
+      const calls: ActionCall[] = [];
+      const doc = chatAgentIr();
+      const rounds = inputs.map((input, i) =>
+        modelTurn({ toolCalls: [{ id: `t${i}`, name: 'slack_send_message', input }] }),
+      );
+      const { interpreter, plan } = runWith(
+        doc,
+        [...rounds, modelTurn({ text: 'done' })],
+        recordingProvider(calls, () => ({ ok: true })),
+      );
+      const result = await interpreter.run(plan, {
+        externalUserId: 'u',
+        initialScope: { trigger: { chatInput: 'go' } },
+      });
+      return {
+        warnings: warningsOn(result, 'agent'),
+        sent: calls.slice(0, inputs.length).map((call) => call.props),
+      };
+    };
+
+    it('is sent as written, and a reference in it is named once a step', async () => {
+      const { warnings, sent } = await said(
+        { text: 'Re {{ trigger.chatInput }}', to: ['{{trigger.a}}'] },
+        { text: '{{trigger.b}}' },
+      );
+      expect(sent).toEqual([
+        { channel: '#ops', text: 'Re {{ trigger.chatInput }}', to: ['{{trigger.a}}'] },
+        { channel: '#ops', text: '{{trigger.b}}' },
+      ]);
+      expect(warnings).toEqual([
+        'The AI wrote {{trigger.chatInput}} for a tool, and it was sent as text. If you meant it to be filled in, put it in "Task / user message".',
+      ]);
+    });
+
+    it("takes the place of the tool's own field, which is then not filled at all", async () => {
+      const calls: RunActionInput[] = [];
+      const doc = chatAgentIr();
+      doc.nodes.find((n) => n.id === 'search')!.parameters = {
+        channel: '{{trigger.missing}}',
+        text: '{{$account.email}}',
+      };
+      const provider = recordingProvider([], () => ({ ok: true }));
+      const { interpreter, plan } = runWith(
+        doc,
+        [
+          modelTurn({
+            toolCalls: [{ id: 't', name: 'slack_send_message', input: { channel: '#a', text: 'b' } }],
+          }),
+          modelTurn({ text: 'done' }),
+        ],
+        {
+          ...provider,
+          runAction: (input) => {
+            calls.push(input);
+            return provider.runAction(input);
+          },
+        },
+      );
+      const result = await interpreter.run(plan, {
+        externalUserId: 'u',
+        initialScope: { trigger: { chatInput: 'go' } },
+      });
+      expect(calls[0]).toMatchObject({ props: { channel: '#a', text: 'b' } });
+      expect(calls[0]?.accountRefs).toBeUndefined();
+      expect(warningsOn(result, 'agent')).toEqual([]);
+    });
+
+    it('may hold any other braces without a word', async () => {
+      const { warnings } = await said({ text: '{{first_name}} {{$account.email}} {{toString}} {{}}' });
+      expect(warnings).toEqual([]);
+    });
+
+    it('is named short enough to leave room for where it belongs', async () => {
+      const { warnings } = await said({ text: `{{trigger.${'x'.repeat(500)}}}` });
+      expect(warnings).toEqual([expect.stringMatching(/^The AI wrote .*… *}} .*"Task \/ user message"\.$/)]);
     });
   });
 

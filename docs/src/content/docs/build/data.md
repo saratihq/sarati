@@ -24,6 +24,13 @@ The trigger is `trigger`:
 A step's id is shown under its name in the inspector — for example `fetch_top_stories`. It is the
 step's identity and does not change when you rename the step.
 
+Only a reference written in the workflow is filled in. Text that comes in with a run — a form, a chat
+message, an app's answer — is used exactly as it came, braces included, and so is what an AI Agent's
+model writes for its tools.
+
+In an **AI Agent** step, references go in **Task / user message**; its system prompt is sent as it is
+written.
+
 ## Your own account
 
 A step that signs in to an app can refer to the account it signs in as: the **Me** group in the
@@ -42,7 +49,7 @@ to production's account, not yours. When Sarati can't tell which account that is
 before it calls the app instead of sending to an empty address. A step that signs in to nothing —
 joining text, say — has no account to refer to, so `{{$account…}}` there stops it too, whatever
 account it holds, and saving it warns you. A step with no account picked gets no warning: its run
-decides the account.
+decides the account. In a **Call workflow** step, use it in the app step of the workflow it calls.
 
 Sarati knows the account for Gmail, and for Google Sheets, Google Drive and GitHub when they are
 connected with one-click sign-in. Slack names the workspace, not the person, so a Slack step has no

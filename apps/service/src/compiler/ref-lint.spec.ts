@@ -205,5 +205,49 @@ describe('lintDataRefs', () => {
         '"Agent" uses {{$account.email}}, but only an app step that runs as a connected account can',
       ]);
     });
+
+    it('says where it belongs when a step hands it to another workflow', () => {
+      const ir = doc([
+        node('call', 'Call', 'orchestr:call_workflow', { input: { to: '{{$account.email}}' } }),
+      ]);
+      expect(lintDataRefs(ir)).toEqual([
+        '"Call" uses {{$account.email}}, but only an app step that runs as a connected account can — use it in the app step of the workflow it calls',
+      ]);
+    });
+  });
+
+  describe("an AI step's system prompt", () => {
+    const agent = (system_prompt: string, extra: Record<string, unknown> = {}) =>
+      node('agent', 'Agent', 'orchestr:agent', { system_prompt, input: '{{trigger.text}}', ...extra });
+    const notFilled = (ref: string) =>
+      `"Agent" has {{${ref}}} in its system prompt, where references are not filled in — put it in "Task / user message" instead`;
+
+    it.each([
+      ['the trigger', '{{trigger.body.name}}', 'trigger.body.name'],
+      ['a step', 'Greet {{ fetch.name }}', 'fetch.name'],
+      ['the item of a loop', '{{item.name}}', 'item.name'],
+    ])('is not filled, so a reference to %s is named', (_what, prompt, ref) => {
+      const ir = doc([
+        node('fetch', 'Fetch', 'http.send_request', {}),
+        node('loop', 'Loop', 'orchestr:loop', { items: '{{fetch.rows}}' }),
+        agent(prompt),
+      ]);
+      expect(lintDataRefs(ir)).toEqual([notFilled(ref)]);
+    });
+
+    it('is named once a step, however many it holds', () => {
+      expect(lintDataRefs(doc([agent('{{trigger.a}} {{trigger.b}}')]))).toEqual([notFilled('trigger.a')]);
+    });
+
+    it('may hold any other braces: they are its own text', () => {
+      const ir = doc([agent('Answer with {{first_name}}, {{agent.text}}, {{}} and {{ a b }}.')]);
+      expect(lintDataRefs(ir)).toEqual([]);
+    });
+
+    it('leaves the task checked as every other field is', () => {
+      expect(lintDataRefs(doc([agent('Be kind.', { input: '{{gone.x}}' })]))).toEqual([
+        '"Agent" references {{gone.x}}, but no step "gone" exists — the run would fail there',
+      ]);
+    });
   });
 });

@@ -5,6 +5,9 @@
  * loop ours and every credential on the existing opaque-auth seam.
  */
 
+import { referencesIn } from './reference-scan';
+import { cut } from './step-warnings';
+
 /** The provider families the agent's model call supports (set). */
 export type AgentProvider = 'openai' | 'claude' | 'gemini' | 'mistral';
 
@@ -211,4 +214,25 @@ export class AgentStepsExhausted extends Error {
     super(`Agent did not reach a final answer within max_steps (${maxSteps})`);
     this.name = 'AgentStepsExhausted';
   }
+}
+
+/** Said once per AI step: a reference its model wrote for a tool stays text, whoever meant it. */
+export const sentAsTextNote = (ref: string): string =>
+  `The AI wrote {{${cut(ref, 60)}}} for a tool, and it was sent as text. If you meant it to be filled in, put it in "Task / user message".`;
+
+/** The first reference to a name in `scope` that the model wrote for one of its tools, judged by the name alone. */
+export function referenceWrittenIn(
+  calls: readonly ToolCall[],
+  tools: readonly DagAgentTool[],
+  scope: Record<string, unknown>,
+): string | undefined {
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const call of calls) {
+    if (!names.has(call.name)) continue;
+    for (const { content } of referencesIn(call.input)) {
+      const [name = ''] = content.split('.');
+      if (Object.hasOwn(scope, name.trim())) return content.trim();
+    }
+  }
+  return undefined;
 }

@@ -15,6 +15,8 @@ import type { ManagedIntegrationProvider, RunActionInput } from '../providers/ma
 import { accountRefFields } from './account-ref';
 import {
   AgentStepsExhausted,
+  referenceWrittenIn,
+  sentAsTextNote,
   TOOL_RESULT_LEFT_OUT,
   type AgentMessage,
   type AgentModelAuth,
@@ -959,6 +961,7 @@ export abstract class BasePlanInterpreter {
     const usage: Usage = {};
     // The bytes of every tool result kept so far, as the model reads them.
     let returned = 0;
+    let noted = false;
 
     // `max_steps` caps the model calls, so an always-tool-calling model provably terminates.
     for (let round = 0; round < node.maxSteps; round++) {
@@ -984,6 +987,11 @@ export abstract class BasePlanInterpreter {
       }
 
       buffer.push({ role: 'assistant', content: turn.text ?? '', toolCalls: turn.toolCalls });
+      const written = noted ? undefined : referenceWrittenIn(turn.toolCalls, node.tools, scope);
+      if (written !== undefined) {
+        noted = true;
+        await this.warn(ctx, stepKey, [sentAsTextNote(written)]);
+      }
       for (const call of turn.toolCalls) {
         let output: unknown;
         let leftOut = TOOL_RESULT_LEFT_OUT;
