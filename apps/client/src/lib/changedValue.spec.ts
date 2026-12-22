@@ -1,0 +1,109 @@
+import { isDeepStrictEqual } from "node:util";
+import { describe, expect, it } from "vitest";
+import { markInvisible, showChange, visibleRange, type ShownValue } from "@/lib/changedValue";
+
+/** What a person sees before "show full", with the part that stands out in ⟦⟧. */
+function seen(shown: ShownValue): string {
+  const { start, end } = visibleRange(shown);
+  const { text, from, to } = shown;
+  const parts = (a: number, b: number, isChange: boolean) =>
+    markInvisible(shown, Math.max(a, start), Math.max(Math.min(b, end), a, start), isChange)
+      .map((part) => (typeof part === "string" ? part : `<${part.name}>`))
+      .join("");
+  const change = parts(from, to, true);
+  const isPartly = change !== "" && (from > 0 || to < text.length);
+  return [
+    start > 0 ? "…" : "",
+    parts(0, from, false),
+    isPartly ? `⟦${change}⟧` : change,
+    parts(to, text.length, false),
+    end < text.length ? "…" : "",
+  ].join("");
+}
+
+const pair = (before: unknown, after: unknown): [string, string] => {
+  const shown = showChange(before, after);
+  return [seen(shown.before), seen(shown.after)];
+};
+
+describe("showChange", () => {
+  it.each<[string, unknown, unknown, string, string]>([
+    ["plain text stays bare", "before", "after", "before", "after"],
+    ["a number that became text", 1, "1", "1", '"1"'],
+    ["true that became text", true, "true", "true", '"true"'],
+    ["null in a test's output that became text", null, "null", "null", '"null"'],
+    ["a value where there was none, never compared with the word null", null, "nope", "null", "nope"],
+    ["text with a leading zero", "01", "1", '"⟦0⟧1"', '"1"'],
+    ["empty text", "", "x", '""', "x"],
+    ["one space", " ", "-", '" "', "-"],
+    ["two spaces for one", " ", "  ", '" "', '" ⟦<space>⟧"'],
+    ["a space added at the end", "end", "end ", "end", '"end "'],
+    ["text that is itself in quotes", '"1"', "1", '"⟦"1"⟧"', '"⟦1⟧"'],
+    ["a number inside a list", [1], ["1"], "[ ⟦1⟧ ]", '[ ⟦"1"⟧ ]'],
+    ["a number inside an object", { a: 1 }, { a: "1" }, '{ "a": ⟦1⟧ }', '{ "a": ⟦"1"⟧ }'],
+    ["a list that became its own text", [1], "[1]", "[ 1 ]", '"[1]"'],
+    ["a second space", "a b", "a  b", "a b", "a ⟦<space>⟧b"],
+    ["a line break for a space", "a b", "a\nb", "a⟦<space>⟧b", "a⟦<line break>⟧b"],
+    ["a tab for a space", "a b", "a\tb", "a⟦<space>⟧b", "a⟦<tab>⟧b"],
+    ["a no-break space for a space", "a b", "a\u00a0b", "a⟦<space>⟧b", "a⟦<no-break space>⟧b"],
+    ["a zero-width space added", "ab", "a\u200bb", "ab", "a⟦<zero-width space>⟧b"],
+    ["a joiner added", "ab", "a\u200db", "ab", "a<character U+200D>b"],
+    ["a text direction override", "ab", "a\u202eb", "ab", "a⟦<character U+202E>⟧b"],
+    ["Windows line ends", "a\nb", "a\r\nb", "a<line break>b", "a⟦<carriage return>⟧<line break>b"],
+    ["an accent stored two ways", "é", "e\u0301", "<character U+00E9>", "e<character U+0301>"],
+    ["an emoji kept whole", "👍", "👍🏽", "👍", "👍🏽"],
+    ["a family emoji, its joiners unmarked", "x", "👨‍👩‍👧", "x", "👨‍👩‍👧"],
+  ])("%s", (_, before, after, old, now) => {
+    expect(pair(before, after)).toEqual([old, now]);
+  });
+
+  it("shows where a long text changed, not only its start", () => {
+    const start = "lorem ipsum ".repeat(40);
+    const [before, after] = pair(`${start}ten rows`, `${start}six rows`);
+    expect(before).toMatch(/^…[lorem ipsum]+ ⟦ten⟧ rows$/);
+    expect(after).toMatch(/^…[lorem ipsum]+ ⟦six⟧ rows$/);
+  });
+
+  it("lays a list or an object out when shown whole", () => {
+    expect(showChange({ a: [1] }, null, true).before.text).toBe('{\n  "a": [\n    1\n  ]\n}');
+  });
+
+  // Every pair is one random edit, or one change of type, away from being equal.
+  it("never shows two different values the same", () => {
+    let seed = 7;
+    const next = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const pieces = [
+      ..."ab1\"0. \n\t\r{}[]:,-↵⇥",
+      "é", "e\u0301", "\u0301", "\u00a0", "\u200b", "\u200c", "\u200d", "\ufe0f", "\ufeff", "\u202e", "\u2028", "\u3000",
+      "👍", "🏽", "👨‍👩‍👧", "🇺🇸", "🇺🇦", "null", "true", "می\u200cخواهم", "lorem ipsum dolor sit amet ".repeat(5),
+    ];
+    const text = (): string => Array.from({ length: next(6) }, () => pieces[next(pieces.length)]).join("");
+    const edited = (value: string): string => {
+      const at = next(value.length + 1);
+      return value.slice(0, at) + pieces[next(pieces.length)] + value.slice(at + next(3));
+    };
+    const parsed = (value: string): unknown => {
+      try {
+        return JSON.parse(value);
+      } catch {
+        return [value, 1];
+      }
+    };
+    let compared = 0;
+    for (let i = 0; i < 40_000; i++) {
+      const before = text();
+      const changed = edited(before);
+      const [a, b] = [
+        [before, changed],
+        [before, parsed(before)],
+        [[before], [changed]],
+        [{ k: before }, JSON.stringify({ k: before }, null, 2)],
+      ][next(4)] as [unknown, unknown];
+      if (isDeepStrictEqual(a, b)) continue;
+      compared++;
+      const [old, now] = pair(a, b);
+      if (old === now) expect.fail(`${JSON.stringify(a)} and ${JSON.stringify(b)} both show ${old}`);
+    }
+    expect(compared).toBeGreaterThan(30_000);
+  });
+});

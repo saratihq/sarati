@@ -48,6 +48,22 @@ describe("DiffView", () => {
     expect(screen.getByText("modify node")).toBeInTheDocument();
   });
 
+  it("tells a number from the same digits as text", async () => {
+    getVersionDiff.mockResolvedValue(response({ entries: [entry({ old_value: 1, new_value: "1" })] }));
+    renderDiff();
+    expect(await screen.findByText("1")).toBeInTheDocument();
+    expect(screen.getByText('"1"')).toBeInTheDocument();
+  });
+
+  it("names what changed once per step, however many fields did", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({ entries: [entry(), entry({ path: "parameters.language", old_value: "js", new_value: "py" })] }),
+    );
+    renderDiff();
+    expect(await screen.findByText("parameters.language")).toBeInTheDocument();
+    expect(screen.getAllByText("modify node")).toHaveLength(1);
+  });
+
   it("says No changes rather than rendering an empty shell", async () => {
     getVersionDiff.mockResolvedValue(response({ entries: [] }));
     renderDiff();

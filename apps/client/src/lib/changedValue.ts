@@ -1,0 +1,147 @@
+/** One side of a change as it reads on screen, and the part of it that differs from the other side. */
+export interface ShownValue {
+  text: string;
+  /** The differing part, as offsets in `text`; empty when this side only lacks something. */
+  from: number;
+  to: number;
+  /** The differing parts would look alike, so every character of them outside ASCII is named. */
+  spellOut: boolean;
+  /** A list or an object, whose line breaks are layout; one inside its text reads `\n`. */
+  isStructure: boolean;
+}
+
+/** A run of plain text, or a character that would not show, by the mark that stands for it. */
+export type TextPart = string | { mark: string; name: string };
+
+/** How much of a long value shows before "show full". */
+const VISIBLE_LENGTH = 80;
+const LEAD_LENGTH = 20;
+
+const NAMED_MARKS: Record<string, { mark: string; name: string }> = {
+  "\n": { mark: "↵", name: "line break" },
+  "\t": { mark: "⇥", name: "tab" },
+  "\r": { mark: "␍", name: "carriage return" },
+  " ": { mark: "␣", name: "space" },
+  "\u00a0": { mark: "U+00A0", name: "no-break space" },
+  "\u200b": { mark: "U+200B", name: "zero-width space" },
+  "\ufeff": { mark: "U+FEFF", name: "byte order mark" },
+};
+
+const JOINERS = /[\u200c\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+// Joiners shape emoji and many scripts, so one counts as invisible only where it has nothing to join.
+const INVISIBLE =
+  /(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0]|(?! )\p{Zs}|(?<!(?!\p{Script=Latin})[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])[\u200c\u200d\ufe0e\ufe0f]/gu;
+const BREAKS = /[\n\r\t]/gu;
+const NOT_PLAIN_ASCII = /[^\x20-\x7e]/gu;
+const ONLY_SPACES = /^ +$/;
+const JOINED_TO_PREVIOUS = /^[\p{M}\p{Emoji_Modifier}\p{Regional_Indicator}\u200c\u200d\ufe0e\ufe0f]/u;
+
+const readsAsAnotherType = (text: string): boolean =>
+  !Number.isNaN(Number(text)) || text === "true" || text === "false" || text === "null";
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const isStructure = (value: unknown): boolean => typeof value === "object" && value !== null;
+
+// Text goes in quotes where, bare, it would read as nothing, as another type, or as text in quotes.
+function textOf(value: unknown, other: unknown, isWhole: boolean): string {
+  if (value === null || value === undefined) return "null";
+  if (isStructure(value)) {
+    const laidOut = JSON.stringify(value, null, 2);
+    return isWhole ? laidOut : laidOut.replace(/\n */g, " ");
+  }
+  if (typeof value !== "string") return String(value);
+  const quoted =
+    value.trim() !== value ||
+    readsAsAnotherType(value) ||
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (isStructure(other) && isJson(value));
+  return quoted ? `"${value}"` : value;
+}
+
+/** Whether cutting `text` at `at` would split one visible character. */
+function splitsCharacter(text: string, at: number): boolean {
+  if (at <= 0 || at >= text.length) return false;
+  const code = text.charCodeAt(at);
+  const lowSurrogate = code >= 0xdc00 && code <= 0xdfff;
+  return lowSurrogate || text[at - 1] === "\u200d" || JOINED_TO_PREVIOUS.test(text.slice(at, at + 2));
+}
+
+function sharedStart(a: string, b: string): number {
+  let at = 0;
+  while (at < a.length && at < b.length && a[at] === b[at]) at++;
+  while (splitsCharacter(a, at) || splitsCharacter(b, at)) at--;
+  return at;
+}
+
+function sharedEnd(a: string, b: string, start: number): number {
+  const longest = Math.min(a.length, b.length) - start;
+  let shared = 0;
+  while (shared < longest && a[a.length - 1 - shared] === b[b.length - 1 - shared]) shared++;
+  while (shared > 0 && (splitsCharacter(a, a.length - shared) || splitsCharacter(b, b.length - shared))) shared--;
+  return shared;
+}
+
+const lookOf = (text: string): string => text.replace(JOINERS, "").normalize("NFC");
+
+/** Both sides of a change as they read on screen, a list or an object on one line unless `isWhole`: two values that differ never read the same. */
+export function showChange(
+  before: unknown,
+  after: unknown,
+  isWhole = false,
+): { before: ShownValue; after: ShownValue } {
+  const old = textOf(before, after, isWhole);
+  const now = textOf(after, before, isWhole);
+  const bothSet = before != null && after != null;
+  const start = bothSet ? sharedStart(old, now) : 0;
+  const end = bothSet ? sharedEnd(old, now, start) : 0;
+  const spellOut = lookOf(old.slice(start, old.length - end)) === lookOf(now.slice(start, now.length - end));
+  const side = (text: string, value: unknown): ShownValue => ({
+    text,
+    from: start,
+    to: text.length - end,
+    spellOut,
+    isStructure: isStructure(value),
+  });
+  return { before: side(old, before), after: side(now, after) };
+}
+
+/** The part of a long value to show first: its start, or the surroundings of what changed when that lies further in. */
+export function visibleRange({ text, from, to }: ShownValue): { start: number; end: number } {
+  if (text.length <= VISIBLE_LENGTH) return { start: 0, end: text.length };
+  const inTheStart = to <= VISIBLE_LENGTH || from <= LEAD_LENGTH;
+  let start = inTheStart ? 0 : Math.min(from - LEAD_LENGTH, text.length - VISIBLE_LENGTH);
+  let end = start + VISIBLE_LENGTH;
+  while (splitsCharacter(text, start)) start--;
+  while (splitsCharacter(text, end)) end++;
+  return { start, end };
+}
+
+function markOf(character: string): { mark: string; name: string } {
+  const code = character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0");
+  return NAMED_MARKS[character] ?? { mark: `U+${code}`, name: `character U+${code}` };
+}
+
+/** The text from `start` to `end` with a mark for every character that would not show; outside the change, line breaks and tabs only. */
+export function markInvisible(shown: ShownValue, start: number, end: number, isChange: boolean): TextPart[] {
+  const text = shown.text.slice(start, end);
+  if (isChange && ONLY_SPACES.test(text)) return [...text].map(markOf);
+  const changeMarks = shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE;
+  const parts: TextPart[] = [];
+  let at = 0;
+  for (const match of text.matchAll(isChange ? changeMarks : BREAKS)) {
+    if (shown.isStructure && match[0] === "\n") continue;
+    if (match.index > at) parts.push(text.slice(at, match.index));
+    parts.push(markOf(match[0]));
+    at = match.index + match[0].length;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return parts;
+}

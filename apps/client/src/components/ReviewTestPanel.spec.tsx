@@ -69,6 +69,12 @@ describe("ReviewTestPanel output regression", () => {
     expect(screen.getByText("old")).toBeInTheDocument();
     expect(screen.getByText("new")).toBeInTheDocument();
   });
+
+  it("tells null from the text null", () => {
+    renderPanel(summary([{ node_id: "post", path: "body.text", before: null, after: "null" }]));
+    expect(screen.getByText("null")).toBeInTheDocument();
+    expect(screen.getByText('"null"')).toBeInTheDocument();
+  });
 });
 
 describe("ReviewTestPanel — where a result stands for merging", () => {
