@@ -1,11 +1,12 @@
 ---
 title: Merge conflicts
-description: When two branches change the same field, pick a side field by field.
+description: When two branches change the same field, or one edits a step the other deleted, you pick what lands.
 ---
 
 Two branches changing **different** fields of the same step merge cleanly. No prompt, no choice.
 
-A conflict happens only when both sides changed **the same field**.
+A conflict happens when both sides changed **the same field**, or when one side edited a step
+[the other deleted](#edited-on-one-branch-deleted-on-the-other).
 
 ## What you see
 
@@ -68,6 +69,18 @@ The comparison is three-way — ancestor, target, source — on **fields inside 
 - Two people editing different settings on one step never collide.
 - The conflict names `parameters.limit`, not a line number.
 - A step renamed on one side keeps its identity; it is not a delete plus an add.
+
+## Edited on one branch, deleted on the other
+
+If one branch edits a step and the other deletes it, the whole step is the conflict, and there are
+two choices:
+
+| | |
+|---|---|
+| **Keep the edited node** | the step stays, with its edits and its connections |
+| **Accept the deletion** | the step goes, and every connection to and from it |
+
+A step both branches deleted, or one deleted and the other left alone, goes without asking.
 
 ## Adds on both sides
 
