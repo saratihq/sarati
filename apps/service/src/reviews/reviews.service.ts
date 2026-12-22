@@ -35,9 +35,9 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 /** Machine code for a review of a branch whose every change the target already has. */
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
 
-/** Why a second review of the same branches is refused, and the way on; the code and id ride the message too, for a caller that reads only that. */
+/** Why a second review of the same branches is refused, and the way on. */
 function underWayMessage(review: LiveReview, source: string, target: string): string {
-  return `${wayOn(review, source, `The review of '${source}' into '${target}'`)}, or close it to start over. (${REVIEW_ALREADY_OPEN}: review ${review.id})`;
+  return `${wayOn(review, source, `The review of '${source}' into '${target}'`)}, or close it to start over.`;
 }
 
 function wayOn({ status, decisions }: LiveReview, source: string, review: string): string {
