@@ -183,7 +183,6 @@ interface WorkflowState {
     port?: number,
     portType?: "main" | "error" | "tool",
   ) => void;
-  revertEdits: () => void;
   beginDeployedEdit: () => void;
   saveDeployedEdits: (message?: string) => Promise<SaveOutcome>;
   /** Load a branch's HEAD graph into the editor in "deployed" mode. */
@@ -1050,19 +1049,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       workflowIr: irGraph.removeIrEdge(s.workflowIr!, source, target, port, portType),
       dirty: dirtyAgainst(next, s.lastGeneratedJson),
       connectionsCount: irGraph.countIrEdges(next),
-    });
-  },
-
-  revertEdits: () => {
-    const snap = get().lastGeneratedJson;
-    if (!snap) return;
-    set({
-      workflowJson: snap,
-      // The canvas renders workflowIr — reset it too, or abandoned edits stay visible.
-      ...(irGraph.isIrDocument(snap) ? { workflowIr: snap } : {}),
-      dirty: false,
-      nodeCount: workflowNodeCount(snap),
-      connectionsCount: workflowConnectionCount(snap),
     });
   },
 
