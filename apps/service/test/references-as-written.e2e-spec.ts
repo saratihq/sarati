@@ -290,4 +290,33 @@ describe('references are filled as the workflow writes them (e2e)', () => {
       'The AI wrote {{note}} for a tool, and it was sent as text. If you meant it to be filled in, put it in "Task / user message".',
     ]);
   });
+
+  it("the account in an AI step's task stays text and is noted there; an app step after it fills its own", async () => {
+    const workflow = await deploy(
+      doc(
+        'Summary',
+        [
+          node('chat', 'orchestr:chat'),
+          node('assistant', 'orchestr:agent', {
+            model: { provider: 'claude', model: 'claude-opus-4-8' },
+            input: 'Mail a summary to {{$account.email}}',
+            max_steps: 4,
+          }),
+          mail('notify', 'From an app step', { to: '{{$account.email}}' }),
+        ],
+        [['assistant', mail('send', '')]],
+      ),
+    );
+    toolInput = { to: '{{$account.email}}', body: 'From the AI' };
+    const { run_id } = await chat(workflow, 'go');
+    const run = await finished(run_id);
+
+    expect(run.status).toBe('completed');
+    expect(mailed()).toEqual(['From the AI', 'From an app step']);
+    expect(sent[0]?.raw).toContain('To: {{$account.email}}');
+    expect(sent[1]?.raw).toContain('To: owner@e2e.local');
+    expect(warningsOf(run, 'assistant')).toEqual([
+      '{{$account.email}} is not filled in for the AI. Write the value itself, or use the reference in a separate app step.',
+    ]);
+  });
 });

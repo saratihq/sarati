@@ -202,7 +202,7 @@ describe('lintDataRefs', () => {
       expect(lintDataRefs(ir)).toEqual([
         '"Webhook" uses {{$account.id}}, but only an app step that runs as a connected account can',
         '"Is it me" uses {{$account.email}}, but only an app step that runs as a connected account can',
-        '"Agent" uses {{$account.email}}, but only an app step that runs as a connected account can',
+        '"Agent" uses {{$account.email}}, but only an app step that runs as a connected account can — write the value itself, or use it in a separate app step',
       ]);
     });
 

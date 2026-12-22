@@ -14,6 +14,7 @@ import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../pro
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { accountRefFields } from './account-ref';
 import {
+  accountNotFilledNote,
   AgentStepsExhausted,
   referenceWrittenIn,
   sentAsTextNote,
@@ -954,7 +955,11 @@ export abstract class BasePlanInterpreter {
           ? node.input
           : resolveReference(node.input, scope, (ref) => unresolvedInput.add(ref), this.inputBudget())
         : scope.trigger;
-    await this.warn(ctx, stepKey, [...unresolvedInput].map(unresolvedNote));
+    const authored = [node.input, node.systemPrompt, node.tools.map((tool) => tool.description)];
+    await this.warn(ctx, stepKey, [
+      ...[...unresolvedInput].map(unresolvedNote),
+      ...accountRefFields(authored).slice(0, 1).map(accountNotFilledNote),
+    ]);
     buffer.push({ role: 'user', content: renderAgentContent(inputValue) });
 
     const steps: AgentStep[] = [];

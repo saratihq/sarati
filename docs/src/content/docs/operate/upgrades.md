@@ -338,6 +338,10 @@ as before, beside such text too.
 
 - **A reference an AI Agent's model writes for a tool is sent as text.** The step then shows a warning
   naming it; put it in **Task / user message** if you meant it to be filled in.
+- **`{{$account.email}}` in an AI Agent's task or system prompt stays text.** The AI may copy it into a
+  tool or its answer, where the version before still filled it in: a mail could now go to
+  `{{$account.email}}` itself. Write the address in the task instead, or send the mail from a separate
+  app step after the agent. Saving such a workflow warns you, and so does each run.
 - **`{{$account.email}}` in a Call workflow step's input is passed on as text.** Use it in the app step
   of the workflow it calls instead. Saving such a workflow warns you.
 - **Saving warns about a reference in an AI Agent's system prompt,** which was never filled in there.

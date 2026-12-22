@@ -50,6 +50,8 @@ before it calls the app instead of sending to an empty address. A step that sign
 joining text, say — has no account to refer to, so `{{$account…}}` there stops it too, whatever
 account it holds, and saving it warns you. A step with no account picked gets no warning: its run
 decides the account. In a **Call workflow** step, use it in the app step of the workflow it calls.
+An **AI Agent**'s task and system prompt don't fill it in: use it in a separate app step after the
+agent.
 
 Sarati knows the account for Gmail, and for Google Sheets, Google Drive and GitHub when they are
 connected with one-click sign-in. Slack names the workspace, not the person, so a Slack step has no

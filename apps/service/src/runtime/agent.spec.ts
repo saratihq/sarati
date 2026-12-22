@@ -859,10 +859,11 @@ describe('orchestr:agent — non-empty tool descriptions (fix)', () => {
  * its tool runs with produced a green run and an empty value.
  */
 describe('references that resolve to nothing are recorded, not swallowed', () => {
-  const runWith = (doc: WorkflowIR, turns: ModelTurn[], provider: ManagedIntegrationProvider) => ({
-    interpreter: new DagInterpreter(provider, undefined, undefined, undefined, new ScriptedAgentModel(turns)),
-    plan: compileWorkflowIrDag(doc),
-  });
+  const runWith = (doc: WorkflowIR, turns: ModelTurn[], provider: ManagedIntegrationProvider) => {
+    const model = new ScriptedAgentModel(turns);
+    const interpreter = new DagInterpreter(provider, undefined, undefined, undefined, model);
+    return { model, interpreter, plan: compileWorkflowIrDag(doc) };
+  };
 
   const warningsOn = (
     result: { trace: Array<{ nodeId: string; warnings?: string[] }> },
@@ -1008,6 +1009,45 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
     it('is named short enough to leave room for where it belongs', async () => {
       const { warnings } = await said({ text: `{{trigger.${'x'.repeat(500)}}}` });
       expect(warnings).toEqual([expect.stringMatching(/^The AI wrote .*… *}} .*"Task \/ user message"\.$/)]);
+    });
+  });
+
+  describe('a reference to the account in what the author wrote for the model', () => {
+    const NOTE =
+      '{{$account.email}} is not filled in for the AI. Write the value itself, or use the reference in a separate app step.';
+    const warned = async (
+      agent: Record<string, unknown>,
+      tool: Record<string, unknown> = {},
+      chatInput = 'go',
+    ): Promise<{ warnings: unknown; read: string }> => {
+      const doc = chatAgentIr(agent);
+      Object.assign(doc.nodes.find((n) => n.id === 'search')!.parameters, tool);
+      const { interpreter, plan, model } = runWith(doc, [modelTurn({ text: 'done' })], recordingProvider([]));
+      const result = await interpreter.run(plan, {
+        externalUserId: 'u',
+        initialScope: { trigger: { chatInput } },
+      });
+      return { warnings: warningsOn(result, 'agent'), read: JSON.stringify(model.requests[0]) };
+    };
+
+    it.each([
+      ['its task', { input: 'Mail {{trigger.chatInput}} to {{ $account.email }}' }, {}],
+      ['its system prompt', { system_prompt: 'Sign as {{$account.email}}, not {{$account.name}}' }, {}],
+      ["a tool's description", {}, { tool_description: 'Sends mail to {{$account.email}}' }],
+    ])('is named once when it stands in %s, which the model reads as written', async (_, agent, tool) => {
+      const { warnings, read } = await warned(agent, tool);
+      expect(warnings).toEqual([NOTE]);
+      expect(read).toContain('$account.email');
+    });
+
+    it("is not looked for in the run's data, nor in a tool's own fields, which are filled", async () => {
+      const { warnings } = await warned({}, { text: '{{$account.email}}' }, 'I am {{$account.email}}');
+      expect(warnings).toEqual([]);
+    });
+
+    it('is named short enough to leave room for what to do', async () => {
+      const { warnings } = await warned({ input: `{{$account.${'x'.repeat(500)}}}` });
+      expect(warnings).toEqual([expect.stringMatching(/^{{\$account\.x+… is not .* separate app step\.$/)]);
     });
   });
 

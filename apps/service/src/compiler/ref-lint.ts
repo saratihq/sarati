@@ -128,14 +128,19 @@ function fieldsOf(node: LintNode): { filled: unknown; instructions?: unknown } {
   return { filled, instructions };
 }
 
+// What to do instead, by step type.
+const ACCOUNT_REF_ELSEWHERE: Record<string, string | undefined> = {
+  'orchestr:agent': ' — write the value itself, or use it in a separate app step',
+  'orchestr:call_workflow': ' — use it in the app step of the workflow it calls',
+};
+
 /** `{{$account…}}` is filled only on an app step, and only with a field an account has; which account is its run's to decide. */
 function lintAccountRefs(node: LintNode): string[] {
   const fields = [...new Set(accountRefFields(node.parameters))];
   if (fields.length === 0) return [];
   if (isTriggerNode(node) || node.node_type.startsWith('orchestr:')) {
     const ref = accountRefText(fields[0] ?? '');
-    const instead =
-      node.node_type === 'orchestr:call_workflow' ? ' — use it in the app step of the workflow it calls' : '';
+    const instead = ACCOUNT_REF_ELSEWHERE[node.node_type] ?? '';
     return [
       `"${node.name}" uses ${ref}, but only an app step that runs as a connected account can${instead}`,
     ];
