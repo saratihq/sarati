@@ -6,7 +6,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { AlertTriangle, Braces, Check, Clock, Copy, MessageCircle, Pin, Play, Plus, Search, Send, ShieldCheck, Sparkles, Trash2, Webhook, Workflow, Wrench, X, Zap } from "lucide-react";
 import * as api from "@/api/client";
-import type { AccountIdentity, AgentStep, CallableWorkflow, Connection, DropdownOption, NodeParamSchema, NodeTypeEntry, TriggerCatalogEntry } from "@/api/client";
+import type { AccountIdentity, AgentStep, Connection, DropdownOption, NodeParamSchema, NodeTypeEntry, StepCallableWorkflow, TriggerCatalogEntry } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useStepSamples } from "@/store/useStepSamples";
 import { catalogEntryFor } from "./NodeCatalogPanel";
@@ -18,6 +18,7 @@ import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailR
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
 import { humanizeKey } from "@/lib/format";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
+import { stepCallability } from "@/lib/stepCallability";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
@@ -4083,11 +4084,11 @@ function CallWorkflowEditor({
   onChange: (workflowId: string) => void;
   onInputChange: (input: Record<string, unknown>) => void;
 }) {
-  const [callable, setCallable] = useState<CallableWorkflow[] | null>(null);
+  const [callable, setCallable] = useState<StepCallableWorkflow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
     try {
-      setCallable((await api.listCallableWorkflows()).workflows);
+      setCallable((await api.listWorkflowsCallableBySteps()).workflows);
       setError(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn't load your workflows");
@@ -4103,6 +4104,7 @@ function CallWorkflowEditor({
   // An unknown current id stays selectable, shown raw, rather than being silently dropped.
   const known = value === "" || options.some((w) => w.workflow_id === value);
   const target = options.find((w) => w.workflow_id === value) ?? null;
+  const calls = target && stepCallability(target.environments);
 
   return (
     <div data-testid="call-workflow-editor" className="space-y-2">
@@ -4122,21 +4124,34 @@ function CallWorkflowEditor({
           >
             <option value="">{callable === null ? "Loading workflows…" : "Select a workflow…"}</option>
             {!known && value !== "" && <option value={value}>{value}</option>}
-            {options.map((w) => (
-              <option key={w.workflow_id} value={w.workflow_id} style={OPTION_STYLE}>
-                {w.name}
-              </option>
-            ))}
+            {options.map((w) => {
+              const { callable: pickable, note } = stepCallability(w.environments);
+              return (
+                <option key={w.workflow_id} value={w.workflow_id} style={OPTION_STYLE} disabled={!pickable}>
+                  {note ? `${w.name} — ${note}` : w.name}
+                </option>
+              );
+            })}
           </select>
+          {calls?.failures.map((failure) => (
+            <p key={failure} className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
+              {failure}
+            </p>
+          ))}
           {target?.description && (
             <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {target.description}
             </p>
           )}
+          {calls?.notLive && (
+            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {calls.notLive}
+            </p>
+          )}
           {!known && value !== "" && callable !== null && (
             <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }}>
               This workflow isn&apos;t callable: its live version needs a &quot;Called by another
-              workflow&quot; trigger with a name and description, published to production.
+              workflow&quot; trigger with a name and description.
             </p>
           )}
         </RetryRegion>

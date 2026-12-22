@@ -242,6 +242,11 @@ function eachBit(row: Uint32Array, visit: (i: number) => void): void {
   }
 }
 
+/** Whether a run of `plan` could pause for an event, in a loop, a branch or an error lane as well. */
+export function pausesForEvent(plan: DagPlan): boolean {
+  return waitsIn(plan.nodes).size > 0;
+}
+
 function waitsIn(nodes: DagNode[], found: Waits = new Map()): Waits {
   for (const n of nodes) {
     if (n.kind === 'waitForEvent') {

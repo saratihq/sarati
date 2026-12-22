@@ -51,7 +51,7 @@ back instead of being orphaned.
 
 A run v0.2.25 or later started resumes where it was, parallel branches included: no step that had
 finished runs again, except in a workflow it was calling, which runs again from its start if the call
-had not finished. The exception is a run v0.2.24 or earlier started that resuming could leave with a
+had not finished: a **Wait** in it starts over and waits its full time again. The exception is a run v0.2.24 or earlier started that resuming could leave with a
 step's result or a decision in the wrong place. As it resumes it ends in `error` with a message saying
 why, each ending "so it can't be resumed safely — run it again.":
 

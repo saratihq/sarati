@@ -313,33 +313,35 @@ function checkEdges(
   }
 }
 
-function checkCompiles(
+/** Why this document doesn't compile, naming the step at fault where one is; null when it does. */
+export function compileProblem(ir: Record<string, unknown>, workflowId?: string): ValidationError | null {
+  return compiled(ir, workflowId).problem;
+}
+
+function compiled(
   ir: Record<string, unknown>,
-  nodes: DocNode[],
   workflowId: string | undefined,
-  errors: ValidationError[],
-): DagPlan | null {
+): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError } {
+  const refused = (problem: ValidationError) => ({ plan: null, problem });
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
-    errors.push({
+    return refused({
       code: 'invalid_workflow_structure',
       message:
         'A workflow document needs a "nodes" array and an "edges" array — an empty "edges" when nothing is connected.',
     });
-    return null;
   }
   try {
-    return compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
+    return { plan: compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId), problem: null };
   } catch (err) {
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
-    const node = nodes.find((candidate) => candidate.id === nodeId);
-    errors.push({
+    const node = nodesOf(ir).find((candidate) => candidate.id === nodeId);
+    return refused({
       code: typeof details.code === 'string' ? details.code : 'invalid_workflow_structure',
       message: errorMessage(err),
       ...(nodeId === undefined ? {} : { node_id: nodeId }),
       ...(node ? { node_name: node.name, node_type: node.node_type } : {}),
     });
-    return null;
   }
 }
 
@@ -468,7 +470,8 @@ function gate(
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  const plan = checkCompiles(ir, nodes, workflowId, errors);
+  const { plan, problem } = compiled(ir, workflowId);
+  if (problem) errors.push(problem);
 
   const report = {
     valid: errors.length === 0,
