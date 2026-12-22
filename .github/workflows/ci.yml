@@ -107,6 +107,8 @@ jobs:
           echo "stack up: service, agent and client all reachable through the proxy"
           docker compose exec -T service node -e "process.exitCode = 1; const { CodeRunner } = require('./dist/runtime/code-runner.js'); const r = new CodeRunner(); (async () => { const v = await r.run({ code: 'return steps.n * 2', input: { steps: { n: 21 }, trigger: null } }); const t = await r.run({ code: 'while (true) {}', input: { steps: {}, trigger: null }, timeoutMs: 300 }).then(() => '', (e) => e.message); if (v === 42 && /timed out after 300ms/.test(t)) process.exitCode = 0; else console.error('code sandbox probe:', v, t); })().finally(() => r.stop())" \
             || { echo "::error::a Code step does not run on its sandbox thread in the service image"; exit 1; }
+      - name: An agent can sign in through the real proxy
+        run: sh docker/check-agent-sign-in.sh http://localhost:8080 https://hooks.example.com
       - name: Rate limits count per visitor through the real proxy, and a visitor cannot name their own address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh compose
       - name: The proxy logs a request as its time, status and visitor, never its address
@@ -147,6 +149,8 @@ jobs:
             -e DATABASE_URL="postgresql://sarati:$pw@pg-elsewhere:5432/sarati" sarati-one:ci
           ready 8094 'the one-container install does not come up on a Postgres of your own' one-byo
           echo "one-container install: production mode, on its bundled database and on your own"
+      - name: An agent can sign in through the one-container proxy
+        run: sh docker/check-agent-sign-in.sh http://localhost:8093 http://localhost:8080
       - name: The one-container install counts limits per visitor, behind a platform's edge too, refuses a header a visitor can add to, and only its own proxy reaches the service
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh one one-bundled
       - name: The one-container proxy logs a request as its time, status and visitor, never its address
