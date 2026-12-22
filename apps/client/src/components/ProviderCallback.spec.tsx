@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as session from "@/api/session";
 import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
+import { DOCS_URL } from "@/components/HeaderLinks";
 import ProviderCallback from "@/components/ProviderCallback";
 import * as flow from "@/lib/providerFlow";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
@@ -754,7 +755,9 @@ describe("ProviderCallback: Google and GitHub", () => {
     render(<ProviderCallback provider={provider} />);
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Mail can't be delivered to that address.");
-    expect(screen.queryAllByRole("link")).toHaveLength(provider === "github" ? 1 : 0);
+    expect(screen.queryAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
+      provider === "github" ? ["https://github.com/settings/emails", DOCS_URL] : [DOCS_URL],
+    );
     await userEvent.click(screen.getByRole("button", { name: `Choose another ${provider === "github" ? "GitHub" : "Google"} account` }));
     expect(beginFlow).toHaveBeenCalledWith(provider, {
       purpose: "sign_in",
