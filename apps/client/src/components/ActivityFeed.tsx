@@ -68,8 +68,7 @@ const CARD_STYLE = {
 const NESTED_CONTROL_SELECTOR = "button, a, select, input, [role='menu']";
 
 // Card-as-link behaviour shared by every clickable feed card, so pointer and keyboard agree.
-function cardLinkProps(clickable: boolean, href: string, label: string, navigate: (to: string) => void) {
-  if (!clickable) return {};
+function cardLinkProps(href: string, label: string, navigate: (to: string) => void) {
   return {
     role: "link",
     tabIndex: 0,
@@ -1134,19 +1133,12 @@ export default function ActivityFeed({
   // branch's own vN exists too and the two must not read as the same thing.
   const renderForkRow = (v: WorkflowVersionSummary, isOnlyHistory: boolean) => {
     const source = v.fork_source_branch || "main";
-    const forkClickable = isOnlyHistory;
     return (
       <div
         key={v.id}
         id={`feed-version-${v.version_number}`}
-        className={`rounded-xl p-4${forkClickable ? " cursor-pointer transition-colors hover:border-[var(--orchestr-line-strong)]" : ""}`}
+        className="rounded-xl p-4"
         style={CARD_STYLE}
-        {...cardLinkProps(
-          forkClickable,
-          `/workflows/${workflowId}/edit?branch=${encodeURIComponent(branch)}`,
-          `Start ${branch} in the editor from ${source} v${v.version_number}`,
-          (to) => router.push(to),
-        )}
       >
         <div className="flex items-center gap-1.5 flex-wrap">
           <GitBranch size={13} style={{ color: "var(--orchestr-ink-muted)" }} />
@@ -1160,15 +1152,14 @@ export default function ActivityFeed({
           )}
         </div>
         <p className="text-[12px] m-0 mt-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
-          {branch} started from {source} v{v.version_number} — this version is inherited, not a copy drifting
-          behind.
+          {branch} starts from {source} v{v.version_number}.
+          {isOnlyHistory && " What you change here stays on this branch until you merge it."}
         </p>
         {isOnlyHistory && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Edit and save to add {branch}&apos;s first own version. Nothing here touches {source} until you merge.
-          </p>
+          <Button variant="ai" size="sm" className="mt-3" asChild>
+            <Link href={`/workflows/${workflowId}/edit?branch=${encodeURIComponent(branch)}`}>Open in the editor</Link>
+          </Button>
         )}
-
       </div>
     );
   };
@@ -1196,7 +1187,6 @@ export default function ActivityFeed({
         className="rounded-xl p-4 group/vcard cursor-pointer transition-colors hover:border-[var(--orchestr-line-strong)]"
         style={CARD_STYLE}
         {...cardLinkProps(
-          true,
           editHref,
           isHead ? `Open v${v.version_number} in the editor` : `Edit from v${v.version_number}`,
           (to) => router.push(to),
@@ -1473,7 +1463,7 @@ export default function ActivityFeed({
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setCreating(true)} disabled={nothingNew}>
                 <Plus size={12} />
                 New review

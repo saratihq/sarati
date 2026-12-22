@@ -118,6 +118,44 @@ describe("ActivityFeed review card", () => {
   });
 });
 
+describe("ActivityFeed on a branch", () => {
+  const forkPoint = {
+    id: "v-main",
+    version_number: 3,
+    workflow_json: {},
+    tags: [],
+    parent_id: null,
+    branch_name: "main",
+    is_fork_point: true,
+    fork_source_branch: "main",
+  };
+  const open = async (versions: unknown[]) => {
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf", env_pointers: [], versions } as never);
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    vi.mocked(api.listBranches).mockResolvedValue({ workflow_id: "wf", branches: [] } as never);
+    render(<ActivityFeed workflowId="wf" branch="my lane" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+    await screen.findByText("main v3");
+  };
+
+  it("without a version of its own offers one way in: a button that opens the branch in the editor", async () => {
+    await open([forkPoint]);
+    const [button, ...others] = screen.getAllByRole("link");
+    expect(others).toEqual([]);
+    expect(button).toHaveAccessibleName("Open in the editor");
+    expect(button).toHaveAttribute("href", "/workflows/wf/edit?branch=my%20lane");
+    expect(button).toHaveAttribute("data-variant", "ai");
+    expect(screen.getByText(/^my lane starts/)).toHaveTextContent(
+      "my lane starts from main v3. What you change here stays on this branch until you merge it.",
+    );
+  });
+
+  it("with a version of its own opens that one, so where it started has no button", async () => {
+    await open([{ ...laneVersions.versions[0], branch_name: "my lane" }, forkPoint]);
+    expect(screen.getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual(["Open v1 in the editor"]);
+    expect(screen.getByText(/^my lane starts/)).toHaveTextContent(/^my lane starts from main v3\.$/);
+  });
+});
+
 describe("ActivityFeed promote menu", () => {
   const env = (id: string, name: string, is_prod = false): environments.EnvironmentSummary => ({
     id,

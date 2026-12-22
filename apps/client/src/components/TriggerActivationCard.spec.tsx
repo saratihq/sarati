@@ -130,4 +130,35 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByText("Live")).toBeTruthy();
     expect(screen.getByText("Trigger error: Slack answered 500")).toBeTruthy();
   });
+
+  describe("when it last heard anything", () => {
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60_000).toISOString();
+    const lines = () => screen.queryAllByText(/polled|checked|event/i).map((line) => line.textContent);
+
+    it.each(["polling", "schedule"] as const)("says a trigger of kind %s isn't polled yet, then when it was last checked", (kind) => {
+      const { unmount } = card([activation({ kind })]);
+      expect(lines()).toEqual(["Not polled yet"]);
+      unmount();
+      card([activation({ kind, last_polled_at: tenMinutesAgo })]);
+      expect(lines()).toEqual(["Last checked 10m ago"]);
+    });
+
+    it.each(["webhook", "chat", "registered_webhook", "composio_subscription"] as const)(
+      "says nothing of polling for a trigger of kind %s, which is called and never polled",
+      (kind) => {
+        card([activation({ kind })]);
+        expect(screen.getByText("Live")).toBeInTheDocument();
+        expect(lines()).toEqual([]);
+      },
+    );
+
+    it("calls an app's delivery an event and a poll a check, and shows the latest of them", () => {
+      const now = new Date().toISOString();
+      const event = card([activation({ kind: "composio_subscription", last_polled_at: tenMinutesAgo }), activation({ kind: "webhook" })]);
+      expect(lines()).toEqual(["Last event 10m ago"]);
+      event.unmount();
+      card([activation({ kind: "polling", last_polled_at: now }), activation({ kind: "composio_subscription", last_polled_at: tenMinutesAgo })]);
+      expect(lines()).toEqual(["Last checked just now"]);
+    });
+  });
 });
