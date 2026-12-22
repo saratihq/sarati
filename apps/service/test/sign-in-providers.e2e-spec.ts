@@ -373,6 +373,25 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       expect(github.sent('/api/user/emails').at(-1)!.query.get('per_page')).toBe('100');
     });
 
+    it('answers with no refresh token GitHub sent beside the access token, and keeps it nowhere a sign-in writes', async () => {
+      const sentBefore = github.refreshTokens.length;
+      const res = await signIn('github', 'octo');
+      expect(res.status).toBe(200);
+      expect(github.refreshTokens).toHaveLength(sentBefore + 1);
+      const sent = github.refreshTokens.at(-1)!;
+      expect(JSON.stringify([res.body, res.headers])).not.toContain(sent);
+      for (const table of [
+        'users',
+        'user_identities',
+        'auth_sessions',
+        'oidc_login_states',
+        'domain_events',
+      ]) {
+        const { rows } = await db.query(`SELECT 1 FROM ${table} t WHERE strpos(t::text, $1) > 0`, [sent]);
+        expect({ table, rows }).toEqual({ table, rows: [] });
+      }
+    });
+
     it('refuses an invite through an address the provider did not confirm, and makes nothing', async () => {
       const token = await inviteTo(ownerToken, 'proven.other@example.com');
       const before = await counts();

@@ -845,10 +845,14 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
 
       it('are forgotten a day after the last', async () => {
         await missTimes(unique('pause-swept'), 1);
+        const aged = (await failuresRows()).rows.map((r) => r.key_hash);
+        expect(aged).toHaveLength(1);
         await db.query(`UPDATE sign_in_failures SET updated_at = now() - interval '25 hours'`);
         await missTimes(unique('pause-kept'), 1);
-        expect(await sweepSignInFailures(app.get(DataSource).manager)).toBe(1);
-        expect((await failuresRows()).rows).toHaveLength(1);
+        await sweepSignInFailures(app.get(DataSource).manager);
+        const left = (await failuresRows()).rows.map((r) => r.key_hash);
+        expect(left).toHaveLength(1);
+        expect(left).not.toEqual(aged);
       });
 
       it('are cleared by the operator CLI', async () => {

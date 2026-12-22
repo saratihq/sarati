@@ -5,6 +5,7 @@ import * as api from "@/api/client";
 import * as session from "@/api/session";
 import { AuthScreen, type AuthScreenProps } from "@/components/AuthScreen";
 import { columnWidth, fakeTurnstile } from "@/components/BotCheck.fake";
+import { focusAsShown } from "@/components/focusAsShown.testing";
 import * as flow from "@/lib/providerFlow";
 import { EMAIL_PAUSE_LOOK_MS, EMAIL_PAUSE_WATCH_MS } from "@/lib/useEmailPause";
 import { offeredResetEmail } from "@/lib/resetEmail";
@@ -345,6 +346,13 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(verify).toHaveBeenCalledWith("ch-1", "123456");
     expect(onSignedIn).toHaveBeenCalledWith(GRANT);
     expect(window.sessionStorage.getItem("sarati.sign-up-code")).toBeNull();
+  });
+
+  it("gives the step's heading focus in the moment it shows it, so a key pressed at once starts from the step", async () => {
+    renderJoin();
+    const at = focusAsShown(() => screen.queryByRole("heading", { name: "Check your email" }));
+    const heading = await reachCodeStep();
+    expect(await at).toBe(heading);
   });
 
   it("says a wrong code is wrong and how many tries are left, links the error to the box, and keeps focus there", async () => {

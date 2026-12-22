@@ -1282,8 +1282,12 @@ describe('email sign-up (e2e, isolated DB)', () => {
             [email, ago],
           );
         }
-        expect(await sweepChallenges(app.get(DataSource).manager)).toBe(1);
-        expect(await count(`SELECT 1 FROM email_challenges WHERE email IN ($1, $2)`, [kept, swept])).toBe(1);
+        await sweepChallenges(app.get(DataSource).manager);
+        const left = await db.query(`SELECT email FROM email_challenges WHERE email IN ($1, $2)`, [
+          kept,
+          swept,
+        ]);
+        expect(left.rows).toEqual([{ email: kept }]);
 
         const leaving = await insertAccount(db, 'leaving', SECRET_KEY);
         const invite = await inviteTo(leaving.email);

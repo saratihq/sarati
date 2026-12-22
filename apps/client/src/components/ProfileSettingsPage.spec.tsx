@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { OrgSummary } from "@/api/client";
+import { focusAsShown } from "@/components/focusAsShown.testing";
 import ProfileSettingsPage from "@/components/ProfileSettingsPage";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
@@ -402,6 +403,13 @@ async function codeStep(user: ReturnType<typeof userEvent.setup>, pending = PEND
 }
 
 describe("ProfileSettingsPage: changing your email", () => {
+  it("gives the code box focus in the moment it shows it, so no digit typed or pasted at once is lost", async () => {
+    const box = () => screen.queryByLabelText("Verification code");
+    const at = focusAsShown(box);
+    await codeStep(userEvent.setup());
+    expect(await at).toBe(box());
+  });
+
   it("sends a code to the new address and, once it's entered, shows the new address, says so, and gives focus back to Change", async () => {
     verifyEmailChange.mockResolvedValue({ email: NEW });
     const user = userEvent.setup();
