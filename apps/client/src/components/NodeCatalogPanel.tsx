@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
 import * as api from "@/api/client";
 import type { NodeTypeEntry } from "@/api/client";
+import { indexSteps, searchSteps } from "@/lib/stepSearch";
 import { SaratiLoader } from "./SaratiLogo";
 import SupportBadge from "./SupportBadge";
 import { RetryRegion } from "./ui/retry-region";
@@ -62,14 +63,8 @@ export default function NodeCatalogPanel({
     if (!catalogCache) void load();
   }, [load]);
 
-  const filtered = useMemo(() => {
-    if (!entries) return [];
-    const needle = q.trim().toLowerCase();
-    if (!needle) return entries.slice(0, 50);
-    return entries
-      .filter((e) => `${e.name} ${e.category} ${e.description}`.toLowerCase().includes(needle))
-      .slice(0, 50);
-  }, [entries, q]);
+  const index = useMemo(() => indexSteps(entries ?? []), [entries]);
+  const filtered = useMemo(() => searchSteps(index, q).slice(0, 50), [index, q]);
 
   return (
     <div
@@ -120,9 +115,8 @@ export default function NodeCatalogPanel({
             <button
               key={e.type}
               onClick={() => onAdd(e)}
-              // Instant tiers show no badge, but the reason stays as the row tooltip.
               title={e.support?.reason}
-              className="w-full text-left rounded-lg px-2.5 py-2 cursor-pointer bg-transparent hover:bg-[rgba(255,255,255,0.04)] border-none block"
+              className="w-full text-left rounded-lg px-2.5 py-2 cursor-pointer bg-transparent hover:bg-[var(--orchestr-accent-tint)] border-none block"
             >
               <div className="flex items-center gap-2">
                 <span className="text-[12px] font-medium truncate" style={{ color: "var(--orchestr-ink)" }}>
@@ -136,11 +130,13 @@ export default function NodeCatalogPanel({
                 </span>
                 <SupportBadge support={e.support} />
               </div>
-              {e.description && (
-                <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {e.description}
-                </div>
-              )}
+              <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                {/* A control step runs here by nature; on it the label would only push out what the step does. */}
+                {e.support?.tier === "no_account" && e.rail !== "control" && (
+                  <span style={{ color: "var(--orchestr-ink-muted)" }}>{`${e.support.reason} · `}</span>
+                )}
+                {e.description}
+              </div>
             </button>
           ))
         )}

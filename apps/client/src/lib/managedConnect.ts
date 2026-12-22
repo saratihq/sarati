@@ -2,6 +2,7 @@
 
 import * as api from "@/api/client";
 import { describeAccount } from "@/lib/connections";
+import { toast } from "@/lib/toast";
 
 // The hosted-OAuth connect dance behind every Connect button: open the popup synchronously (blockers
 // only trust the click's own task), start the link, then poll the connection's status to a verdict.
@@ -110,7 +111,6 @@ async function runConnect(appSlug: string): Promise<ConnectOutcome> {
 
 /** connectManagedApp + the ONE set of outcome toasts; returns the connection id, or null (already toasted). */
 export async function connectAppWithFeedback(app: string, appName: string): Promise<string | null> {
-  const { toast } = await import("@/lib/toast");
   const outcome = await connectManagedApp(app);
   if (outcome.ok) {
     // Say WHICH account was just linked: a connection authorized against the wrong workspace is

@@ -3,17 +3,22 @@ title: Steps
 description: The built-in control steps, and where app actions come from.
 ---
 
-**+ Add step** opens the catalog. Search matches app names, action names and descriptions.
+**+ Add step** opens the catalog. Search finds the steps holding every word you type, in any order, in
+their app name, action name or description — `gmail send email`, `sheets add row`.
 
-Each entry is badged:
+An app's step says what it needs before you add it:
 
-- **No account needed** — runs in-process, no credentials.
-- **One-click managed sign-in available** — sign into the app once, then use it anywhere.
+- **No account needed**, under its name — runs in-process, no credentials.
+- **Needs setup** — connect your own API key or OAuth app first. The AI steps are these.
+- **Limited** — not available on one-click accounts yet.
+- Nothing — sign in to the app once, with one click, then use it anywhere.
 
-<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog, each entry badged with whether it needs an account." />
-<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog, each entry badged with whether it needs an account." />
+<img class="shot shot-dark" src="/shots/catalog-dark.webp" alt="The step catalog searched for date, each date step saying No account needed." />
+<img class="shot shot-light" src="/shots/catalog-light.webp" alt="The step catalog searched for date, each date step saying No account needed." />
 
 ## Control steps
+
+These need no account, except **AI Agent**, which runs on your own AI provider account.
 
 | Step | What it does |
 |---|---|

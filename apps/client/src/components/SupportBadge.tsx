@@ -1,8 +1,8 @@
 import type { NodeTypeSupport } from "@/api/client";
 
-/** Support-tier marker for a catalog app/action — `instant` is the baseline and renders nothing. */
+/** The badge of a catalog app/action that takes more than a click to use; the ready tiers render nothing. */
 export default function SupportBadge({ support }: { support?: NodeTypeSupport }) {
-  if (!support || support.tier === "instant") return null;
+  if (support?.tier !== "limited" && support?.tier !== "needs_setup") return null;
   const limited = support.tier === "limited";
   return (
     <span

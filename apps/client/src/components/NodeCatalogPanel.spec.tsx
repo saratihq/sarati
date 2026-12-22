@@ -61,3 +61,63 @@ describe("NodeCatalogPanel: its steps", () => {
     expect(step.parentElement?.className).toMatch(/(^| )pt-1( |$)/);
   });
 });
+
+// The panel keeps the catalog for the session, so a test with its own steps needs a fresh copy of it.
+async function renderFresh(node_types: api.NodeTypeEntry[]) {
+  vi.resetModules();
+  const { listNodeTypes: freshList } = await import("@/api/client");
+  const { default: FreshPanel } = await import("@/components/NodeCatalogPanel");
+  vi.mocked(freshList).mockResolvedValue({ node_types });
+  render(<FreshPanel onAdd={vi.fn()} onClose={vi.fn()} />);
+}
+
+describe("NodeCatalogPanel: what a step needs", () => {
+  it("says an app's step needs no account, badges one that needs setup, and leaves a one-click or control one plain", async () => {
+    const named = (name: string, support: api.NodeTypeEntry["support"]) => ({ ...SLACK, type: name, name, support });
+    await renderFresh([
+      named("Fetch stories", { tier: "no_account", reason: "No account needed" }),
+      { ...named("If", { tier: "no_account", reason: "No account needed" }), rail: "control" as const },
+      named("Send message", { tier: "instant", reason: "One-click managed sign-in available" }),
+      named("AI Agent", { tier: "needs_setup", reason: "Needs your own OAuth app or API key connected first" }),
+    ]);
+
+    expect(await screen.findByRole("button", { name: /Fetch stories/ })).toHaveTextContent(
+      "Fetch storiesslackNo account needed · Posts in a channel.",
+    );
+    expect(screen.getByRole("button", { name: /^If/ })).toHaveTextContent(/^IfslackPosts in a channel\.$/);
+    expect(screen.getByRole("button", { name: /Send message/ })).toHaveTextContent(/^Send messageslackPosts in a channel\.$/);
+    expect(screen.getByRole("button", { name: /AI Agent/ })).toHaveTextContent(/^AI AgentslackNeeds setupPosts in a channel\.$/);
+  });
+});
+
+describe("NodeCatalogPanel: its search", () => {
+  const step = (type: string, name: string, description: string, rail: api.NodeTypeEntry["rail"]): api.NodeTypeEntry => ({
+    ...SLACK,
+    type,
+    name,
+    description,
+    rail,
+    category: type.split(".")[0]!,
+  });
+
+  it("matches each typed word on its own, the named app's step first, and says so when nothing matches", async () => {
+    const user = userEvent.setup();
+    await renderFresh([
+      step("googlesuper.get_profile", "Get Profile", "Retrieves key gmail profile information.", "composio"),
+      step("gmail.list_labels", "List labels", "List the labels in Gmail.", "sdk"),
+      step("gmail.get_profile", "Get profile", "Retrieve the connected mailbox.", "sdk"),
+    ]);
+    await screen.findByRole("button", { name: /List labels/ });
+    const search = screen.getByRole("textbox", { name: "Search the step catalog" });
+
+    await user.type(search, "profile gmail");
+    expect(screen.getAllByRole("button", { name: /profile/i }).map((b) => b.textContent)).toEqual([
+      expect.stringMatching(/^Get profilegmail/),
+      expect.stringMatching(/^Get Profilegooglesuper/),
+    ]);
+    expect(screen.queryByRole("button", { name: /List labels/ })).toBeNull();
+
+    await user.type(search, " zzz");
+    expect(screen.getByText("No matching steps.")).toBeInTheDocument();
+  });
+});

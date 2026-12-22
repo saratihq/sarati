@@ -73,5 +73,4 @@ Steps come from exactly two places:
   Write your own with [`@sarati/actions-sdk`](https://www.npmjs.com/package/@sarati/actions-sdk).
 - **Managed connections** — apps you sign into once, brokered for you.
 
-The catalog labels which is which: **No account needed** or **One-click managed sign-in
-available**.
+The catalog marks the steps that sign in to nothing **No account needed**.

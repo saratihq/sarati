@@ -5,11 +5,12 @@ import { appSlugOf, type CatalogEntry, loadComposioCatalog } from './sdk-actions
 
 /**
  * How ready an app/action is to run, DERIVED from the sources the platform already maintains, never a hand-kept list:
- * `limited` (this action is a known managed-rail gap) → `needs_setup` (a connection with no managed broker) →
- * `instant`. Action-level `limited` only, so the badge stays a rare, precise warning. Pure module, one derivation.
+ * `limited` (this action is a known managed-rail gap) → `no_account` (it signs in to nothing) → `needs_setup` (a
+ * connection with no managed broker) → `instant` (one-click sign-in). Action-level `limited` only, so the badge stays a
+ * rare, precise warning. Pure module, one derivation.
  */
 
-export type SupportTier = 'instant' | 'needs_setup' | 'limited';
+export type SupportTier = 'no_account' | 'instant' | 'needs_setup' | 'limited';
 
 /** The `support` field a catalog row carries to the client. */
 export interface SupportInfo {
@@ -38,13 +39,18 @@ export function supportFacts(): SupportFacts {
   return { managed };
 }
 
+/** The AI Agent step: its row declares no auth because its account is optional to choose, but its model always runs as one. */
+const AGENT_TYPE = 'orchestr:agent';
+
 /** Derive one catalog row's support tier. See the module doc for the rules. */
 export function deriveSupport(entry: CatalogEntry, facts: SupportFacts): SupportInfo {
   const type = typeOf(entry);
   if (directOverride(type) === null) {
     return { tier: 'limited', reason: 'Not available on managed connections yet' };
   }
-  if (entry.auth !== 'connection') return { tier: 'instant', reason: 'No account needed' };
+  if (entry.auth !== 'connection' && type !== AGENT_TYPE) {
+    return { tier: 'no_account', reason: 'No account needed' };
+  }
   if (!facts.managed.has(appSlugOf(type))) {
     return { tier: 'needs_setup', reason: 'Needs your own OAuth app or API key connected first' };
   }
