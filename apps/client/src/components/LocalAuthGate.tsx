@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { AuthScreen } from "@/components/AuthScreen";
 import { AuthHeading, AuthShell } from "@/components/AuthShell";
 import { PasswordReset } from "@/components/PasswordReset";
+import { ServiceUnreachable } from "@/components/ServiceUnreachable";
 import { Button } from "@/components/ui/button";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { readLocalSession } from "@/lib/localSession";
@@ -16,17 +17,7 @@ import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 /** Which auth route is asking: they share the local surface but land on different states. */
 export type LocalAuthVariant = "signin" | "signup" | "reset";
 
-function AuthNotice({
-  title,
-  subtitle,
-  body,
-  action,
-}: {
-  title: string;
-  subtitle: string;
-  body: string;
-  action?: { label: string; run: () => void };
-}) {
+function AuthNotice({ title, subtitle, body }: { title: string; subtitle: string; body: string }) {
   const router = useRouter();
   return (
     <AuthShell title={title}>
@@ -34,8 +25,8 @@ function AuthNotice({
       <p className="text-[13px] text-center leading-relaxed m-0 mb-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {body}
       </p>
-      <Button variant="secondary" className="w-full" onClick={action?.run ?? (() => router.push("/login"))}>
-        {action?.label ?? "Back to sign in"}
+      <Button variant="secondary" className="w-full" onClick={() => router.push("/login")}>
+        Back to sign in
       </Button>
     </AuthShell>
   );
@@ -96,16 +87,7 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
         </div>
       );
     }
-    if (error) {
-      return (
-        <AuthNotice
-          title="Can't reach your instance"
-          subtitle="The Sarati server didn't answer"
-          body={error}
-          action={{ label: "Try again", run: retry }}
-        />
-      );
-    }
+    if (error) return <ServiceUnreachable error={error} onRetry={retry} />;
     return (
       <AuthNotice
         title="No sign-in configured"

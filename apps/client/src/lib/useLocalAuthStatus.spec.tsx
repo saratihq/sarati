@@ -1,12 +1,13 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import JoinPage from "@/app/join/[token]/page";
 import LocalAuthGate from "@/components/LocalAuthGate";
 import { dueForRefresh } from "@/api/session";
 import { AUTH_STATUS_DEADLINE_MS, getLocalAuthStatus } from "@/api/client";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn(), push: vi.fn() }) }));
+vi.mock("next/navigation", () => ({ useParams: () => ({ token: "inv-1" }), useRouter: () => ({ replace: vi.fn(), push: vi.fn() }) }));
 
 const CHECKING = "Checking how this instance signs you in...";
 
@@ -68,4 +69,80 @@ it("asks signed out, so a session about to lapse is not renewed first", async ()
   await getLocalAuthStatus();
   expect(fetchMock.mock.calls.map(([url]) => String(url).replace(/^.*\/api/, ""))).toEqual(["/auth/local/status"]);
   expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty("Authorization");
+});
+
+describe("the invite page, whose preview answers at once while the status does not", () => {
+  const UNREACHABLE = "Can't reach your instance";
+  const preview = () => Response.json({ org_id: "org-1", org_name: "Acme", role: "member" });
+
+  /** The status answered by each of `statuses` in turn, the invite's preview at once. */
+  const serve = (...statuses: ((init?: RequestInit) => Promise<Response>)[]) =>
+    fetchMock.mockImplementation((url, init) =>
+      String(url).includes("/orgs/invites/") ? Promise.resolve(preview()) : (statuses.shift() ?? unanswered)(init),
+    );
+
+  it("tells a signed-out invitee it can't reach the instance, never offering Join, and asks again until the form can show", async () => {
+    serve(unanswered, unanswered, async () => answer());
+    render(<JoinPage />);
+    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS - 100));
+    expect(screen.getByText("Loading invitation...")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.getByRole("heading", { name: UNREACHABLE })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Join Acme" })).toBeNull();
+
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("Loading invitation...")).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    expect(screen.getByRole("heading", { name: UNREACHABLE })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create account & join" })).toBeInTheDocument();
+  });
+
+  it("tells a signed-out invitee the same when the status fails outright", async () => {
+    serve(() => Promise.reject(new TypeError("Failed to fetch")));
+    render(<JoinPage />);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(screen.getByRole("heading", { name: UNREACHABLE })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Join Acme" })).toBeNull();
+  });
+
+  it("drops what an earlier try's preview says once a later one was asked for", async () => {
+    let failFirst: (reason: unknown) => void = () => undefined;
+    const previews = [new Promise<Response>((_, reject) => (failFirst = reject)), Promise.resolve(preview())];
+    const statuses = [Promise.reject(new TypeError("Failed to fetch")), Promise.resolve(answer())];
+    fetchMock.mockImplementation((url) => (String(url).includes("/orgs/invites/") ? previews : statuses).shift()!);
+    render(<JoinPage />);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+    await act(async () => failFirst(new TypeError("Failed to fetch")));
+    expect(screen.getByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+  });
+
+  it("offers a signed-in person Join without waiting for a status it doesn't need", async () => {
+    writeLocalSession("a.b.c", new Date(Date.now() + 3_600_000).toISOString());
+    serve(unanswered);
+    render(<JoinPage />);
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(screen.getByRole("button", { name: "Join Acme" })).toBeInTheDocument();
+    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    expect(screen.getByRole("button", { name: "Join Acme" })).toBeInTheDocument();
+  });
+});
+
+it("hands focus back and reads the reason out each time trying again by keyboard gets no answer", async () => {
+  fetchMock.mockImplementation((_url, init) => unanswered(init));
+  render(<LocalAuthGate variant="signin" />);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  for (let tries = 0; tries < 2; tries++) {
+    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    expect(screen.getByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent(/^Can't reach the Sarati server\./);
+    screen.getByRole("button", { name: "Try again" }).focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
 });

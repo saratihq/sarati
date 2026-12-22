@@ -121,6 +121,26 @@ describe("JoinPage: an invite link that no longer works", () => {
   });
 });
 
+describe("JoinPage: a service that doesn't answer about the invite", () => {
+  const DOWN = "Can't reach the Sarati server. Check your connection, or try again in a moment.";
+
+  it.each([
+    ["doesn't answer", new Error(DOWN), DOWN],
+    ["fails", new api.ApiError("API error 502", 502), "API error 502"],
+    ["is busy", new api.ApiError("Too many requests", 429), "Too many requests"],
+  ])("doesn't call the invite dead when the service %s, and asks again for it", async (_case, failed, said) => {
+    offer(true, []);
+    vi.mocked(api.previewOrgInvite).mockRejectedValueOnce(failed);
+    render(<JoinPage />);
+
+    expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(said);
+    expect(screen.queryByText(/fresh link/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+  });
+});
+
 describe("JoinPage: the instance's terms and privacy policy", () => {
   const links = { terms_url: "https://example.com/terms", privacy_policy_url: "https://example.com/privacy" };
 
@@ -176,6 +196,17 @@ describe("JoinPage: a signed-in account", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
     expect(await screen.findByText("Invite not found or expired")).toBeInTheDocument();
     expect(screen.getByText(/Ask whoever invited you for a fresh link/)).toBeInTheDocument();
+  });
+
+  it("doesn't call the invite dead when Join gets no answer, and offers Join again", async () => {
+    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+    render(<JoinPage />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
+    expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
+    expect(screen.queryByText(/fresh link/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Join Acme" })).toBeEnabled();
   });
 
   it("points an account an invite needs a confirmed email for to Confirm, carrying the invite, and offers no Confirm without email", async () => {

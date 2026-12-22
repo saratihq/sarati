@@ -61,7 +61,7 @@ export interface NamedAccount {
   issuers: string[];
 }
 
-/** What handing a vouched account over ended: the issuers it was connected to, how many API keys were revoked and how many agents were disconnected. */
+/** What handing a vouched account over ended: the issuers it was connected to, how many API keys were revoked and how many agents were disconnected, an approval whose code was never redeemed being none. */
 export interface HandedOver {
   issuers: string[];
   keys: number;
@@ -145,11 +145,12 @@ export async function handOver(sql: Sql, userId: string): Promise<HandedOver | n
           identities AS (DELETE FROM user_identities i USING account a WHERE i.user_id = a.id RETURNING i.issuer),
           keys AS (UPDATE api_keys k SET revoked_at = now() FROM account a
                     WHERE k.user_id = a.id AND k.revoked_at IS NULL RETURNING k.id),
-          agents AS (DELETE FROM agent_grants g USING account a WHERE g.user_id = a.id RETURNING g.id)
+          agents AS (DELETE FROM agent_grants g USING account a WHERE g.user_id = a.id
+                     RETURNING g.code_redeemed_at)
      SELECT EXISTS (SELECT 1 FROM account) AS vouched,
             ARRAY(SELECT issuer FROM identities ORDER BY issuer) AS issuers,
             (SELECT count(*) FROM keys)::int AS keys,
-            (SELECT count(*) FROM agents)::int AS agents`,
+            (SELECT count(code_redeemed_at) FROM agents)::int AS agents`,
     [userId],
   );
   if (!ended?.vouched) return null;

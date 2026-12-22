@@ -672,10 +672,16 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       ).body.key as string;
       const viaKey = () => from(app).get('/api/workflows').set('Authorization', `Bearer ${key}`);
       await viaKey().expect(200);
+      // One agent signed in, with a live token, and one approval whose code no agent ever redeemed.
       await db.query(
-        `INSERT INTO agent_grants (id, user_id, org_id, client_id, scopes, resource, redirect_uri, code_challenge, code_hash, code_expires_at)
-         SELECT gen_random_uuid(), $1, o.id, 'urn:handover', '["workflow:read"]', 'http://127.0.0.1/mcp', 'http://127.0.0.1/cb', 'challenge', 'handover', now()
-           FROM organizations o WHERE o.personal_owner_id = $1`,
+        `WITH grants AS (
+           INSERT INTO agent_grants (id, user_id, org_id, client_id, scopes, resource, redirect_uri, code_challenge, code_hash, code_expires_at, code_redeemed_at)
+           SELECT gen_random_uuid(), $1, o.id, 'urn:handover', '["workflow:read"]', 'http://127.0.0.1/mcp', 'http://127.0.0.1/cb', 'challenge', g.code, now() + interval '1 hour', g.redeemed
+             FROM organizations o, (VALUES ('handover', now()), ('handover-unredeemed', NULL)) g(code, redeemed)
+            WHERE o.personal_owner_id = $1
+           RETURNING id, code_redeemed_at)
+         INSERT INTO agent_tokens (token_hash, grant_id, kind, expires_at)
+         SELECT 'handover-refresh', id, 'refresh', now() + interval '1 hour' FROM grants WHERE code_redeemed_at IS NOT NULL`,
         [squatter.id],
       );
       expect((await signIn('google', 'cmo-squatter')).body.user.id).toBe(squatter.id);
