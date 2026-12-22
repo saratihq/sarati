@@ -10,6 +10,7 @@ const REFRESH = "/auth/session/refresh";
 const REVERIFY = "/auth/session/reverify";
 const PROVIDER_REVERIFY = "/auth/google/reverify/complete";
 const LOGIN = "/auth/local/login";
+const SIGN_OUT = "/auth/session/sign-out";
 const END_OTHERS = "/account/sessions/revoke-others";
 /** How long the service answers a secret just rotated away. */
 const GRACE_MS = 30_000;
@@ -17,7 +18,7 @@ const GRACE_MS = 30_000;
 const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
 function tokenOf(sid: string, inSeconds: number): string {
-  const claims = { sub: "u1", sid, method: "password", exp: Math.floor(Date.now() / 1000) + inSeconds };
+  const claims = { sub: sid === "t" ? "pat" : "u1", sid, method: "password", exp: Math.floor(Date.now() / 1000) + inSeconds };
   return `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 }
 
@@ -81,6 +82,11 @@ function browserAndService() {
   const handle = (path: string, token: string | undefined) => {
     if (path === REFRESH) return state.renews ? refresh(state.cookie) : { status: 503, cookie: null, body: { detail: "Unavailable" } };
     if (path === LOGIN) return signIn();
+    if (path === SIGN_OUT) {
+      const row = rows.get(state.cookie.split(".")[0]!);
+      if (row) row.ended ??= "signed_out";
+      return { status: 204, cookie: "none", body: null };
+    }
     const sid = (JSON.parse(atob(token!.split(".")[1]!)) as { sid: string }).sid;
     if (rows.get(sid)?.ended) return { status: 401, cookie: null, body: { detail: "Rejected", code: "token_rejected" } };
     if (state.lapsed) return { status: 401, cookie: null, body: { detail: "Expired", code: "token_expired" } };
@@ -102,7 +108,7 @@ function browserAndService() {
         if (init.signal?.aborted) return;
         // The browser keeps the cookie as the answer's head lands, before any page reads its body.
         if (answered.cookie) state.cookie = answered.cookie;
-        const res = new Response(JSON.stringify(answered.body), { status: answered.status });
+        const res = new Response(answered.status === 204 ? null : JSON.stringify(answered.body), { status: answered.status });
         const text = res.text.bind(res);
         res.text = async () => (await cut, text());
         resolve(res);
@@ -208,6 +214,48 @@ describe.each([
     await pass();
     expect(state.cookie).toBe("t.0");
     expect(await livesOn(there)).toBe(true);
+  });
+});
+
+describe.each([
+  ["with Web Locks", webLocks],
+  ["without them, over plain http", () => vi.stubGlobal("navigator", {})],
+])("a confirmation answered late, %s", (_where, locks) => {
+  const lateConfirmation = async (path: string, confirm: (tab: Tab) => Promise<void>) => {
+    locks();
+    const { origin, protocol, href } = window.location;
+    vi.stubGlobal("location", { origin, protocol, href, assign: () => undefined });
+    const service = browserAndService();
+    store(tokenOf("s", 600));
+    const letGo = service.hold(path);
+    const confirming = settled(confirm(here));
+    await pass(1_000);
+    return { ...service, letGo, confirming };
+  };
+
+  it.each(CONFIRMS)("%s, never signs a browser back in that signed out meanwhile", async (_how, path, confirm) => {
+    const { state, letGo, confirming } = await lateConfirmation(path, confirm);
+    void there.signOut();
+    await pass(RENEWAL_WAIT_MS + 4_000);
+    expect(readLocalSession()).toBeNull();
+    letGo();
+    await pass(60_000);
+    expect([readLocalSession(), state.cookie, state.rows.get("s")!.ended]).toEqual([null, "none", "signed_out"]);
+    expect(String(await confirming)).toContain("signed out before Sarati answered");
+  });
+
+  it.each(CONFIRMS)("%s, leaves somebody else signed in who signed in meanwhile without a sign-out first", async (_how, path, confirm) => {
+    const { state, letGo, confirming } = await lateConfirmation(path, confirm);
+    await there.localLogin("pat@check.example", "a-passphrase");
+    await pass(3_000);
+    letGo();
+    await pass(60_000);
+    expect([localSessionId(), state.cookie]).toEqual(["t", "t.0"]);
+    expect(String(await confirming)).toContain("signed in to another account before Sarati answered");
+    expect(state.rows.get("s")!.ended).toBeNull();
+    for (const tab of [here, there]) expect(await livesOn(tab)).toBe(true);
+    expect(localSessionId()).toBe("t");
+    expect(state.rows.get("t")!.ended).toBeNull();
   });
 });
 

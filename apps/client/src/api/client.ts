@@ -4,7 +4,7 @@ import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, w
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
-import { announceSessionsChanged, tellOtherTabs } from "@/lib/sessionsChanged";
+import { announceSessionsChanged, announceSigningOut, onSessionsChanged, onSigningOut, tellOtherTabs } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
@@ -106,11 +106,14 @@ export async function signOut(): Promise<void> {
   const viaSso = localSessionMethod() === "oidc";
   // As it is once no other tab is giving it a new id and cookie, which alone would end it then.
   const end = async () => {
+    // Before the service is asked, so an act's answer that still lands brings the cookie this ends.
+    announceSigningOut();
     const held = readLocalSession();
     if (held) await endThisSession(held);
   };
   await onceNoneActs(end);
   forgetThisAccount();
+  tellOtherTabs();
   window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
 }
 
@@ -628,23 +631,63 @@ export async function changePassword(body: { current_password?: string; new_pass
   await endingOthers("/account/password", { method: "POST", body: JSON.stringify(body) });
 }
 
+const SIGNED_OUT_MEANWHILE = "This browser signed out before Sarati answered, so this may have gone through. Sign in to check.";
+const ANOTHER_ACCOUNT_MEANWHILE =
+  "This browser signed in to another account before Sarati answered, so this may have gone through. Reload the page.";
+
+/** `send`'s answer, which brings a session of the account `held` is a new cookie. It is cancelled once any tab signs out or in to another account, and refused if it came all the same, so it never signs this browser back in (constitution row 30). */
+async function whileStillHeld<T>(held: string | null, send: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal): Promise<T> {
+  const request = new AbortController();
+  let left: string | null = null;
+  const leaveIf = (why: string | null) => {
+    left ??= why;
+    if (left) request.abort();
+  };
+  const stops = [
+    onSigningOut(() => leaveIf(SIGNED_OUT_MEANWHILE)),
+    onSessionsChanged(() => leaveIf(leftSince(held))),
+  ];
+  deadline?.addEventListener("abort", () => request.abort(deadline.reason));
+  try {
+    const answer = await send(request.signal);
+    // Heard or not: with storage off, no tab hears another.
+    leaveIf(leftSince(held));
+    if (!left) return answer;
+  } catch (e) {
+    if (!left) throw e;
+  } finally {
+    stops.forEach((stop) => stop());
+  }
+  throw new Error(left);
+}
+
+// Why this browser no longer holds the account `held` was, or null while it does.
+function leftSince(held: string | null): string | null {
+  const now = readLocalSession();
+  if (!held) return null;
+  if (!now) return SIGNED_OUT_MEANWHILE;
+  return sameAccount(now, held) ? null : ANOTHER_ACCOUNT_MEANWHILE;
+}
+
 /** Do `act`, which gives this session a new cookie, in turn with every tab's renewals; it waits for one RENEWAL_WAIT_MS in all, its own included, and is never sent while one may still answer. */
-function inTurn<T>(act: (renew: Renew) => Promise<T>): Promise<T> {
+function inTurn<T>(act: (renew: Renew, held: string | null) => Promise<T>): Promise<T> {
+  const held = readLocalSession();
   // Asked first, so it has its turn before the act does.
   const renewed = getAuthToken();
   return whileNoneRenews(
     async (renew) => {
       await renewed;
-      return act(renew);
+      if (leftSince(held) === ANOTHER_ACCOUNT_MEANWHILE) throw new ApiError(ANOTHER_ACCOUNT, 401);
+      return act(renew, held);
     },
     () => Promise.reject(new Error(UNREACHABLE)),
   );
 }
 
-/** An act that ends the account's other sessions; this one goes on under the new id and cookie its answer brings, which every tab then hears of. Never given up, since the answer alone keeps this browser signed in. */
+/** An act that ends the account's other sessions; this one goes on under the new id and cookie its answer brings, which every tab then hears of. Given up only once this browser signs out or in to another account, since the answer alone keeps it signed in. */
 async function endingOthers<T extends SessionGrant>(path: string, options: RequestInit): Promise<T> {
-  const answer = await inTurn(async (renew) => {
-    const answered = await request<T | undefined>(path, options, { renew });
+  const answer = await inTurn(async (renew, held) => {
+    const answered = await whileStillHeld(held, (signal) => request<T | undefined>(path, { ...options, signal }, { renew }));
     // An older release a rollback brought back answers no session, and leaves this one as it is.
     return answered?.token ? persistGrant(answered) : (answered as T);
   });
@@ -762,10 +805,14 @@ export async function unlinkProvider(provider: SignInProvider): Promise<void> {
 // ─── Sessions: confirming it's you, and where you're signed in ───
 
 async function confirmAt(path: string, body: unknown): Promise<void> {
-  await inTurn(async (renew) =>
+  await inTurn(async (renew, held) =>
     persistGrant(
-      await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
-        request<SessionGrant>(path, { method: "POST", body: JSON.stringify(body), signal }, { redirectOn401: false, renew }),
+      await answeredWithin(SIGN_IN_DEADLINE_MS, (deadline) =>
+        whileStillHeld(
+          held,
+          (signal) => request<SessionGrant>(path, { method: "POST", body: JSON.stringify(body), signal }, { redirectOn401: false, renew }),
+          deadline,
+        ),
       ),
     ),
   );

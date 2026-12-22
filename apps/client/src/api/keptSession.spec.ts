@@ -27,7 +27,7 @@ const grantOf = (token: string, extra = {}) => ({
   ...extra,
 });
 
-/** A service whose one session goes by `live`, this browser holding its refresh cookie; `held` keeps the answers of a path until let go. */
+/** A service whose one session goes by `live`, this browser holding its refresh cookie, and where Pat may sign in as session `t`; `held` keeps the answers of a path until let go. */
 function service(live: string) {
   const state = { live, cookie: live, ran: [] as string[], asked: [] as string[], door: "token_rejected" };
   const gates = new Map<string, Promise<void>>();
@@ -35,16 +35,23 @@ function service(live: string) {
     state.live = `${state.live}'`;
     return answer(200, grantOf(tokenOf(state.live), extra));
   };
+  // A renewal and an act bring a cookie; Pat's own renewal, Pat's.
+  const keeps = (path: string, live: string) => {
+    if (path === "/auth/session/refresh") return state.cookie === "t" ? "t" : live;
+    return ACTS.some(([, act]) => act === path) ? live : null;
+  };
   const handle = (path: string, token: string | undefined): Response => {
     if (path === "/auth/session/refresh") {
+      if (state.cookie === "t") return answer(200, grantOf(tokenOf("t", { sub: "pat", inSeconds: 601 })));
       return state.cookie === state.live ? answer(200, grantOf(tokenOf(state.live, { inSeconds: 601 }))) : refusal("session_ended");
     }
     if (path === "/auth/session/sign-out") {
       if (state.cookie === state.live) state.live = "nobody";
       return new Response(null, { status: 204 });
     }
+    if (path === "/auth/local/login") return answer(200, grantOf(tokenOf("t", { sub: "pat" })));
     const sid = token && (JSON.parse(atob(token.split(".")[1]!)) as { sid: string }).sid;
-    if (sid !== state.live) return refusal(state.door);
+    if (sid !== state.live && sid !== "t") return refusal(state.door);
     state.ran.push(path);
     if (path === "/account/password" || path.endsWith("/link")) return act();
     if (path === "/account/sessions/revoke-others") return act({ revoked: 2 });
@@ -59,10 +66,13 @@ function service(live: string) {
       state.asked.push(path);
       const bearer = (init.headers as Record<string, string> | undefined)?.Authorization?.replace("Bearer ", "");
       const res = handle(path, bearer);
-      const now = state.live;
-      await gates.get(path);
-      // The browser takes the cookie as the answer lands.
-      if (res.ok) state.cookie = now;
+      const brings = !res.ok ? null : path === "/auth/session/sign-out" ? "none" : path === "/auth/local/login" ? "t" : keeps(path, state.live);
+      const cancelled = new Promise<never>((_, reject) => {
+        init.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error));
+      });
+      await Promise.race([gates.get(path), cancelled]);
+      // The browser takes the cookie as the answer lands, and none from a request it has cancelled.
+      if (brings) state.cookie = brings;
       return res;
     }),
   );
@@ -112,12 +122,32 @@ afterEach(() => {
 const changePassword = (tab: Tab) => tab.changePassword({ new_password: "a-new-passphrase" });
 const settled = <T>(work: Promise<T>) => work.then((value) => ({ value }), (error: unknown) => ({ error: error as here.ApiError }));
 
-describe.each<[string, string, (tab: Tab) => Promise<unknown>, unknown]>([
+const ACTS: [string, string, (tab: Tab) => Promise<unknown>, unknown][] = [
   ["changing the password", "/account/password", changePassword, undefined],
   ["signing out every other device", "/account/sessions/revoke-others", (tab) => tab.endOtherSessions(), { revoked: 2 }],
   ["turning two-step on", "/account/two-step/totp/confirm", (tab) => tab.confirmTwoStep("123456"), { backup_codes: ["AAAA"] }],
   ["disconnecting a provider", "/auth/github/link", (tab) => tab.unlinkProvider("github"), undefined],
-])("%s", (_name, path, act, says) => {
+];
+
+/** Both tabs share one window here, so what one stores is heard as another tab's, a few milliseconds on. */
+function tabsHearEachOther(): void {
+  const keep = window.localStorage.setItem;
+  vi.spyOn(window.localStorage, "setItem").mockImplementation((key, newValue) => {
+    keep(key, newValue);
+    setTimeout(() => window.dispatchEvent(new StorageEvent("storage", { key, newValue })), 5);
+  });
+}
+
+const patSignsIn = (tab: Tab) => tab.localLogin("pat@check.example", "a-passphrase");
+
+/** Whether `tab` is Pat's, whose session still renews and is asked for by name. */
+async function stillPats(tab: Tab): Promise<boolean> {
+  store(tokenOf("t", { sub: "pat", inSeconds: 60 }));
+  await tab.request("/workflows");
+  return localSessionId() === "t";
+}
+
+describe.each(ACTS)("%s", (_name, path, act, says) => {
   it("stores the new token, tells every tab, and a save another tab sent meanwhile is made once", async () => {
     webLocks();
     const { state, held } = service("s");
@@ -308,21 +338,156 @@ it("a sign-out waits for no act that is itself still waiting for a renewal", asy
   expect(readLocalSession()).toBeNull();
 });
 
-it("a sign-out waits ten seconds for another tab's act, then ends the session here all the same", async () => {
+describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, path, act) => {
+  it("a sign-out in another waits ten seconds for it, then signs this browser out for good, whatever the answer brings", async () => {
+    webLocks();
+    tabsHearEachOther();
+    const { state, held } = service("s");
+    const letGo = held(path);
+    const acting = settled(act(here));
+    await pass(1_000);
+    const leaving = there.signOut();
+    await pass(RENEWAL_WAIT_MS - 1);
+    expect(state.asked).toEqual([path]);
+    await pass(1);
+    await leaving;
+    expect(state.asked).toEqual([path, "/auth/session/sign-out"]);
+    expect([readLocalSession(), state.cookie]).toEqual([null, "none"]);
+
+    await pass(5_000);
+    letGo();
+    await pass(60_000);
+    expect([readLocalSession(), state.cookie]).toEqual([null, "none"]);
+    expect(await acting).toMatchObject({ error: { message: expect.stringMatching(/signed out before Sarati answered.*may have gone through/) } });
+  });
+
+  it.each([
+    ["once this account signed out there", true],
+    ["without a sign-out first", false],
+  ])("somebody else who signs in in another, %s, stays signed in past it", async (_how, signsOut) => {
+    webLocks();
+    tabsHearEachOther();
+    const { state, held } = service("s");
+    const letGo = held(path);
+    const acting = settled(act(here));
+    await pass(1_000);
+    if (signsOut) void there.signOut();
+    await pass(RENEWAL_WAIT_MS + 1_000);
+    await patSignsIn(there);
+    await pass(4_000);
+    letGo();
+    await pass(60_000);
+    expect([localSessionId(), state.cookie]).toEqual(["t", "t"]);
+    expect(await acting).toMatchObject({ error: { message: expect.stringMatching(/may have gone through/) } });
+    for (const tab of [here, there]) expect(await stillPats(tab)).toBe(true);
+    expect(state.cookie).toBe("t");
+  });
+
+  it("with storage off, so no tab hears another, its answer is still not taken up after a sign-out", async () => {
+    webLocks();
+    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("off", "SecurityError");
+    });
+    const { held } = service("s");
+    const letGo = held(path);
+    const acting = settled(act(here));
+    await pass(1_000);
+    // This window's own events are the other tab's in a browser, which would not hear them.
+    vi.spyOn(window, "dispatchEvent").mockImplementation(() => true);
+    void there.signOut();
+    await pass(RENEWAL_WAIT_MS);
+    letGo();
+    await pass(1_000);
+    expect(readLocalSession()).toBeNull();
+    expect(await acting).toMatchObject({ error: { message: expect.stringContaining("signed out before Sarati answered") } });
+  });
+});
+
+it("a sign-out cancels another tab's act before it asks the service, so the act's cookie never lands after it", async () => {
+  webLocks();
+  tabsHearEachOther();
+  const { state, held } = service("s");
+  const answerAct = held("/account/password");
+  const answerSignOut = held("/auth/session/sign-out");
+  void settled(changePassword(here));
+  await pass(1_000);
+  const leaving = there.signOut();
+  await pass(RENEWAL_WAIT_MS + 100);
+  answerAct();
+  await pass(100);
+  expect([localSessionId(), state.cookie]).toEqual(["s", "s"]);
+  answerSignOut();
+  await leaving;
+  expect([readLocalSession(), state.cookie]).toEqual([null, "none"]);
+});
+
+it("an act another tab begins while a sign-out is on its way never signs the browser back in", async () => {
+  tabsHearEachOther();
+  const { state, held } = service("s");
+  const answerAct = held("/account/password");
+  const reach = globalThis.fetch;
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url.endsWith("/auth/session/sign-out")) await new Promise((resolve) => setTimeout(resolve, 500));
+    return reach(url, init);
+  });
+  const leaving = there.signOut();
+  await pass(200);
+  void settled(changePassword(here));
+  await pass(300);
+  await leaving;
+  expect(state.asked).toEqual(["/account/password", "/auth/session/sign-out"]);
+  await pass(1_000);
+  answerAct();
+  await pass(1_000);
+  expect([readLocalSession(), state.cookie]).toEqual([null, "none"]);
+});
+
+it("a sign-out in the tab of an act under way ends the act too", async () => {
   webLocks();
   const { state, held } = service("s");
   const letGo = held("/account/password");
-  void settled(changePassword(here));
-  await pass();
-  const leaving = there.signOut();
-  await pass(RENEWAL_WAIT_MS - 1);
-  expect(state.asked).toEqual(["/account/password"]);
-  await pass(1);
-  await leaving;
-  expect(state.asked).toContain("/auth/session/sign-out");
-  expect(readLocalSession()).toBeNull();
+  const acting = settled(changePassword(here));
+  await pass(1_000);
+  void here.signOut();
+  await pass(RENEWAL_WAIT_MS);
+  letGo();
+  await pass(1_000);
+  expect([readLocalSession(), state.cookie]).toEqual([null, "none"]);
+  expect(await acting).toHaveProperty("error");
+});
+
+it("an act still waiting for its turn when somebody else signs in is never sent as them", async () => {
+  webLocks();
+  tabsHearEachOther();
+  const { state, held } = service("s");
+  store(tokenOf("s", { inSeconds: 60 }));
+  const letGo = held("/auth/session/refresh");
+  void settled(there.request("/workflows"));
+  await pass(1_000);
+  const acting = settled(changePassword(here));
+  await pass(1_000);
+  document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
+  await patSignsIn(there);
+  letGo();
+  await pass(1_000);
+  expect(await acting).toMatchObject({ error: { message: expect.stringContaining("this didn't go through") } });
+  expect(state.asked).not.toContain("/account/password");
+  expect(localSessionId()).toBe("t");
+});
+
+it("an act's answer is taken up when another tab only renewed or confirmed meanwhile", async () => {
+  tabsHearEachOther();
+  const { held } = service("s");
+  const letGo = held("/account/password");
+  const acting = settled(changePassword(here));
+  await pass(1_000);
+  store(tokenOf("s", { inSeconds: 601 }));
+  window.localStorage.setItem("sarati:sessions-changed", "1");
+  await pass(1_000);
   letGo();
   await pass();
+  expect(await acting).toEqual({ value: undefined });
+  expect(localSessionId()).toBe("s'");
 });
 
 describe("without Web Locks, over plain http", () => {
