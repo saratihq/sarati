@@ -22,7 +22,21 @@ To wire by hand, drag from one step's output port to another's input port.
 Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
 ```
 
+Select several steps to move them together: hold Shift and drag a box around them, or click each one
+with ⌘ held (Ctrl on Windows and Linux).
+
 Moving a step is presentation, not history — it does not create a version.
+
+## Use the keyboard
+
+Tab to a step, then:
+
+| Key | What it does |
+|---|---|
+| Enter or Space | Opens the step's settings, with focus in them. |
+| Escape | Closes the settings and goes back to the step. |
+| Arrow keys | Move the selected steps. Hold Shift for bigger moves. |
+| Delete or Backspace | Removes the selected step. |
 
 ## Rename a step
 

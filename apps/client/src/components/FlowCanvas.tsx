@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, useMemo, useCallback, useRef } from "react";
+import { memo, useEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -23,12 +23,22 @@ import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordanc
 import { getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
 import { NODE_WIDTH } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
+import type { NodePositions } from "@/store/useWorkflow";
 import type { UnifiedEdge, UnifiedNode } from "@/lib/diffHelpers";
 
 const nodeTypes = {
   workflowNode: WorkflowNodeComponent,
   addStepGhost: AppendGhostNode,
   addStepEmpty: EmptyStateNode,
+};
+
+// The "+" cards are drawn as nodes but are no part of the workflow.
+const isAffordance = (node: Node) => node.type === "addStepGhost" || node.type === "addStepEmpty";
+
+// What a screen reader says a focused step's keys do, in place of React Flow's "select a node".
+const STEP_KEYS = {
+  "node.a11yDescription.keyboardDisabled":
+    "Press Enter or Space to open this step's settings, the arrow keys to move it, Delete to remove it.",
 };
 
 // Tool-binding eligibility (invariant #14) — must stay in lockstep with the compiler's
@@ -54,7 +64,8 @@ interface FlowCanvasProps {
   fill?: boolean;
   /** Editor mode: move, wire port→port, and delete the selection. */
   editable?: boolean;
-  onNodeMoved?: (name: string, x: number, y: number) => void;
+  /** Where moved steps came to rest, all of them at once: a drag's, however many it took, or an arrow key's. */
+  onNodesMoved?: (positions: NodePositions) => void;
   /** Drag-only mode: nodes move, but no connect / delete / add-step affordances. */
   movable?: boolean;
   onConnectNodes?: (source: string, target: string, port?: number, portType?: "main" | "error" | "tool") => void;
@@ -90,6 +101,8 @@ interface FlowCanvasProps {
     nodeId: string,
     nodeData: { name: string; type: string; parameters?: Record<string, unknown> },
   ) => void;
+  /** Enter or Space on a focused step: what a click opens, for a host that takes focus along with it. */
+  onNodeKeyOpen?: (nodeId: string) => void;
   /** Skip node entrance springs, for a settled canvas that would otherwise replay them on mount. */
   staticEntrance?: boolean;
 }
@@ -304,7 +317,7 @@ function FlowCanvasInner({
   height = 350,
   fill = false,
   editable = false,
-  onNodeMoved,
+  onNodesMoved,
   movable = false,
   onConnectNodes,
   onDeleteNodes,
@@ -324,6 +337,7 @@ function FlowCanvasInner({
   syncedViewport,
   onViewportChange,
   onNodeClick,
+  onNodeKeyOpen,
   staticEntrance = false,
 }: FlowCanvasProps) {
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -543,16 +557,30 @@ function FlowCanvasInner({
     if (applyPaste) pasteNonceRef.current = selectNonce;
     const pasted = applyPaste ? new Set(selectNodeIds ?? []) : null;
     setRfNodes((prev) => {
-      const wasSelected = new Map(prev.map((n) => [n.id, Boolean(n.selected)]));
+      const before = new Map(prev.map((n) => [n.id, n]));
       return allNodes.map((n) => {
-        if (pasted) return { ...n, selected: pasted.has(n.id) };
-        return wasSelected.get(n.id) ? { ...n, selected: true } : n;
+        const was = before.get(n.id);
+        const selected = pasted ? pasted.has(n.id) : Boolean(was?.selected);
+        // Without its measured size React Flow hides a step until it measures it again, and a hidden one takes no focus.
+        return selected || was?.measured ? { ...n, selected, measured: was?.measured } : n;
       });
     });
   }, [allNodes, selectNonce, selectNodeIds]);
-  const onNodesChange = useCallback((changes: NodeChange[]) => {
-    setRfNodes((nds) => applyNodeChanges(changes, nds));
-  }, []);
+  const onNodesChange = useCallback(
+    (changes: NodeChange[]) => {
+      setRfNodes((nds) => applyNodeChanges(changes, nds));
+      const settled = changes.flatMap((c) =>
+        c.type === "position" && c.dragging === false && c.position
+          ? [[c.id, { x: Math.round(c.position.x), y: Math.round(c.position.y) }] as const]
+          : [],
+      );
+      if (settled.length === 0) return;
+      // Released before the store changes, or the re-seed that change brings is skipped.
+      draggingRef.current = false;
+      onNodesMoved?.(Object.fromEntries(settled));
+    },
+    [onNodesMoved],
+  );
 
   // Synthetic "+" nodes aren't part of the workflow graph, so they never reach the selection report.
   const handleSelectionChange = useCallback(
@@ -560,7 +588,7 @@ function FlowCanvasInner({
       if (!onSelectionChange) return;
       onSelectionChange(
         selNodes
-          .filter((n) => n.type !== "addStepGhost" && n.type !== "addStepEmpty")
+          .filter((n) => !isAffordance(n))
           .map((n) => n.id),
       );
     },
@@ -658,7 +686,7 @@ function FlowCanvasInner({
     (_: React.MouseEvent, node: Node) => {
       if (!onNodeClick) return;
       // "+" affordances have their own handlers and no label/type/parameters for the inspector.
-      if (node.type === "addStepGhost" || node.type === "addStepEmpty") return;
+      if (isAffordance(node)) return;
       const data = node.data as {
         label: string;
         nodeType: string;
@@ -675,19 +703,30 @@ function FlowCanvasInner({
     [onNodeClick],
   );
 
+  const handleStepKey = useCallback(
+    (e: KeyboardEvent<HTMLDivElement>) => {
+      if (!onNodeKeyOpen || (e.key !== "Enter" && e.key !== " ")) return;
+      // A held key repeats on the step focus comes back to, and would open it again.
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      // Only the step itself: a control inside it keeps its own Enter and Space.
+      const card = e.target as HTMLElement;
+      const node = card.matches(".react-flow__node") ? rfNodes.find((n) => n.id === card.dataset.id) : undefined;
+      if (!node || isAffordance(node)) return;
+      // The key would otherwise go on to act on whatever the opened panel focuses.
+      e.preventDefault();
+      onNodeKeyOpen(node.id);
+    },
+    [onNodeKeyOpen, rfNodes],
+  );
+
   const handleNodeDragStart = useCallback(() => {
     // Freezes the re-seed for the drag, so an unrelated graph update can't snap the node back.
     draggingRef.current = true;
   }, []);
 
-  const handleNodeDragStop = useCallback(
-    (_: MouseEvent | TouchEvent, node: Node) => {
-      draggingRef.current = false;
-      // Rounded to match the store's setNodePosition, which the re-seed then reads back.
-      onNodeMoved?.(node.id, Math.round(node.position.x), Math.round(node.position.y));
-    },
-    [onNodeMoved],
-  );
+  const handleNodeDragStop = useCallback(() => {
+    draggingRef.current = false;
+  }, []);
 
   // THE lane (port + port_type) reader, shared by connect, delete, and reconnect.
   const laneOf = (sourceHandle?: string | null) => ({
@@ -801,6 +840,7 @@ function FlowCanvasInner({
         border: transparent ? "none" : "1px solid var(--orchestr-line)",
         height: fill ? "100%" : height,
       }}
+      onKeyDown={handleStepKey}
     >
       <ReactFlow
         nodes={rfNodes}
@@ -819,6 +859,7 @@ function FlowCanvasInner({
         maxZoom={2}
         onMove={handleMove}
         onNodeClick={handleNodeClick}
+        ariaLabelConfig={onNodeKeyOpen ? STEP_KEYS : undefined}
         onNodeDragStart={canDrag ? handleNodeDragStart : undefined}
         onNodeDragStop={canDrag ? handleNodeDragStop : undefined}
         onConnect={editable ? handleConnect : undefined}

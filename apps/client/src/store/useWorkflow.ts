@@ -27,6 +27,9 @@ export interface Message {
   text: string;
 }
 
+/** Canvas coordinates by IR node id. */
+export type NodePositions = Record<string, { x: number; y: number }>;
+
 /** Canvas content-edit history: prior documents (past) and undone ones (future). */
 export interface CanvasHistory {
   past: Array<Record<string, unknown>>;
@@ -93,9 +96,12 @@ interface WorkflowState {
 
   // Dashboard state
   workflows: WorkflowSummary[];
-  dashboardLoading: boolean;
+  /** A load of the list has worked, so an empty `workflows` means there are none. */
+  dashboardLoaded: boolean;
   dashboardLoadingMore: boolean;
-  dashboardError: string | null;
+  /** The last load of the list failed; what was loaded before is kept. */
+  dashboardFailed: boolean;
+  dashboardMoreFailed: boolean;
   dashboardTotal: number;
   dashboardHasMore: boolean;
   dashboardOffset: number;
@@ -119,7 +125,8 @@ interface WorkflowState {
   redo: () => void;
 
   // Canvas/graph editing (Review step editor)
-  updateNodePosition: (name: string, x: number, y: number) => void;
+  /** Move steps, by IR node id, as one change: one document update and one pending layout save. */
+  updateNodePositions: (positions: NodePositions) => void;
   /** Seed a fresh built-in document (trigger only) for from-scratch authoring. */
   startScratch: () => void;
   /** Start a new workflow from a template's document, which is the undo floor. */
@@ -201,7 +208,8 @@ interface WorkflowState {
   // Dashboard actions
   fetchWorkflows: () => Promise<void>;
   loadMoreWorkflows: () => Promise<void>;
-  deleteWorkflow: (id: string) => Promise<void>;
+  /** Drop a deleted workflow from the loaded list, so the dashboard never shows it while it reloads. */
+  forgetWorkflow: (id: string) => void;
   selectWorkflow: (id: string | null) => void;
   fetchWorkflowConfig: (id: string) => Promise<ConfigurationResponse | null>;
   clearHighlight: () => void;
@@ -356,7 +364,7 @@ function clearDraft(): void {
 const pendingLayout: {
   wfId: string | null;
   branch: string;
-  positions: Record<string, { x: number; y: number }>;
+  positions: NodePositions;
 } = {
   wfId: null,
   branch: "main",
@@ -366,16 +374,14 @@ let layoutTimer: ReturnType<typeof setTimeout> | null = null;
 function queueLayoutPatch(
   wfId: string,
   branch: string,
-  nodeId: string,
-  x: number,
-  y: number,
+  positions: NodePositions,
 ): void {
   if (pendingLayout.wfId !== wfId || pendingLayout.branch !== branch) {
     pendingLayout.wfId = wfId;
     pendingLayout.branch = branch;
     pendingLayout.positions = {};
   }
-  pendingLayout.positions[nodeId] = { x, y };
+  Object.assign(pendingLayout.positions, positions);
   if (layoutTimer) clearTimeout(layoutTimer);
   layoutTimer = setTimeout(() => {
     const { wfId: id, branch: br, positions } = pendingLayout;
@@ -512,9 +518,10 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   ...(loadDraft() ?? {}),
 
   workflows: [],
-  dashboardLoading: false,
+  dashboardLoaded: false,
   dashboardLoadingMore: false,
-  dashboardError: null,
+  dashboardFailed: false,
+  dashboardMoreFailed: false,
   dashboardTotal: 0,
   dashboardHasMore: false,
   dashboardOffset: 0,
@@ -868,14 +875,14 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     });
   },
 
-  updateNodePosition: (name: string, x: number, y: number) => {
+  updateNodePositions: (positions) => {
     const s = get();
     if (!canEditIrGraph(s)) return;
-    // `name` is the IR node id; both mirrors are patched so Save persists the move.
+    // Both mirrors are patched so Save persists the move.
     const patch = (doc: Record<string, unknown>): Record<string, unknown> => ({
       ...doc,
       nodes: (doc.nodes as Array<Record<string, unknown>>).map((n) =>
-        n.id === name ? { ...n, position: { x, y } } : n,
+        Object.hasOwn(positions, n.id as string) ? { ...n, position: positions[n.id as string] } : n,
       ),
     });
     // Layout is presentation, not history: on a saved workflow a move never dirties the editor.
@@ -887,8 +894,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       workflowJson: patch(s.workflowJson as Record<string, unknown>),
       ...(savedHead ? {} : { dirty: true }),
     });
-    if (patchesLayout)
-      queueLayoutPatch(s.workflowId!, s.editBranch, name, x, y);
+    if (patchesLayout) queueLayoutPatch(s.workflowId!, s.editBranch, positions);
   },
 
   deleteWorkflowNode: (name: string) => {
@@ -1269,7 +1275,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // ─── Dashboard Actions ───
 
   fetchWorkflows: async () => {
-    set({ dashboardLoading: true, dashboardError: null });
     try {
       const result = await api.listWorkflows({ limit: 50, offset: 0 });
       set({
@@ -1277,21 +1282,19 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         dashboardTotal: result.total,
         dashboardHasMore: result.has_more,
         dashboardOffset: result.offset + result.workflows.length,
-        dashboardLoading: false,
+        dashboardLoaded: true,
+        dashboardFailed: false,
+        dashboardMoreFailed: false,
       });
-    } catch (e) {
-      set({
-        dashboardLoading: false,
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to load workflows",
-      });
+    } catch {
+      set({ dashboardFailed: true });
     }
   },
 
   loadMoreWorkflows: async () => {
     const { dashboardLoadingMore, dashboardHasMore, dashboardOffset } = get();
     if (dashboardLoadingMore || !dashboardHasMore) return;
-    set({ dashboardLoadingMore: true, dashboardError: null });
+    set({ dashboardLoadingMore: true });
     try {
       const result = await api.listWorkflows({
         limit: 50,
@@ -1303,30 +1306,18 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         dashboardHasMore: result.has_more,
         dashboardOffset: result.offset + result.workflows.length,
         dashboardLoadingMore: false,
+        dashboardMoreFailed: false,
       }));
-    } catch (e) {
-      set({
-        dashboardLoadingMore: false,
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to load more workflows",
-      });
+    } catch {
+      set({ dashboardLoadingMore: false, dashboardMoreFailed: true });
     }
   },
 
-  deleteWorkflow: async (id: string) => {
-    try {
-      await api.deleteWorkflow(id);
-      set((s) => ({
-        workflows: s.workflows.filter((w) => w.id !== id),
-        dashboardTotal: Math.max(0, s.dashboardTotal - 1),
-      }));
-    } catch (e) {
-      set({
-        dashboardError:
-          e instanceof Error ? e.message : "Failed to delete workflow",
-      });
-    }
-  },
+  forgetWorkflow: (id: string) =>
+    set((s) => {
+      const workflows = s.workflows.filter((w) => w.id !== id);
+      return { workflows, dashboardTotal: s.dashboardTotal - (s.workflows.length - workflows.length) };
+    }),
 
   selectWorkflow: (id: string | null) => {
     set({ selectedWorkflowId: id, selectedConfig: null });
