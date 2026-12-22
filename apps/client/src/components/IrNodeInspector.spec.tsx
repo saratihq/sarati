@@ -383,3 +383,43 @@ describe("IrNodeInspector: JSON that isn't finished", () => {
     expect(screen.getByTestId("json-param-hint-headers")).toHaveTextContent("Not valid JSON yet. Nothing is set.");
   });
 });
+
+describe("IrNodeInspector JSON props holding a bare value", () => {
+  const open = async (type: string, value: unknown) => {
+    catalogEntry.mockResolvedValue(entry({ body: { type, label: "Body" } }));
+    seedNode({ body: value });
+    const view = render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    return { ...view, box: await fieldOnceTyped("body", "TEXTAREA") };
+  };
+
+  it.each([
+    ["JSON", "42", 42],
+    ["OBJECT", "true", true],
+    ["ARRAY", "4.5", 4.5],
+    // An app's field with no usable type: the value it held made it a JSON field.
+    ["unknown", "42", 42],
+    ["unknown", "false", false],
+  ])("typed into a field of type %s, %s leaves the same box, focused, and is stored as typed", async (type, typed, stored) => {
+    const { box } = await open(type, { a: 1 });
+    await userEvent.clear(box);
+    await userEvent.type(box, typed);
+
+    expect(screen.getByLabelText("body")).toBe(box);
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue(typed);
+    expect(storedParams().body).toBe(stored);
+  });
+
+  it.each([[42], [true], [0], [false]])("shows a stored %s when the step is opened again", async (value) => {
+    const { box } = await open("JSON", value);
+    expect(box).toHaveValue(String(value));
+  });
+
+  it("leaves a number and a checkbox field the controls they are", async () => {
+    catalogEntry.mockResolvedValue(entry({ limit: { type: "NUMBER" }, loud: { type: "CHECKBOX" } }));
+    seedNode({ limit: 4, loud: true });
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await waitFor(() => expect(screen.getByLabelText("limit")).toHaveAttribute("type", "number"));
+    expect(screen.getByLabelText("loud")).toHaveAttribute("type", "checkbox");
+  });
+});

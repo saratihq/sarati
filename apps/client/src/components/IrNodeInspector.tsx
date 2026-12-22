@@ -4551,11 +4551,13 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     const value = params[key];
     if (Array.isArray(spec?.options) && spec.options.length > 0) return "select";
     if (DROPDOWN_KINDS.has(kind) && node.node_type) return "dropdown";
+    // Before the value's own type: a JSON field holding `4` or `true` is still a JSON field.
+    const structured = kind === "ARRAY" || kind === "JSON" || kind === "OBJECT";
+    if (structured || touchedKeys.get(key) === "json") return "json";
     if (kind === "CHECKBOX" || kind === "BOOLEAN" || typeof value === "boolean") return "checkbox";
     if (kind === "NUMBER" || kind === "INTEGER" || typeof value === "number") return "number";
     if (LONG_TEXT_KINDS.has(kind)) return "longText";
-    const structured = kind === "ARRAY" || kind === "JSON" || kind === "OBJECT";
-    if (structured || (value !== null && value !== undefined && typeof value === "object")) return "json";
+    if (value !== null && value !== undefined && typeof value === "object") return "json";
     return (value === undefined && touchedKeys.get(key)) || "text";
   };
 

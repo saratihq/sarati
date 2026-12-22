@@ -257,6 +257,31 @@ describe("the shape check and the flat walk together", () => {
   });
 });
 
+describe("what a missing field is called", () => {
+  const labelsOf = async (n: Record<string, unknown>) => (await collectMissingRequired(ir(node(n)))).map((m) => m.label);
+
+  it("is the catalog's label, or the key in words where it has none, as in the step's settings", async () => {
+    publish("gmail.reply", {
+      thread_id: { type: "STRING", required: true },
+      to: { type: "STRING", required: true, label: "Recipient" },
+    });
+    expect(await labelsOf({ node_type: "gmail.reply" })).toEqual(["Thread ID", "Recipient"]);
+  });
+
+  it.each([
+    ["orchestr:loop", {}, ["Items"]],
+    ["orchestr:loop", { mode: "while" }, ["Condition", "Max iterations"]],
+    ["orchestr:switch", {}, ["Cases"]],
+    ["orchestr:switch", { cases: [{ left: "a", op: "eq", right: "b" }, {}] }, ["Case 2 left", "Case 2 op"]],
+    ["orchestr:if", { left: "a" }, ["Right"]],
+    ["orchestr:schedule", {}, ["Run every (minutes)"]],
+    ["orchestr:schedule", { cron: "" }, ["Cron expression"]],
+    ["gone.action", {}, ["not in the catalog"]],
+  ])("%s with %o", async (node_type, parameters, labels) => {
+    expect(await labelsOf({ node_type, parameters })).toEqual(labels);
+  });
+});
+
 describe("the live gate the editor's Save button reads", () => {
   const incomplete = () => ir(node({ node_type: "gmail.send_message" }));
 
@@ -274,6 +299,14 @@ describe("the live gate the editor's Save button reads", () => {
 
     rerender({ doc: ir(node({ node_type: "gmail.send_message", parameters: { to: "a", subject: "b" } })) });
     await waitFor(() => expect(result.current).toEqual([]));
+  });
+
+  it("calls a step by its new name once it is renamed", async () => {
+    const { result, rerender } = renderHook(({ doc }) => useMissingRequired(doc), { initialProps: { doc: incomplete() } });
+    await waitFor(() => expect(result.current[0]?.nodeName).toBe("Step"));
+
+    rerender({ doc: ir(node({ node_type: "gmail.send_message", name: "Mail the team" })) });
+    await waitFor(() => expect(result.current[0]?.nodeName).toBe("Mail the team"));
   });
 
   it("does not re-walk when only a position changed — dragging a card is not an edit", async () => {

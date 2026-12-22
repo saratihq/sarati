@@ -579,6 +579,7 @@ function FlowCanvasInner({
     const id = focusOnceShown.current;
     if (!id || !rfNodes.find((n) => n.id === id)?.measured) return;
     focusOnceShown.current = null;
+    if (document.activeElement !== document.body) return;
     surfaceRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.focus({ preventScroll: true });
   }, [rfNodes]);
   const onNodesChange = useCallback(
