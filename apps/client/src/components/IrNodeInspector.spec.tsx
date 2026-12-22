@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { NodeTypeEntry } from "@/api/client";
+import { listTriggerCatalog, type NodeTypeEntry, type TriggerCatalogEntry } from "@/api/client";
 import IrNodeInspector from "@/components/IrNodeInspector";
 import { useWorkflow } from "@/store/useWorkflow";
 
+vi.mock("@/api/client", async (importOriginal) => ({ ...(await importOriginal<object>()), listTriggerCatalog: vi.fn() }));
 vi.mock("./NodeCatalogPanel", () => ({ catalogEntryFor: vi.fn() }));
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
@@ -77,5 +78,308 @@ describe("IrNodeInspector long-text props", () => {
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
 
     expect((await fieldOnceTyped("threadTs", "INPUT")).tagName).toBe("INPUT");
+  });
+});
+
+describe("IrNodeInspector: a field that is emptied", () => {
+  /** The step's parameters as a save sends them. */
+  const sent = () => JSON.parse(JSON.stringify(storedParams())) as Record<string, unknown>;
+  const open = (type: string, value: unknown, over: Partial<NodeTypeEntry["parameters"][string]> = {}) => {
+    catalogEntry.mockResolvedValue(entry({ field: { type, label: "Field", ...over } }));
+    seedNode({ other: "kept", field: value });
+    return render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+  };
+  const field = async () => {
+    await screen.findByText(/^Field( \*)?$/);
+    return screen.getByLabelText<HTMLInputElement | HTMLTextAreaElement>("field");
+  };
+  const hint = () => screen.queryByTestId("json-param-hint-field")?.textContent ?? null;
+
+  it.each([
+    ["NUMBER", 30],
+    ["INTEGER", 30],
+    ["JSON", { "X-Old": "1" }],
+    ["OBJECT", { a: 1 }],
+    ["ARRAY", ["a"]],
+    ["DATE_TIME", "2026-12-22T09:00:00Z"],
+    ["FILE", "{{trigger.file}}"],
+  ])("of kind %s is not set, so its default applies", async (type, value) => {
+    open(type, value);
+    await userEvent.clear(await field());
+    expect(sent()).toEqual({ other: "kept" });
+    expect(await field()).toHaveValue(type === "NUMBER" || type === "INTEGER" ? null : "");
+  });
+
+  it.each(["SHORT_TEXT", "LONG_TEXT", "STRING"])("of kind %s holds the empty text, which can be meant", async (type) => {
+    open(type, "Hello");
+    await userEvent.clear(await field());
+    expect(sent()).toEqual({ other: "kept", field: "" });
+  });
+
+  it.each([
+    ["NUMBER", 30],
+    ["JSON", { a: 1 }],
+  ])("of kind %s says Required when it is", async (type, value) => {
+    open(type, value, { required: true });
+    const input = await field();
+    expect(screen.queryByText("Required")).not.toBeInTheDocument();
+    await userEvent.clear(input);
+    expect(screen.getByText("Required")).toBeInTheDocument();
+  });
+
+  it("only of spaces is as empty", async () => {
+    open("JSON", { a: 1 });
+    fireEvent.change(await field(), { target: { value: " \n " } });
+    expect(sent()).toEqual({ other: "kept" });
+    expect(hint()).toBeNull();
+  });
+
+  it("is empty when the step is opened again too, and shows what to enter", async () => {
+    const { unmount } = open("OBJECT", { a: 1 });
+    await userEvent.clear(await field());
+    unmount();
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: /optional/i }));
+    expect(await field()).toHaveValue("");
+    expect(await field()).toHaveAttribute("placeholder", 'Enter a JSON object, e.g. {"key": "value"}');
+  });
+
+  it("and that the catalog doesn't type keeps its control, to be filled in again", async () => {
+    open("UNKNOWN", { a: 1 });
+    const input = await field();
+    await userEvent.clear(input);
+    expect(sent()).toEqual({ other: "kept" });
+    expect(input).toBeInTheDocument();
+    fireEvent.change(input, { target: { value: '{"b":2}' } });
+    expect(sent()).toEqual({ other: "kept", field: { b: 2 } });
+  });
+
+  it("and that only its number made a number field stays one", async () => {
+    open("UNKNOWN", 5);
+    await userEvent.clear(await field());
+    expect(sent()).toEqual({ other: "kept" });
+    expect(await field()).toHaveAttribute("type", "number");
+  });
+
+  const afterATrigger = () => {
+    const { workflowJson } = useWorkflow.getState();
+    const { nodes } = workflowJson as { nodes: Array<Record<string, unknown>> };
+    const trigger = { ...nodes[0], id: "trigger", name: "Trigger", node_type: "orchestr:trigger", parameters: {} };
+    const wire = { source_node_id: "trigger", target_node_id: "alert", source_port: 0, target_port: 0, port_type: "main" };
+    const doc = { ...workflowJson, nodes: [...nodes, trigger], edges: [wire] };
+    useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
+  };
+
+  it.each(["NUMBER", "CHECKBOX", "JSON"])("of kind %s is not set when it is an expression that is emptied", async (type) => {
+    open(type, "{{trigger.n}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    await userEvent.clear(await field());
+    expect(sent()).toEqual({ other: "kept" });
+  });
+
+  it.each(["NUMBER", "JSON"])("of kind %s is not set when its expression is deleted key by key, and stays the box it was", async (type) => {
+    open(type, "{{trigger.n}}", { required: true });
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    const box = await field();
+    await userEvent.type(box, "{Backspace>13/}");
+    expect(await field()).toBe(box);
+    expect(box).toHaveFocus();
+    expect(sent()).toEqual({ other: "kept" });
+    expect(screen.getByText("Required")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["JSON", '"{{trigger.n}}"'],
+    // Its options can't be loaded here, so it is typed into.
+    ["DROPDOWN", "{{trigger.n}}"],
+  ])("of kind %s stays the box it was while an expression is typed into it", async (type, typed) => {
+    open(type, "x");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use an expression for field" });
+    const box = await field();
+    await userEvent.clear(box);
+    await userEvent.type(box, typed.replaceAll("{", "{{"));
+    expect(await field()).toBe(box);
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue(typed);
+    expect(sent()).toEqual({ other: "kept", field: "{{trigger.n}}" });
+  });
+
+  it.each([
+    ["NUMBER", "{"],
+    ["CHECKBOX", "{"],
+  ])("of kind %s shows what is left of an expression when the step is opened again", async (type, left) => {
+    open(type, left);
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    expect(await field()).toHaveValue(left);
+  });
+
+  it.each([
+    ["JSON", '{ "X-A": "1" }', { "X-A": "1" }],
+    ["ARRAY", '[1, "b"]', [1, "b"]],
+    ["JSON", "[1] is plain text", "[1] is plain text"],
+    ["JSON", "7", "7"],
+    ["JSON", "null", "null"],
+    ["OBJECT", '{"X-A": "Bearer {{trigger.n}}"}', { "X-A": "Bearer {{trigger.n}}" }],
+    ["JSON", '{"n": {{trigger.n}}}', '{"n": {{trigger.n}}}'],
+    ["DROPDOWN", '{"a":1}', '{"a":1}'],
+  ])("of kind %s holds what %s means when it is typed over an expression, in the same box and as typed", async (type, typed, held) => {
+    open(type, "{{trigger.h}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    const box = await field();
+    await userEvent.clear(box);
+    await userEvent.type(box, typed.replace(/[{[]/g, "$&$&"));
+    expect(sent()).toEqual({ other: "kept", field: held });
+    expect(await field()).toBe(box);
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue(typed);
+  });
+
+  it("of plain text holds JSON as the text it is", async () => {
+    open("LONG_TEXT", "x");
+    fireEvent.change(await field(), { target: { value: '{"a":1}' } });
+    expect(sent()).toEqual({ other: "kept", field: '{"a":1}' });
+  });
+
+  it("shows its own value, not the JSON typed into its expression box, once something else changes it", async () => {
+    open("JSON", "{{trigger.h}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    fireEvent.change(await field(), { target: { value: '{ "a": 1 }' } });
+    act(() => useWorkflow.getState().updateIrNode("alert", { parameters: { other: "kept", field: { b: 2 } } }));
+    expect(await field()).toHaveValue('{"b":2}');
+  });
+
+  it.each([
+    ['{"a":1}', { a: 1 }],
+    ["plain", "plain"],
+  ])("stored as the text %s goes back from an expression as what it means", async (text, held) => {
+    open("JSON", text);
+    act(afterATrigger);
+    await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
+    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for field" }));
+    expect(sent()).toEqual({ other: "kept", field: held });
+  });
+
+  it("shows an expression no earlier step is left for, and goes back to a fixed value from it", async () => {
+    open("NUMBER", "{{trigger.n}}");
+    expect(await field()).toHaveValue("{{trigger.n}}");
+    await userEvent.click(screen.getByRole("button", { name: "Use a fixed value for field" }));
+    expect(sent()).toEqual({ other: "kept" });
+    expect(await field()).toHaveValue(null);
+  });
+
+  /** Makes the workflow as it is now what Undo goes back to. */
+  const settle = () => useWorkflow.getState().startFromTemplate(useWorkflow.getState().workflowJson!, "any");
+
+  it("shows its expression again after an Undo of the way back to a fixed value", async () => {
+    open("NUMBER", "{{trigger.n}}");
+    act(afterATrigger);
+    act(settle);
+    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for field" }));
+    act(() => useWorkflow.getState().undo());
+    expect(sent()).toEqual({ other: "kept", field: "{{trigger.n}}" });
+    expect(await field()).toHaveValue("{{trigger.n}}");
+  });
+
+  it("of JSON shows the value in use again after an Undo, and nothing after a Redo", async () => {
+    open("JSON", { "X-Old": "1" });
+    act(settle);
+    await userEvent.clear(await field());
+    act(() => useWorkflow.getState().undo());
+    expect(sent()).toEqual({ other: "kept", field: { "X-Old": "1" } });
+    expect(await field()).toHaveValue('{\n  "X-Old": "1"\n}');
+    act(() => useWorkflow.getState().redo());
+    expect(await field()).toHaveValue("");
+  });
+
+  it("is not set when a number goes back from an expression to a fixed value", async () => {
+    open("NUMBER", "{{trigger.n}}");
+    act(afterATrigger);
+    await userEvent.click(await screen.findByRole("button", { name: "Use a fixed value for field" }));
+    expect(sent()).toEqual({ other: "kept" });
+    expect(await field()).toHaveValue(null);
+  });
+});
+
+describe("IrNodeInspector: a trigger's field that is emptied", () => {
+  it.each([
+    ["JSON", { a: 1 }],
+    ["NUMBER", 5],
+  ])("of kind %s is not set", async (type, value) => {
+    const trigger = { type: "slack.new_message", name: "New message", parameters: { field: { type, label: "Field", required: true } } };
+    vi.mocked(listTriggerCatalog).mockResolvedValue({ triggers: [trigger as unknown as TriggerCatalogEntry] });
+    seedNode({ other: "kept", field: value });
+    act(() => useWorkflow.getState().updateIrNode("alert", { node_type: "slack.new_message", metadata: { trigger: true } }));
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await userEvent.clear(await screen.findByLabelText("field"));
+    expect(JSON.parse(JSON.stringify(storedParams()))).toEqual({ other: "kept" });
+    expect(screen.getByText("Required")).toBeInTheDocument();
+  });
+});
+
+describe("IrNodeInspector: JSON that isn't finished", () => {
+  const open = async (value: unknown) => {
+    catalogEntry.mockResolvedValue(entry({ headers: { type: "JSON", label: "Headers" }, note: { type: "SHORT_TEXT", label: "Note" } }));
+    seedNode(value === undefined ? { note: "n" } : { headers: value, note: "n" });
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await screen.findByText("Note");
+    const more = screen.queryByRole("button", { name: /optional/i });
+    if (more) await userEvent.click(more);
+    return screen.getByLabelText("headers");
+  };
+  const type = (input: HTMLElement, text: string) => fireEvent.change(input, { target: { value: text } });
+
+  it("says the last valid value is still in use, and keeps saying it after a save", async () => {
+    const input = await open({ "X-Old": "1" });
+    type(input, '{"X-New":');
+    expect(screen.getByTestId("json-param-hint-headers")).toHaveTextContent("Not valid JSON yet. The last valid value is still in use.");
+    expect(storedParams().headers).toEqual({ "X-Old": "1" });
+
+    const saved = useWorkflow.getState().workflowJson!;
+    useWorkflow.setState({ workflowJson: structuredClone(saved), workflowIr: structuredClone(saved), dirty: false });
+    await waitFor(() => expect(input).toHaveValue('{"X-New":'));
+    expect(screen.getByTestId("json-param-hint-headers")).toHaveTextContent("The last valid value is still in use.");
+
+    type(input, '{"X-New":"2"}');
+    expect(screen.queryByTestId("json-param-hint-headers")).not.toBeInTheDocument();
+    expect(storedParams().headers).toEqual({ "X-New": "2" });
+  });
+
+  it("keeps the typed text when a save reads the same value back in another order", async () => {
+    const input = await open(undefined);
+    type(input, '{"bb":1,"a":2}');
+    act(() => useWorkflow.getState().updateIrNode("alert", { parameters: { note: "n", headers: { a: 2, bb: 1 } } }));
+    expect(input).toHaveValue('{"bb":1,"a":2}');
+  });
+
+  it("shows an expression that arrives while it is edited, in the same box and without a warning", async () => {
+    const input = await open({ "X-Old": "1" });
+    await userEvent.type(input, " ");
+    act(() => useWorkflow.getState().updateIrNode("alert", { parameters: { note: "n", headers: "{{trigger.h}}" } }));
+    expect(screen.getByLabelText("headers")).toBe(input);
+    expect(input).toHaveFocus();
+    expect(input).toHaveValue("{{trigger.h}}");
+    expect(screen.queryByTestId("json-param-hint-headers")).not.toBeInTheDocument();
+
+    await userEvent.type(input, "x");
+    expect(screen.getByTestId("json-param-hint-headers")).toHaveTextContent("The last valid value is still in use.");
+  });
+
+  it("keeps an empty text while its quotes are being filled", async () => {
+    const input = await open({ "X-Old": "1" });
+    type(input, '""');
+    expect(input).toHaveValue('""');
+    expect(storedParams().headers).toBeUndefined();
+  });
+
+  it("says nothing is set when nothing was", async () => {
+    const input = await open(undefined);
+    type(input, "{");
+    expect(screen.getByTestId("json-param-hint-headers")).toHaveTextContent("Not valid JSON yet. Nothing is set.");
   });
 });

@@ -70,6 +70,15 @@ The `fx` toggle on a dropdown, checkbox or number field turns it into a text fie
 a `{{…}}` reference instead of a fixed value. References are substituted as they are; nothing is
 computed.
 
+## Emptied fields
+
+Empty a number, date, file or JSON field and it is not set: the step runs with the field's default,
+if it has one. An emptied text field stays an empty text. A field marked `*` has to be filled before
+you can save.
+
+While what you type in a JSON field isn't valid JSON yet, the last valid value stays in use, also
+when you save. The field says so.
+
 ## Pinned data
 
 After testing a step you can **Pin for runs**. The pinned output is then used instead of calling

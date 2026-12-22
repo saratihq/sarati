@@ -17,6 +17,7 @@ import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
 import { humanizeKey } from "@/lib/format";
+import { irCanvasKey } from "@/lib/irCompare";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
 import { toast } from "@/lib/toast";
@@ -106,6 +107,10 @@ const DROPDOWN_KINDS = new Set([
 const MULTI_KINDS = new Set(["MULTI_SELECT_DROPDOWN", "STATIC_MULTI_SELECT_DROPDOWN"]);
 // Multi-line prop kinds, in both catalog dialects: the SDK's LONG_TEXT and the control nodes' longText.
 const LONG_TEXT_KINDS = new Set(["LONG_TEXT", "LONGTEXT"]);
+/** The control a param renders as. */
+type FieldKind = "select" | "dropdown" | "checkbox" | "number" | "json" | "longText" | "text";
+/** Kinds typed as text that are not text, so an emptied one is not set. */
+const TYPED_AS_TEXT_KINDS = new Set(["DATE_TIME", "FILE"]);
 
 interface IrNodeShape {
   id: string;
@@ -223,9 +228,25 @@ function SelectField({
   );
 }
 
+/** The value `text` holds, `undefined` for a blank one; null while it is not JSON. */
+function readJson(text: string): { value: unknown } | null {
+  if (text.trim() === "") return { value: undefined };
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return null;
+  }
+}
+
+/** The object or list a text spells out, references inside it included, or null. */
+function jsonIn(text: string): object | null {
+  const value = readJson(text)?.value;
+  return typeof value === "object" ? value : null;
+}
+
 /**
  * JSON editor for ARRAY / OBJECT params: commits the PARSED value the moment it parses, so a
- * half-typed string never lands in the IR. Malformed input only warns — the server still decides.
+ * half-typed string never lands in the IR, and `undefined` once emptied. A wrong shape only warns — the server still decides.
  * Draft state is self-contained, so remount via a `key` including the node id.
  */
 function JsonParamField({
@@ -249,15 +270,11 @@ function JsonParamField({
   // untyped param is never mis-flagged.
   const wantsArray = kind === "ARRAY";
   const wantsObject = kind === "OBJECT";
-  const stored =
-    value !== null && value !== undefined && typeof value === "object"
-      ? JSON.stringify(value, null, 2)
-      : typeof value === "string"
-        ? value
-        : wantsArray
-          ? "[]"
-          : "{}";
-  const [draft, setDraft] = useState<string | null>(null);
+  const unset = value === null || value === undefined;
+  const stored = unset ? "" : typeof value === "string" ? value : JSON.stringify(value, null, 2);
+  // Shown only while the stored value is the one it was typed over: Undo, or anything else that changes that, shows its own.
+  const [typing, setTyping] = useState<{ text: string; over: unknown } | null>(null);
+  const draft = typing && irCanvasKey(typing.over) === irCanvasKey(value) ? typing.text : null;
   const text = draft ?? stored;
 
   const itemType = typeof items?.type === "string" ? items.type.toLowerCase() : undefined;
@@ -269,17 +286,16 @@ function JsonParamField({
       : "Enter valid JSON.";
 
   // A non-empty value must parse and, when the type is declared, match its shape.
-  let malformed = false;
-  const trimmed = text.trim();
-  if (trimmed !== "") {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (wantsArray) malformed = !Array.isArray(parsed);
-      else if (wantsObject) malformed = parsed === null || typeof parsed !== "object" || Array.isArray(parsed);
-    } catch {
-      malformed = true;
-    }
-  }
+  const read = readJson(text);
+  const parsed = read?.value;
+  const wrongShape =
+    parsed !== undefined &&
+    ((wantsArray && !Array.isArray(parsed)) ||
+      (wantsObject && (parsed === null || typeof parsed !== "object" || Array.isArray(parsed))));
+  const halfTyped = draft !== null && read === null;
+  // What an expression will give is known only in a run.
+  const isExpression = typeof value === "string" && value.includes("{{");
+  const malformed = halfTyped || (!isExpression && (read === null || wrongShape));
 
   return (
     <>
@@ -290,12 +306,10 @@ function JsonParamField({
         placeholder={hint}
         onChange={(e) => {
           const next = e.target.value;
-          setDraft(next);
-          try {
-            onChange(JSON.parse(next));
-          } catch {
-            // Keep typing — the value commits to the IR once it parses.
-          }
+          const typed = readJson(next);
+          const over = !typed ? value : typed.value === "" ? undefined : typed.value;
+          setTyping({ text: next, over });
+          if (typed) onChange(over);
         }}
         className="w-full px-2 py-1.5 rounded-lg text-[11px] font-mono outline-none"
         style={{
@@ -311,7 +325,9 @@ function JsonParamField({
           style={{ color: "var(--orchestr-warning)" }}
           data-testid={`json-param-hint-${ariaLabel}`}
         >
-          {hint}
+          {halfTyped
+            ? `Not valid JSON yet. ${unset ? "Nothing is set." : "The last valid value is still in use."}`
+            : hint}
         </p>
       )}
     </>
@@ -4295,11 +4311,13 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // Per-field expression mode: a typed widget swaps for the expression input so it can carry
   // `{{…}}`. Unset falls back to "the stored value already looks like an expression".
   const [fxKeys, setFxKeys] = useState<Record<string, boolean>>({});
+  // JSON typed into an expression box, as it was typed, for as long as the step holds what it spells out.
+  const [typedJson, setTypedJson] = useState<{ key: string; text: string; json: object } | null>(null);
 
   // Optional-and-empty params start collapsed; one toggle reveals them.
   const [showOptional, setShowOptional] = useState(false);
-  // Params edited this session: an emptied optional field must stay on screen, not vanish.
-  const [touchedKeys, setTouchedKeys] = useState<Set<string>>(() => new Set());
+  // Params edited this session, each with the control it had: an emptied field stays on screen, and stays that control.
+  const [touchedKeys, setTouchedKeys] = useState<Map<string, FieldKind>>(() => new Map());
 
   // `auth: "connection"` means the step runs as an account, so offer the account select.
   const needsConnection = schema?.auth === "connection";
@@ -4366,10 +4384,19 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   const accountRefusal =
     needsConnection && account && !settling ? refusalFor(account, node.name || node.id) : null;
 
+  // Emptied, these are not set, so their default applies; in a text or a choice "" can be meant, so there it stays.
+  const unsetWhenEmptied = (key: string): boolean =>
+    ["number", "json", "checkbox"].includes(fieldKindFor(key)) ||
+    TYPED_AS_TEXT_KINDS.has((schema?.parameters?.[key]?.type ?? "").toUpperCase());
+
   const commit = (key: string, value: unknown) => {
-    // Touched params stay visible for the session even if the edit emptied them.
-    setTouchedKeys((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
-    updateIrNode(node.id, { parameters: { ...params, [key]: value } });
+    const kind = fieldKindFor(key);
+    setTouchedKeys((prev) => (prev.has(key) ? prev : new Map(prev).set(key, kind)));
+    // The box being typed in stays the one it is until fx is pressed: another in its place would not have the focus.
+    const asExpression = fxActive(key);
+    setFxKeys((m) => ({ ...m, [key]: asExpression }));
+    const next = value === "" && unsetWhenEmptied(key) ? undefined : value;
+    updateIrNode(node.id, { parameters: { ...params, [key]: next } });
   };
 
   const codeValue = typeof params.code === "string" ? params.code : "";
@@ -4487,18 +4514,23 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // The default control, the dropdown's degrade path, and the fx-mode widget; objects render as JSON.
   const textInputFor = (key: string, multiline = false) => {
     const value = params[key];
+    const asTyped = typedJson?.key === key && irCanvasKey(typedJson.json) === irCanvasKey(value) ? typedJson.text : null;
     const str =
       typeof value === "string"
         ? value
         : value === undefined || value === null
           ? ""
           : typeof value === "object"
-            ? JSON.stringify(value)
+            ? (asTyped ?? JSON.stringify(value))
             : String(value);
     return (
       <ReferenceTextInput
         value={str}
-        onChange={(v) => commit(key, v)}
+        onChange={(v) => {
+          const json = fieldKindFor(key) === "json" ? jsonIn(v) : null;
+          setTypedJson(json && { key, text: v, json });
+          commit(key, json ?? v);
+        }}
         ariaLabel={key}
         upstream={upstream}
         samples={samples}
@@ -4511,7 +4543,6 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   };
 
   // ONE decision for which control family a param renders as: the widget and the fx hatch both read it.
-  type FieldKind = "select" | "dropdown" | "checkbox" | "number" | "json" | "longText" | "text";
   const fieldKindFor = (key: string): FieldKind => {
     const spec = schema?.parameters?.[key];
     // Two catalog dialects normalized once: SDK kind names (SHORT_TEXT, CHECKBOX…) and Composio's
@@ -4525,23 +4556,28 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     if (LONG_TEXT_KINDS.has(kind)) return "longText";
     const structured = kind === "ARRAY" || kind === "JSON" || kind === "OBJECT";
     if (structured || (value !== null && value !== undefined && typeof value === "object")) return "json";
-    return "text";
+    return (value === undefined && touchedKeys.get(key)) || "text";
   };
 
   // The fx hatch exists only where the widget isn't already the expression input, and only once
-  // there are earlier steps to reference.
+  // there are earlier steps to reference or an expression to leave.
   const FX_KINDS = new Set<FieldKind>(["select", "dropdown", "checkbox", "number", "json"]);
-  const fxCapable = (key: string): boolean => upstream.length > 0 && FX_KINDS.has(fieldKindFor(key));
   const fxActive = (key: string): boolean => {
-    if (!fxCapable(key)) return false;
+    const kind = fieldKindFor(key);
+    if (!FX_KINDS.has(kind)) return false;
     const value = params[key];
-    return fxKeys[key] ?? (typeof value === "string" && value.includes("{{"));
+    if (typeof value !== "string" || value.trim() === "") return fxKeys[key] ?? false;
+    // Their own controls can't show such a text: it would look empty, or ticked, while it is in use.
+    if (kind === "checkbox" || (kind === "number" && !Number.isFinite(Number(value)))) return true;
+    return fxKeys[key] ?? value.includes("{{");
   };
+  const fxCapable = (key: string): boolean =>
+    FX_KINDS.has(fieldKindFor(key)) && (upstream.length > 0 || fxActive(key));
   const toggleFx = (key: string) => {
     const turningOn = !fxActive(key);
     if (!turningOn) {
-      // Leaving fx: number/checkbox widgets can't show a string, so convert or clear. Selects and
-      // the JSON textarea can render any value, so their stored value is left untouched.
+      // Leaving fx: number/checkbox widgets can't show a string, so convert or clear. A text that
+      // spells out JSON becomes it. Selects can render any value, so theirs is left untouched.
       const value = params[key];
       const kind = fieldKindFor(key);
       if (typeof value === "string") {
@@ -4550,6 +4586,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           commit(key, value.trim() !== "" && Number.isFinite(n) ? n : "");
         } else if (kind === "checkbox") {
           commit(key, value.trim() === "true");
+        } else if (kind === "json") {
+          commit(key, jsonIn(value) ?? value);
         }
       }
     }
