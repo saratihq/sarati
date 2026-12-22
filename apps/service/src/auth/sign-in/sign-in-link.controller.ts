@@ -1,10 +1,13 @@
-import { Body, Controller, Delete, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Post, Req, UseGuards, UseInterceptors } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 
+import { AnswerShownOnce } from '../../common/idempotency.interceptor';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { AuthGuard } from '../auth.guard';
 import { SessionOnly } from '../scope.decorator';
+import type { IssuedSession } from '../sessions/issued-session';
+import { SessionCookieInterceptor } from '../sessions/refresh-cookie';
 import { sessionPrincipal } from '../sessions/session-principal';
 import { PROVIDER_ROUTES, RouteProvider } from './provider-route';
 import { SessionFlowStartDto, SignInCompleteDto } from './sign-in-flow.dto';
@@ -40,9 +43,12 @@ export class SignInLinkController {
   }
 
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
-  @HttpCode(204)
+  /** Answers the caller's session under its new id. */
+  @HttpCode(200)
+  @AnswerShownOnce()
+  @UseInterceptors(SessionCookieInterceptor)
   @Delete('link')
-  unlink(@RouteProvider() provider: SignInProviderId, @Req() req: Request): Promise<void> {
+  unlink(@RouteProvider() provider: SignInProviderId, @Req() req: Request): Promise<IssuedSession> {
     return this.signIn.unlink(provider, sessionPrincipal(req));
   }
 }

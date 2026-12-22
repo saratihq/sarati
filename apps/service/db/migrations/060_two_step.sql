@@ -76,4 +76,5 @@ UPDATE public.idempotency_keys
    AND regexp_replace(lower(path COLLATE "C"), '/$', '') IN (
          '/api/api-keys', '/api/auth/session/reverify', '/api/auth/google/reverify/complete', '/api/auth/github/reverify/complete',
          '/api/auth/oidc/reverify/complete', '/api/account/two-step/totp', '/api/account/two-step/totp/confirm',
-         '/api/account/two-step/backup-codes');
+         '/api/account/two-step/backup-codes', '/api/account/password', '/api/account/sessions/revoke-others',
+         '/api/auth/google/link', '/api/auth/github/link', '/api/auth/oidc/link');

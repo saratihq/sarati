@@ -8,7 +8,7 @@ import { AuthGuard } from '../auth.guard';
 import { SessionOnly } from '../scope.decorator';
 import { SessionCookieInterceptor } from '../sessions/refresh-cookie';
 import { sessionPrincipal } from '../sessions/session-principal';
-import type { IssuedSession } from '../sessions/session-store';
+import type { IssuedSession } from '../sessions/issued-session';
 import { PROVIDER_ROUTES, RouteProvider } from './provider-route';
 import { SessionFlowStartDto, SignInCompleteDto } from './sign-in-flow.dto';
 import { type FlowStart, SignInService } from './sign-in.service';

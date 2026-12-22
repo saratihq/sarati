@@ -211,7 +211,8 @@ describe("a renewal the service holds up", () => {
     const never = () => new Promise(() => undefined);
     vi.stubGlobal("fetch", vi.fn(async () => ({ ok: false, status: 401, text: never, json: never }) as unknown as Response));
     const renewal = outcome(refreshSession(stale));
-    await vi.advanceTimersByTimeAsync(0);
+    // The second another tab's act has to land where no Web Lock says one is under way.
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(renewal.value).toEqual({ kind: "ended" });
     expect(readLocalSession()).toBeNull();
   });

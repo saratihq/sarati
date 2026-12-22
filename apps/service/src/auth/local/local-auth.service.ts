@@ -24,9 +24,9 @@ import {
   pendingOf,
   tooManyCodes,
 } from '../email-challenges';
+import type { IssuedSession } from '../sessions/issued-session';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import {
-  type IssuedSession,
   isSecondFactorStep,
   type Minted,
   type SecondFactorStep,

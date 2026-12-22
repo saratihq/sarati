@@ -18,6 +18,7 @@ import { BotCheck } from '../bot-check';
 import { writePassword } from '../credentials';
 import { codeExpired, EmailChallenges, type PendingCode, pendingOf } from '../email-challenges';
 import { assertRecentlyVerified } from '../reverification';
+import type { IssuedSession } from '../sessions/issued-session';
 import type { SessionMeta } from '../sessions/refresh-cookie';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
 import { SessionStore } from '../sessions/session-store';
@@ -122,11 +123,11 @@ export class PasswordsService {
     return grant.answer;
   }
 
-  /** Change the signed-in account's password, proven by its current one — and by a recent sign-in or re-verification too while it has two-step on — or give a first one, after a recent sign-in or re-verification, to an account that does not sign in only through the identity provider; every other session it has ends. */
+  /** Change the signed-in account's password, proven by its current one — and by a recent sign-in or re-verification too while it has two-step on — or give a first one, after a recent sign-in or re-verification, to an account that does not sign in only through the identity provider; every other session it has ends, and the caller's goes on under a new id. */
   async change(
     principal: SessionPrincipal,
     input: { currentPassword?: string; newPassword: string },
-  ): Promise<void> {
+  ): Promise<IssuedSession> {
     if (!this.env.localAuthEnabled) {
       throw new DomainError('This instance signs in through its identity provider.', 404, {
         code: 'local_auth_disabled',
@@ -171,10 +172,11 @@ export class PasswordsService {
         secretKey: this.env.secretKey,
         openSignup: this.env.openSignup,
       });
-      return wrote && { noticeTo: await noticeAddressOf(sql, user.id, this.env.openSignup) };
+      if (!wrote || !wrote.kept) throw sessionEnded();
+      return { kept: wrote.kept, noticeTo: await noticeAddressOf(sql, user.id, this.env.openSignup) };
     });
-    if (!written) throw sessionEnded();
     if (written.noticeTo) this.mailChanged(user.id, written.noticeTo, how);
+    return written.kept;
   }
 
   private assertResetAvailable(): void {

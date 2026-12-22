@@ -30,10 +30,11 @@ import { AdmissionService } from '../local/admission.service';
 import { cleanName } from '../local/account-name';
 import { answerSignIn, type SignInAnswer } from '../local/local-auth.service';
 import { assertRecentlyVerified } from '../reverification';
+import type { IssuedSession } from '../sessions/issued-session';
 import type { SessionMeta } from '../sessions/refresh-cookie';
-import { revokeSessions } from '../sessions/session-rows';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
-import { type IssuedSession, SessionStore, type StepCarry } from '../sessions/session-store';
+import { endOtherSessions } from '../sessions/session-rows';
+import { SessionStore, type StepCarry } from '../sessions/session-store';
 import { isEnrolled } from '../two-step/second-factors';
 import { reverifyWithSecondFactor } from '../two-step/two-step-errors';
 import { waysInAt } from '../ways-in';
@@ -95,6 +96,10 @@ interface LockedAccount {
   user: UserEntity;
   ownsAddress: boolean;
 }
+
+// The session a flow confirms ended, or was given a new id, since the guard accepted it.
+const namesNoSession = (err: unknown): boolean =>
+  (err as { constraint?: unknown } | null)?.constraint === 'oidc_login_states_session_id_fkey';
 
 const SIGNING_IN: FlowOwner = { purpose: 'sign_in', userId: null, sessionId: null };
 
@@ -354,6 +359,8 @@ export class SignInService {
       inviteToken: null,
       bindingHash,
       chooseAccount: false,
+    }).catch((err: unknown) => {
+      throw namesNoSession(err) ? sessionEnded() : err;
     });
   }
 
@@ -447,8 +454,8 @@ export class SignInService {
     return { connected: true, email };
   }
 
-  /** Disconnect a provider, once the caller confirmed it's them, ending every other session it opened; refused while it is the account's last usable way in, asked under the admission lock and the account's row so two disconnects take turns; the account is emailed once it commits. */
-  async unlink(provider: SignInProviderId, principal: SessionPrincipal): Promise<void> {
+  /** Disconnect a provider, once the caller confirmed it's them, ending every other session it opened and answering the caller's under a new id; refused while it is the account's last usable way in, asked under the admission lock and the account's row so two disconnects take turns; the account is emailed once it commits. */
+  async unlink(provider: SignInProviderId, principal: SessionPrincipal): Promise<IssuedSession> {
     const connector = this.connector(provider);
     assertRecentlyVerified(principal);
     const userId = principal.user.id;
@@ -471,13 +478,21 @@ export class SignInService {
         );
       }
       await em.delete(UserIdentityEntity, { id: held.id });
-      await revokeSessions(sqlOver(em), userId, 'provider_disconnected', principal.sessionId, issuer);
+      const others = await endOtherSessions(sqlOver(em), {
+        userId,
+        keep: principal.sessionId,
+        reason: 'provider_disconnected',
+        openedBy: issuer,
+        secretKey: this.env.secretKey,
+      });
+      if (!others) throw sessionEnded();
       await this.emitFor(em, userId, 'user.identity_unlinked', { issuer });
-      return { account, identityId: held.id };
+      return { account, identityId: held.id, kept: others.kept };
     });
     this.notify(unlinked.account, 'method_disconnected', unlinked.identityId, (frontendUrl) =>
       methodDisconnectedMail({ provider, frontendUrl }),
     );
+    return unlinked.kept;
   }
 
   // Sent after the change commits, never under the admission lock, and only to an address that is the account's own.

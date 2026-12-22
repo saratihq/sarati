@@ -318,6 +318,21 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.37
+
+#### Signing out your other devices also stops a copy of this one
+
+Changing your password, signing out every other device, turning two-step verification on and
+disconnecting Google, GitHub or single sign-on keep the device you're on signed in, now under a new
+session: a copy of its cookies stops working at once.
+
+- **A page left open from before the upgrade signs in again after one of these.** Reload it first.
+- **A script that does one with a session's token has to use the new token it gets back.** The old
+  one is refused from then on. `POST /api/account/password` and `DELETE /api/auth/<provider>/link`
+  answer `200` with `token`, `expires_at` and `session_expires_at`, where they answered `204`, and
+  `POST /api/account/sessions/revoke-others` and `POST /api/account/two-step/totp/confirm` add those
+  three to their answer. Each also sets a new refresh cookie. [API keys](/agents/api-keys/) are unchanged.
+
 ### v0.2.33
 
 #### One container on Railway can count limits per visitor

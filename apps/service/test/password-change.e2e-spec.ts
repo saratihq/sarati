@@ -145,11 +145,11 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       const changed = await change(stale, {
         current_password: ada.password,
         new_password: NEW_PASSWORD,
-      }).expect(204);
+      }).expect(200);
       expect(changed.headers['cache-control']).toBe('no-store');
 
-      await me(stale).expect(200);
-      for (const ended of [ada.session, other]) {
+      await me(changed.body.token as string).expect(200);
+      for (const ended of [ada.session, other, stale]) {
         expect((await me(ended).expect(401)).body.code).toBe('token_rejected');
       }
       await login(ada.email, ada.password).expect(401);
@@ -164,10 +164,10 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       const email = 'user_placeholderpassword01@users.clerk.local';
       const pia = await insertAccount(db, 'placeholder-pia', SECRET_KEY, { email });
       await login(email, pia.password).expect(200);
-      await change(pia.session, { current_password: pia.password, new_password: NEW_PASSWORD }).expect(204);
+      await change(pia.session, { current_password: pia.password, new_password: NEW_PASSWORD }).expect(200);
       await login(email, NEW_PASSWORD).expect(200);
       const next = await person('placeholder-after');
-      await change(next.session, { current_password: next.password, new_password: NEW_PASSWORD }).expect(204);
+      await change(next.session, { current_password: next.password, new_password: NEW_PASSWORD }).expect(200);
       await catcher.to(next.email, PASSWORD_CHANGED_SUBJECT);
       expect(catcher.messages.filter((m) => m.to.includes(email))).toEqual([]);
     });
@@ -214,7 +214,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       }
       expect(await verifyPassword(cy.password, await hashOf(cy.id))).toBe(true);
       expect((await db.query(`SELECT failures FROM sign_in_failures`)).rows).toEqual([]);
-      await change(renewed, { current_password: cy.password, new_password: NEW_PASSWORD }).expect(204);
+      await change(renewed, { current_password: cy.password, new_password: NEW_PASSWORD }).expect(200);
       await login(cy.email, NEW_PASSWORD).expect(200);
     });
 
@@ -226,7 +226,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       expect((await change(longAgo, { new_password: NEW_PASSWORD }).expect(403)).body.code).toBe(
         'reauth_required',
       );
-      await change(signedIn, { new_password: NEW_PASSWORD }).expect(204);
+      await change(signedIn, { new_password: NEW_PASSWORD }).expect(200);
       await login(di.email, NEW_PASSWORD).expect(200);
       expect(await events(di.id)).toEqual([{ payload: { via: 'set' } }]);
       const notice = await catcher.to(di.email, PASSWORD_CHANGED_SUBJECT);
@@ -293,7 +293,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
             secretKey: SECRET_KEY,
             openSignup: false,
           }),
-        ).toBe(true);
+        ).toEqual({ kept: null });
         const raced = change(gil.session, {
           current_password: gil.password,
           new_password: NEW_PASSWORD,
@@ -308,7 +308,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       expect(await hashOf(gil.id)).toBe(operatorPassword);
     });
 
-    it('holds the session that changes the password until it is written, so a sign-out of it meanwhile waits and then ends it', async () => {
+    it('holds the session that changes the password until it is written, so an ending of it by the id it had meanwhile waits and then ends nothing', async () => {
       const ivy = await person('change-holds-session');
       const other = await sessionFor(db, ivy.id, SECRET_KEY);
       const { sid } = JSON.parse(Buffer.from(ivy.session.split('.')[1]!, 'base64url').toString()) as {
@@ -330,8 +330,10 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
         );
         await backendWaiting(pid);
         held.release();
-        expect((await changing).status).toBe(204);
-        expect((await signingOut).rowCount).toBe(1);
+        const changed = await changing;
+        expect(changed.status).toBe(200);
+        expect((await signingOut).rowCount).toBe(0);
+        await me(changed.body.token as string).expect(200);
       } finally {
         held.restore();
         await signOut.end();

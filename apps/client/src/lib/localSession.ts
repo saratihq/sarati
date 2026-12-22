@@ -26,8 +26,11 @@ export function clearLocalSession(): void {
   dropConnectOffer();
 }
 
-function sessionClaim(name: "sub" | "sid" | "method" | "exp"): unknown {
-  const token = readLocalSession();
+type Claim = "sub" | "sid" | "method" | "exp";
+
+const sessionClaim = (name: Claim): unknown => claimIn(readLocalSession(), name);
+
+function claimIn(token: string | null, name: Claim): unknown {
   if (!token) return null;
   try {
     const b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
@@ -43,6 +46,12 @@ const asString = (value: unknown): string | null => (typeof value === "string" ?
 /** The signed-in user id, read (not trusted) off the session token — the service verifies every call. */
 export function localSessionUserId(): string | null {
   return asString(sessionClaim("sub"));
+}
+
+/** Whether two access tokens are the same account's; never for one it cannot read. */
+export function sameAccount(one: string, other: string): boolean {
+  const user = asString(claimIn(one, "sub"));
+  return user !== null && user === claimIn(other, "sub");
 }
 
 /** The session the stored token names, read (not trusted) off it. */

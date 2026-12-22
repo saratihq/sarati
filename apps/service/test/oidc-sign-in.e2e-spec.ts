@@ -972,10 +972,11 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
     });
 
     it('disconnects while the account keeps its password, and never leaves an account with no way in', async () => {
-      await from(app)
+      const disconnected = await from(app)
         .delete('/api/auth/oidc/link')
         .set('Authorization', `Bearer ${carolSession}`)
-        .expect(204);
+        .expect(200);
+      carolSession = disconnected.body.token as string;
       const twice = await from(app)
         .delete('/api/auth/oidc/link')
         .set('Authorization', `Bearer ${carolSession}`)

@@ -13,6 +13,9 @@ export const RENEWAL_WAIT_MS = 10_000;
 /** How long a renewal waits for its answer before it is asked for again: inside the 30 seconds the service answers a retry with the same cookie. */
 export const RENEWAL_RESEND_MS = 20_000;
 
+/** How long another tab's act that replaced the session has to bring its answer, where no Web Lock says it is under way. */
+const ANSWER_ON_ITS_WAY_MS = 1_000;
+
 /** One renewal at a time across this browser's tabs: each renewal rotates the refresh cookie they share. */
 const REFRESH_LOCK = "sarati-session-refresh";
 
@@ -21,6 +24,9 @@ export type Renewal =
   | { kind: "renewed"; token: string }
   | { kind: "ended" }
   | { kind: "unavailable"; status: number | null; body: unknown };
+
+/** Renews the access token `stale` was. */
+export type Renew = (stale: string) => Promise<Renewal>;
 
 const NO_ANSWER: Renewal = { kind: "unavailable", status: null, body: null };
 
@@ -47,6 +53,23 @@ export function refreshSession(stale: string): Promise<Renewal> {
   return inFlight;
 }
 
+/** Do `act`, which ends or replaces this browser's session, while no tab renews it, since a renewal's answer could put back the cookie the act gives up; `act` renews by the `renew` it is handed. `busy` answers instead when a renewal under way has no answer within {@link RENEWAL_WAIT_MS}. */
+export async function whileNoneRenews<T>(act: (renew: Renew) => Promise<T>, busy: () => Promise<T>): Promise<T> {
+  const locks = webLocks();
+  if (!locks) return act(renew);
+  const waited = AbortSignal.timeout(RENEWAL_WAIT_MS);
+  let begun = false;
+  try {
+    return await locks.request(REFRESH_LOCK, { signal: waited }, () => {
+      begun = true;
+      return act(renew);
+    });
+  } catch (e) {
+    if (begun || !waited.aborted) throw e;
+    return busy();
+  }
+}
+
 /** Stop the renewal under way, whose late answer would put back the cookie of the session this browser just replaced. */
 export function dropRenewal(): void {
   asking?.abort();
@@ -70,8 +93,11 @@ async function resume(): Promise<Resumed> {
   return "held";
 }
 
+// Absent over plain http away from localhost.
+const webLocks = (): LockManager | undefined => (typeof navigator === "undefined" ? undefined : navigator.locks);
+
 async function exclusively<T>(work: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  const locks = webLocks();
   return locks ? await locks.request(REFRESH_LOCK, work) : await work();
 }
 
@@ -128,6 +154,7 @@ async function renew(stale: string): Promise<Renewal> {
   // Another tab renewed it while this one waited for the lock.
   if (held !== stale && !dueForRefresh()) return { kind: "renewed", token: held };
   const answer = await ask(held);
+  if (answer?.status === 401 && !webLocks()) await new Promise((resolve) => setTimeout(resolve, ANSWER_ON_ITS_WAY_MS));
   const now = readLocalSession();
   // Signed out, signed in again or confirmed meanwhile: the answer is about a token this browser has replaced.
   if (now !== held) return now ? { kind: "renewed", token: now } : { kind: "ended" };

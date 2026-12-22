@@ -1,6 +1,6 @@
-import { dropRenewal, dueForRefresh, refreshSession, type Renewal } from "@/api/session";
+import { dropRenewal, dueForRefresh, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
-import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
@@ -35,16 +35,16 @@ export function setActiveOrgId(id: string | null): void {
 }
 
 /** The bearer token for this request: this browser's session, renewed when it is about to lapse, or null when signed out. */
-export async function getAuthToken(): Promise<string | null> {
+export async function getAuthToken(renew: Renew = refreshSession): Promise<string | null> {
   if (typeof window === "undefined") return null;
   const local = readLocalSession();
   if (!local) return null;
-  return dueForRefresh() ? renewedOr(local) : local;
+  return dueForRefresh() ? renewedOr(local, renew) : local;
 }
 
 // Renewed ahead of its lapse: until the service can answer, the token still in hand is used.
-async function renewedOr(local: string): Promise<string | null> {
-  const renewal = await refreshSession(local);
+async function renewedOr(local: string, renew: Renew): Promise<string | null> {
+  const renewal = await renew(local);
   if (renewal.kind === "renewed") return renewal.token;
   return renewal.kind === "ended" ? null : local;
 }
@@ -58,14 +58,20 @@ export interface Sender {
 }
 
 /** The sender a request made now would carry, for a decision sent later as it was made. */
-export async function currentSender(): Promise<Sender> {
+export async function currentSender(renew?: Renew): Promise<Sender> {
   const orgId = getActiveOrgId();
-  return { token: await getAuthToken(), orgId };
+  return { token: await getAuthToken(renew), orgId };
 }
 
-async function senderIn(workspace: string | null | undefined): Promise<Sender> {
-  const sender = await currentSender();
-  return workspace === undefined ? sender : { ...sender, orgId: workspace };
+async function senderFor(config: RequestConfig): Promise<Sender> {
+  const sender = await currentSender(config.renew);
+  return config.workspace === undefined ? sender : { ...sender, orgId: config.workspace };
+}
+
+// Its account may hold a newer token by now, the service having given up the one it was made with.
+function asHeldNow(decided: Sender): Sender {
+  const held = readLocalSession();
+  return held && decided.token && sameAccount(held, decided.token) ? { ...decided, token: held } : decided;
 }
 
 function senderHeaders({ token, orgId }: Sender): Record<string, string> {
@@ -93,13 +99,17 @@ async function endThisSession(token: string): Promise<void> {
 /** End this browser's session and go to sign-in; rejects, keeping it, when the service did not confirm it ended. */
 export async function signOut(): Promise<void> {
   if (typeof window === "undefined") return;
-  const local = readLocalSession();
-  if (!local) {
+  if (!readLocalSession()) {
     window.location.assign("/login");
     return;
   }
   const viaSso = localSessionMethod() === "oidc";
-  await endThisSession(local);
+  // As it is once no other tab is giving it a new id and cookie, which alone would end it then.
+  const end = async () => {
+    const held = readLocalSession();
+    if (held) await endThisSession(held);
+  };
+  await whileNoneRenews(end, end);
   forgetThisAccount();
   window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
 }
@@ -153,13 +163,16 @@ const retryAfterIn = (res: Response): number | undefined => {
  * would destroy a working credential, and /login could not sign them back in anyway.
  *
  * When the credential IS dead the session is dropped BEFORE the redirect, or /login re-authenticates
- * with the dead token and bounces straight back; sign-in then returns to the page it left.
+ * with the dead token and bounces straight back; sign-in then returns to the page it left. A session
+ * this browser took up since the refused request was sent is left alone too.
  */
-function handleUnauthorized(code: string | undefined): void {
+function handleUnauthorized(code: string | undefined, sent: string | null): void {
+  const held = readLocalSession();
+  if (held && sent && held !== sent) return;
   // `no_credentials` with a session in hand means we failed to attach it — our bug, not their
   // session's. With no session in hand the user simply is not signed in, so /login is the answer.
   if (code === "no_credentials") {
-    if (readLocalSession()) return;
+    if (held) return;
   } else if (code === "provisioning_failed") {
     return;
   }
@@ -213,41 +226,64 @@ function errorCodeOf(body: unknown): string | undefined {
   return typeof rawCode === "string" ? rawCode : undefined;
 }
 
-/** Shared fetch: auth + org headers, ApiError translation. Exported for sibling API modules. */
-export async function request<T>(
-  path: string,
-  options?: RequestInit,
-  config?: {
-    /** Sign-in calls set false: their 401 IS the answer, and bouncing would wipe the form's error. */
-    redirectOn401?: boolean;
-    /** Sends as this sender instead of the live session and workspace; its 401 says nothing about the live session. */
-    as?: Sender;
-    /** Sends in this workspace instead of the active one, null for personal, still renewing the live session. */
-    workspace?: string | null;
-  },
-): Promise<T> {
-  const sender = config?.as ?? (await senderIn(config?.workspace));
-  const ownsSession = config?.redirectOn401 !== false && !config?.as;
+/** How a request is sent, beyond what `fetch` takes. */
+export interface RequestConfig {
+  /** Sign-in calls set false: their 401 IS the answer, and bouncing would wipe the form's error. */
+  redirectOn401?: boolean;
+  /** Sends as this sender, by its account's token of now, instead of the live session and workspace; its 401 says nothing about the live session. */
+  as?: Sender;
+  /** Sends in this workspace instead of the active one, null for personal, still renewing the live session. */
+  workspace?: string | null;
+  /** Renews by this, for a request sent {@link whileNoneRenews}. */
+  renew?: Renew;
+}
+
+/** The service's refusals of an access token itself, made before any handler runs, so a request answered one did nothing and is safe to send again whatever it does (constitution row 30). */
+const REFUSED_AT_THE_DOOR = new Set(["token_expired", "token_rejected"]);
+
+const RENEWED_ELSEWHERE = "Your sign-in was just renewed in another tab, so this didn't go through. Try again.";
+const ANOTHER_ACCOUNT = "This browser is signed in to another account now, so this didn't go through. Reload the page.";
+
+const refusalOf = async (res: Response) => errorCodeOf(await res.clone().json().catch(() => null));
+
+// The token to send a request refused by `code` again with; null when the refusal stands.
+async function tokenToRetryWith(code: string | undefined, sent: string, renew: Renew): Promise<string | null> {
+  const atTheDoor = code !== undefined && REFUSED_AT_THE_DOOR.has(code);
+  if (!atTheDoor && code !== "session_ended") return null;
+  const renewal = await renew(sent);
+  if (renewal.kind === "unavailable") throw renewalFailed(renewal);
+  if (renewal.kind === "ended" || renewal.token === sent) return null;
+  if (!sameAccount(renewal.token, sent)) throw new ApiError(ANOTHER_ACCOUNT, 401);
+  if (!atTheDoor) throw new ApiError(RENEWED_ELSEWHERE, 401);
+  return renewal.token;
+}
+
+/** The service's answer, whatever its status, to a request with auth and org headers: sent once more when its access token was refused and this browser holds or can renew to a newer one, and signing out when the session here is over. For sibling API modules that read a refusal their own way. */
+export async function answerTo(path: string, options?: RequestInit, config: RequestConfig = {}): Promise<Response> {
+  let sender = config.as ? asHeldNow(config.as) : await senderFor(config);
   let res = await send(path, options, sender);
-  if (res.status === 401 && ownsSession && sender.token) {
-    // A lapsed access token is renewed once and the request sent again; any other 401 stands.
-    const expired = errorCodeOf(await res.clone().json().catch(() => null)) === "token_expired";
-    const renewal = expired ? await refreshSession(sender.token) : null;
-    if (renewal?.kind === "unavailable") throw renewalFailed(renewal);
-    if (renewal?.kind === "renewed" && renewal.token !== sender.token) {
-      res = await send(path, options, { ...sender, token: renewal.token });
+  if (res.status === 401 && sender.token) {
+    const token = await tokenToRetryWith(await refusalOf(res), sender.token, config.renew ?? refreshSession);
+    if (token) {
+      sender = { ...sender, token };
+      res = await send(path, options, sender);
     }
   }
+  if (res.status === 401 && config.redirectOn401 !== false && !config.as) {
+    handleUnauthorized(await refusalOf(res), sender.token);
+  }
+  return res;
+}
+
+/** Shared fetch: {@link answerTo}'s answer read as `T`, or an ApiError. Exported for sibling API modules. */
+export async function request<T>(path: string, options?: RequestInit, config?: RequestConfig): Promise<T> {
+  const res = await answerTo(path, options, config);
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
-    const code = errorCodeOf(body);
-    if (res.status === 401 && ownsSession) {
-      handleUnauthorized(code);
-    }
     throw new ApiError(
       extractErrorMessage(body, `API error ${res.status}`),
       res.status,
-      code,
+      errorCodeOf(body),
       body,
       retryAfterIn(res),
     );
@@ -589,7 +625,21 @@ export async function completePasswordReset(
 
 /** Change the signed-in account's password with its current one, or add a first one; without a current password the session must have proved who it is recently. */
 export async function changePassword(body: { current_password?: string; new_password: string }): Promise<void> {
-  await request("/account/password", { method: "POST", body: JSON.stringify(body) });
+  await endingOthers("/account/password", { method: "POST", body: JSON.stringify(body) });
+}
+
+/** An act that ends the account's other sessions; this one goes on under the new id and cookie its answer brings, which every tab then hears of. */
+async function endingOthers<T extends SessionGrant>(path: string, options: RequestInit): Promise<T> {
+  const answer = await whileNoneRenews(
+    async (renew) => {
+      const answered = await request<T | undefined>(path, options, { renew });
+      // An older release a rollback brought back answers no session, and leaves this one as it is.
+      return answered?.token ? persistGrant(answered) : (answered as T);
+    },
+    () => Promise.reject(new Error(UNREACHABLE)),
+  );
+  announceSessionsChanged();
+  return answer;
 }
 
 // A session in this tab finishes any sign-in step it was waiting at.
@@ -693,10 +743,9 @@ export async function completeProviderLink(provider: SignInProvider, answer: Pro
   );
 }
 
-/** Disconnect a provider and tell every list of sessions the ones it opened ended; 403 `reauth_required` until it's confirmed it's you, 409 while it is the last way in. */
+/** Disconnect a provider, ending the other sessions it opened; 403 `reauth_required` until it's confirmed it's you, 409 while it is the last way in. */
 export async function unlinkProvider(provider: SignInProvider): Promise<void> {
-  await request(providerPath(provider, "link"), { method: "DELETE" });
-  announceSessionsChanged();
+  await endingOthers(providerPath(provider, "link"), { method: "DELETE" });
 }
 
 // ─── Sessions: confirming it's you, and where you're signed in ───
@@ -738,12 +787,10 @@ export function startTwoStep(): Promise<TwoStepSetUp> {
 
 /** Turn two-step on with the set-up's first code: its backup codes, shown once, and every other device signed out. */
 export async function confirmTwoStep(code: string): Promise<{ backup_codes: string[] }> {
-  const turnedOn = await request<{ backup_codes: string[] }>("/account/two-step/totp/confirm", {
+  return endingOthers<SessionGrant & { backup_codes: string[] }>("/account/two-step/totp/confirm", {
     method: "POST",
     body: JSON.stringify({ code }),
   });
-  announceSessionsChanged();
-  return turnedOn;
 }
 
 /** New backup codes once `factor` proves the account; the old ones stop working. */
@@ -799,7 +846,7 @@ export async function endSession(id: string): Promise<void> {
 
 /** Sign out every device but this one; 403 `reauth_required` until it's confirmed it's you. */
 export function endOtherSessions(): Promise<{ revoked: number }> {
-  return request("/account/sessions/revoke-others", { method: "POST" });
+  return endingOthers<SessionGrant & { revoked: number }>("/account/sessions/revoke-others", { method: "POST" });
 }
 
 // ─── Organizations (tenancy) ───

@@ -18,34 +18,29 @@ import {
   SESSION_LIFETIME_MS,
 } from '../limits';
 import { enrolledSql } from '../two-step/second-factors';
-import { mintAccess } from './access-token';
 import {
-  type CarriesRefresh,
+  type AccessGrant,
+  accessTo,
+  type IssuedSession,
+  issueSession,
+  type SessionToIssue,
+} from './issued-session';
+import {
   issuedFor,
   newRefreshSecret,
   nextRefreshSecret,
-  REFRESH_COOKIE,
   refreshMatches,
   type SessionMeta,
 } from './refresh-cookie';
 import {
   acceptedSessionSql,
+  endOtherSessions,
   liveSessionSql,
-  revokeSessions,
+  type OthersEnded,
   type RevokeReason,
   type SessionState,
 } from './session-rows';
 import { methodOf, sessionDoorsOf, sessionRefusal, type SessionMethod } from './session-method';
-
-/** An access token, when it expires, and when its session does. */
-export interface AccessGrant {
-  token: string;
-  expires_at: string;
-  session_expires_at: string;
-}
-
-/** A session just opened or confirmed: an access token, plus the rotated refresh cookie the response sets. */
-export type IssuedSession = AccessGrant & CarriesRefresh;
 
 /** A sign-in of an account with two-step verification on, waiting for its second factor: the token that factor is given with, and when it lapses; no session yet, and nothing about the account. */
 export interface SecondFactorStep {
@@ -138,8 +133,9 @@ export async function stillConnected(
   return identity.length > 0;
 }
 
-/** A refresh's answer: an access token, with the session's current cookie unless the secret presented was rotated away by a re-verification, or the session has ended. */
-export type RefreshOutcome = { ended: false; grant: AccessGrant | IssuedSession } | { ended: true };
+/** A refresh's answer: an access token, with the session's current cookie unless the secret presented was rotated away by a re-verification, or the session has ended — `unknown` when its cookie was issued here for a session no longer known by that id. */
+export type RefreshOutcome =
+  { ended: false; grant: AccessGrant | IssuedSession } | { ended: true; unknown: boolean };
 
 /** A live session as the device list shows it. */
 export interface SessionListing {
@@ -221,9 +217,10 @@ export class SessionStore {
       ],
     );
     if (row!.state === 'active') {
-      return this.issue(
+      return issueSession(
         { id, userId, via, authenticatedAt: row!.authenticated_at, expiresAt: row!.expires_at },
         refresh.secret,
+        this.secret,
       );
     }
     return {
@@ -374,7 +371,7 @@ export class SessionStore {
       invite: held.pending_invite,
       address: held.pending_address,
     });
-    return { session: await this.issue(session, refresh.secret), alongside: carried };
+    return { session: await issueSession(session, refresh.secret, this.secret), alongside: carried };
   }
 
   /** The live account an accepted session names; null for any session or account that has ended, and for a sign-in still waiting for its second factor. */
@@ -406,7 +403,8 @@ export class SessionStore {
         [cookie.sessionId],
       );
       const via = row && methodOf(row.method, row.idp);
-      if (!row || !via || sessionRefusal(via, doors) !== null) return { ended: true };
+      if (!row) return { ended: true, unknown: await this.unknown(em, cookie) };
+      if (!via || sessionRefusal(via, doors) !== null) return { ended: true, unknown: false };
       const session = {
         id: row.id,
         userId: row.user_id,
@@ -421,17 +419,27 @@ export class SessionStore {
       if (gracedProof) {
         const rotatedTo = nextRefreshSecret(row.id, cookie.secret, this.secret);
         if (!refreshMatches(rotatedTo.secret, row.refresh_hash)) {
-          return { ended: false, grant: await this.access({ ...session, authenticatedAt: gracedProof }) };
+          return {
+            ended: false,
+            grant: await accessTo({ ...session, authenticatedAt: gracedProof }, this.secret),
+          };
         }
         // This answer may be lost as the last one was, so the grace runs again from it.
         await rawMutate(em, 'UPDATE auth_sessions SET rotated_at = now() WHERE id = $1', [row.id]);
-        return { ended: false, grant: await this.issue(session, rotatedTo.secret) };
+        return { ended: false, grant: await issueSession(session, rotatedTo.secret, this.secret) };
       }
       if (issuedFor(row.id, cookie.secret, this.secret)) {
         await this.revoke(row.user_id, row.id, 'refresh_reuse', em);
       }
-      return { ended: true };
+      return { ended: true, unknown: false };
     });
+  }
+
+  // A cookie this server issued for an id no row has: given up for a new one, or swept.
+  private async unknown(em: EntityManager, cookie: { sessionId: string; secret: string }): Promise<boolean> {
+    if (!issuedFor(cookie.sessionId, cookie.secret, this.secret)) return false;
+    const rows = await rawQuery(em, `SELECT 1 FROM auth_sessions WHERE id = $1`, [cookie.sessionId]);
+    return rows.length === 0;
   }
 
   /** Record that the holder of `sessionId` proved who they are just now by `proof`, rotating its refresh secret; null once it has ended, or when its account has two-step on and the proof was not its second factor. */
@@ -454,7 +462,7 @@ export class SessionStore {
     );
     const via = row && methodOf(row.method, row.idp);
     if (!row || !via) return null;
-    return this.issue(
+    return issueSession(
       {
         id: row.id,
         userId: row.user_id,
@@ -463,6 +471,7 @@ export class SessionStore {
         expiresAt: row.expires_at,
       },
       secret,
+      this.secret,
     );
   }
 
@@ -502,13 +511,13 @@ export class SessionStore {
     if (row) await this.revoke(row.user_id, cookie.sessionId, 'signed_out');
   }
 
-  /** End every live session of `userId` but `keep`, once no writer holds its account's row; how many it ended. */
-  revokeOthers(userId: string, keep: string): Promise<number> {
+  /** End every live session of `userId` but `keep`, which goes on under a new id ({@link endOtherSessions}); null, ending none, once `keep` has ended. */
+  revokeOthers(userId: string, keep: string): Promise<OthersEnded | null> {
     return this.dataSource.transaction(async (em) => {
       const sql = sqlOver(em);
-      // Row 20: the account's row before its sessions, as a writer holding a session it keeps takes them.
-      await sql(`SELECT 1 FROM users u WHERE u.id = $1 FOR SHARE`, [userId]);
-      return revokeSessions(sql, userId, 'others_revoked', keep);
+      // Row 20: the account's row before its sessions, held to update so two sessions ending each other take turns.
+      await sql(`SELECT 1 FROM users u WHERE u.id = $1 FOR NO KEY UPDATE`, [userId]);
+      return endOtherSessions(sql, { userId, keep, reason: 'others_revoked', secretKey: this.secret });
     });
   }
 
@@ -538,7 +547,7 @@ export class SessionStore {
 
   private async rotate(
     em: EntityManager,
-    session: Session,
+    session: SessionToIssue,
     presented: string,
     meta: SessionMeta,
   ): Promise<IssuedSession> {
@@ -550,34 +559,6 @@ export class SessionStore {
         WHERE id = $1`,
       [session.id, hash, meta.userAgent, meta.ip],
     );
-    return this.issue(session, secret);
+    return issueSession(session, secret, this.secret);
   }
-
-  private async issue(session: Session, secret: string): Promise<IssuedSession> {
-    return {
-      ...(await this.access(session)),
-      [REFRESH_COOKIE]: { value: `${session.id}.${secret}`, expiresAt: new Date(session.expiresAt) },
-    };
-  }
-
-  private async access(session: Session): Promise<AccessGrant> {
-    const { token, expiresAt } = await mintAccess(
-      {
-        sessionId: session.id,
-        userId: session.userId,
-        via: session.via,
-        authenticatedAt: new Date(session.authenticatedAt),
-      },
-      this.secret,
-    );
-    return { token, expires_at: expiresAt, session_expires_at: new Date(session.expiresAt).toISOString() };
-  }
-}
-
-interface Session {
-  id: string;
-  userId: string;
-  via: SessionMethod;
-  authenticatedAt: Date;
-  expiresAt: Date;
 }
