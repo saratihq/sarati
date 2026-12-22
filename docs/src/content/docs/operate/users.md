@@ -630,10 +630,11 @@ confirmed, or holds it through an invite while no other account holds it confirm
 isn't, so a password would be no way in.
 Given the id of an account an invite only vouched for while no other account holds its address
 confirmed, it hands the account over: it says so before it asks for the password, and as it sets the
-password it disconnects Google, GitHub and single sign-on from the account and revokes every API key
-of it, so the password you set is its only way in and nothing whoever made the account connected
-still signs in. What it made in its workspaces, connected apps included, stays. If whoever asked didn't make
-the account, delete it instead with
+password it disconnects Google, GitHub, single sign-on and every
+[agent that signed in](/agents/mcp/#sign-in-from-the-agent) from the account and revokes every API
+key of it, so the password you set is its only way in and nothing whoever made the account connected
+still signs in. What it made in its workspaces, connected apps included, stays. If whoever asked
+didn't make the account, delete it instead with
 [`sarati-delete-account`](#deleting-an-account-from-the-server) and its id.
 It refuses a password on the breached list, and setting one signs the account out everywhere and
 lifts a pause. It leaves [two-step verification](#two-step-verification) on: the next sign-in still

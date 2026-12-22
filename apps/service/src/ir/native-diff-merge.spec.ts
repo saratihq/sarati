@@ -615,3 +615,33 @@ function structuredIr(
 function nodeParams(w: WorkflowIR, id: string): Record<string, unknown> {
   return w.nodes.find((n) => n.id === id)!.parameters;
 }
+
+describe('applyDiff and rename detection on wiring and parameters that look alike', () => {
+  it('a connection replaced by one between the same steps on another output is moved, not lost', () => {
+    const steps = [node('gate', 'orchestr:if'), node('a', 'text.concat'), node('b', 'text.concat')];
+    const before = ir(steps, [edge('gate', 'a', { port: 0 }), edge('gate', 'b', { port: 1 })]);
+    const after = ir(steps, [edge('gate', 'a', { port: 1 }), edge('gate', 'b', { port: 0 })]);
+    const applied = applyDiff(before, computeDiff(before, after));
+    expect(computeDiff(applied, after).entries).toEqual([]);
+    expect(applied.edges).toHaveLength(2);
+  });
+
+  it('steps deleted and added again elsewhere are paired by their parameters, in whatever order those are written', () => {
+    const at = (x: number, n: IRNode): IRNode => ({ ...n, position: { x, y: 0 } });
+    const before = ir([
+      at(0, node('one', 'text.concat', { a: 1, b: { c: [2], d: 3 } })),
+      at(100, node('two', 'text.concat', { a: 9 })),
+    ]);
+    const after = ir([
+      at(200, node('nine', 'text.concat', { a: 9 })),
+      at(300, node('same', 'text.concat', { b: { d: 3, c: [2] }, a: 1 })),
+    ]);
+    const renames = computeDiff(before, after, { detectRenames: true }).entries.filter(
+      (e) => e.operation === 'rename_node',
+    );
+    expect(renames.map((e) => [e.old_value, e.new_value]).sort()).toEqual([
+      ['one', 'same'],
+      ['two', 'nine'],
+    ]);
+  });
+});

@@ -172,6 +172,21 @@ describe('waitsRoutedByStep', () => {
     expect(routedIds(plan(chain(13)))).toEqual(['no', 'yes']);
   });
 
+  it('answers for as many waits as a workflow may hold, each behind IFs of its own, while a person waits', () => {
+    const nodes = Array.from({ length: 142 }, (_, w) => [
+      ...Array.from({ length: 6 }, (_g, g): DagNode => ({
+        kind: 'if',
+        id: `g${w}_${g}`,
+        condition: { left: true, op: 'truthy' },
+        guards: [],
+      })),
+      wait(`w${w}`, 'approval', Array.from({ length: 6 }, (_g, g) => after(`g${w}_${g}`)).flat()),
+    ]).flat();
+    const start = performance.now();
+    expect(routedIds(plan(nodes))).toHaveLength(142);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
   it('routes waits on the same IF port, which run together', () => {
     const gate: DagNode = { kind: 'if', id: 'gate', condition: { left: true, op: 'truthy' }, guards: [] };
     expect(

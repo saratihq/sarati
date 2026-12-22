@@ -5,7 +5,7 @@ import type { Request } from 'express';
 import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import { authorizationServerMetadata, protectedResourceMetadata } from './metadata';
-import { agentSignIn, type AgentSignInUrls } from './urls';
+import { agentSignIn, type AgentSignInUrls, withoutTrailingSlashes } from './urls';
 
 const RESOURCE_ROOT = '/.well-known/oauth-protected-resource';
 
@@ -35,7 +35,7 @@ export class OAuthMetadataController implements OnModuleInit {
   private urlsServing(path: string, served: (urls: AgentSignInUrls) => string[]): AgentSignInUrls {
     const signIn = agentSignIn(this.config.get('env', { infer: true }));
     if (!signIn.on) throw new DomainError(signIn.why, 404, { code: 'agent_sign_in_off' });
-    if (!served(signIn.urls).includes(path.replace(/\/+$/, ''))) throw new DomainError('Not found', 404);
+    if (!served(signIn.urls).includes(withoutTrailingSlashes(path))) throw new DomainError('Not found', 404);
     return signIn.urls;
   }
 }

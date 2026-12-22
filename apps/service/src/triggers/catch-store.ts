@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 
 import { DomainError } from '../common/domain-error';
 import { newId } from '../database/ids';
+import { dataRefusal } from '../runtime/stored-data';
 import { coerceWebhookBody } from './triggers.service';
 
 /**
@@ -43,6 +44,8 @@ export class CatchStore {
     this.purge();
     const entry = this.entries.get(catchId);
     if (!entry) throw new DomainError('Catch not found or expired', 404);
+    const refusal = dataRefusal(body, MAX_PAYLOAD_BYTES, 400);
+    if (refusal) throw refusal;
     const size = Buffer.byteLength(JSON.stringify(body ?? null), 'utf8');
     if (size > MAX_PAYLOAD_BYTES) throw new DomainError('Test payload too large for a sample', 413);
     entry.body = body;

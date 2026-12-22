@@ -153,8 +153,10 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
       !skipped(e.target_node_id) &&
       isAgentNode(byId.get(e.source_node_id)!),
   );
-  const translatorFor = (nodeId: string): ((value: unknown) => unknown) =>
-    makeTranslator(nameToId, triggerIds, jsonReferent(nodeId));
+  const lowering = lowerOnce(
+    (nodeId) => makeTranslator(nameToId, triggerIds, jsonReferent(nodeId)),
+    enclosingWorkflowId,
+  );
 
   return buildScopedDag(
     ir.name || 'workflow',
@@ -164,23 +166,54 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
     toolEdges,
     byId,
     irIndex,
-    translatorFor,
-    enclosingWorkflowId,
+    lowering,
   );
+}
+
+/** What each step and agent tool compiles to, wherever in the plan it stands. */
+interface Lowering {
+  step(node: IRNode, guards: Guard[]): DagNode;
+  tool(node: IRNode): DagAgentTool;
+}
+
+// Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
+function lowerOnce(
+  translatorFor: (nodeId: string) => (value: unknown) => unknown,
+  enclosingWorkflowId: string | undefined,
+): Lowering {
+  const steps = new Map<IRNode, DagNode>();
+  const tools = new Map<IRNode, DagAgentTool>();
+  return {
+    step(node, guards) {
+      const known = steps.get(node) ?? buildDagNode(node, translatorFor(node.id), [], enclosingWorkflowId);
+      steps.set(node, known);
+      return { ...known, guards };
+    },
+    tool(node) {
+      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node.id), enclosingWorkflowId);
+      tools.set(node, known);
+      return { ...known };
+    },
+  };
 }
 
 /** Adjacency map source → targets, over the given edge set. */
 function successorsOf(edges: IREdge[]): Map<string, string[]> {
   const succ = new Map<string, string[]>();
-  for (const e of edges)
-    succ.set(e.source_node_id, [...(succ.get(e.source_node_id) ?? []), e.target_node_id]);
+  for (const e of edges) addTarget(succ, e);
   return succ;
+}
+
+function addTarget(targets: Map<string, string[]>, edge: IREdge): void {
+  const known = targets.get(edge.source_node_id);
+  if (known) known.push(edge.target_node_id);
+  else targets.set(edge.source_node_id, [edge.target_node_id]);
 }
 
 /** Breadth-first reachable set from `starts` over an adjacency map (starts included). */
 function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
   const seen = new Set<string>(starts);
-  const queue = [...starts];
+  const queue = [...seen];
   while (queue.length > 0) {
     for (const next of succ.get(queue.shift()!) ?? []) {
       if (!seen.has(next)) {
@@ -206,8 +239,7 @@ function buildScopedDag(
   toolEdges: IREdge[],
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
-  translatorFor: (nodeId: string) => (value: unknown) => unknown,
-  enclosingWorkflowId: string | undefined,
+  lowering: Lowering,
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const scopeMain = mainEdges.filter((e) => present.has(e.source_node_id) && present.has(e.target_node_id));
@@ -222,15 +254,8 @@ function buildScopedDag(
   const bodyEdges = scopeMain.filter(
     (e) => loopIds.has(e.source_node_id) && e.source_port === LOOP_BODY_PORT,
   );
-  const bodyStartsByLoop = new Map<string, string[]>();
-  const allBodyStarts = new Set<string>();
-  for (const e of bodyEdges) {
-    bodyStartsByLoop.set(e.source_node_id, [
-      ...(bodyStartsByLoop.get(e.source_node_id) ?? []),
-      e.target_node_id,
-    ]);
-    allBodyStarts.add(e.target_node_id);
-  }
+  const bodyStartsByLoop = successorsOf(bodyEdges);
+  const allBodyStarts = new Set(bodyEdges.map((e) => e.target_node_id));
   const bodyEdgeIds = new Set(bodyEdges.map((e) => e.id));
 
   // ── The parent (structural) flow: everything reachable WITHOUT descending a loop
@@ -241,17 +266,14 @@ function buildScopedDag(
   // body is pulled into that body and peeled by the recursion rather than orphaned.
   // `structuralSucc` stays main-only — the parent flow never descends an error edge.
   const fullSucc = successorsOf([...scopeMain, ...scopeErr, ...scopeTool]);
-  const errorTargets = [...new Set(scopeErr.map((e) => e.target_node_id))];
+  const errorTargets = new Set(scopeErr.map((e) => e.target_node_id));
   const hasStructPred = new Set(structuralMain.map((e) => e.target_node_id));
   // A body-start / error target / tool target belongs to its sub-graph, never a structural root.
   const mainRoots = nodes
     .map((n) => n.id)
     .filter(
       (nid) =>
-        !hasStructPred.has(nid) &&
-        !errorTargets.includes(nid) &&
-        !allBodyStarts.has(nid) &&
-        !toolTargets.has(nid),
+        !hasStructPred.has(nid) && !errorTargets.has(nid) && !allBodyStarts.has(nid) && !toolTargets.has(nid),
     );
   const mainReachable = reachable(mainRoots, structuralSucc);
 
@@ -320,7 +342,7 @@ function buildScopedDag(
         `Agent tool "${byId.get(target)?.name ?? target}" must be a dedicated node, not one already in the main flow or another branch`,
       );
     }
-    toolTargetsByAgent.set(e.source_node_id, [...(toolTargetsByAgent.get(e.source_node_id) ?? []), target]);
+    addTarget(toolTargetsByAgent, e);
     allToolLaneIds.add(target);
   }
   // A bound tool is a LEAF (invariant #14). The tool peel binds only the leaf, so an outgoing
@@ -345,15 +367,7 @@ function buildScopedDag(
   const structuralEdges = structuralMain.filter(
     (e) => structuralIds.has(e.source_node_id) && structuralIds.has(e.target_node_id),
   );
-  const dag = flattenDag(
-    id,
-    structuralNodes,
-    structuralEdges,
-    byId,
-    irIndex,
-    translatorFor,
-    enclosingWorkflowId,
-  );
+  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
 
   // ── Attach each loop's body sub-plan (recursively compiled; its roots ungated) ───
@@ -371,8 +385,7 @@ function buildScopedDag(
       scopeTool,
       byId,
       irIndex,
-      translatorFor,
-      enclosingWorkflowId,
+      lowering,
     );
   }
 
@@ -382,43 +395,42 @@ function buildScopedDag(
     if (!agentNode || agentNode.kind !== 'agent') {
       throw new Error(`Agent node "${byId.get(agentId)?.name ?? agentId}" did not lower to an agent step`);
     }
-    agentNode.tools = targets.map((t) => buildAgentTool(byId.get(t)!, translatorFor(t), enclosingWorkflowId));
+    agentNode.tools = targets.map((t) => lowering.tool(byId.get(t)!));
     // Names are already provider-legal; make the bound SET unique so no two tools collide.
     dedupeToolNames(agentNode.tools);
   }
 
   // ── Attach each source's error lane (recursively compiled; its roots ungated) ───
-  for (const srcId of new Set(structErrorEdges.map((e) => e.source_node_id))) {
-    const laneStarts = structErrorEdges
-      .filter((e) => e.source_node_id === srcId)
-      .map((e) => e.target_node_id);
-    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
-    const laneNodes = nodes.filter((n) => laneIds.has(n.id));
-    const lane = buildScopedDag(
-      `${id}#${srcId}:error`,
-      laneNodes,
-      scopeMain,
-      scopeErr,
-      scopeTool,
-      byId,
-      irIndex,
-      translatorFor,
-      enclosingWorkflowId,
-    );
-
-    const target = nodeById.get(srcId);
+  const errorSources = [...new Set(structErrorEdges.map((e) => e.source_node_id))].map((srcId) => {
+    const source = nodeById.get(srcId);
     if (
-      !target ||
-      (target.kind !== 'action' &&
-        target.kind !== 'code' &&
-        target.kind !== 'agent' &&
-        target.kind !== 'callWorkflow')
+      !source ||
+      (source.kind !== 'action' &&
+        source.kind !== 'code' &&
+        source.kind !== 'agent' &&
+        source.kind !== 'callWorkflow')
     ) {
       throw new Error(
         `Error output leaves "${byId.get(srcId)?.name ?? srcId}", which isn't a step in the main flow`,
       );
     }
-    target.onErrorBranch = lane;
+    return source;
+  });
+  for (const source of errorSources) {
+    const laneStarts = structErrorEdges
+      .filter((e) => e.source_node_id === source.id)
+      .map((e) => e.target_node_id);
+    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
+    source.onErrorBranch = buildScopedDag(
+      `${id}#${source.id}:error`,
+      nodes.filter((n) => laneIds.has(n.id)),
+      scopeMain,
+      scopeErr,
+      scopeTool,
+      byId,
+      irIndex,
+      lowering,
+    );
   }
 
   return dag;
@@ -434,8 +446,7 @@ function flattenDag(
   edges: IREdge[],
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
-  translatorFor: (nodeId: string) => (value: unknown) => unknown,
-  enclosingWorkflowId: string | undefined,
+  lowering: Lowering,
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const guardsByTarget = new Map<string, Guard[]>();
@@ -474,9 +485,7 @@ function flattenDag(
     throw new Error('WorkflowIR has a cycle — cannot compile to a DAG RunPlan');
   }
 
-  const dagNodes = order.map((node) =>
-    buildDagNode(node, translatorFor(node.id), guardsByTarget.get(node.id) ?? [], enclosingWorkflowId),
-  );
+  const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
   return { id, nodes: dagNodes };
 }
 
@@ -683,14 +692,16 @@ function sanitizeToolName(raw: string): string {
 // rejected by every provider — the compile-time uniqueness guard invariant #14 relies on. Mutates in place.
 function dedupeToolNames(tools: DagAgentTool[]): void {
   const seen = new Set<string>();
+  const nextSuffix = new Map<string, number>();
   for (const tool of tools) {
-    let name = tool.name;
-    for (let n = 2; seen.has(name); n++) {
+    const wanted = tool.name;
+    let n = nextSuffix.get(wanted) ?? 2;
+    for (; seen.has(tool.name); n++) {
       const suffix = `_${n}`;
-      name = tool.name.slice(0, MODEL_TOOL_NAME_MAX - suffix.length) + suffix;
+      tool.name = wanted.slice(0, MODEL_TOOL_NAME_MAX - suffix.length) + suffix;
     }
-    seen.add(name);
-    tool.name = name;
+    nextSuffix.set(wanted, n);
+    seen.add(tool.name);
   }
 }
 

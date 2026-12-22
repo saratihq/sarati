@@ -1,6 +1,8 @@
 import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
-import { type AgentResult, type ModelTurn } from './agent';
+import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
+import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
+import { TOOL_RESULT_LEFT_OUT, type AgentResult, type AgentStep, type ModelTurn } from './agent';
 import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
@@ -447,6 +449,76 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
     expect(agentOut.steps.length).toBeGreaterThan(0);
   });
 
+  it('hands every workflow its tools run the one total of what called runs hold', async () => {
+    const doc = ir(
+      [
+        node('chat', 'orchestr:chat'),
+        node('agent', 'orchestr:agent', { max_steps: 3 }),
+        node('sub', 'orchestr:call_workflow', { workflow_id: 'wf-doubler', tool_name: 'doubler' }),
+      ],
+      [edge('chat', 'agent'), edge('agent', 'sub', 'tool')],
+    );
+    const both = ['a', 'b'].map((id) => ({ id, name: 'doubler', input: {} }));
+    const { interpreter, plan } = runWith(
+      doc,
+      [modelTurn({ toolCalls: both }), modelTurn({ text: 'done' })],
+      recordingProvider([]),
+    );
+    const totals: unknown[] = [];
+    interpreter.setSubWorkflowRunner({
+      run: (_call, ctx) => Promise.resolve(totals.push(ctx.calledRunsData)),
+    });
+    const calledRunsData = { bytes: 7, cost: 7 };
+    await interpreter.run(plan, {
+      externalUserId: 'u',
+      initialScope: { trigger: { chatInput: 'x' } },
+      calledRunsData,
+    });
+    expect(totals).toHaveLength(2);
+    expect(totals.every((total) => total === calledRunsData)).toBe(true);
+    expect(calledRunsData).toEqual({ bytes: 7, cost: 7 });
+  });
+
+  it('counts the partial it hands the error lane once, and hands it the refusal where the run is full', async () => {
+    const doc = ir(
+      [
+        node('chat', 'orchestr:chat'),
+        node('agent', 'orchestr:agent', { max_steps: 2 }),
+        node('tool', 'slack.send_message'),
+        node('handler', 'text.concat', { texts: ['handled'], separator: '' }),
+      ],
+      [edge('chat', 'agent'), edge('agent', 'tool', 'tool'), edge('agent', 'handler', 'error')],
+    );
+    // Two rounds of 800,000 characters beside what the trigger holds, in a run that may hold 32 MB.
+    const agentOut = async (triggerHolds: number) => {
+      const turn = modelTurn({
+        text: 'partial',
+        toolCalls: [{ id: 'c', name: 'slack_send_message', input: {} }],
+      });
+      const interpreter = new DagInterpreter(
+        recordingProvider([], (id) => (id === 'slack.send_message' ? 'x'.repeat(800_000) : null)),
+        undefined,
+        undefined,
+        undefined,
+        new ScriptedAgentModel([turn]),
+        undefined,
+        undefined,
+        1_048_576,
+      );
+      const { outputs } = await interpreter.run(compileWorkflowIrDag(doc), {
+        externalUserId: 'u',
+        initialScope: { trigger: { chatInput: 'x', held: 'x'.repeat(triggerHolds) } },
+      });
+      return outputs.agent as Partial<AgentResult> & { error: { message: string } };
+    };
+    const fits = await agentOut(31_500_000);
+    expect(fits.text).toBe('partial');
+    expect(fits.error.message).not.toContain('This run holds');
+    const full = await agentOut(33_000_000);
+    expect(full.error.message).toMatch(/^This run holds more data than one run can keep \(32 MB\)/);
+    expect(Object.keys(full)).toEqual(['error', '__errored']);
+  });
+
   it('a sub-workflow tool is unavailable without a bound runner → the error is fed back (never crashes)', async () => {
     const doc = ir(
       [
@@ -472,6 +544,177 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       error: { message: 'sub-workflow tools are not available in this runtime' },
     });
     expect(agentOut.text).toBe('ok');
+  });
+});
+
+describe('orchestr:agent — what its tools return in all', () => {
+  const LEFT_OUT = { error: { message: TOOL_RESULT_LEFT_OUT } };
+  const rows = (length: number) => ({ rows: 'x'.repeat(length) });
+  const call = (id: string) => ({ id, name: 'slack_send_message', input: { page: id } });
+  // Three calls over two rounds, then the answer.
+  const turns = [
+    modelTurn({ toolCalls: [call('c1'), call('c2')] }),
+    modelTurn({ toolCalls: [call('c3')] }),
+    modelTurn({ text: 'done' }),
+  ];
+
+  /** An agent whose tool returns each of `results` in turn, over `wf`'s record when given one. */
+  async function agentWith(results: unknown[], outputMax?: number, wf?: SimWorkflow) {
+    const calls: ActionCall[] = [];
+    const left = [...results];
+    const provider = recordingProvider(calls, (id) => {
+      const next = id === 'slack.send_message' ? left.shift() : 'ok';
+      if (next instanceof Error) throw next;
+      return next;
+    });
+    const model = new ScriptedAgentModel(turns);
+    const interpreter = new DagInterpreter(
+      provider,
+      undefined,
+      undefined,
+      undefined,
+      model,
+      undefined,
+      undefined,
+      outputMax,
+    );
+    const running = interpreter.run(compileWorkflowIrDag(chatAgentIr()), {
+      externalUserId: 'u',
+      initialScope: { trigger: { chatInput: 'go' } },
+      durable: wf && new SequencedDurableStep(simOps(new SimExecution(wf, () => 1), wf.clock)),
+    });
+    let settled = false;
+    const end = (): boolean => (settled = true);
+    running.then(end, end);
+    if (wf) await wf.clock.drive(() => settled);
+    const agent = (await running).outputs.agent as AgentResult;
+    return {
+      calls: calls.filter((c) => c.actionId === 'slack.send_message').length,
+      asked: model.callCount,
+      agent,
+      outputs: agent.steps.filter((s) => s.kind === 'tool').map((s) => s.output),
+      read: model.requests
+        .at(-1)
+        ?.messages.filter((m) => m.role === 'tool')
+        .map((m) => m.content),
+    };
+  }
+
+  it('leaves out a result past what one step may return, for the model and in its steps, and keeps a later one that fits', async () => {
+    const [first, over, fits] = [rows(600), rows(400), rows(300)];
+    const { agent, calls, outputs, read } = await agentWith([first, over, fits], 1_000);
+    expect(agent.text).toBe('done');
+    expect(calls).toBe(3);
+    expect(outputs).toEqual([first, LEFT_OUT, fits]);
+    expect(read).toEqual([first, LEFT_OUT, fits].map((output) => JSON.stringify(output)));
+  });
+
+  it('keeps the first 500 characters of a failed call’s own error past that, and counts an error that fits', async () => {
+    const refused = `This call was refused. ${'y'.repeat(2_000)}`;
+    const { outputs, read } = await agentWith([rows(900), new Error(refused), rows(300)], 1_000);
+    const cut = { error: { message: refused.slice(0, 500) } };
+    expect(outputs).toEqual([rows(900), cut, LEFT_OUT]);
+    expect(read).toEqual([rows(900), cut, LEFT_OUT].map((output) => JSON.stringify(output)));
+
+    const fits = new Error('z'.repeat(600));
+    const counted = await agentWith([fits, rows(600), 'x'], 1_000);
+    expect(counted.outputs).toEqual([{ error: { message: fits.message } }, LEFT_OUT, 'x']);
+  });
+
+  it('counts bytes, and keeps a result that comes to exactly the most', async () => {
+    const half = { t: 'é'.repeat(246) }; // 500 bytes as JSON, 254 characters
+    expect((await agentWith([half, half, 'x'], 1_000)).outputs).toEqual([half, half, LEFT_OUT]);
+    expect((await agentWith([half, half, 'x'], 999)).outputs).toEqual([half, LEFT_OUT, 'x']);
+  });
+
+  it('leaves out nothing where STEP_OUTPUT_MAX_BYTES is 0', async () => {
+    const results = [1, 2, 3].map(() => rows(5_000_000));
+    expect((await agentWith(results, 0)).outputs).toEqual(results);
+  });
+
+  it('is the same as before for an agent with three ordinary results', async () => {
+    const results = [{ id: 1 }, 'two', [3]];
+    const { agent, read } = await agentWith(results);
+    expect(read).toEqual(['{"id":1}', 'two', '[3]']);
+    expect(agent).toEqual({
+      text: 'done',
+      steps: [
+        { step_index: 0, kind: 'model', text: undefined },
+        { step_index: 1, kind: 'tool', tool: 'slack_send_message', input: { page: 'c1' }, output: { id: 1 } },
+        { step_index: 2, kind: 'tool', tool: 'slack_send_message', input: { page: 'c2' }, output: 'two' },
+        { step_index: 3, kind: 'model', text: undefined },
+        { step_index: 4, kind: 'tool', tool: 'slack_send_message', input: { page: 'c3' }, output: [3] },
+        { step_index: 5, kind: 'model', text: 'done' },
+        { step_index: 6, kind: 'final', text: 'done' },
+      ],
+      usage: {},
+    });
+  });
+
+  it('leaves out the same on a replay, and records the same steps as a run started without it', async () => {
+    const results = [rows(600), rows(400), rows(300)];
+    const names = (wf: SimWorkflow): string[] => [...wf.rows.values()].map((row) => row.name);
+    const limited = new SimWorkflow('limited', new VirtualClock());
+    const first = await agentWith(results, 1_000, limited);
+    expect(first.outputs).toEqual([results[0], LEFT_OUT, results[2]]);
+    const recorded = names(limited);
+    const again = await agentWith([], 1_000, limited);
+    expect([again.calls, again.asked]).toEqual([0, 0]);
+    expect(again.agent).toEqual(first.agent);
+
+    const before = new SimWorkflow('before', new VirtualClock());
+    expect((await agentWith(results, 0, before)).outputs).toEqual(results);
+    expect(names(before)).toEqual(recorded);
+    const after = await agentWith([], 1_000, before);
+    expect([after.calls, after.asked]).toEqual([0, 0]);
+    expect(after.outputs).toEqual(first.outputs);
+    expect(names(before)).toEqual(recorded);
+    expect(before.stats).toEqual({ loud: 0, silent: [], reruns: [] });
+  });
+});
+
+describe('orchestr:agent — its live events', () => {
+  it('carry the head of a large input and output, which its steps keep whole, and every text whole', async () => {
+    // The second only looks like the head of a large value.
+    const results = [
+      { rows: 'x'.repeat(20_000) },
+      { truncated: true, size_chars: 1, max_chars: 1, preview: 'p' },
+    ];
+    const inputs = [{ query: 'y'.repeat(20_000) }, { query: 'short' }];
+    const answer = 'z'.repeat(20_000);
+    const left = [...results];
+    const live: AgentStep[] = [];
+    const interpreter = new DagInterpreter(
+      recordingProvider([], (id) => (id === 'slack.send_message' ? left.shift() : 'ok')),
+      undefined,
+      undefined,
+      undefined,
+      new ScriptedAgentModel([
+        ...inputs.map((input, i) =>
+          modelTurn({ toolCalls: [{ id: `c${i}`, name: 'slack_send_message', input }] }),
+        ),
+        modelTurn({ text: answer }),
+      ]),
+      undefined,
+      { publish: (_channel, step) => live.push(step) },
+    );
+    const run = await interpreter.run(compileWorkflowIrDag(chatAgentIr()), {
+      externalUserId: 'u',
+      initialScope: { trigger: { chatInput: 'go' } },
+      chatChannelKey: 'wf:production:s1',
+    });
+
+    const { steps } = run.outputs.agent as AgentResult;
+    expect(steps.filter((s) => s.kind === 'tool').map((s) => [s.input, s.output])).toEqual([
+      [inputs[0], results[0]],
+      [inputs[1], results[1]],
+    ]);
+    const head = (value: unknown): string => JSON.stringify(value).slice(0, 2_000);
+    const shown = steps.map((s) =>
+      s.step_index === 1 ? { ...s, input: head(s.input), output: head(s.output) } : s,
+    );
+    expect(live).toEqual(shown);
+    expect(live.at(-1)).toEqual({ step_index: 5, kind: 'final', text: answer });
   });
 });
 

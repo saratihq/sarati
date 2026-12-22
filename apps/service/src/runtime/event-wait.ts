@@ -21,16 +21,10 @@ export function eventMessage(payload: unknown): unknown {
 }
 
 type Waits = Map<string, DagWaitForEventNode[]>;
-type Pair = [number, number];
-// A router's index in its plan, and how many ports it has.
-type Routers = Map<number, number>;
+type Together = (i: number, j: number) => boolean;
 interface InPlanGuard {
   source: number;
   port: number;
-}
-interface Bin {
-  routers: Routers;
-  pairs: Pair[];
 }
 
 /** Waits another wait on their topic can be parked beside; frozen for runs carrying `sharedTopicsByStep` (a change needs a new arg). */
@@ -47,31 +41,42 @@ export function everyWait(plan: DagPlan): ReadonlySet<DagWaitForEventNode> {
 
 function scan(plan: DagPlan, routed: Set<DagWaitForEventNode>): void {
   const waits = plan.nodes.map((n) => waitsIn([n]));
-  const holding = waits.flatMap((w, i) => (w.size > 0 ? [i] : []));
-  const sharing = pairs(holding).filter(([i, j]) => [...waits[i]!.keys()].some((t) => waits[j]!.has(t)));
-  if (sharing.length > 0) {
-    runTogether(plan, sharing).forEach(([i, j]) => markShared([waits[i]!, waits[j]!], routed));
-  }
+  if (shareTopic(waits)) markShared(waits, togetherIn(plan, new Map()), routed);
   for (const node of plan.nodes) {
-    if (node.kind === 'parallel')
+    if (node.kind === 'parallel') {
       markShared(
         node.branches.map((b) => waitsIn(b.nodes)),
+        () => true,
         routed,
       );
+    }
     childPlans(node).forEach((child) => scan(child, routed));
   }
 }
 
-function pairs(xs: number[]): Pair[] {
-  return xs.flatMap((a, k) => xs.slice(k + 1).map((b): Pair => [a, b]));
+function shareTopic(groups: Waits[]): boolean {
+  const seen = new Set<string>();
+  return groups.some((group) => {
+    const again = [...group.keys()].some((topic) => seen.has(topic));
+    group.forEach((_, topic) => seen.add(topic));
+    return again;
+  });
 }
 
-// Waits on one topic in two different groups can be parked together.
-function markShared(groups: Waits[], routed: Set<DagWaitForEventNode>): void {
-  for (const [i, j] of pairs(groups.map((_, k) => k))) {
-    const other = groups[j]!;
-    const both = [...groups[i]!].filter(([topic]) => other.has(topic));
-    both.forEach(([topic, nodes]) => [...nodes, ...other.get(topic)!].forEach((n) => routed.add(n)));
+// Waits on one topic in two groups that can run together can be parked together.
+function markShared(groups: Waits[], together: Together, routed: Set<DagWaitForEventNode>): void {
+  const holding = groups.flatMap((group, i) => (group.size > 0 ? [i] : []));
+  for (const i of holding) {
+    const open = new Map(groups[i]);
+    for (const j of holding) {
+      if (open.size === 0) break;
+      if (i === j || !together(i, j)) continue;
+      for (const [topic, nodes] of open) {
+        if (!groups[j]!.has(topic)) continue;
+        nodes.forEach((n) => routed.add(n));
+        open.delete(topic);
+      }
+    }
   }
 }
 
@@ -83,26 +88,53 @@ export function runTogether(
   plan: DagPlan,
   sharing: ReadonlyArray<readonly [number, number]>,
   taken: ReadonlyMap<number, number> = new Map(),
-): Array<[number, number]> {
-  const guards = inPlanGuards(plan);
-  const before = ancestorsOf(guards);
-  const together: Pair[] = [];
-  const bins = new Map<string, Bin>();
-  for (const [i, j] of sharing) {
-    if (before[j]!.has(i) || before[i]!.has(j)) continue;
-    const routers = routersAmong(plan, [...before[i]!, ...before[j]!], taken);
-    if (outcomeCount(routers) > MAX_ROUTER_OUTCOMES) together.push([i, j]);
-    else binOf(bins, routers).pairs.push([i, j]);
-  }
-  return [
-    ...together,
-    ...[...bins.values()].flatMap((bin) => liveTogether(plan, guards, before, bin, taken)),
-  ];
+): Array<readonly [number, number]> {
+  const together = togetherIn(plan, taken);
+  return sharing.filter(([i, j]) => together(i, j));
 }
 
 /** Each of `plan.nodes`' indexes, the in-plan nodes it waits on, directly or not. */
 export function planAncestors(plan: DagPlan): ReadonlyArray<ReadonlySet<number>> {
-  return ancestorsOf(inPlanGuards(plan));
+  return ancestorsOf(inPlanGuards(plan)).map((row) => {
+    const found = new Set<number>();
+    eachBit(row, (i) => found.add(i));
+    return found;
+  });
+}
+
+function togetherIn(plan: DagPlan, taken: ReadonlyMap<number, number>): Together {
+  const guards = inPlanGuards(plan);
+  const before = ancestorsOf(guards);
+  const ports = plan.nodes.map((node, i) => portsOf(node, taken.has(i)));
+  const live = liveTogether(plan, guards, ports, taken);
+  const routers = before.map((row) => {
+    const found: number[] = [];
+    // One port multiplies nothing, and past this many routers the count is over its cap whatever else follows.
+    eachBit(row, (i) => {
+      if (ports[i]! > 1 && 2 ** found.length <= MAX_ROUTER_OUTCOMES) found.push(i);
+    });
+    return found;
+  });
+  const manyOutcomes: Together = (i, j) => {
+    let outcomes = 1;
+    for (const r of routers[i]!) outcomes *= ports[r]!;
+    for (const r of routers[j]!) {
+      if (outcomes > MAX_ROUTER_OUTCOMES) return true;
+      if (!hasBit(before[i]!, r)) outcomes *= ports[r]!;
+    }
+    return outcomes > MAX_ROUTER_OUTCOMES;
+  };
+  return (i, j) =>
+    !hasBit(before[j]!, i) &&
+    !hasBit(before[i]!, j) &&
+    (manyOutcomes(i, j) || (i < j ? live(j, i) : live(i, j)));
+}
+
+// How many ports a router can take, one when it is held to the port it took; 0 for a node that is no router.
+function portsOf(node: DagNode, held: boolean): number {
+  if (node.kind !== 'if' && node.kind !== 'switch') return 0;
+  if (held) return 1;
+  return node.kind === 'if' ? 2 : node.cases.length + 1;
 }
 
 // A guard counts only when its source sits earlier in this plan; any other source never runs here.
@@ -116,112 +148,114 @@ function inPlanGuards(plan: DagPlan): InPlanGuard[][] {
   );
 }
 
-function ancestorsOf(guards: InPlanGuard[][]): Array<Set<number>> {
-  const before: Array<Set<number>> = [];
+function ancestorsOf(guards: InPlanGuard[][]): Uint32Array[] {
+  const before: Uint32Array[] = [];
   guards.forEach((own, i) => {
-    before[i] = new Set(own.flatMap((g) => [g.source, ...before[g.source]!]));
+    const row = bits(guards.length);
+    for (const { source } of own) {
+      if (hasBit(row, source)) continue;
+      orInto(row, before[source]!);
+      setBit(row, source);
+    }
+    before[i] = row;
   });
   return before;
 }
 
-// A router held to the port it took has that one outcome.
-function routersAmong(plan: DagPlan, among: number[], taken: ReadonlyMap<number, number>): Routers {
-  return new Map(
-    among.flatMap((i): Pair[] => {
-      const n = plan.nodes[i]!;
-      if (taken.has(i) && (n.kind === 'if' || n.kind === 'switch')) return [[i, 1]];
-      if (n.kind === 'if') return [[i, 2]];
-      return n.kind === 'switch' ? [[i, n.cases.length + 1]] : [];
-    }),
-  );
-}
-
-function outcomeCount(routers: Routers): number {
-  return [...routers.values()].reduce((total, ports) => total * ports, 1);
-}
-
-// Pairs behind the same routers share one listing of their outcomes.
-function binOf(bins: Map<string, Bin>, routers: Routers): Bin {
-  const key = [...routers.keys()].sort((a, b) => a - b).join(',');
-  const bin = bins.get(key) ?? { routers, pairs: [] };
-  bins.set(key, bin);
-  return bin;
-}
-
-// Each node marks the outcomes it runs under; a pair runs together when their marks overlap.
+/**
+ * Whether some router outcome runs both `later` and `earlier`, for `earlier` sitting before `later`: each has a way back
+ * to a root, and the two leave every router they share by the same port. Each pair is answered from pairs behind it by
+ * stepping back from the later of the two, so both ways reach a router they share at the same time.
+ */
 function liveTogether(
   plan: DagPlan,
   guards: InPlanGuard[][],
-  before: Array<Set<number>>,
-  bin: Bin,
+  ports: number[],
   taken: ReadonlyMap<number, number>,
-): Pair[] {
-  const holders = [...new Set(bin.pairs.flat())];
-  const needed = [...new Set(holders.flatMap((h) => [...before[h]!, h]))].sort((a, b) => a - b);
-  const words = Math.ceil(outcomeCount(bin.routers) / 32);
-  const runs = new Map(holders.map((h) => [h, new Uint32Array(words)]));
-  const live = new Uint8Array(plan.nodes.length);
-  let outcome = 0;
-  eachOutcome(plan.nodes.length, bin.routers, taken, (port) => {
-    markLive(plan, guards, port, needed, live);
-    runs.forEach((marks, h) => {
-      if (live[h]) marks[outcome >> 5]! |= 1 << (outcome & 31);
-    });
-    outcome++;
-  });
-  return bin.pairs.filter(([i, j]) => runs.get(i)!.some((word, k) => (word & runs.get(j)![k]!) !== 0));
-}
-
-// Visits each combination of ports the routers can take, -1 standing for a node that is not one of them.
-function eachOutcome(
-  size: number,
-  routers: Routers,
-  taken: ReadonlyMap<number, number>,
-  visit: (port: Int32Array) => void,
-): void {
-  const port = new Int32Array(size).fill(-1);
-  const digits = [...routers].filter(([router]) => !taken.has(router));
-  routers.forEach((_, router) => (port[router] = taken.get(router) ?? 0));
-  do visit(port);
-  while (advance(port, digits));
-}
-
-function advance(port: Int32Array, digits: Pair[]): boolean {
-  for (const [router, ports] of digits) {
-    port[router] = (port[router]! + 1) % ports;
-    if (port[router] !== 0) return true;
-  }
-  return false;
-}
-
-// As the scheduler runs a node: a root, or any guard whose source ran with that port live; `nodes` holds every source it reads.
-function markLive(
-  plan: DagPlan,
-  guards: InPlanGuard[][],
-  port: Int32Array,
-  nodes: number[],
-  live: Uint8Array,
-): void {
-  for (const i of nodes) {
-    const own = guards[i]!;
-    let on = plan.nodes[i]!.guards.length === 0;
-    for (let k = 0; !on && k < own.length; k++) {
-      const { source, port: wanted } = own[k]!;
-      on = live[source] === 1 && (port[source] === -1 || port[source] === wanted);
+): Together {
+  const size = plan.nodes.length;
+  // One exit for each node, whatever port it leaves by, then one for each port a guard reads off a router.
+  const exitNode = plan.nodes.map((_, i) => i);
+  const exitsOf = plan.nodes.map((_, i) => [i]);
+  const exitOfPort = new Map<string, number>();
+  const exitFor = ({ source, port }: InPlanGuard): number | null => {
+    if (ports[source] === 0) return source;
+    const possible = taken.has(source)
+      ? port === taken.get(source)
+      : Number.isInteger(port) && port >= 0 && port < ports[source]!;
+    if (!possible) return null;
+    const key = `${source}:${port}`;
+    let exit = exitOfPort.get(key);
+    if (exit === undefined) {
+      exit = exitNode.push(source) - 1;
+      exitOfPort.set(key, exit);
+      exitsOf[source]!.push(exit);
     }
-    live[i] = on ? 1 : 0;
+    return exit;
+  };
+  const entries = guards.map((own) => [...new Set(own.map(exitFor).filter((exit) => exit !== null))]);
+
+  const runs = plan.nodes.map(() => false);
+  // The exits of earlier nodes each node can run with, and for each exit the later nodes that can run with it.
+  const beside = plan.nodes.map(() => bits(exitNode.length));
+  const nodesBeside = exitNode.map(() => bits(size));
+  plan.nodes.forEach((node, i) => {
+    const row = beside[i]!;
+    const withEveryExit = (other: number): void => exitsOf[other]!.forEach((exit) => setBit(row, exit));
+    if (node.guards.length === 0) {
+      runs[i] = true;
+      for (let other = 0; other < i; other++) if (runs[other]) withEveryExit(other);
+    }
+    for (const exit of entries[i]!) {
+      const source = exitNode[exit]!;
+      if (!runs[source]) continue;
+      runs[i] = true;
+      orInto(row, beside[source]!);
+      setBit(row, source);
+      setBit(row, exit);
+      eachBit(nodesBeside[exit]!, withEveryExit);
+    }
+    eachBit(row, (exit) => setBit(nodesBeside[exit]!, i));
+  });
+  return (later, earlier) => hasBit(beside[later]!, earlier);
+}
+
+function bits(size: number): Uint32Array {
+  return new Uint32Array(Math.ceil(size / 32));
+}
+
+function hasBit(row: Uint32Array, i: number): boolean {
+  return ((row[i >> 5]! >>> (i & 31)) & 1) === 1;
+}
+
+function setBit(row: Uint32Array, i: number): void {
+  row[i >> 5]! |= 1 << (i & 31);
+}
+
+function orInto(row: Uint32Array, other: Uint32Array): void {
+  for (let w = 0; w < other.length; w++) row[w]! |= other[w]!;
+}
+
+function eachBit(row: Uint32Array, visit: (i: number) => void): void {
+  for (let w = 0; w < row.length; w++) {
+    for (let word = row[w]!; word !== 0; word &= word - 1) visit(w * 32 + 31 - Math.clz32(word & -word));
   }
 }
 
 function waitsIn(nodes: DagNode[], found: Waits = new Map()): Waits {
   for (const n of nodes) {
-    if (n.kind === 'waitForEvent') found.set(n.topic, [...(found.get(n.topic) ?? []), n]);
+    if (n.kind === 'waitForEvent') {
+      const onTopic = found.get(n.topic);
+      if (onTopic) onTopic.push(n);
+      else found.set(n.topic, [n]);
+    }
     childPlans(n).forEach((child) => waitsIn(child.nodes, found));
   }
   return found;
 }
 
-function childPlans(node: DagNode): DagPlan[] {
+/** The plans nested in `node`: a loop's body, a parallel's branches, or its error lane. */
+export function childPlans(node: DagNode): DagPlan[] {
   if (node.kind === 'forEach' || node.kind === 'while') return [node.body];
   if (node.kind === 'parallel') return node.branches;
   return 'onErrorBranch' in node && node.onErrorBranch ? [node.onErrorBranch] : [];

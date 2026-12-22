@@ -2,6 +2,12 @@
 // per (user, workflow) plus one scratch draft, keyed per user so two accounts never cross-read.
 // localStorage-backed, so deliberately single-device.
 
+/** What unsaved edits were made on: the version a save of them is checked against, and the document they changed. */
+export interface DraftBase {
+  versionId: string;
+  ir: Record<string, unknown>;
+}
+
 /** A resumable editor draft; `savedAt` is an ISO timestamp so it feeds `timeAgo` directly. */
 export interface WorkflowDraft {
   ir: Record<string, unknown>;
@@ -9,7 +15,11 @@ export interface WorkflowDraft {
   savedAt: string;
   /** The template a new workflow's draft started from, so resuming it still saves a draft. */
   template?: string;
+  /** Resuming on it makes a version saved since a merge, instead of something the draft undoes. */
+  base?: DraftBase;
 }
+
+const isDocument = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 /** null workflowId ⇒ the per-user build-from-scratch ("scratch") draft. */
 function draftKey(userId: string, workflowId: string | null): string {
@@ -67,6 +77,7 @@ export function loadDraft(
       name: typeof d.name === "string" ? d.name : "",
       savedAt: d.savedAt,
       ...(typeof d.template === "string" && d.template ? { template: d.template } : {}),
+      ...(isDocument(d.base) && typeof d.base.versionId === "string" && isDocument(d.base.ir) ? { base: d.base } : {}),
     };
   } catch {
     return null;

@@ -146,6 +146,18 @@ export class DagInterpreter extends BasePlanInterpreter {
       return ready.splice(best, 1)[0]!;
     };
 
+    // The port a router takes; one that fails halts the wave as a failed step does, so what runs beside it drains.
+    const route = (node: DagIfNode | DagSwitchNode, unresolved: Set<string>): number | null => {
+      try {
+        const budget = this.conditionBudget(ctx, `${node.kind} "${node.id}"`);
+        return routedPort(node, scope, (ref) => unresolved.add(ref), budget);
+      } catch (err) {
+        halted = true;
+        haltError = err;
+        return null;
+      }
+    };
+
     // Launch READY-and-live nodes up to the bound. Skip / IF / SWITCH are pure, I/O-free settles
     // done inline (no slot consumed); every other live node holds a slot until it settles.
     const pump = (): void => {
@@ -165,7 +177,8 @@ export class DagInterpreter extends BasePlanInterpreter {
           // Pure routing (no scope output, no I/O): settle synchronously so the
           // selected port is visible before any dependent is scheduled.
           const unresolved = new Set<string>();
-          const port = routedPort(node, scope, (ref) => unresolved.add(ref));
+          const port = route(node, unresolved);
+          if (port === null) continue;
           ifLivePort.set(node.id, port);
           if (unresolved.size > 0) undecided.push({ node, kind: 'if', port, refs: unresolved });
           ran.add(node.id);
@@ -176,7 +189,8 @@ export class DagInterpreter extends BasePlanInterpreter {
           // Pure routing, like IF: cases evaluate IN ORDER, first match wins, else the
           // default port. Settled synchronously so the port is visible before any dependent.
           const unresolved = new Set<string>();
-          const selected = routedPort(node, scope, (ref) => unresolved.add(ref));
+          const selected = route(node, unresolved);
+          if (selected === null) continue;
           switchLivePort.set(node.id, selected);
           if (unresolved.size > 0) {
             undecided.push({ node, kind: 'switch', port: selected, refs: unresolved });
