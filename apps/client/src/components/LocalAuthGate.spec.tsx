@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as api from "@/api/client";
+import { DOCS_URL } from "@/components/HeaderLinks";
 import LocalAuthGate, { type LocalAuthVariant } from "@/components/LocalAuthGate";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
@@ -23,6 +24,7 @@ function offer(status: Partial<api.LocalAuthStatus>) {
 
 /** The screen's primary actions: the brand-blue `ai` button is the hero action, and there is one. */
 const primaries = () => document.querySelectorAll('[data-slot="button"][data-variant="ai"]');
+const linkHrefs = () => screen.queryAllByRole("link").map((link) => link.getAttribute("href"));
 
 beforeEach(() => router.replace.mockReset());
 afterEach(() => window.history.replaceState(null, "", "/"));
@@ -291,7 +293,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
       offer(status);
       render(<LocalAuthGate variant={variant} />);
       expect(termsLine()).toBeNull();
-      expect(screen.queryAllByRole("link")).toHaveLength(0);
+      expect(linkHrefs()).toEqual([DOCS_URL]);
     });
   }
 
@@ -299,7 +301,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
     offer({ enabled: true, terms_url: TERMS });
     render(<LocalAuthGate variant="signin" />);
     expect(visibleText(termsLine())).toBe("By continuing, you agree to the Terms of use.");
-    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(linkHrefs()).toEqual([TERMS, DOCS_URL]);
   });
 
   it("links only the privacy policy when only it is set", () => {
@@ -307,7 +309,7 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
     render(<LocalAuthGate variant="signin" />);
     expect(visibleText(termsLine())).toBe("By continuing, you agree to the Privacy policy.");
     expect(screen.getByRole("link", { name: "Privacy policy, opens in a new tab" })).toHaveAttribute("href", PRIVACY);
-    expect(screen.getAllByRole("link")).toHaveLength(1);
+    expect(linkHrefs()).toEqual([PRIVACY, DOCS_URL]);
   });
 
   it("is reachable from the keyboard, after the primary action", async () => {
@@ -319,5 +321,20 @@ describe("LocalAuthGate: the instance's terms and privacy policy", () => {
     expect(screen.getByRole("link", { name: "Terms of use, opens in a new tab" })).toHaveFocus();
     await userEvent.tab();
     expect(screen.getByRole("link", { name: "Privacy policy, opens in a new tab" })).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("link", { name: "Docs, opens in a new tab" })).toHaveFocus();
   });
+});
+
+describe("LocalAuthGate: the documentation", () => {
+  for (const variant of ["signin", "signup"] as const) {
+    it(`${variant}: links the docs in a new tab`, () => {
+      offer({ enabled: true, open_signup: ["password"] });
+      render(<LocalAuthGate variant={variant} />);
+      const docs = screen.getByRole("link", { name: "Docs, opens in a new tab" });
+      expect(docs).toHaveAttribute("href", DOCS_URL);
+      expect(docs).toHaveAttribute("target", "_blank");
+      expect(docs).toHaveAttribute("rel", "noreferrer noopener");
+    });
+  }
 });
