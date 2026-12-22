@@ -171,6 +171,7 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
           signInHref={signInHrefFor(screen.returnTo)}
           password={open.includes("password")}
           providers={openProviders}
+          providersLead={openProviders.some((provider) => provider !== "oidc")}
           kind="register"
           documentTitle="Create your account"
           title="Create your account"
