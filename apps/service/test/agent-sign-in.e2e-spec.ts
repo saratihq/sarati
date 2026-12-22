@@ -18,6 +18,7 @@ import { sweepAgentSignIn } from '../src/mcp-auth/agent-sign-in-sweep';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
+import { pause, waitingIn } from './support/lock-probes';
 import { callAs, startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
 import { toolDoc } from './support/tool-workflow';
 import { freePort } from './support/service-process';
@@ -31,6 +32,11 @@ const ELEVEN_MINUTES_MS = 11 * 60_000;
 
 const challengeOf = (verifier: string): string => createHash('sha256').update(verifier).digest('base64url');
 const hashOf = (secret: string): string => createHash('sha256').update(secret).digest('hex');
+
+interface TokenBody {
+  access_token: string;
+  refresh_token: string;
+}
 
 describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
   let app: INestApplication;
@@ -106,6 +112,27 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
         userId,
       ])
     ).rows[0]!.n;
+  const tokensOf = async (
+    userId: string,
+  ): Promise<{ access: number; refresh: number; liveRefresh: number }> =>
+    (
+      await db.query<{ access: number; refresh: number; liveRefresh: number }>(
+        `SELECT count(*) FILTER (WHERE t.kind = 'access')::int AS access,
+                count(*) FILTER (WHERE t.kind = 'refresh')::int AS refresh,
+                count(*) FILTER (WHERE t.kind = 'refresh' AND t.used_at IS NULL)::int AS "liveRefresh"
+           FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id WHERE g.user_id = $1`,
+        [userId],
+      )
+    ).rows[0]!;
+  const refreshWith =
+    (clientId: string) =>
+    (token: string): request.Test =>
+      form('/api/oauth/token', {
+        grant_type: 'refresh_token',
+        refresh_token: token,
+        client_id: clientId,
+        resource: mcp,
+      });
   const mcpWith = (token: string): request.Test =>
     as(token, http().post('/mcp'))
       .set('Accept', 'application/json, text/event-stream')
@@ -247,7 +274,7 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       ).toEqual([{ org_id: ada.personalOrg }]);
     });
 
-    it('refreshes an expired access token through the SDK, rotating the refresh token; within a minute the one it replaced gets a new pair in the same agent, after that it disconnects the agent', async () => {
+    it('refreshes an expired access token through the SDK, rotating the refresh token; within a minute the one it replaced gets that same pair back, after that it disconnects the agent', async () => {
       const bo = await insertAccount(db, 'sdk-refresh', SECRET_KEY);
       const agent = new TestAgent(callback);
       await signIn(agent, bo, BUILD);
@@ -263,54 +290,115 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       const second = agent.tokens()!;
       expect(second.refresh_token).not.toBe(first.refresh_token);
       expect(second.access_token).not.toBe(first.access_token);
+      const rowsBefore = await tokensOf(bo.id);
 
-      const clientId = agent.clientInformation()!.client_id;
-      const reuse = (): request.Test =>
-        form('/api/oauth/token', {
-          grant_type: 'refresh_token',
-          refresh_token: first.refresh_token!,
-          client_id: clientId,
-          resource: mcp,
+      const reuse = refreshWith(agent.clientInformation()!.client_id);
+      const sequential = [];
+      for (let i = 0; i < 3; i += 1) sequential.push((await reuse(first.refresh_token!).expect(200)).body);
+      const concurrent = await Promise.all(
+        [1, 2, 3].map(async () => (await reuse(first.refresh_token!).expect(200)).body),
+      );
+      for (const again of [...sequential, ...concurrent] as Array<Record<string, unknown>>) {
+        expect(again).toMatchObject({
+          access_token: second.access_token,
+          refresh_token: second.refresh_token,
+          token_type: 'Bearer',
         });
-      const sibling = (await reuse().expect(200)).body as { access_token: string; refresh_token: string };
-      expect([sibling.access_token, sibling.refresh_token]).not.toContain(second.access_token);
-      expect(sibling.refresh_token).not.toBe(second.refresh_token);
+        expect(again.expires_in).toBeGreaterThan(3500);
+        expect(again.expires_in).toBeLessThanOrEqual(3600);
+      }
+      expect(await tokensOf(bo.id)).toEqual(rowsBefore);
+      expect(rowsBefore).toEqual({ access: 2, refresh: 2, liveRefresh: 1 });
       expect(await grantsOf(bo.id)).toBe(1);
       await mcpWith(second.access_token).expect(200);
-      await mcpWith(sibling.access_token).expect(200);
 
       await db.query(
         `UPDATE agent_tokens SET used_at = used_at - interval '61 seconds' WHERE token_hash = $1`,
         [hashOf(first.refresh_token!)],
       );
-      expect((await reuse().expect(400)).body.error).toBe('invalid_grant');
+      expect((await reuse(first.refresh_token!).expect(400)).body.error).toBe('invalid_grant');
       expect(await grantsOf(bo.id)).toBe(0);
       await mcpWith(second.access_token).expect(401);
-      await mcpWith(sibling.access_token).expect(401);
       await expect(toolsOf(mcp, agent)).rejects.toBeInstanceOf(UnauthorizedError);
     });
 
-    it('disconnects the agent when a refresh token is reused after a later rotation in its grant, even within the minute', async () => {
+    it('disconnects the agent when a refresh token is reused after the pair it was rotated into has itself been rotated, even within the minute', async () => {
       const di = await insertAccount(db, 'sdk-refresh-twice', SECRET_KEY);
       const agent = new TestAgent(callback);
       await signIn(agent, di, BUILD);
-      const clientId = agent.clientInformation()!.client_id;
-      const refresh = (token: string): request.Test =>
-        form('/api/oauth/token', {
-          grant_type: 'refresh_token',
-          refresh_token: token,
-          client_id: clientId,
-          resource: mcp,
-        });
+      const refresh = refreshWith(agent.clientInformation()!.client_id);
       const first = agent.tokens()!.refresh_token!;
       const second = (await refresh(first).expect(200)).body as {
         access_token: string;
         refresh_token: string;
       };
-      const third = (await refresh(second.refresh_token).expect(200)).body as { access_token: string };
+      const third = (await refresh(second.refresh_token).expect(200)).body as {
+        access_token: string;
+        refresh_token: string;
+      };
+      expect((await refresh(second.refresh_token).expect(200)).body).toMatchObject({
+        access_token: third.access_token,
+        refresh_token: third.refresh_token,
+      });
       expect((await refresh(first).expect(400)).body.error).toBe('invalid_grant');
       expect(await grantsOf(di.id)).toBe(0);
       await mcpWith(third.access_token).expect(401);
+    });
+
+    it('gives refreshes racing on one unused refresh token one single pair between them, so the agent keeps one live chain', async () => {
+      const ed = await insertAccount(db, 'sdk-refresh-race', SECRET_KEY);
+      const agent = new TestAgent(callback);
+      await signIn(agent, ed, BUILD);
+      const refresh = refreshWith(agent.clientInformation()!.client_id);
+      const token = agent.tokens()!.refresh_token!;
+      const locker = new Client({ connectionString: process.env.DATABASE_URL });
+      await locker.connect();
+      try {
+        await locker.query('BEGIN');
+        await locker.query('SELECT 1 FROM agent_grants WHERE user_id = $1 FOR UPDATE', [ed.id]);
+        const answers = [1, 2, 3].map(async () => (await refresh(token).expect(200)).body as TokenBody);
+        while ((await waitingIn(db, /agent_/)).length < 3) await pause(25);
+        await locker.query('COMMIT');
+        const [one, ...others] = await Promise.all(answers);
+        for (const other of others) {
+          expect(other).toMatchObject({ access_token: one!.access_token, refresh_token: one!.refresh_token });
+        }
+      } finally {
+        await locker.end();
+      }
+      expect(await tokensOf(ed.id)).toEqual({ access: 2, refresh: 2, liveRefresh: 1 });
+    });
+
+    it('keeps the pair a rotation issued only sealed, and the sweep drops it once its minute is over', async () => {
+      const cy = await insertAccount(db, 'sdk-refresh-sealed', SECRET_KEY);
+      const agent = new TestAgent(callback);
+      await signIn(agent, cy, BUILD);
+      const first = agent.tokens()!.refresh_token!;
+      const second = (await refreshWith(agent.clientInformation()!.client_id)(first).expect(200)).body as {
+        access_token: string;
+        refresh_token: string;
+      };
+      const sealedOf = async (): Promise<string | null> =>
+        (
+          await db.query<{ successor_sealed: string | null }>(
+            'SELECT successor_sealed FROM agent_tokens WHERE token_hash = $1',
+            [hashOf(first)],
+          )
+        ).rows[0]!.successor_sealed;
+      const sealed = await sealedOf();
+      expect(sealed).toEqual(expect.any(String));
+      expect(sealed).not.toContain(second.refresh_token);
+      expect(sealed).not.toContain(second.access_token);
+
+      await sweepAgentSignIn(app.get(DataSource).manager);
+      expect(await sealedOf()).toBe(sealed);
+      await db.query(
+        `UPDATE agent_tokens SET used_at = used_at - interval '61 seconds' WHERE token_hash = $1`,
+        [hashOf(first)],
+      );
+      await sweepAgentSignIn(app.get(DataSource).manager);
+      expect(await sealedOf()).toBeNull();
+      await mcpWith(second.access_token).expect(200);
     });
 
     it('disconnects an agent from Settings, and one through the revocation endpoint: its next call is refused', async () => {

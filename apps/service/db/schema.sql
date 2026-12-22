@@ -2197,6 +2197,7 @@ CREATE TABLE public.agent_tokens (
     kind character varying(16) NOT NULL,
     expires_at timestamp with time zone NOT NULL,
     used_at timestamp with time zone,
+    successor_sealed text,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT agent_tokens_pkey PRIMARY KEY (token_hash),
     CONSTRAINT agent_tokens_kind_check CHECK (((kind)::text = ANY ((ARRAY['access'::character varying, 'refresh'::character varying])::text[]))),

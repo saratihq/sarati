@@ -4,6 +4,8 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { grantableScopesOf } from '../auth/scopes';
+import { EncryptionService } from '../common/crypto/encryption.service';
+import { FernetError } from '../common/crypto/fernet';
 import { DomainError } from '../common/domain-error';
 import { pkceChallenge } from '../common/pkce';
 import type { EnvConfig } from '../config/env.config';
@@ -20,7 +22,7 @@ const CODE_TTL_S = 5 * 60;
 /** How long an agent's access token lasts. */
 export const ACCESS_TTL_S = 60 * 60;
 const REFRESH_TTL_S = 30 * 24 * 60 * 60;
-/** How long after a rotation the refresh token it replaced still gets a new pair, for processes that share one agent's credential. */
+/** How long after a rotation the refresh token it replaced still gets the same new pair back, for processes that share one agent's credential. */
 export const REFRESH_GRACE_S = 60;
 
 /** An authorization request waiting on a person's answer. */
@@ -89,6 +91,8 @@ interface RefreshRow {
   scopes: string[];
   used_at: Date | null;
   expires_at: Date;
+  successor: string | null;
+  successor_expires_in: number | null;
 }
 
 type Redeemed = { tokens: TokenAnswer } | { refused: OAuthError };
@@ -106,6 +110,7 @@ export class AgentGrantsService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
+    private readonly encryption: EncryptionService,
   ) {}
 
   /** This instance's agent sign-in addresses, refused while it is off. */
@@ -232,21 +237,15 @@ export class AgentGrantsService {
     return outcome.tokens;
   }
 
-  /** Swaps a refresh token for a new pair, once — or again within {@link REFRESH_GRACE_S} of that, while no later rotation has happened in its grant; any other reuse disconnects the agent. */
+  /** Swaps a refresh token for a new pair, once; within {@link REFRESH_GRACE_S} of that, and until that pair is itself rotated, the same pair again; any other reuse disconnects the agent. */
   async refresh(clientId: string, refreshToken: string, resource: string): Promise<TokenAnswer> {
     const outcome = await this.dataSource.transaction(async (em): Promise<Redeemed> => {
-      const [held] = await rawQuery<RefreshRow>(
-        em,
-        `SELECT t.token_hash, t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at
-           FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
-          WHERE t.token_hash = $1 AND t.kind = 'refresh'
-          FOR UPDATE OF t, g`,
-        [secretHash(refreshToken)],
-      );
+      const held = await this.lockedRefresh(em, secretHash(refreshToken));
       if (!held || held.client_id !== clientId) {
         return { refused: invalidGrant('The refresh token is not one Sarati issued to this client.') };
       }
-      if (held.used_at && !(await this.withinGrace(em, held))) {
+      const again = held.used_at ? this.successorOf(held) : null;
+      if (held.used_at && !again) {
         await rawMutate(em, 'DELETE FROM agent_grants WHERE id = $1', [held.grant_id]);
         return { refused: invalidGrant('The refresh token was already used, so the agent is disconnected.') };
       }
@@ -260,12 +259,7 @@ export class AgentGrantsService {
           ),
         };
       }
-      if (!held.used_at) {
-        await rawMutate(em, 'UPDATE agent_tokens SET used_at = clock_timestamp() WHERE token_hash = $1', [
-          held.token_hash,
-        ]);
-      }
-      return { tokens: await this.issueTokens(em, held.grant_id, held.scopes) };
+      return { tokens: again ?? (await this.rotate(em, held)) };
     });
     if ('refused' in outcome) throw outcome.refused;
     return outcome.tokens;
@@ -311,18 +305,68 @@ export class AgentGrantsService {
     if (gone === 0) throw new DomainError('Connected agent not found', 404);
   }
 
-  /** Whether a used refresh token is the last one its grant rotated, rotated within the grace; read after its grant is locked, so a rotation just committed counts. */
-  private async withinGrace(em: EntityManager, held: RefreshRow): Promise<boolean> {
-    const [row] = await rawQuery<{ within: boolean }>(
+  /** A refresh token and its grant, read once the grant is locked: every rotation and disconnection in a grant takes that lock first. */
+  private async lockedRefresh(em: EntityManager, tokenHash: string): Promise<RefreshRow | undefined> {
+    await rawQuery(
       em,
-      `SELECT t.used_at > clock_timestamp() - make_interval(secs => $2)
-              AND NOT EXISTS (SELECT 1 FROM agent_tokens later
-                               WHERE later.grant_id = t.grant_id AND later.kind = 'refresh'
-                                 AND later.used_at > t.used_at) AS within
-         FROM agent_tokens t WHERE t.token_hash = $1`,
-      [held.token_hash, REFRESH_GRACE_S],
+      `SELECT 1 FROM agent_grants
+        WHERE id = (SELECT grant_id FROM agent_tokens WHERE token_hash = $1 AND kind = 'refresh')
+          FOR UPDATE`,
+      [tokenHash],
     );
-    return row?.within === true;
+    const [held] = await rawQuery<RefreshRow>(
+      em,
+      `SELECT t.token_hash, t.grant_id, g.client_id, g.resource, g.scopes, t.used_at, t.expires_at,
+              CASE WHEN t.used_at > clock_timestamp() - make_interval(secs => $2) THEN t.successor_sealed END
+                AS successor,
+              GREATEST(0, $3 - ceil(extract(epoch FROM clock_timestamp() - t.used_at)))::int AS successor_expires_in
+         FROM agent_tokens t JOIN agent_grants g ON g.id = t.grant_id
+        WHERE t.token_hash = $1 AND t.kind = 'refresh'`,
+      [tokenHash, REFRESH_GRACE_S, ACCESS_TTL_S],
+    );
+    return held;
+  }
+
+  /** Issues the pair that replaces `held`, keeping it sealed on `held` for the grace; the grant's older copy goes, so one chain stays live. */
+  private async rotate(em: EntityManager, held: RefreshRow): Promise<TokenAnswer> {
+    await rawMutate(
+      em,
+      'UPDATE agent_tokens SET successor_sealed = NULL WHERE grant_id = $1 AND successor_sealed IS NOT NULL',
+      [held.grant_id],
+    );
+    const tokens = await this.issueTokens(em, held.grant_id, held.scopes);
+    await rawMutate(
+      em,
+      'UPDATE agent_tokens SET used_at = clock_timestamp(), successor_sealed = $2 WHERE token_hash = $1',
+      [held.token_hash, this.sealed(tokens)],
+    );
+    return tokens;
+  }
+
+  /** Sealed with this instance's FERNET_KEY, or not kept at all without one, so a reuse then disconnects the agent (fail closed). */
+  private sealed(tokens: TokenAnswer): string | null {
+    if (!this.encryption.canEncrypt()) return null;
+    return this.encryption.encryptToken(JSON.stringify([tokens.access_token, tokens.refresh_token]));
+  }
+
+  /** The pair `held` was rotated into, while its grace lasts and this instance can open it. */
+  private successorOf(held: RefreshRow): TokenAnswer | null {
+    if (!held.successor || !this.encryption.canEncrypt()) return null;
+    let opened: string;
+    try {
+      opened = this.encryption.decryptToken(held.successor);
+    } catch (err) {
+      if (err instanceof FernetError) return null;
+      throw err;
+    }
+    const [access, refresh] = JSON.parse(opened) as [string, string];
+    return {
+      access_token: access,
+      token_type: 'Bearer',
+      expires_in: held.successor_expires_in ?? 0,
+      refresh_token: refresh,
+      scope: held.scopes.join(' '),
+    };
   }
 
   private async takeRequest(em: EntityManager, handle: string): Promise<RequestRow> {
