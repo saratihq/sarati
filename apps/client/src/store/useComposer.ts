@@ -1,13 +1,13 @@
 import { create } from "zustand";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
-import { composeMerge, type ComposerMergeConflict } from "@/api/client";
+import type { ComposerMergeConflict } from "@/api/client";
 import { isAppTriggerNode } from "@/lib/constants";
 import { activeConnections, matchingConnections } from "@/lib/connections";
 import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
-import { UNTITLED_WORKFLOW, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
+import { mergeOntoCanvas, UNTITLED_WORKFLOW, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 
 /**
  * Composer conversation state — ONE store, because ComposerBar and the canvas node badges render the
@@ -329,10 +329,11 @@ export const useComposer = create<ComposerStore>((set, get) => {
         turnBaseIr = clone(evt.data.ir);
       } else {
         try {
-          const { merged, conflicts } = await composeMerge(base, ours, evt.data.ir);
-          useWorkflow.getState().resumeDraftIr(merged);
+          // Another base by then is another turn's, or none: this one's editor was left.
+          const landed = await mergeOntoCanvas(base, evt.data.ir, () => turnBaseIr !== base);
+          if (!landed) return;
           turnBaseIr = clone(evt.data.ir);
-          for (const c of conflicts) {
+          for (const c of landed.conflicts) {
             if (!pendingConflicts.some((p) => p.node_id === c.node_id && p.field_path === c.field_path)) {
               pendingConflicts.push(c);
             }
@@ -394,6 +395,8 @@ export const useComposer = create<ComposerStore>((set, get) => {
         { message, sessionId: get().sessionId, workflowId, ir: canvas, branch: useWorkflow.getState().editBranch },
         mine.signal,
       )) {
+        // An abort doesn't take back the events that had already arrived.
+        if (mine.signal.aborted) return false;
         // A dead session is recoverable, not a user error — drop the stale id and signal a retry.
         if (evt.event === "error" && /unknown or expired session/i.test(evt.data.message)) {
           forgetSession(workflowId);
@@ -518,6 +521,7 @@ export const useComposer = create<ComposerStore>((set, get) => {
           { sessionId, workflowId, scratch: !workflowId, lastEventSeq: 0 },
           mine.signal,
         )) {
+          if (mine.signal.aborted) return;
           // A dead session isn't an error to show — just start fresh next send.
           if (evt.event === "error" && /unknown or expired session/i.test(evt.data.message)) {
             forgetSession(workflowId);

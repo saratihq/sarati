@@ -178,8 +178,25 @@ describe("a save answered after its editor was left", () => {
 
     expect(await rebased).toEqual({ kind: "left" });
     expect(store()).toBe(before);
+    expect(api.composeMerge).toHaveBeenCalledTimes(1);
     expect(api.commitVersion).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', expect.any(String)]]);
+  });
+
+  it("asks for no merge of two workflows when it was left before the latest version was read", async () => {
+    const save = heldSave();
+    save.fails(moved);
+    await save.saved;
+    const read = Promise.withResolvers<Awaited<ReturnType<typeof api.listVersions>>>();
+    vi.mocked(api.listVersions).mockReturnValueOnce(read.promise);
+    const rebased = store().rebaseOntoHead();
+    store().reset();
+    await open("b");
+    read.resolve({ workflow_id: "a", versions: heads.a! });
+
+    expect(await rebased).toEqual({ kind: "left" });
+    expect(api.composeMerge).not.toHaveBeenCalled();
+    expect(vi.mocked(toast.error).mock.calls).toEqual([['Couldn\'t save "Orders"', expect.stringContaining("You left before your edits")]]);
   });
 });
 

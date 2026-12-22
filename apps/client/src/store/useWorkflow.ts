@@ -8,7 +8,7 @@ import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
-import { irContentKey } from "@/lib/irCompare";
+import { irCanvasKey, irContentKey } from "@/lib/irCompare";
 import { newestVersion } from "@/lib/branchChanges";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
@@ -554,6 +554,25 @@ const NO_LIST = {
   dashboardHasMore: false,
   dashboardOffset: 0,
 };
+
+/** Lands `theirs` on the canvas by a three-way merge from `base`; one that changed while the merge was out is merged again, so nothing put there meanwhile is lost. Null, with nothing landed, once `isOver`. */
+export async function mergeOntoCanvas(
+  base: Record<string, unknown>,
+  theirs: Record<string, unknown>,
+  isOver: () => boolean,
+  madeOn?: DraftBase,
+): Promise<Awaited<ReturnType<typeof api.composeMerge>> | null> {
+  for (;;) {
+    const ours = useWorkflow.getState().workflowJson;
+    if (!ours || isOver()) return null;
+    const merge = await api.composeMerge(base, ours, theirs);
+    if (isOver()) return null;
+    const { workflowJson, resumeDraftIr } = useWorkflow.getState();
+    if (irCanvasKey(workflowJson) !== irCanvasKey(ours)) continue;
+    resumeDraftIr(merge.merged, madeOn);
+    return merge;
+  }
+}
 
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
@@ -1218,8 +1237,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     set({ isLoading: true, error: null });
 
     let head: api.WorkflowVersionSummary | undefined;
-    let merged: Record<string, unknown>;
-    let conflicts: api.ComposerMergeConflict[];
+    let landed: Awaited<ReturnType<typeof mergeOntoCanvas>>;
     try {
       // Re-read the TRUE head: another commit may have landed since the 409, and merging onto anything
       // older 409s straight back.
@@ -1230,9 +1248,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         throw new Error("The latest version has no editable graph to merge onto.");
       }
       // Three-way merge: base = the version we loaded from, ours = local edits, theirs = the moved-on
-      // head. A same-field collision keeps OUR value (user-wins provisional).
-      const base = lastGeneratedJson ?? theirs;
-      ({ merged, conflicts } = await api.composeMerge(base, workflowJson, theirs));
+      // head. A same-field collision keeps OUR value (user-wins provisional). It lands on the fresh head:
+      // that is the new baseline and the base id advances, so the re-commit's guard passes.
+      landed = await mergeOntoCanvas(lastGeneratedJson ?? theirs, theirs, left, { versionId: head.id, ir: theirs });
     } catch (e) {
       const reason = reasonOf(e, "The rebase didn't go through.");
       if (left()) return sayLeftUnsaved(workflowJson.name, reason, own, e);
@@ -1240,19 +1258,11 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       sayNotSaved("Couldn't rebase onto the latest version", reason, own, e);
       return { kind: "failed", message: reason }; // leave the dialog open so the user can retry or discard
     }
-    if (left()) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.", own);
+    if (!landed) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.", own);
+    const { merged, conflicts } = landed;
 
-    // Land on the fresh head: the moved-on doc is the new baseline and the base id advances, so the
-    // re-commit's guard passes.
-    set({
-      baseVersionId: head.id,
-      lastGeneratedJson: head.workflow_json,
-      branchMoved: null,
-      isLoading: false,
-    });
-    get().resumeDraftIr(merged);
     // The merge is the undo floor: a document from before it lacks what it brought in, and would save over that.
-    set({ history: emptyHistory() });
+    set({ branchMoved: null, isLoading: false, history: emptyHistory() });
     primeHistoryBaseline(merged);
     if (conflicts.length > 0) {
       toast.warning(
