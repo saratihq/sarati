@@ -443,6 +443,28 @@ describe("a step's settings by keyboard", () => {
     expect(at("shape")).toEqual([300, 0]);
   });
 
+  it.each([
+    ["length", "NUMBER", "Backspace held", "{Backspace>30/}"],
+    ["length", "NUMBER", "Backspace pressed again and again", "{Backspace}".repeat(30)],
+    ["headers", "JSON", "Backspace held", "{Backspace>30/}"],
+    ["headers", "JSON", "Backspace pressed again and again", "{Backspace}".repeat(30)],
+  ])("deleting an expression in %s, a %s field, with %s leaves the step", async (name, type, _, keys) => {
+    const { workflowJson } = useWorkflow.getState();
+    const { nodes } = workflowJson as { nodes: Record<string, unknown>[] };
+    const doc = { ...workflowJson, nodes: nodes.map((n) => (n.id === "shape" ? { ...n, node_type: "test.typed", parameters: { [name]: "{{fetch.n}}" } } : n)) };
+    useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
+    vi.mocked(catalogEntryFor).mockResolvedValue({ type: "test.typed", name: "Typed", parameters: { [name]: { type, required: true } } } as unknown as api.NodeTypeEntry);
+    await openEditor([["fetch", "shape"]]);
+    fireEvent.click(step("shape"));
+    await screen.findByRole("button", { name: `Use a fixed value for ${name}` });
+    await userEvent.click(screen.getByLabelText(name));
+    await userEvent.keyboard(keys);
+
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
+    expect(screen.getByLabelText(name)).toHaveFocus();
+    expect(screen.getByText("Required")).toBeInTheDocument();
+  });
+
   it("Delete with focus on the panel leaves the step it shows", async () => {
     await openEditor();
     act(() => step("shape").focus());
