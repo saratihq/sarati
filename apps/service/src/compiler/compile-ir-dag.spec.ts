@@ -622,3 +622,22 @@ describe('compileWorkflowIrDag node ids', () => {
     }
   });
 });
+
+describe('an error lane several steps share', () => {
+  const shared = (): WorkflowIR =>
+    ir(
+      [act('a'), act('b'), act('tell'), act('log')],
+      [edge('a', 'b'), errEdge('a', 'tell'), errEdge('b', 'tell'), edge('tell', 'log')],
+    );
+
+  it('is given to each step whole, as a copy nothing else holds', () => {
+    const [a, b] = compileWorkflowIrDag(shared()).nodes as DagActionNode[];
+    expect(a!.onErrorBranch!.nodes.map((n) => [n.id, n.guards])).toEqual([
+      ['tell', []],
+      ['log', [{ source: 'tell', port: 0 }]],
+    ]);
+    expect(b!.onErrorBranch!.nodes).toEqual(a!.onErrorBranch!.nodes);
+    expect(b!.onErrorBranch!.nodes[0]).not.toBe(a!.onErrorBranch!.nodes[0]);
+    expect(b!.onErrorBranch!.nodes[1]!.guards).not.toBe(a!.onErrorBranch!.nodes[1]!.guards);
+  });
+});

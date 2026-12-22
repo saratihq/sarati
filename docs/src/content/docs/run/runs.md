@@ -147,7 +147,20 @@ A step may return at most 4 MB of data, measured as the JSON it is stored as
 (`STEP_OUTPUT_MAX_BYTES`). A step returning more fails with
 *Step returned too much data: more than 4 MB…*, which an error output or *Continue* catches, and an AI
 Agent's tool hands back to the model. Return less: pick the fields you need, filter, or fetch a page
-at a time.
+at a time. All the results one AI Agent step gets from its tools share the same 4 MB: one that no longer
+fits is left out, and the model reads that the call was made and its result left out.
+
+A step may take in four times that, 16 MB, counted once its references are filled in. A text named ten
+times counts ten times. A step given more fails before it runs, with *This step's input is too large:
+more than 16 MB…*, which is caught the same way and is not repeated by *Retry on failure*.
+
+The Ifs, switches and while loops of one run may compare 100 million characters in all, with every loop
+round counted again; text that is only compared, or searched for 200 characters or fewer, counts a
+tenth. A condition counts as at least 25, and as more when its own text and what it compares come to
+more. A thousand orders each looked up in a text of 150 KB come to 15 million, and 250,000 rows through
+a switch of ten short cases to 63 million at most. Past 100 million the run ends with *The conditions of
+this run compare too much data in all, loop rounds included…*, naming the step it was in. A workflow the
+run calls has a count of its own.
 
 ## How long runs are kept
 

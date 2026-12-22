@@ -1,0 +1,69 @@
+import type { DagPlan } from './dag-plan';
+import { MAX_PLAN_BYTES, MAX_PLAN_STEPS, planRefusal } from './plan-size';
+import { isDataRefusal, jsonBytesExceed } from './stored-data';
+
+const sentence = (most: string): string =>
+  `This workflow is too large to run: its steps and the error paths they share come to more than ${most}. Let fewer steps share a long error path, or split the workflow.`;
+
+const say = (id: string, text = 'x', onErrorBranch?: DagPlan): DagPlan['nodes'][number] => ({
+  kind: 'action',
+  id,
+  actionId: 'text.concat',
+  props: { texts: [text], separator: '' },
+  guards: [],
+  ...(onErrorBranch ? { onErrorBranch } : {}),
+});
+const steps = (count: number, id: string, text?: string, lane?: DagPlan): DagPlan => ({
+  id,
+  nodes: Array.from({ length: count }, (_, i) => say(`${id}${i}`, text, lane)),
+});
+/** `sharing` steps that each lead into one error path of `path` steps. */
+const sharedPath = (sharing: number, path: number, text?: string): DagPlan =>
+  steps(sharing, 'a', undefined, steps(path, 'b', text));
+
+describe('planRefusal', () => {
+  it.each([
+    ['a large workflow of plain steps', steps(1_000, 'a', 'x'.repeat(1_000))],
+    ['300 steps that share an error path of 10', sharedPath(300, 10, 'x'.repeat(400))],
+    ['exactly the most steps', sharedPath(100, 99)],
+  ])('lets %s run', (_what, plan) => {
+    expect(planRefusal(plan)).toBeNull();
+  });
+
+  it('counts an error path once for each step that shares it', () => {
+    expect(100 * (1 + 99)).toBe(MAX_PLAN_STEPS);
+    const refusal = planRefusal({ id: 'plan', nodes: [...sharedPath(100, 99).nodes, say('one_more')] });
+    expect(refusal).toMatchObject({
+      message: sentence('10,000 steps'),
+      status: 400,
+      details: { code: 'plan_too_large' },
+    });
+    expect(isDataRefusal(refusal)).toBe(true);
+  });
+
+  it('counts the steps of loops and branches too', () => {
+    const body = steps(MAX_PLAN_STEPS, 's');
+    const inside: DagPlan['nodes'][number][] = [
+      { kind: 'forEach', id: 'each', items: '{{trigger.rows}}', itemVar: 'item', body, guards: [] },
+      { kind: 'while', id: 'again', condition: {} as never, maxIterations: 2, body, guards: [] },
+      { kind: 'parallel', id: 'both', branches: [body], guards: [] },
+    ];
+    for (const node of inside) {
+      expect(planRefusal({ id: 'plan', nodes: [node] })?.message).toBe(sentence('10,000 steps'));
+    }
+  });
+
+  it('counts the bytes a run would store, each copy its own', () => {
+    const plan = sharedPath(200, 1, 'x'.repeat(25_000));
+    expect(jsonBytesExceed(plan.nodes[0], MAX_PLAN_BYTES / 100)).toBe(false);
+    expect(planRefusal(plan)).toMatchObject({
+      message: sentence('4 MB'),
+      details: { code: 'plan_too_large' },
+    });
+  });
+
+  it('refuses a plan of many large copies', () => {
+    const plan = sharedPath(900, 1, 'x'.repeat(1_000_000));
+    expect(planRefusal(plan)?.message).toBe(sentence('4 MB'));
+  });
+});

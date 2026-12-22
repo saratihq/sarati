@@ -57,19 +57,19 @@ const fetchStep = (base: string, id: string, path = '/big') =>
 /** The step output cap (constitution row 28) on the real engine, DBOS on, STEP_OUTPUT_MAX_BYTES=65536. */
 describe('step output cap (e2e, DBOS on)', () => {
   const fixture = new BigFixture();
-  // Calls its first tool `toolTurns` times, then answers.
+  // Calls its first tool once, then answers.
   const model = {
-    toolTurns: 1,
+    answer: 'done',
     calls: [] as Array<{ messages: Array<{ role: string; content: string }> }>,
     call(req: { tools: Array<{ name: string }>; messages: Array<{ role: string; content: string }> }) {
       this.calls.push({ messages: structuredClone(req.messages) });
       return Promise.resolve(
-        this.calls.length <= this.toolTurns
+        this.calls.length === 1
           ? {
               text: 'looking',
               toolCalls: [{ id: `c${randomBytes(4).toString('hex')}`, name: req.tools[0]!.name, input: {} }],
             }
-          : { text: 'done', toolCalls: [] },
+          : { text: this.answer, toolCalls: [] },
       );
     },
   };
@@ -109,7 +109,7 @@ describe('step output cap (e2e, DBOS on)', () => {
 
   beforeEach(() => {
     model.calls = [];
-    model.toolTurns = 1;
+    model.answer = 'done';
   });
 
   afterAll(async () => {
@@ -180,8 +180,8 @@ describe('step output cap (e2e, DBOS on)', () => {
   }, 60_000);
 
   it('a sub-workflow whose terminal output is over the cap fails the calling step', async () => {
-    // Its terminal output is an AI Agent's result, holding two tool outputs each under the cap and together over it.
-    model.toolTurns = 2;
+    // Its terminal output is an AI Agent's result, holding a tool output and an answer each under the cap and together over it.
+    model.answer = 'a'.repeat(CAP / 2);
     const deployed = await http()
       .post('/api/deploy')
       .send({
@@ -195,7 +195,7 @@ describe('step output cap (e2e, DBOS on)', () => {
               }),
               irNode('agent', 'orchestr:agent', {
                 model: { provider: 'claude', model: 'claude-opus-4-8' },
-                system_prompt: 'Look it up twice.',
+                system_prompt: 'Look it up.',
                 max_steps: 5,
                 input: 'go',
               }),
@@ -215,7 +215,7 @@ describe('step output cap (e2e, DBOS on)', () => {
     );
 
     expect(res.status).toBe(422);
-    expect(fixture.count('/half')).toBe(2);
+    expect(fixture.count('/half')).toBe(1);
     expect(await stepOf('cap-called', 'call')).toMatchObject({
       status: 'error',
       error: expect.stringContaining(TOO_LARGE),

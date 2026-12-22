@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Check, GitBranch } from "lucide-react";
 import InlineRename from "./InlineRename";
@@ -126,12 +126,19 @@ export default function WorkflowEditPage() {
 
   // A stored draft is never written over before the person answers "Resume your draft?".
   const keepsDraft = dirty && state === "ready" && resumeDraft === null;
+  const baseVersionId = useWorkflow((s) => s.baseVersionId);
+  const baseline = useWorkflow((s) => s.lastGeneratedJson);
+  const base = useMemo(
+    () => (baseVersionId && baseline ? { versionId: baseVersionId, ir: baseline } : null),
+    [baseVersionId, baseline],
+  );
   const flushDraft = useDraftAutosave({
     userId,
     workflowId: draftId ?? null,
     ir: workflowJson,
     name: workflowName ?? "",
     enabled: keepsDraft,
+    base,
   });
 
   // Deploy gate: the same per-node required-field walk the compose page's
@@ -194,7 +201,7 @@ export default function WorkflowEditPage() {
 
   const handleResume = () => {
     if (!resumeDraft) return;
-    resumeDraftIr(resumeDraft.ir); // loads the draft IR, marks dirty
+    resumeDraftIr(resumeDraft.ir, resumeDraft.base ?? useWorkflow.getState().editOpenedBefore ?? undefined); // marks dirty
     setResumeDraft(null);
   };
   const handleStartFresh = () => {

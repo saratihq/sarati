@@ -14,6 +14,7 @@ import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../pro
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import {
   AgentStepsExhausted,
+  TOOL_RESULT_LEFT_OUT,
   type AgentMessage,
   type AgentModelAuth,
   type AgentModelPort,
@@ -30,15 +31,20 @@ import {
 } from './agent';
 import type { BlobStore } from './blob-store';
 import { defaultCodeRunner, type CodeInput, type CodeRunner } from './code-runner';
+import { ConditionBudget, isTooLargeToRead, RunConditions } from './condition-budget';
 import { evaluateCondition, type Condition } from './conditions';
 import { resolveReference, resolveReferences } from './reference-resolver';
 import { eventTopicFor } from './event-wait';
 import { assertAnswerableTopic } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
-import type { RunRecorder } from './run-recorder.service';
+import { OutputCappedDurableStep } from './output-capped-durable-step';
+import { headWhenLarge, type RunRecorder } from './run-recorder.service';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import type { RunResult, TraceEntry } from './run-plan';
-import { DEFAULT_STEP_OUTPUT_MAX_BYTES, OutputCappedDurableStep } from './step-output-cap';
+import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
+import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
+import { StepWarnings } from './step-warnings';
+import { type CalledRunsData, RunDataTotal } from './stored-data';
 import type { SubWorkflowCall, SubWorkflowRunner } from './sub-workflow-runner';
 
 export interface RunOptions {
@@ -85,6 +91,8 @@ export interface RunOptions {
   limits?: RunLimits | null;
   /** The run tree's budget a nested run charges its steps to, its caller's; absent at a top level, which makes its own. */
   meter?: RunMeter;
+  /** What the run tree's called runs hold together; absent at a top level, which starts one for those it calls. */
+  calledRunsData?: CalledRunsData;
 }
 
 /** Threaded through the recursion so nested action ids stay durable-key-unique. */
@@ -99,7 +107,7 @@ export interface RunContext {
   runId: string;
   trace: TraceEntry[];
   /** Non-fatal per-step honesty notes keyed by step key, folded onto the matching {@link TraceEntry}. */
-  stepWarnings: Map<string, string[]>;
+  stepWarnings: StepWarnings;
   /** Set only when recording is active (runId + recorder both provided). */
   record: { runId: string; recorder: RunRecorder } | null;
   /** Execution-time node overrides; null when the run carries none. */
@@ -123,12 +131,18 @@ export interface RunContext {
   subWorkflowLineage: readonly string[];
   /** Whether an error lane runs under `<path><source id>#error/` rather than its source's own path. */
   ownErrorLanePaths: boolean;
+  /** What this run's conditions may still read, counted in glue: a called run counts its own. */
+  conditions: RunConditions;
   /** The per-run limits the run was admitted under, which every run it calls inherits; null when it has none. */
   limits: RunLimits | null;
   /** The run tree's one budget its every step is charged to; null when the run has no limits. */
   meter: RunMeter | null;
   /** This run's own loop rounds so far, counted in glue: a called run counts its own. */
   loopRounds: { used: number };
+  /** What this run holds so far: a called run counts its own. */
+  held: RunDataTotal;
+  /** What the run tree's called runs hold together, handed on to each. */
+  calledRunsData: CalledRunsData;
 }
 
 // Take one call from an in-memory budget, or none once it is spent.
@@ -312,10 +326,7 @@ export abstract class BasePlanInterpreter {
     const limits = opts.limits ?? null;
     const meter = limits ? (opts.meter ?? this.meterFor(record, subWorkflowRoot, limits)) : null;
     const substrate = opts.durable ?? new PassThroughDurableStep();
-    const capped =
-      this.stepOutputMaxBytes > 0
-        ? new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes)
-        : substrate;
+    const capped = new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes);
     const runId = opts.runId ?? plan.id;
     const ctx: RunContext = {
       durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
@@ -326,7 +337,7 @@ export abstract class BasePlanInterpreter {
       planId: plan.id,
       runId,
       trace: [],
-      stepWarnings: new Map(),
+      stepWarnings: new StepWarnings(),
       record,
       // A Map so membership survives a pinned `undefined`/`null` and a node id like "constructor".
       pins: opts.pins && Object.keys(opts.pins).length > 0 ? new Map(Object.entries(opts.pins)) : null,
@@ -340,14 +351,18 @@ export abstract class BasePlanInterpreter {
       subWorkflowRoot,
       subWorkflowLineage: opts.subWorkflowLineage ?? [],
       ownErrorLanePaths: opts.ownErrorLanePaths !== false,
+      conditions: new RunConditions(this.stepOutputMaxBytes > 0 ? undefined : Infinity),
       limits,
       meter,
       loopRounds: { used: 0 },
+      held: new RunDataTotal(this.stepOutputMaxBytes, opts.initialScope, opts.calledRunsData),
+      calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
     this.logger.log(`run plan ${plan.id}: ${plan.nodes.length} node(s)`);
     try {
       try {
+        ctx.held.start();
         await ctx.durable.root(() => schedule(plan.nodes, scope, '', ctx));
       } catch (err) {
         // An error lane ran to completion — the run is DONE and SUCCESSFUL.
@@ -367,6 +382,7 @@ export abstract class BasePlanInterpreter {
       await ctx.record?.recorder.runFinished(ctx.record.runId, scope, null);
       return { planId: plan.id, outputs: scope, trace: ctx.trace };
     } finally {
+      ctx.held.release();
       // Only reached at true completion: a `waitForEvent` pause is still awaiting inside
       // `schedule`, and a crash never runs `finally`, so a durable resume still finds the blobs.
       await this.cleanupBlobs(ctx.runId);
@@ -458,11 +474,14 @@ export abstract class BasePlanInterpreter {
     const runner = this.subWorkflowRunner;
     if (!runner) throw new Error('Sub-workflow steps are not available in this runtime');
     const unresolved = new Set<string>();
-    const input = resolveReferences(node.input, scope, (ref) => unresolved.add(ref));
+    const input = this.filled(node.input, scope, unresolved);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     return leafScopeValue(
       'callWorkflow',
-      await this.subWorkflowStep(runner, ctx, stepKey, { workflowId: node.workflowId, input }),
+      await this.subWorkflowStep(runner, ctx, stepKey, () => ({
+        workflowId: node.workflowId,
+        input: input(),
+      })),
     );
   }
 
@@ -471,12 +490,12 @@ export abstract class BasePlanInterpreter {
     runner: SubWorkflowRunner,
     ctx: RunContext,
     stepKey: string,
-    call: SubWorkflowCall,
+    call: () => SubWorkflowCall,
     admit?: () => Promise<void>,
   ): Promise<unknown> {
     return ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
       await admit?.();
-      const called = runner.run(call, {
+      const called = runner.run(call(), {
         externalUserId: ctx.externalUserId,
         environment: ctx.environment,
         environmentId: ctx.environmentId,
@@ -492,6 +511,7 @@ export abstract class BasePlanInterpreter {
         lineage: ctx.subWorkflowLineage,
         limits: ctx.limits,
         meter: ctx.meter,
+        calledRunsData: ctx.calledRunsData,
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
       return called.catch((err: unknown) => {
@@ -544,22 +564,21 @@ export abstract class BasePlanInterpreter {
         isPinned,
       );
       scope[node.id] = output;
-      const warnings = ctx.stepWarnings.get(stepKey);
-      ctx.trace.push({ nodeId: stepKey, node: node.id, output, ...(warnings?.length ? { warnings } : {}) });
+      const warnings = ctx.stepWarnings.of(stepKey);
+      ctx.trace.push({ nodeId: stepKey, node: node.id, output, ...(warnings.length ? { warnings } : {}) });
     } catch (err) {
       // A fatal error, a cancel among them, unwinds the run: no error lane or continue-on-fail may absorb it.
       if (ctx.durable.isFatal(err)) throw err;
       ctx.durable.throwIfCancelled();
       await this.stopIfRowCancelled(ctx);
+      // With neither an error lane nor continue-on-fail the throw halts the run.
+      if (!runErrorLane && node.onError !== 'continue') throw err;
       // Capture the error into scope so `{{node.error.message}}` resolves. An agent that
       // exhausted `max_steps` carries its partial result — merge it so the lane can still
       // read `{{node.text}}` (the partial answer is never discarded).
       const partial = err instanceof AgentStepsExhausted ? err.result : undefined;
-      const captured = {
-        ...(partial ?? {}),
-        error: { message: errorMessage(err) },
-        __errored: true,
-      };
+      const failure = { error: { message: errorMessage(err) }, __errored: true };
+      const captured = { ...(partial ?? {}), ...ctx.held.hold(stepKey, failure) };
       // An error lane WINS over `onError` — it replaces the node's main
       // successors and then ends the run. Never both lanes.
       if (runErrorLane) {
@@ -569,8 +588,6 @@ export abstract class BasePlanInterpreter {
         await runErrorLane();
         throw new ErrorLaneHalt();
       }
-      // Continue-on-fail: tolerate the throw; any other node halts the run.
-      if (node.onError !== 'continue') throw err;
       scope[node.id] = captured;
       ctx.trace.push({ nodeId: stepKey, node: node.id, output: captured });
       if (ctx.record) await ctx.record.recorder.stepContinued(ctx.record.runId, stepKey);
@@ -650,7 +667,7 @@ export abstract class BasePlanInterpreter {
   }
 
   /**
-   * Run ONE loop round and return only the outputs the body NEWLY produced. Shared by both loop
+   * Run ONE loop round and return only the outputs the body NEWLY produced, a skipped step's left out. Shared by both loop
    * drivers; `childScope` is left mutated so a caller can evaluate a post-round condition on it.
    */
   private async runRound(
@@ -661,7 +678,9 @@ export abstract class BasePlanInterpreter {
     const inherited = new Set(Object.keys(childScope));
     await runBody(childScope, childPath);
     const output: Record<string, unknown> = {};
-    for (const key of Object.keys(childScope)) if (!inherited.has(key)) output[key] = childScope[key];
+    for (const [key, value] of Object.entries(childScope)) {
+      if (!inherited.has(key) && value !== undefined) output[key] = value;
+    }
     return output;
   }
 
@@ -676,7 +695,7 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
     runBody: (childScope: Record<string, unknown>, childPath: string) => Promise<void>,
   ): Promise<void> {
-    const resolved = resolveReference(node.items, scope);
+    const resolved = resolveReference(node.items, scope, undefined, this.inputBudget(`forEach "${node.id}"`));
     if (!Array.isArray(resolved)) {
       throw new Error(`forEach "${node.id}": items "${node.items}" did not resolve to an array`);
     }
@@ -728,7 +747,12 @@ export abstract class BasePlanInterpreter {
       // post-round do-while condition below reads them (e.g. `{{poll.body.ready}}`).
       perRound.push(await this.runRound(childScope, `${path}${node.id}#${round}/`, runBody));
       const unresolved = new Set<string>();
-      const again = evaluateCondition(node.condition, childScope, (ref) => unresolved.add(ref));
+      const again = evaluateCondition(
+        node.condition,
+        childScope,
+        (ref) => unresolved.add(ref),
+        this.conditionBudget(ctx, `while "${node.id}"`),
+      );
       await this.recordUndecidableRouting(
         ctx,
         `${path}${node.id}#${round}:condition`,
@@ -778,16 +802,44 @@ export abstract class BasePlanInterpreter {
     fn: () => Promise<T>,
     pinned = false,
   ): Promise<T> {
-    if (!ctx.record) return fn();
+    if (!ctx.record) return ctx.held.hold(stepKey, await fn());
     const { runId, recorder } = ctx.record;
     await recorder.stepStarted(runId, stepKey, nodeId, kind, pinned);
     try {
-      const output = await fn();
+      const output = ctx.held.hold(stepKey, await fn());
       await recorder.stepFinished(runId, stepKey, output, null);
       return output;
     } catch (err) {
       await recorder.stepFinished(runId, stepKey, null, errorMessage(err));
       throw err;
+    }
+  }
+
+  /** What one step's references may fill in; `where` names a step that has no row of its own. */
+  protected inputBudget(where?: string): StepInputBudget {
+    return new StepInputBudget(this.stepOutputMaxBytes, where);
+  }
+
+  /** What one If, switch or while round may fill in, and its run's conditions may read in all. */
+  protected conditionBudget(ctx: RunContext, where: string): ConditionBudget {
+    return new ConditionBudget(ctx.conditions, this.stepOutputMaxBytes, where);
+  }
+
+  // A step's fields with their references filled in. One too large is refused as the step's body asks for them, so the
+  // refusal is the step's recorded outcome, and a step that has one already replays its own.
+  private filled(
+    fields: Record<string, unknown>,
+    scope: Record<string, unknown>,
+    unresolved: Set<string>,
+  ): () => Record<string, unknown> {
+    try {
+      const input = resolveReferences(fields, scope, (ref) => unresolved.add(ref), this.inputBudget());
+      return () => input;
+    } catch (err) {
+      if (!isStepInputTooLarge(err)) throw err;
+      return () => {
+        throw err;
+      };
     }
   }
 
@@ -804,11 +856,12 @@ export abstract class BasePlanInterpreter {
     // Honesty: collect full-string `{{ref}}`s that resolved to nothing. Never changes
     // the resolved props or fails the step.
     const unresolved = new Set<string>();
-    const props = resolveReferences(node.props, scope, (ref) => unresolved.add(ref));
+    const input = this.filled(node.props, scope, unresolved);
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
-    const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () =>
-      this.runWithRetry(node.retry, stepKey, ctx, () =>
+    const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
+      const props = input();
+      return this.runWithRetry(node.retry, stepKey, ctx, () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: node.actionId,
@@ -822,9 +875,10 @@ export abstract class BasePlanInterpreter {
           environment: ctx.environment,
           environmentId: ctx.environmentId,
           orgId: ctx.orgId,
+          stepOutputMaxBytes: this.stepOutputMaxBytes,
         }),
-      ),
-    );
+      );
+    });
     await this.warn(ctx, stepKey, [
       ...[...unresolved].map(unresolvedNote),
       ...(Array.isArray(result.warnings) ? result.warnings : []),
@@ -875,13 +929,15 @@ export abstract class BasePlanInterpreter {
       node.input !== undefined
         ? node.inputLiteral
           ? node.input
-          : resolveReference(node.input, scope, (ref) => unresolvedInput.add(ref))
+          : resolveReference(node.input, scope, (ref) => unresolvedInput.add(ref), this.inputBudget())
         : scope.trigger;
     await this.warn(ctx, stepKey, [...unresolvedInput].map(unresolvedNote));
     buffer.push({ role: 'user', content: renderAgentContent(inputValue) });
 
     const steps: AgentStep[] = [];
     const usage: Usage = {};
+    // The bytes of every tool result kept so far, as the model reads them.
+    let returned = 0;
 
     // `max_steps` caps the model calls, so an always-tool-calling model provably terminates.
     for (let round = 0; round < node.maxSteps; round++) {
@@ -909,15 +965,28 @@ export abstract class BasePlanInterpreter {
       buffer.push({ role: 'assistant', content: turn.text ?? '', toolCalls: turn.toolCalls });
       for (const call of turn.toolCalls) {
         let output: unknown;
+        let leftOut = TOOL_RESULT_LEFT_OUT;
         try {
           output = await this.invokeAgentTool(node, call, scope, `${stepKey}#${round}`, ctx);
         } catch (err) {
           if (ctx.durable.isFatal(err)) throw err;
           // §7: a tool error is fed back as its result — the model may recover within the budget.
-          output = { error: { message: errorMessage(err) } };
+          const message = errorMessage(err);
+          output = { error: { message } };
+          // Its own words, for the call may never have been made; copied, as a slice keeps the whole text in memory.
+          leftOut = Buffer.from(message.slice(0, 500)).toString();
+        }
+        let content = renderAgentContent(output);
+        const bytes = Buffer.byteLength(content);
+        // `steps` and `buffer` both keep a result until the agent ends; the call's own record stays whole.
+        if (this.stepOutputMaxBytes > 0 && returned + bytes > this.stepOutputMaxBytes) {
+          output = { error: { message: leftOut } };
+          content = renderAgentContent(output);
+        } else {
+          returned += bytes;
         }
         this.emitAgentStep(steps, ctx, { kind: 'tool', tool: call.name, input: call.input, output });
-        buffer.push({ role: 'tool', toolCallId: call.id, content: renderAgentContent(output) });
+        buffer.push({ role: 'tool', toolCallId: call.id, content });
       }
     }
 
@@ -942,7 +1011,7 @@ export abstract class BasePlanInterpreter {
 
     // With a lane present the throw hands off to it CARRYING the partial (§7); with no lane
     // the truncated result is returned as a bounded success.
-    if (hasErrorLane) throw new AgentStepsExhausted(node.maxSteps, result);
+    if (hasErrorLane) throw new AgentStepsExhausted(node.maxSteps, ctx.held.hold(stepKey, result));
     return result;
   }
 
@@ -972,14 +1041,15 @@ export abstract class BasePlanInterpreter {
   }
 
   /**
-   * Publish one recorded step to the run's scoped chat channel — best-effort live UX.
+   * Publish one recorded step to the run's scoped chat channel — best-effort live UX, with the head of a large value only.
    * A publish failure is swallowed: the durable run's recorded `steps[]` is the source of truth.
    */
   private publishAgentStep(ctx: RunContext, step: AgentStep): void {
     const channelKey = ctx.chatChannelKey;
     if (!channelKey || !this.agentStepSink) return;
     try {
-      this.agentStepSink.publish(channelKey, step);
+      const [input, output] = [headWhenLarge(step.input), headWhenLarge(step.output)];
+      this.agentStepSink.publish(channelKey, { ...step, input, output });
     } catch (err) {
       this.logger.warn(`agent step stream publish failed: ${errorMessage(err)}`);
     }
@@ -1008,8 +1078,12 @@ export abstract class BasePlanInterpreter {
       // BREADTH guard: charged HERE because this is where unbounded fan-out can come from — how often a MODEL calls is
       // its own choice. The sequenced engine charges inside the call's step; the legacy one in its glue, as it always has.
       if (ctx.budgetCharged) {
-        return this.subWorkflowStep(runner, ctx, stepKey, target, () =>
-          this.chargeSubWorkflowCall(ctx, stepKey),
+        return this.subWorkflowStep(
+          runner,
+          ctx,
+          stepKey,
+          () => target,
+          () => this.chargeSubWorkflowCall(ctx, stepKey),
         );
       }
       // Check-then-decrement with NO await between, so concurrent tool calls can't both slip past.
@@ -1018,7 +1092,7 @@ export abstract class BasePlanInterpreter {
       // env scope). `callKey` + `parentRunId` seed a deterministic sub-run id so a crash re-run
       // re-issues the SAME step idempotency keys — the SDK rail dedupes on them, but the
       // Composio rail carries none, so a non-idempotent Composio sub-step is at-least-once.
-      return this.subWorkflowStep(runner, ctx, stepKey, target);
+      return this.subWorkflowStep(runner, ctx, stepKey, () => target);
     }
 
     // Action tool: base props (already ref-translated at compile time) overlaid by the
@@ -1028,14 +1102,14 @@ export abstract class BasePlanInterpreter {
         ? (call.input as Record<string, unknown>)
         : {};
     const unresolved = new Set<string>();
-    const props = resolveReferences({ ...tool.props, ...modelInput }, scope, (ref) => unresolved.add(ref));
+    const input = this.filled({ ...tool.props, ...modelInput }, scope, unresolved);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     return ctx.durable
-      .run(`${ctx.planId}:${stepKey}`, () =>
+      .run(`${ctx.planId}:${stepKey}`, async () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: tool.actionId,
-          props,
+          props: input(),
           auth: tool.auth,
           stepName: tool.stepName ?? tool.name,
           runId: ctx.runId,
@@ -1044,6 +1118,7 @@ export abstract class BasePlanInterpreter {
           environment: ctx.environment,
           environmentId: ctx.environmentId,
           orgId: ctx.orgId,
+          stepOutputMaxBytes: this.stepOutputMaxBytes,
         }),
       )
       .then((result) => result.output);
@@ -1100,7 +1175,8 @@ export abstract class BasePlanInterpreter {
         if (tries > 1) await this.recordAttempts(ctx, stepKey, tries);
         return result;
       } catch (err) {
-        if (tries >= maxAttempts || ctx.durable.isFatal(err)) {
+        // An input too large is as large on the next try.
+        if (tries >= maxAttempts || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
           if (maxAttempts > 1) await this.recordAttempts(ctx, stepKey, tries);
           throw err;
         }
@@ -1153,7 +1229,7 @@ export abstract class BasePlanInterpreter {
       await recorder.stepFinished(runId, stepKey, output, null);
     }
     await this.warn(ctx, stepKey, [...refs].map(unresolvedNote));
-    ctx.trace.push({ nodeId: stepKey, node: nodeId, output, warnings: ctx.stepWarnings.get(stepKey) ?? [] });
+    ctx.trace.push({ nodeId: stepKey, node: nodeId, output, warnings: ctx.stepWarnings.of(stepKey) });
   }
 
   /**
@@ -1162,9 +1238,10 @@ export abstract class BasePlanInterpreter {
    */
   private async warn(ctx: RunContext, stepKey: string, notes: string[]): Promise<void> {
     if (notes.length === 0) return;
-    const merged = [...(ctx.stepWarnings.get(stepKey) ?? []), ...notes];
-    ctx.stepWarnings.set(stepKey, merged);
-    if (ctx.record) await ctx.record.recorder.stepWarnings(ctx.record.runId, stepKey, merged);
+    ctx.held.hold(stepKey, ctx.stepWarnings.add(stepKey, notes));
+    if (ctx.record) {
+      await ctx.record.recorder.stepWarnings(ctx.record.runId, stepKey, ctx.stepWarnings.of(stepKey));
+    }
   }
 }
 

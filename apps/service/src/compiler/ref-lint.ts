@@ -1,4 +1,5 @@
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
+import { findReferences } from '../runtime/reference-scan';
 import { isTriggerNode } from './compile-ir';
 
 /**
@@ -9,8 +10,6 @@ import { isTriggerNode } from './compile-ir';
  * scope names. Conservative by design — anything not clearly our syntax is skipped silently, since
  * a false warning trains users to ignore real ones.
  */
-
-const EMBEDDED_REF = /\{\{\s*([^}]+?)\s*\}\}/g;
 
 // A native ref root is a bare id-ish token; anything else is not our syntax and is skipped.
 const REF_ROOT = /^[\w-]+$/;
@@ -60,7 +59,7 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
 
 function collectRefs(value: unknown, sink: (ref: string) => void): void {
   if (typeof value === 'string') {
-    for (const match of value.matchAll(EMBEDDED_REF)) sink((match[1] ?? '').trim());
+    for (const { content } of findReferences(value)) sink(content.trim());
     return;
   }
   if (Array.isArray(value)) {

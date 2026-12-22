@@ -13,6 +13,7 @@ import { DagInterpreter } from './dag-interpreter';
 import { eventTopicFor } from './event-wait';
 import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { FatalStepDurable } from './fatal-step.testkit';
+import type { CalledRunsData } from './stored-data';
 
 /**
  * The gating scheduler's OWN semantics, on hand-built DagPlans: run/skip gating, IF port routing,
@@ -573,6 +574,370 @@ describe('DagInterpreter (gating scheduler)', () => {
     await expect(capped.run(plan([action('small')]), { externalUserId: 'u' })).resolves.toBeDefined();
   });
 
+  it('data nested too deeply or in too many pieces fails its step once, whatever the byte limit, and an error lane or Continue takes it', async () => {
+    let levels: unknown = [];
+    for (let level = 0; level < 300; level++) levels = [levels];
+    let calls = 0;
+    const answering = (output: unknown, maxBytes?: number) =>
+      new DagInterpreter(
+        {
+          ...echoProvider(),
+          runAction: (input) => {
+            if (input.actionId === 'act.read') calls++;
+            return Promise.resolve({
+              output: input.actionId === 'act.read' ? output : { props: input.props },
+            });
+          },
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        maxBytes,
+      );
+    const tooDeep = 'This data is nested too deeply: more than 200 levels.';
+
+    for (const maxBytes of [undefined, 0]) {
+      await expect(
+        answering(levels, maxBytes).run(plan([action('read')]), { externalUserId: 'u' }),
+      ).rejects.toMatchObject({ status: 422, message: tooDeep, details: { code: 'data_too_deep' } });
+    }
+    await expect(
+      answering(Array.from({ length: 500_000 }, () => ({}))).run(plan([action('read')]), {
+        externalUserId: 'u',
+      }),
+    ).rejects.toMatchObject({ status: 422, details: { code: 'data_too_many_pieces' } });
+
+    calls = 0;
+    const caught = await answering(levels).run(
+      plan([
+        action('read', {}, [], {
+          retry: { maxAttempts: 3, backoffMs: 0 },
+          onErrorBranch: {
+            id: 'dag#read:error',
+            nodes: [action('handler', { msg: '{{read.error.message}}' })],
+          },
+        }),
+      ]),
+      { externalUserId: 'u' },
+    );
+    expect(caught.outputs.handler).toEqual({ props: { msg: tooDeep } });
+    expect(calls).toBe(1);
+    const carriedOn = await answering(levels).run(
+      plan([
+        action('read', {}, [], { onError: 'continue' }),
+        action('after', { msg: '{{read.error.message}}' }, [guard('read')]),
+      ]),
+      { externalUserId: 'u' },
+    );
+    expect(carriedOn.outputs.after).toEqual({ props: { msg: tooDeep } });
+  });
+
+  describe("what one run holds: its trigger's data and every step's output", () => {
+    // Close to the most one step may return, in a few hundred values: each marked under a long name.
+    const heavy = JSON.parse(
+      `${'['.repeat(10)}{"${'k'.repeat(100_000)}":[${new Array(60).fill('-0').join()}]}${']'.repeat(10)}`,
+    ) as unknown;
+    const tooMuch = /^This run holds too many small pieces of data/;
+    const heavyProvider = (light: ReadonlySet<string> = new Set()): ManagedIntegrationProvider => ({
+      ...echoProvider(),
+      runAction: (input) =>
+        Promise.resolve({ output: light.has(input.actionId) ? { props: input.props } : heavy }),
+    });
+    const chainOf = (count: number, extra: Partial<DagActionNode> = {}): DagNode[] =>
+      Array.from({ length: count }, (_, i) =>
+        action(`read${i + 1}`, {}, i === 0 ? [] : [guard(`read${i}`)], extra),
+      );
+
+    it('refuses the step that goes over four times what one step may hold, and not the end of the run', async () => {
+      const run = (count: number, trigger?: unknown) =>
+        new DagInterpreter(heavyProvider()).run(plan(chainOf(count)), {
+          externalUserId: 'u',
+          initialScope: { trigger },
+        });
+      await expect(run(4)).resolves.toBeDefined();
+      await expect(run(5)).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringMatching(tooMuch),
+        details: { code: 'run_data_too_many_pieces' },
+      });
+      await expect(run(3, heavy)).resolves.toBeDefined();
+      await expect(run(4, heavy)).rejects.toMatchObject({ details: { code: 'run_data_too_many_pieces' } });
+    });
+
+    it('counts a list, an object and a marked value more than one step does, since the results are stored as one value', async () => {
+      const run = (output: unknown, count: number) =>
+        new DagInterpreter({ ...echoProvider(), runAction: () => Promise.resolve({ output }) }).run(
+          plan(chainOf(count)),
+          { externalUserId: 'u' },
+        );
+      for (const output of [
+        Array.from({ length: 200_000 }, () => [0, 0]),
+        Array.from({ length: 200_000 }, () => ({})),
+        new Array(200_000).fill(-0),
+      ]) {
+        await expect(run(output, 3)).resolves.toBeDefined();
+        await expect(run(output, 5)).rejects.toMatchObject({ details: { code: 'run_data_too_many_pieces' } });
+      }
+    });
+
+    it('sets no maximum where a step has none', async () => {
+      const uncapped = new DagInterpreter(
+        heavyProvider(),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        0,
+      );
+      await expect(uncapped.run(plan(chainOf(8)), { externalUserId: 'u' })).resolves.toBeDefined();
+    });
+
+    it('counts every round of a loop and every pinned step', async () => {
+      const seen: string[] = [];
+      const loop = plan([
+        action('seed', { items: [1, 2, 3, 4, 5, 6, 7] }),
+        {
+          kind: 'forEach',
+          id: 'each',
+          items: '{{seed.props.items}}',
+          itemVar: 'item',
+          body: { id: 'dag#each', nodes: [action('read')] },
+          guards: [guard('seed')],
+        },
+      ]);
+      const provider = heavyProvider(new Set(['act.seed']));
+      const counting: ManagedIntegrationProvider = {
+        ...provider,
+        runAction: (input) => {
+          seen.push(input.actionId);
+          return provider.runAction(input);
+        },
+      };
+      await expect(new DagInterpreter(counting).run(loop, { externalUserId: 'u' })).rejects.toThrow(tooMuch);
+      expect(seen).toEqual(['act.seed', ...new Array(4).fill('act.read')]);
+
+      const pins = Object.fromEntries(['read1', 'read2', 'read3', 'read4'].map((id) => [id, heavy]));
+      await expect(
+        new DagInterpreter(heavyProvider()).run(plan(chainOf(5)), { externalUserId: 'u', pins }),
+      ).rejects.toThrow(tooMuch);
+    });
+
+    it('refuses the same step on a replay, which gets every result as recorded', async () => {
+      const recorded = new Map<string, unknown>();
+      const bodies: string[] = [];
+      const recording = () =>
+        substrate({
+          run: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+            if (!recorded.has(name)) {
+              bodies.push(name);
+              recorded.set(name, await fn());
+            }
+            return recorded.get(name) as T;
+          },
+        });
+      const nodes = [
+        ...chainOf(8, { onError: 'continue' }),
+        action('last', { fifth: '{{read5.error.message}}', eighth: '{{read8.error.message}}' }, [
+          guard('read8'),
+        ]),
+      ];
+      const once = () =>
+        new DagInterpreter(heavyProvider(new Set(['act.last']))).run(plan(nodes), {
+          externalUserId: 'u',
+          durable: recording(),
+        });
+
+      const live = await once();
+      const replay = await once();
+      expect(live.outputs.last).toEqual({
+        props: { fifth: expect.stringMatching(tooMuch), eighth: expect.stringMatching(tooMuch) },
+      });
+      expect(live.outputs.read4).toEqual(heavy);
+      expect(replay.outputs).toEqual(live.outputs);
+      expect(bodies).toHaveLength(9);
+    });
+
+    describe('in bytes, where one step may return 1 MB and so a run hold 32 MB', () => {
+      const tooLarge = /^This run holds more data than one run can keep \(32 MB\)/;
+      const text = 'x'.repeat(1_000_000);
+      const texts = (runAction: ManagedIntegrationProvider['runAction']) =>
+        new DagInterpreter(
+          { ...echoProvider(), runAction },
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          1_048_576,
+        );
+      const eachOf = (count: number, body: DagNode[]): DagNode => ({
+        kind: 'forEach',
+        id: 'each',
+        items: new Array(count).fill(0) as unknown as string,
+        itemVar: 'item',
+        body: { id: 'dag#each', nodes: body },
+        guards: [],
+      });
+
+      it('refuses the round of a loop that goes over', async () => {
+        let ran = 0;
+        const run = texts(() => Promise.resolve({ output: (ran++, text) })).run(
+          plan([eachOf(999, [action('read')])]),
+          { externalUserId: 'u' },
+        );
+        await expect(run).rejects.toMatchObject({
+          message: expect.stringMatching(tooLarge),
+          details: { code: 'run_data_too_large' },
+        });
+        expect(ran).toBe(34);
+      });
+
+      it('counts what a failed step leaves for its error output or for Continue', async () => {
+        let ran = 0;
+        const failing = texts(() => Promise.reject(new Error(`${ran++}${text}`)));
+        const tolerant = action('read', {}, [], { onError: 'continue' });
+        await expect(failing.run(plan([eachOf(999, [tolerant])]), { externalUserId: 'u' })).rejects.toThrow(
+          tooLarge,
+        );
+        expect(ran).toBe(34);
+
+        const handled = action('last', {}, [], {
+          onErrorBranch: plan([action('handler', { why: '{{last.error.message}}' })]),
+        });
+        const trigger = 'x'.repeat(33_000_000);
+        await expect(
+          failing.run(plan([handled]), { externalUserId: 'u', initialScope: { trigger } }),
+        ).rejects.toThrow(tooLarge);
+      });
+
+      it("counts the warnings a step keeps, and an If's", async () => {
+        const missing = Object.fromEntries(
+          Array.from({ length: 1_000 }, (_, i) => [`p${i}`, `{{trigger.${'m'.repeat(300)}${i}}}`]),
+        );
+        const quiet = texts(() => Promise.resolve({ output: null }));
+        const run = (nodes: DagNode[], taken: number) =>
+          quiet.run(plan(nodes), {
+            externalUserId: 'u',
+            initialScope: { trigger: { taken: 'x'.repeat(taken) } },
+          });
+        const roomy = await run([action('read', missing)], 33_550_000);
+        const [entry] = roomy.trace;
+        expect(entry!.warnings).toHaveLength(21);
+        expect(entry!.warnings!.at(-1)).toBe('and 980 more');
+        expect(Math.max(...entry!.warnings!.map((w) => w.length))).toBe(200);
+        await expect(run([action('read', missing)], 33_551_000)).rejects.toThrow(tooLarge);
+
+        const check: DagNode = {
+          kind: 'if',
+          id: 'check',
+          condition: { left: `{{trigger.${'m'.repeat(300)}}}`, op: 'eq', right: '1' },
+          guards: [],
+        };
+        await expect(run([check], 33_554_000)).resolves.toBeDefined();
+        await expect(run([check], 33_554_300)).rejects.toThrow(tooLarge);
+      });
+
+      it('refuses at the same step on a replay, with texts, warnings and failures in between', async () => {
+        const recorded = new Map<string, () => unknown>();
+        let bodies = 0;
+        const recording = () =>
+          substrate({
+            run: async <T>(name: string, fn: () => Promise<T>): Promise<T> => {
+              if (!recorded.has(name)) {
+                bodies++;
+                await fn().then(
+                  (value) => recorded.set(name, () => value),
+                  (error: unknown) =>
+                    recorded.set(name, () => {
+                      throw error;
+                    }),
+                );
+              }
+              return recorded.get(name)!() as T;
+            },
+          });
+        const mixed = texts((input) =>
+          input.actionId === 'act.bad' ? Promise.reject(new Error(text)) : Promise.resolve({ output: text }),
+        );
+        const nodes = Array.from({ length: 40 }, (_, i) =>
+          action(`s${i}`, { gone: '{{trigger.gone}}' }, i === 0 ? [] : [guard(`s${i - 1}`)], {
+            onError: 'continue',
+            actionId: i % 3 === 0 ? 'act.bad' : 'act.good',
+          }),
+        );
+        const once = () =>
+          mixed
+            .run(plan(nodes), { externalUserId: 'u', initialScope: { trigger: {} }, durable: recording() })
+            .then(
+              () => 'done',
+              (error: Error) => error.message,
+            );
+        const live = await once();
+        const first = bodies;
+        expect(live).toMatch(tooLarge);
+        expect(first).toBeLessThan(40);
+        await expect(once()).resolves.toBe(live);
+        expect(bodies).toBe(first);
+      });
+    });
+  });
+
+  describe('a step skipped in a round of a loop', () => {
+    const gated = (body: DagNode[] = []): DagNode => ({
+      kind: 'forEach',
+      id: 'each',
+      items: '{{trigger.items}}',
+      itemVar: 'item',
+      body: {
+        id: 'dag#each',
+        nodes: [
+          { kind: 'if', id: 'gate', condition: { left: '{{item}}', op: 'truthy' }, guards: [] },
+          action('only', {}, [guard('gate')]),
+          ...body,
+        ],
+      },
+      guards: [],
+    });
+    const run = (items: unknown[], nodes: DagNode[]) =>
+      new DagInterpreter(echoProvider()).run(plan(nodes), {
+        externalUserId: 'u',
+        initialScope: { trigger: { items } },
+      });
+
+    it('is read as nothing inside its round, and left out of the finished one', async () => {
+      const after = action('after', { seen: '{{only.ran}}' }, [guard('only'), guard('gate', 1)]);
+      const result = await run(
+        [0, 1],
+        [gated([after]), action('next', { v: '{{each.0.only}}' }, [guard('each')])],
+      );
+      const [skipped, ran] = result.outputs.each as Array<Record<string, unknown>>;
+      expect(Object.keys(skipped!)).toEqual(['after']);
+      expect(skipped!.after).toEqual({ ran: 'act.after', props: { seen: undefined } });
+      expect(Object.keys(ran!)).toEqual(['only', 'after']);
+      expect(result.outputs.next).toEqual({ ran: 'act.next', props: { v: undefined } });
+    });
+
+    it('leaves a round of nothing but skipped steps empty, for a condition and for its keys', async () => {
+      const result = await run(
+        [0],
+        [
+          gated(),
+          { kind: 'if', id: 'any', condition: { left: '{{each.0}}', op: 'truthy' }, guards: [guard('each')] },
+          action('some', {}, [guard('any', 0)]),
+          action('none', {}, [guard('any', 1)]),
+        ],
+      );
+      expect(result.outputs.each).toStrictEqual([{}]);
+      expect(result.trace.map((entry) => entry.node)).toEqual(['none']);
+    });
+  });
+
   it('continue-on-fail: a tolerated throw captures the error and lets the run go on', async () => {
     const failing = new DagInterpreter(echoProvider((id) => id === 'act.boom'));
     const result = await failing.run(
@@ -826,6 +1191,190 @@ describe('what a code step and a called workflow hand the run', () => {
     expect(result.outputs.c).toEqual(fromCode);
     expect(result.outputs.w).toEqual(fromCall);
     expect((result.outputs.after as { props: unknown }).props).toEqual({ fromCode: 'code', fromCall: 42 });
+  });
+});
+
+describe('what the called runs of one run hold together, where one run may hold 32 MB', () => {
+  const together = /^The called workflows running side by side hold more data together than one run can keep/;
+  const read = (i: number): DagNode => action(`read${i}`, {}, i === 0 ? [] : [guard(`read${i - 1}`)]);
+  const until = async (done: () => boolean, turns = 10_000): Promise<void> => {
+    for (let i = 0; i < turns && !done(); i++) await new Promise((resolve) => setImmediate(resolve));
+  };
+  // Each called run holds 5 MB, then meets the others before it ends.
+  const child = plan([
+    ...Array.from({ length: 5 }, (_, i) => read(i)),
+    action('meet', {}, [guard('read4')]),
+    action('last', {}, [guard('meet')]),
+  ]);
+
+  function setUp(
+    meet: (arrived: number) => Promise<unknown>,
+    durables: PassThroughDurableStep[] = [],
+    called = child,
+    stepMaxBytes = 1_048_576,
+  ) {
+    let arrived = 0;
+    const totals = new Set<CalledRunsData>();
+    const refusals: string[] = [];
+    const interpreter = new DagInterpreter(
+      {
+        ...echoProvider(),
+        runAction: async ({ actionId }) => ({
+          output: actionId.startsWith('act.read')
+            ? 'x'.repeat(1_000_000)
+            : actionId === 'act.meet'
+              ? await meet(++arrived)
+              : null,
+        }),
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      stepMaxBytes,
+    );
+    interpreter.setSubWorkflowRunner({
+      run: async (call, ctx) => {
+        totals.add(ctx.calledRunsData);
+        const durable = new PassThroughDurableStep();
+        durables.push(durable);
+        const next = call.workflowId === 'child' ? called : callers(1, 'child');
+        const { calledRunsData } = ctx;
+        const initialScope = { trigger: call.input };
+        try {
+          await interpreter.run(next, { externalUserId: 'u', initialScope, calledRunsData, durable });
+        } catch (error) {
+          refusals.push((error as Error).message);
+          throw error;
+        }
+        return 'done';
+      },
+    });
+    return { interpreter, totals, refusals, arrived: () => arrived };
+  }
+  const callers = (count: number, workflowId = 'child', onError?: 'continue'): DagPlan =>
+    plan(
+      Array.from({ length: count }, (_, i): DagNode => ({
+        kind: 'callWorkflow',
+        id: `call${i}`,
+        workflowId,
+        input: {},
+        onError,
+        guards: [],
+      })),
+    );
+
+  it.each(['child', 'caller of the child'])(
+    'refuses some of eight side by side and lets the rest finish (each calls the %s)',
+    async (workflowId) => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      const { interpreter, totals, refusals, arrived } = setUp(() => opened);
+      const running = interpreter.run(callers(8, workflowId, 'continue'), { externalUserId: 'u' });
+      await until(() => arrived() + refusals.filter((r) => together.test(r)).length >= 8);
+      expect(arrived()).toBeGreaterThan(0);
+      expect(refusals.length).toBeGreaterThan(0);
+      open();
+      const { outputs } = await running;
+      expect(Object.values(outputs).filter((output) => output === 'done').length).toBe(arrived());
+      expect([...totals]).toEqual([{ bytes: 0, cost: 0 }]);
+    },
+  );
+
+  it('lets the same eight pass one after the other, whatever the run that calls them holds itself', async () => {
+    const { interpreter, totals, refusals } = setUp(() => Promise.resolve(null));
+    const loop: DagNode = {
+      kind: 'forEach',
+      id: 'each',
+      items: new Array(8).fill(0) as unknown as string,
+      itemVar: 'item',
+      body: callers(1),
+      guards: [],
+    };
+    const { outputs } = await interpreter.run(plan([loop]), {
+      externalUserId: 'u',
+      initialScope: { trigger: 'x'.repeat(30_000_000) },
+    });
+    expect(outputs.each).toEqual(new Array(8).fill({ call0: 'done' }));
+    expect(refusals).toEqual([]);
+    expect([...totals]).toEqual([{ bytes: 0, cost: 0 }]);
+  });
+
+  it('refuses a called run for what it is given, before its first step, and never the run that calls them', async () => {
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    const { interpreter, totals, refusals, arrived } = setUp(
+      () => opened,
+      [],
+      plan([action('meet')]),
+      4_194_304,
+    );
+    const calls = callers(8, 'child', 'continue');
+    for (const node of calls.nodes) if (node.kind === 'callWorkflow') node.input = { given: '{{trigger}}' };
+    const initialScope = { trigger: 'x'.repeat(12_000_000) };
+    const running = interpreter.run(calls, { externalUserId: 'u', initialScope });
+    await until(() => arrived() + refusals.length >= 8);
+    expect([arrived(), refusals]).toEqual([5, new Array(3).fill(expect.stringMatching(together))]);
+    open();
+    const { outputs } = await running;
+    expect(Object.values(outputs).filter((output) => output === 'done')).toHaveLength(5);
+    expect([...totals]).toEqual([{ bytes: 0, cost: 0 }]);
+
+    const over = { trigger: 'x'.repeat(65 * 1024 * 1024) };
+    await expect(
+      interpreter.run(plan([]), { externalUserId: 'u', initialScope: over }),
+    ).resolves.toMatchObject({ trace: [] });
+  });
+
+  it.each(['if', 'switch'])(
+    'a called run whose %s fails ends, and gives back what it holds, only after the step beside it',
+    async (kind) => {
+      let open!: () => void;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      const condition = { left: '{{nosuch.x}}', op: 'eq', right: 'x' } as const;
+      const router: DagNode =
+        kind === 'if'
+          ? { kind: 'if', id: 'check', condition, guards: [guard('read0')] }
+          : { kind: 'switch', id: 'check', cases: [{ condition }], guards: [guard('read0')] };
+      const { interpreter, totals, refusals, arrived } = setUp(
+        () => opened,
+        [],
+        plan([read(0), action('meet', {}, [guard('read0')]), router]),
+      );
+      let ended = false;
+      const running = interpreter
+        .run(callers(1, 'child', 'continue'), { externalUserId: 'u' })
+        .finally(() => (ended = true));
+      await until(() => arrived() > 0);
+      await until(() => ended, 20);
+      expect([ended, refusals]).toEqual([false, []]);
+      expect([...totals][0]!.bytes).toBeGreaterThan(1_000_000);
+      open();
+      await running;
+      expect(refusals).toEqual([expect.stringContaining('unknown step "nosuch"')]);
+      expect([...totals]).toEqual([{ bytes: 0, cost: 0 }]);
+    },
+  );
+
+  it('gives everything back when a called run fails or is cancelled', async () => {
+    const failed = setUp(() => Promise.reject(new Error('boom')));
+    await failed.interpreter.run(callers(2, 'child', 'continue'), { externalUserId: 'u' });
+    expect(failed.refusals).toEqual(['boom', 'boom']);
+    expect([...failed.totals]).toEqual([{ bytes: 0, cost: 0 }]);
+
+    const durables: PassThroughDurableStep[] = [];
+    let held = 0;
+    const cancelled = setUp(() => {
+      held = [...cancelled.totals][0]!.bytes;
+      durables[0]!.cancel();
+      return Promise.resolve(null);
+    }, durables);
+    await cancelled.interpreter.run(callers(1, 'child', 'continue'), { externalUserId: 'u' });
+    expect(held).toBeGreaterThan(5_000_000);
+    expect(cancelled.refusals).toHaveLength(1);
+    expect([...cancelled.totals]).toEqual([{ bytes: 0, cost: 0 }]);
   });
 });
 

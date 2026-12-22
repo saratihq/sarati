@@ -289,6 +289,7 @@ export class RunsController {
     return this.runs.testAgent(body.workflow_ir as unknown as WorkflowIR, body.node_id, {
       externalUserId: principal.user.id,
       activeOrgId: principal.activeOrgId,
+      workflowId: body.workflow_id,
       input: body.input,
       sampleScope: body.sample_scope ?? {},
       chatChannelKey,
