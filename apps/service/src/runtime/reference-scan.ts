@@ -24,6 +24,19 @@ export function* findReferences(text: string): Generator<FoundReference> {
   }
 }
 
+/** Every `{{…}}` in every text of `value`, at any depth, in order. */
+export function* referencesIn(value: unknown): Generator<FoundReference> {
+  const left = [value];
+  while (left.length > 0) {
+    const next = left.pop();
+    if (typeof next === 'string') yield* findReferences(next);
+    else if (next !== null && typeof next === 'object') {
+      const inner: unknown[] = Object.values(next);
+      for (let i = inner.length - 1; i >= 0; i--) left.push(inner[i]);
+    }
+  }
+}
+
 /** `text` with each reference in `found` replaced by `replace(reference)`. */
 export function replaceReferences<T extends ReferenceSpan>(
   text: string,

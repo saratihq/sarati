@@ -2,7 +2,6 @@ import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
 import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
 import { DomainError } from '../common/domain-error';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
-import { fillAccountRefs } from './account-ref';
 import type { ModelTurn } from './agent';
 import { ScriptedAgentModel } from './agent.testkit';
 import { ConditionBudget } from './condition-budget';
@@ -119,12 +118,11 @@ describe('StepInputBudget', () => {
   it('counts what {{$account…}} fills in the same way', () => {
     const name = 'n'.repeat(250);
     const text = 'Hi {{$account.name}}';
+    const fill = (value: unknown) => resolveReference(value, {}, undefined, small(), () => name);
 
-    expect(fillAccountRefs({ a: text }, () => name, small())).toEqual({ a: `Hi ${name}` });
-    expect(refused(() => fillAccountRefs(text.repeat(2), () => name, small()))).toMatchObject(REFUSED);
-    expect(
-      refused(() => fillAccountRefs({ a: text, b: 'x'.repeat(200) }, () => name, small())),
-    ).toMatchObject(REFUSED);
+    expect(fill({ a: text })).toEqual({ a: `Hi ${name}` });
+    expect(refused(() => fill(text.repeat(2)))).toMatchObject(REFUSED);
+    expect(refused(() => fill({ a: text, b: 'x'.repeat(200) }))).toMatchObject(REFUSED);
   });
 });
 
@@ -248,16 +246,19 @@ describe('a step whose filled-in input is too large', () => {
     expect(account.calls).toHaveLength(1);
   });
 
-  it('hands the action router the limit it fills {{$account…}} under, for a step and for an agent’s tool', async () => {
-    const { calls, run } = engine(4_096, undefined, [
-      { toolCalls: [{ id: 'c1', name: 'send', input: {} }] },
+  it('holds what {{$account…}} fills in to the run’s limit, for a step and for an agent’s tool', async () => {
+    const { calls, run } = engine(100, undefined, [
+      { toolCalls: [{ id: 'c1', name: 'send', input: { y: 1 } }] },
       { text: 'done', toolCalls: [] },
     ]);
-    await run(plan(action('a'), agent({ input: 'go', tools })));
-    expect(calls.map((call) => [call.actionId, call.stepOutputMaxBytes])).toEqual([
-      ['act.a', 4_096],
-      ['act.send', 4_096],
-    ]);
+    const x = '{{$account.name}}';
+    const own = [{ ...tools[0], props: { x } }] as DagAgentNode['tools'];
+    await run(plan(action('a', { x }), agent({ input: 'go', tools: own })));
+    expect(calls.map((call) => call.accountRefs?.fields)).toEqual([['name'], ['name']]);
+    for (const { accountRefs } of calls) {
+      expect(accountRefs?.fill(() => 'Me')).toMatchObject({ x: 'Me' });
+      expect(refused(() => accountRefs?.fill(() => 'n'.repeat(500)))).toMatchObject(REFUSED);
+    }
   });
 
   it('holds for an If, a switch, a loop, a called workflow and an agent, each naming what has no step of its own', async () => {
@@ -317,13 +318,26 @@ describe('a step whose filled-in input is too large', () => {
 
   it("an agent's tool call too large is handed back to the model as the tool's error", async () => {
     const { calls, model, run } = engine(100, undefined, [
-      { toolCalls: [{ id: 'c1', name: 'send', input: { x: TWICE } }] },
+      { toolCalls: [{ id: 'c1', name: 'send', input: { y: 1 } }] },
       { text: 'sorry', toolCalls: [] },
     ]);
-    const result = await run(plan(agent({ input: 'go', tools })));
+    const own = [{ ...tools[0], props: { x: TWICE } }] as DagAgentNode['tools'];
+    const result = await run(plan(agent({ input: 'go', tools: own })));
     expect(result.outputs.ai).toMatchObject({ text: 'sorry' });
     expect(calls).toHaveLength(0);
     expect(JSON.stringify(model.requests[1])).toContain('input is too large');
+  });
+
+  it("counts what the model writes for a tool with the tool's own fields", async () => {
+    const { calls, model, run } = engine(1_000, undefined, [
+      { toolCalls: [{ id: 'c1', name: 'send', input: { y: 'z'.repeat(400) } }] },
+      { toolCalls: [{ id: 'c2', name: 'send', input: { y: 'z' } }] },
+      { text: 'done', toolCalls: [] },
+    ]);
+    const own = [{ ...tools[0], props: { x: '{{trigger.t}}'.repeat(13) } }] as DagAgentNode['tools'];
+    await run(plan(agent({ input: 'go', tools: own })));
+    expect(JSON.stringify(model.requests[1])).toContain('input is too large');
+    expect(calls.map((call) => call.props)).toEqual([{ x: T.repeat(13), y: 'z' }]);
   });
 
   it('an If refused beside a running step waits for it before the run ends', async () => {

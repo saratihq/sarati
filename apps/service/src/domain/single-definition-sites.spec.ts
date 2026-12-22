@@ -27,8 +27,10 @@ const SINGLE_DEFINITION = [
   // Constitution #7 — the name an environment may take, and the environment a name reaches without making one.
   { symbol: 'admitEnvName', definedIn: 'environments/env-name.ts' },
   { symbol: 'environmentByName', definedIn: 'environments/env-lookup.ts' },
-  // Constitution #17 — what `{{$account…}}` reads, and how it is filled.
-  { symbol: 'fillAccountRefs', definedIn: 'runtime/account-ref.ts' },
+  // Constitution #17 — what `{{$account…}}` reads, and where a reference is found and filled.
+  { symbol: 'accountRefIn', definedIn: 'runtime/account-ref.ts' },
+  { symbol: 'findReferences', definedIn: 'runtime/reference-scan.ts' },
+  { symbol: 'resolveReferences', definedIn: 'runtime/reference-resolver.ts' },
   // Constitution #18 — which account a step runs as, which accounts serve an app, and which actions need one, or a one-click one.
   { symbol: 'decideRunAs', definedIn: 'connections/run-as-account.ts' },
   { symbol: 'providersServing', definedIn: 'connections/run-as-account.ts' },
@@ -492,7 +494,7 @@ const sources = (): Array<{ rel: string; text: string }> =>
 
 describe('vault: one definition site per load-bearing question', () => {
   it.each(SINGLE_DEFINITION)('$symbol is DEFINED only in $definedIn', ({ symbol, definedIn }) => {
-    const definition = new RegExp(`(?:function|const)\\s+${symbol}\\b`);
+    const definition = new RegExp(`(?:function\\*?|const)\\s+${symbol}\\b`);
     const definers = sources()
       .filter((f) => definition.test(f.text))
       .map((f) => f.rel);
@@ -511,13 +513,32 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(offenders).toEqual([]);
   });
 
-  /** Constitution #17: only the action router fills `{{$account…}}`, after the run has decided the account through `decideRunAs` (#18). */
-  it('only the action router fills {{$account…}}', () => {
-    const fills = sources()
-      .filter((f) => f.rel !== 'runtime/account-ref.ts' && /\bfillAccountRefs\s*\(/.test(f.text))
+  const callersOf = (call: RegExp, definedIn: string): string[] =>
+    sources()
+      .filter((f) => f.rel !== definedIn && call.test(f.text))
       .map((f) => f.rel);
 
-    expect(fills).toEqual(['providers/action-router.provider.ts']);
+  /** Constitution #17: the router names the account once `decideRunAs` (#18) has chosen it, and the resolver alone puts it in. */
+  it('only the reference resolver fills {{$account…}}, with the account the action router read', () => {
+    expect(callersOf(/\baccountRefIn\s*\(/, 'runtime/account-ref.ts')).toEqual([
+      'runtime/reference-resolver.ts',
+    ]);
+    expect(callersOf(/\baccountRefs\??\.fill\s*\(/, '')).toEqual(['providers/action-router.provider.ts']);
+  });
+
+  /** Constitution #17: a text is read for references once. Beside the resolver, a save's warnings read the document. */
+  it('nothing else looks for references in a text', () => {
+    const reads = /\b(?:findReferences|referencesIn|replaceReferences)\s*\(/;
+    expect(callersOf(reads, 'runtime/reference-scan.ts').sort()).toEqual([
+      'compiler/ref-lint.ts',
+      'runtime/account-ref.ts',
+      'runtime/reference-resolver.ts',
+    ]);
+    expect(callersOf(/\baccountRefFields\s*\(/, 'runtime/account-ref.ts').sort()).toEqual([
+      'compiler/ref-lint.ts',
+      'compose/author-validation.ts',
+      'runtime/base-plan-interpreter.ts',
+    ]);
   });
 
   /** Rules of the vault: a Code step's language is `codeLanguageOf`'s answer over `CODE_LANGUAGES`, so no path names, compares or defaults one itself. */

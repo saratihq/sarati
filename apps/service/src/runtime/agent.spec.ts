@@ -901,12 +901,14 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
     } as unknown as Parameters<typeof interpreter.run>[1]['recorder'];
 
     const doc = chatAgentIr();
+    doc.nodes.find((n) => n.id === 'search')!.parameters = {
+      channel: '#ops',
+      text: '{{trigger.missingField}}',
+    };
     const { interpreter, plan } = runWith(
       doc,
       [
-        modelTurn({
-          toolCalls: [{ id: 't1', name: 'slack_send_message', input: { text: '{{trigger.missingField}}' } }],
-        }),
+        modelTurn({ toolCalls: [{ id: 't1', name: 'slack_send_message', input: { thread: 'a' } }] }),
         modelTurn({ text: 'all done' }),
       ],
       recordingProvider(calls, () => ({ ok: true })),
@@ -925,7 +927,7 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
     // The warning never blocks the call — the tool ran, with the unresolved prop simply absent.
     expect(calls[0]).toEqual({
       actionId: 'slack.send_message',
-      props: { channel: '#ops', text: undefined },
+      props: { channel: '#ops', text: undefined, thread: 'a' },
     });
   });
 

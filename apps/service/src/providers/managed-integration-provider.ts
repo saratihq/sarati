@@ -3,6 +3,8 @@
  * `ActionRouterProvider` is the bound implementation. Connection management belongs to the auth phase, not here.
  */
 
+import type { WrittenAccountRefs } from '../runtime/account-ref';
+
 /** A node's resolved input map — upstream `{{N.field}}` refs already substituted in. */
 export type ConfiguredProps = Record<string, unknown>;
 
@@ -37,8 +39,8 @@ export interface RunActionInput {
   environment?: string | null;
   environmentId?: string | null;
   orgId?: string | null;
-  /** STEP_OUTPUT_MAX_BYTES as the run has it, which bounds what `{{$account…}}` fills in; absent, the default. */
-  stepOutputMaxBytes?: number;
+  /** The account references the step's own fields write, still unfilled in `props`; absent when they write none. */
+  accountRefs?: WrittenAccountRefs;
 }
 
 // ─── Trigger lifecycle ───

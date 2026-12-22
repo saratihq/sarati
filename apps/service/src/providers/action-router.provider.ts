@@ -13,8 +13,7 @@ import {
   resolveRunAs,
 } from '../connections/run-as-account';
 import { isComposioDirectApp } from '../connections/managed-app-rails';
-import { accountRefFields, accountRefText, fillAccountRefs, isAccountRefField } from '../runtime/account-ref';
-import { StepInputBudget } from '../runtime/step-input-budget';
+import { accountRefText, isAccountRefField } from '../runtime/account-ref';
 import { accountProbeFor, type AccountTarget, identityFrom } from './account-probes';
 import {
   composioTriggerSpec,
@@ -92,10 +91,11 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
     return account;
   }
 
-  /** Replace each `{{$account…}}` with the account this step runs as — failing the step, never the field, when unknown. */
+  /** Fill each `{{$account…}}` the step's own fields write from the account it runs as, never one in its data — failing the step when unknown. */
   private async fillAccount(input: RunActionInput): Promise<RunActionInput> {
-    const [field] = accountRefFields(input.props);
-    if (field === undefined) return input;
+    const { accountRefs } = input;
+    const [field] = accountRefs?.fields ?? [];
+    if (!accountRefs || field === undefined) return input;
     const connectionId = connectionIdOf(input.auth);
     if (!connectionId) {
       throw new DomainError(
@@ -119,12 +119,7 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
           limit?.details,
         );
       }));
-    const props = fillAccountRefs(
-      input.props,
-      (field) => accountValue(account, field, stored.provider),
-      new StepInputBudget(input.stepOutputMaxBytes),
-    );
-    return { ...input, props: props as Record<string, unknown> };
+    return { ...input, props: accountRefs.fill((name) => accountValue(account, name, stored.provider)) };
   }
 
   /** Pick the rail for one action, in the order marked (a0)/(a)/(b). */

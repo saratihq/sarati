@@ -1,4 +1,4 @@
-import { accountRefFields, accountRefText, fillAccountRefs } from './account-ref';
+import { accountRefFields, accountRefText } from './account-ref';
 import { resolveReferences } from './reference-resolver';
 
 describe('{{$account…}}', () => {
@@ -14,14 +14,42 @@ describe('{{$account…}}', () => {
   });
 
   it('fills each with the account value, leaving everything else as it was', () => {
-    const filled = fillAccountRefs(
-      { to: '{{$account.email}}', note: 'Hi {{ $account.name }}, see {{step.out}}', count: 3 },
+    const filled = resolveReferences(
+      {
+        to: '{{$account.email}}',
+        note: 'Hi {{ $account.name }}, see {{step.out}}',
+        key: '{{$auth.key}}',
+        count: 3,
+      },
+      { step: { out: 'this' } },
+      undefined,
+      undefined,
       (field) => ({ email: 'me@e2e.local', name: 'Me' })[field] ?? 'unknown',
     );
-    expect(filled).toEqual({ to: 'me@e2e.local', note: 'Hi Me, see {{step.out}}', count: 3 });
+    expect(filled).toEqual({ to: 'me@e2e.local', note: 'Hi Me, see this', key: '{{$auth.key}}', count: 3 });
   });
 
-  it('passes the interpreter untouched, so only the router can fill it', () => {
+  it('fills in one pass: what a step or the account puts in is text, whatever it holds', () => {
+    const text = '{{$account.email}} {{step.out}}';
+    const filled = resolveReferences(
+      {
+        whole: '{{step.text}}',
+        beside: '{{$account.name}}: {{step.text}}',
+        halves: '{{step.open}}account.email}}',
+      },
+      { step: { out: 'this', text, open: '{{$' } },
+      undefined,
+      undefined,
+      (field) => (field === 'name' ? 'Me {{step.out}}' : 'me@e2e.local'),
+    );
+    expect(filled).toEqual({
+      whole: text,
+      beside: `Me {{step.out}}: ${text}`,
+      halves: '{{$account.email}}',
+    });
+  });
+
+  it('stays as it is written until the account is known', () => {
     expect(resolveReferences({ to: '{{$account.email}}', cc: 'x {{$account.email}}' }, {})).toEqual({
       to: '{{$account.email}}',
       cc: 'x {{$account.email}}',

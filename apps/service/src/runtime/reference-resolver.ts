@@ -3,9 +3,11 @@
  * that is EXACTLY one reference resolves to the value with its TYPE PRESERVED; an embedded
  * reference interpolates as a string. Paths are dot-separated and numeric segments index arrays.
  * An unknown step id fails fast (a mis-wired plan is a bug, not a blank); a path running off the
- * end resolves to `undefined`, mirroring property access.
+ * end resolves to `undefined`, mirroring property access. Each text is read ONCE, as the workflow
+ * holds it: what a reference fills in is never read for references itself (constitution #17).
  */
 
+import { accountRefIn } from './account-ref';
 import { isFileHandle } from './blob-store';
 import { findReferences, replaceReferences, type FoundReference } from './reference-scan';
 import { StepInputBudget } from './step-input-budget';
@@ -16,13 +18,17 @@ import { StepInputBudget } from './step-input-budget';
  */
 export type UnresolvedRefSink = (ref: string) => void;
 
+/** What a `{{$account.<field>}}` reads; without one, account references stay as they are written. */
+export type AccountReader = (field: string) => string;
+
 export function resolveReferences(
   props: Record<string, unknown>,
   outputs: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
   budget = new StepInputBudget(),
+  readAccount?: AccountReader,
 ): Record<string, unknown> {
-  return resolveReference(props, outputs, onUnresolved, budget) as Record<string, unknown>;
+  return resolveReference(props, outputs, onUnresolved, budget, readAccount) as Record<string, unknown>;
 }
 
 /**
@@ -34,12 +40,12 @@ export function resolveReference(
   outputs: Record<string, unknown>,
   onUnresolved?: UnresolvedRefSink,
   budget = new StepInputBudget(),
+  readAccount?: AccountReader,
 ): unknown {
-  return budget.fill(value, (text) => resolveString(text, outputs, budget, onUnresolved));
+  return budget.fill(value, (text) => resolveString(text, outputs, budget, onUnresolved, readAccount));
 }
 
-// `$`-prefixed refs are RESERVED and left untouched: the provider fills `$auth` later, so the
-// secret never lands in the scope or a checkpoint.
+// `$`-prefixed refs are RESERVED: none names a step, and only `$account` is ever filled.
 const isReserved = (ref: string): boolean => ref.trim().startsWith('$');
 
 function resolveString(
@@ -47,11 +53,12 @@ function resolveString(
   outputs: Record<string, unknown>,
   budget: StepInputBudget,
   onUnresolved?: UnresolvedRefSink,
+  readAccount?: AccountReader,
 ): unknown {
   const [first] = findReferences(str);
-  if (first && str.slice(0, first.start).trim() === '' && str.slice(first.end).trim() === '') {
+  const whole = first && str.slice(0, first.start).trim() === '' && str.slice(first.end).trim() === '';
+  if (whole && !isReserved(refOf(first))) {
     const ref = refOf(first);
-    if (isReserved(ref)) return str;
     const value = lookup(ref, outputs); // whole string is one ref → keep the value's type
     // `null` is a real value, not a miss.
     if (value === undefined) onUnresolved?.(ref);
@@ -59,7 +66,10 @@ function resolveString(
   }
   return replaceReferences(str, findReferences(str), (found) => {
     const ref = refOf(found);
-    return isReserved(ref) ? str.slice(found.start, found.end) : interpolate(lookup(ref, outputs), budget);
+    if (!isReserved(ref)) return interpolate(lookup(ref, outputs), budget);
+    const account = readAccount ? accountRefIn(found) : null;
+    if (!readAccount || !account) return str.slice(found.start, found.end);
+    return str.slice(found.start, account.start) + budget.takeText(readAccount(account.field));
   });
 }
 

@@ -1,7 +1,6 @@
-import { findReferences, replaceReferences, type ReferenceSpan } from './reference-scan';
-import { StepInputBudget } from './step-input-budget';
+import { referencesIn, type FoundReference } from './reference-scan';
 
-/** `{{$account.<field>}}`: the account a step RUNS AS, filled by the action router once `decideRunAs` has decided it (constitution #17, #18). */
+/** `{{$account.<field>}}`: the account a step RUNS AS, filled once the action router knows it from `decideRunAs` (constitution #17, #18). */
 
 /** The reserved root — persisted in saved workflows, so renaming it is a data migration. */
 export const ACCOUNT_REF_ROOT = '$account';
@@ -14,18 +13,25 @@ export type AccountRefField = (typeof ACCOUNT_REF_FIELDS)[number];
 // What follows the `{{` of an account reference: the root, then its field or nothing.
 const ACCOUNT_ROOT = /\s*\$account\s*(?:\.|$)/y;
 
-/** Every `{{$account…}}` in `text`, in order, with the field it reads: `''` for one that names no field. */
-function* findAccountRefs(text: string): Generator<ReferenceSpan & { field: string }> {
-  for (const { start, end, content } of findReferences(text)) {
-    const opened = `{{${content}`;
-    // Of several `{{` before the `}}`, the reference starts at the first one the root follows.
-    for (let at = 0; at !== -1; at = opened.indexOf('{{', at + 1)) {
-      ACCOUNT_ROOT.lastIndex = at + 2;
-      if (!ACCOUNT_ROOT.test(opened)) continue;
-      yield { start: start + at, end, field: opened.slice(ACCOUNT_ROOT.lastIndex).trim() };
-      break;
+/** The account reference in a `{{…}}`: the field it reads, `''` when it names none, and where it starts; null when it holds none. */
+export function accountRefIn({ start, content }: FoundReference): { start: number; field: string } | null {
+  const opened = `{{${content}`;
+  // Of several `{{` before the `}}`, the reference starts at the first one the root follows.
+  for (let at = 0; at !== -1; at = opened.indexOf('{{', at + 1)) {
+    ACCOUNT_ROOT.lastIndex = at + 2;
+    if (ACCOUNT_ROOT.test(opened)) {
+      return { start: start + at, field: opened.slice(ACCOUNT_ROOT.lastIndex).trim() };
     }
   }
+  return null;
+}
+
+/** The `{{$account…}}` a step's own fields hold, for the action router to have filled once it knows the account. */
+export interface WrittenAccountRefs {
+  /** The field each one reads, in order: `''` for one that names no field. */
+  fields: readonly string[];
+  /** The step's whole input, with `read(field)` in place of each; `read` throws for a field it cannot fill. */
+  fill(read: (field: string) => string): Record<string, unknown>;
 }
 
 export function isAccountRefField(field: string): field is AccountRefField {
@@ -40,33 +46,9 @@ export function accountRefText(field: string): string {
 /** The field each `{{$account…}}` in `value` reads, in order — `''` for one that names no field. */
 export function accountRefFields(value: unknown): string[] {
   const fields: string[] = [];
-  visitStrings(value, (text) => {
-    for (const { field } of findAccountRefs(text)) fields.push(field);
-  });
+  for (const found of referencesIn(value)) {
+    const account = accountRefIn(found);
+    if (account) fields.push(account.field);
+  }
   return fields;
-}
-
-/** `value` with every `{{$account…}}` replaced by `read(field)`, which throws for a field it cannot fill. */
-export function fillAccountRefs(
-  value: unknown,
-  read: (field: string) => string,
-  budget = new StepInputBudget(),
-): unknown {
-  return budget.fill(value, (text) =>
-    replaceReferences(text, findAccountRefs(text), ({ field }) => budget.takeText(read(field))),
-  );
-}
-
-function visitStrings(value: unknown, visit: (text: string) => void): void {
-  if (typeof value === 'string') {
-    visit(value);
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const v of value) visitStrings(v, visit);
-    return;
-  }
-  if (value !== null && typeof value === 'object') {
-    for (const v of Object.values(value)) visitStrings(v, visit);
-  }
 }

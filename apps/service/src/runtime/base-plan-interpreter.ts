@@ -11,7 +11,8 @@ import {
 } from '../entitlements/run-limits';
 import { withheldDelay, withheldWait } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../providers/durable-step';
-import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
+import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
+import { accountRefFields } from './account-ref';
 import {
   AgentStepsExhausted,
   TOOL_RESULT_LEFT_OUT,
@@ -33,7 +34,12 @@ import type { BlobStore } from './blob-store';
 import { defaultCodeRunner, type CodeInput, type CodeRunner } from './code-runner';
 import { ConditionBudget, isTooLargeToRead, RunConditions } from './condition-budget';
 import { evaluateCondition, type Condition } from './conditions';
-import { resolveReference, resolveReferences } from './reference-resolver';
+import {
+  resolveReference,
+  resolveReferences,
+  type AccountReader,
+  type UnresolvedRefSink,
+} from './reference-resolver';
 import { eventTopicFor } from './event-wait';
 import { assertAnswerableTopic } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
@@ -219,6 +225,9 @@ interface LeafPolicy {
   id: string;
   onError?: 'continue';
 }
+
+/** A step's input as the provider takes it: its fields filled in, and the account references still to fill. */
+type FilledInput = Pick<RunActionInput, 'props' | 'accountRefs'>;
 
 /** Permissive open-object fallback tool `parameters`; `additionalProperties` is omitted deliberately
  *  (open is the JSON Schema default, and Gemini's OpenAPI-subset Schema has no such key). */
@@ -480,7 +489,7 @@ export abstract class BasePlanInterpreter {
       'callWorkflow',
       await this.subWorkflowStep(runner, ctx, stepKey, () => ({
         workflowId: node.workflowId,
-        input: input(),
+        input: input().props,
       })),
     );
   }
@@ -825,15 +834,28 @@ export abstract class BasePlanInterpreter {
     return new ConditionBudget(ctx.conditions, this.stepOutputMaxBytes, where);
   }
 
-  // A step's fields with their references filled in. One too large is refused as the step's body asks for them, so the
-  // refusal is the step's recorded outcome, and a step that has one already replays its own.
+  // A step's fields with their references filled in, and `given`, which is data, laid over them as it is. One too large
+  // is refused as the step's body asks for them, so the refusal is the step's recorded outcome, and a step that has one
+  // already replays its own.
   private filled(
     fields: Record<string, unknown>,
     scope: Record<string, unknown>,
     unresolved: Set<string>,
-  ): () => Record<string, unknown> {
+    given?: Record<string, unknown>,
+  ): () => FilledInput {
+    const own = given ? without(fields, given) : fields;
+    const fill = (onUnresolved?: UnresolvedRefSink, readAccount?: AccountReader): Record<string, unknown> => {
+      const budget = this.inputBudget();
+      const props = resolveReferences(own, scope, onUnresolved, budget, readAccount);
+      return given ? budget.whole({ ...props, ...given }) : props;
+    };
     try {
-      const input = resolveReferences(fields, scope, (ref) => unresolved.add(ref), this.inputBudget());
+      const props = fill((ref) => unresolved.add(ref));
+      const accountFields = accountRefFields(own);
+      const input: FilledInput =
+        accountFields.length === 0
+          ? { props }
+          : { props, accountRefs: { fields: accountFields, fill: (read) => fill(undefined, read) } };
       return () => input;
     } catch (err) {
       if (!isStepInputTooLarge(err)) throw err;
@@ -860,12 +882,12 @@ export abstract class BasePlanInterpreter {
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
-      const props = input();
+      const filled = input();
       return this.runWithRetry(node.retry, stepKey, ctx, () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: node.actionId,
-          props,
+          ...filled,
           auth: node.auth,
           stepName: node.name ?? node.id,
           runId: ctx.runId,
@@ -875,7 +897,6 @@ export abstract class BasePlanInterpreter {
           environment: ctx.environment,
           environmentId: ctx.environmentId,
           orgId: ctx.orgId,
-          stepOutputMaxBytes: this.stepOutputMaxBytes,
         }),
       );
     });
@@ -1095,21 +1116,20 @@ export abstract class BasePlanInterpreter {
       return this.subWorkflowStep(runner, ctx, stepKey, () => target);
     }
 
-    // Action tool: base props (already ref-translated at compile time) overlaid by the
-    // model's structured input, then resolved against the run scope like any action.
+    // Action tool: its own fields are filled like any action's; the model's input goes over them as the model wrote it.
     const modelInput =
       call.input !== null && typeof call.input === 'object' && !Array.isArray(call.input)
         ? (call.input as Record<string, unknown>)
         : {};
     const unresolved = new Set<string>();
-    const input = this.filled({ ...tool.props, ...modelInput }, scope, unresolved);
+    const input = this.filled(tool.props, scope, unresolved, modelInput);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
     return ctx.durable
       .run(`${ctx.planId}:${stepKey}`, async () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: tool.actionId,
-          props: input(),
+          ...input(),
           auth: tool.auth,
           stepName: tool.stepName ?? tool.name,
           runId: ctx.runId,
@@ -1118,7 +1138,6 @@ export abstract class BasePlanInterpreter {
           environment: ctx.environment,
           environmentId: ctx.environmentId,
           orgId: ctx.orgId,
-          stepOutputMaxBytes: this.stepOutputMaxBytes,
         }),
       )
       .then((result) => result.output);
@@ -1247,6 +1266,9 @@ export abstract class BasePlanInterpreter {
 
 /** The one phrasing for a full-string `{{ref}}` that resolved to nothing. */
 const unresolvedNote = (ref: string): string => `Reference {{${ref}}} resolved to nothing.`;
+
+const without = (fields: Record<string, unknown>, given: Record<string, unknown>): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(fields).filter(([name]) => !Object.hasOwn(given, name)));
 
 /** Render an agent message's content as text for the model (a string stays verbatim; else JSON). */
 function renderAgentContent(value: unknown): string {

@@ -49,10 +49,14 @@ export class StepInputBudget {
   /** `value` with each text in it replaced by `fill(text)`, at any depth, and refused when the whole of it is too large. */
   fill(value: unknown, fill: (text: string) => unknown): unknown {
     if (typeof value === 'string') return fill(value);
-    const filled = fillTexts(value, fill);
     // A value named in many places is one object here, and that many once the input is sent.
-    this.check(filled, this.max);
-    return filled;
+    return this.whole(fillTexts(value, fill));
+  }
+
+  /** `input`, refused when the whole of it is too large. */
+  whole<T>(input: T): T {
+    this.check(input, this.max);
+    return input;
   }
 
   protected print(value: unknown, max: number): string {

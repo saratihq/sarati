@@ -1,5 +1,5 @@
 import { lintDataRefs } from '../compiler/ref-lint';
-import { accountRefFields, fillAccountRefs } from './account-ref';
+import { accountRefFields } from './account-ref';
 import { findReferences, replaceReferences } from './reference-scan';
 import { resolveReference } from './reference-resolver';
 
@@ -55,7 +55,8 @@ describe('an account reference', () => {
   });
 
   it('starts at the first braces its name follows', () => {
-    expect(fillAccountRefs('{{a {{$account.email}}!', (field) => `<${field}>`)).toBe('{{a <email>!');
+    const text = '{{$x {{$account.email}}!';
+    expect(resolveReference(text, {}, undefined, undefined, (field) => `<${field}>`)).toBe('{{$x <email>!');
   });
 });
 
@@ -71,11 +72,11 @@ describe('a long field', () => {
     const started = Date.now();
     const step = { id: 'step', name: 'Step', node_type: 'gmail:send', parameters: { text } };
     try {
-      resolveReference(text, {});
+      expect(resolveReference(text, {}, undefined, undefined, () => '')).toBe(text);
     } catch (err) {
       expect((err as Error).message).toContain('points at unknown step');
     }
-    expect(fillAccountRefs(text, () => '')).toBe(text);
+    expect(accountRefFields(text)).toEqual([]);
     expect(lintDataRefs({ nodes: [step] })).toEqual([]);
     expect(Date.now() - started).toBeLessThan(1_000);
   });
