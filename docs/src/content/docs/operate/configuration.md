@@ -150,8 +150,9 @@ saved. Saving it again asks for it to be within the maximum.
 When several steps share an error path, a run holds a copy of that path for each of them. Counted that
 way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share an error path of 10
 come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
-share a long error path, or split the workflow. One saved before still opens and publishes, but no
-longer runs: each run of it fails with that reason until it is saved smaller.
+share a long error path, or split the workflow. One saved before still opens and publishes, and
+still runs when another workflow calls it. Started on its own, each run of it fails with that reason
+until it is saved smaller.
 
 ## Run history and step output
 
@@ -161,7 +162,7 @@ disk does not fill with old runs or one step's oversized answer.
 | Variable | Default | Open to strangers | What it sets |
 |---|---|---|---|
 | `RUN_HISTORY_MAX_AGE_HOURS` | `336` | `24` | Hours a finished run is kept, counted from when it finished, with its steps, the files they stored and its durable record. `0` keeps every run. A run still running or waiting is never deleted, and each person's latest completed run of a workflow and the runs an open review's test shows keep their history. See [How long runs are kept](/run/runs/#how-long-runs-are-kept). |
-| `STEP_OUTPUT_MAX_BYTES` | `4194304` | `1048576` | The most one step may return, measured as the JSON it is stored as. A step returning more fails with an error an error output or *Continue* can catch. A step's input may hold four times as much once its references are filled in, and one run may keep 16 times as much in all, at least 32 MB. `0` is no limit for any of them, nor for what [a run's conditions compare](/run/runs/#limits). Files are stored apart and do not count. |
+| `STEP_OUTPUT_MAX_BYTES` | `4194304` | `1048576` | The most one step may return, measured as the JSON it is stored as. A step returning more fails with an error an error output or *Continue* can catch. A step's input may hold four times as much once its references are filled in, and so may a text or JSON response it reads; one run may keep 16 times as much in all, at least 32 MB. `0` is no limit for any of them, nor for what [a run's conditions compare](/run/runs/#limits); what a built-in step works out itself still stops at 16 MB then. Files are stored apart and do not count; each may be 25 MB. |
 
 Old runs are deleted when the service starts and every 15 minutes; with `PGBOSS_ENABLED=false`,
 only when it starts.

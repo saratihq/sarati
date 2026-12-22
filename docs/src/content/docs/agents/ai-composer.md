@@ -13,9 +13,9 @@ Get a key from the [Anthropic Console](https://console.anthropic.com/settings/ke
 In an organization, if you are not an owner or admin, its page says only an owner or admin of it can
 change its keys, and that your own are under **Settings → Keys**.
 
-That key powers the composer and nothing else. An **AI Agent** step runs on a Claude
-[connection](/build/connections/#the-ai-agent-step-needs-one-too) of your own, which is a separate
-credential — setting one does not set the other.
+That key powers the composer and nothing else. An **AI Agent** step runs on a
+[connection](/build/connections/#the-ai-agent-step-needs-one-too) of your own to Claude, OpenAI, Gemini
+or Mistral, which is a separate credential — setting one does not set the other.
 
 Without a key, **New workflow** opens a bare canvas. With one, the same entry point opens the
 composer alongside the canvas.
