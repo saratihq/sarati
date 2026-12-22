@@ -7,6 +7,9 @@ export const ACCESS_TTL_SECONDS = 10 * 60;
 /** How long a refresh secret just rotated away still mints an access token, for a tab or retry that raced the rotation, counted again from each time it is sent its successor's cookie. */
 export const REFRESH_REUSE_GRACE_MS = 30_000;
 
+/** How long after a renewal its retries start that grace again: one access token's life, by when a browser that heard nothing holds none to go on with, and a thief's silent retries must end. */
+export const REFRESH_RETRIED_FOR_SECONDS = ACCESS_TTL_SECONDS;
+
 /** How long an ended or expired session row is kept before the sweep deletes it. */
 export const ENDED_SESSION_KEPT_MS = 24 * 60 * 60_000;
 

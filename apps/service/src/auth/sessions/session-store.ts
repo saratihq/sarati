@@ -12,6 +12,7 @@ import { isIdShape, newId } from '../../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../../database/raw-query';
 import { sqlOver } from '../../database/sql-port';
 import {
+  REFRESH_RETRIED_FOR_SECONDS,
   REFRESH_REUSE_GRACE_MS,
   SECOND_FACTOR_ATTEMPTS,
   SECOND_FACTOR_TTL_MS,
@@ -424,7 +425,12 @@ export class SessionStore {
           return { ended: false, grant: await this.access({ ...session, authenticatedAt: gracedProof }) };
         }
         // This answer may be lost as the last one was, so the grace runs again from it.
-        await rawMutate(em, 'UPDATE auth_sessions SET rotated_at = now() WHERE id = $1', [row.id]);
+        await rawMutate(
+          em,
+          `UPDATE auth_sessions SET rotated_at = now()
+            WHERE id = $1 AND last_seen_at > now() - make_interval(secs => $2)`,
+          [row.id, REFRESH_RETRIED_FOR_SECONDS],
+        );
         return { ended: false, grant: await this.issue(session, rotatedTo.secret) };
       }
       if (issuedFor(row.id, cookie.secret, this.secret)) {
