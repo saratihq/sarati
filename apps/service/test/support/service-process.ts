@@ -87,6 +87,8 @@ interface ServiceOptions {
   /** Boots through `test/golden/r0-boot.ts` with this model behind the agent node: one that calls a tool every turn. */
   model?: 'tool-every-turn';
   env?: Record<string, string>;
+  /** A module of `test/support` loaded before the service. */
+  preload?: string;
   /** On Linux, pins it to one CPU (`taskset -c 0`, which execs it, keeping its pid); elsewhere ignored. */
   oneCpu?: boolean;
 }
@@ -113,7 +115,8 @@ export async function startService(
   nextPort: () => Promise<number> = freePort,
 ): Promise<ServiceProcess & { answered: Promise<void> }> {
   const entry = opts.earlier || opts.model ? join(__dirname, '..', 'golden', 'r0-boot.ts') : 'src/main.ts';
-  const node = [process.execPath, '-r', 'ts-node/register/transpile-only', entry];
+  const preload = opts.preload ? ['-r', join(__dirname, opts.preload)] : [];
+  const node = [process.execPath, '-r', 'ts-node/register/transpile-only', ...preload, entry];
   const [command, ...args] =
     opts.oneCpu && process.platform === 'linux' ? ['taskset', '-c', '0', ...node] : node;
   const launch = (port: number) => {
