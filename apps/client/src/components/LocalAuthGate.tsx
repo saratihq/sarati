@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AuthScreen } from "@/components/AuthScreen";
@@ -17,11 +17,11 @@ import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 /** Which auth route is asking: they share the local surface but land on different states. */
 export type LocalAuthVariant = "signin" | "signup" | "reset";
 
-function AuthNotice({ title, subtitle, body }: { title: string; subtitle: string; body: string }) {
+function AuthNotice({ title, subtitle, body, retried }: { title: string; subtitle: string; body: string; retried: boolean }) {
   const router = useRouter();
   return (
     <AuthShell title={title}>
-      <AuthHeading title={title} subtitle={subtitle} />
+      <AuthHeading title={title} subtitle={subtitle} focus={retried && "once"} />
       <p className="text-[13px] text-center leading-relaxed m-0 mb-6" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {body}
       </p>
@@ -61,6 +61,7 @@ const queryParam = (name: string) =>
 /** Picks the sign-in surface: Google, GitHub, single sign-on and email + password as the service offers them. */
 export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }) {
   const { status, error, retry } = useLocalAuthStatus();
+  const [retried, setRetried] = useState(false);
   const router = useRouter();
   const password = status?.enabled === true;
   const providers = status?.providers ?? [];
@@ -87,9 +88,16 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
         </div>
       );
     }
-    if (error) return <ServiceUnreachable error={error} onRetry={retry} />;
+    if (error) {
+      const tryAgain = () => {
+        setRetried(true);
+        retry();
+      };
+      return <ServiceUnreachable error={error} onRetry={tryAgain} />;
+    }
     return (
       <AuthNotice
+        retried={retried}
         title="No sign-in configured"
         subtitle="This instance has no way to authenticate you"
         body="Set LOCAL_AUTH_ENABLED=true on the service for email and password, AUTH_GOOGLE_CLIENT_ID and AUTH_GOOGLE_CLIENT_SECRET for Google, AUTH_GITHUB_CLIENT_ID and AUTH_GITHUB_CLIENT_SECRET for GitHub, or OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET for single sign-on."
@@ -105,12 +113,14 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
     }
     return password ? (
       <AuthNotice
+        retried={retried}
         title="Password reset isn't available"
         subtitle="This instance doesn't send email"
         body="Sarati can't email you a code here, so ask an owner of this Sarati to set a new password for you."
       />
     ) : (
       <AuthNotice
+        retried={retried}
         title={`Reset it at ${placeList(providers)}`}
         subtitle={`This instance signs in with ${providerList(providers)}`}
         body="Sarati never holds that password. Change it there, then sign in again."
@@ -120,6 +130,7 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
 
   const screen = {
     status,
+    retried,
     returnTo: safeReturnTo(),
     signInHref: "/login",
     onSignedIn: done,
@@ -174,6 +185,7 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
     if (!directory) {
       return (
         <AuthNotice
+          retried={retried}
           title="This instance is invite-only"
           subtitle="Its first account already exists"
           body="Ask an owner to invite you — they can send you a join link from their organization's page in Settings."

@@ -44,9 +44,10 @@ it("offers to try again once the service has not answered within the deadline, a
   expect(screen.getByText(CHECKING)).toBeInTheDocument();
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(screen.getByRole("heading", { name: "Can't reach your instance" })).toBeInTheDocument();
-  expect(screen.getByText("Can't reach the Sarati server. Check your connection, or try again in a moment.")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Check your connection, then try again.");
   await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByRole("heading", { name: "Welcome back" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Email")).toHaveFocus();
 });
 
 it("holds an answer that starts and never finishes to the same deadline", async () => {
@@ -69,6 +70,22 @@ it("asks signed out, so a session about to lapse is not renewed first", async ()
   await getLocalAuthStatus();
   expect(fetchMock.mock.calls.map(([url]) => String(url).replace(/^.*\/api/, ""))).toEqual(["/auth/local/status"]);
   expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty("Authorization");
+});
+
+it.each([
+  ["signin", { enabled: false, providers: ["google"] }, "Welcome back"],
+  ["signup", { enabled: false, providers: ["google"] }, "This instance is invite-only"],
+  ["reset", { enabled: true, password_reset: true }, "Reset your password"],
+  ["reset", { enabled: true }, "Password reset isn't available"],
+] as const)("hands focus to what the %s screen shows once a retry is answered", async (variant, offered, title) => {
+  fetchMock
+    .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    .mockImplementation(async () => Response.json({ awaiting_bootstrap: false, providers: [], email_delivery: false, password_reset: false, ...offered }));
+  render(<LocalAuthGate variant={variant} />);
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("button", { name: "Try again" }));
+  const heading = await screen.findByRole("heading", { name: title });
+  expect(variant === "reset" && "password_reset" in offered ? screen.getByLabelText("Email") : heading).toHaveFocus();
 });
 
 describe("the invite page, whose preview answers at once while the status does not", () => {
@@ -140,7 +157,7 @@ it("hands focus back and reads the reason out each time trying again by keyboard
   for (let tries = 0; tries < 2; tries++) {
     await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
     expect(screen.getByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
-    expect(screen.getByRole("alert")).toHaveTextContent(/^Can't reach the Sarati server\./);
+    expect(screen.getByRole("alert")).toHaveTextContent("Check your connection, then try again.");
     screen.getByRole("button", { name: "Try again" }).focus();
     await user.keyboard("{Enter}");
     expect(screen.queryByRole("alert")).toBeNull();

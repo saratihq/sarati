@@ -31,12 +31,13 @@ export function AuthShell({ title, children }: { title: string; children: ReactN
   );
 }
 
-/** The mark, a heading and its one-line subtitle; with `focus`, the heading takes focus whenever its title changes. */
-export function AuthHeading({ title, subtitle, focus = false }: { title: string; subtitle: ReactNode; focus?: boolean }) {
+/** The mark, a heading and its one-line subtitle; with `focus`, the heading takes focus whenever its title changes, or only as it appears with `once`. */
+export function AuthHeading({ title, subtitle, focus = false }: { title: string; subtitle: ReactNode; focus?: boolean | "once" }) {
   const heading = useRef<HTMLHeadingElement>(null);
+  const occasion = focus === "once" ? null : title;
   useLayoutEffect(() => {
     if (focus) heading.current?.focus();
-  }, [focus, title]);
+  }, [focus, occasion]);
   return (
     <div className="mb-8 text-center">
       <div className="flex items-center justify-center mb-4">

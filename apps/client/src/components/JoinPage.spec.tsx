@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -6,12 +6,14 @@ import JoinPage from "@/app/join/[token]/page";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import * as flow from "@/lib/providerFlow";
+import { useTitle } from "@/lib/useDocumentTitle";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 const push = vi.fn();
+const replace = vi.fn();
 vi.mock("next/navigation", () => ({
   useParams: () => ({ token: "inv-1" }),
-  useRouter: () => ({ replace: vi.fn(), push }),
+  useRouter: () => ({ replace, push }),
 }));
 vi.mock("@/lib/useLocalAuthStatus", () => ({ useLocalAuthStatus: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -122,22 +124,44 @@ describe("JoinPage: an invite link that no longer works", () => {
 });
 
 describe("JoinPage: a service that doesn't answer about the invite", () => {
-  const DOWN = "Can't reach the Sarati server. Check your connection, or try again in a moment.";
+  const SILENT = "The Sarati server didn't answer";
 
   it.each([
-    ["doesn't answer", new Error(DOWN), DOWN],
-    ["fails", new api.ApiError("API error 502", 502), "API error 502"],
-    ["is busy", new api.ApiError("Too many requests", 429), "Too many requests"],
-  ])("doesn't call the invite dead when the service %s, and asks again for it", async (_case, failed, said) => {
+    ["doesn't answer", new Error("Can't reach the Sarati server."), "Can't reach your instance", SILENT, "Check your connection, then try again."],
+    ["fails", new api.ApiError("API error 502", 502), "Something went wrong", "The Sarati server ran into a problem", "API error 502"],
+    ["fails itself", new api.ApiError("Internal server error", 500), "Something went wrong", "The Sarati server ran into a problem", "Internal server error"],
+    ["is limiting requests", new api.ApiError("Rate limit exceeded.", 429, undefined, {}, 42), "Too many attempts", "The Sarati server is limiting requests", "Try again in 42 seconds."],
+  ])("doesn't call the invite dead when the service %s, says which it was, and asks again for it", async (_case, failed, title, subtitle, said) => {
     offer(true, []);
     vi.mocked(api.previewOrgInvite).mockRejectedValueOnce(failed);
     render(<JoinPage />);
 
-    expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: title })).toHaveFocus();
+    expect(screen.getByText(subtitle)).toBeInTheDocument();
+    expect(useTitle.getState().title).toContain(title);
+    if (subtitle !== SILENT) expect(screen.queryByText(SILENT)).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(said);
     expect(screen.queryByText(/fresh link/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Email")).toHaveFocus();
+    expect(useTitle.getState().title).toContain("Join organization");
+  });
+
+  it("hands focus to the heading a retry brings where there is no form, and takes it no more once the invite's name arrives", async () => {
+    let answerPreview: (preview: Awaited<ReturnType<typeof api.previewOrgInvite>>) => void = () => undefined;
+    offer(false, ["google"]);
+    vi.mocked(api.previewOrgInvite)
+      .mockRejectedValueOnce(new Error("Can't reach the Sarati server."))
+      .mockImplementationOnce(() => new Promise((resolve) => (answerPreview = resolve)));
+    render(<JoinPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByRole("heading", { name: "You've been invited" })).toHaveFocus();
+    screen.getByRole("button", { name: "Continue with Google" }).focus();
+    await act(async () => answerPreview({ org_id: "org-1", org_name: "Acme", role: "member" }));
+    expect(screen.getByRole("heading", { name: "Join Acme" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Continue with Google" })).toHaveFocus();
   });
 });
 
@@ -198,15 +222,56 @@ describe("JoinPage: a signed-in account", () => {
     expect(screen.getByText(/Ask whoever invited you for a fresh link/)).toBeInTheDocument();
   });
 
-  it("doesn't call the invite dead when Join gets no answer, and offers Join again", async () => {
-    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+  it("sends a Join whose answer was lost again, though the invite it spent has no preview left, and lands in the workspace", async () => {
+    vi.mocked(api.acceptOrgInvite)
+      .mockImplementationOnce(async () => {
+        vi.mocked(api.previewOrgInvite).mockRejectedValue(new api.ApiError("Invite not found or expired", 404));
+        throw new Error("Can't reach the Sarati server.");
+      })
+      .mockRejectedValueOnce(new api.ApiError("API error 502", 502))
+      .mockResolvedValueOnce({ org_id: "org-1", name: "Acme" });
+    const user = userEvent.setup();
+    render(<JoinPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Join Acme" }));
+    expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Something went wrong" })).toHaveFocus();
+    expect(replace).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+    expect(api.getActiveOrgId()).toBe("org-1");
+    expect(api.acceptOrgInvite).toHaveBeenCalledTimes(3);
+    expect(api.previewOrgInvite).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/fresh link/)).toBeNull();
+  });
+
+  it("says a Join sent again was refused, and hands focus to it", async () => {
+    vi.mocked(api.acceptOrgInvite)
+      .mockRejectedValueOnce(new Error("Can't reach the Sarati server."))
+      .mockRejectedValueOnce(new api.ApiError("Invite not found or expired", 404));
     render(<JoinPage />);
 
     await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
-    expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
-    expect(screen.queryByText(/fresh link/)).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("button", { name: "Join Acme" })).toBeEnabled();
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "This invite can't be used" })).toHaveFocus();
+  });
+
+  it("hands focus to the card a retry brings, and to nothing when the page first opens", async () => {
+    const { unmount } = render(<JoinPage />);
+    expect(await screen.findByRole("heading", { name: "Join Acme?" })).not.toHaveFocus();
+    unmount();
+
+    const down = new Error("Can't reach the Sarati server.");
+    vi.mocked(api.previewOrgInvite).mockRejectedValueOnce(down);
+    vi.mocked(api.acceptOrgInvite).mockRejectedValueOnce(down).mockReturnValueOnce(new Promise(() => undefined));
+    render(<JoinPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Join Acme?" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Join Acme" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Join Acme?" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Joining..." })).toBeInTheDocument();
   });
 
   it("points an account an invite needs a confirmed email for to Confirm, carrying the invite, and offers no Confirm without email", async () => {

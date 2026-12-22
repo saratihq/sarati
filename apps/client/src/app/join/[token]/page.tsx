@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, Building2, MailCheck } from "lucide-react";
@@ -8,8 +8,9 @@ import * as api from "@/api/client";
 import type { OrgRole } from "@/api/client";
 import { useOrgs } from "@/store/useOrgs";
 import { AuthScreen } from "@/components/AuthScreen";
-import { ServiceUnreachable, UNREACHABLE_TITLE } from "@/components/ServiceUnreachable";
+import { ServiceUnreachable } from "@/components/ServiceUnreachable";
 import { Button } from "@/components/ui/button";
+import { authErrorOf } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
 import { toast } from "@/lib/toast";
@@ -26,7 +27,7 @@ const CARD_STYLE = {
 /** Whether the service itself turned the invite down, rather than failing, being busy or never answering. */
 const refused = (e: unknown): boolean => e instanceof api.ApiError && e.status < 500 && e.status !== 429;
 
-const messageOf = (e: unknown): string => (e instanceof Error ? e.message : "This invite link is invalid or has expired.");
+const errorOf = (e: unknown): Error => (e instanceof Error ? e : new Error("This invite link is invalid or has expired."));
 
 /**
  * Invite landing page. Mount only PREVIEWS the invite — accepting consumes the token and fires on
@@ -54,17 +55,19 @@ export default function JoinPage() {
   const [notYours, setNotYours] = useState(false);
   const [confirmFirst, setConfirmFirst] = useState<{ mailOn: boolean } | null>(null);
   const [joining, setJoining] = useState(false);
-  const [joinRefused, setJoinRefused] = useState(false);
-  const [unanswered, setUnanswered] = useState<string | null>(null);
+  // What got no usable answer: a Join may still have gone through, so it is the Join that is sent again.
+  const [unanswered, setUnanswered] = useState<{ asked: "preview" | "join"; error: Error } | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const refusalHeading = useRef<HTMLHeadingElement>(null);
+  // Once Join or "Try again" was pressed, the button that held focus goes, so the next card's heading takes it.
+  const [pressed, setPressed] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
   // The attempt whose preview was last asked for: StrictMode's second mount asks for no other, and an earlier one's late answer is dropped.
   const previewed = useRef(-1);
 
   // Signed out, "accept" and "register" can't be told apart without the status, so neither card renders until it lands.
   const resolving = !signedIn && !status;
-  const unreachable = error ? null : (unanswered ?? (signedIn ? null : statusError));
-  useDocumentTitle(unreachable ? UNREACHABLE_TITLE : "Join organization");
+  const unreachable = error ? null : (unanswered?.error ?? (signedIn ? null : statusError));
+  useDocumentTitle(unreachable ? authErrorOf(unreachable).title : "Join organization");
   const open = (status?.open_signup?.length ?? 0) > 0;
   // Open to sign-up without mail, anyone can make an invite to any address, so a password through one proves nothing.
   const password = status?.enabled === true && !(open && status?.email_delivery === false);
@@ -85,21 +88,16 @@ export default function JoinPage() {
         if (previewed.current === attempt) setPreview({ org_name, role });
       } catch (e) {
         if (previewed.current !== attempt) return;
-        if (refused(e)) setError(messageOf(e));
-        else setUnanswered(messageOf(e));
+        if (refused(e)) setError(errorOf(e).message);
+        else setUnanswered({ asked: "preview", error: errorOf(e) });
       }
     })();
   }, [token, attempt]);
 
-  useEffect(() => {
-    if (joinRefused) refusalHeading.current?.focus();
-  }, [joinRefused]);
-
-  const tryAgain = () => {
-    setUnanswered(null);
-    setAttempt((n) => n + 1);
-    retry();
-  };
+  const card = unreachable ? null : error ? "refusal" : preview && !resolving ? "join" : null;
+  useLayoutEffect(() => {
+    if (pressed) heading.current?.focus();
+  }, [pressed, card]);
 
   const join = async () => {
     setJoining(true);
@@ -111,12 +109,21 @@ export default function JoinPage() {
       router.replace("/");
     } catch (e) {
       setJoining(false);
-      if (!refused(e)) return setUnanswered(messageOf(e));
+      if (!refused(e)) return setUnanswered({ asked: "join", error: errorOf(e) });
       setNotYours(e instanceof api.ApiError && (e.code?.startsWith("invite_email_") ?? false));
       setConfirmFirst(needsConfirmedEmail(e));
-      setError(messageOf(e));
-      setJoinRefused(true);
+      setError(errorOf(e).message);
+      setPressed(true);
     }
+  };
+
+  const tryAgain = () => {
+    setPressed(true);
+    setUnanswered(null);
+    // The service answers a member's Join with the workspace, though the invite it spent has no preview left.
+    if (unanswered?.asked === "join") return void join();
+    setAttempt((n) => n + 1);
+    retry();
   };
 
   // Registration already accepted the invite; scoping to its org is a full reload (see useOrgs).
@@ -154,6 +161,7 @@ export default function JoinPage() {
         }
         submitLabel="Create account & join"
         status={status}
+        retried={pressed}
         inviteToken={token}
         returnTo={here}
         signInHref={`/login?redirect_url=${encodeURIComponent(here)}`}
@@ -188,7 +196,7 @@ export default function JoinPage() {
           >
             <MailCheck size={18} />
           </div>
-          <h1 ref={refusalHeading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
+          <h1 ref={heading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
             Confirm your email first
           </h1>
           <p role="alert" className="text-[13px] m-0 mb-6 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -217,7 +225,7 @@ export default function JoinPage() {
           >
             <AlertTriangle size={18} />
           </div>
-          <h1 ref={refusalHeading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
+          <h1 ref={heading} tabIndex={-1} className="text-[16px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
             This invite can&apos;t be used
           </h1>
           <p
@@ -250,7 +258,9 @@ export default function JoinPage() {
           >
             <Building2 size={20} />
           </div>
-          <h1 className="text-[17px] font-semibold m-0 mb-1.5">Join {preview.org_name}?</h1>
+          <h1 ref={heading} tabIndex={-1} className="text-[17px] font-semibold m-0 mb-1.5" style={{ outline: "none" }}>
+            Join {preview.org_name}?
+          </h1>
           <p className="text-[13px] m-0 mb-6 leading-relaxed" style={{ color: "var(--orchestr-ink-muted)" }}>
             You&apos;ve been invited to join <span style={{ color: "var(--orchestr-ink)" }}>{preview.org_name}</span> as{" "}
             <span className="capitalize" style={{ color: "var(--orchestr-ink)" }}>
