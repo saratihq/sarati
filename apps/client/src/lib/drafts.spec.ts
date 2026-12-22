@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clearDraft, loadDraft, saveDraft } from "@/lib/drafts";
+import type { WorkflowVersionSummary } from "@/api/client";
+import { draftKeyOf, dropDraft, dropDraftsOf, loadDrafts, saveDraft, withBase } from "@/lib/drafts";
 import type { WorkflowDraft } from "@/lib/drafts";
 
 const draft = (name = "My flow"): WorkflowDraft => ({
@@ -12,55 +13,111 @@ const realStorage = window.localStorage;
 
 afterEach(() => {
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: realStorage });
+  realStorage.clear();
 });
 
-describe("drafts: per-user keying", () => {
-  it("round-trips a draft for one user and workflow", () => {
-    saveDraft("user_1", "wf_1", draft());
-    expect(loadDraft("user_1", "wf_1")).toEqual(draft());
-  });
+const keep = (userId: string, workflowId: string | null, editor: string, d = draft()) =>
+  saveDraft(userId, draftKeyOf(userId, workflowId, editor), d);
+const names = (userId: string | null | undefined, workflowId: string | null) => loadDrafts(userId, workflowId).map((d) => d.name);
 
-  it("keeps what the draft was edited from, and drops a base it can't read", () => {
+describe("drafts: one per open editor", () => {
+  it("round-trips a draft, with what it was edited from and the key that drops it", () => {
     const base = { versionId: "v-1", ir: { nodes: [] } };
-    saveDraft("user_1", "wf_1", { ...draft(), base });
-    expect(loadDraft("user_1", "wf_1")).toEqual({ ...draft(), base });
-    window.localStorage.setItem("orchestr:draft:user_1:wf_1", JSON.stringify({ ...draft(), base: { versionId: 1 } }));
-    expect(loadDraft("user_1", "wf_1")).toEqual(draft());
+    expect(keep("user_1", "wf_1", "a", { ...draft(), base })).toBe(true);
+    expect(loadDrafts("user_1", "wf_1")).toEqual([{ ...draft(), base, key: "orchestr:draft:user_1:~a:wf_1" }]);
   });
 
-  it("keeps the build-from-scratch draft separate from a workflow's", () => {
-    saveDraft("user_1", null, draft("Scratch"));
-    saveDraft("user_1", "wf_1", draft("Workflow"));
-    expect(loadDraft("user_1", null)?.name).toBe("Scratch");
-    expect(loadDraft("user_1", "wf_1")?.name).toBe("Workflow");
+  it("keeps two editors' drafts of one workflow apart, the newest first", () => {
+    keep("user_1", "wf_1", "a", draft("First"));
+    keep("user_1", "wf_1", "b", { ...draft("Second"), savedAt: "2026-03-10T12:05:00.000Z" });
+    expect(names("user_1", "wf_1")).toEqual(["Second", "First"]);
+    dropDraft("user_1", draftKeyOf("user_1", "wf_1", "b"));
+    expect(names("user_1", "wf_1")).toEqual(["First"]);
+  });
+
+  it("still finds and drops the one draft an earlier release kept of a workflow", () => {
+    window.localStorage.setItem("orchestr:draft:user_1:wf_1", JSON.stringify(draft("Earlier")));
+    const [earlier] = loadDrafts("user_1", "wf_1");
+    expect(earlier).toEqual({ ...draft("Earlier"), key: "orchestr:draft:user_1:wf_1" });
+    dropDraft("user_1", earlier!.key);
+    expect(names("user_1", "wf_1")).toEqual([]);
+  });
+
+  it("never mixes a new workflow's draft, a branch's or an older version's with the workflow's own", () => {
+    for (const id of [null, "wf_1", "wf_1@lane", "wf_1#v2", "wf_10"]) keep("user_1", id, "a", draft(String(id)));
+    for (const id of [null, "wf_1", "wf_1@lane", "wf_1#v2", "wf_10"]) expect(names("user_1", id)).toEqual([String(id)]);
   });
 
   it("never lets one account read another's draft on a shared browser", () => {
-    saveDraft("user_1", "wf_1", draft("Mine"));
-    expect(loadDraft("user_2", "wf_1")).toBeNull();
+    keep("user_1", "wf_1", "a", draft("Mine"));
+    expect(names("user_2", "wf_1")).toEqual([]);
+  });
+});
+
+describe("dropDraftsOf", () => {
+  it("forgets every draft of the workflow, whichever editor, branch, version or release kept it, and nothing else", () => {
+    const others = ["wf_10", "wf_2", null];
+    for (const id of ["wf_1", "wf_1@lane", "wf_1#v2", "wf_1@lane#v2", ...others]) keep("user_1", id, "a", draft(String(id)));
+    keep("user_1", "wf_1", "b");
+    keep("user_2", "wf_1", "a");
+    window.localStorage.setItem("orchestr:draft:user_1:wf_1@old", JSON.stringify(draft("Earlier")));
+    window.localStorage.setItem("theme", "dark");
+    dropDraftsOf("user_1", "wf_1");
+
+    const left = Array.from({ length: window.localStorage.length }, (_, i) => window.localStorage.key(i)).sort();
+    expect(left).toEqual([
+      "orchestr:draft:user_1:~a:scratch",
+      "orchestr:draft:user_1:~a:wf_10",
+      "orchestr:draft:user_1:~a:wf_2",
+      "orchestr:draft:user_2:~a:wf_1",
+      "theme",
+    ]);
+  });
+});
+
+describe("withBase: a draft an earlier release kept", () => {
+  const version = (id: string, n: number, time: string, isFork = false): WorkflowVersionSummary => ({
+    id,
+    version_number: n,
+    workflow_json: { doc: id },
+    created_at: `2026-03-10T${time}:00.000Z`,
+    is_fork_point: isFork,
+  });
+  const [v1, v2, v3] = [version("v1", 1, "10:00"), version("v2", 2, "11:00"), version("v3", 3, "13:00")];
+  const kept = { ...draft(), key: "k" };
+  const baseOf = (versions: WorkflowVersionSummary[], from = kept) => withBase(from, versions).base?.versionId;
+
+  it("was made on the newest version there was by then, so one saved since is merged with", () => {
+    expect(withBase(kept, [v3, v2, v1])).toEqual({ ...kept, base: { versionId: "v2", ir: { doc: "v2" } } });
   });
 
-  it("stores under the persisted key namespace", () => {
-    saveDraft("user_1", "wf_1", draft());
-    expect(window.localStorage.getItem("orchestr:draft:user_1:wf_1")).toBeTruthy();
-    saveDraft("user_1", null, draft());
-    expect(window.localStorage.getItem("orchestr:draft:user_1:scratch")).toBeTruthy();
+  it("on a branch, was made on the version the branch was cut from while that had the higher number", () => {
+    const fork = version("main-4", 4, "09:00", true);
+    expect(baseOf([v1, fork])).toBe("main-4");
+    expect(baseOf([version("own-4", 4, "10:00"), fork])).toBe("own-4");
+    expect(baseOf([version("own-5", 5, "10:00"), v1, fork])).toBe("own-5");
   });
 
-  it("clears one draft without touching the others", () => {
-    saveDraft("user_1", "wf_1", draft());
-    saveDraft("user_1", "wf_2", draft());
-    clearDraft("user_1", "wf_1");
-    expect(loadDraft("user_1", "wf_1")).toBeNull();
-    expect(loadDraft("user_1", "wf_2")).not.toBeNull();
+  it("was made on the first version when this device's clock says it is older than all of them", () => {
+    expect(baseOf([v3, v2, v1], { ...kept, savedAt: "2026-03-10T09:00:00.000Z" })).toBe("v1");
+  });
+
+  it("continued from an older version, changed that version's document", () => {
+    expect(withBase(kept, [v3, v2, v1], { doc: "opened" }).base).toEqual({ versionId: "v2", ir: { doc: "opened" } });
+  });
+
+  it("is left as it is when nothing says how old the versions are, and so is one that has a base", () => {
+    expect(withBase(kept, [{ ...v1, created_at: null }])).toEqual(kept);
+    const based = { ...kept, base: { versionId: "v0", ir: {} } };
+    expect(withBase(based, [v3, v2, v1])).toEqual(based);
   });
 });
 
 describe("drafts: no user", () => {
   it.each([null, undefined, ""])("is a no-op for the signed-out id %s", (userId) => {
-    expect(() => saveDraft(userId, "wf_1", draft())).not.toThrow();
-    expect(loadDraft(userId, "wf_1")).toBeNull();
-    expect(() => clearDraft(userId, "wf_1")).not.toThrow();
+    expect(saveDraft(userId, "orchestr:draft::~a:wf_1", draft())).toBe(false);
+    expect(loadDrafts(userId, "wf_1")).toEqual([]);
+    expect(() => dropDraft(userId, "orchestr:draft::~a:wf_1")).not.toThrow();
   });
 });
 
@@ -69,7 +126,7 @@ describe("drafts: hostile storage", () => {
     const key = "orchestr:draft:user_1:wf_1";
     for (const raw of ["not json", "null", '"a string"', "{}", '{"ir":null,"savedAt":"x"}', '{"ir":{},"savedAt":1}']) {
       window.localStorage.setItem(key, raw);
-      expect(loadDraft("user_1", "wf_1"), `for ${raw}`).toBeNull();
+      expect(loadDrafts("user_1", "wf_1"), `for ${raw}`).toEqual([]);
     }
   });
 
@@ -78,7 +135,7 @@ describe("drafts: hostile storage", () => {
       "orchestr:draft:user_1:wf_1",
       JSON.stringify({ ir: { nodes: [] }, savedAt: "2026-03-10T12:00:00.000Z" }),
     );
-    expect(loadDraft("user_1", "wf_1")).toEqual({ ir: { nodes: [] }, name: "", savedAt: "2026-03-10T12:00:00.000Z" });
+    expect(loadDrafts("user_1", "wf_1")).toMatchObject([{ ir: { nodes: [] }, name: "", savedAt: "2026-03-10T12:00:00.000Z" }]);
   });
 
   it("no-ops when the browser blocks storage entirely (private mode)", () => {
@@ -88,9 +145,9 @@ describe("drafts: hostile storage", () => {
         throw new DOMException("blocked", "SecurityError");
       },
     });
-    expect(() => saveDraft("user_1", "wf_1", draft())).not.toThrow();
-    expect(loadDraft("user_1", "wf_1")).toBeNull();
-    expect(() => clearDraft("user_1", "wf_1")).not.toThrow();
+    expect(keep("user_1", "wf_1", "a")).toBe(false);
+    expect(loadDrafts("user_1", "wf_1")).toEqual([]);
+    expect(() => dropDraft("user_1", "any")).not.toThrow();
   });
 
   it("swallows a quota failure — a lost autosave must never break the editor", () => {
@@ -101,6 +158,6 @@ describe("drafts: hostile storage", () => {
       },
     } as unknown as Storage;
     Object.defineProperty(globalThis, "localStorage", { configurable: true, value: quotaExceeded });
-    expect(() => saveDraft("user_1", "wf_1", draft())).not.toThrow();
+    expect(keep("user_1", "wf_1", "a")).toBe(false);
   });
 });

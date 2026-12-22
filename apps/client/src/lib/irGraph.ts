@@ -32,6 +32,16 @@ export function getIrNodes(doc: IrDocument): IrNode[] {
   return Array.isArray(doc.nodes) ? (doc.nodes as IrNode[]) : [];
 }
 
+/** Where the steps of `doc` stand that `saved` has standing somewhere else; a step it does not have is left out. */
+export function movedSince(saved: IrDocument, doc: IrDocument): Record<string, { x: number; y: number }> {
+  const places = new Map(getIrNodes(saved).map((n) => [n.id, n.position]));
+  const moved = getIrNodes(doc).filter((n) => {
+    const place = places.get(n.id);
+    return n.position && places.has(n.id) && (n.position.x !== place?.x || n.position.y !== place?.y);
+  });
+  return Object.fromEntries(moved.map((n) => [n.id, n.position!]));
+}
+
 export function getIrEdges(doc: IrDocument): IrEdge[] {
   return Array.isArray(doc.edges) ? (doc.edges as IrEdge[]) : [];
 }

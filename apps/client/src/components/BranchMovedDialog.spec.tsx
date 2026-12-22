@@ -69,6 +69,19 @@ describe("BranchMovedDialog", () => {
     expect(screen.getByRole("button", { name: "Rebase onto latest" })).not.toHaveAttribute("aria-busy");
   });
 
+  it("reports nothing as settled when the editor was left while it rebased", async () => {
+    const rebasing = Promise.withResolvers<SaveOutcome>();
+    useWorkflow.setState({ rebaseOntoHead: () => rebasing.promise });
+    const onResolved = vi.fn();
+    render(<BranchMovedDialog onResolved={onResolved} />);
+    act(() => useWorkflow.setState({ branchMoved: MOVED }));
+    await userEvent.click(screen.getByRole("button", { name: "Rebase onto latest" }));
+    act(() => useWorkflow.getState().reset());
+    await act(async () => rebasing.resolve({ kind: "left" }));
+
+    expect(onResolved).not.toHaveBeenCalled();
+  });
+
   it("holds both choices and Escape while it discards, marking only Discarding… busy and keeping focus on it", async () => {
     const discarding = Promise.withResolvers<void>();
     const rebaseOntoHead = vi.fn(async () => undefined as unknown as SaveOutcome);

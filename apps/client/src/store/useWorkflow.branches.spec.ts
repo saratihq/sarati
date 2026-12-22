@@ -56,7 +56,7 @@ describe("the editor on a branch", () => {
   ])("%s opens its newest version, and saves on it at once", async (_, versions, name, head, n) => {
     branchHolds(...versions);
     serviceHeadIs(head, n);
-    expect(await store().loadForEdit("wf-1", "lane")).toBe(true);
+    expect(await store().loadForEdit("wf-1", "lane")).toEqual({ kind: "open", versions });
     expect(title()).toBe(name);
 
     store().updateIrNode("fetch", { name: "Edited" });
@@ -82,19 +82,13 @@ describe("an editor stuck on the version its branch was cut from", () => {
     const both = docOf("Saved on the lane", "b");
     vi.mocked(api.composeMerge).mockResolvedValue({ merged: both, conflicts: [] });
     await store().loadForEdit("wf-1", "lane");
-    store().resumeDraftIr(edited, store().editOpenedBefore!);
+    store().resumeDraftIr(edited, { versionId: mainV4.id, ir: mainV4.workflow_json });
 
     expect(await store().saveDeployedEdits()).toEqual({ kind: "moved" });
     expect(await store().rebaseOntoHead()).toEqual({ kind: "committed", versionNumber: 2, branch: "lane" });
     expect(api.composeMerge).toHaveBeenCalledWith(mainV4.workflow_json, edited, laneV1.workflow_json);
     expect(vi.mocked(api.commitVersion).mock.lastCall![1]).toMatchObject({ workflow_json: both, base_version_id: "lane-1" });
     expect(store()).toMatchObject({ branchMoved: null, dirty: false });
-  });
-
-  it("is told apart from one that opened the right version all along", async () => {
-    branchHolds(version("lane-6", 6, "Sixth"), mainV4);
-    await store().loadForEdit("wf-1", "lane");
-    expect(store().editOpenedBefore).toBeNull();
   });
 });
 

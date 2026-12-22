@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
+import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { toast } from "@/lib/toast";
 import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
@@ -50,11 +52,17 @@ const unsaved = { ir: docOf("my-unsaved-edit@example.test"), name: "Report", sav
 
 const recipient = (): unknown =>
   (useWorkflow.getState().workflowJson as ReturnType<typeof docOf>).nodes[0]!.parameters.to;
-const storedDraft = (): unknown => JSON.parse(localStorage.getItem(draftKey) ?? "null");
+const storedDrafts = () => loadDrafts("user-1", "wf-1");
+const storedDraft = () => storedDrafts()[0] ?? null;
 const params = (): Record<string, unknown> =>
   (useWorkflow.getState().workflowJson as ReturnType<typeof docOf>).nodes[0]!.parameters as Record<string, unknown>;
 // Longer than the autosave's idle debounce.
 const pastAutosave = () => act(() => new Promise((resolve) => setTimeout(resolve, 1000)));
+/** The browser's storage as it is once full. */
+const refuseDrafts = () =>
+  vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("full", "QuotaExceededError");
+  });
 const branchIsProtected = (isProtected: boolean) =>
   vi.mocked(api.listBranches).mockResolvedValue({
     branches: [{ name: "main", is_protected: isProtected }],
@@ -115,7 +123,7 @@ describe("WorkflowEditPage writes nothing for the person on open", () => {
       expect(params().connectionId).toBeUndefined();
       expect(useWorkflow.getState().dirty).toBe(false);
       expect(screen.queryByText("Unsaved changes")).not.toBeInTheDocument();
-      expect(localStorage.getItem(draftKey)).toBeNull();
+      expect(storedDraft()).toBeNull();
     },
   );
 
@@ -144,7 +152,7 @@ describe("WorkflowEditPage with a stored draft", () => {
     expect(useWorkflow.getState().dirty).toBe(true);
     await pastAutosave();
     act(() => void window.dispatchEvent(new Event("pagehide")));
-    expect(storedDraft()).toEqual(unsaved);
+    expect(storedDraft()).toMatchObject(unsaved);
 
     first.unmount();
     render(<WorkflowEditPage />);
@@ -158,7 +166,7 @@ describe("WorkflowEditPage with a stored draft", () => {
     render(<WorkflowEditPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Start fresh" }));
     expect(recipient()).toBe("ops@example.test");
-    expect(localStorage.getItem(draftKey)).toBeNull();
+    expect(storedDraft()).toBeNull();
 
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     await pastAutosave();
@@ -179,8 +187,8 @@ describe("WorkflowEditPage on a branch cut from a higher-numbered version", () =
     vi.mocked(api.listVersions).mockResolvedValue({
       workflow_id: "wf-1",
       versions: [
-        { id: "lane-1", version_number: 1, workflow_json: head },
-        { id: "main-4", version_number: 4, workflow_json: forked, is_fork_point: true },
+        { id: "lane-1", version_number: 1, workflow_json: head, created_at: "2026-09-20T09:00:00.000Z" },
+        { id: "main-4", version_number: 4, workflow_json: forked, is_fork_point: true, created_at: "2026-09-10T09:00:00.000Z" },
       ],
     });
   });
@@ -200,7 +208,7 @@ describe("WorkflowEditPage on a branch cut from a higher-numbered version", () =
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
     await pastAutosave();
     first.unmount();
-    expect(JSON.parse(localStorage.getItem(slot)!)).toMatchObject({ base: { versionId: "lane-1", ir: head } });
+    expect(loadDrafts("user-1", "wf-1@lane")).toMatchObject([{ base: { versionId: "lane-1", ir: head } }]);
 
     render(<WorkflowEditPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
@@ -231,6 +239,7 @@ describe("WorkflowEditPage when a save finds nothing new", () => {
       id: "v1",
       version_number: 1,
       no_changes: true,
+      workflow_json: useWorkflow.getState().workflowJson,
     } as Awaited<ReturnType<typeof api.commitVersion>>);
 
     await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
@@ -356,6 +365,254 @@ describe("WorkflowEditPage once a save goes through", () => {
 
     await user.keyboard("{Enter}");
     expect(api.commitVersion).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("WorkflowEditPage with another tab on the same workflow", () => {
+  // Another tab's editor, seen from here: only what it keeps in the browser.
+  const otherTab = draftKeyOf("user-1", "wf-1", "other");
+  const otherTabKeeps = () => saveDraft("user-1", otherTab, { ...unsaved, base: { versionId: "v1", ir: head } });
+
+  it("leaves that tab's draft alone while it autosaves, saves and rebases its own", async () => {
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    otherTabKeeps();
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "here@example.test" } }));
+    await pastAutosave();
+    expect(storedDrafts().map((d) => d.ir)).toEqual([docOf("here@example.test"), unsaved.ir]);
+
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await waitFor(() => expect(storedDrafts().map((d) => d.key)).toEqual([otherTab]));
+  });
+
+  it("takes that tab's draft over when asked to, to be saved against the version it was edited from", async () => {
+    saveDraft("user-1", otherTab, { ...unsaved, base: { versionId: "v0", ir: docOf("older@example.test") } });
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+
+    expect(recipient()).toBe("my-unsaved-edit@example.test");
+    expect(useWorkflow.getState().baseVersionId).toBe("v0");
+    expect(storedDrafts()).toEqual([expect.objectContaining({ ir: unsaved.ir, base: { versionId: "v0", ir: docOf("older@example.test") } })]);
+    expect(storedDraft()?.key).not.toBe(otherTab);
+  });
+
+  it("asks about the newest draft that isn't what the workflow already holds, and drops the ones that are", async () => {
+    otherTabKeeps();
+    saveDraft("user-1", draftKeyOf("user-1", "wf-1", "saved"), { ...unsaved, ir: head, savedAt: "2026-10-02T09:00:00.000Z" });
+    render(<WorkflowEditPage />);
+
+    await screen.findByText("Resume your draft?");
+    expect(storedDrafts().map((d) => d.key)).toEqual([otherTab]);
+  });
+});
+
+describe("WorkflowEditPage that can't open its workflow", () => {
+  it.each([
+    ["keeps its drafts while signed out", new api.ApiError("This session has ended", 401, "session_ended"), 1],
+    ["drops its drafts once it is gone, or no longer yours to read: nobody could open them", new api.ApiError("Workflow wf-1 not found", 404), 0],
+  ])("%s", async (_, refusal, left) => {
+    const slots = ["wf-1", "wf-1@lane", "wf-1#v1"];
+    for (const slot of slots) saveDraft("user-1", draftKeyOf("user-1", slot, "left"), unsaved);
+    saveDraft("user-1", draftKeyOf("user-1", "wf-2", "left"), unsaved);
+    vi.mocked(api.getWorkflow).mockRejectedValue(refusal);
+    render(<WorkflowEditPage />);
+
+    await screen.findByText(/open this workflow for editing/);
+    expect([...slots, "wf-2"].map((slot) => loadDrafts("user-1", slot).length)).toEqual([left, left, left, 1]);
+  });
+});
+
+describe("WorkflowEditPage once nothing is unsaved", () => {
+  const edit = (to: string) => act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to } }));
+  const openWithADraft = async () => {
+    const view = render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    edit("new@example.test");
+    await pastAutosave();
+    expect(storedDrafts()).toHaveLength(1);
+    return view;
+  };
+
+  it("keeps no draft of edits you took back", async () => {
+    const { unmount } = await openWithADraft();
+    edit("ops@example.test");
+    expect(screen.queryByText("Unsaved changes")).toBeNull();
+    unmount();
+    expect(storedDrafts()).toEqual([]);
+  });
+
+  it("keeps no draft of edits the composer saved", async () => {
+    const { unmount } = await openWithADraft();
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    await act(async () => void (await useWorkflow.getState().saveDeployedEdits()));
+    unmount();
+    expect(storedDrafts()).toEqual([]);
+  });
+});
+
+describe("WorkflowEditPage with a draft an earlier release kept", () => {
+  const older = docOf("older@example.test");
+  const versionsMadeOn = (first: string, second: string) =>
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v2", version_number: 2, workflow_json: head, created_at: second },
+        { id: "v1", version_number: 1, workflow_json: older, created_at: first },
+      ],
+    });
+
+  it.each([
+    ["before the newest version is saved against the one it was made on, so that one is merged with", "2026-10-02T09:00:00.000Z", "v1"],
+    ["after the newest version is saved against that one", "2026-09-30T09:00:00.000Z", "v2"],
+  ])("%s", async (_, second, base) => {
+    versionsMadeOn("2026-09-29T09:00:00.000Z", second);
+    localStorage.setItem(draftKey, JSON.stringify(unsaved));
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByRole("button", { name: "Continue draft" }));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as api.WorkflowVersionSummary);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+
+    expect(vi.mocked(api.commitVersion).mock.lastCall![1].base_version_id).toBe(base);
+  });
+
+  it("asks nothing about one that is just the older version, and drops it", async () => {
+    versionsMadeOn("2026-09-29T09:00:00.000Z", "2026-10-02T09:00:00.000Z");
+    localStorage.setItem(draftKey, JSON.stringify({ ...unsaved, ir: older }));
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    await waitFor(() => expect(storedDrafts()).toEqual([]));
+
+    expect(screen.queryByText("Resume your draft?")).toBeNull();
+    expect(recipient()).toBe("ops@example.test");
+  });
+});
+
+describe("WorkflowEditPage in a browser with no room for a draft", () => {
+  const edit = (to: string) => act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to } }));
+
+  it("says so once, while the edits can still be saved, and never that a draft was saved", async () => {
+    const room = refuseDrafts();
+    const failed = vi.spyOn(toast, "error");
+    const succeeded = vi.spyOn(toast, "success");
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    edit("a@example.test");
+    await pastAutosave();
+    edit("b@example.test");
+    await pastAutosave();
+    expect(failed.mock.calls).toEqual([["This browser can't keep a draft", expect.stringContaining("Save your edits before you leave")]]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(succeeded).not.toHaveBeenCalled();
+    room.mockRestore();
+    await userEvent.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(succeeded.mock.calls).toEqual([["Draft saved"]]);
+    expect(storedDraft()).toMatchObject({ ir: docOf("b@example.test") });
+  });
+});
+
+describe("WorkflowEditPage left while it saves", () => {
+  const leaveWhileSaving = async (leave = () => userEvent.click(screen.getByRole("button", { name: "Back to workflow" }))) => {
+    const { unmount } = render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Save new version/ });
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    const answer = Promise.withResolvers<Awaited<ReturnType<typeof api.commitVersion>>>();
+    vi.mocked(api.commitVersion).mockReturnValue(answer.promise);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await leave();
+    unmount();
+    return answer;
+  };
+  const v2 = { id: "v2", version_number: 2 } as api.WorkflowVersionSummary;
+
+  it.each([
+    ["the Back button", undefined],
+    ["the browser's own", async () => undefined],
+  ])("keeps the draft of your edits when the save then fails, left by %s", async (_, leave) => {
+    const answer = await leaveWhileSaving(leave);
+    await act(async () => answer.reject(new Error("The service is unreachable.")));
+
+    expect(storedDrafts()).toEqual([
+      expect.objectContaining({ ir: docOf("new@example.test"), base: { versionId: "v1", ir: head } }),
+    ]);
+  });
+
+  it("drops the draft once the save took it", async () => {
+    const answer = await leaveWhileSaving();
+    await act(async () => answer.resolve(v2));
+
+    expect(storedDraft()).toBeNull();
+  });
+
+  it("keeps a draft you went on editing during the save, to be saved on the version that save made", async () => {
+    const answer = await leaveWhileSaving(async () =>
+      act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "later@example.test" } })),
+    );
+    await act(async () => answer.resolve(v2));
+
+    expect(storedDraft()).toMatchObject({
+      ir: docOf("later@example.test"),
+      base: { versionId: "v2", ir: docOf("new@example.test") },
+    });
+  });
+
+  it("leaves the address you went to alone when it saved from an older version", async () => {
+    search = "?v=1";
+    const replaced = vi.spyOn(window.history, "replaceState");
+    const answer = await leaveWhileSaving();
+    await act(async () => answer.resolve(v2));
+
+    expect(replaced).not.toHaveBeenCalled();
+  });
+});
+
+describe("WorkflowEditPage from an older version", () => {
+  // Next hands an address the page writes itself back through useSearchParams, like a navigation.
+  beforeEach(() => {
+    vi.spyOn(window.history, "replaceState").mockImplementation((_data, _title, url) => {
+      search = new URL(String(url), window.location.href).search;
+    });
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [
+        { id: "v1", version_number: 1, workflow_json: docOf("first@example.test") },
+        { id: "v2", version_number: 2, workflow_json: docOf("second@example.test") },
+      ],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    search = "?v=1";
+  });
+
+  const saveAnEdit = async () => {
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    vi.mocked(api.commitVersion).mockResolvedValue({ id: "v3", version_number: 3 } as Awaited<
+      ReturnType<typeof api.commitVersion>
+    >);
+    await userEvent.click(screen.getByRole("button", { name: /Save new version/ }));
+    await waitFor(() => expect(search).toBe(""));
+  };
+
+  it("becomes the newest once saved, on the canvas it already shows", async () => {
+    render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    await saveAnEdit();
+    await screen.findByText("Editing the live workflow · saves commit a new version on Sarati");
+
+    expect(recipient()).toBe("new@example.test");
+    expect(api.listVersions).toHaveBeenCalledTimes(1);
+    expect(["wf-1", "wf-1#v1"].flatMap((slot) => loadDrafts("user-1", slot))).toEqual([]);
+  });
+
+  it("opens that older version again when asked to after the save", async () => {
+    const { rerender } = render(<WorkflowEditPage />);
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    await saveAnEdit();
+    rerender(<WorkflowEditPage />);
+    search = "?v=1";
+    rerender(<WorkflowEditPage />);
+
+    await waitFor(() => expect(recipient()).toBe("first@example.test"));
+    expect(api.listVersions).toHaveBeenCalledTimes(2);
   });
 });
 

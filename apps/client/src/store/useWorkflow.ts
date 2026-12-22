@@ -2,12 +2,14 @@
 
 import { create } from "zustand";
 import * as api from "@/api/client";
+import { dropDraftsOf, type DraftBase } from "@/lib/drafts";
+import { draftOnScreen, type OwnDraft } from "@/lib/useDraftAutosave";
+import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irContentKey } from "@/lib/irCompare";
 import { newestVersion } from "@/lib/branchChanges";
-import type { DraftBase } from "@/lib/drafts";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -48,7 +50,12 @@ export type SaveOutcome =
       branch: string;
     }
   | { kind: "moved" }
-  | { kind: "failed"; message: string };
+  | { kind: "failed"; message: string }
+  /** It answered after its editor was left: a toast has said how it went, and what is on screen now is not about it. */
+  | { kind: "left" };
+
+/** How opening a workflow in the editor went; `gone` when it doesn't exist for this account, not when it just couldn't be loaded. */
+export type EditOpening = { kind: "open"; versions: api.WorkflowVersionSummary[] } | { kind: "failed"; gone: boolean };
 
 /** The head-moved-under-us facts a 409 `branch_moved` carries. */
 export interface BranchMovedState {
@@ -114,7 +121,8 @@ interface WorkflowState {
   selectedConfig: ConfigurationResponse | null;
 
   // Pipeline actions
-  deploy: () => Promise<void>;
+  /** `left` when the answer came after its page was left; the store then holds something else. */
+  deploy: () => Promise<{ left: boolean }>;
   goToStep: (step: Step) => void;
   setStripReady: (ready: boolean) => void;
   setError: (error: string | null) => void;
@@ -179,12 +187,12 @@ interface WorkflowState {
   revertEdits: () => void;
   beginDeployedEdit: () => void;
   saveDeployedEdits: (message?: string) => Promise<SaveOutcome>;
-  /** Load a branch's HEAD graph into the editor in "deployed" mode; resolves true on success. */
+  /** Load a branch's HEAD graph into the editor in "deployed" mode. */
   loadForEdit: (
     workflowId: string,
     branch?: string,
     fromVersion?: number,
-  ) => Promise<boolean>;
+  ) => Promise<EditOpening>;
   /** Which branch the editor is working on — set by loadForEdit, read by saveDeployedEdits. */
   editBranch: string;
   /** That branch refuses saves, so nothing may write to its canvas for the person. */
@@ -193,8 +201,6 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
-  /** The version an earlier release opened instead of the branch's newest, because its number is higher: a draft without a base was made on it. */
-  editOpenedBefore: DraftBase | null;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -380,32 +386,70 @@ const pendingLayout: {
   positions: {},
 };
 let layoutTimer: ReturnType<typeof setTimeout> | null = null;
+function sendPendingLayout(): void {
+  const { wfId: id, branch, positions } = pendingLayout;
+  pendingLayout.wfId = null;
+  pendingLayout.positions = {};
+  if (!id) return;
+  void api.patchWorkflowLayout(id, branch, positions).catch(() => {
+    /* quiet: presentation only — reload shows the last persisted layout */
+  });
+}
 function queueLayoutPatch(
   wfId: string,
   branch: string,
   positions: NodePositions,
 ): void {
   if (pendingLayout.wfId !== wfId || pendingLayout.branch !== branch) {
+    sendPendingLayout();
     pendingLayout.wfId = wfId;
     pendingLayout.branch = branch;
-    pendingLayout.positions = {};
   }
   Object.assign(pendingLayout.positions, positions);
   if (layoutTimer) clearTimeout(layoutTimer);
-  layoutTimer = setTimeout(() => {
-    const { wfId: id, branch: br, positions } = pendingLayout;
-    pendingLayout.wfId = null;
-    pendingLayout.positions = {};
-    if (!id) return;
-    void api.patchWorkflowLayout(id, br, positions).catch(() => {
-      /* quiet: presentation only — reload shows the last persisted layout */
-    });
-  }, 900);
+  layoutTimer = setTimeout(sendPendingLayout, 900);
 }
 
-function openedBefore(versions: api.WorkflowVersionSummary[], newest?: api.WorkflowVersionSummary): DraftBase | null {
-  const fork = versions.find((v) => v.is_fork_point);
-  return fork && newest && fork.version_number > newest.version_number ? { versionId: fork.id, ir: fork.workflow_json } : null;
+// Which opening of an editor the store holds; what an earlier one asked for must not land in this one.
+let editSession = 0;
+
+const NOT_OPENED: EditOpening = { kind: "failed", gone: false };
+
+const reasonOf = (e: unknown, otherwise: string): string => (e instanceof Error ? e.message : otherwise);
+
+const endedSession = (e: unknown): boolean => e instanceof api.ApiError && e.status === 401 && readLocalSession() === null;
+
+// The service's own words: a proxy with no service behind it answers 404 too, and that workflow is not gone.
+const isGone = (e: unknown, workflowId: string): boolean =>
+  e instanceof api.ApiError && e.status === 404 && e.message === `Workflow ${workflowId} not found`;
+
+const SIGNED_OUT_WITH_DRAFT = {
+  kept: ". Your draft is kept on this device — sign in to go on from it.",
+  refused: ", and this browser couldn't keep a draft of them.",
+  none: ".",
+};
+const LEFT_WITH_DRAFT = {
+  kept: " Your edits are kept as a draft.",
+  refused: " This browser couldn't keep a draft of your edits.",
+  none: "",
+};
+
+// A session that ended has the tab on its way to sign-in, so what it cost is said there too, without naming a workflow.
+function sayNotSaved(title: string, reason: string, own: OwnDraft | null, e?: unknown): void {
+  if (endedSession(e)) {
+    toast.errorAcrossPages(
+      "Your edits weren't saved",
+      `You were signed out before the save went through${SIGNED_OUT_WITH_DRAFT[own?.fate() ?? "none"]}`,
+    );
+    return;
+  }
+  toast.error(title, reason);
+}
+
+function sayLeftUnsaved(name: unknown, reason: string, own: OwnDraft | null, e?: unknown): SaveOutcome {
+  const draft = LEFT_WITH_DRAFT[own?.fate() ?? "none"];
+  sayNotSaved(`Couldn't save "${String(name)}"`, `${reason.replace(/[.\s]*$/, ".")}${draft}`, own, e);
+  return { kind: "left" };
 }
 
 // ─── Canvas undo/redo history ───
@@ -536,7 +580,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
-  editOpenedBefore: null,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -556,20 +599,31 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
   deploy: async () => {
     const { workflowJson, templateSlug } = get();
-    if (!workflowJson) return;
+    if (!workflowJson) return { left: false };
+    const session = editSession;
+    const left = () => session !== editSession;
+    const own = draftOnScreen();
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
       const deployResult = await api.deployWorkflow(workflowJson, templateSlug ? { live: false } : {});
-      set({
-        workflowId: deployResult.workflow_id,
-        workflowUrl: deployResult.workflow_url,
-        workflowName: deployResult.name,
-        createdLive: deployResult.is_live !== false,
-        highlightedWorkflowId: deployResult.workflow_id,
-        isLoading: false,
-        step: "execute",
-      });
+      set({ highlightedWorkflowId: deployResult.workflow_id });
+      if (left()) {
+        // The draft that leaving kept is this workflow now, unless it was edited since.
+        own?.drop(workflowJson);
+      } else {
+        set({
+          // What was edited since it was sent is unsaved work on the new workflow.
+          lastGeneratedJson: workflowJson,
+          dirty: dirtyAgainst(get().workflowJson ?? workflowJson, workflowJson),
+          workflowId: deployResult.workflow_id,
+          workflowUrl: deployResult.workflow_url,
+          workflowName: deployResult.name,
+          createdLive: deployResult.is_live !== false,
+          isLoading: false,
+          step: "execute",
+        });
+      }
       warnBrokenRefs(deployResult.ref_warnings);
       warnSaved("Saved, with a warning", deployResult.warnings);
       if (deployResult.is_live === false) {
@@ -579,20 +633,20 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
             ? `"${deployResult.name}" is saved and off — set it up, then publish it`
             : `"${deployResult.name}" v1 is saved on main — an owner or admin turns it on`,
         );
-        return;
+        return { left: left() };
       }
       toast.success(
         "Created on Sarati",
         `"${deployResult.name}" is under version control — v1 on main`,
       );
       warnInactiveTrigger(deployResult);
+      return { left: left() };
     } catch (e) {
+      const error = reasonOf(e, "Failed to create workflow");
+      if (left() || endedSession(e)) sayLeftUnsaved(workflowJson.name, error, own, e);
       // Restore the strip so Deploy stays reachable after a failure.
-      set({
-        isLoading: false,
-        stripReady: true,
-        error: e instanceof Error ? e.message : "Failed to create workflow",
-      });
+      if (!left()) set({ isLoading: false, stripReady: true, error });
+      return { left: left() };
     }
   },
 
@@ -603,6 +657,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   setError: (error: string | null) => set({ error }),
 
   reset: () => {
+    editSession += 1;
     clearDraft();
     primeHistoryBaseline(null);
     set({
@@ -628,7 +683,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
-      editOpenedBefore: null,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -1058,6 +1112,15 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       return { kind: "unchanged", matches: null, branch: editBranch };
     }
     const onMain = editBranch === "main";
+    const session = editSession;
+    const left = () => session !== editSession;
+    const own = draftOnScreen();
+    const sentAt = new Date().toISOString();
+    // What its own canvas last showed: a step moved while the save runs is not in the document sent.
+    let shown = workflowJson;
+    const unfollow = useWorkflow.subscribe((s) => {
+      if (!left() && s.workflowJson) shown = s.workflowJson;
+    });
     set({ isLoading: true, error: null });
 
     let version: api.WorkflowVersionSummary;
@@ -1075,9 +1138,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
             : undefined),
       });
     } catch (e) {
+      const moved = api.asBranchMoved(e);
+      const reason = reasonOf(e, "The save didn't go through.");
+      if (left()) {
+        return sayLeftUnsaved(workflowJson.name, moved ? "Someone saved a newer version while you were editing." : reason, own, e);
+      }
       set({ isLoading: false });
       // Branch moved: hand off to BranchMovedDialog. `dirty` stays set so the edits survive for the rebase.
-      const moved = api.asBranchMoved(e);
       if (moved) {
         set({
           branchMoved: {
@@ -1088,37 +1155,52 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         });
         return { kind: "moved" };
       }
-      const reason = e instanceof Error ? e.message : "The save didn't go through.";
-      toast.error("Couldn't save your edits", reason);
+      sayNotSaved("Couldn't save your edits", reason, own, e);
       return { kind: "failed", message: reason };
+    } finally {
+      unfollow();
     }
 
-    // The sent document is the new baseline; an edit made while the save was in flight stays unsaved.
-    set({
-      baseVersionId: version.id,
-      lastGeneratedJson: workflowJson,
-      dirty: dirtyAgainst(get().workflowJson ?? workflowJson, workflowJson),
-    });
+    // A save that found nothing new kept the head's own layout; any other stored the one it was sent.
+    const moved = irGraph.movedSince(version.no_changes ? version.workflow_json : workflowJson, shown);
+    if (Object.keys(moved).length > 0) queueLayoutPatch(workflowId, editBranch, moved);
+
+    if (left()) {
+      own?.drop(workflowJson);
+      own?.rebase({ versionId: version.id, ir: workflowJson }, sentAt);
+    } else {
+      // The sent document is the new baseline; an edit made while the save was in flight stays unsaved.
+      set({
+        baseVersionId: version.id,
+        lastGeneratedJson: workflowJson,
+        dirty: dirtyAgainst(get().workflowJson ?? workflowJson, workflowJson),
+        // The canvas is the branch head from here on, so its moves are stored.
+        editFromVersion: null,
+        isLoading: false,
+      });
+    }
 
     if (version.no_changes) {
-      set({ isLoading: false });
+      if (left()) return { kind: "left" };
       return { kind: "unchanged", matches: version.version_number, branch: editBranch };
     }
 
     warnBrokenRefs(version.ref_warnings);
     warnSaved("Saved, with a warning", version.warnings);
-    set({ isLoading: false, step: "execute", stripReady: false });
+    if (!left()) set({ step: "execute", stripReady: false });
+    const saved = left() ? `v${version.version_number} of "${String(workflowJson.name)}" saved` : `v${version.version_number} saved`;
     if (!onMain) {
       toast.success(
-        `v${version.version_number} saved on ${editBranch}`,
+        `${saved} on ${editBranch}`,
         "Committed to this branch — merge into main when it's ready to release.",
       );
     } else {
       toast.success(
-        `v${version.version_number} saved on Sarati`,
+        `${saved} on Sarati`,
         "Saved as the latest version — Publish it to make it live",
       );
     }
+    if (left()) return { kind: "left" };
     return { kind: "committed", versionNumber: version.version_number, branch: editBranch };
   },
 
@@ -1130,6 +1212,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     if (!workflowId || !branchMoved || !workflowJson) {
       return { kind: "failed", message: "There is nothing to rebase." };
     }
+    const session = editSession;
+    const left = () => session !== editSession;
+    const own = draftOnScreen();
     set({ isLoading: true, error: null });
 
     let head: api.WorkflowVersionSummary | undefined;
@@ -1149,11 +1234,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       const base = lastGeneratedJson ?? theirs;
       ({ merged, conflicts } = await api.composeMerge(base, workflowJson, theirs));
     } catch (e) {
+      const reason = reasonOf(e, "The rebase didn't go through.");
+      if (left()) return sayLeftUnsaved(workflowJson.name, reason, own, e);
       set({ isLoading: false });
-      const reason = e instanceof Error ? e.message : "The rebase didn't go through.";
-      toast.error("Couldn't rebase onto the latest version", reason);
+      sayNotSaved("Couldn't rebase onto the latest version", reason, own, e);
       return { kind: "failed", message: reason }; // leave the dialog open so the user can retry or discard
     }
+    if (left()) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.", own);
 
     // Land on the fresh head: the moved-on doc is the new baseline and the base id advances, so the
     // re-commit's guard passes.
@@ -1193,12 +1280,15 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     branch = "main",
     fromVersion?: number,
   ) => {
+    editSession += 1;
+    const session = editSession;
     set({ isLoading: true, error: null });
     try {
       const [detail, versionsResp] = await Promise.all([
         api.getWorkflow(workflowId),
         api.listVersions(workflowId, branch),
       ]);
+      if (session !== editSession) return NOT_OPENED;
 
       const versions = versionsResp.versions ?? [];
       if (versions.length === 0) {
@@ -1207,7 +1297,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           "Nothing to edit yet",
           `This workflow has no committed version on ${branch}.`,
         );
-        return false;
+        return NOT_OPENED;
       }
       // Base edits on the branch HEAD; an explicit fromVersion bases the CONTENT on that old version
       // instead, but Save still appends a new head so history is never rewritten.
@@ -1221,7 +1311,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           "Version not found",
           `v${fromVersion} doesn't exist on ${branch}.`,
         );
-        return false;
+        return NOT_OPENED;
       }
       const wfJson = head.workflow_json ?? null;
       if (!wfJson || !Array.isArray((wfJson as { nodes?: unknown[] }).nodes)) {
@@ -1230,7 +1320,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           "Couldn't open the editor",
           "This version has no editable graph.",
         );
-        return false;
+        return NOT_OPENED;
       }
 
       set({
@@ -1245,7 +1335,6 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
-        editOpenedBefore: fromVersion ? null : openedBefore(versions, newest),
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId: newest?.id ?? null,
         branchMoved: null,
@@ -1261,14 +1350,15 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       });
       // The loaded head is the undo floor — undoing all edits returns here.
       primeHistoryBaseline(wfJson);
-      return true;
+      return { kind: "open", versions };
     } catch (e) {
+      if (session !== editSession) return NOT_OPENED;
       set({ isLoading: false });
       toast.error(
         "Couldn't open the editor",
         e instanceof Error ? e.message : undefined,
       );
-      return false;
+      return { kind: "failed", gone: isGone(e, workflowId) };
     }
   },
 
@@ -1350,11 +1440,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     }
   },
 
-  forgetWorkflow: (id: string) =>
+  forgetWorkflow: (id: string) => {
+    dropDraftsOf(localSessionUserId(), id);
     set((s) => {
       const workflows = s.workflows.filter((w) => w.id !== id);
       return { workflows, dashboardTotal: s.dashboardTotal - (s.workflows.length - workflows.length) };
-    }),
+    });
+  },
 
   selectWorkflow: (id: string | null) => {
     set({ selectedWorkflowId: id, selectedConfig: null });
