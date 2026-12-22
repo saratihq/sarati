@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
@@ -122,6 +122,49 @@ describe("Dashboard when its list fails to load", () => {
 
     expect(await screen.findByText("Invoices")).toBeInTheDocument();
     expect(screen.getByText("Order sync")).toBeInTheDocument();
+    expect(listWorkflows).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
+  });
+
+  it("forgets a failure once the dashboard is opened again, however late the old load gives up", async () => {
+    let giveUp = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((_, reject) => (giveUp = () => reject(new TypeError("Failed to fetch")))));
+    const first = render(<Dashboard />);
+    first.unmount();
+    listWorkflows.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    const second = render(<Dashboard />);
+    await waitFor(() => expect(failure()).toHaveTextContent("Couldn't load your workflows."));
+    second.unmount();
+
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve(page(["Order sync"])))));
+    render(<Dashboard />);
+    expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+    expect(failure()).toBeNull();
+    await act(async () => giveUp());
+    expect(failure()).toBeNull();
+    await act(async () => answer());
+    expect(screen.getByText("Order sync")).toBeInTheDocument();
+  });
+
+  it("drops a further page asked for before a refresh put the list back to its first", async () => {
+    listWorkflows.mockResolvedValueOnce(page(["One"], 4));
+    render(<Dashboard />);
+    listWorkflows.mockResolvedValueOnce({ ...page(["Two"], 4), offset: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+    await screen.findByText("Two");
+
+    let answer = (): void => undefined;
+    listWorkflows.mockReturnValueOnce(new Promise((resolve) => (answer = () => resolve({ ...page(["Three"], 4), offset: 2 }))));
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    listWorkflows.mockResolvedValueOnce(page(["One"], 4));
+    await act(() => useWorkflow.getState().fetchWorkflows());
+    await act(async () => answer());
+
+    expect(screen.queryByText("Three")).toBeNull();
+    expect(screen.getByText("Showing 1 of 4")).toBeInTheDocument();
+    listWorkflows.mockResolvedValueOnce({ ...page(["Two"], 4), offset: 1 });
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    expect(await screen.findByText("Two")).toBeInTheDocument();
     expect(listWorkflows).toHaveBeenLastCalledWith({ limit: 50, offset: 1 });
   });
 });

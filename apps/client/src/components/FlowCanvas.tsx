@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useState, useMemo, useCallback, useRef, type FocusEvent, type KeyboardEvent } from "react";
 import {
   ReactFlow,
   ReactFlowProvider,
@@ -703,20 +703,40 @@ function FlowCanvasInner({
     [onNodeClick],
   );
 
+  // The step an event is on itself: a control inside one keeps its own keys and focus.
+  const stepAt = useCallback(
+    (target: EventTarget) => {
+      const card = target as HTMLElement;
+      const node = card.matches(".react-flow__node") ? rfNodes.find((n) => n.id === card.dataset.id) : undefined;
+      return node && !isAffordance(node) ? node : undefined;
+    },
+    [rfNodes],
+  );
+
   const handleStepKey = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       if (!onNodeKeyOpen || (e.key !== "Enter" && e.key !== " ")) return;
       // A held key repeats on the step focus comes back to, and would open it again.
       if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-      // Only the step itself: a control inside it keeps its own Enter and Space.
-      const card = e.target as HTMLElement;
-      const node = card.matches(".react-flow__node") ? rfNodes.find((n) => n.id === card.dataset.id) : undefined;
-      if (!node || isAffordance(node)) return;
+      const node = stepAt(e.target);
+      if (!node) return;
       // The key would otherwise go on to act on whatever the opened panel focuses.
       e.preventDefault();
       onNodeKeyOpen(node.id);
     },
-    [onNodeKeyOpen, rfNodes],
+    [onNodeKeyOpen, stepAt],
+  );
+
+  // The arrow keys and Delete act on the selected steps, so the one the keyboard reaches is selected, unless it already is.
+  const handleStepFocus = useCallback(
+    (e: FocusEvent<HTMLDivElement>) => {
+      if (!onNodeKeyOpen || !e.target.matches(":focus-visible")) return;
+      const node = stepAt(e.target);
+      if (!node || node.selected) return;
+      rfStoreApi.setState({ nodesSelectionActive: false });
+      rfStoreApi.getState().addSelectedNodes([node.id]);
+    },
+    [onNodeKeyOpen, stepAt, rfStoreApi],
   );
 
   const handleNodeDragStart = useCallback(() => {
@@ -841,6 +861,7 @@ function FlowCanvasInner({
         height: fill ? "100%" : height,
       }}
       onKeyDown={handleStepKey}
+      onFocus={handleStepFocus}
     >
       <ReactFlow
         nodes={rfNodes}

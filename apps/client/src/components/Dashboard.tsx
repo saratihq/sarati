@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import { Boxes, Layers, Plus, Search, Zap } from "lucide-react";
@@ -132,6 +132,7 @@ export default function Dashboard() {
   const moreFailed = useWorkflow((s) => s.dashboardMoreFailed);
   const dashboardHasMore = useWorkflow((s) => s.dashboardHasMore);
   const dashboardTotal = useWorkflow((s) => s.dashboardTotal);
+  const openDashboard = useWorkflow((s) => s.openDashboard);
   const fetchWorkflows = useWorkflow((s) => s.fetchWorkflows);
   const loadMoreWorkflows = useWorkflow((s) => s.loadMoreWorkflows);
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -147,9 +148,10 @@ export default function Dashboard() {
   // Non-personal orgs get a marker in the heading: workflows there are shared with the whole org.
   const activeOrg = useOrgs(activeOrgOf);
 
-  useEffect(() => {
-    fetchWorkflows();
-  }, [fetchWorkflows]);
+  // Before the first paint, so an earlier failure never flashes.
+  useLayoutEffect(() => {
+    void openDashboard();
+  }, [openDashboard]);
 
   const list = useRef<HTMLDivElement>(null);
   const handBack = useRetryHandBack(!failed, () => list.current);

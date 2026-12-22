@@ -38,6 +38,7 @@ const at = (id: string) => {
   return [x, y];
 };
 const step = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
+const selected = () => Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node.selected"), (el) => el.dataset.id);
 const settings = () => screen.queryByRole("region", { name: "Step settings" });
 
 async function openEditor(): Promise<void> {
@@ -118,6 +119,71 @@ describe("moving steps on the canvas", () => {
   });
 });
 
+describe("a step the keyboard reaches", () => {
+  // jsdom settles :focus-visible only after focus has arrived, so a test says how it came.
+  const focusComesBy = (how: "keyboard" | "pointer") => {
+    const matches = HTMLElement.prototype.matches;
+    vi.spyOn(HTMLElement.prototype, "matches").mockImplementation(function (this: HTMLElement, selector) {
+      return selector === ":focus-visible" ? how === "keyboard" && this === document.activeElement : matches.call(this, selector);
+    });
+  };
+  const tabTo = async (id: string) => {
+    for (let i = 0; i < 20 && document.activeElement !== step(id); i++) await userEvent.tab();
+    expect(step(id)).toHaveFocus();
+  };
+
+  it("is moved by the arrow keys straight away, with no other step", async () => {
+    focusComesBy("keyboard");
+    await openEditor();
+    fireEvent.click(step("fetch"));
+    await tabTo("shape");
+    expect(selected()).toEqual(["shape"]);
+    await userEvent.keyboard("{ArrowDown}");
+
+    await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
+    expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { shape: { x: 300, y: 5 } }]]);
+  });
+
+  it("is selected by no other focus, such as a pointer's", async () => {
+    focusComesBy("pointer");
+    await openEditor();
+    fireEvent.click(step("fetch"));
+    act(() => step("shape").focus());
+
+    expect(selected()).toEqual(["fetch"]);
+  });
+
+  it("is moved and removed by them after its settings were opened and closed", async () => {
+    focusComesBy("keyboard");
+    await openEditor();
+    await tabTo("shape");
+    await userEvent.keyboard("{Enter}");
+    expect(settings()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(step("shape")).toHaveFocus());
+    await userEvent.keyboard("{ArrowDown}");
+
+    await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
+    expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { shape: { x: 300, y: 5 } }]]);
+    await userEvent.keyboard("{Delete}");
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "file"]);
+  });
+
+  it("keeps the steps selected with it", async () => {
+    focusComesBy("keyboard");
+    await openEditor();
+    selectTwo();
+    await tabTo("shape");
+
+    expect(selected()).toEqual(["fetch", "shape"]);
+    await userEvent.keyboard("{Enter}");
+    expect(settings()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(step("shape")).toHaveFocus());
+    expect(selected()).toEqual(["fetch", "shape"]);
+  });
+});
+
 describe("an edit on the canvas", () => {
   // A hidden step takes no focus, and drops the focus it has.
   it("never hides the steps it leaves alone while it redraws them", async () => {
@@ -163,16 +229,31 @@ describe("a step's settings by keyboard", () => {
     expect(settings()).toBeNull();
   });
 
-  it("Escape with focus still on a clicked step closes them and leaves focus there", async () => {
+  it("Escape with focus still on a clicked step closes them and lets go of the step", async () => {
     await openEditor();
     fireEvent.click(step("shape"));
     act(() => step("shape").focus());
     expect(settings()).toBeInTheDocument();
+    expect(step("shape")).toHaveFocus();
     await userEvent.keyboard("{Escape}");
 
     expect(settings()).toBeNull();
+    await waitFor(() => expect(step("shape")).not.toHaveFocus());
     await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(step("shape")).toHaveFocus();
+    expect(document.body).toHaveFocus();
+    expect(selected()).toEqual([]);
+  });
+
+  it("Escape from a field of a clicked step's settings lets go of the step too", async () => {
+    await openEditor();
+    fireEvent.click(step("shape"));
+    act(() => step("shape").focus());
+    await userEvent.click(screen.getByRole("textbox", { name: "Step title" }));
+    await userEvent.keyboard("{Escape}");
+
+    expect(settings()).toBeNull();
+    await waitFor(() => expect(selected()).toEqual([]));
+    expect(step("shape")).not.toHaveFocus();
   });
 
   it("typing in a field stays in it: no key there opens, removes or moves a step", async () => {

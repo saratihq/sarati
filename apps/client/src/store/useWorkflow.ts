@@ -206,6 +206,9 @@ interface WorkflowState {
   goToDashboard: () => void;
 
   // Dashboard actions
+  /** The dashboard came on screen: load its list, with nothing said yet about an earlier load that failed. */
+  openDashboard: () => Promise<void>;
+  /** Load the list again; a failure on screen stays until it answers. */
   fetchWorkflows: () => Promise<void>;
   loadMoreWorkflows: () => Promise<void>;
   /** Drop a deleted workflow from the loaded list, so the dashboard never shows it while it reloads. */
@@ -482,6 +485,9 @@ function flushHistoryCommit(): void {
   }
   commitHistorySnapshot();
 }
+
+// Only the newest load of the dashboard's list answers for it; one it overtook, slow to fail, says nothing.
+let latestListLoad = 0;
 
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
@@ -1274,9 +1280,16 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
   // ─── Dashboard Actions ───
 
+  openDashboard: () => {
+    set({ dashboardFailed: false, dashboardMoreFailed: false });
+    return get().fetchWorkflows();
+  },
+
   fetchWorkflows: async () => {
+    const load = ++latestListLoad;
     try {
       const result = await api.listWorkflows({ limit: 50, offset: 0 });
+      if (load !== latestListLoad) return;
       set({
         workflows: result.workflows,
         dashboardTotal: result.total,
@@ -1287,7 +1300,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         dashboardMoreFailed: false,
       });
     } catch {
-      set({ dashboardFailed: true });
+      if (load === latestListLoad) set({ dashboardFailed: true });
     }
   },
 
@@ -1300,6 +1313,11 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         limit: 50,
         offset: dashboardOffset,
       });
+      // A refresh since then put the list back to its first page, which this one no longer follows.
+      if (get().dashboardOffset !== dashboardOffset) {
+        set({ dashboardLoadingMore: false });
+        return;
+      }
       set((s) => ({
         workflows: [...s.workflows, ...result.workflows],
         dashboardTotal: result.total,

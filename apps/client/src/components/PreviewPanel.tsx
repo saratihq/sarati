@@ -138,6 +138,7 @@ export default function PreviewPanel({
       : null;
   const catalogOpen = canEditIr && slot?.kind === "catalog";
   const slotOpen = irActiveSelection !== null || catalogOpen;
+  const openedByKey = slot?.kind === "inspector" && slot.byKey === true;
 
   const handleNodeClick = useCallback((id: string) => {
     setSlot({ kind: "inspector", nodeId: id });
@@ -171,13 +172,17 @@ export default function PreviewPanel({
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (!escapeIsForSurface(e.target, rootRef.current)) return;
       e.preventDefault();
-      if (irActiveSelection) closeInspector(irActiveSelection);
-      else setSlot(null);
+      if (irActiveSelection && openedByKey) {
+        // Focus goes back to the step still selected, or the arrow keys and Delete would do nothing there.
+        closeInspector(irActiveSelection);
+        return;
+      }
+      setSlot(null);
       selectOnCanvas([]);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [slotOpen, irActiveSelection, closeInspector, selectOnCanvas]);
+  }, [slotOpen, irActiveSelection, openedByKey, closeInspector, selectOnCanvas]);
 
   const handleDeleteNodes = useCallback(
     (names: string[]) => {
