@@ -1,6 +1,7 @@
 import { atMost } from "@/lib/atMost";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionExpiresAt, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 const REFRESH_URL = `${apiBaseUrl}/api/auth/session/refresh`;
 
@@ -47,10 +48,30 @@ export function refreshSession(stale: string): Promise<Renewal> {
   return inFlight;
 }
 
+/** Do `act`, whose answer replaces this browser's refresh cookie, while no tab renews or does another: an older answer landing after it would put the old cookie back, which ends the session. None renews until `act` ends, so it must give up in time. `busy` answers instead when the turn doesn't come within {@link RENEWAL_WAIT_MS}. */
+export async function whileNoneRenews<T>(act: () => Promise<T>, busy: () => Promise<T>): Promise<T> {
+  const locks = webLocks();
+  if (!locks) return act();
+  const waited = AbortSignal.timeout(RENEWAL_WAIT_MS);
+  let begun = false;
+  try {
+    return await locks.request(REFRESH_LOCK, { signal: waited }, () => {
+      begun = true;
+      return act();
+    });
+  } catch (e) {
+    if (begun || !waited.aborted) throw e;
+    return busy();
+  }
+}
+
 /** Stop the renewal under way, whose late answer would put back the cookie of the session this browser just replaced. */
 export function dropRenewal(): void {
   asking?.abort();
 }
+
+// For a new session another tab takes up outside {@link whileNoneRenews}: a sign-in, which never waits for a renewal, and any where Web Locks are absent.
+if (typeof window !== "undefined") onSessionsChanged(dropRenewal);
 
 /** Whether this browser's refresh cookie named a live session, now taken up here — `unknown` when no answer said either way. */
 export type Resumed = "held" | "none" | "unknown";
@@ -70,8 +91,11 @@ async function resume(): Promise<Resumed> {
   return "held";
 }
 
+// Absent over plain http away from localhost.
+const webLocks = (): LockManager | undefined => (typeof navigator === "undefined" ? undefined : navigator.locks);
+
 async function exclusively<T>(work: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  const locks = webLocks();
   return locks ? await locks.request(REFRESH_LOCK, work) : await work();
 }
 

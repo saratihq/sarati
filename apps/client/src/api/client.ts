@@ -1,10 +1,10 @@
-import { dropRenewal, dueForRefresh, refreshSession, type Renewal } from "@/api/session";
+import { dropRenewal, dueForRefresh, refreshSession, type Renewal, whileNoneRenews } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
-import { announceSessionsChanged } from "@/lib/sessionsChanged";
+import { announceSessionsChanged, tellOtherTabs } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
@@ -464,7 +464,7 @@ const SIGNED_OUT: Sender = { token: null, orgId: null };
 /** How long the service may take to say what sign-in it offers, to read or accept an invite, or to give up a sign-in, before it counts as unreachable. */
 export const ANSWER_DEADLINE_MS = 10_000;
 
-/** How long a sign-in or sign-up may take: the service itself waits up to 10 seconds for each answer from a provider or the bot check. */
+/** How long a sign-in, sign-up or confirmation may take: the service itself waits up to 10 seconds for each answer from a provider or the bot check. */
 export const SIGN_IN_DEADLINE_MS = 20_000;
 
 /** Unauthenticated: what sign-in this instance offers; sent signed out, so it never waits on a session's renewal. */
@@ -596,6 +596,7 @@ export async function changePassword(body: { current_password?: string; new_pass
 function persistGrant<G extends SessionGrant>(grant: G): G {
   writeLocalSession(grant.token, grant.session_expires_at);
   dropRenewal();
+  tellOtherTabs();
   forgetSecondFactorStep();
   return grant;
 }
@@ -701,26 +702,32 @@ export async function unlinkProvider(provider: SignInProvider): Promise<void> {
 
 // ─── Sessions: confirming it's you, and where you're signed in ───
 
+// Waits for a renewal RENEWAL_WAIT_MS in all, its own included, and never goes out while one may still answer.
+async function confirmAt(path: string, body: unknown): Promise<void> {
+  // Asked first, so it has its turn before the confirmation does.
+  const renewed = getAuthToken();
+  await whileNoneRenews(
+    async () => {
+      await renewed;
+      const as = { token: readLocalSession(), orgId: getActiveOrgId() };
+      persistGrant(
+        await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+          request<SessionGrant>(path, { method: "POST", body: JSON.stringify(body), signal }, { as }),
+        ),
+      );
+    },
+    () => Promise.reject(new Error(UNREACHABLE)),
+  );
+}
+
 /** Confirm it's you by the account's password; a wrong one is a 401 the dialog shows, never a sign-out. */
 export async function reverifyPassword(password: string): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify({ password }) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt("/auth/session/reverify", { password });
 }
 
 /** Confirm it's you by a second factor, the only way an account with two-step on can. Persists the renewed session. */
 export async function reverifySecondFactor(factor: SecondFactor): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify(factor) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt("/auth/session/reverify", factor);
 }
 
 // ─── Two-step verification: an authenticator app and backup codes ───
@@ -765,13 +772,7 @@ export async function startProviderReverify(provider: SignInProvider, bindingHas
 
 /** Finish confirming it's you through a provider. Persists the renewed session. */
 export async function completeProviderReverify(provider: SignInProvider, answer: ProviderAnswer): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      providerPath(provider, "reverify/complete"),
-      { method: "POST", body: JSON.stringify(answer) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt(providerPath(provider, "reverify/complete"), answer);
 }
 
 /** A browser signed in to this account. */
