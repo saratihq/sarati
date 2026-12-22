@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
@@ -181,6 +181,65 @@ describe("Dashboard when its list fails to load", () => {
 
       expect(screen.getByText("Invoices")).toBeInTheDocument();
       expect(screen.queryByText("Order sync")).toBeNull();
+    });
+  });
+
+  describe("once the workspace changed without a reload, as joining one does", () => {
+    const enter = (orgId: string | null) => act(() => api.setActiveOrgId(orgId));
+    const reopen = (view: ReturnType<typeof render>) => {
+      view.unmount();
+      enter("org-b");
+      return Promise.withResolvers<ReturnType<typeof page>>();
+    };
+    afterEach(() => api.setActiveOrgId(null));
+
+    it("never shows the list held from the one before, or a late one of it", async () => {
+      const late = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockResolvedValueOnce(page(["Order sync"], 2)).mockReturnValueOnce(late.promise);
+      const view = render(<Dashboard />);
+      await screen.findByText("Order sync");
+      void useWorkflow.getState().fetchWorkflows();
+      const own = reopen(view);
+      listWorkflows.mockReturnValueOnce(own.promise);
+      render(<Dashboard />);
+
+      expect(screen.queryByText("Order sync")).toBeNull();
+      expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+      await act(async () => late.resolve(page(["Order sync"])));
+      expect(screen.queryByText("Order sync")).toBeNull();
+      expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
+      await act(async () => own.resolve(page(["Invoices"])));
+      expect(screen.getByText("Invoices")).toBeInTheDocument();
+    });
+
+    it.each([
+      ["brings", (more: PromiseWithResolvers<ReturnType<typeof page>>) => more.resolve({ ...page(["Late"], 2), offset: 1 })],
+      ["fails to bring", (more: PromiseWithResolvers<ReturnType<typeof page>>) => more.reject(new TypeError("Failed to fetch"))],
+    ])("ignores what a further page asked for in the one before %s", async (_, settle) => {
+      const more = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockResolvedValueOnce(page(["Order sync"], 2)).mockReturnValueOnce(more.promise);
+      const view = render(<Dashboard />);
+      await userEvent.click(await screen.findByRole("button", { name: "Load more" }));
+      const own = reopen(view);
+      listWorkflows.mockReturnValueOnce(own.promise);
+      render(<Dashboard />);
+      await act(async () => own.resolve(page(["Invoices"], 2)));
+      await act(async () => settle(more));
+
+      expect(screen.queryByText("Late")).toBeNull();
+      expect(failure()).toBeNull();
+      expect(screen.getByText("Showing 1 of 2")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    });
+
+    it("says nothing of a load of the one before that fails late", async () => {
+      const late = Promise.withResolvers<ReturnType<typeof page>>();
+      listWorkflows.mockReturnValueOnce(late.promise);
+      render(<Dashboard />);
+      enter("org-b");
+      await act(async () => late.reject(new TypeError("Failed to fetch")));
+
+      expect(failure()).toBeNull();
     });
   });
 

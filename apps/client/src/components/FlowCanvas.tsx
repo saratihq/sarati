@@ -714,6 +714,14 @@ function FlowCanvasInner({
     [rfNodes],
   );
 
+  const wireAt = useCallback(
+    (target: EventTarget) => {
+      const line = target as SVGElement;
+      return line.matches(".react-flow__edge") ? visibleEdges.find((e) => e.id === line.dataset.id) : undefined;
+    },
+    [visibleEdges],
+  );
+
   const handleStepKey = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       if (!onNodeKeyOpen || (e.key !== "Enter" && e.key !== " ")) return;
@@ -728,20 +736,24 @@ function FlowCanvasInner({
     [onNodeKeyOpen, stepAt],
   );
 
-  // The arrow keys and Delete act on the selected steps, so the one they are pressed on is selected just before
+  // The arrow keys and Delete act on what is selected, so the step or wire they are pressed on is selected just before
   // React Flow hears them. Not on focus: Delete is heard page-wide, and would take a step the keyboard had left.
-  const handleStepActKey = useCallback(
+  const handleActKey = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       const removes = (e.key === "Delete" || e.key === "Backspace") && !e.shiftKey;
       if (!onNodeKeyOpen || !(removes || e.key.startsWith("Arrow")) || e.metaKey || e.ctrlKey || e.altKey) return;
       const node = stepAt(e.target);
-      if (!node || node.selected) return;
+      const wire = removes ? wireAt(e.target) : undefined;
+      const reached = node ?? wire;
+      if (!reached || reached.selected) return;
       flushSync(() => {
         rfStoreApi.setState({ nodesSelectionActive: false });
-        rfStoreApi.getState().addSelectedNodes([node.id]);
+        const { addSelectedNodes, addSelectedEdges } = rfStoreApi.getState();
+        if (node) addSelectedNodes([node.id]);
+        else addSelectedEdges([reached.id]);
       });
     },
-    [onNodeKeyOpen, stepAt, rfStoreApi],
+    [onNodeKeyOpen, stepAt, wireAt, rfStoreApi],
   );
 
   const handleNodeDragStart = useCallback(() => {
@@ -866,7 +878,7 @@ function FlowCanvasInner({
         height: fill ? "100%" : height,
       }}
       onKeyDown={handleStepKey}
-      onKeyDownCapture={handleStepActKey}
+      onKeyDownCapture={handleActKey}
     >
       <ReactFlow
         nodes={rfNodes}

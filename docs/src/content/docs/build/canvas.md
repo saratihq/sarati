@@ -39,6 +39,8 @@ Tab to a step, then:
 | Arrow keys | Move the step, and the ones selected with it. Hold Shift for bigger moves. |
 | Delete or Backspace | Removes the step, and the ones selected with it. |
 
+Tab reaches the wires too: Delete or Backspace removes the one you are on.
+
 ## Rename a step
 
 Click the step's title in the inspector. The rename is tracked as a rename: the step keeps its

@@ -39,6 +39,8 @@ const at = (id: string) => {
 };
 const step = (id: string) => document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
 const selected = () => Array.from(document.querySelectorAll<HTMLElement>(".react-flow__node.selected"), (el) => el.dataset.id);
+const wire = (id: string) => screen.getByRole("group", { name: `Edge from ${id.replace("-", " to ")}` });
+const wires = () => (useWorkflow.getState().workflowJson as { edges: { id: string }[] }).edges.map((e) => e.id);
 const settings = () => screen.queryByRole("region", { name: "Step settings" });
 
 async function openEditor(wires: [from: string, to: string][] = []): Promise<void> {
@@ -161,14 +163,11 @@ describe("a step the keyboard reaches", () => {
   it.each(["Delete", "Backspace"])("is not removed by %s once the keyboard has gone past it", async (key) => {
     await openEditor([["fetch", "shape"]]);
     await tabTo("fetch");
-    await userEvent.tab({ shift: true });
-    expect(document.activeElement).toHaveClass("react-flow__edge");
-    await userEvent.keyboard(`{${key}}`);
-    screen.getByRole("button", { name: /Add step/ }).focus();
+    act(() => screen.getByRole("button", { name: /Add step/ }).focus());
     await userEvent.keyboard(`{${key}}`);
 
     expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
-    expect(useWorkflow.getState().workflowJson).toMatchObject({ edges: [{ source_node_id: "fetch" }] });
+    expect(wires()).toEqual(["fetch-shape"]);
   });
 
   it.each([
@@ -214,6 +213,50 @@ describe("a step the keyboard reaches", () => {
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(step("shape")).toHaveFocus());
     expect(selected()).toEqual(["fetch", "shape"]);
+  });
+});
+
+describe("a wire the keyboard reaches", () => {
+  const onto = async (id: string) => {
+    for (let i = 0; i < 20 && document.activeElement !== wire(id); i++) await userEvent.tab({ shift: true });
+    expect(wire(id)).toHaveFocus();
+  };
+
+  it.each([
+    ["Tab", ""],
+    ["an arrow key", "{ArrowDown}"],
+    ["Enter and Escape", "{Enter}{Escape}"],
+  ])("is what Delete removes, not the step left selected by %s", async (_, before) => {
+    await openEditor([["fetch", "shape"], ["shape", "file"]]);
+    act(() => step("fetch").focus());
+    if (before) await userEvent.keyboard(before);
+    await onto("shape-file");
+    await userEvent.keyboard("{Delete}");
+
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
+    expect(wires()).toEqual(["fetch-shape"]);
+  });
+
+  it("is removed with the other wires selected with it", async () => {
+    await openEditor([["fetch", "shape"], ["shape", "file"], ["fetch", "file"]]);
+    act(() => step("fetch").focus());
+    await onto("shape-file");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await onto("fetch-shape");
+    await userEvent.keyboard("{Control>}{Enter}{/Control}{Backspace}");
+
+    expect(wires()).toEqual(["fetch-file"]);
+    expect(steps()).toHaveLength(3);
+  });
+
+  it("is let go of by an arrow key, which has nothing to move there", async () => {
+    await openEditor([["fetch", "shape"]]);
+    act(() => step("fetch").focus());
+    await onto("fetch-shape");
+    await userEvent.keyboard("{ArrowDown}");
+
+    expect(wire("fetch-shape")).not.toHaveClass("selected");
+    expect([at("fetch"), at("shape")]).toEqual([[0, 0], [300, 0]]);
   });
 });
 

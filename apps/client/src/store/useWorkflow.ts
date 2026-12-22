@@ -96,6 +96,8 @@ interface WorkflowState {
 
   // Dashboard state
   workflows: WorkflowSummary[];
+  /** The workspace `workflows` is of, null for personal; undefined until a load is made. */
+  dashboardOrgId: string | null | undefined;
   /** A load of the list has worked, so an empty `workflows` means there are none. */
   dashboardLoaded: boolean;
   dashboardLoadingMore: boolean;
@@ -489,6 +491,16 @@ function flushHistoryCommit(): void {
 // Loads of the dashboard's list can overlap: only the newest one's failure counts, and no list goes back over a newer one.
 let latestListLoad = 0;
 let shownListLoad = 0;
+const NO_LIST = {
+  workflows: [],
+  dashboardLoaded: false,
+  dashboardLoadingMore: false,
+  dashboardFailed: false,
+  dashboardMoreFailed: false,
+  dashboardTotal: 0,
+  dashboardHasMore: false,
+  dashboardOffset: 0,
+};
 
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
@@ -524,14 +536,8 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   // Resume a refresh-interrupted draft — must stay LAST so it overrides the defaults above.
   ...(loadDraft() ?? {}),
 
-  workflows: [],
-  dashboardLoaded: false,
-  dashboardLoadingMore: false,
-  dashboardFailed: false,
-  dashboardMoreFailed: false,
-  dashboardTotal: 0,
-  dashboardHasMore: false,
-  dashboardOffset: 0,
+  ...NO_LIST,
+  dashboardOrgId: undefined,
   highlightedWorkflowId: null,
   selectedWorkflowId: null,
   selectedConfig: null,
@@ -1288,9 +1294,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
 
   fetchWorkflows: async () => {
     const load = ++latestListLoad;
+    const orgId = api.getActiveOrgId();
+    // Joining a workspace enters it without a reload, so the list still held can be another one's.
+    if (get().dashboardOrgId !== orgId) set({ ...NO_LIST, dashboardOrgId: orgId });
     try {
       const result = await api.listWorkflows({ limit: 50, offset: 0 });
-      if (load < shownListLoad) return;
+      if (load < shownListLoad || orgId !== api.getActiveOrgId()) return;
       shownListLoad = load;
       set({
         workflows: result.workflows,
@@ -1302,12 +1311,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         dashboardMoreFailed: false,
       });
     } catch {
-      if (load === latestListLoad) set({ dashboardFailed: true });
+      if (load === latestListLoad && orgId === api.getActiveOrgId()) set({ dashboardFailed: true });
     }
   },
 
   loadMoreWorkflows: async () => {
-    const { dashboardLoadingMore, dashboardHasMore, dashboardOffset } = get();
+    const { dashboardLoadingMore, dashboardHasMore, dashboardOffset, dashboardOrgId } = get();
     if (dashboardLoadingMore || !dashboardHasMore) return;
     set({ dashboardLoadingMore: true });
     try {
@@ -1315,6 +1324,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         limit: 50,
         offset: dashboardOffset,
       });
+      if (get().dashboardOrgId !== dashboardOrgId) return;
       // A refresh since then put the list back to its first page, which this one no longer follows.
       if (get().dashboardOffset !== dashboardOffset) {
         set({ dashboardLoadingMore: false });
@@ -1329,7 +1339,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         dashboardMoreFailed: false,
       }));
     } catch {
-      set({ dashboardLoadingMore: false, dashboardMoreFailed: true });
+      if (get().dashboardOrgId === dashboardOrgId) set({ dashboardLoadingMore: false, dashboardMoreFailed: true });
     }
   },
 
