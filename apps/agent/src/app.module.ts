@@ -1,8 +1,8 @@
-import { Module, type OnModuleDestroy } from '@nestjs/common';
+import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 
-import { logOutput } from './common/log-output';
+import { LogOutputModule, logOutput } from './common/log-output';
 import { genRequestId } from './common/request-id';
 import { REQUEST_LOG_SERIALIZERS } from './common/request-log';
 import { validateEnv } from './config/env.config';
@@ -10,17 +10,16 @@ import { ComposerModule } from './composer/composer.module';
 import { HealthController } from './health/health.controller';
 import { requestLogLevel } from './health/request-log-level';
 
-const stopping = new AbortController();
-
 @Module({
   imports: [
+    LogOutputModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [() => ({ env: validateEnv(process.env) })],
     }),
     LoggerModule.forRoot({
       pinoHttp: {
-        stream: logOutput(stopping.signal),
+        stream: logOutput,
         genReqId: (req, res) => {
           const existing = (req as unknown as { id?: unknown }).id;
           return typeof existing === 'string' ? existing : genRequestId(req, res);
@@ -35,8 +34,4 @@ const stopping = new AbortController();
   ],
   controllers: [HealthController],
 })
-export class AppModule implements OnModuleDestroy {
-  onModuleDestroy(): void {
-    stopping.abort();
-  }
-}
+export class AppModule {}

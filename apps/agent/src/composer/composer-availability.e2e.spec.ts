@@ -9,10 +9,12 @@ import { join } from 'node:path';
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import type { INestApplication } from '@nestjs/common';
+import { MODULE_METADATA } from '@nestjs/common/constants';
 import { jwtVerify } from 'jose';
 import request from 'supertest';
 
 import { AppModule } from '../app.module';
+import { LogOutputModule } from '../common/log-output';
 import { bearerToken } from '../common/bearer';
 import { trustProxies } from '../common/trust-proxies';
 import type { EnvConfig } from '../config/env.config';
@@ -165,6 +167,10 @@ describe('composer availability', () => {
     await app?.close();
     app = null;
     process.env = realEnv;
+  });
+
+  it('imports the module that writes the log out before any other, so Nest stops it last', () => {
+    expect((Reflect.getMetadata(MODULE_METADATA.IMPORTS, AppModule) as unknown[])[0]).toBe(LogOutputModule);
   });
 
   describe('no credentials at all', () => {

@@ -11,10 +11,9 @@ import { AuthModule } from './auth/auth.module';
 import { LocalAuthModule } from './auth/local/local-auth.module';
 import { SignInModule } from './auth/sign-in/sign-in.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
-import { logOutput } from './common/log-output';
+import { LogOutputModule, logOutput } from './common/log-output';
 import { genRequestId } from './common/request-id';
 import { REQUEST_LOG_SERIALIZERS } from './common/request-log-redaction';
-import { ShutdownDeadline } from './common/shutdown-deadline';
 import { validateEnv, warnRetiredEnv, type EnvConfig } from './config/env.config';
 import { CoreModule } from './core.module';
 import { DatabaseModule } from './database/database.module';
@@ -45,6 +44,7 @@ import { rateLimitKey } from './common/rate-limit-key';
 
 @Module({
   imports: [
+    LogOutputModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [
@@ -54,23 +54,20 @@ import { rateLimitKey } from './common/rate-limit-key';
         },
       ],
     }),
-    LoggerModule.forRootAsync({
-      inject: [ShutdownDeadline],
-      useFactory: (deadline: ShutdownDeadline) => ({
-        pinoHttp: {
-          stream: logOutput(deadline.signal),
-          // Reuse the id assigned by the early express middleware (main.ts);
-          // fall back to generating one (unit tests that skip main's setup).
-          genReqId: (req, res) => {
-            const existing = (req as unknown as { id?: unknown }).id;
-            return typeof existing === 'string' ? existing : genRequestId(req, res);
-          },
-          autoLogging: true,
-          customLogLevel: requestLogLevel,
-          serializers: REQUEST_LOG_SERIALIZERS,
-          level: process.env.LOG_LEVEL ?? 'info',
+    LoggerModule.forRoot({
+      pinoHttp: {
+        stream: logOutput,
+        // Reuse the id assigned by the early express middleware (main.ts);
+        // fall back to generating one (unit tests that skip main's setup).
+        genReqId: (req, res) => {
+          const existing = (req as unknown as { id?: unknown }).id;
+          return typeof existing === 'string' ? existing : genRequestId(req, res);
         },
-      }),
+        autoLogging: true,
+        customLogLevel: requestLogLevel,
+        serializers: REQUEST_LOG_SERIALIZERS,
+        level: process.env.LOG_LEVEL ?? 'info',
+      },
     }),
     // Keyed per client address, which TRUST_PROXY_HOPS resolves through the proxies in front (bootstrap.ts).
     ThrottlerModule.forRootAsync({
