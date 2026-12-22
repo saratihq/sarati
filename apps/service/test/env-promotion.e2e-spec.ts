@@ -293,6 +293,50 @@ describe('env promotion (e2e, isolated DB, org owner + member via API keys)', ()
     expect((run.outputs as Record<string, unknown>).announce).toBe('v1: after restore');
   });
 
+  it('an environment keeps running the version it was promoted to after that version’s branch is deleted, even once the name is reused', async () => {
+    const inOrg = (r: request.Test): request.Test => asA(r).set('X-Org-Id', orgId);
+    const wf = (
+      await inOrg(http().post('/api/deploy'))
+        .send({ workflow_json: irDoc('main') })
+        .expect(201)
+    ).body.workflow_id as string;
+    const url = `/api/workflows/${wf}`;
+    const saveLane = async (prefix: string): Promise<string> => {
+      await inOrg(http().post(`${url}/branches`))
+        .send({ name: 'lane' })
+        .expect(201);
+      const head = (await inOrg(http().get(`${url}/branches/lane/head`)).expect(200)).body.head;
+      await inOrg(http().post(`${url}/commit`))
+        .send({ workflow_ir: irDoc(prefix), branch: 'lane', base_version_id: head.version_id })
+        .expect(201);
+      return (await inOrg(http().get(`${url}/branches/lane/head`)).expect(200)).body.head.version_id;
+    };
+    const announces = async (title: string): Promise<unknown> => {
+      const run = await fire(`/api/hooks/${wf}/staging`, title);
+      expect(run).toMatchObject({ status: 'completed', workflow_version_id: laneVersion });
+      return (run.outputs as Record<string, unknown>).announce;
+    };
+    const stagingPointer = async (): Promise<unknown> =>
+      ((await inOrg(http().get(url)).expect(200)).body.env_pointers as Array<Record<string, unknown>>).find(
+        (p) => p.environment === 'staging',
+      );
+
+    const laneVersion = await saveLane('lane');
+    await inOrg(http().post(`${url}/promote`))
+      .send({ environment: 'staging', version_id: laneVersion })
+      .expect(201);
+    const promoted = await stagingPointer();
+    expect(promoted).toMatchObject({ version_id: laneVersion });
+
+    await inOrg(http().delete(`${url}/branches/lane`)).expect(200);
+    expect(await stagingPointer()).toEqual(promoted);
+    expect(await announces('branch gone')).toBe('lane: branch gone');
+
+    await saveLane('another lane');
+    expect(await stagingPointer()).toEqual(promoted);
+    expect(await announces('name reused')).toBe('lane: name reused');
+  });
+
   it('promote is idempotent: re-pointing the same version emits no second event', async () => {
     const countPromoted = async (): Promise<number> => {
       const r = await db.query(
