@@ -295,3 +295,15 @@ describe("SessionsSettings", () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
 });
+
+it("says signing out the others may have gone through when this browser left the account before the answer", async () => {
+  endOtherSessions.mockRejectedValueOnce(new api.LeftMeanwhile("This browser signed in to another account before Sarati answered", "Reload the page."));
+  render(<SessionsSettings />);
+  await userEvent.click(await screen.findByRole("button", { name: "Sign out of all other devices" }));
+  await waitFor(() =>
+    expect(toast.error).toHaveBeenCalledWith(
+      "This browser signed in to another account before Sarati answered",
+      "This may have gone through. Reload the page.",
+    ),
+  );
+});

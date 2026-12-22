@@ -1,6 +1,6 @@
 import { atMost } from "@/lib/atMost";
 import { apiBaseUrl } from "@/lib/config";
-import { clearLocalSession, localSessionExpiresAt, readLocalSession, writeLocalSession } from "@/lib/localSession";
+import { clearLocalSession, localSessionExpiresAt, readLocalSession, sameAccount, sessionIdOf, writeLocalSession } from "@/lib/localSession";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 const REFRESH_URL = `${apiBaseUrl}/api/auth/session/refresh`;
@@ -95,17 +95,18 @@ if (typeof window !== "undefined") onSessionsChanged(dropRenewal);
 /** Whether this browser's refresh cookie named a live session, now taken up here — `unknown` when no answer said either way. */
 export type Resumed = "held" | "none" | "unknown";
 
-/** Take up the session this browser's refresh cookie names though nothing here holds its token — a sign-in whose answer never reached the page may still have set the cookie; `unknown` after {@link RENEWAL_WAIT_MS}. */
-export function resumeSession(): Promise<Resumed> {
-  return atMost(exclusively(resume), RENEWAL_WAIT_MS, "unknown");
+/** Take up the session this browser's refresh cookie names though nothing here holds its token — a sign-in whose answer never reached the page may still have set the cookie — but no session other than `opening`, where the caller knows which one that sign-in opens; `unknown` after {@link RENEWAL_WAIT_MS}. */
+export function resumeSession(opening?: string): Promise<Resumed> {
+  return atMost(exclusively(() => resume(opening)), RENEWAL_WAIT_MS, "unknown");
 }
 
-async function resume(): Promise<Resumed> {
+async function resume(opening?: string): Promise<Resumed> {
   const held = readLocalSession();
   const answer = await ask(held);
   if (readLocalSession() !== held) return "unknown";
   if (answer?.status === 401) return "none";
   if (!answer?.grant) return "unknown";
+  if (opening && sessionIdOf(answer.grant.token) !== opening) return "none";
   writeLocalSession(answer.grant.token, answer.grant.session_expires_at);
   return "held";
 }
@@ -182,6 +183,11 @@ async function renew(stale: string, until?: AbortSignal): Promise<Renewal> {
     return { kind: "ended" };
   }
   if (!answer.grant) return { kind: "unavailable", status: answer.status, body: answer.body };
+  // A late answer left another account's cookie here: whoever this browser shows signs in again, and never goes on as that account.
+  if (!sameAccount(answer.grant.token, held)) {
+    clearLocalSession();
+    return { kind: "ended" };
+  }
   writeLocalSession(answer.grant.token, answer.grant.session_expires_at);
   return { kind: "renewed", token: answer.grant.token };
 }

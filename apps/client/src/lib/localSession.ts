@@ -56,7 +56,12 @@ export function sameAccount(one: string, other: string): boolean {
 
 /** The session the stored token names, read (not trusted) off it. */
 export function localSessionId(): string | null {
-  return asString(sessionClaim("sid"));
+  return sessionIdOf(readLocalSession());
+}
+
+/** The session an access token names, read (not trusted) off it. */
+export function sessionIdOf(token: string | null): string | null {
+  return asString(claimIn(token, "sid"));
 }
 
 /** How the session was signed in — `oidc` for single sign-on — read for display only. */

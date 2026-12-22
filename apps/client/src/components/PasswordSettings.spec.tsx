@@ -373,3 +373,16 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     expect(screen.queryByText(/confirm your email first/)).not.toBeInTheDocument();
   });
 });
+
+it("says a password change may have gone through when this browser signed out before the answer, never that Sarati can't be reached", async () => {
+  account({ password: true });
+  changePassword.mockRejectedValueOnce(new api.LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."));
+  render(<PasswordSettings />);
+  await user.click(await screen.findByRole("button", { name: "Change password" }));
+  await user.type(screen.getByLabelText("Current password"), "the-old-passphrase");
+  await user.type(screen.getByLabelText("New password"), NEW);
+  await user.click(screen.getByRole("button", { name: "Change password" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This browser signed out before Sarati answeredThis may have gone through. Sign in to check.",
+  );
+});

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as here from "@/api/client";
 import { renameEnvironment } from "@/api/environments";
-import { RENEWAL_WAIT_MS } from "@/api/session";
+import { RENEWAL_WAIT_MS, resumeSession } from "@/api/session";
 import { webLocks } from "@/api/webLocks.testing";
 import { LOCAL_SESSION_COOKIE, localSessionId, readLocalSession } from "@/lib/localSession";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
@@ -17,6 +17,7 @@ function tokenOf(sid: string, { sub = "u1", inSeconds = 600 } = {}): string {
   return `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 }
 
+const sidOf = (token: string | undefined) => token && (JSON.parse(atob(token.split(".")[1]!)) as { sid: string }).sid;
 const store = (token: string) => (document.cookie = `${LOCAL_SESSION_COOKIE}=${token}; Path=/`);
 const answer = (status: number, body: unknown = null) => new Response(JSON.stringify(body), { status });
 const refusal = (code: string) => answer(401, { detail: code, code });
@@ -40,17 +41,17 @@ function service(live: string) {
     if (path === "/auth/session/refresh") return state.cookie === "t" ? "t" : live;
     return ACTS.some(([, act]) => act === path) ? live : null;
   };
-  const handle = (path: string, token: string | undefined): Response => {
+  const handle = (path: string, token: string | undefined, sent: string | undefined): Response => {
     if (path === "/auth/session/refresh") {
       if (state.cookie === "t") return answer(200, grantOf(tokenOf("t", { sub: "pat", inSeconds: 601 })));
       return state.cookie === state.live ? answer(200, grantOf(tokenOf(state.live, { inSeconds: 601 }))) : refusal("session_ended");
     }
     if (path === "/auth/session/sign-out") {
-      if (state.cookie === state.live) state.live = "nobody";
+      if ((sent ?? sidOf(token)) === state.live) state.live = "nobody";
       return new Response(null, { status: 204 });
     }
     if (path === "/auth/local/login") return answer(200, grantOf(tokenOf("t", { sub: "pat" })));
-    const sid = token && (JSON.parse(atob(token.split(".")[1]!)) as { sid: string }).sid;
+    const sid = sidOf(token);
     if (sid !== state.live && sid !== "t") return refusal(state.door);
     state.ran.push(path);
     if (path === "/account/password" || path.endsWith("/link")) return act();
@@ -65,8 +66,9 @@ function service(live: string) {
       const path = url.replace(/^.*\/api/, "");
       state.asked.push(path);
       const bearer = (init.headers as Record<string, string> | undefined)?.Authorization?.replace("Bearer ", "");
-      const res = handle(path, bearer);
-      const brings = !res.ok ? null : path === "/auth/session/sign-out" ? "none" : path === "/auth/local/login" ? "t" : keeps(path, state.live);
+      const withCookie = init.credentials !== "omit";
+      const res = handle(path, bearer, withCookie ? state.cookie : undefined);
+      const brings = !res.ok || !withCookie ? null : path === "/auth/session/sign-out" ? "none" : path === "/auth/local/login" ? "t" : keeps(path, state.live);
       const cancelled = new Promise<never>((_, reject) => {
         init.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error));
       });
@@ -338,6 +340,21 @@ it("a sign-out waits for no act that is itself still waiting for a renewal", asy
   expect(readLocalSession()).toBeNull();
 });
 
+/** `act` under way in one tab, its answer held, with storage off, so neither tab hears the other. */
+async function unheard(path: string, act: (tab: Tab) => Promise<unknown>) {
+  webLocks();
+  vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
+    throw new DOMException("off", "SecurityError");
+  });
+  const { state, held } = service("s");
+  const letGo = held(path);
+  const acting = settled(act(here));
+  await pass(1_000);
+  // This window's own events are the other tab's in a browser, which would not hear them.
+  vi.spyOn(window, "dispatchEvent").mockImplementation(() => true);
+  return { state, letGo, acting };
+}
+
 describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, path, act) => {
   it("a sign-out in another waits ten seconds for it, then signs this browser out for good, whatever the answer brings", async () => {
     webLocks();
@@ -383,23 +400,39 @@ describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, pa
     expect(state.cookie).toBe("t");
   });
 
-  it("with storage off, so no tab hears another, its answer is still not taken up after a sign-out", async () => {
-    webLocks();
-    vi.spyOn(window.localStorage, "setItem").mockImplementation(() => {
-      throw new DOMException("off", "SecurityError");
-    });
-    const { held } = service("s");
-    const letGo = held(path);
-    const acting = settled(act(here));
-    await pass(1_000);
-    // This window's own events are the other tab's in a browser, which would not hear them.
-    vi.spyOn(window, "dispatchEvent").mockImplementation(() => true);
+  it("with storage off, so no tab hears another, its answer after a sign-out is not taken up, and its session ends", async () => {
+    const { state, letGo, acting } = await unheard(path, act);
     void there.signOut();
     await pass(RENEWAL_WAIT_MS);
+    expect(state.live).toBe("s'");
     letGo();
     await pass(1_000);
-    expect(readLocalSession()).toBeNull();
+    expect([readLocalSession(), state.live]).toEqual([null, "nobody"]);
     expect(await acting).toMatchObject({ error: { message: expect.stringContaining("signed out before Sarati answered") } });
+    const resumed = resumeSession();
+    await pass();
+    expect([await resumed, readLocalSession()]).toEqual(["none", null]);
+  });
+
+  it.each([
+    ["and its session ends", false],
+    ["not even when that session can't be ended", true],
+  ])("with storage off, somebody else who signed in meanwhile never goes on as this account, %s", async (_how, offline) => {
+    const { state, letGo } = await unheard(path, act);
+    await patSignsIn(there);
+    if (offline) {
+      const reach = globalThis.fetch;
+      vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+        url.endsWith("/sign-out") ? Promise.reject(new TypeError("Failed to fetch")) : reach(url, init),
+      );
+    }
+    letGo();
+    await pass(1_000);
+    expect([localSessionId(), state.cookie, state.live]).toEqual(["t", "s'", offline ? "s'" : "nobody"]);
+    store(tokenOf("t", { sub: "pat", inSeconds: 60 }));
+    await settled(there.request("/workflows"));
+    expect(readLocalSession()).toBeNull();
+    expect(state.ran).toEqual([path]);
   });
 });
 

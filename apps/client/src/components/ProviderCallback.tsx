@@ -530,7 +530,10 @@ async function answer(
     else landSignedIn(signedIn, flow.return_to, navigate);
     return null;
   } catch (err) {
-    if (!(err instanceof api.ApiError)) return { failure: interrupted(flow, provider, NO_ANSWER), answered: false };
+    if (!(err instanceof api.ApiError)) {
+      const why = err instanceof api.LeftMeanwhile ? `${err.title}.` : NO_ANSWER;
+      return { failure: interrupted(flow, provider, why), answered: false };
+    }
     return { failure: failureFor(flow, provider, await serviceFailure(provider, err)), answered: err.code !== undefined };
   }
 }

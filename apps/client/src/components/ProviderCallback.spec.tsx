@@ -1096,6 +1096,14 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     expect(abandon).not.toHaveBeenCalled();
   });
 
+  it("says why a confirmation's answer was not waited for when this browser left the account, never that Sarati didn't answer", async () => {
+    completeReverify.mockRejectedValue(new api.LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "reverify" }));
+    render(<ProviderCallback provider="github" />);
+    expect(await screen.findByRole("heading", { name: "Confirming it's you was interrupted" })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent("This browser signed out before Sarati answered. Go back to Settings and try again.");
+  });
+
   it("starts a sign-in again only once the status says whether it passes a bot check", async () => {
     let answer: (status: api.LocalAuthStatus) => void = () => undefined;
     getLocalAuthStatus.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));

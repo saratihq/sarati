@@ -153,6 +153,19 @@ export class ApiError extends Error {
   }
 }
 
+/** No {@link ApiError}: this browser left the account a request was made for before its answer came, so nobody here knows whether it was done. */
+export class LeftMeanwhile extends Error {
+  readonly title: string;
+  readonly body: string;
+  constructor(title: string, next: string) {
+    const body = `This may have gone through. ${next}`;
+    super(`${title}. ${body}`);
+    this.name = "LeftMeanwhile";
+    this.title = title;
+    this.body = body;
+  }
+}
+
 const retryAfterIn = (res: Response): number | undefined => {
   const seconds = Number(res.headers.get("Retry-After") ?? Number.NaN);
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
@@ -631,20 +644,20 @@ export async function changePassword(body: { current_password?: string; new_pass
   await endingOthers("/account/password", { method: "POST", body: JSON.stringify(body) });
 }
 
-const SIGNED_OUT_MEANWHILE = "This browser signed out before Sarati answered, so this may have gone through. Sign in to check.";
-const ANOTHER_ACCOUNT_MEANWHILE =
-  "This browser signed in to another account before Sarati answered, so this may have gone through. Reload the page.";
+const signedOutMeanwhile = () => new LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check.");
+const anotherAccountMeanwhile = () =>
+  new LeftMeanwhile("This browser signed in to another account before Sarati answered", "Reload the page.");
 
-/** `send`'s answer, which brings a session of the account `held` is a new cookie. It is cancelled once any tab signs out or in to another account, and refused if it came all the same, so it never signs this browser back in (constitution row 30). */
-async function whileStillHeld<T>(held: string | null, send: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal): Promise<T> {
+/** `send`'s answer, which brings a session of the account `held` is a new cookie. It is cancelled once any tab signs out or in to another account, and refused if it came all the same, its session ended, so it never signs this browser back in (constitution row 30). */
+async function whileStillHeld<T extends SessionGrant | undefined>(held: string | null, send: (signal: AbortSignal) => Promise<T>, deadline?: AbortSignal): Promise<T> {
   const request = new AbortController();
-  let left: string | null = null;
-  const leaveIf = (why: string | null) => {
+  let left: LeftMeanwhile | null = null;
+  const leaveIf = (why: LeftMeanwhile | null) => {
     left ??= why;
     if (left) request.abort();
   };
   const stops = [
-    onSigningOut(() => leaveIf(SIGNED_OUT_MEANWHILE)),
+    onSigningOut(() => leaveIf(signedOutMeanwhile())),
     onSessionsChanged(() => leaveIf(leftSince(held))),
   ];
   deadline?.addEventListener("abort", () => request.abort(deadline.reason));
@@ -653,20 +666,27 @@ async function whileStillHeld<T>(held: string | null, send: (signal: AbortSignal
     // Heard or not: with storage off, no tab hears another.
     leaveIf(leftSince(held));
     if (!left) return answer;
+    if (answer?.token) void endUnheld(answer.token);
   } catch (e) {
     if (!left) throw e;
   } finally {
     stops.forEach((stop) => stop());
   }
-  throw new Error(left);
+  throw left;
 }
 
+// Named by its token alone: the cookie this browser sends may be somebody else's by now.
+const endUnheld = (token: string) =>
+  fetch(`${API_BASE}/auth/session/sign-out`, { method: "POST", credentials: "omit", headers: { Authorization: `Bearer ${token}` } }).catch(
+    () => undefined,
+  );
+
 // Why this browser no longer holds the account `held` was, or null while it does.
-function leftSince(held: string | null): string | null {
+function leftSince(held: string | null): LeftMeanwhile | null {
   const now = readLocalSession();
   if (!held) return null;
-  if (!now) return SIGNED_OUT_MEANWHILE;
-  return sameAccount(now, held) ? null : ANOTHER_ACCOUNT_MEANWHILE;
+  if (!now) return signedOutMeanwhile();
+  return sameAccount(now, held) ? null : anotherAccountMeanwhile();
 }
 
 /** Do `act`, which gives this session a new cookie, in turn with every tab's renewals; it waits for one RENEWAL_WAIT_MS in all, its own included, and is never sent while one may still answer. */
@@ -677,7 +697,8 @@ function inTurn<T>(act: (renew: Renew, held: string | null) => Promise<T>): Prom
   return whileNoneRenews(
     async (renew) => {
       await renewed;
-      if (leftSince(held) === ANOTHER_ACCOUNT_MEANWHILE) throw new ApiError(ANOTHER_ACCOUNT, 401);
+      const now = readLocalSession();
+      if (held && now && !sameAccount(now, held)) throw new ApiError(ANOTHER_ACCOUNT, 401);
       return act(renew, held);
     },
     () => Promise.reject(new Error(UNREACHABLE)),

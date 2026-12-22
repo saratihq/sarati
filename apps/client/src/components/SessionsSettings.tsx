@@ -130,6 +130,7 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
     } catch (e) {
       if (e instanceof api.ApiError && e.code === "reauth_required") setWaiting(ending);
       else if (e instanceof api.ApiError && e.code === "session_not_found") await load();
+      else if (e instanceof api.LeftMeanwhile) toast.error(e.title, e.body);
       else toast.error("Couldn't sign it out", e instanceof Error ? e.message : undefined);
     } finally {
       setBusy(null);
