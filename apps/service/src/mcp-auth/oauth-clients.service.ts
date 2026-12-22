@@ -28,6 +28,9 @@ type AuthMethod = 'none' | 'client_secret_basic' | 'client_secret_post';
 const AUTH_METHODS: readonly AuthMethod[] = ['none', 'client_secret_basic', 'client_secret_post'];
 const GRANT_TYPES = ['authorization_code', 'refresh_token'];
 
+/** Who a token request comes from: its client, and the secret that client must prove it holds, if any. */
+export type TokenClient = Pick<OAuthClient, 'clientId' | 'secretHash'>;
+
 /** What a Dynamic Client Registration answers (RFC 7591 §3.2.1). */
 export interface RegisteredClient {
   client_id: string;
@@ -97,27 +100,13 @@ export class OAuthClients {
   ) {}
 
   /** The client `clientId` names, refused when Sarati cannot identify it. */
-  async resolve(clientId: unknown): Promise<OAuthClient> {
-    if (typeof clientId !== 'string' || !clientId) throw new ClientRefused('the request names no client_id');
-    if (isDocumentClientId(clientId)) return this.document(clientId);
-    if (!isIdShape(clientId))
-      throw new ClientRefused('its client_id is neither registered nor a metadata document URL');
-    const [row] = await rawQuery<{
-      client_name: string | null;
-      redirect_uris: string[];
-      secret_hash: string | null;
-    }>(
-      this.dataSource.manager,
-      'SELECT client_name, redirect_uris, secret_hash FROM agent_oauth_clients WHERE client_id = $1',
-      [clientId],
-    );
-    if (!row) throw new ClientRefused('its client_id is not registered here');
-    return {
-      clientId,
-      clientName: row.client_name,
-      redirectUris: row.redirect_uris,
-      secretHash: row.secret_hash,
-    };
+  resolve(clientId: unknown): Promise<OAuthClient> {
+    return isDocumentClientId(clientId) ? this.document(clientId) : this.registered(clientId);
+  }
+
+  /** The client a token request names, a metadata document left unread: such a client has no secret to check, and every code and token is bound to the client it was issued to. */
+  async resolveForToken(clientId: unknown): Promise<TokenClient> {
+    return isDocumentClientId(clientId) ? { clientId, secretHash: null } : this.registered(clientId);
   }
 
   /** Registers a client from its metadata (RFC 7591), refused in that RFC's terms when the metadata cannot be honoured. */
@@ -148,6 +137,28 @@ export class OAuthClients {
       response_types: ['code'],
       token_endpoint_auth_method: method,
       ...(secret ? { client_secret: secret, client_secret_expires_at: 0 as const } : {}),
+    };
+  }
+
+  private async registered(clientId: unknown): Promise<OAuthClient> {
+    if (typeof clientId !== 'string' || !clientId) throw new ClientRefused('the request names no client_id');
+    if (!isIdShape(clientId))
+      throw new ClientRefused('its client_id is neither registered nor a metadata document URL');
+    const [row] = await rawQuery<{
+      client_name: string | null;
+      redirect_uris: string[];
+      secret_hash: string | null;
+    }>(
+      this.dataSource.manager,
+      'SELECT client_name, redirect_uris, secret_hash FROM agent_oauth_clients WHERE client_id = $1',
+      [clientId],
+    );
+    if (!row) throw new ClientRefused('its client_id is not registered here');
+    return {
+      clientId,
+      clientName: row.client_name,
+      redirectUris: row.redirect_uris,
+      secretHash: row.secret_hash,
     };
   }
 

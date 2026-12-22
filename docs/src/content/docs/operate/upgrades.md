@@ -70,10 +70,10 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they
-do here: each resumes a run this version started, on the same engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step
-it was running when you went back runs again there, and coming back to this version picks it up
-where it was.
+**To v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**,
+runs carry on as they do here: each resumes a run this version started, on the same engine. Its
+approvals stay listed and answerable there, a **Wait** step wakes there, a step it was running when
+you went back runs again there, and coming back to this version picks it up where it was.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -163,6 +163,16 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.35** needs nothing else. The [limits v0.2.36 added](#v0236) end with it.
+
+**Going back to v0.2.34** undoes what [v0.2.35 changed](#v0235). An agent that signed in is refused
+at `/mcp` with `401` there, and needs an [API key](/agents/api-keys/) to connect. Its approval stays,
+unread, and counts again when you come back within 30 days of its last use. So an account you
+[hand over with `sarati-set-password`](/operate/users/#setting-a-password-from-the-server) there keeps
+the agents connected before that: once back, run the command on it again, which disconnects them.
+If the account has confirmed its address since, have its new holder revoke them instead, under
+**Settings → Keys → Connected agents**.
 
 **Going back to v0.2.32** undoes what [v0.2.33 changed](#v0233). `SARATI_CLIENT_IP_HEADER` is
 ignored there, whatever it holds, so one container behind a platform's edge counts every visitor as
@@ -317,6 +327,68 @@ and so can anything that reaches the machine when the service runs outside Docke
 describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
+
+### v0.2.36
+
+There is no migration and no new setting, and v0.2.35's data works as it is. Steps, runs and workflows
+now have limits on time, memory and size. Ordinary workflows stay far below them, and
+[Limits](/run/runs/#limits) lists them all.
+
+#### What to look at
+
+- **Markdown to HTML refuses large documents with many small tables**, from about 75 KB when it is only
+  tables of one row. Split the document, or make fewer, larger tables.
+- **A pattern or query that is too slow fails after 5 seconds.** Make it simpler, or give it less text.
+- **A run whose results come to more than 64 MB in all is refused**, for example a loop over 1,000
+  rows that keeps 100 KB of each. Keep only the fields you need, or split the work over several runs.
+- **A step fails when what it reads is too large.** Ask for less. A webhook, form or chat call that sends
+  too much is answered `400`.
+- **A Switch with many cases can end a run over very many rows**, for example 50 cases over 80,000 rows
+  when none of them holds. Put the most frequent case first, or split the rows over several runs.
+- **Many heavy steps at once wait for their turn.** One that waits longer than a minute, or two for a PDF
+  or Excel step, fails; try it again later.
+- **A workflow has at most 1,000 steps, 5,000 connections and 200 cases in a Switch.** One saved above
+  that still opens, runs and publishes, but has to be within them [when you save it
+  again](/operate/configuration/#workflow-size).
+- **A workflow no longer starts when many steps share a long or large error path**, for example 150 steps
+  sharing two Code steps of 20 KB. The most is 10,000 steps or 4 MB, the path counted for each step. Put
+  the path into a workflow of its own and call it with the values it needs.
+- **A run in progress goes on after the upgrade**, and fails at the step where it is over a limit.
+- **A loop round in which every step was skipped is now empty.** A condition on a whole round may answer
+  differently, such as a while loop that goes on while `{{loopPrev}}` is empty. That goes for a run that
+  waits during the upgrade too.
+
+#### Also changed
+
+- **Opening a branch again always shows the branch's own newest version**, and **Compare** uses it too.
+  Before, both could show the version it started from; nothing saved was lost.
+- **Next Day of Week refuses a day that isn't a whole number**, such as `Monday`. `7` is still Sunday.
+- **Run JSONata Query names the mistake in a wrong query**, and button text is easier to read.
+
+### v0.2.35
+
+**Five containers: re-run the installer.** `docker/Caddyfile` changed, and only the installer
+refreshes it, so `docker compose pull` alone is not enough this time. Behind the old file an agent
+can't find where to sign in, while one with an API key connects as before. One container gets the
+change with the new image.
+
+#### An agent can sign in, with no key to copy
+
+An agent that supports MCP authorization now needs only your instance's address. It opens a Sarati
+page in your browser, where you choose what it may do and approve it:
+[Sign in from the agent](/agents/mcp/#sign-in-from-the-agent).
+
+- **It turns on by itself** where [`PUBLIC_BASE_URL`](/operate/configuration/), which follows
+  `SARATI_URL` unless you set it, is `https`, or plain `http` on the machine itself, as on a default
+  install. Anywhere else the service logs `Agent sign-in is off:` and why as it starts, and agents
+  connect with a key.
+- **The upgrade connects no agent.** Each person approves their own, signed in, and it acts as them
+  at `/mcp` alone, in their personal workspace.
+- **API keys work as before,** and **Connect an agent** can still make one.
+- **An agent left unused for 30 days is disconnected** and has to be approved again. End one sooner
+  under **Settings → Keys → Connected agents**.
+- **The first start adds four tables,** `agent_oauth_clients`, `agent_oauth_requests`,
+  `agent_grants` and `agent_tokens`, and changes none you already have.
 
 ### v0.2.33
 

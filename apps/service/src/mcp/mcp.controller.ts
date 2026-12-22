@@ -9,22 +9,26 @@ import { principalOf } from '../auth/principal';
 import { Scope } from '../auth/scope.decorator';
 import type { EnvConfig } from '../config/env.config';
 import { ProtectedResource } from '../mcp-auth/protected-resource';
+import { MCP_PREFIX } from '../mcp-auth/urls';
+import { dataRefusal } from '../runtime/stored-data';
 import { MCP_DOOR_SCOPES } from './door-scopes';
 import { sendWebResponse, toWebRequest } from './http/express-bridge';
-import { McpHandlerService } from './mcp-handler.service';
+import { McpHandlerService, refusedCallResponse } from './mcp-handler.service';
 
 /** Streamable HTTP transport for the Platform MCP surface. */
-@Controller('mcp')
+@Controller(MCP_PREFIX)
 @ProtectedResource()
 @UseGuards(AuthGuard)
 export class McpController {
   private readonly allowedOrigins: string[];
+  private readonly maxBodyBytes: number;
 
   constructor(
     private readonly mcp: McpHandlerService,
     config: ConfigService<{ env: EnvConfig }, true>,
   ) {
     const env = config.get('env', { infer: true });
+    this.maxBodyBytes = env.maxRequestBodyBytes;
     this.allowedOrigins = [
       ...localhostAllowedOrigins(),
       ...env.corsOriginList.map((origin) => new URL(origin).hostname),
@@ -47,6 +51,10 @@ export class McpController {
     const principal = principalOf(req);
     if (!principal) throw new ForbiddenException({ detail: 'Authentication required.' });
 
-    await sendWebResponse(res, await this.mcp.serve(request, principal, req.body));
+    const refusal = dataRefusal(req.body, this.maxBodyBytes, 400);
+    await sendWebResponse(
+      res,
+      refusal ? refusedCallResponse(req.body, refusal) : await this.mcp.serve(request, principal, req.body),
+    );
   }
 }

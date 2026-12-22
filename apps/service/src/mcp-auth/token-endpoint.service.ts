@@ -3,8 +3,8 @@ import { ConfigService } from '@nestjs/config';
 
 import type { EnvConfig } from '../config/env.config';
 import { AgentGrantsService, type TokenAnswer } from './agent-grants.service';
-import { ClientRefused, type OAuthClient } from './client-metadata-document';
-import { OAuthClients } from './oauth-clients.service';
+import { ClientRefused } from './client-metadata-document';
+import { OAuthClients, type TokenClient } from './oauth-clients.service';
 import { OAuthError } from './oauth-error';
 import { sameDigest, secretHash } from './secrets';
 import { agentSignIn, canonicalResource, type AgentSignInUrls } from './urls';
@@ -100,7 +100,7 @@ export class TokenEndpoint {
     return urls.resource;
   }
 
-  private async authenticate(authorization: string | undefined, form: Form): Promise<OAuthClient> {
+  private async authenticate(authorization: string | undefined, form: Form): Promise<TokenClient> {
     const basic = basicCredentials(authorization);
     if (basic && form.client_secret !== undefined) {
       throw new OAuthError('invalid_request', 'Use one client authentication method, not two.');
@@ -109,9 +109,9 @@ export class TokenEndpoint {
       throw clientRefused('The client_id differs from the authenticated client.');
     }
     const clientId = basic?.id ?? form.client_id;
-    let client: OAuthClient;
+    let client: TokenClient;
     try {
-      client = await this.clients.resolve(clientId);
+      client = await this.clients.resolveForToken(clientId);
     } catch (err) {
       if (!(err instanceof ClientRefused)) throw err;
       this.logger.warn(`Agent sign-in refused a client at the token endpoint: ${err.message}`);

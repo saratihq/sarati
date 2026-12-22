@@ -14,6 +14,7 @@ import {
 } from '../connections/run-as-account';
 import { isComposioDirectApp } from '../connections/managed-app-rails';
 import { accountRefFields, accountRefText, fillAccountRefs, isAccountRefField } from '../runtime/account-ref';
+import { StepInputBudget } from '../runtime/step-input-budget';
 import { accountProbeFor, type AccountTarget, identityFrom } from './account-probes';
 import {
   composioTriggerSpec,
@@ -118,7 +119,11 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
           limit?.details,
         );
       }));
-    const props = fillAccountRefs(input.props, (field) => accountValue(account, field, stored.provider));
+    const props = fillAccountRefs(
+      input.props,
+      (field) => accountValue(account, field, stored.provider),
+      new StepInputBudget(input.stepOutputMaxBytes),
+    );
     return { ...input, props: props as Record<string, unknown> };
   }
 

@@ -1,5 +1,6 @@
 import type { RunLimits } from '../entitlements/run-limits';
 import type { RunMeter } from './run-meter';
+import type { CalledRunsData } from './stored-data';
 
 /**
  * The seam that runs one workflow inside another — shared by BOTH callers: an AI agent
@@ -53,4 +54,6 @@ export interface SubWorkflowContext {
   limits: RunLimits | null;
   /** The run tree's one budget, which the child's steps are charged to as well; null when it has no limits. */
   meter: RunMeter | null;
+  /** What the run tree's called runs hold together, which the child adds to while it runs. */
+  calledRunsData: CalledRunsData;
 }

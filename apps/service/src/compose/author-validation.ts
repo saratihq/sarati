@@ -8,6 +8,8 @@ import { edgePortType, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
+import type { DagPlan } from '../runtime/dag-plan';
+import { planRefusal } from '../runtime/plan-size';
 import { NATIVE_TRIGGER_TYPES, type UnreadListing } from '../triggers/trigger-catalog.service';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
@@ -316,17 +318,17 @@ function checkCompiles(
   nodes: DocNode[],
   workflowId: string | undefined,
   errors: ValidationError[],
-): void {
+): DagPlan | null {
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
     errors.push({
       code: 'invalid_workflow_structure',
       message:
         'A workflow document needs a "nodes" array and an "edges" array — an empty "edges" when nothing is connected.',
     });
-    return;
+    return null;
   }
   try {
-    compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
+    return compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
   } catch (err) {
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
@@ -337,6 +339,7 @@ function checkCompiles(
       ...(nodeId === undefined ? {} : { node_id: nodeId }),
       ...(node ? { node_name: node.name, node_type: node.node_type } : {}),
     });
+    return null;
   }
 }
 
@@ -379,12 +382,85 @@ export function refWarningsOf(ir: Record<string, unknown>, facts: CatalogFacts):
   return [...lintDataRefs(ir, signsInToNothing), ...accountless];
 }
 
+/** The most steps, the trigger included, and connections a saved workflow may hold, and cases one Switch may. */
+export const MAX_WORKFLOW_STEPS = 1_000;
+export const MAX_WORKFLOW_CONNECTIONS = 5_000;
+export const MAX_SWITCH_CASES = 200;
+
+/** Why a document is too large to save, by counting alone; null when it is not. */
+export function sizeProblem(ir: { nodes?: unknown; edges?: unknown }): ValidationError | null {
+  const steps = countOf(ir.nodes);
+  if (steps > MAX_WORKFLOW_STEPS) return tooMany('steps', steps, MAX_WORKFLOW_STEPS);
+  const connections = countOf(ir.edges);
+  if (connections > MAX_WORKFLOW_CONNECTIONS) {
+    return tooMany('connections', connections, MAX_WORKFLOW_CONNECTIONS);
+  }
+  for (const node of nodesOf(ir)) {
+    if (node.node_type !== 'orchestr:switch') continue;
+    const cases = countOf(node.parameters.cases);
+    if (cases <= MAX_SWITCH_CASES) continue;
+    return {
+      code: 'too_many_cases',
+      message: `The Switch "${node.name}" has ${counted(cases)} cases, and the most is ${counted(MAX_SWITCH_CASES)}. Put the rest into a second Switch on its default output.`,
+      node_id: node.id,
+      node_name: node.name,
+      node_type: node.node_type,
+    };
+  }
+  return null;
+}
+
+function countOf(list: unknown): number {
+  return Array.isArray(list) ? list.length : 0;
+}
+
+const counted = (count: number): string => count.toLocaleString('en-US');
+
+function tooMany(what: 'steps' | 'connections', count: number, most: number): ValidationError {
+  return {
+    code: `too_many_${what}`,
+    message: `This workflow has ${counted(count)} ${what}, and the most is ${counted(most)}. Move part of it into a workflow of its own and call that.`,
+  };
+}
+
+/** {@link sizeProblem} as the refusal of a save, for a path that reads the document before {@link assertAuthoredIrValid} does. */
+export function assertSavableSize(ir: Record<string, unknown>): void {
+  const problem = sizeProblem(ir);
+  if (problem) throw refusalOf([problem]);
+}
+
+/** Whether a document may be SAVED: {@link validateAuthoredIr}, the maximum size, and a plan a run can store. A saved version over the maximum size still opens, runs and goes live. */
+export function validateForSave(
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId?: string,
+): ValidationReport {
+  const tooLarge = sizeProblem(ir);
+  // Nothing past the count reads the document.
+  if (tooLarge) {
+    return { valid: false, errors: [tooLarge], warnings: [], ref_warnings: [], unconfigured_connections: [] };
+  }
+  const { report, plan } = gate(ir, facts, workflowId);
+  const refusal = plan && planRefusal(plan);
+  if (!refusal) return report;
+  const error = { code: String(refusal.details?.code), message: refusal.message };
+  return { ...report, valid: false, errors: [...report.errors, error] };
+}
+
 /** The ONE author-time gate, run by every path that persists a document (`assertAuthoredIrValid`'s callers; a rollback re-heads a stored version unchecked, row 15), by the run doors given one (from-ir, async, `orchestr_test_workflow`) and by `orchestr_validate`; `apply_ops`, editing a draft, runs only its per-op subset through the predicates exported here; what it accepts the compiler must compile whole; without `workflowId` the self-call guard can't fire. */
 export function validateAuthoredIr(
   ir: Record<string, unknown>,
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
+  return gate(ir, facts, workflowId).report;
+}
+
+function gate(
+  ir: Record<string, unknown>,
+  facts: AuthoringFacts,
+  workflowId: string | undefined,
+): { report: ValidationReport; plan: DagPlan | null } {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const nodes = nodesOf(ir);
@@ -392,15 +468,16 @@ export function validateAuthoredIr(
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  checkCompiles(ir, nodes, workflowId, errors);
+  const plan = checkCompiles(ir, nodes, workflowId, errors);
 
-  return {
+  const report = {
     valid: errors.length === 0,
     errors,
     warnings,
     ref_warnings: refWarningsOf(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
+  return { report, plan };
 }
 
 /** The commit path's face: the first error becomes a 422 carrying its machine code. */
@@ -409,15 +486,17 @@ export function assertAuthoredIrValid(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
-  const report = validateAuthoredIr(ir, facts, workflowId);
-  const first = report.errors[0];
-  if (first) {
-    throw new DomainError(first.message, 422, {
-      code: first.code,
-      ...(first.node_id ? { node_id: first.node_id } : {}),
-      ...(first.node_type ? { node_type: first.node_type } : {}),
-      errors: report.errors,
-    });
-  }
+  const report = validateForSave(ir, facts, workflowId);
+  if (!report.valid) throw refusalOf(report.errors);
   return report;
+}
+
+function refusalOf(errors: ValidationError[]): DomainError {
+  const first = errors[0]!;
+  return new DomainError(first.message, 422, {
+    code: first.code,
+    ...(first.node_id ? { node_id: first.node_id } : {}),
+    ...(first.node_type ? { node_type: first.node_type } : {}),
+    errors,
+  });
 }

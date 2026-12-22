@@ -25,7 +25,8 @@ export interface ComposerMergeResult {
   conflicts: ComposerConflict[];
 }
 
-const POSITION_PATH = 'position';
+/** The diff path of a step's place on the canvas, which changes nothing it does. */
+export const POSITION_PATH = 'position';
 
 export function composerMerge(base: WorkflowIR, ours: WorkflowIR, theirs: WorkflowIR): ComposerMergeResult {
   // source = the agent's lineage, target = the user's. Resolution choice

@@ -416,6 +416,18 @@ describe("ProviderCallback: the service refused", () => {
     expect(screen.getByRole("button", { name: "Back to sign in" })).toBeInTheDocument();
   });
 
+  it("says neither that passwords are on nor off when the service doesn't say which", async () => {
+    getLocalAuthStatus.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    completeSignIn.mockRejectedValue(new api.ApiError("x", 409, "oidc_account_exists"));
+    arrive("?code=c-1&state=st-1", signIn());
+    render(<ProviderCallback provider="oidc" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "An account with this email exists. Sign in to it another way, then connect single sign-on in Settings → Security, or ask an operator to connect it.",
+    );
+    expect(screen.getByRole("button", { name: "Back to sign in" })).toBeInTheDocument();
+  });
+
   it.each(["oidc_identity_in_use", "oidc_already_linked", "oidc_token_rejected", "oidc_reauthentication_required"])(
     "sends a failed connect (%s) back to Settings",
     async (code) => {
@@ -512,6 +524,18 @@ describe("ProviderCallback: Google and GitHub", () => {
       await userEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
       expect(router.replace).toHaveBeenCalledWith("/login");
     });
+  });
+
+  it("asks an owner for help, naming no way in, when the service doesn't say which it offers", async () => {
+    CALLBACK = "/auth/github/callback";
+    getLocalAuthStatus.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    completeSignIn.mockRejectedValue(new api.ApiError("exists", 409, "oidc_account_exists", { code: "oidc_account_exists", ways_in: [] }));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
+    render(<ProviderCallback provider="github" />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "An account with this GitHub account's email address exists, with no way to sign in yet. Ask an owner of this Sarati to help you sign in to it, then connect GitHub to sign in with it next time.",
+    );
   });
 
   it("points an account an invite needs a confirmed email for to Confirm, carrying the invite through sign-in, and offers no Confirm without email", async () => {
@@ -789,6 +813,15 @@ describe("ProviderCallback: Google and GitHub", () => {
     render(<ProviderCallback provider="github" />);
     expect(await screen.findByRole("heading", { name: "This instance is invite-only" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Back to sign in" })).toBeInTheDocument();
+  });
+
+  it("doesn't call the instance invite-only when the service doesn't say whether it is", async () => {
+    getLocalAuthStatus.mockRejectedValue(new Error("Can't reach the Sarati server."));
+    completeSignIn.mockRejectedValue(new api.ApiError("x", 403, "signup_closed"));
+    arrive("?code=c-1&state=st-1", atGithub());
+    render(<ProviderCallback provider="github" />);
+    expect(await screen.findByRole("heading", { name: "No account was made" })).toBeInTheDocument();
+    expect(screen.queryByText(/invite-only/)).toBeNull();
   });
 
   it("sends a callback address GitHub doesn't have registered to whoever runs the instance", async () => {

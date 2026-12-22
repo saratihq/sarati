@@ -1,0 +1,209 @@
+import type { INestApplication } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
+import request from 'supertest';
+
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import { listenOnLoopback } from './support/listen';
+import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+
+type Doc = Record<string, unknown>;
+
+interface Step {
+  id: string;
+  subject?: string;
+}
+
+/** A trigger wired to each of `steps` in turn. */
+const chain = (steps: Step[]): Doc => ({
+  version: '1',
+  name: 'Conflicts',
+  description: '',
+  nodes: [
+    { id: 'trigger', name: 'Trigger', node_type: 'orchestr:trigger', parameters: {} },
+    ...steps.map((s) => ({
+      id: s.id,
+      name: s.id,
+      node_type: 'text.concat',
+      parameters: { subject: s.subject ?? 'base' },
+    })),
+  ].map((n, i) => ({ type_version: 1, position: { x: i * 300, y: 0 }, metadata: {}, ...n })),
+  edges: steps.map((s, i) => ({
+    id: `to-${s.id}`,
+    source_node_id: steps[i - 1]?.id ?? 'trigger',
+    source_port: 0,
+    target_node_id: s.id,
+    target_port: 0,
+    port_type: 'main',
+  })),
+  settings: { execution_order: 'v1', extra: {} },
+  metadata: { engine: 'orchestr' },
+});
+
+const DOORS = ['the review', 'Merge into main'] as const;
+
+/** What each pick in the conflict resolver lands, through both merge doors. */
+describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
+  let app: INestApplication;
+
+  const http = (): ReturnType<typeof request> => request(app.getHttpServer());
+
+  beforeAll(async () => {
+    process.env.DATABASE_URL = await createE2eDatabase(ADMIN_URL);
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.MOCK_AUTH = 'true';
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
+    app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
+    configureApp(app);
+    await app.init();
+    await listenOnLoopback(app);
+    await http().get('/api/auth/me').expect(200);
+  }, 30_000);
+
+  afterAll(async () => {
+    await app.close();
+    process.env.DATABASE_URL = ADMIN_URL;
+    process.env.MOCK_AUTH = 'false';
+  });
+
+  /** `base` on main, then `lane` and `main` each saved their own way, with a review of lane open. */
+  async function diverged(base: Step[], lane: Step[], main: Step[]) {
+    const wf = (
+      await http()
+        .post('/api/deploy')
+        .send({ workflow_json: chain(base) })
+        .expect(201)
+    ).body.workflow_id as string;
+    const url = `/api/workflows/${wf}`;
+    const save = (branch: string, steps: Step[]): request.Test =>
+      http()
+        .post(`${url}/commit`)
+        .send({ workflow_json: chain(steps), branch })
+        .expect(201);
+    await http().post(`${url}/branches`).send({ name: 'lane' }).expect(201);
+    await save('lane', lane);
+    await save('main', main);
+    const review = (
+      await http()
+        .post(`${url}/reviews`)
+        .send({ source_branch: 'lane', target_branch: 'main', title: 'Lane' })
+        .expect(201)
+    ).body.id as string;
+
+    return {
+      merge: async (door: (typeof DOORS)[number], resolutions?: Doc[]): Promise<Doc> =>
+        (
+          await (
+            door === 'the review'
+              ? http().post(`${url}/reviews/${review}/merge`).send({ resolutions })
+              : http().post(`${url}/branches/lane/merge`).send({ target_branch: 'main', resolutions })
+          ).expect(201)
+        ).body,
+      reviewStatus: async (): Promise<string> =>
+        (await http().get(`${url}/reviews/${review}`).expect(200)).body.status,
+      /** Main's steps as `id=subject`, and its wires as `from>to`. */
+      main: async (): Promise<{ version: string; steps: string[]; wires: string[] }> => {
+        const { head } = (await http().get(`${url}/branches/main/head`).expect(200)).body;
+        const doc = head as {
+          nodes: Array<{ id: string; parameters: { subject?: string } }>;
+          edges: Array<{ source_node_id: string; target_node_id: string }>;
+        };
+        return {
+          version: head.version_id,
+          steps: doc.nodes
+            .filter((n) => n.id !== 'trigger')
+            .map((n) => `${n.id}=${n.parameters.subject}`)
+            .sort(),
+          wires: doc.edges.map((e) => `${e.source_node_id}>${e.target_node_id}`).sort(),
+        };
+      },
+    };
+  }
+
+  describe.each(DOORS)('from %s', (door) => {
+    it.each([
+      ['source', 'theirs'],
+      ['target', 'ours'],
+    ])(
+      'picking %s on a field both sides changed lands that side, and the rest of the branch',
+      async (choice, kept) => {
+        const m = await diverged(
+          [{ id: 'send' }, { id: 'log' }],
+          [
+            { id: 'send', subject: 'theirs' },
+            { id: 'log', subject: 'lane only' },
+          ],
+          [{ id: 'send', subject: 'ours' }, { id: 'log' }],
+        );
+        const before = await m.main();
+        expect(await m.merge(door)).toMatchObject({
+          status: 'conflicts',
+          conflicts: [{ node_id: 'send', kind: 'field', field_path: 'parameters.subject' }],
+        });
+        expect(await m.main()).toEqual(before);
+        expect(await m.reviewStatus()).toBe('open');
+
+        expect(
+          await m.merge(door, [{ node_id: 'send', field_path: 'parameters.subject', choice }]),
+        ).toMatchObject({ status: 'merged' });
+        expect((await m.main()).steps).toEqual(['log=lane only', `send=${kept}`]);
+        expect(await m.reviewStatus()).toBe('merged');
+      },
+    );
+
+    describe.each([
+      ['source', [], [{ id: 'send', subject: 'edited' }]],
+      ['target', [{ id: 'send', subject: 'edited' }], []],
+    ] as Array<[string, Step[], Step[]]>)(
+      'a step edited on one side and deleted on the %s',
+      (deletedOn, lane, main) => {
+        it.each([
+          ['keep', ['send=edited'], ['trigger>send']],
+          ['delete', [], []],
+        ])('%s lands it whole, wiring included', async (choice, steps, wires) => {
+          const m = await diverged([{ id: 'send' }], lane, main);
+          expect(await m.merge(door)).toMatchObject({
+            status: 'conflicts',
+            conflicts: [{ node_id: 'send', kind: 'edit_delete', field_path: null, deleted_on: deletedOn }],
+          });
+          expect(await m.merge(door, [{ node_id: 'send', field_path: null, choice }])).toMatchObject({
+            status: 'merged',
+          });
+          expect(await m.main()).toMatchObject({ steps, wires });
+          expect(await m.reviewStatus()).toBe('merged');
+        });
+      },
+    );
+
+    it('resolving only some of the conflicts lands nothing, until every one is resolved', async () => {
+      const m = await diverged(
+        [{ id: 'send' }, { id: 'log' }],
+        [{ id: 'send', subject: 'theirs' }],
+        [
+          { id: 'send', subject: 'ours' },
+          { id: 'log', subject: 'edited' },
+        ],
+      );
+      const before = await m.main();
+      const send = { node_id: 'send', field_path: 'parameters.subject', choice: 'target' };
+      const partial = await m.merge(door, [send]);
+      expect(partial.status).toBe('conflicts');
+      expect(partial.conflicts).toEqual([expect.objectContaining({ node_id: 'log', kind: 'edit_delete' })]);
+      expect(await m.main()).toEqual(before);
+      expect(await m.reviewStatus()).toBe('open');
+
+      expect(await m.merge(door, [send, { node_id: 'log', field_path: null, choice: 'keep' }])).toMatchObject(
+        { status: 'merged' },
+      );
+      expect((await m.main()).steps).toEqual(['log=edited', 'send=ours']);
+    });
+  });
+});

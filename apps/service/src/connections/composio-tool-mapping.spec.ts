@@ -175,6 +175,34 @@ describe('translateProps', () => {
       expect(args).toEqual({ pageSize: 42, ratio: 3.5 });
     });
 
+    it.each([
+      ['5', 5],
+      ['5.', 5],
+      ['.5', 0.5],
+      ['-3.25', -3.25],
+      ['+1e3', 1000],
+      ['2.5E-1', 0.25],
+      [' 7 ', 7],
+      ['.', '.'],
+      ['1.2.3', '1.2.3'],
+      ['1e', '1e'],
+      ['e5', 'e5'],
+      ['1,5', '1,5'],
+      ['1e999', '1e999'],
+      ['', ''],
+    ])('reads %j for a number param as %j', (text, value) => {
+      expect(translateProps({ ratio: text }, ['ratio'], { ratio: 'number' }).arguments).toEqual({
+        ratio: value,
+      });
+    });
+
+    it('leaves a long row of digits that ends in a letter untouched', () => {
+      const ratio = `${'1'.repeat(100_000)}x`;
+      const started = Date.now();
+      expect(translateProps({ ratio }, ['ratio'], { ratio: 'number' }).arguments).toEqual({ ratio });
+      expect(Date.now() - started).toBeLessThan(1_000);
+    });
+
     it('turns canonical boolean strings into real booleans', () => {
       const { arguments: args } = translateProps(
         { a: 'true', b: 'false', c: '1', d: 'no' },

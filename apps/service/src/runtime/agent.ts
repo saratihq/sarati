@@ -171,6 +171,10 @@ export interface AgentStep {
   text?: string;
 }
 
+/** What a tool result reads as, to the model and in the agent's steps, when the results before it and this one are more than one step may return. */
+export const TOOL_RESULT_LEFT_OUT =
+  "This call was made, but its result was left out: the tools of this step have returned more data than one step can keep. Don't repeat a call that sends or changes something. To read data, ask for less, for example fewer rows.";
+
 /** The agent node's output: deterministic reply + trace + aggregate usage. */
 export interface AgentResult {
   text: string;

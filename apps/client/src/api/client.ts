@@ -449,9 +449,19 @@ function landSignIn(answer: SignInAnswer): SignInAnswer {
   return isSecondFactorRequired(answer) ? answer : persistGrant(answer);
 }
 
-/** Unauthenticated: what sign-in this instance offers. */
+const SIGNED_OUT: Sender = { token: null, orgId: null };
+
+/** How long the service may take to say what sign-in it offers before it counts as unreachable. */
+export const AUTH_STATUS_DEADLINE_MS = 10_000;
+
+/** Unauthenticated: what sign-in this instance offers; sent signed out, so it never waits on a session's renewal. */
 export async function getLocalAuthStatus(): Promise<LocalAuthStatus> {
-  return request("/auth/local/status", undefined, { redirectOn401: false });
+  const deadline = AbortSignal.timeout(AUTH_STATUS_DEADLINE_MS);
+  try {
+    return await request("/auth/local/status", { signal: deadline }, { as: SIGNED_OUT });
+  } catch (e) {
+    throw deadline.aborted ? new Error(UNREACHABLE) : e;
+  }
 }
 
 /** Unauthenticated: whether this instance's email is paused — its provider's limit is spent, or the provider is down — so no code can be sent until it ends; null while it sends. */
