@@ -3,7 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
-import { triggerTypesOf, validateAuthoredIr } from '../compose/author-validation';
+import { triggerTypesOf, validateForSave } from '../compose/author-validation';
 import { BranchService } from '../workflows/branch.service';
 
 /** `true`/`false` once the merge was actually evaluated; `'unknown'` when a head is missing and it cannot be. */
@@ -31,6 +31,6 @@ export class MergeProbeService {
     if (!heads.result.success || !heads.result.merged) return false;
     const merged = heads.result.merged as unknown as Record<string, unknown>;
     const facts = await this.branches.factsFor(source.workflowId, triggerTypesOf(merged));
-    return validateAuthoredIr(merged, facts.gate, source.workflowId).valid;
+    return validateForSave(merged, facts.gate, source.workflowId).valid;
   }
 }

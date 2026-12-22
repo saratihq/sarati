@@ -157,6 +157,19 @@ function edgeDump(edge: IREdge): Record<string, unknown> {
   };
 }
 
+/** Numbers values so that two get one number exactly when they are `deepEqual`. */
+function contentNumbering(): (value: unknown) => number {
+  const numbers = new Map<string, number>();
+  return (value) => {
+    const text = JSON.stringify(value, (_key, v: unknown) =>
+      isPlainRecord(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v,
+    );
+    const number = numbers.get(text) ?? numbers.size;
+    numbers.set(text, number);
+    return number;
+  };
+}
+
 /** High-precision add+remove pairing — presentation only, never fed to applyDiff/merge. */
 function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; renames: RenamePair[] } {
   const adds = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
@@ -172,6 +185,15 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
     removesByType.set(type, bucket);
   }
 
+  const contentId = contentNumbering();
+  const paramsOf = new Map(
+    [...adds.map((e) => [e, e.new_value] as const), ...removes.map((e) => [e, e.old_value] as const)].map(
+      ([e, node]) => [
+        e,
+        contentId(isPlainRecord(node) && isPlainRecord(node.parameters) ? node.parameters : {}),
+      ],
+    ),
+  );
   const matched: Array<[IRDiffEntry, IRDiffEntry]> = [];
   const usedRemoveIds = new Set<string>();
 
@@ -184,12 +206,11 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
       if (usedRemoveIds.has(rem.target_id)) continue;
       const oldValue = isPlainRecord(rem.old_value) ? rem.old_value : {};
       const oldPos = isPlainRecord(oldValue.position) ? oldValue.position : {};
-      const oldParams = isPlainRecord(oldValue.parameters) ? oldValue.parameters : {};
       const samePosition =
         Math.abs(numOr0(newPos.x) - numOr0(oldPos.x)) < 5 &&
         Math.abs(numOr0(newPos.y) - numOr0(oldPos.y)) < 5;
       // `{} == {}` must NOT count as a rename signal.
-      const sameParams = Object.keys(newParams).length > 0 && deepEqual(oldParams, newParams);
+      const sameParams = Object.keys(newParams).length > 0 && paramsOf.get(add) === paramsOf.get(rem);
       if (samePosition || sameParams) {
         matched.push([add, rem]);
         usedRemoveIds.add(rem.target_id);
@@ -500,6 +521,7 @@ export function computeDiff(
 export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
   const result = cloneIr(base);
   const nodesById = new Map(result.nodes.map((n) => [n.id, n]));
+  const removedEdges = new Set<string>();
 
   for (const e of diff.entries) {
     switch (e.operation) {
@@ -538,8 +560,7 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
         // Remove by the endpoint TUPLE, not the `id` label: a `main` and an `error` edge between
         // the same nodes share an id, so filtering by id would collapse both (constitution #12/#13).
         if (isPlainRecord(e.old_value)) {
-          const removedKey = JSON.stringify(edgeKey(irEdgeFromDump(e.old_value)));
-          result.edges = result.edges.filter((edge) => JSON.stringify(edgeKey(edge)) !== removedKey);
+          removedEdges.add(JSON.stringify(edgeKey(irEdgeFromDump(e.old_value))));
         } else {
           // Legacy entry with no edge dump — fall back to the id label.
           result.edges = result.edges.filter((edge) => edge.id !== e.target_id);
@@ -553,6 +574,10 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
         break;
       }
     }
+  }
+  // In one pass, since a diff never adds a connection it also removes.
+  if (removedEdges.size > 0) {
+    result.edges = result.edges.filter((edge) => !removedEdges.has(JSON.stringify(edgeKey(edge))));
   }
   return result;
 }

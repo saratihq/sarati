@@ -37,6 +37,8 @@ export interface RunActionInput {
   environment?: string | null;
   environmentId?: string | null;
   orgId?: string | null;
+  /** STEP_OUTPUT_MAX_BYTES as the run has it, which bounds what `{{$account…}}` fills in; absent, the default. */
+  stepOutputMaxBytes?: number;
 }
 
 // ─── Trigger lifecycle ───

@@ -359,12 +359,53 @@ after a restart is ended as the service starts again instead, with
 [*The service restarted while this run was going…*](#a-run-reads-the-service-restarted-while-this-run-was-going).
 Either way, who decided still shows on the run, as *Resolved by …*.
 
+## "This data is nested too deeply" or "has too many small pieces to store"
+
+What a run stores may hold lists and objects inside one another at most 200 levels deep, and at most
+some hundreds of thousands of values. A step that returns more fails with this reason, which an error
+output or *Continue* catches. A webhook, form, chat or API call that sends more is answered `400` and
+starts no run. An event a connected app sends, or a poll finds, is recorded as a failed run with this
+reason, and the events after it run. Send or fetch the data in smaller parts, or only the fields you
+need.
+
+A run whose steps add up to more, about 35 MB of small rows, reads *This run holds too many small pieces
+of data*, at the step that went over. Return less from each step, or split the work over several runs.
+
+*This run holds more data than one run can keep (64 MB)* is the same for its size: what started the run,
+every step's result, each round of a loop, and the errors and warnings its steps leave add up. Read a
+large list page by page in several runs, or keep only the fields you need in a loop.
+
+*The called workflows running side by side hold more data together than one run can keep* names the same
+limits for all the workflows one run calls at the same time. Call them one after the other, or return less
+from their steps.
+
+On an instance you run, `MAX_REQUEST_BODY_BYTES` above 4 MB raises the number of values a request may
+hold, and `STEP_OUTPUT_MAX_BYTES` above 4 MB the number a step and a run may. In size a run may keep 16 times
+`STEP_OUTPUT_MAX_BYTES`, and never less than 32 MB. The 200 levels stay.
+
 ## A step reads "Step returned too much data: …"
 
 The step returned more than one step may (`STEP_OUTPUT_MAX_BYTES`, 4 MB unless set), so it failed
 instead of storing it. Make it return less: pick the fields you need, filter, or fetch a page at a
 time. An error output or *Continue* on the step catches it. On an instance you run, raise the variable
 or set it to `0` and restart; a step that already failed this way stays failed when its run resumes.
+
+## A step reads "This step's input is too large: …"
+
+With its references filled in, the step's input came to more than four times what one step may return
+(16 MB unless `STEP_OUTPUT_MAX_BYTES` is set), so the step failed before it ran. Reference only the fields
+you need, or split the step. An error output or *Continue* catches it. An If, a switch or a loop has
+neither, so there the run ends, and the message starts with the step it was in.
+
+## A run ends with "The conditions of this run compare too much data in all, loop rounds included: …"
+
+All the Ifs, switches and while loops of one run may compare 100 million characters together, and every
+loop round counts again. So an If can pass in the first rounds of a loop and end the run in a later one;
+the message starts with its name. Compare a smaller field, such as an id instead of a whole record, or
+loop over fewer items. Text that is only compared, or searched for 200 characters or fewer, counts a
+tenth. A condition counts as at least 25 characters, so a switch with many cases can get there with
+short values too, over very many rows: put the case that holds most often first. With
+`STEP_OUTPUT_MAX_BYTES=0` nothing is counted.
 
 ## Disk still full after old runs were deleted
 

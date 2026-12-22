@@ -288,6 +288,89 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
     expect(fixture.count('/keyed')).toBe(1);
   }, 60_000);
 
+  describe('tests of one step', () => {
+    const TESTS_FULL = `This workspace has ${MAX_RUNNING} step tests running, the most it may have at once. Wait for one to finish.`;
+    const testStep = (node: unknown, org?: string) => {
+      const req = http().post('/api/runs/test-step');
+      return (org ? req.set('X-Org-Id', org) : req).send({ node }).then((res) => res);
+    };
+    /** A step test held at its call until `/<id>` is released; resolves once it is in that call. */
+    const heldTest = async (id: string, org?: string): Promise<{ outcome: Promise<request.Response> }> => {
+      fixture.hold(`/${id}`);
+      const outcome = testStep(callStep(fixture.base, id), org);
+      pending.push(outcome);
+      await fixture.untilHit(`/${id}`);
+      return { outcome };
+    };
+    const expectTestRefused = (res: request.Response) => {
+      expect(res.status).toBe(429);
+      expect(res.headers['retry-after']).toBe('30');
+      expect(res.body).toEqual({
+        code: 'workspace_test_limit',
+        max: MAX_RUNNING,
+        retry_after_s: 30,
+        detail: TESTS_FULL,
+      });
+    };
+
+    it('past the workspace’s running-run limit a step test and an agent test are refused 429, call nothing, and hold up no other workspace and no run; one that ends frees its place', async () => {
+      const first = await heldTest('s1');
+      await heldTest('s2');
+
+      expectTestRefused(await testStep(callStep(fixture.base, 's3')));
+      expect(fixture.count('/s3')).toBe(0);
+      const agent = irNode('agent', 'orchestr:agent', {
+        model: { provider: 'claude', model: 'claude-opus-4-8' },
+        input: 'hi',
+      });
+      expectTestRefused(
+        await http()
+          .post('/api/runs/test-agent')
+          .send({ workflow_ir: ir([agent], []), node_id: 'agent' }),
+      );
+      await heldTest('selsewhere', otherOrg);
+      await held('beside-tests');
+
+      fixture.release('/s1');
+      expect((await first.outcome).status).toBe(201);
+      expect((await testStep(callStep(fixture.base, 's4'))).status).toBe(201);
+    }, 60_000);
+
+    it('tests that fail each free their place', async () => {
+      const failing = irNode('fails', 'orchestr:code', { code: 'throw new Error("no");' });
+      for (let i = 0; i <= MAX_RUNNING; i++) {
+        const res = await testStep(failing);
+        expect({ status: res.status, detail: res.body.detail }).toEqual({
+          status: 400,
+          detail: 'Code node threw: no',
+        });
+      }
+    }, 60_000);
+
+    it('a test whose caller has gone away goes on, and keeps its place until it ends', async () => {
+      await heldTest('g1');
+      fixture.hold('/g2');
+      const gone = new AbortController();
+      const left = fetch(`${await limits.app.getUrl()}/api/runs/test-step`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ node: callStep(fixture.base, 'g2') }),
+        signal: gone.signal,
+      });
+      await fixture.untilHit('/g2');
+      gone.abort();
+      await expect(left).rejects.toThrow(/abort/i);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+
+      expectTestRefused(await testStep(callStep(fixture.base, 'g3')));
+      fixture.release('/g2');
+      await until(
+        async () => (await testStep(callStep(fixture.base, 'g4'))).status === 201,
+        'the place of the test its caller left',
+      );
+    }, 60_000);
+  });
+
   it('a native environment webhook over its workspace’s running-run limit is answered 429 with Retry-After and starts nothing; its resend once a slot frees runs once', async () => {
     const hook = await http()
       .post('/api/deploy')
