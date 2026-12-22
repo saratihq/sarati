@@ -16,6 +16,8 @@ import {
   type RunLimits,
   type WorkspaceRunLimits,
 } from '../entitlements/run-limits';
+import { MAX_PLAN_BYTES } from './plan-size';
+import { jsonBytesExceed } from './stored-data';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
@@ -349,7 +351,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           runId,
           userId,
           planIdOf(plan),
-          cappedJson(plan),
+          planJson(plan),
           meta?.workflowId ?? null,
           meta?.source ?? null,
           meta?.environment ?? null,
@@ -767,7 +769,7 @@ export async function rearmUnstarted(
     [
       scopedRunId,
       planIdOf(plan),
-      cappedJson(plan),
+      planJson(plan),
       meta.source ?? null,
       meta.environment ?? null,
       meta.workflowVersionId ?? null,
@@ -896,6 +898,11 @@ export function headWhenLarge(value: unknown): unknown {
 /** JSON for storage, size-capped — an oversized payload keeps a head, never a failed write. */
 function cappedJson(value: unknown): string {
   return JSON.stringify(cappedValue(value)) ?? 'null';
+}
+
+// A plan no run may start on isn't kept.
+function planJson(plan: unknown): string {
+  return cappedJson(jsonBytesExceed(plan, MAX_PLAN_BYTES) ? { truncated: true } : plan);
 }
 
 /** The run's outputs map, capped PER STEP — one oversized value must never take the whole map down. */

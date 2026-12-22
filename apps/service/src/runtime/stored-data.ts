@@ -19,7 +19,10 @@ export const RUN_DATA_TOO_LARGE = 'run_data_too_large';
 /** The code a step of a called run fails with when the runs its tree has called hold too much together. */
 export const CALLED_RUNS_DATA_TOO_LARGE = 'called_runs_data_too_large';
 
-const DATA_REFUSALS: ReadonlySet<unknown> = new Set([DATA_TOO_DEEP, DATA_TOO_MANY_PIECES]);
+/** The code a compiled plan too large to store is refused with. */
+export const PLAN_TOO_LARGE = 'plan_too_large';
+
+const DATA_REFUSALS: ReadonlySet<unknown> = new Set([DATA_TOO_DEEP, DATA_TOO_MANY_PIECES, PLAN_TOO_LARGE]);
 
 const LEAST_COST_MAXIMUM = 8_000_000;
 const LEAST_RUN_BYTES_MAXIMUM = 32 * 1024 * 1024;

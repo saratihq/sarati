@@ -67,6 +67,8 @@ const config = (env: Partial<EnvConfig>): ConfigService<{ env: EnvConfig }, true
 const jobs = { stop: () => Promise.resolve() } as unknown as JobsLifecycle;
 const code = { stop: () => Promise.resolve() } as unknown as CodeRunner;
 
+const PLAN = { id: 'plan', nodes: [] };
+
 // Every method the runtime offers, so one added later is held to the launch as well.
 const METHODS = Object.getOwnPropertyNames(DbosRuntime.prototype).filter(
   (name) => !['constructor', 'launched', 'notLaunched', 'outsideWorkflowOnceLaunched'].includes(name),
@@ -75,7 +77,13 @@ const METHODS = Object.getOwnPropertyNames(DbosRuntime.prototype).filter(
 function callEach(runtime: DbosRuntime): Array<{ method: string; call: Promise<unknown> }> {
   return METHODS.map((method) => {
     const fn = (runtime as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>)[method]!;
-    const call = fn.call(runtime, 'run', { runId: 'run', externalUserId: 'u' }, {}, 'key');
+    const call = fn.call(
+      runtime,
+      method === 'startDurably' ? PLAN : 'run',
+      { runId: 'run', externalUserId: 'u' },
+      {},
+      'key',
+    );
     call.catch(() => undefined);
     return { method, call };
   });
@@ -165,7 +173,6 @@ describe('DbosRuntime, held to the launch', () => {
 });
 
 describe('DbosRuntime, for data it would store', () => {
-  const PLAN = { id: 'plan', nodes: [] };
   const runtimeWith = (maxRequestBodyBytes: number): DbosRuntime => {
     const runtime = new DbosRuntime(
       {} as DagInterpreter,
@@ -182,7 +189,7 @@ describe('DbosRuntime, for data it would store', () => {
 
   beforeEach(() => jest.clearAllMocks());
 
-  it('refuses a start whose trigger, pins or plan is nested too deeply or has too many pieces, before DBOS sees it', async () => {
+  it('refuses a start whose trigger, pins or plan is nested too deeply or has too many pieces, and a plan too large to run, before DBOS sees it', async () => {
     const runtime = runtimeWith(2_097_152);
     const start = (data: Record<string, unknown>, plan: unknown = PLAN) =>
       runtime.startDurably(plan as never, { externalUserId: 'u', runId: 'run', ...data });
@@ -197,6 +204,11 @@ describe('DbosRuntime, for data it would store', () => {
     await expect(start({}, { ...PLAN, nodes: [{ props: deep }] })).rejects.toMatchObject(
       refusal('data_too_deep'),
     );
+    const large = {
+      ...PLAN,
+      nodes: Array.from({ length: 10_001 }, (_, i) => ({ id: `s${i}`, kind: 'delay' })),
+    };
+    await expect(start({}, large)).rejects.toMatchObject(refusal('plan_too_large'));
     expect(dbosCalled()).toBe(0);
 
     await start({ initialScope: { trigger: { a: 1 } }, pins: { step: [1] } });

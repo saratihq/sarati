@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 
 import type { ApiScope } from '../../auth/scopes';
-import { validateAuthoredIr } from '../../compose/author-validation';
+import { validateForSave } from '../../compose/author-validation';
 import { ComposeCatalogService } from '../../compose/compose-catalog.service';
 import { WorkflowAccessService } from '../../workflows/workflow-access.service';
 import { judgedIn } from '../judged-in';
@@ -72,7 +72,7 @@ export class ValidateTool implements McpTool {
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const { workflow_ir: ir, workflow_id: workflowId } = Input.parse(input);
     const facts = await this.catalog.authoringFacts(ir, await judgedIn(this.access, ctx, workflowId));
-    const report = validateAuthoredIr(ir, facts, workflowId);
+    const report = validateForSave(ir, facts, workflowId);
     return {
       valid: report.valid,
       errors: report.errors,

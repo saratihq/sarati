@@ -10,6 +10,7 @@ import type { DagPlan } from '../runtime/dag-plan';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
+import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
 import { RecoveryGuard } from './recovery-guard';
@@ -222,7 +223,7 @@ export class DbosRuntime {
       const refusal = triggerRefusal(data, this.maxBytes);
       if (refusal) throw refusal;
     }
-    const refusal = dataRefusal(opts.pins, this.maxBytes, 400) ?? dataRefusal(plan, this.maxBytes, 400);
+    const refusal = dataRefusal(opts.pins, this.maxBytes, 400) ?? planRefusal(plan);
     if (refusal) throw refusal;
     await this.outsideWorkflowOnceLaunched();
     try {

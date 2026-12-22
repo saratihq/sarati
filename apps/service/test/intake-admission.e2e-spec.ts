@@ -938,6 +938,62 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await runsOf(pollWf)).toHaveLength(before.length + 4);
   });
 
+  it('a poll of a workflow saved before it was too large to run leaves each item a failed run with the reason, and never yields it again', async () => {
+    const activation = await activationOf(pollWf);
+    const before = (await runsOf(pollWf)).map((r) => r.id);
+    const [version] = (
+      await db.query<{ id: string; doc: ReturnType<typeof workflowDoc> }>(
+        `SELECT id, workflow_ir AS doc FROM workflow_versions
+          WHERE workflow_id = $1 ORDER BY version_number DESC LIMIT 1`,
+        [pollWf],
+      )
+    ).rows;
+    const save = (doc: object) =>
+      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [
+        version!.id,
+        JSON.stringify(doc),
+      ]);
+    const { nodes, edges } = version!.doc;
+    const from = Array.from({ length: 500 }, (_, i) => `a${i}`);
+    const to = Array.from({ length: 499 }, (_, i) => `b${i}`);
+    const edge = (source: string, target: string, port_type = 'main') => ({
+      ...edges[0]!,
+      id: `${source}-${target}`,
+      source_node_id: source,
+      target_node_id: target,
+      port_type,
+    });
+    await save({
+      ...version!.doc,
+      nodes: [nodes[0]!, ...[...from, ...to].map((id) => ({ ...nodes[1]!, id, name: id }))],
+      edges: [
+        ...from.map((id) => edge('trigger', id)),
+        ...from.map((id) => edge(id, 'b0', 'error')),
+        ...to.slice(1).map((id, i) => edge(to[i]!, id)),
+      ],
+    });
+    try {
+      feeds.set('/after', [{ id: 'large-1' }, { id: 'large-2' }]);
+      await app.get(TriggersService).runActivationPollCycle();
+      const runs = (await runsOf(pollWf)).filter((r) => !before.includes(r.id));
+      expect(runs).toHaveLength(2);
+      for (const { id } of runs) {
+        expect(await runRow(id)).toMatchObject({
+          status: 'error',
+          error: expect.stringMatching(
+            /^Workflow can't run: it could not be started: This workflow is too large to run: .* more than 10,000 steps\./,
+          ),
+        });
+        expect(await workflowStatus(id)).toBeNull();
+      }
+      expect(await lastErrorOf(activation)).toBeNull();
+      await app.get(TriggersService).runActivationPollCycle();
+      expect(await runsOf(pollWf)).toHaveLength(before.length + 2);
+    } finally {
+      await save(version!.doc);
+    }
+  });
+
   it('a registered SDK webhook set up again by a change of its account runs a delivery whose key a run of its earlier setup was named by', async () => {
     const activation = await activationOf(stripeWf);
     const epoch = await epochOf(activation);

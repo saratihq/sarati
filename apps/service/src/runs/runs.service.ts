@@ -8,8 +8,9 @@ import { LessThan, type DataSource, type EntityManager } from 'typeorm';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown, untilStopping } from '../common/shutdown-deadline';
-import { nodeIdProblem, validateAuthoredIr } from '../compose/author-validation';
+import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
+import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
 import { isIdShape } from '../database/ids';
 import {
@@ -27,12 +28,14 @@ import {
 import {
   isRunLimitReached,
   activeTimeLimitReached,
+  maxRunningTests,
   recordedRunLimit,
   type DecidedRunLimits,
   type RunLimits,
 } from '../entitlements/run-limits';
 import { isDurableCancellation, isUnknownDurableRun } from '../dbos/dbos-durable-step';
 import { DbosRuntime, type DurableRun } from '../dbos/dbos-runtime';
+import { computeDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
@@ -64,9 +67,11 @@ import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runt
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import type { CalledRunsData } from '../runtime/stored-data';
+import { planRefusal } from '../runtime/plan-size';
 import { reachesRun, runReachSql, type RunAccess } from './run-access';
 import { SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
+import { RunningTests } from './running-tests';
 import {
   claimKey,
   claimLeads,
@@ -384,6 +389,7 @@ export class RunsService implements OnApplicationShutdown {
   private readonly inProcess = new Map<string, InProcessRun>();
   /** Admissions under way: shutdown waits for each before DBOS stops. */
   private readonly admitting = new Set<Promise<unknown>>();
+  private readonly tests = new RunningTests();
   private stopping = false;
 
   constructor(
@@ -568,7 +574,7 @@ export class RunsService implements OnApplicationShutdown {
     try {
       await em.transaction(async (tx) => {
         await lockRunRow(tx, scoped);
-        if (await this.dbos.holdsWorkflow(scoped)) return;
+        if (this.dbosEnabled && (await this.dbos.holdsWorkflow(scoped))) return;
         await refuseUnstarted(tx, scoped, `it could not be started: ${errorMessage(cause)}`);
       });
     } catch (err) {
@@ -668,6 +674,12 @@ export class RunsService implements OnApplicationShutdown {
     durable: PassThroughDurableStep,
     limits: RunLimits | undefined,
   ): Promise<RunResult> {
+    const refusal = planRefusal(plan);
+    if (refusal) {
+      const em = this.dataSource?.manager;
+      if (em) await this.refuseIfNeverStarted(em, scoped, refusal);
+      throw refusal;
+    }
     this.waiters.set(scoped, durable);
     try {
       return await this.interpreter.run(plan, {
@@ -892,15 +904,52 @@ export class RunsService implements OnApplicationShutdown {
     if (!this.catalog) throw new Error('no catalog to check the document against');
     let problem: string | null | undefined;
     if ('ir' in source) {
+      await this.assertRunnableSize(source.ir, opts);
       const ir = source.ir as unknown as Record<string, unknown>;
       const at = opts.workflowId
         ? { workflowId: opts.workflowId }
         : { userId: opts.externalUserId, orgId: opts.activeOrgId ?? opts.orgId ?? null };
       problem = validateAuthoredIr(ir, await this.catalog.authoringFacts(ir, at)).errors[0]?.message;
     } else {
-      problem = runPlanIds(source.plan.nodes).map(nodeIdProblem).find(Boolean);
+      const ids = runPlanIds(source.plan.nodes);
+      problem = sizeProblem({ nodes: ids })?.message ?? ids.map(nodeIdProblem).find(Boolean);
     }
     if (problem) throw new Error(problem);
+  }
+
+  /** The maximum size of a save, for a document a caller sends to run: over it, only what one of the workflow's branches already holds runs. */
+  private async assertRunnableSize(
+    ir: WorkflowIR,
+    at: { workflowId?: string | null; activeOrgId?: string | null; orgId?: string | null },
+  ): Promise<void> {
+    const tooLarge = sizeProblem(ir);
+    if (!tooLarge) return;
+    const saved = at.workflowId
+      ? await this.headsOfSize(ir, at.workflowId, at.activeOrgId ?? at.orgId ?? null)
+      : [];
+    const same = (head: WorkflowIR): boolean =>
+      computeDiff(head, ir).entries.every((entry) => entry.path === POSITION_PATH);
+    if (!saved.some(same)) throw new Error(tooLarge.message);
+  }
+
+  private async headsOfSize(ir: WorkflowIR, workflowId: string, orgId: string | null): Promise<WorkflowIR[]> {
+    const em = this.dataSource?.manager;
+    if (!em || !isIdShape(workflowId) || !Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) return [];
+    const rows = await rawQuery<{ doc: WorkflowIR }>(
+      em,
+      `SELECT v.doc FROM (
+         SELECT DISTINCT ON (v.id) COALESCE(v.workflow_ir, v.workflow_json) AS doc
+           FROM workflows w
+           JOIN workflow_branches b ON b.workflow_id = w.id
+           JOIN workflow_versions v ON v.id = b.head_version_id
+          WHERE w.id = $1 AND w.org_id IS NOT DISTINCT FROM $2::uuid
+       ) v
+       WHERE CASE WHEN json_typeof(v.doc->'nodes') = 'array' AND json_typeof(v.doc->'edges') = 'array'
+                  THEN json_array_length(v.doc->'nodes') = $3 AND json_array_length(v.doc->'edges') = $4
+                  ELSE false END`,
+      [workflowId, orgId, ir.nodes.length, ir.edges.length],
+    );
+    return rows.map((row) => row.doc);
   }
 
   /** Compile what a run start was given; one that can't compile is answered 400 before any step runs, and recorded as refused unless its id already holds a run. */
@@ -992,22 +1041,14 @@ export class RunsService implements OnApplicationShutdown {
 
     let plan: DagPlan;
     try {
+      await this.assertRunnableSize(ir, {});
       plan = this.compiler.compile(ir);
     } catch (err) {
       throw new DomainError(`Step can't run: ${errorMessage(err)}`, 400);
     }
 
-    const durable = new PassThroughDurableStep();
-    const limits = (await this.decideLimits(opts.activeOrgId ?? null))?.run;
     try {
-      // No recorder → the test run is transient and never written to run history.
-      return await this.interpreter.run(plan, {
-        externalUserId: opts.externalUserId,
-        runId: this.scopedRunId(opts.externalUserId, randomUUID()),
-        durable,
-        initialScope: sampleScope,
-        limits,
-      });
+      return await this.runTest(plan, opts, { initialScope: sampleScope });
     } catch (err) {
       if (err instanceof DomainError) throw err;
       throw new DomainError(`Test step failed: ${errorMessage(err)}`, 422);
@@ -1024,6 +1065,8 @@ export class RunsService implements OnApplicationShutdown {
     opts: {
       externalUserId: string;
       activeOrgId?: string | null;
+      /** The workflow the document is of, which a document over the maximum size must be saved in. */
+      workflowId?: string | null;
       input?: string;
       sampleScope?: Record<string, unknown>;
       chatChannelKey?: string | null;
@@ -1031,6 +1074,7 @@ export class RunsService implements OnApplicationShutdown {
   ): Promise<RunResult> {
     let plan: DagPlan;
     try {
+      await this.assertRunnableSize(ir, opts);
       plan = this.compiler.compile(ir);
     } catch (err) {
       this.closeAgentChannel(opts.chatChannelKey);
@@ -1053,24 +1097,34 @@ export class RunsService implements OnApplicationShutdown {
     const initialScope = { ...(opts.sampleScope ?? {}) };
     delete initialScope[nodeId]; // a prior run's own-output sample must not collide with the plan node
     try {
-      const limits = (await this.decideLimits(opts.activeOrgId ?? null))?.run;
-      return await this.interpreter.run(
-        { id: `${plan.id}:agent-test`, nodes: [agent] },
-        {
-          externalUserId: opts.externalUserId,
-          runId: this.scopedRunId(opts.externalUserId, randomUUID()),
-          durable: new PassThroughDurableStep(),
-          initialScope,
-          chatChannelKey: opts.chatChannelKey ?? null,
-          limits,
-        },
-      );
+      return await this.runTest({ id: `${plan.id}:agent-test`, nodes: [agent] }, opts, {
+        initialScope,
+        chatChannelKey: opts.chatChannelKey ?? null,
+      });
     } catch (err) {
       if (err instanceof DomainError) throw err;
       throw new DomainError(`Agent test failed: ${errorMessage(err)}`, 422);
     } finally {
       this.closeAgentChannel(opts.chatChannelKey);
     }
+  }
+
+  // No recorder: a test is transient and never written to run history. Its place is held until it ends, its caller gone or not.
+  private async runTest(
+    plan: DagPlan,
+    opts: { externalUserId: string; activeOrgId?: string | null },
+    test: { initialScope: Record<string, unknown>; chatChannelKey?: string | null },
+  ): Promise<RunResult> {
+    const limits = await this.decideLimits(opts.activeOrgId ?? null);
+    return this.tests.run(opts.activeOrgId ?? opts.externalUserId, maxRunningTests(limits?.workspace), () =>
+      this.interpreter.run(plan, {
+        externalUserId: opts.externalUserId,
+        runId: this.scopedRunId(opts.externalUserId, randomUUID()),
+        durable: new PassThroughDurableStep(),
+        limits: limits?.run,
+        ...test,
+      }),
+    );
   }
 
   /** End a test-agent step stream so its subscribers' SSE close with the run (never leaks). */

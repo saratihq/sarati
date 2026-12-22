@@ -109,6 +109,9 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   when Composio sends the event again. A branch test needs room for both of its runs, or runs
   neither, and a live run over MCP that is refused costs none of the caller's hourly live runs. A run
   another run calls is never counted or refused.
+- **Tests of a single step** are counted on their own: a workspace may have as many running at once as
+  `WORKSPACE_MAX_RUNNING_RUNS` allows runs, and never more than 20. One more is refused with `429`
+  until one finishes.
 - **A run that can't survive a restart** — a dry run, a run that ran while `DBOS_ENABLED=false`, a
   run whose start was not yet saved to DBOS, or any run when the service starts again with DBOS off —
   and was going when the service stopped is ended as it starts again, so it holds no place in its
@@ -126,6 +129,29 @@ WORKSPACE_MAX_RUNNING_RUNS=3
 WORKSPACE_MAX_UNFINISHED_RUNS=20
 RUN_MAX_DURATION_SECONDS=900
 ```
+
+## Workflow size
+
+One workflow holds at most:
+
+| What | Most |
+|---|---|
+| Steps, its trigger included | 1,000 |
+| Connections | 5,000 |
+| Cases of one **Switch** | 200 |
+
+A save that would hold more is refused and says what is over, from the editor, the API and an agent
+alike, and so is a merge whose result would. Move part of the workflow into one of its own and
+call that with a [**Call workflow**](/build/steps/) step. These numbers can't be changed.
+
+A workflow that was already larger keeps opening, running, publishing and rolling back as it is
+saved. Saving it again asks for it to be within the maximum.
+
+When several steps share an error path, a run holds a copy of that path for each of them. Counted that
+way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share an error path of 10
+come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
+share a long error path, or split the workflow. One saved before still opens and publishes, but no
+longer runs: each run of it fails with that reason until it is saved smaller.
 
 ## Run history and step output
 
