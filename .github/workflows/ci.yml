@@ -111,6 +111,8 @@ jobs:
         run: sh docker/check-agent-sign-in.sh http://localhost:8080 https://hooks.example.com
       - name: Rate limits count per visitor through the real proxy, and a visitor cannot name their own address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh compose
+      - name: Built-in steps run in the service image
+        run: sh docker/check-steps.sh http://localhost:8080
       - name: The proxy logs a request as its time, status and visitor, never its address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-proxy-log.sh compose
       - name: The one-container install runs in production mode, on its own database and on yours
@@ -153,6 +155,8 @@ jobs:
         run: sh docker/check-agent-sign-in.sh http://localhost:8093 http://localhost:8080
       - name: The one-container install counts limits per visitor, behind a platform's edge too, refuses a header a visitor can add to, and only its own proxy reaches the service
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh one one-bundled
+      - name: Built-in steps run in the one-container image
+        run: sh docker/check-steps.sh http://localhost:8093
       - name: The one-container proxy logs a request as its time, status and visitor, never its address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-proxy-log.sh one one-bundled
       - name: Stopping the one-container install stops its service at once, even with a stream held open through its proxy
