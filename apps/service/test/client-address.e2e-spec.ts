@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
 import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -6,6 +8,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+import { TestSupportModule } from './support/test-support.module';
 
 const LOGIN_LIMIT = 5;
 
@@ -21,7 +24,7 @@ describe('client address behind proxies (e2e, isolated DB)', () => {
       process.env.MOCK_AUTH = 'false';
       Object.assign(process.env, env);
       warn = jest.spyOn(Logger.prototype, 'warn');
-      const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+      const moduleRef = await Test.createTestingModule({ imports: [AppModule, TestSupportModule] }).compile();
       app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
       configureApp(app);
       await app.init();
@@ -48,6 +51,16 @@ describe('client address behind proxies (e2e, isolated DB)', () => {
       const header = forwardedFor(i);
       if (header !== undefined) void req.set('X-Forwarded-For', header);
       statuses.push((await req.send({ email: 'nobody@example.test', password: 'wrong-password' })).status);
+    }
+    return statuses;
+  }
+
+  /** The statuses of `count` requests from `from` to a limited test route, one after another. */
+  async function hits(app: INestApplication, route: string, from: string, count: number): Promise<number[]> {
+    const statuses: number[] = [];
+    for (let i = 0; i < count; i++) {
+      const res = await request(app.getHttpServer()).get(`/api/_test/${route}`).set('X-Forwarded-For', from);
+      statuses.push(res.status);
     }
     return statuses;
   }
@@ -85,6 +98,19 @@ describe('client address behind proxies (e2e, isolated DB)', () => {
       expect(await signIns(app(), LOGIN_LIMIT, () => '203.0.113.13')).toEqual(Array(LOGIN_LIMIT).fill(401));
       expect(await signIns(app(), 1, () => '::ffff:203.0.113.13')).toEqual([429]);
     });
+
+    it("a blocked client coming back leaves another client's count to run out on time", async () => {
+      const [blocked, other] = ['203.0.113.14', '203.0.113.15'];
+      expect(await hits(app(), 'limited-a-while', other, 3)).toEqual([200, 200, 200]);
+      const counted = Date.now();
+      expect(await hits(app(), 'limited-briefly', blocked, 2)).toEqual([200, 429]);
+      await delay(1_050);
+      expect(await hits(app(), 'limited-briefly', blocked, 1)).toEqual([200]);
+      expect(Date.now() - counted).toBeLessThan(3_000);
+
+      await delay(counted + 3_100 - Date.now());
+      expect(await hits(app(), 'limited-a-while', other, 4)).toEqual([200, 200, 200, 429]);
+    }, 15_000);
   });
 
   describe('another proxy in front of it (TRUST_PROXY_HOPS=2)', () => {

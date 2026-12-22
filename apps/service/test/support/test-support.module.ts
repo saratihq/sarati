@@ -37,6 +37,18 @@ export class TestSupportController {
   limited(): { ok: boolean } {
     return { ok: true };
   }
+
+  @Throttle({ default: { limit: 1, ttl: 1_000 } })
+  @Get('limited-briefly')
+  limitedBriefly(): { ok: boolean } {
+    return { ok: true };
+  }
+
+  @Throttle({ default: { limit: 3, ttl: 3_000 } })
+  @Get('limited-a-while')
+  limitedAWhile(): { ok: boolean } {
+    return { ok: true };
+  }
 }
 
 @Module({ controllers: [TestSupportController] })
