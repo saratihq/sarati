@@ -305,6 +305,47 @@ describe("IrNodeInspector: a field that is emptied", () => {
     expect(textHint()).toBeNull();
   });
 
+  const longNumber = (n: string) => `Put quotes around ${n}, or its last digits change.`;
+  const inAName = (reference: string) => `A reference in a name isn't filled in: ${reference} is sent as it stands.`;
+
+  describe.each(["JSON", "expression"])("in its %s box", (box) => {
+    it.each([
+      ["a number too long to keep its digits", '{"id": 12345678901234567890}', longNumber("12345678901234567890")],
+      ["a negative one in a list, after others that stay", "[1, 9007199254740992, -9007199254740993]", longNumber("-9007199254740993")],
+      ["one of over 21 digits", "[1234567890123456789012]", longNumber("1234567890123456789012")],
+      ["long numbers that stay as they are", "[12345678901234567000, 1000000000000000000000000, 9007199254740991]", null],
+      ["one in quotes", '{"id": "12345678901234567890", "12345678901234567891": 1}', null],
+      ["a long fraction and an exponent", "[0.12345678901234567890, 1234567890123456789.5, 12345678901234567890e2]", null],
+      ["a reference in a name", '{"{{trigger.k}}": "{{trigger.v}}"}', inAName("{{trigger.k}}")],
+      ["one further in, in part of a name", '{"a": [{"x-{{trigger.k}}" : 1}]}', inAName("{{trigger.k}}")],
+      ["references in values only", '{"a\\"b": "{{trigger.v}}", "c": ["{{trigger.w}}", ": {{trigger.x}}"]}', null],
+      ["both", '{"{{trigger.k}}": 12345678901234567890}', `${longNumber("12345678901234567890")} ${inAName("{{trigger.k}}")}`],
+    ])("%s", async (_, typed, said) => {
+      open("JSON", { a: 1 });
+      act(afterATrigger);
+      if (box === "expression") await userEvent.click(await screen.findByRole("button", { name: "Use an expression for field" }));
+      fireEvent.change(await field(), { target: { value: typed } });
+      expect(screen.queryByTestId("json-param-field") === null).toBe(box === "expression");
+      expect(sent()).toEqual({ other: "kept", field: JSON.parse(typed) });
+      expect(await field()).toHaveValue(typed);
+      expect(textHint()).toBe(said);
+    });
+  });
+
+  it("saved as a text that is JSON names the number that would change before it is made JSON, and no name, which a text fills in", async () => {
+    open("JSON", '{"{{trigger.k}}":12345678901234567890}');
+    await field();
+    expect(textHint()).toBe(`The step gets this as text, not as JSON. ${longNumber("12345678901234567890")} Use it as JSON`);
+  });
+
+  it("holds a long number that isn't JSON yet as the text it is, digits and all", async () => {
+    open("JSON", "{{trigger.h}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    fireEvent.change(await field(), { target: { value: '{"id": 12345678901234567890' } });
+    expect(textHint()).toBe(NOT_YET);
+  });
+
   it("says it in the expression box too, and only once where the text is of the wrong shape", async () => {
     open("OBJECT", "[1]");
     act(afterATrigger);
