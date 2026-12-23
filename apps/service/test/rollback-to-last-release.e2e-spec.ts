@@ -75,8 +75,10 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
         irNode('trigger', 'orchestr:webhook', {}),
         irNode('approve', 'orchestr:wait_for_event', { topic: 'where', timeout_minutes: 10 }),
         irNode('say', 'text.concat', { texts: ['to ', '{{$vars.channel}}'], separator: '' }),
+        irNode('code', 'orchestr:code', { code: 'return [$vars.channel, ...Object.keys(steps).sort()];' }),
+        irNode('bare', 'orchestr:code', { code: 'return Object.keys(steps).sort();' }),
       ],
-      [irEdge('trigger', 'approve'), irEdge('approve', 'say')],
+      [irEdge('trigger', 'approve'), irEdge('approve', 'say'), irEdge('say', 'code'), irEdge('code', 'bare')],
     );
     for (const run_id of ['valued there', 'valued back']) {
       expect((await post('/api/runs/async', { workflow_ir: says, run_id })).status).toBe(201);
@@ -160,10 +162,16 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
     expect(calls).toBe(2);
     const said = await rollback
       .db()
-      .query<{ say: string; vars: unknown }>(
-        `SELECT outputs->>'say' AS say, vars FROM runtime_runs WHERE vars IS NOT NULL`,
+      .query<{ say: string; code: string[]; bare: string[]; vars: unknown }>(
+        `SELECT outputs->>'say' AS say, outputs->'code' AS code, outputs->'bare' AS bare, vars FROM runtime_runs WHERE vars IS NOT NULL`,
       );
-    expect(said.rows).toEqual([1, 2].map(() => ({ say: 'to #sales', vars: { channel: '#sales' } })));
+    const once = {
+      say: 'to #sales',
+      code: ['#sales', 'approve', 'say'],
+      bare: ['approve', 'code', 'say'],
+      vars: { channel: '#sales' },
+    };
+    expect(said.rows).toEqual([once, once]);
     // The earlier release saved them with what the run returned; nobody is shown them there.
     for (const id of ['valued%20there', 'valued%20back']) {
       type Shown = { outputs: Record<string, unknown>; variables?: unknown };
@@ -171,7 +179,7 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
       expect(shown.variables).toEqual({ channel: '#sales' });
       const again = await post('/api/runs/from-ir', { workflow_ir: says, run_id: decodeURIComponent(id) });
       for (const { outputs } of [shown, (await again.json()) as Shown]) {
-        expect(Object.keys(outputs).sort()).toEqual(['approve', 'say']);
+        expect(Object.keys(outputs).sort()).toEqual(['approve', 'bare', 'code', 'say']);
       }
     }
     await eventually(

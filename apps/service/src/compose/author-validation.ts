@@ -1,5 +1,6 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { compileForRun } from '../compiler/compile-for-run';
+import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../compiler/vars-ref';
@@ -573,7 +574,7 @@ function compiled(
     });
   }
   try {
-    return { plan: compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId), problem: null };
+    return { plan: compileForRun(ir as unknown as WorkflowIR, workflowId), problem: null };
   } catch (err) {
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;

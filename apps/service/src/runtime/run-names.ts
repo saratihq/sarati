@@ -34,7 +34,7 @@ export function heldVariables(scope: Record<string, unknown>): Record<string, Va
 
 /** Whether a called run of `plan` is given its caller's variables: it reads one, or calls a workflow that they are passed on to. */
 export function takesVariables(plan: DagPlan): boolean {
-  return plan.vars !== undefined || callsWorkflow(plan);
+  return plan.vars !== undefined || plan.allVars === true || callsWorkflow(plan);
 }
 
 function callsWorkflow(plan: DagPlan): boolean {

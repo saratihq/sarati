@@ -609,6 +609,109 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     });
   });
 
+  describe('a Code step', () => {
+    const TELLS = 'return { to: $vars.channel, all: $vars, steps: Object.keys(steps) };';
+    const tells = (code: string) =>
+      ir(
+        [irNode('trigger', 'orchestr:webhook', {}), irNode('code', 'orchestr:code', { code })],
+        [irEdge('trigger', 'code')],
+      );
+    const two = async (): Promise<Team> => {
+      const t = await team();
+      await channel(t, { byDefault: '#test', production: '#sales' });
+      await post(t, '/api/variables', { name: 'only_default', type: 'number', default_value: 0 }).expect(201);
+      return t;
+    };
+
+    it('reads every one set where the run is, which the run lists, and hands none on with the other steps', async () => {
+      const t = await two();
+      const wf = await deploy(t, tells(TELLS));
+      await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+      const [run] = await ended(wf);
+      expect(run).toMatchObject({ status: 'completed', vars: { channel: '#sales' } });
+      expect(run!.outputs).toMatchObject({
+        code: { to: '#sales', all: { channel: '#sales' }, steps: ['trigger'] },
+      });
+      expect(run!.outputs).not.toHaveProperty(['vars$']);
+
+      const byDefault = { channel: '#test', only_default: 0 };
+      const ran = await post(t, '/api/runs/from-ir', {
+        workflow_ir: tells(TELLS),
+        trigger_payload: {},
+      }).expect(201);
+      expect(ran.body.outputs.code).toEqual({ to: '#test', all: byDefault, steps: ['trigger'] });
+      const step = await post(t, '/api/runs/test-step', {
+        node: irNode('code', 'orchestr:code', { code: TELLS }),
+        sample_scope: { trigger: {}, vars$: { channel: '#made-up' } },
+      }).expect(201);
+      expect(step.body.outputs.code).toEqual({ to: '#test', all: byDefault, steps: ['trigger'] });
+    });
+
+    it('fails where it reads one that is not set, which neither the start nor a version going live asks for', async () => {
+      const t = await two();
+      const wf = await deploy(t, tells('return $vars.only_default;'));
+      await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+      const [run] = await ended(wf);
+      expect(run).toMatchObject({ status: 'error', vars: { channel: '#sales' } });
+      expect(run!.error).toContain('This run has no value for the variable "only_default"');
+      await as(owner.session, t.org, http().delete('/api/variables/only_default')).expect(200);
+
+      const ran = await post(t, '/api/runs/from-ir', {
+        workflow_ir: ir(
+          [
+            irNode('trigger', 'orchestr:webhook', {}),
+            irNode('say', 'text.concat', { texts: ['{{$vars.gone}}'], separator: '' }),
+            irNode('code', 'orchestr:code', { code: TELLS }),
+          ],
+          [irEdge('trigger', 'say'), irEdge('say', 'code')],
+        ),
+      }).expect(409);
+      expect(ran.body).toMatchObject({ variables: ['gone'] });
+    });
+
+    it('in a called workflow reads the values its run settled on, and those of its caller over them', async () => {
+      const t = await two();
+      const toolTrigger = {
+        ...irNode('trigger', 'orchestr:tool_trigger', TOOL),
+        metadata: { trigger: true },
+      };
+      const leaf = await deploy(t, {
+        ...ir(
+          [toolTrigger, irNode('code', 'orchestr:code', { code: 'return $vars;' })],
+          [irEdge('trigger', 'code')],
+        ),
+        name: 'leaf',
+      });
+      const call = (id: string) => irNode(id, 'orchestr:call_workflow', { workflow_id: leaf, input: {} });
+      const caller = ir(
+        [
+          irNode('trigger', 'orchestr:webhook', {}),
+          irNode('say', 'text.concat', SAYS),
+          call('first'),
+          call('second'),
+        ],
+        [irEdge('trigger', 'say'), irEdge('say', 'first'), irEdge('first', 'second')],
+      );
+      await db.query(`
+        CREATE FUNCTION change_all() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          UPDATE workspace_vars SET default_value = CASE name WHEN 'channel' THEN '"#later"' ELSE '7' END::jsonb
+           WHERE org_id = NEW.org_id;
+          INSERT INTO workspace_vars (org_id, name, type, default_value) VALUES (NEW.org_id, 'added', 'text', '"new"')
+            ON CONFLICT DO NOTHING;
+          RETURN NULL; END $$;
+        CREATE TRIGGER change_all AFTER INSERT ON runtime_runs FOR EACH ROW
+          WHEN (NEW.workflow_id = '${leaf}') EXECUTE FUNCTION change_all()`);
+      try {
+        const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller }).expect(201);
+        const before = { channel: '#test', only_default: 0 };
+        expect(ran.body.outputs).toMatchObject({ first: before, second: { ...before, added: 'new' } });
+        expect((await ended(leaf, 2)).map(({ vars }) => vars)).toEqual([before, { ...before, added: 'new' }]);
+      } finally {
+        await db.query(`DROP FUNCTION change_all() CASCADE`);
+      }
+    });
+  });
+
   describe('a workflow a step calls', () => {
     const called = { texts: ['{{$vars.channel}}', '{{$vars.footer}}'], separator: ' ' };
     const callable = (tool_name: string, step: ReturnType<typeof irNode>) => ({
@@ -1279,7 +1382,7 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
     expect(rows.map((row) => row.vars)).toEqual([{ where: '#before' }, { where: '#after' }]);
   }, 120_000);
 
-  it('gives a called run the value one further down got before a change and a restart', async () => {
+  it('gives a called run the value one further down got before it was taken away and a restart', async () => {
     const callable = (name: string, step: ReturnType<typeof irNode>) => ({
       ...ir(
         [{ ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } }, step],
@@ -1316,7 +1419,7 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
     );
     await send('POST', '/api/runs/async', { workflow_ir: caller, run_id: 'deep' });
     await run('deep', 'waiting');
-    await send('PATCH', '/api/variables/deep', { default_value: 'two' });
+    await send('PATCH', '/api/variables/deep', { default_value: null });
     await service!.crash();
     service = await bootService({ service: THIS_SERVICE, databaseUrl });
     await send('POST', '/api/runs/deep/events', { topic: 'ok', payload: {} });

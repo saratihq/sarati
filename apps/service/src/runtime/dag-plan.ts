@@ -41,6 +41,8 @@ export type DagCodeNode = Omit<CodeNode, 'onErrorBranch' | 'language'> & {
   guards: Guard[];
   /** Error lane, compiled as a nested sub-plan (empty guards at its roots). */
   onErrorBranch?: DagPlan;
+  /** Its code reads the run's variables out of `steps` itself, so it is given them there. */
+  takesVars?: true;
 };
 
 /** A conditional router carrying NO nested branches — its lanes are the guards on downstream nodes. */
@@ -178,6 +180,8 @@ export interface DagPlan {
   nodes: DagNode[];
   /** Each variable a workflow's steps read, with the first step that does; absent when they read none. */
   vars?: VariableUse[];
+  /** A Code step mentions `$vars`, so its run is given every variable set where it runs beside those named in `vars`. */
+  allVars?: true;
 }
 
 // No step can have this id: a "#" is refused in one.

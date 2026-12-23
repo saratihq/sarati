@@ -107,6 +107,13 @@ describe('code node execution (live sandbox)', () => {
     await expect(run(ir([code('boom', 'throw new Error("fatal");')]))).rejects.toThrow(/fatal/);
   });
 
+  it('a snippet that does not take the variables out itself is never handed them', async () => {
+    const { outputs } = await run(ir([code('all', 'return steps;')]), {
+      initialScope: { trigger: 1, vars$: { channel: '#sales' } },
+    });
+    expect(outputs.all).toEqual({ trigger: 1 });
+  });
+
   it('a pinned code node replays its captured output and never executes', async () => {
     // The snippet would throw — but the pin replaces execution entirely, so the run succeeds.
     const { outputs } = await run(ir([code('pinned', 'throw new Error("should not run");')]), {

@@ -43,6 +43,21 @@ export function valuesFor(
   return Object.fromEntries(uses.map(({ name }) => [name, held.get(name)!]));
 }
 
+/** What a run of a plan is given out of what a workspace has in `place`: every value set, for one whose Code step mentions them, and those `vars` names; refused when one of these is not set there. */
+export function valuesGiven(
+  { vars = [], allVars }: { vars?: readonly VariableUse[]; allVars?: true },
+  place: ValuePlace,
+  held: PlacedValues,
+): Record<string, VariableValue> {
+  const named = valuesFor(vars, place, held);
+  return allVars ? { ...valuesSet(held), ...named } : named;
+}
+
+/** Those of `held` that are set. */
+export function valuesSet(held: PlacedValues): Record<string, VariableValue> {
+  return Object.fromEntries([...held].filter((entry): entry is [string, VariableValue] => entry[1] !== null));
+}
+
 /** Refuses a version that reads `uses` where one is not set, and holds their names FOR SHARE until the caller commits: a clear or a delete of one waits, and finds the version live. */
 export async function holdValues(
   em: EntityManager,

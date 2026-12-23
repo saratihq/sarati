@@ -216,6 +216,7 @@ export interface ExecutableCode {
   id: string;
   /** Runnable JavaScript (already transpiled at compile time). */
   code: string;
+  takesVars?: true;
   onError?: 'continue';
   retry?: { maxAttempts: number; backoffMs: number };
 }
@@ -1005,7 +1006,8 @@ export abstract class BasePlanInterpreter {
     stepKey: string,
     ctx: RunContext,
   ): Promise<unknown> {
-    const input: CodeInput = { steps: withoutVariables(scope), trigger: scope.trigger };
+    const steps = node.takesVars ? scope : withoutVariables(scope);
+    const input: CodeInput = { steps, trigger: scope.trigger };
     const recorded = await this.inStep(ctx, stepKey, () => {
       stepIs('code');
       return this.runWithRetry(node.retry, ctx, this.triesOf(stepKey, ctx), () =>

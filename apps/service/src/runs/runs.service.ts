@@ -43,6 +43,8 @@ import {
   type ValuePlace,
   valuesAt,
   valuesFor,
+  valuesGiven,
+  valuesSet,
 } from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
@@ -82,7 +84,7 @@ import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
-import type { VariableUse, VariableValue } from '../runtime/variable-rules';
+import type { VariableValue } from '../runtime/variable-rules';
 import { runBegins } from '../tracing/load';
 import {
   reachesRun,
@@ -384,6 +386,15 @@ function placeOf(meta: Pick<RunStartMeta, 'orgId' | 'environment' | 'environment
   };
 }
 
+/** What the row of a called run lists: those it reads out of the variables it is given; null when it reads none. */
+function variablesRead(
+  { vars, allVars }: DagPlan,
+  given: Record<string, VariableValue>,
+): Record<string, VariableValue> | null {
+  if (allVars) return given;
+  return vars ? Object.fromEntries(vars.map(({ name }) => [name, given[name]!])) : null;
+}
+
 type PlanAdmission = RunAdmission & { plan: DagPlan };
 
 interface PreparedAdmission {
@@ -601,9 +612,9 @@ export class RunsService implements OnApplicationShutdown {
       return await Promise.all(
         prepared.map(async (run) => {
           const { plan, meta } = run.admission;
-          if (!plan.vars) return run;
+          if (!plan.vars && !plan.allVars) return run;
           const place = placeOf(meta);
-          const vars = valuesFor(plan.vars, place, await at(place));
+          const vars = valuesGiven(plan, place, await at(place));
           return {
             opts: { ...run.opts, initialScope: withVariables(run.opts.initialScope, vars) },
             admission: { ...run.admission, meta: { ...meta, vars } },
@@ -627,42 +638,42 @@ export class RunsService implements OnApplicationShutdown {
     return valuesAt(this.dataSource.manager, place);
   }
 
-  // What a test of a step starts with: the sample it was sent, and Default's values for the variables `uses` names.
+  // What a test of a step starts with: the sample it was sent, and Default's values for the variables `reads` says it is given.
   private async testScope(
     sample: Record<string, unknown>,
-    uses: readonly VariableUse[],
+    reads: Pick<DagPlan, 'vars' | 'allVars'>,
     orgId: string | null | undefined,
   ): Promise<Record<string, unknown>> {
-    if (uses.length === 0) return withoutVariables(sample);
+    if (!reads.vars?.length && !reads.allVars) return withoutVariables(sample);
     const place = placeOf({ orgId });
-    return withVariables(sample, valuesFor(uses, place, await this.readValues(place)));
+    return withVariables(sample, valuesGiven(reads, place, await this.readValues(place)));
   }
 
-  // The variables a called run starts with: its caller's, and for one it reads that its caller lacks the value its run tree settled on, which is the one of now if no run of it has read it yet.
+  // The variables a called run starts with: its caller's, and for those it reads that its caller lacks the values its run tree settled on, which are the ones of now where no run of it has read them yet.
   private async calledRunVariables(
-    uses: readonly VariableUse[],
+    { vars = [], allVars }: DagPlan,
     callers: Record<string, VariableValue>,
     place: ValuePlace,
     tree: { root: string; data: CalledRunsData },
   ): Promise<Record<string, VariableValue>> {
-    const lacking = uses.filter(({ name }) => !Object.hasOwn(callers, name));
-    if (lacking.length === 0) return callers;
+    const lacking = vars.filter(({ name }) => !Object.hasOwn(callers, name));
     // A workflow in no workspace has none, whatever the runs beside it read.
-    if (!place.orgId) return { ...callers, ...valuesFor(lacking, place, new Map()) };
+    if (!place.orgId) return { ...valuesFor(lacking, place, new Map()), ...callers };
+    const open = (name: string): boolean => !Object.hasOwn({ ...tree.data.vars, ...callers }, name);
     let now: PlacedValues = new Map();
-    if (lacking.some(({ name }) => !Object.hasOwn(tree.data.vars ?? {}, name))) {
+    if (allVars || lacking.some(({ name }) => open(name))) {
       now = await this.readValues(place);
-      const found: Record<string, VariableValue> = {};
-      for (const { name } of lacking) {
-        const value = now.get(name) ?? null;
-        if (value !== null) found[name] = value;
+      const read = allVars ? [...now.keys()] : lacking.map(({ name }) => name);
+      const found = valuesSet(new Map(read.filter(open).map((name) => [name, now.get(name) ?? null])));
+      // Asked once even with nothing found: what was settled before a restart may be set no more.
+      if (!tree.data.vars || Object.keys(found).length > 0) {
+        const settled = await this.recorder?.settleVariables(tree.root, found);
+        // What is settled stays, here too, where the tree's root has no row to keep it on.
+        tree.data.vars = { ...found, ...settled, ...tree.data.vars };
       }
-      const settled = await this.recorder?.settleVariables(tree.root, found);
-      // What is settled stays, here too, where the tree's root has no row to keep it on.
-      tree.data.vars = { ...found, ...settled, ...tree.data.vars };
     }
     const held = new Map([...now, ...Object.entries(tree.data.vars ?? {})]);
-    return { ...callers, ...valuesFor(lacking, place, held) };
+    return { ...valuesGiven({ vars: lacking, allVars }, place, held), ...callers };
   }
 
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
@@ -996,8 +1007,7 @@ export class RunsService implements OnApplicationShutdown {
   ): Promise<RunResult> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
     const { callers, orgId } = opts.variables;
-    const uses = plan.vars ?? [];
-    const variables = await this.calledRunVariables(uses, callers, placeOf({ ...opts, orgId }), {
+    const variables = await this.calledRunVariables(plan, callers, placeOf({ ...opts, orgId }), {
       root: opts.subWorkflowRoot,
       data: opts.calledRunsData,
     });
@@ -1014,7 +1024,7 @@ export class RunsService implements OnApplicationShutdown {
       parentRunId: opts.parentRunId,
       parentStepKey: opts.parentStepKey,
       orgId: opts.orgId ?? null,
-      vars: plan.vars ? Object.fromEntries(uses.map(({ name }) => [name, variables[name]!])) : null,
+      vars: variablesRead(plan, variables),
     });
     const caller = this.waiters.get(opts.parentRunId);
     const run = async (durable: PassThroughDurableStep): Promise<RunResult> => {
@@ -1267,7 +1277,7 @@ export class RunsService implements OnApplicationShutdown {
     }
 
     try {
-      const initialScope = await this.testScope(sampleScope, plan.vars ?? [], opts.activeOrgId);
+      const initialScope = await this.testScope(sampleScope, plan, opts.activeOrgId);
       return await this.runTest(plan, opts, { initialScope });
     } catch (err) {
       if (err instanceof DomainError) throw err;
@@ -1317,8 +1327,8 @@ export class RunsService implements OnApplicationShutdown {
     const sample = { ...(opts.sampleScope ?? {}) };
     delete sample[nodeId]; // a prior run's own-output sample must not collide with the plan node
     try {
-      const uses = varsUsedByAgent(ir, nodeId).filter(({ node_id }) => node_id !== nodeId || !input);
-      const initialScope = await this.testScope(sample, uses, opts.activeOrgId);
+      const vars = varsUsedByAgent(ir, nodeId).filter(({ node_id }) => node_id !== nodeId || !input);
+      const initialScope = await this.testScope(sample, { vars }, opts.activeOrgId);
       return await this.runTest({ id: `${plan.id}:agent-test`, nodes: [agent] }, opts, {
         initialScope,
         chatChannelKey: opts.chatChannelKey ?? null,
