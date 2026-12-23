@@ -351,71 +351,6 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.39
 
-**Five containers: re-run the installer.** `docker-compose.yaml` changed, and only the installer
-refreshes it, so `docker compose pull` alone is not enough this time. With the new file the AI
-composer keeps its chats over a restart or an upgrade; until now, on five containers, each one
-emptied them. Chats from before the upgrade are gone. One container has always kept them.
-
-**A public chat that ends in a loop used to answer with nothing.** It now answers with what the last
-step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
-If they shouldn't, put a step after the loop that says what they may read.
-
-#### A step's first wire always counts
-
-A step can have a wire from where things start, which is the trigger, a **Loop** or an error output, and
-a second one from behind an **If** or a **Switch**. Until now only the second counted: when the If went
-the other way, the step was skipped. Now it runs every time, in live workflows too, once what is before
-it is done. What it reads from a step that was skipped is empty. If it should run on that side only,
-remove its first wire and publish again. A run already waiting when you upgrade still ends the old way.
-
-To list these steps in your live workflows, before you upgrade (on one container,
-`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
-`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
-
-```bash
-cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH live AS (SELECT w.name, p.environment, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id) SELECT DISTINCT live.name AS workflow, environment, found.name AS step FROM live CROSS JOIN LATERAL (WITH RECURSIVE step AS (SELECT n->>'id' AS at, n->>'name' AS name, n->>'node_type' AS type, n->>'node_type' ~* '^orchestr:(webhook|schedule|chat)\$|trigger\$' OR coalesce(n->'metadata'->>'trigger', '') = 'true' AS trig FROM json_array_elements(doc->'nodes') n), wire AS (SELECT a.at AS a, a.type, e->>'target_node_id' AS b, CASE WHEN coalesce(e->>'port_type', 'main') = 'main' THEN CASE WHEN trig THEN 'trigger' WHEN a.type = 'orchestr:loop' AND coalesce(e->>'source_port', '0') = '0' THEN 'first' ELSE 'on' END WHEN e->>'port_type' = 'error' AND NOT trig THEN 'first' ELSE 'tool' END AS kind FROM json_array_elements(doc->'edges') e JOIN step a ON a.at = e->>'source_node_id'), inside AS (SELECT DISTINCT a AS scope, b AS at FROM wire WHERE kind = 'first' UNION SELECT '', at FROM step WHERE NOT trig AND at NOT IN (SELECT b FROM wire WHERE kind <> 'trigger') UNION SELECT scope, b FROM inside JOIN wire ON a = at WHERE kind = 'on'), way AS (SELECT scope, at, true AS always FROM inside i WHERE NOT EXISTS (SELECT 1 FROM wire JOIN inside f ON f.at = a WHERE b = i.at AND kind = 'on' AND f.scope = i.scope) UNION SELECT scope, b, always AND type NOT IN ('orchestr:if', 'orchestr:switch') FROM way JOIN wire ON a = at WHERE kind = 'on') SELECT step.name FROM way JOIN step USING (at) JOIN wire ON b = at AND (kind = 'first' AND a = scope OR kind = 'trigger' AND scope = '') GROUP BY scope, at, step.name HAVING NOT bool_or(always)) found ORDER BY 1, 2, 3"
-```
-
-`(0 rows)` means there is none. A step that both sides of an If lead to is listed as well; it ran every
-time already.
-
-#### Wrong tries on a signed-in device pause that device only
-
-Ten wrong passwords or two-step codes given on a device that's signed in — confirming it's you,
-changing the password, new backup codes, turning two-step off — used to pause the whole account for an
-hour, sign-in and your other devices included. Now they
-[pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong
-ones at sign-in no longer pause a device that's signed in. Wrong passwords on devices signed in with
-Google, GitHub or single sign-on are counted together and pause on all of those. The account is
-emailed which device it was and when, once a day at most.
-
-- **A script that confirms with a session's token** gets `429` `confirm_paused` with `retry_after_s`
-  for the tenth wrong password or code within an hour, and for every one in the hour after it. That was
-  `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
-  what a sign-in answers. `issuer` names the provider where its sessions share the pause.
-
-#### Sarati no longer shows inside another site's page
-
-Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
-buttons. A dashboard that showed Sarati in a frame needs a link instead.
-
-#### Every output of a Switch can be wired by the composer and by agents
-
-The composer and connected agents can now wire every output of a **Switch**. Before, they couldn't get
-past the second. Saving also warns of a wire from an output an **If** or a **Switch** doesn't have,
-such as one left over from a case that is gone: no run follows it.
-
-#### Requests can be traced with OpenTelemetry
-
-**An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
-set starts sending traces there with this version:** each request's route, status and time, its slow
-and failed database queries without their values, and the model, time and tokens of each answer of the
-AI composer, never what was written or answered. `OTEL_SDK_DISABLED=true` keeps it off. With no
-address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
-settings, what is never sent, and what it costs.
-
-**Not released yet.** What follows comes with v0.2.39, and some other pages here already describe it.
-
 #### Before you upgrade: a trigger that had stopped goes on from where it stood
 
 **New record** (Salesforce), **New contact** (HubSpot) and **New conversation** (Intercom) could stop
@@ -437,6 +372,46 @@ that is months ago. If the workflow sends emails, those go out too.
 - **To skip what a trigger missed,** publish a version with another trigger before you upgrade, for
   example a schedule, and publish the version you want after it. A new trigger only looks at what is
   created from then on.
+
+#### Five containers: re-run the installer
+
+`docker-compose.yaml` changed, and only the installer
+refreshes it, so `docker compose pull` alone is not enough this time. With the new file the AI
+composer keeps its chats over a restart or an upgrade; until now, on five containers, each one
+emptied them. Chats from before the upgrade are gone. One container has always kept them.
+
+#### A step's first wire always counts
+
+A step can have a wire from where things start, which is the trigger, a **Loop** or an error output, and
+a second one from behind an **If** or a **Switch**. Until now only the second counted: when the If went
+the other way, the step was skipped. Now it runs every time, in live workflows too, once what is before
+it is done. What it reads from a step that was skipped is empty. If it should run on that side only,
+remove its first wire and publish again. A run already waiting when you upgrade still ends the old way.
+
+To list these steps in your live workflows, before you upgrade (on one container,
+`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH live AS (SELECT w.name, p.environment, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id) SELECT DISTINCT live.name AS workflow, environment, found.name AS step FROM live CROSS JOIN LATERAL (WITH RECURSIVE step AS (SELECT n->>'id' AS at, n->>'name' AS name, n->>'node_type' AS type, n->>'node_type' ~* '^orchestr:(webhook|schedule|chat)\$|trigger\$' OR coalesce(n->'metadata'->>'trigger', '') = 'true' AS trig FROM json_array_elements(doc->'nodes') n), wire AS (SELECT a.at AS a, a.type, e->>'target_node_id' AS b, CASE WHEN coalesce(e->>'port_type', 'main') = 'main' THEN CASE WHEN trig THEN 'trigger' WHEN a.type = 'orchestr:loop' AND coalesce(e->>'source_port', '0') = '0' THEN 'first' ELSE 'on' END WHEN e->>'port_type' = 'error' AND NOT trig THEN 'first' ELSE 'tool' END AS kind FROM json_array_elements(doc->'edges') e JOIN step a ON a.at = e->>'source_node_id'), inside AS (SELECT DISTINCT a AS scope, b AS at FROM wire WHERE kind = 'first' UNION SELECT '', at FROM step WHERE NOT trig AND at NOT IN (SELECT b FROM wire WHERE kind <> 'trigger') UNION SELECT scope, b FROM inside JOIN wire ON a = at WHERE kind = 'on'), way AS (SELECT scope, at, true AS always FROM inside i WHERE NOT EXISTS (SELECT 1 FROM wire JOIN inside f ON f.at = a WHERE b = i.at AND kind = 'on' AND f.scope = i.scope) UNION SELECT scope, b, always AND type NOT IN ('orchestr:if', 'orchestr:switch') FROM way JOIN wire ON a = at WHERE kind = 'on') SELECT step.name FROM way JOIN step USING (at) JOIN wire ON b = at AND (kind = 'first' AND a = scope OR kind = 'trigger' AND scope = '') GROUP BY scope, at, step.name HAVING NOT bool_or(always)) found ORDER BY 1, 2, 3"
+```
+
+`(0 rows)` means there is none. A step that both sides of an If lead to is listed as well; it ran every
+time already.
+
+#### Runs and chats
+
+- **A public chat that ends in a loop used to answer with nothing.** It now answers with what the last
+  step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
+  If they shouldn't, put a step after the loop that says what they may read.
+- **A Loop goes through a list typed into its *Items* as JSON.** Until now the run failed there. Saving warns
+  when *Items* can never be a list.
+- **An AI Agent step follows its failure settings.** Set to *Continue*, it lets the run go on. Set to retry, it
+  asks the model again when that can help, not for a wrong key.
+- **A step waiting to try again stops** when its run is cancelled or out of time.
+- **An answer of more than 16,000 characters is stored shortened,** and its step now counts as not tested in the
+  editor. If you tested a branch with *Latest run* and the trigger's data was longer than that, test it again:
+  both versions ran on a shortened stand-in.
 
 #### Many new items at once start a run each, 100 a check
 
@@ -482,6 +457,72 @@ that is months ago. If the workflow sends emails, those go out too.
   how each trigger in that environment stands, `[]` without one, and `null` while that isn't known yet. Each
   workflow in `GET /api/workflows` has them for all its environments. The entries are those of
   `GET /api/triggers/activations`, which now also have `last_refused_at`, `more_waiting` and `left_out`.
+
+#### A step whose id a run fills in itself
+
+A run keeps the trigger's data under the name `trigger`, and a **Loop** its item under the one you give it. A step
+with such an id fails with *Duplicate node id* when a run reaches it. Only the composer, an agent, the API or an
+import could give one. Now saving names the step and what to do, and a version that would fail there on every run
+can't go live. What is live already stays live.
+
+#### Merges and reviews
+
+- **A merge brings every change inside a JSON field, or asks about it.** A removed key is removed, where `null`
+  used to be written, and a key with a dot in its name stays one key. When one branch replaced a field and the
+  other changed something inside it, the merge asks. What earlier merges wrote
+  [stays as it is](#check-json-fields-that-a-merge-changed).
+- **A merge lands what you were shown.** If somebody saves to either branch while you read a review or pick sides,
+  nothing is merged, and the page loads the new state.
+- **An approval that no longer counts turns grey**, with the reason beside it.
+- **Comparing two versions no longer mixes up steps that have the same name.** A step that was deleted and added
+  again shows as one removed and one added. A connection moved to another output now shows in the pictures.
+
+#### Wrong tries on a signed-in device pause that device only
+
+Ten wrong passwords or two-step codes given on a device that's signed in — confirming it's you,
+changing the password, new backup codes, turning two-step off — used to pause the whole account for an
+hour, sign-in and your other devices included. Now they
+[pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong
+ones at sign-in no longer pause a device that's signed in. Wrong passwords on devices signed in with
+Google, GitHub or single sign-on are counted together and pause on all of those. The account is
+emailed which device it was and when, once a day at most.
+
+- **A script that confirms with a session's token** gets `429` `confirm_paused` with `retry_after_s`
+  for the tenth wrong password or code within an hour, and for every one in the hour after it. That was
+  `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
+  what a sign-in answers. `issuer` names the provider where its sessions share the pause.
+
+#### Sarati no longer shows inside another site's page
+
+Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
+buttons. A dashboard that showed Sarati in a frame needs a link instead.
+
+#### Every output of a Switch can be wired by the composer and by agents
+
+The composer and connected agents can now wire every output of a **Switch**. Before, they couldn't get
+past the second. Saving also warns of a wire from an output an **If** or a **Switch** doesn't have,
+such as one left over from a case that is gone: no run follows it.
+
+#### Requests can be traced with OpenTelemetry
+
+**An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+set starts sending traces there with this version:** each request's route, status and time, its slow
+and failed database queries without their values, and the model, time and tokens of each answer of the
+AI composer, never what was written or answered. `OTEL_SDK_DISABLED=true` keeps it off. With no
+address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
+settings, what is never sent, and what it costs.
+
+#### Scripts and agents that read changes or merge
+
+- **In diffs and conflict answers from the API and MCP,** a side that has no such key leaves its value out; `null`
+  means that the value is null. A key with a dot in its name is written in brackets:
+  `parameters.data['user.name']`.
+- **A script that answers conflicts** must send `source_version_id` and `target_version_id` with its
+  `resolutions`, or it gets `400` `merge_versions_required`. The answer that lists the conflicts carries both. When
+  a branch has moved since, it gets `409` `review_moved`.
+- **In a comparison,** `renames` also holds `old_id` and `new_id`, and each entry `name_shared`: another step has
+  the same name.
+- **The message Sarati writes for a version saved without one** tells steps of the same name apart.
 
 ### v0.2.38
 
@@ -599,7 +640,7 @@ gets only that half unless you raise the number.
 
 When a branch removes a key from inside a JSON field, the merge writes `null` there instead. When a key
 has a dot in its name, `"user.name"` arrives as `"user": {"name": …}`. The review shows neither. Every
-version so far does this, v0.2.38 too, so open the step on main after such a merge and look at the field.
+version before v0.2.39 does this, so open the step on main after such a merge and look at the field.
 
 To put it right, work on a branch: copy the step, paste it, correct the field in the copy, delete the old
 step and connect the copy in its place. A new step is merged exactly as it is written. It has a new id, so
