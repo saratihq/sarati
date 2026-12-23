@@ -99,9 +99,7 @@ export class ComposerService {
 
   /**
    * Resolve the session, run one agent turn, and stream sequenced protocol
-   * events. Always terminates with `done` or `error`. The channel registers
-   * as the session's ONE live subscriber — an attach (page refresh) replaces
-   * it and this response ends quietly at turn end.
+   * events. Always terminates with `done` or `error`.
    */
   async *stream(
     request: StreamRequest,
@@ -149,20 +147,8 @@ export class ComposerService {
       // Bookkeeping, not history: the session id is not buffered for replay.
       yield { event: 'session', data: { session_id: session.id }, seq: session.seq };
 
-      const channel = new EventChannel<SequencedComposerEvent>();
-      session.subscriber?.close();
-      session.subscriber = channel;
-      if (session.orphanTimer) {
-        clearTimeout(session.orphanTimer);
-        session.orphanTimer = null;
-      }
-      // A dropped connection does NOT kill the turn — it survives the orphan
-      // grace period so a refresh can reattach (POST /api/composer/attach).
-      const onGone = (): void => this.dropSubscriber(session, channel);
-      clientGone.addEventListener('abort', onGone, { once: true });
-      // The transcript's turn opener — persisted/buffered for attach replay,
-      // never sent live (the sender renders its own message optimistically).
       recordUserMessage(session, request.message, { branch, steps: canvas ? stepsOf(canvas) : null });
+      const { channel, leave } = this.join(session, clientGone);
       const turn = this.runTurn(session, request.message, missing);
       try {
         for await (const event of channel) {
@@ -171,7 +157,7 @@ export class ComposerService {
         }
         await turn;
       } finally {
-        clientGone.removeEventListener('abort', onGone);
+        leave();
       }
     } finally {
       session.busy = false;
@@ -208,17 +194,22 @@ export class ComposerService {
     }
     yield { event: 'session', data: { session_id: session.id }, seq: session.seq };
 
-    const channel = new EventChannel<SequencedComposerEvent>();
-    session.subscriber?.close();
-    session.subscriber = channel;
-    if (session.orphanTimer) {
-      clearTimeout(session.orphanTimer);
-      session.orphanTimer = null;
+    const { channel, leave } = this.join(session, clientGone);
+    try {
+      yield* this.replayThenFollow(session, channel, request.lastSeq, clientGone);
+    } finally {
+      leave();
     }
-    const onGone = (): void => this.dropSubscriber(session, channel);
-    clientGone.addEventListener('abort', onGone, { once: true });
+  }
 
-    let delivered = request.lastSeq;
+  /** What an attach reads once it has joined: the history after `lastSeq`, the `replayed` marker, then the running turn. */
+  private async *replayThenFollow(
+    session: ComposerSession,
+    channel: EventChannel<SequencedComposerEvent>,
+    lastSeq: number,
+    clientGone: AbortSignal,
+  ): AsyncGenerator<AttachEvent> {
+    let delivered = lastSeq;
     const durable = session.threadId ? await this.loadDurableLog(session.threadId, delivered) : null;
     if (durable) {
       for (const event of durable) {
@@ -237,7 +228,7 @@ export class ComposerService {
       }
     } else {
       const oldestBuffered = session.buffer[0]?.seq ?? session.seq + 1;
-      const gapFree = request.lastSeq > 0 && request.lastSeq >= oldestBuffered - 1;
+      const gapFree = lastSeq > 0 && lastSeq >= oldestBuffered - 1;
       if (gapFree) {
         for (const event of [...session.buffer]) {
           if (clientGone.aborted) break;
@@ -253,22 +244,12 @@ export class ComposerService {
     }
     const turnBase = session.busy ? session.turnBaseIr : null;
     yield { event: 'replayed', data: turnBase ? { turn_base: turnBase } : {}, seq: delivered };
-    if (!session.busy || clientGone.aborted) {
-      clientGone.removeEventListener('abort', onGone);
-      if (session.subscriber === channel) session.subscriber = null;
-      channel.close();
-      return;
-    }
-    try {
-      for await (const event of channel) {
-        if (clientGone.aborted) break;
-        if (event.seq <= delivered) continue;
-        delivered = event.seq;
-        yield event;
-      }
-    } finally {
-      clientGone.removeEventListener('abort', onGone);
-      if (session.subscriber === channel) session.subscriber = null;
+    if (!session.busy) return;
+    for await (const event of channel) {
+      if (clientGone.aborted) break;
+      if (event.seq <= delivered) continue;
+      delivered = event.seq;
+      yield event;
     }
   }
 
@@ -372,18 +353,33 @@ export class ComposerService {
   }
 
   /**
-   * The live consumer vanished (refresh, closed tab). Free the channel and —
-   * when a turn is running — arm the orphan abort: reattach within the grace
-   * period keeps the turn; silence kills it (bounded token spend).
+   * Add a reader to the session, one for each open tab. A turn outlives its
+   * readers by {@link ORPHAN_GRACE_MS}, so a refresh can reattach while an
+   * abandoned one stops spending tokens.
    */
-  private dropSubscriber(session: ComposerSession, channel: EventChannel<SequencedComposerEvent>): void {
-    if (session.subscriber !== channel) return; // already replaced by a reattach
-    session.subscriber = null;
-    channel.close();
-    if (!session.busy) return;
+  private join(
+    session: ComposerSession,
+    clientGone: AbortSignal,
+  ): { channel: EventChannel<SequencedComposerEvent>; leave: () => void } {
+    const channel = new EventChannel<SequencedComposerEvent>();
+    session.subscribers.add(channel);
+    if (session.orphanTimer) clearTimeout(session.orphanTimer);
+    session.orphanTimer = null;
+    const leave = (): void => {
+      clientGone.removeEventListener('abort', leave);
+      channel.close();
+      const wasReading = session.subscribers.delete(channel);
+      if (wasReading && session.busy && session.subscribers.size === 0) this.armOrphanAbort(session);
+    };
+    clientGone.addEventListener('abort', leave, { once: true });
+    if (clientGone.aborted) leave();
+    return { channel, leave };
+  }
+
+  private armOrphanAbort(session: ComposerSession): void {
     session.orphanTimer = setTimeout(() => {
       session.orphanTimer = null;
-      if (session.busy && session.subscriber === null) {
+      if (session.busy && session.subscribers.size === 0) {
         this.logger.warn(`session ${session.id}: no consumer reattached — aborting the orphaned turn`);
         session.turnAbort?.abort();
       }
@@ -394,7 +390,7 @@ export class ComposerService {
   /**
    * Consume the SDK stream, mapping messages → protocol events through the
    * session emitter (buffered for replay + forwarded to the live consumer).
-   * Closes whatever consumer is live when the turn ends.
+   * Closes every live consumer when the turn ends.
    */
   private async runTurn(session: ComposerSession, message: string, missing: CanvasStep[]): Promise<void> {
     const startedAt = Date.now();
@@ -497,9 +493,8 @@ export class ComposerService {
       // A turn that dies while paused on ask_user must not leave the question
       // answerable — late answers get a clean "unknown question".
       this.answers.cancelForSession(session.id);
-      // End whichever SSE consumer is live (the original stream OR an attach).
-      session.subscriber?.close();
-      session.subscriber = null;
+      for (const channel of session.subscribers) channel.close();
+      session.subscribers.clear();
     }
   }
 

@@ -45,8 +45,8 @@ export interface ComposerSession {
   seq: number;
   /** Ring buffer of every emitted event — the attach/replay source. */
   buffer: SequencedComposerEvent[];
-  /** The one live SSE consumer (stream OR attach) — replaced on reconnect. */
-  subscriber: EventChannel<SequencedComposerEvent> | null;
+  /** The live SSE consumers (stream or attach), one for each open tab. */
+  subscribers: Set<EventChannel<SequencedComposerEvent>>;
   /** The caller's bearer, which tool calls run as: the latest one a turn's /stream, a /token or an accepted /answer carried. */
   callerToken: string | null;
   /** The org the caller is acting in — decides whose platform keys the turn resolves. */
@@ -169,7 +169,7 @@ export const EVENT_BUFFER_CAP = 1000;
 
 /**
  * Assign the next seq, fold into the reattach snapshot, buffer for replay,
- * and forward to the live consumer (if any).
+ * and forward to every live consumer.
  */
 export function emitToSession(session: ComposerSession, event: ComposerEvent): void {
   session.seq += 1;
@@ -179,30 +179,16 @@ export function emitToSession(session: ComposerSession, event: ComposerEvent): v
   session.buffer.push(sequenced);
   if (session.buffer.length > EVENT_BUFFER_CAP) session.buffer.shift();
   session.persist?.(sequenced);
-  session.subscriber?.push(sequenced);
+  for (const channel of session.subscribers) channel.push(sequenced);
 }
 
-/**
- * Record the user's message in the durable transcript (buffer + write-through)
- * WITHOUT pushing it to the live consumer — the sender already renders its own
- * message optimistically; replaying it live would double it. Attach replay is
- * the only path that delivers user_message events to a client.
- */
+/** Record the user's message as the turn's opener; its sender joins only afterwards, since it shows the message already. */
 export function recordUserMessage(
   session: ComposerSession,
   text: string,
   canvas: { branch: string | null; steps: CanvasStep[] | null },
 ): void {
-  session.seq += 1;
-  const sequenced: SequencedComposerEvent = {
-    event: 'user_message',
-    data: { text, ...canvas },
-    seq: session.seq,
-  };
-  trackCanvas(session, sequenced);
-  session.buffer.push(sequenced);
-  if (session.buffer.length > EVENT_BUFFER_CAP) session.buffer.shift();
-  session.persist?.(sequenced);
+  emitToSession(session, { event: 'user_message', data: { text, ...canvas } });
 }
 
 /**
@@ -254,7 +240,7 @@ export class SessionStore implements OnApplicationShutdown {
       lastUsedAt: Date.now(),
       seq: 0,
       buffer: [],
-      subscriber: null,
+      subscribers: new Set(),
       callerToken: null,
       callerOrgId: null,
       callerAddress: null,
