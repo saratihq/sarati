@@ -376,4 +376,85 @@ describe("WorkflowDiffPage on a branch", () => {
       ["wf-1", 4, 2, expect.objectContaining({ fromVersionId: "main-4", toVersionId: "v2" })],
     ]);
   });
+
+  const own = (n: number) => ({ ...version(n), branch_name: "lane", commit_message: `Save ${n}` });
+  const picker = (side: string) => screen.findByRole<HTMLSelectElement>("combobox", { name: side });
+
+  it("names the version it was cut from with the branch that one is on, in both pickers", async () => {
+    nav.search = "branch=lane&base=1&head=2";
+    laneHolds(own(2), own(1), { ...forkedFrom(2), commit_message: "On main" });
+    render(<WorkflowDiffPage />);
+
+    for (const side of ["Base", "Head"]) {
+      const names = within(await picker(side)).getAllByRole("option").map((o) => o.textContent);
+      expect(names).toEqual(["v2 — Save 2", "v1 — Save 1", "main v2 — On main"]);
+    }
+  });
+
+  it.each([
+    ["Base", "base", ["wf-1", 2, 3, { fromVersionId: "main-2", toVersionId: "v3" }]],
+    ["Head", "head", ["wf-1", 1, 2, { fromVersionId: "v1", toVersionId: "main-2" }]],
+  ])("compares the version it was cut from once that is picked as %s, though its number is one of the branch's too", async (side, at, [id, from, to, versions]) => {
+    nav.search = "branch=lane&base=1&head=3";
+    laneHolds(own(3), own(2), own(1), forkedFrom(2));
+    const { rerender } = render(<WorkflowDiffPage />);
+
+    await userEvent.selectOptions(await picker(side), "main v2");
+    expect(chosen()).toMatchObject({ [at]: "main-2" });
+    nav.search = String(nav.router.replace.mock.lastCall![0]).split("?")[1];
+    rerender(<WorkflowDiffPage />);
+
+    expect((await picker(side)).selectedOptions[0]).toHaveTextContent("main v2");
+    await waitFor(() =>
+      expect(api.getVersionDiff).toHaveBeenLastCalledWith(id, from, to, expect.objectContaining(versions)),
+    );
+  });
+
+  it("keeps a version's plain number in the address where nothing else has it", async () => {
+    nav.search = "branch=lane&base=1&head=3";
+    laneHolds(own(3), own(2), own(1), forkedFrom(4));
+    render(<WorkflowDiffPage />);
+
+    await userEvent.selectOptions(await picker("Base"), "v2 — Save 2");
+    expect(chosen()).toMatchObject({ base: "2" });
+    await userEvent.selectOptions(await picker("Base"), "main v4");
+    expect(chosen()).toMatchObject({ base: "4" });
+  });
+
+  it.each([
+    [1, "main-1"],
+    [4, "4"],
+  ])("takes the version it was cut from, main's v%i, where the address asks for one that isn't there and the branch has one save", async (cutFrom, base) => {
+    nav.search = "branch=lane&base=9&head=1";
+    laneHolds(own(1), forkedFrom(cutFrom));
+    render(<WorkflowDiffPage />);
+
+    await waitFor(() => expect(nav.router.replace).toHaveBeenCalled());
+    expect(chosen()).toMatchObject({ base, head: "1" });
+  });
+
+  it("compares two versions of one number, but not a version with itself", async () => {
+    nav.search = "branch=lane&base=main-2&head=2";
+    laneHolds(own(2), own(1), forkedFrom(2));
+    const { rerender } = render(<WorkflowDiffPage />);
+    await waitFor(() => expect(api.getVersionDiff).toHaveBeenCalledOnce());
+
+    nav.search = "branch=lane&base=2&head=2";
+    rerender(<WorkflowDiffPage />);
+    await picker("Base");
+    await act(async () => {});
+    expect(api.getVersionDiff).toHaveBeenCalledOnce();
+  });
+
+  it("says the version's own branch beside the picker on a wide screen only, and gives the picker that room on a narrow one", async () => {
+    nav.search = "branch=lane&base=4&head=2";
+    laneHolds(own(2), own(1), forkedFrom(4));
+    render(<WorkflowDiffPage />);
+
+    const label = (await picker("Base")).nextElementSibling;
+    expect(label).toHaveTextContent("mainv4");
+    expect(label).toHaveClass("hidden", "lg:flex");
+    expect((await picker("Head")).nextElementSibling).toHaveTextContent("lanev2Save 2");
+    expect(await picker("Base")).toHaveClass("max-lg:flex-1");
+  });
 });

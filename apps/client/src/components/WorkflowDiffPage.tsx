@@ -18,20 +18,66 @@ import { DIFF_COLORS } from "@/lib/constants";
 import { isNarrowScreen } from "@/lib/addedStepView";
 import { buildNodeDiffDetail, buildUnifiedGraph, firstChange, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
 
-function VersionLabel({ version, branchName }: { version: WorkflowVersionSummary; branchName?: string }) {
+function VersionLabel({ version, branchName }: { version: WorkflowVersionSummary; branchName: string }) {
   return (
-    <div className="flex items-center gap-2 min-w-0">
+    <div className="hidden lg:flex items-center gap-2 min-w-0">
       <span className="text-[12px] font-mono truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        {branchName ?? version.branch_name ?? "main"}
+        {version.branch_name ?? branchName}
       </span>
       <span className="text-[14px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
         v{version.version_number}
       </span>
       {version.commit_message && (
-        <span className="hidden sm:inline text-[11px] min-w-0 truncate max-w-[200px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+        <span className="text-[11px] min-w-0 truncate max-w-[200px]" style={{ color: "var(--orchestr-ink-muted)" }}>
           {version.commit_message}
         </span>
       )}
+    </div>
+  );
+}
+
+/** One side's version: a list of `branch`'s versions, where one that is another branch's is named with that branch. */
+function VersionPicker({
+  side,
+  versions,
+  chosen,
+  branch,
+  onPick,
+}: {
+  side: "Base" | "Head";
+  versions: WorkflowVersionSummary[];
+  chosen: WorkflowVersionSummary | null;
+  branch: string;
+  onPick: (version: WorkflowVersionSummary) => void;
+}) {
+  const nameOf = (v: WorkflowVersionSummary) =>
+    `${v.branch_name && v.branch_name !== branch ? `${v.branch_name} ` : ""}v${v.version_number}`;
+  return (
+    <div className="flex items-center gap-2 min-w-0">
+      <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        {side}
+      </span>
+      <select
+        aria-label={side}
+        className="text-[12px] px-2 py-1 rounded bg-transparent min-w-0 max-lg:flex-1"
+        style={{
+          border: "1px solid var(--orchestr-line)",
+          color: "var(--orchestr-ink)",
+        }}
+        value={chosen?.id ?? ""}
+        onChange={(e) => {
+          const picked = versions.find((v) => v.id === e.target.value);
+          if (picked) onPick(picked);
+        }}
+      >
+        {versions.map((v) => (
+          <option key={v.id} value={v.id} style={{ background: "var(--orchestr-surface-card)" }}>
+            {nameOf(v)}
+            {v.commit_message ? ` — ${v.commit_message.slice(0, 40)}` : ""}
+          </option>
+        ))}
+      </select>
+      {chosen && <VersionLabel version={chosen} branchName={branch} />}
     </div>
   );
 }
@@ -56,9 +102,15 @@ function CountChip({ value, label, color }: { value: number; label: string; colo
   );
 }
 
-function findVersion(versions: WorkflowVersionSummary[], target: number | null): WorkflowVersionSummary | null {
-  if (target === null) return null;
-  return versions.find((v) => v.version_number === target) ?? null;
+/** The version of a branch's list that an address names: by id, or by number, where the branch's own come first. */
+function findVersion(versions: WorkflowVersionSummary[], address: string | null): WorkflowVersionSummary | null {
+  return versions.find((v) => v.id === address) ?? versions.find((v) => String(v.version_number) === address) ?? null;
+}
+
+/** What an address names `version` by: its number, or its id where that number finds another of `versions`, as the one a branch was cut from can share a number with the branch's own. */
+function addressOf(versions: WorkflowVersionSummary[], version: WorkflowVersionSummary): string {
+  const number = String(version.version_number);
+  return findVersion(versions, number) === version ? number : version.id;
 }
 
 export default function WorkflowDiffPage() {
@@ -84,8 +136,8 @@ export default function WorkflowDiffPage() {
   const branchName = params.get("branch") || "main";
   const baseBranch = params.get("from_branch") || branchName;
   const headBranch = params.get("to_branch") || branchName;
-  const baseParam = params.get("base") ? Number(params.get("base")) : null;
-  const headParam = params.get("head") ? Number(params.get("head")) : null;
+  const baseParam = params.get("base");
+  const headParam = params.get("head");
   const isCrossBranch = baseBranch !== headBranch;
 
 
@@ -129,8 +181,8 @@ export default function WorkflowDiffPage() {
     if (!workflowId) return;
     const ask = ++askedVersions.current;
     try {
-      const base = api.listVersions(workflowId, baseBranch);
-      const [bv, hv] = await Promise.all([base, isCrossBranch ? api.listVersions(workflowId, headBranch) : base]);
+      const listed = api.listVersions(workflowId, baseBranch);
+      const [bv, hv] = await Promise.all([listed, isCrossBranch ? api.listVersions(workflowId, headBranch) : listed]);
       if (ask !== askedVersions.current) return;
       setFailure(null);
       setBaseVersions(bv.versions);
@@ -158,16 +210,17 @@ export default function WorkflowDiffPage() {
         setParams(next);
         return;
       }
-      const newestHead = nativeHead[0]?.version_number ?? allHead[0].version_number;
-      const newestBase = nativeBase[0]?.version_number ?? allBase[0]?.version_number ?? newestHead;
-      const previousOnHead = nativeHead[1]?.version_number ?? allHead[1]?.version_number ?? newestHead;
-      const hParam = headParam && hv.versions.find((v) => v.version_number === headParam) ? headParam : newestHead;
-      const defaultBase = isCrossBranch ? newestBase : previousOnHead;
-      const bParam = baseParam && bv.versions.find((v) => v.version_number === baseParam) ? baseParam : defaultBase;
+      const newestHead = nativeHead[0] ?? allHead[0];
+      const newestBase = nativeBase[0] ?? allBase[0] ?? newestHead;
+      const previousOnHead = nativeHead[1] ?? allHead.find((v) => v !== newestHead) ?? newestHead;
+      const head = findVersion(hv.versions, headParam) ?? newestHead;
+      const base = findVersion(bv.versions, baseParam) ?? (isCrossBranch ? newestBase : previousOnHead);
+      const hParam = addressOf(hv.versions, head);
+      const bParam = addressOf(bv.versions, base);
       if (hParam !== headParam || bParam !== baseParam) {
         const next = new URLSearchParams(params);
-        next.set("base", String(bParam));
-        next.set("head", String(hParam));
+        next.set("base", bParam);
+        next.set("head", hParam);
         setParams(next);
       }
     } catch (e) {
@@ -193,6 +246,8 @@ export default function WorkflowDiffPage() {
 
   const baseId = baseVersion?.id;
   const headId = headVersion?.id;
+  const baseNumber = baseVersion?.version_number;
+  const headNumber = headVersion?.version_number;
 
   // A phone's canvases open on the first change, so each pair of versions is drawn anew there, once its own diff is known.
   const pair = `${baseId}|${headId}`;
@@ -208,13 +263,12 @@ export default function WorkflowDiffPage() {
   // The diff, whenever base/head change (version mode only).
   const askedDiff = useRef(0);
   const loadDiff = useCallback(async () => {
-    if (!workflowId || baseParam === null || headParam === null || !baseId || !headId) return;
+    if (!workflowId || baseNumber === undefined || headNumber === undefined || !baseId || !headId) return;
     const ask = ++askedDiff.current;
     try {
-      const isSame = baseParam === headParam && !isCrossBranch;
-      const found = isSame
-        ? { from_version: baseParam, to_version: headParam, entries: [], summary: "No changes" }
-        : await api.getVersionDiff(workflowId, baseParam, headParam, {
+      const found = baseId === headId
+        ? { from_version: baseNumber, to_version: headNumber, entries: [], summary: "No changes" }
+        : await api.getVersionDiff(workflowId, baseNumber, headNumber, {
             branch: isCrossBranch ? undefined : baseBranch,
             fromBranch: isCrossBranch ? baseBranch : undefined,
             toBranch: isCrossBranch ? headBranch : undefined,
@@ -229,7 +283,7 @@ export default function WorkflowDiffPage() {
       if (ask !== askedDiff.current) return;
       setFailure({ message: e instanceof Error ? e.message : "Failed to load diff", of: "diff" });
     }
-  }, [workflowId, baseParam, headParam, baseId, headId, baseBranch, headBranch, isCrossBranch]);
+  }, [workflowId, baseNumber, headNumber, baseId, headId, baseBranch, headBranch, isCrossBranch]);
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- loadDiff() sets state for what it answers
     void loadDiff();
@@ -269,9 +323,9 @@ export default function WorkflowDiffPage() {
     [diff],
   );
 
-  const handleVersionChange = (which: "base" | "head", versionNumber: number) => {
+  const handleVersionChange = (which: "base" | "head", address: string) => {
     const next = new URLSearchParams(params);
-    next.set(which, String(versionNumber));
+    next.set(which, address);
     setParams(next);
   };
 
@@ -418,50 +472,20 @@ export default function WorkflowDiffPage() {
           display: isCrossBranch ? "none" : undefined,
         }}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Base
-          </span>
-          <select
-            className="text-[12px] px-2 py-1 rounded bg-transparent min-w-0"
-            style={{
-              border: "1px solid var(--orchestr-line)",
-              color: "var(--orchestr-ink)",
-            }}
-            value={baseParam ?? ""}
-            onChange={(e) => handleVersionChange("base", Number(e.target.value))}
-          >
-            {baseVersions.map((v) => (
-              <option key={v.id} value={v.version_number} style={{ background: "var(--orchestr-surface-card)" }}>
-                v{v.version_number}
-                {v.commit_message ? ` — ${v.commit_message.slice(0, 40)}` : ""}
-              </option>
-            ))}
-          </select>
-          {baseVersion && <VersionLabel version={baseVersion} branchName={baseBranch} />}
-        </div>
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            Head
-          </span>
-          <select
-            className="text-[12px] px-2 py-1 rounded bg-transparent min-w-0"
-            style={{
-              border: "1px solid var(--orchestr-line)",
-              color: "var(--orchestr-ink)",
-            }}
-            value={headParam ?? ""}
-            onChange={(e) => handleVersionChange("head", Number(e.target.value))}
-          >
-            {headVersions.map((v) => (
-              <option key={v.id} value={v.version_number} style={{ background: "var(--orchestr-surface-card)" }}>
-                v{v.version_number}
-                {v.commit_message ? ` — ${v.commit_message.slice(0, 40)}` : ""}
-              </option>
-            ))}
-          </select>
-          {headVersion && <VersionLabel version={headVersion} branchName={headBranch} />}
-        </div>
+        <VersionPicker
+          side="Base"
+          versions={baseVersions}
+          chosen={baseVersion}
+          branch={baseBranch}
+          onPick={(v) => handleVersionChange("base", addressOf(baseVersions, v))}
+        />
+        <VersionPicker
+          side="Head"
+          versions={headVersions}
+          chosen={headVersion}
+          branch={headBranch}
+          onPick={(v) => handleVersionChange("head", addressOf(headVersions, v))}
+        />
       </div>
 
       {/* Discoverability hint — only when there are modified nodes to click. */}

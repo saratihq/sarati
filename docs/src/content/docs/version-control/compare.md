@@ -6,7 +6,8 @@ description: See exactly which fields changed, on which steps.
 **Compare** puts two versions side by side and lists what differs.
 
 Pick a **BASE** and a **HEAD**. They can be two versions of one branch, or the heads of two
-different branches.
+different branches. A branch's list ends with the version it was started from. **From v0.2.40 on**
+that one is named with its own branch, as in `main v3`.
 
 ## What a diff is
 
