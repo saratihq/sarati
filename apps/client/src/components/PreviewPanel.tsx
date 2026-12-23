@@ -156,16 +156,14 @@ export default function PreviewPanel({
   const handleNodeKeyOpen = useCallback((id: string) => {
     setSlot({ kind: "inspector", nodeId: id, byKey: true });
   }, []);
-  useImperativeHandle(
-    ref,
-    () => ({
-      openStep: (id) => {
-        selectOnCanvas([id]);
-        handleNodeKeyOpen(id);
-      },
-    }),
+  const openStep = useCallback(
+    (id: string) => {
+      selectOnCanvas([id]);
+      handleNodeKeyOpen(id);
+    },
     [selectOnCanvas, handleNodeKeyOpen],
   );
+  useImperativeHandle(ref, () => ({ openStep }), [openStep]);
   const closeSlot = useCallback(() => setSlot(null), []);
   // Focus the panel held, or React Flow blurred for the same Escape, goes back to the step; anywhere else it stays.
   const closeInspector = useCallback((nodeId: string) => {
@@ -362,6 +360,7 @@ export default function PreviewPanel({
                 key={irActiveSelection}
                 nodeId={irActiveSelection}
                 onClose={() => closeInspector(irActiveSelection)}
+                onOpenStep={openStep}
               />
             ) : (
               <NodeCatalogPanel

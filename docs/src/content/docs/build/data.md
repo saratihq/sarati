@@ -75,7 +75,8 @@ connected with one-click sign-in. Slack names the workspace, not the person, so 
 The picker can only offer fields it has seen. Run the step once with
 [**Test this step**](/build/testing/) and its real output becomes available to every later step.
 
-Until then you are typing paths from memory.
+Until then you are typing paths from memory, and testing a step that uses them
+[asks first](/build/testing/#one-step), because it would run with empty values.
 
 ## Expressions
 

@@ -631,6 +631,18 @@ describe("the page around the canvas opening a step", () => {
     await waitFor(() => expect(step("file")).toHaveFocus());
   });
 
+  it("does the same for a step whose data another one's test is missing", async () => {
+    await openEditor([["fetch", "shape"]]);
+    act(() => useWorkflow.getState().updateIrNode("shape", { parameters: { text: "{{fetch.total}}" } }));
+    fireEvent.click(step("shape"));
+    await userEvent.click(await screen.findByTestId("test-step-button"));
+    await userEvent.click(screen.getByRole("button", { name: "Test fetch first" }));
+
+    await waitFor(() => expect(selected()).toEqual(["fetch"]));
+    expect(title()).toHaveValue("fetch");
+    expect(settings()).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("puts focus back in the settings of a step already open", async () => {
     await openEditor();
     act(() => canvas.current!.openStep("file"));

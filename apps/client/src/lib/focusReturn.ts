@@ -37,3 +37,11 @@ export function rememberOpener(): (to?: HTMLElement | null) => void {
     if (back && document.activeElement !== back && openedIn?.isConnected) focusContainer(openedIn);
   };
 }
+
+/** As a `ref`: focus inside `at` goes to what is around it as `at` is taken off the page, which would have it otherwise. */
+export function leaveFocusAround(at: HTMLElement | null): () => void {
+  const around = at?.parentElement;
+  return () => {
+    if (around && at.contains(document.activeElement)) focusContainer(around);
+  };
+}

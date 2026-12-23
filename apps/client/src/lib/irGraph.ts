@@ -46,6 +46,24 @@ export function getIrEdges(doc: IrDocument): IrEdge[] {
   return Array.isArray(doc.edges) ? (doc.edges as IrEdge[]) : [];
 }
 
+/** Every step a run comes through before `nodeId`. */
+export function stepsBefore(doc: IrDocument, nodeId: string): Set<string> {
+  const parents = new Map<string, string[]>();
+  for (const { source_node_id: from, target_node_id: to } of getIrEdges(doc)) {
+    if (from && to) parents.set(to, [...(parents.get(to) ?? []), from]);
+  }
+  const before = new Set<string>();
+  const queue = [nodeId];
+  for (let at = queue.shift(); at !== undefined; at = queue.shift()) {
+    for (const parent of parents.get(at) ?? []) {
+      if (parent === nodeId || before.has(parent)) continue;
+      before.add(parent);
+      queue.push(parent);
+    }
+  }
+  return before;
+}
+
 export function countIrEdges(doc: IrDocument): number {
   return getIrEdges(doc).length;
 }

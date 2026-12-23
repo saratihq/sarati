@@ -7,7 +7,11 @@ export const REFERENCE = /\{\{([^}]+)\}\}/g;
 // `steps.a`, `steps?.a` and `steps["a"]`, but not the `steps` of something else, as in `run.steps.a`.
 const STEP_IN_CODE = /(?<![\w$]|[^.]\.)steps(?:(\??\.)([A-Za-z_$][\w$]*)|((?:\?\.)?\[\s*["'`])([^"'`]+)(?=["'`]\s*\]))/g;
 
-const isTriggerStep = ({ node_type, metadata }: IrNode) =>
+// `trigger.a` and `trigger["a"]`; a word of a comment has nothing to read after it.
+const TRIGGER_IN_CODE = /(?<![\w$]|[^.]\.)trigger(?=\??\.[A-Za-z_$]|(?:\?\.)?\[)/;
+
+/** Whether a step starts the workflow. */
+export const isTriggerStep = ({ node_type, metadata }: IrNode) =>
   getNodeCategory(node_type ?? "") === "trigger" || isAppTriggerNode(node_type, metadata as Record<string, unknown> | undefined);
 const rootOf = (reference: string) => reference.split(".")[0]!.trim();
 const codeOf = ({ node_type, parameters }: IrNode) =>
@@ -26,6 +30,17 @@ function namesIn(node: IrNode): { read: Set<string>; words: Set<string> } {
   ]);
   const words = new Set(code.replace(STEP_IN_CODE, "").split(/[^\w$-]+/));
   return { read, words: words.has("steps") ? words : new Set() };
+}
+
+/** The names a step reads: in its fields, in its code, and whether that code may read more of them another way. */
+export function namesRead(node: IrNode): { read: string[]; inCode: string[]; mayReadMore: boolean } {
+  const code = codeOf(node);
+  const inCode = namesIn({ ...node, parameters: { code } });
+  return {
+    read: [...namesIn({ ...node, parameters: { ...node.parameters, ...(code && { code: null }) } }).read].filter((name) => name && !name.startsWith("$")),
+    inCode: [...inCode.read, ...(TRIGGER_IN_CODE.test(code) ? ["trigger"] : [])],
+    mayReadMore: inCode.words.size > 0,
+  };
 }
 
 /** Every name `pasted` reads, or may read, that none of its own steps has. */

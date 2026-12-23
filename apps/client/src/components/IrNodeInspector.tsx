@@ -17,10 +17,13 @@ import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
 import { REFERENCE } from "@/lib/copiedReferences";
+import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { irCanvasKey } from "@/lib/irCompare";
+import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
+import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
@@ -114,13 +117,13 @@ type FieldKind = "select" | "dropdown" | "checkbox" | "number" | "json" | "longT
 /** Kinds typed as text that are not text, so an emptied one is not set. */
 const TYPED_AS_TEXT_KINDS = new Set(["DATE_TIME", "FILE"]);
 
-interface IrNodeShape {
+type IrNodeShape = {
   id: string;
   name?: string;
   node_type?: string;
   parameters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
-}
+};
 
 // Claude accepts 0–1 where the others accept 0–2, so a value the provider would 400 on is caught here.
 function temperatureMaxFor(providerSlug: string | undefined): number {
@@ -551,30 +554,6 @@ function codePath(keys: string[]): string {
   return keys.map((key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)).join("");
 }
 
-/** Distinct upstream step ids referenced by `{{stepId.path}}` tokens in a step's props. */
-function referencedRoots(params: Record<string, unknown>): string[] {
-  const roots = new Set<string>();
-  const RE = /\{\{\s*([^}]+?)\s*\}\}/g;
-  const scan = (v: unknown): void => {
-    if (typeof v === "string") {
-      RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = RE.exec(v)) !== null) {
-        const ref = (m[1] ?? "").trim();
-        if (ref.startsWith("$")) continue; // reserved (e.g. {{$auth.token}}) — never a step ref
-        const root = ref.split(".")[0]?.trim();
-        if (root) roots.add(root);
-      }
-    } else if (Array.isArray(v)) {
-      v.forEach(scan);
-    } else if (v !== null && typeof v === "object") {
-      Object.values(v).forEach(scan);
-    }
-  };
-  scan(params);
-  return [...roots];
-}
-
 // Must mirror the service's `isTriggerNode`: triggers compile away and land in scope as `trigger`,
 // so a reference to one is `{{trigger.path}}`, never `{{<nodeId>.path}}`.
 function isTriggerNodeType(nodeType?: string): boolean {
@@ -620,27 +599,7 @@ function producesScopeOutput(node: IrNodeShape): boolean {
  */
 function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): UpstreamStep[] {
   const nodes = (Array.isArray(doc.nodes) ? doc.nodes : []) as IrNodeShape[];
-  const edges = (Array.isArray(doc.edges) ? doc.edges : []) as Array<{
-    source_node_id?: string;
-    target_node_id?: string;
-  }>;
-  const parents = new Map<string, string[]>();
-  for (const e of edges) {
-    if (!e.source_node_id || !e.target_node_id) continue;
-    const list = parents.get(e.target_node_id) ?? [];
-    list.push(e.source_node_id);
-    parents.set(e.target_node_id, list);
-  }
-  const ancestors = new Set<string>();
-  const queue = [nodeId];
-  while (queue.length > 0) {
-    const cur = queue.shift() as string;
-    for (const p of parents.get(cur) ?? []) {
-      if (p === nodeId || ancestors.has(p)) continue;
-      ancestors.add(p);
-      queue.push(p);
-    }
-  }
+  const ancestors = stepsBefore(doc, nodeId);
   const out: UpstreamStep[] = [];
   for (const n of nodes) {
     if (!n.id || !ancestors.has(n.id)) continue;
@@ -1193,6 +1152,76 @@ function ReferencePicker({
   );
 }
 
+function comeIntoView(box: HTMLElement | null): () => void {
+  box?.scrollIntoView?.({ block: "nearest" });
+  return leaveFocusAround(box);
+}
+
+/** In the place of a test's result, before one that would run with empty values: whose data is missing, where to get it first, and the way to run without. */
+function EmptyValuesQuestion({
+  doc,
+  missing,
+  samples,
+  onTriggerSample,
+  onOpenStep,
+  onRun,
+  onObsolete,
+}: {
+  doc: Record<string, unknown>;
+  missing: string[];
+  samples: Record<string, unknown>;
+  onTriggerSample: (payload: unknown) => void;
+  onOpenStep?: (nodeId: string) => void;
+  onRun: () => void;
+  /** Nothing is missing any more, so there is nothing to ask. */
+  onObsolete: () => void;
+}) {
+  const isObsolete = missing.length === 0;
+  useEffect(() => {
+    if (isObsolete) onObsolete();
+  });
+  if (isObsolete) return null;
+  const { labels, first } = whereToGet(doc, missing, samples);
+  const name = first && (first.name?.trim() || first.id);
+  const trigger = first && nodeIsTrigger(first) ? kindOf(first.node_type) : null;
+  const isPastedHere = trigger !== null && !TAKES_SAMPLES.has(trigger);
+  return (
+    <div
+      ref={comeIntoView}
+      className="mt-2 p-2.5 rounded-lg flex flex-col gap-2 scroll-mb-3"
+      style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)" }}
+      data-testid="empty-values-question"
+    >
+      <p role="alert" className="text-[11px] m-0 leading-snug break-words" style={{ color: "var(--orchestr-ink)" }}>
+        There&apos;s no data from {new Intl.ListFormat("en").format(labels)} yet, so this step would run with empty values.
+        {isPastedHere && " Paste a sample event to run it with."}
+      </p>
+      {isPastedHere && (
+        // -mx-3 takes back TriggerCatch's own px-3 gutter.
+        <div ref={leaveFocusAround} className="-mx-3 -mt-1">
+          <TriggerCatch onSample={onTriggerSample} pasteOnly />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {first && !isPastedHere && onOpenStep && (
+          <Button variant="secondary" size="sm" className="max-w-full" title={name} onClick={() => onOpenStep(first.id)}>
+            {trigger ? (
+              "Load a sample event first"
+            ) : (
+              <span className="flex min-w-0 whitespace-pre">
+                Test <span className="truncate">{name}</span> first
+              </span>
+            )}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onRun}>
+          Run with empty values
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
 function ReferenceTextInput({
   value,
@@ -1387,6 +1416,8 @@ const API_URL_CONFIGURED = Boolean(process.env.NEXT_PUBLIC_API_URL);
 const CHAT_ENV = "production";
 
 type TriggerKind = "manual" | "webhook" | "schedule" | "chat" | "tool" | "app";
+/** The kinds whose own settings have a Sample event. */
+const TAKES_SAMPLES: ReadonlySet<TriggerKind> = new Set(["webhook", "schedule", "app"]);
 function kindOf(nodeType?: string): TriggerKind {
   if (nodeType === WEBHOOK_TRIGGER) return "webhook";
   if (nodeType === SCHEDULE_TRIGGER) return "schedule";
@@ -2144,7 +2175,7 @@ function TriggerTypeConfig({
       {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
 
       {/* "What does this trigger send?" — sample capture on the trigger node itself. */}
-      {(kind === "webhook" || kind === "schedule" || kind === "app") && (
+      {TAKES_SAMPLES.has(kind) && (
         <TriggerSampleSection
           kind={kind}
           exampleEvent={
@@ -4136,40 +4167,11 @@ function AgentEditor({
   );
 }
 
-/**
- * The scope an agent test seeds: ONLY the roots the agent's and its tool nodes' params reference,
- * plus a captured trigger sample. Never the whole samples map — that holds every node's output,
- * including this agent's own id, which collides with the plan's node id server-side.
- */
-function agentTestScope(
-  workflowJson: Record<string, unknown>,
-  nodeId: string,
-  samples: Record<string, unknown>,
-): Record<string, unknown> {
-  const nodes = (Array.isArray(workflowJson.nodes) ? workflowJson.nodes : []) as IrNodeShape[];
-  const edges = (Array.isArray(workflowJson.edges) ? workflowJson.edges : []) as Array<{
-    source_node_id?: string;
-    target_node_id?: string;
-    port_type?: string;
-  }>;
-  const toolIds = new Set(
-    edges
-      .filter((e) => e.source_node_id === nodeId && e.port_type === "tool")
-      .map((e) => e.target_node_id),
-  );
-  const roots = new Set<string>();
-  for (const n of nodes) {
-    if (n.id === nodeId || toolIds.has(n.id)) {
-      for (const root of referencedRoots(n.parameters ?? {})) roots.add(root);
-    }
-  }
-  if (Object.prototype.hasOwnProperty.call(samples, "trigger")) roots.add("trigger");
-  const scope: Record<string, unknown> = {};
-  for (const root of roots) {
-    if (root === nodeId) continue; // never the agent's own key — collides with the plan node
-    scope[root] = Object.prototype.hasOwnProperty.call(samples, root) ? samples[root] : {};
-  }
-  return scope;
+/** The steps a test of the agent `nodeId` runs: the agent, then its tools. */
+function agentAndTools(doc: Record<string, unknown>, nodeId: string): IrNode[] {
+  const tools = new Set(getIrEdges(doc).flatMap((e) => (e.source_node_id === nodeId && e.port_type === "tool" ? [e.target_node_id] : [])));
+  const nodes = getIrNodes(doc);
+  return [...nodes.filter(({ id }) => id === nodeId), ...nodes.filter(({ id }) => tools.has(id))];
 }
 
 function AgentTestPanel({
@@ -4177,16 +4179,21 @@ function AgentTestPanel({
   workflowJson,
   nodeId,
   samples,
+  onTriggerSample,
+  onOpenStep,
 }: {
   workflowId: string | null;
   workflowJson: Record<string, unknown>;
   nodeId: string;
   samples: Record<string, unknown>;
+  onTriggerSample: (payload: unknown) => void;
+  onOpenStep?: (nodeId: string) => void;
 }) {
   const [task, setTask] = useState("");
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [state, setState] = useState<
     | { phase: "idle" }
+    | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; answer: string }
     | { phase: "error"; message: string }
@@ -4201,9 +4208,21 @@ function AgentTestPanel({
     };
   }, []);
 
-  const run = () => {
+  // A typed task takes the place of the agent's own, so what that one reads isn't needed.
+  const data = () => {
+    const [agent, ...tools] = agentAndTools(workflowJson, nodeId);
+    const own = agent && task.trim() ? { ...agent, parameters: { ...agent.parameters, input: null } } : agent;
+    return dataForTest(workflowJson, own ? [own, ...tools] : [], samples);
+  };
+
+  const run = (withEmptyValues = false) => {
     if (state.phase === "running") return;
+    const { scope, missing } = data();
     setSteps([]);
+    if (missing.length > 0 && !withEmptyValues) {
+      setState({ phase: "asking" });
+      return;
+    }
     setState({ phase: "running" });
     const sessionId = newChatSessionId();
     // Subscribe first; only possible with a saved workflow, since the channel is workflow-scoped.
@@ -4217,7 +4236,7 @@ function AgentTestPanel({
           workflow_ir: workflowJson,
           node_id: nodeId,
           ...(task.trim() ? { input: task.trim() } : {}),
-          sample_scope: agentTestScope(workflowJson, nodeId, samples),
+          sample_scope: scope,
           ...(workflowId ? { workflow_id: workflowId, session_id: sessionId } : {}),
         }),
       )
@@ -4259,7 +4278,7 @@ function AgentTestPanel({
         />
         <button
           type="button"
-          onClick={run}
+          onClick={() => run()}
           disabled={state.phase === "running"}
           className="shrink-0 h-8 px-2.5 flex items-center gap-1 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
           style={{
@@ -4287,6 +4306,17 @@ function AgentTestPanel({
         <span>The model call and every tool it picks run for real. {REAL_RUN_CONSEQUENCE}</span>
       </p>
 
+      {state.phase === "asking" && (
+        <EmptyValuesQuestion
+          doc={workflowJson}
+          missing={data().missing}
+          samples={samples}
+          onTriggerSample={onTriggerSample}
+          onOpenStep={onOpenStep}
+          onRun={() => run(true)}
+          onObsolete={() => setState({ phase: "idle" })}
+        />
+      )}
       {(steps.length > 0 || state.phase === "running") && (
         <div className="mt-2">
           <AgentStepTrace steps={steps} streaming={state.phase === "running"} />
@@ -4485,7 +4515,16 @@ function CallWorkflowEditor({
   );
 }
 
-export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; onClose: () => void }) {
+export default function IrNodeInspector({
+  nodeId,
+  onClose,
+  onOpenStep,
+}: {
+  nodeId: string;
+  onClose: () => void;
+  /** Opens another step's settings in place of these. */
+  onOpenStep?: (nodeId: string) => void;
+}) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
   const addSwitchCase = useWorkflow((s) => s.addSwitchCase);
@@ -4501,6 +4540,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     workflowId ?? (typeof workflowJson?.name === "string" && workflowJson.name ? workflowJson.name : "draft");
   const samples = useStepSamples((s) => (s.scopeKey === scopeKey ? s.samples : EMPTY_SAMPLES));
   const setSample = useStepSamples((s) => s.setSample);
+  const onTriggerSample = (payload: unknown) => setSample(scopeKey, "trigger", payload);
   const clearSample = useStepSamples((s) => s.clearSample);
   const seedBackground = useStepSamples((s) => s.seedBackground);
   const pinStep = useStepSamples((s) => s.pinStep);
@@ -4578,6 +4618,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // "Test this step" runs this one node for real; `missing` names referenced steps with no sample.
   const [test, setTest] = useState<
     | { phase: "idle" }
+    | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; input: Record<string, unknown>; output: unknown; missing: string[]; warnings: string[] }
     | { phase: "error"; message: string; input: Record<string, unknown>; missing: string[] }
@@ -4694,17 +4735,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // Must stay the same predicate the deploy gate uses, so the banner and the gate agree.
   const isBroken =
     schemaResolved && schema === null && !isNativeOrTriggerType(node.node_type, node.metadata);
-  const canTest =
-    nodeType !== "" &&
-    !nodeIsTrigger(node) &&
-    nodeType !== "orchestr:if" &&
-    nodeType !== "orchestr:switch" &&
-    nodeType !== "orchestr:wait_for_event" &&
-    nodeType !== "orchestr:loop" &&
-    // The agent's tools come from canvas edges, which an isolated single-node test can't carry.
-    nodeType !== "orchestr:agent" &&
-    // Call-workflow runs a whole sub-workflow in an env, which a single-node test can't stand up.
-    nodeType !== "orchestr:call_workflow";
+  const canTest = canTestAlone(node);
+  const isTestHeld = hasRequiredEmpty || isBroken || accountRefusal !== null;
 
   // Loop driver; existing loops carry no `mode`, so `items` is the default.
   const loopMode: "items" | "while" = params.mode === "while" ? "while" : "items";
@@ -4712,20 +4744,14 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   const loopItemVar =
     typeof params.item_var === "string" && params.item_var.trim() ? params.item_var.trim() : "item";
 
-  const runTest = async () => {
-    setTest({ phase: "running" });
-    // An unsampled referenced step is seeded empty so the resolver never throws, and reported.
-    const scope: Record<string, unknown> = {};
-    const missing: string[] = [];
-    for (const root of referencedRoots(params)) {
-      if (root === node.id) continue;
-      if (Object.prototype.hasOwnProperty.call(samples, root)) {
-        scope[root] = samples[root];
-      } else {
-        scope[root] = {};
-        missing.push(root);
-      }
+  const testData = () => dataForTest(workflowJson ?? {}, [node], samples);
+  const runTest = async (withEmptyValues = false) => {
+    const { scope, missing } = testData();
+    if (missing.length > 0 && !withEmptyValues) {
+      setTest({ phase: "asking" });
+      return;
     }
+    setTest({ phase: "running" });
     try {
       const res = await api.testStep(
         { id: node.id, node_type: nodeType, name: node.name, parameters: params },
@@ -4780,7 +4806,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
         ariaLabel={key}
         upstream={upstream}
         samples={samples}
-        onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+        onTriggerSample={onTriggerSample}
         multiline={multiline}
         json={fieldKindFor(key) === "json"}
         account={stepAccount}
@@ -5126,7 +5152,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             workflowId={workflowId}
             updateIrNode={updateIrNode}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
             onClearTriggerSample={() => clearSample("trigger")}
           />
         )}
@@ -5152,7 +5178,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onChange={(patch) => updateIrNode(node.id, { parameters: { ...params, ...patch } })}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isSwitch && (
@@ -5163,7 +5189,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onRemoveCase={(i) => removeSwitchCase(node.id, i)}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isCode && (
@@ -5192,7 +5218,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onMaxIterationsChange={(v) => commit("max_iterations", v)}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isAgent && (
@@ -5235,7 +5261,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onConnected={handleConnected}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isAgent && workflowJson && (
@@ -5244,6 +5270,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             workflowJson={workflowJson as Record<string, unknown>}
             nodeId={node.id}
             samples={samples}
+            onTriggerSample={onTriggerSample}
+            onOpenStep={onOpenStep}
           />
         )}
         {isCallWorkflow && (
@@ -5503,8 +5531,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <button
               type="button"
-              onClick={runTest}
-              disabled={test.phase === "running" || hasRequiredEmpty || isBroken || accountRefusal !== null}
+              onClick={() => void runTest()}
+              disabled={test.phase === "running" || isTestHeld}
               title={
                 isBroken
                   ? "This step's type isn't in the action catalog, so it can't run."
@@ -5608,6 +5636,18 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
                   Clear
                 </button>
               </div>
+            )}
+
+            {test.phase === "asking" && !isTestHeld && (
+              <EmptyValuesQuestion
+                doc={workflowJson ?? {}}
+                missing={testData().missing}
+                samples={samples}
+                onTriggerSample={onTriggerSample}
+                onOpenStep={onOpenStep}
+                onRun={() => void runTest(true)}
+                onObsolete={() => setTest({ phase: "idle" })}
+              />
             )}
 
             {test.phase === "done" && (
