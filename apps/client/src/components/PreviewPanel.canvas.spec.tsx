@@ -3,12 +3,18 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import PreviewPanel from "@/components/PreviewPanel";
+import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
+vi.mock("@/components/NodeCatalogPanel", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/components/NodeCatalogPanel")>()),
+  catalogEntryFor: vi.fn(async () => null),
+}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   patchWorkflowLayout: vi.fn(),
+  loadNodeTypeOptions: vi.fn(async () => ({ disabled: true, options: [] })),
 }));
 
 const patchLayout = vi.mocked(api.patchWorkflowLayout);
@@ -64,6 +70,7 @@ beforeEach(() => {
   vi.stubGlobal("DOMMatrixReadOnly", class { m22 = 1; });
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "Not Found" }), { status: 404 })));
   patchLayout.mockResolvedValue({ updated: 2 });
+  vi.mocked(catalogEntryFor).mockResolvedValue(null);
   useWorkflow.getState().reset();
   const doc = {
     version: "1",
@@ -452,5 +459,118 @@ describe("a step's settings by keyboard", () => {
     fireEvent.keyDown(step("shape"), { key: "Enter", metaKey: true });
 
     expect(settings()).toBeNull();
+  });
+});
+
+describe("Delete and Backspace where the canvas was not the last thing touched", () => {
+  const typed = (type: string) => ({ type: "test.typed", name: "Typed", parameters: { field: { type } } }) as unknown as api.NodeTypeEntry;
+  /** Opens the settings of a step whose `field` holds `value`, by a click, as most people do. */
+  const openTyped = async (value: string, catalog: "there" | "late" = "there") => {
+    const { workflowJson } = useWorkflow.getState();
+    const { nodes } = workflowJson as { nodes: Record<string, unknown>[] };
+    const doc = { ...workflowJson, nodes: nodes.map((n) => (n.id === "shape" ? { ...n, node_type: "test.typed", parameters: { field: value } } : n)) };
+    useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
+    await openEditor([["fetch", "shape"]]);
+    fireEvent.click(step("shape"));
+    if (catalog === "there") await screen.findByRole("button", { name: "Use an expression for field" });
+    await userEvent.click(await screen.findByLabelText("field"));
+  };
+  /** `n` presses of Backspace with nothing let through in between, each where the focus is by then. */
+  const backspaces = (held: boolean, n = 20) => {
+    for (let i = 0; i < n; i++) {
+      fireEvent.keyDown(document.activeElement!, { key: "Backspace", code: "Backspace", repeat: held && i > 0 });
+      if (!held) fireEvent.keyUp(document.activeElement!, { key: "Backspace", code: "Backspace" });
+    }
+  };
+  const options = { disabled: false, options: [{ label: "general", value: "C1" }] };
+
+  it.each([["tapped", false], ["held", true]])("a list's options arriving late: Backspace %s right after leaves the step", async (_, held) => {
+    let arrive!: (value: typeof options) => void;
+    vi.mocked(api.loadNodeTypeOptions).mockReturnValueOnce(new Promise((resolve) => (arrive = resolve)));
+    vi.mocked(catalogEntryFor).mockResolvedValue(typed("DROPDOWN"));
+    await openTyped("C0");
+    await userEvent.keyboard("{Backspace}");
+    await act(async () => arrive(options));
+    backspaces(held);
+
+    expect(screen.getByLabelText("field").tagName).toBe("SELECT");
+    expect(document.body).toHaveFocus();
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
+  });
+
+  it.each([["tapped", false], ["held", true]])("the step catalog arriving late: Backspace %s right after leaves the step", async (_, held) => {
+    let arrive!: (value: api.NodeTypeEntry) => void;
+    vi.mocked(catalogEntryFor).mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+    await openTyped("123", "late");
+    await userEvent.keyboard("{Backspace}");
+    await act(async () => arrive(typed("NUMBER")));
+    backspaces(held);
+
+    expect(screen.getByLabelText("field")).toHaveAttribute("type", "number");
+    expect(document.body).toHaveFocus();
+    expect(steps().map((n) => n.id)).toEqual(["fetch", "shape", "file"]);
+  });
+
+  /** A press on something that takes no focus, which leaves it on the page. */
+  const press = (target: Element) => {
+    fireEvent.pointerDown(target);
+    act(() => (document.activeElement as HTMLElement).blur());
+    fireEvent.click(target);
+  };
+  const ids = () => steps().map((n) => n.id);
+  const ALL = ["fetch", "shape", "file"];
+
+  it.each([
+    ["Escape", () => userEvent.keyboard("{Escape}")],
+    ["a click beside it", async () => press(screen.getByRole("menu").previousElementSibling!)],
+  ])("a field's data menu closed by %s hands the focus back to the field, whose text the key edits", async (_, close) => {
+    vi.mocked(catalogEntryFor).mockResolvedValue(typed("SHORT_TEXT"));
+    await openTyped("abc", "late");
+    await userEvent.click(await screen.findByRole("button", { name: "Insert data from an earlier step" }));
+    act(() => screen.getAllByRole("menuitem")[0]!.focus());
+    await close();
+
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(settings()).toBeInTheDocument();
+    expect(screen.getByLabelText("field")).toHaveFocus();
+    await userEvent.keyboard("{Backspace}");
+    expect(screen.getByLabelText("field")).toHaveValue("ab");
+    expect(ids()).toEqual(ALL);
+  });
+
+  it.each([
+    ["the settings", () => settings()!],
+    ["the header", () => screen.getByRole("button", { name: /Add step/ }).parentElement!],
+    ["a dialog", () => document.body.appendChild(document.createElement("dialog"))],
+  ])("a press in %s: they do nothing until the canvas is touched again", async (_, place) => {
+    await openEditor();
+    fireEvent.pointerDown(step("shape"));
+    fireEvent.click(step("shape"));
+    const target = place();
+    press(target);
+    await userEvent.keyboard("{Delete}{Backspace}");
+    expect(ids()).toEqual(ALL);
+    expect(selected()).toEqual(["shape"]);
+
+    fireEvent.pointerDown(step("shape"));
+    fireEvent.click(step("shape"));
+    await userEvent.keyboard("{Delete}");
+    expect(ids()).toEqual(["fetch", "file"]);
+    if (target.matches("dialog")) target.remove();
+  });
+
+  it.each([["the canvas", true], ["the settings", false]])("Undo by its button leaves it at %s", async (_, canvas) => {
+    useWorkflow.getState().startFromTemplate(useWorkflow.getState().workflowJson!, "any");
+    await openEditor();
+    act(() => useWorkflow.getState().updateIrNode("file", { name: "Renamed" }));
+    const undo = screen.getByRole("button", { name: "Undo" });
+    await waitFor(() => expect(undo).toBeEnabled());
+    fireEvent.pointerDown(step("shape"));
+    fireEvent.click(step("shape"));
+    if (!canvas) press(settings()!);
+    await userEvent.click(undo);
+    act(() => (document.activeElement as HTMLElement).blur());
+    await userEvent.keyboard("{Delete}");
+    expect(ids()).toEqual(canvas ? ["fetch", "file"] : ALL);
   });
 });

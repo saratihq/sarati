@@ -850,6 +850,23 @@ function FlowCanvasInner({
     [onDeleteEdges],
   );
 
+  // Delete is heard page-wide, and the focus falls to the page when the control holding it goes. So it counts only while
+  // the canvas is the last place a pointer or the focus was; the Undo and Redo buttons leave that as it is.
+  const isLastTouched = useRef(false);
+  useEffect(() => {
+    const onTouch = (e: Event) => {
+      const at = e.target as Element;
+      if (!at.closest("[data-canvas-history]")) isLastTouched.current = surfaceRef.current?.contains(at) ?? false;
+    };
+    document.addEventListener("pointerdown", onTouch, true);
+    document.addEventListener("focusin", onTouch, true);
+    return () => {
+      document.removeEventListener("pointerdown", onTouch, true);
+      document.removeEventListener("focusin", onTouch, true);
+    };
+  }, []);
+  const mayDelete = useCallback(async () => isLastTouched.current, []);
+
   const handleNodesDelete = useCallback(
     (deleted: Node[]) => {
       // Skip synthetic canvas nodes — the "+" affordances aren't part of the
@@ -920,6 +937,7 @@ function FlowCanvasInner({
         onReconnect={editable ? handleReconnect : undefined}
         onReconnectStart={editable ? handleReconnectStart : undefined}
         onReconnectEnd={editable ? handleReconnectEnd : undefined}
+        onBeforeDelete={mayDelete}
         onNodesDelete={editable ? handleNodesDelete : undefined}
         onEdgesDelete={editable ? handleEdgesDelete : undefined}
         onSelectionChange={editable ? handleSelectionChange : undefined}
