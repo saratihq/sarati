@@ -60,7 +60,8 @@ approve        Not waited for — a dry run does not pause for an event
 ```
 
 Over the API the run carries `dry_run: true`, and each such step's output carries `withheld`:
-`write`, `managed_step`, `delay` or `wait`.
+`write`, `managed_step`, `account`, `delay` or `wait`. `account` is a step that needs an account in a
+dry run whose key or agent may not use any.
 
 ## Durability
 

@@ -95,7 +95,7 @@ function req(provider: AgentProvider, model: string) {
   return { provider, model, system: 'hi', messages: [{ role: 'user' as const, content: 'go' }], tools: [] };
 }
 
-const authFor = (connection: unknown): AgentModelAuth => ({ connection, externalUserId: 'u' });
+const authFor = (connection: unknown): AgentModelAuth => ({ connection, externalUserId: 'u', dryRun: false });
 
 describe('AgentModelCallProvider', () => {
   it('routes an OpenAI model to chat-completions with a BYO bearer key in Authorization', async () => {
@@ -269,6 +269,20 @@ describe('AgentModelCallProvider', () => {
       expect(store.accountsServing).not.toHaveBeenCalled();
     },
   );
+
+  it('a dry run that may use no account calls no model, a key handed inline included', async () => {
+    const { impl, calls } = fakeFetch(() => ({ status: 200, body: {} }));
+    const provider = new AgentModelCallProvider(connections({ own: ['only-openai'] }), impl);
+    for (const connection of [undefined, { connectionId: 'only-openai' }, { api_key: 'sk-inline' }]) {
+      await expect(
+        provider.call(req('openai', 'gpt-4o'), {
+          ...authFor(connection),
+          dryRun: { readsAccounts: false },
+        }),
+      ).rejects.toMatchObject({ status: 403 });
+    }
+    expect(calls).toEqual([]);
+  });
 
   describe('which failures asking again can help', () => {
     const inline = authFor({ api_key: 'sk-inline' });

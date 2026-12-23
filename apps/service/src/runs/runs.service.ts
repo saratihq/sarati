@@ -57,6 +57,7 @@ import type { RunOptions } from '../runtime/base-plan-interpreter';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData, heldIn, type HeldRun } from '../runtime/held-data';
 import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
+import type { DryRun } from '../runtime/dry-run';
 import { rawQuery } from '../database/raw-query';
 import {
   descendantsInFlight,
@@ -96,7 +97,7 @@ import {
   visibleRunParams,
   type RunAccess,
 } from './run-access';
-import { SAMPLE_ORDER, sampleSource } from './run-history';
+import { notByAKey, SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
 import {
@@ -152,7 +153,7 @@ export interface RunDispatchOptions {
   /** The review this run tests (recorded when source='review_test'). */
   reviewId?: string | null;
   /** Dry run (preview): no state-changing external call fires; forced onto the in-process path. */
-  dryRun?: boolean;
+  dryRun?: DryRun;
   /** SCOPED `workflow:env:session` key the agent loop streams steps to; unset → no streaming. */
   chatChannelKey?: string | null;
   /** A document the caller wrote, which faces the author-time gate a commit does before it compiles. */
@@ -595,7 +596,7 @@ export class RunsService implements OnApplicationShutdown {
         environment: opts.environment ?? null,
         environmentId: opts.environmentId ?? null,
         reviewId: opts.reviewId ?? null,
-        dryRun: opts.dryRun ?? false,
+        dryRun: Boolean(opts.dryRun),
         orgId: workspaces[i] ?? null,
         startedBy: opts.startedBy,
       };
@@ -992,7 +993,7 @@ export class RunsService implements OnApplicationShutdown {
       environment?: string | null;
       environmentId?: string | null;
       orgId?: string | null;
-      dryRun?: boolean;
+      dryRun: DryRun;
       subWorkflowDepth: number;
       subWorkflowBudget: { remaining: number };
       ownErrorLanePaths: boolean;
@@ -1025,7 +1026,7 @@ export class RunsService implements OnApplicationShutdown {
       source: 'sub_workflow',
       environment: opts.environment ?? null,
       environmentId: opts.environmentId ?? null,
-      dryRun: opts.dryRun ?? false,
+      dryRun: Boolean(opts.dryRun),
       parentRunId: opts.parentRunId,
       parentStepKey: opts.parentStepKey,
       orgId: opts.orgId ?? null,
@@ -1209,7 +1210,7 @@ export class RunsService implements OnApplicationShutdown {
           environmentId: opts.environmentId ?? null,
           workflowVersionId: opts.workflowVersionId ?? null,
           reviewId: opts.reviewId ?? null,
-          dryRun: opts.dryRun ?? false,
+          dryRun: Boolean(opts.dryRun),
           orgId: opts.orgId ?? opts.activeOrgId ?? null,
           startedBy: opts.startedBy,
         },
@@ -1528,14 +1529,19 @@ export class RunsService implements OnApplicationShutdown {
     };
   }
 
-  /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data. User-scoped: one member's payloads aren't another's. */
-  async latestRunOutputs(externalUserId: string, workflowId: string): Promise<RunSample | null> {
+  /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data; `skipKeys` leaves out those a key or an agent of theirs started. User-scoped: one member's payloads aren't another's. */
+  async latestRunOutputs(
+    externalUserId: string,
+    workflowId: string,
+    { skipKeys = false }: { skipKeys?: boolean } = {},
+  ): Promise<RunSample | null> {
     if (!this.dataSource) return null;
     const rows: Array<{ run_id: string; outputs: Record<string, unknown> | null; finished_at: Date | null }> =
       await this.dataSource.query(
         `SELECT run_id, outputs, finished_at
            FROM runtime_runs
           WHERE user_id = $1 AND workflow_id = $2 AND ${sampleSource('runtime_runs')}
+            ${skipKeys ? `AND ${notByAKey('runtime_runs')}` : ''}
           ORDER BY ${SAMPLE_ORDER}
           LIMIT 1`,
         [externalUserId, workflowId],

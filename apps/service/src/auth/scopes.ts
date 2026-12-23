@@ -27,25 +27,30 @@ const ALL = new Set<string>(API_SCOPES);
 export const NON_GRANTABLE_SCOPE: ApiScope = 'key:manage';
 
 /** Means something only in a team workspace: a personal key's dry run reads its person's accounts as they do. */
-export const TEAM_ONLY_SCOPE: ApiScope = 'connection:use';
+export const TEAM_ONLY_SCOPE = 'connection:use' satisfies ApiScope;
 
 export const GRANTABLE_SCOPES: readonly ApiScope[] = API_SCOPES.filter(
   (s) => s !== NON_GRANTABLE_SCOPE && s !== TEAM_ONLY_SCOPE,
 );
 
-/** The most a key or agent of a team workspace holds, where it may only propose. */
-export const TEAM_SCOPES: readonly ApiScope[] = [
-  'workflow:read',
-  'workflow:write',
-  'run:dry',
-  'workflow:invoke',
-  'connection:read',
-  TEAM_ONLY_SCOPE,
-];
+/** All a key or agent of a team workspace may hold, where it may only propose: the names its row stores, each with the scope it stands for. No release before migration 080 knows one, so going back to it opens nothing to them. */
+export const TEAM_SCOPES = {
+  'workflow:view': 'workflow:read',
+  'workflow:propose': 'workflow:write',
+  'workflow:call': 'workflow:invoke',
+  'run:preview': 'run:dry',
+  'connection:list': 'connection:read',
+  [TEAM_ONLY_SCOPE]: TEAM_ONLY_SCOPE,
+} as const satisfies Record<string, ApiScope>;
 
-/** What of `held` counts in a team workspace, whatever its row says; no list at all counts as nothing. */
-export function teamScopesOf(held: readonly string[] | null): string[] {
-  return (held ?? []).filter((scope) => TEAM_SCOPES.some((allowed) => allowed === scope));
+/** The scopes `held`, a team workspace key's or agent's stored names, stands for; any other name counts as nothing, and so does no list at all. */
+export function teamScopesOf(held: readonly string[] | null): ApiScope[] {
+  return Object.entries(TEAM_SCOPES).flatMap(([name, scope]) => (held?.includes(name) ? [scope] : []));
+}
+
+/** The name a team workspace's key or agent holds `scope` by, for a refusal to name. */
+export function teamNameOf(scope: ApiScope): string {
+  return Object.entries(TEAM_SCOPES).find(([, stands]) => stands === scope)?.[0] ?? scope;
 }
 
 export function isApiScope(value: string): value is ApiScope {
@@ -72,17 +77,15 @@ export function grantableScopesOf(scopes: readonly string[] | null | undefined, 
       400,
     );
   }
+  const forTeams = requested.filter((s) => Object.hasOwn(TEAM_SCOPES, s));
+  if (forTeams.length > 0) {
+    throw new DomainError(`Only for a team workspace: ${forTeams.join(', ')}. ${valid}`, 400);
+  }
   const unknown = requested.filter((s) => !isApiScope(s));
   if (unknown.length > 0) throw new DomainError(`Unknown scope(s): ${unknown.join(', ')}. ${valid}`, 400);
   if (requested.includes(NON_GRANTABLE_SCOPE)) {
     throw new DomainError(
       `The "${NON_GRANTABLE_SCOPE}" scope cannot be granted to an ${holder} — a key that issues keys can issue an unscoped one. Manage keys from a signed-in session.`,
-      400,
-    );
-  }
-  if (requested.includes(TEAM_ONLY_SCOPE)) {
-    throw new DomainError(
-      `The "${TEAM_ONLY_SCOPE}" scope is only for a team workspace — in your personal one, "run:dry" already reads from your accounts.`,
       400,
     );
   }

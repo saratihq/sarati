@@ -10,7 +10,7 @@ import {
   whileLimitReached,
   type RunLimits,
 } from '../entitlements/run-limits';
-import { withheldDelay, withheldWait } from '../providers/dry-run-marker';
+import { withheldAccount, withheldDelay, withheldWait } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, type DurableStep, type ParkHooks } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { accountRefFields } from './account-ref';
@@ -39,6 +39,7 @@ import type { BlobStore } from './blob-store';
 import { defaultCodeRunner, type CodeInput, type CodeRunner } from './code-runner';
 import { ConditionBudget, isTooLargeToRead, RunConditions } from './condition-budget';
 import { evaluateCondition, type Condition } from './conditions';
+import { holdsAccountsBack, type DryRun } from './dry-run';
 import {
   resolveReference,
   resolveReferences,
@@ -88,7 +89,7 @@ export interface RunOptions {
   /** Org scope for legacy pre-006 env resolution. */
   orgId?: string | null;
   /** Dry run (preview): no state-changing external call fires; delays/waits skip. Default false. */
-  dryRun?: boolean;
+  dryRun?: DryRun;
   /** Scoped `workflow:env:session` channel agent steps stream to; absent → publishes nothing. */
   chatChannelKey?: string | null;
   /** Sub-workflow-as-tool call depth; bounded by {@link MAX_SUB_WORKFLOW_DEPTH}. Absent → 0. */
@@ -139,7 +140,7 @@ export interface RunContext {
   /** Execution-time node overrides; null when the run carries none. */
   pins: Map<string, unknown> | null;
   /** Dry run (preview): no state-changing external call fires; delays/waits skip. */
-  dryRun: boolean;
+  dryRun: DryRun;
   /** The scoped `workflow:env:session` channel agent steps stream to; null on non-chat runs. */
   chatChannelKey: string | null;
   /** Sub-workflow call depth — 0 at the top level, +1 per nested entry. */
@@ -507,8 +508,11 @@ export abstract class BasePlanInterpreter {
   ): Promise<void> {
     // A truncated result hands off to the error lane if there is one, else returns as a truncated success.
     const hasErrorLane = runErrorLane !== null;
-    return this.executeLeaf(node, scope, path, ctx, 'agent', runErrorLane, (stepKey) =>
-      this.runAgentLoop(node, scope, stepKey, ctx, hasErrorLane),
+    return this.executeLeaf(node, scope, path, ctx, 'agent', runErrorLane, async (stepKey) =>
+      // Its model is called with somebody's key, so a dry run that may use none leaves the whole step out.
+      holdsAccountsBack(ctx.dryRun)
+        ? withheldAccount()
+        : this.runAgentLoop(node, scope, stepKey, ctx, hasErrorLane),
     );
   }
 
@@ -1166,6 +1170,7 @@ export abstract class BasePlanInterpreter {
       environmentId: ctx.environmentId,
       orgId: ctx.orgId,
       stepName: node.name ?? node.id,
+      dryRun: ctx.dryRun,
     };
   }
 

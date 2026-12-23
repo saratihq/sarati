@@ -6,6 +6,7 @@
  */
 
 import { accountRefText } from './account-ref';
+import type { DryRun } from './dry-run';
 import { referencesIn } from './reference-scan';
 import { cut } from './step-warnings';
 
@@ -90,6 +91,8 @@ export interface AgentModelAuth {
   orgId?: string | null;
   /** The agent step's name, for a message that has to name it. */
   stepName?: string;
+  /** The run's own: one that may use no account calls no model. */
+  dryRun: DryRun;
 }
 
 /**

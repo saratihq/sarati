@@ -6,7 +6,7 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import request from 'supertest';
 
-import { GRANTABLE_SCOPES } from '../src/auth/scopes';
+import { GRANTABLE_SCOPES, TEAM_SCOPES } from '../src/auth/scopes';
 import type { RunStarter } from '../src/runtime/run-recorder.service';
 import { RunsService } from '../src/runs/runs.service';
 import { insertAccount, type Account } from './support/accounts';
@@ -16,7 +16,7 @@ import { callWithKey } from './support/mcp-key';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'run-starter-e2e-secret-key-long-enough';
-const EVERYTHING = [...GRANTABLE_SCOPES];
+const EVERYTHING = [...GRANTABLE_SCOPES, ...Object.keys(TEAM_SCOPES)];
 
 const node = (id: string, node_type: string, parameters: Record<string, unknown> = {}) => ({
   id,
@@ -176,24 +176,68 @@ describe('a run names who started it (e2e, real MCP client, isolated DB)', () =>
     expect(await starters('workflow_id', id)).toEqual([null]);
   });
 
-  it('whoever asked for a review’s test, on both of its sides', async () => {
-    const id = await deployAs(app, owner.session, owner.personalOrg, 'reviewed');
+  /** A workflow of the owner's with a branch in review, and what a test of it with the latest run's payload ran with. */
+  const inReview = async (
+    name: string,
+  ): Promise<{ id: string; review: string; tested: () => Promise<unknown[]> }> => {
+    const id = await deployAs(app, owner.session, owner.personalOrg, name);
     const at = `/api/workflows/${id}`;
     await as(owner.session, http().post(`${at}/branches`))
       .send({ name: 'change' })
       .expect(201);
-    const doc = webhookDoc('reviewed') as { nodes: { parameters: Record<string, unknown> }[] };
+    const doc = webhookDoc(name) as { nodes: { parameters: Record<string, unknown> }[] };
     doc.nodes[1]!.parameters = { texts: ['changed'] };
     await as(owner.session, http().post(`${at}/commit`))
       .send({ workflow_json: doc, branch: 'change' })
       .expect(201);
-    const review = await as(key.token, http().post(`${at}/reviews`))
-      .send({ source_branch: 'change', title: 'Change it' })
-      .expect(201);
-    await as(owner.session, http().post(`${at}/reviews/${review.body.id}/test`))
-      .send({})
-      .expect(201);
-    expect(await starters('review_id', review.body.id)).toEqual([person, person]);
+    const review = (
+      await as(key.token, http().post(`${at}/reviews`))
+        .send({ source_branch: 'change', title: 'Change it' })
+        .expect(201)
+    ).body.id as string;
+    const tested = async (): Promise<unknown[]> => {
+      const { body } = await as(owner.session, http().post(`${at}/reviews/${review}/test`))
+        .send({})
+        .expect(201);
+      const { rows } = await db.query<{ payload: unknown }>(
+        `SELECT outputs -> 'trigger' AS payload FROM runtime_runs WHERE run_id = ANY($1)`,
+        [[body.base.run_id, body.head.run_id]],
+      );
+      return rows.map((row) => row.payload);
+    };
+    return { id, review, tested };
+  };
+
+  it('whoever asked for a review’s test, on both of its sides', async () => {
+    const { review, tested } = await inReview('reviewed');
+    await tested();
+    expect(await starters('review_id', review)).toEqual([person, person]);
+  });
+
+  it('so a review’s test takes the payload of a run a person or a trigger started, never of a key’s or an agent’s', async () => {
+    const { id, tested } = await inReview('payloads');
+    const ran = (bearer: string, who: string): request.Test =>
+      as(bearer, http().post('/api/runs/from-ir'))
+        .send({ workflow_ir: webhookDoc('payloads'), workflow_id: id, trigger_payload: { who } })
+        .expect(201);
+    const byAgent = (): Promise<string> =>
+      tool(agent.token, 'orchestr_test_workflow', { workflow_id: id, trigger_payload: { who: 'agent' } });
+
+    await ran(key.token, 'key');
+    await byAgent();
+    expect(await tested()).toEqual([{}, {}]);
+
+    await ran(owner.session, 'person');
+    await ran(key.token, 'key');
+    await byAgent();
+    expect(await tested()).toEqual([{ who: 'person' }, { who: 'person' }]);
+
+    await db.query(
+      `UPDATE runtime_runs SET started_by_kind = NULL, started_by_id = NULL, finished_at = now() + interval '1 minute'
+        WHERE workflow_id = $1 AND outputs -> 'trigger' ->> 'who' = 'key'`,
+      [id],
+    );
+    expect(await tested()).toEqual([{ who: 'key' }, { who: 'key' }]);
   });
 
   it('the caller’s, for a workflow called inside a called one', async () => {

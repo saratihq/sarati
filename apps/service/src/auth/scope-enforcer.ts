@@ -5,7 +5,7 @@ import type { Request } from 'express';
 import { loggedUrl } from '../common/request-log-redaction';
 import { isTeamKey, type Principal } from './principal';
 import { SCOPE_METADATA, TEAM_KEY_METADATA } from './scope.decorator';
-import { type ApiScope, NON_GRANTABLE_SCOPE, scopeSatisfied } from './scopes';
+import { type ApiScope, NON_GRANTABLE_SCOPE, scopeSatisfied, teamNameOf } from './scopes';
 
 /**
  * Scope check for API keys: sessions pass, keys need the route's scope, unannotated denies.
@@ -52,12 +52,12 @@ export class ScopeEnforcer {
     if (required.includes(NON_GRANTABLE_SCOPE)) {
       throw new ForbiddenException({ detail: 'API keys cannot manage API keys. Use a signed-in session.' });
     }
-    throw missingScope(required);
+    throw missingScope(isTeamKey(principal) ? required.map(teamNameOf) : required);
   }
 }
 
 /** A key's refusal for lacking every one of `required`, worded alike wherever it is asked; `because` says why a route asks it of only some requests. */
-export function missingScope(required: readonly ApiScope[], because?: string): ForbiddenException {
+export function missingScope(required: readonly string[], because?: string): ForbiddenException {
   const named = required.map((s) => `"${s}"`).join(' or ');
   return new ForbiddenException({
     detail: `This API key is missing the ${named} scope${because ? `: ${because}` : ''}.`,

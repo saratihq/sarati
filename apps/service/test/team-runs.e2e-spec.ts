@@ -100,12 +100,12 @@ describe('a team workspace’s runs, listed and opened (e2e, isolated DB, real s
   const opens = async (who: Omit<Caller, 'label'>, id: string): Promise<boolean> =>
     (await as(who, http().get(`/api/runs/${encodeURIComponent(id)}`)).expect(200)).body.status !==
     'not_found';
-  // Seeded, since a key made today is its holder's personal workspace's; earlier versions made a team's too.
+  // Seeded, since no release issues a key for a shared workspace, whose keys hold permissions of their own.
   const keyOf = async (who: Account, org: string): Promise<string> => {
     const key = `ork_${randomBytes(20).toString('hex')}`;
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'CI', $3, $4, '["workflow:read"]'::json, now())`,
+       VALUES (gen_random_uuid(), $1, $2, 'CI', $3, $4, '["workflow:read", "workflow:view"]'::json, now())`,
       [who.id, org, createHash('sha256').update(key).digest('hex'), key.slice(0, 12)],
     );
     return key;

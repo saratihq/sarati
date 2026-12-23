@@ -5,16 +5,16 @@ import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import request from 'supertest';
 
-import { GRANTABLE_SCOPES, TEAM_ONLY_SCOPE } from '../src/auth/scopes';
+import { GRANTABLE_SCOPES, TEAM_ONLY_SCOPE, TEAM_SCOPES } from '../src/auth/scopes';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
-import { insertAgent, insertApiKey } from './support/api-keys';
+import { insertAgent, insertApiKey, keyHash } from './support/api-keys';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { callWithKey, withKey, type ToolAnswer } from './support/mcp-key';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'team-keys-e2e-secret-key-long-enough';
-const EVERYTHING = [...GRANTABLE_SCOPES, TEAM_ONLY_SCOPE];
+const EVERYTHING = [...GRANTABLE_SCOPES, ...Object.keys(TEAM_SCOPES)];
 
 /** Every route of the running service a team key may use; anything not here is refused, whatever it holds. */
 const OPEN = [
@@ -140,7 +140,7 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
     expect(closed).toBeGreaterThan(100);
   }, 60_000);
 
-  it('holds nothing when its row names no scope, and no more than a team key may when its row names more', async () => {
+  it('holds nothing when its row names no scope, and no more than a team key may, by names no earlier release knows', async () => {
     await as(await keyOf(owner), http().get('/api/workflows')).expect(403);
     const { rows } = await db.query<{ id: string }>(
       `SELECT id FROM organizations WHERE personal_owner_id = $1`,
@@ -148,8 +148,9 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
     );
     await as(await keyOf(owner, undefined, rows[0]!.id), http().get('/api/workflows')).expect(200);
 
-    const beyond = await keyOf(owner, ['workflow:deploy', 'run:execute', 'connection:write', 'org:manage']);
-    await as(beyond, http().get('/api/workflows')).expect(403);
+    const beyond = await keyOf(owner, [...GRANTABLE_SCOPES]);
+    const { body } = await as(beyond, http().get('/api/workflows')).expect(403);
+    expect(body.detail).toBe('This API key is missing the "workflow:view" scope.');
     await as(beyond, http().post('/mcp').send({})).expect(403);
   });
 
@@ -179,10 +180,12 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
     expect(published.body.scopes_supported).toEqual(expect.arrayContaining(['run:dry']));
     expect(published.body.scopes_supported).not.toContain(TEAM_ONLY_SCOPE);
 
-    const refused = await as(owner.session, http().post('/api/api-keys'))
-      .send({ name: 'mine', scopes: ['run:dry', TEAM_ONLY_SCOPE] })
-      .expect(400);
-    expect(refused.body.detail).toMatch(/^The "connection:use" scope is only for a team workspace/);
+    for (const scope of Object.keys(TEAM_SCOPES)) {
+      const refused = await as(owner.session, http().post('/api/api-keys'))
+        .send({ name: 'mine', scopes: ['run:dry', scope] })
+        .expect(400);
+      expect(refused.body.detail).toMatch(new RegExp(`^Only for a team workspace: ${scope}\\.`));
+    }
   });
 
   it('is offered every MCP tool its scopes reach', async () => {
@@ -191,7 +194,7 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
         (await client.listTools()).tools.map((one) => one.name),
       );
     expect(await names(EVERYTHING)).toHaveLength(15);
-    expect(await names(['workflow:read'])).not.toContain('orchestr_commit');
+    expect(await names(['workflow:view'])).not.toContain('orchestr_commit');
   });
 
   it('commits to a branch and opens a review of it, and is refused the default branch there, as a key and as a connected agent', async () => {
@@ -258,6 +261,92 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
 
     await commit('rest').expect(201);
     expect((await layout('rest').expect(200)).body).toEqual({ updated: 1 });
+  });
+
+  it('saves to a branch its person made, signed in or by another key, and to no one else’s, nor to one that doesn’t say', async () => {
+    const key = await keyOf(member, EVERYTHING);
+    const at = `/api/workflows/${workflowId}`;
+    const main = await mainHead();
+    const make = (bearer: string, name: string): request.Test =>
+      as(bearer, http().post(`${at}/branches`).set('X-Org-Id', team))
+        .send({ name })
+        .expect(201);
+    const commit = (branch: string): request.Test =>
+      as(key, http().post(`${at}/commit`)).send({
+        workflow_ir: changed(`on ${branch}`),
+        branch,
+        base_version_id: main,
+      });
+    const layout = (branch: string): request.Test =>
+      as(key, http().patch(`${at}/layout`)).send({ branch, positions: { shape: { x: 1, y: 1 } } });
+    await make(owner.session, 'theirs');
+    await make(owner.session, 'nobody-says');
+    await db.query(`UPDATE workflow_branches SET created_by = NULL WHERE name = 'nobody-says'`);
+
+    for (const branch of ['theirs', 'nobody-says']) {
+      for (const refused of [commit(branch), layout(branch)]) {
+        const { body } = await refused.expect(403);
+        expect(body).toMatchObject({ code: 'not_your_branch' });
+        expect(body.detail).toContain('Create a branch of your own');
+      }
+      const refused = await tool(key, 'orchestr_commit', {
+        workflow_id: workflowId,
+        branch,
+        base_version_id: main,
+        workflow_ir: changed(branch),
+      });
+      expect([refused.isError, said(refused)]).toEqual([
+        true,
+        expect.stringContaining('Create a branch of your own'),
+      ]);
+    }
+    const untouched = await db.query(
+      `SELECT 1 FROM workflow_branches WHERE name IN ('theirs', 'nobody-says') AND head_version_id <> $1`,
+      [main],
+    );
+    expect(untouched.rows).toEqual([]);
+
+    await make(member.session, 'signed-in');
+    await make(await keyOf(member, EVERYTHING), 'other-key');
+    for (const branch of ['signed-in', 'other-key']) {
+      await commit(branch).expect(201);
+      await layout(branch).expect(200);
+    }
+  });
+
+  it('is named by the event of its commit, as an agent is, while a person’s names them alone', async () => {
+    const agent = await insertAgent(db, member.id, team, { scopes: EVERYTHING });
+    const key = await keyOf(member, EVERYTHING);
+    const { rows: keys } = await db.query<{ id: string }>(`SELECT id FROM api_keys WHERE key_hash = $1`, [
+      keyHash(key),
+    ]);
+    const main = await mainHead();
+    const committed = async (bearer: string, branch: string): Promise<unknown> => {
+      await as(member.session, http().post(`/api/workflows/${workflowId}/branches`).set('X-Org-Id', team))
+        .send({ name: branch })
+        .expect(201);
+      const send = { workflow_ir: changed(branch), branch, base_version_id: main };
+      if (bearer === member.session)
+        await as(bearer, http().post(`/api/workflows/${workflowId}/commit`).set('X-Org-Id', team))
+          .send(send)
+          .expect(201);
+      else
+        expect((await tool(bearer, 'orchestr_commit', { workflow_id: workflowId, ...send })).isError).toBe(
+          undefined,
+        );
+      const { rows } = await db.query(
+        `SELECT actor_type, actor_user_id, payload ->> 'credential_id' AS credential FROM domain_events
+          WHERE type = 'workflow.committed' AND payload ->> 'branch' = $1`,
+        [branch],
+      );
+      return rows;
+    };
+    const by = (actor_type: string, credential: string | null) => [
+      { actor_type, actor_user_id: member.id, credential },
+    ];
+    expect(await committed(member.session, 'by-hand')).toEqual(by('user', null));
+    expect(await committed(key, 'by-key')).toEqual(by('api_key', keys[0]!.id));
+    expect(await committed(agent.token, 'by-agent')).toEqual(by('agent', agent.id));
   });
 
   it('only reads when its person may only read', async () => {

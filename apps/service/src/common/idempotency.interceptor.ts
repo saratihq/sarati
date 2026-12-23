@@ -110,7 +110,8 @@ export class IdempotencyInterceptor implements NestInterceptor {
           throw new HttpException(
             {
               detail:
-                'This Idempotency-Key was already used by another key, agent or session of this account — ' +
+                'This Idempotency-Key was already used by another key, agent or session of this account. ' +
+                'If this is a retry, check whether the first request went through before you send it again; ' +
                 'use a fresh key for each distinct request.',
               code: 'idempotency_key_taken',
             },

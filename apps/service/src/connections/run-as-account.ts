@@ -8,6 +8,7 @@ import {
   validatedAppSlug,
 } from '../providers/sdk-actions.registry';
 import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
+import { holdsAccountsBack, type DryRun } from '../runtime/dry-run';
 
 /** Where a run is: an `environmentId` (or the legacy NAME + `orgId`) is an environment run; none is a Default run. */
 export interface RunAsWhere {
@@ -19,6 +20,8 @@ export interface RunAsWhere {
 /** Who runs, and where: a Default run runs as `externalUserId`. */
 export interface RunAsScope extends RunAsWhere {
   externalUserId: string;
+  /** The run's own; a check that predicts a run gives none. */
+  dryRun?: DryRun;
 }
 
 /** A step as the rule sees it. */
@@ -137,6 +140,10 @@ export async function decideRunAs(
   scope: RunAsScope,
   accounts: RunAsAccounts,
 ): Promise<RunAsDecision> {
+  // A rail holds such a step back before it asks; one that asks all the same is given no account.
+  if (holdsAccountsBack(scope.dryRun)) {
+    throw new DomainError(`Step "${step.name}" may not use an account in this dry run`, 403);
+  }
   const nameOf = async () => (await environmentNamed(scope, accounts)) ?? '';
   if (scope.environmentId) {
     return decideBySlot(step, await accounts.resolveSlotConnection(scope.environmentId, step.app), nameOf);

@@ -833,7 +833,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     expect(memberships.length).toBeGreaterThan(2);
 
     const home = await insertApiKey(db, userA, personalA, { scopes: ['workflow:read'] });
-    const team = await insertApiKey(db, userA, orgId, { scopes: ['workflow:read'] });
+    const team = await insertApiKey(db, userA, orgId, { scopes: ['workflow:view'] });
     expect(await listed(home)).toEqual([
       { id: personalA, name: 'Owner A', is_personal: true, role: 'owner' },
     ]);
@@ -1104,7 +1104,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
 
   /** Org-wide approvals are a SESSION capability (proven in mcp-runs.e2e-spec); a key of the workspace has none. */
   it('a KEY gets no org-wide reach: another member cannot see or resume a parked run through one', async () => {
-    const keyB = await insertApiKey(db, userB, orgId, { scopes: ['workflow:read'] });
+    const keyB = await insertApiKey(db, userB, orgId, { scopes: ['workflow:view'] });
     const asKeyB = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyB}`);
     // The run is NOT awaited — it parks on the wait node. Its owner is A.
     const dep = await asA(

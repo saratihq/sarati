@@ -281,7 +281,7 @@ describe('ActionRouterProvider', () => {
 
   it('a dry run skips Composio typed execution — returns a stub, execute not called', async () => {
     const { router, execute } = build({ managedRef: managed() });
-    const dry: RunActionInput = { ...input(COMPOSIO_ONLY, 'conn-1'), dryRun: true };
+    const dry: RunActionInput = { ...input(COMPOSIO_ONLY, 'conn-1'), dryRun: { readsAccounts: true } };
     const out = await router.runAction(dry);
     expect(out.output).toMatchObject({ dry_run: true, withheld: 'managed_step' });
     expect(execute).not.toHaveBeenCalled();
@@ -289,7 +289,7 @@ describe('ActionRouterProvider', () => {
 
   it('a dry run predicts the real one: a step with no account to run as is refused there too', async () => {
     const { router, execute } = build({});
-    const dry: RunActionInput = { ...input(COMPOSIO_ONLY), dryRun: true };
+    const dry: RunActionInput = { ...input(COMPOSIO_ONLY), dryRun: { readsAccounts: true } };
     await expect(router.runAction(dry)).rejects.toThrow(
       /runs only on a one-click \(managed\) asana account, and you have none/,
     );

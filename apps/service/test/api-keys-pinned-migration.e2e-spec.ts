@@ -116,7 +116,7 @@ describe('migration 046: every API key acts in one org, an unpinned one pinned t
     await insertKey(ada, null, 'ada legacy', keys.adaLegacy, { scopes: 'null' });
     await insertKey(ada, null, 'ada revoked', keys.adaRevoked, { revoked: true });
     await insertKey(ada, null, 'ada expired', keys.adaExpired, { expired: true });
-    await insertKey(ada, team, 'ada in team', keys.adaInTeam);
+    await insertKey(ada, team, 'ada in team', keys.adaInTeam, { scopes: '["workflow:view"]' });
     await insertKey(bo, null, 'bo legacy', keys.boLegacy);
   }, 60_000);
 

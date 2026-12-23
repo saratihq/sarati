@@ -13,6 +13,7 @@ import { deletionFinished } from '../src/accounts/account-deletion.sql';
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
 import { AGENT_SCOPED_TO_OTHER_ORG, KEY_SCOPED_TO_OTHER_ORG } from '../src/auth/principal';
+import { TEAM_SCOPES } from '../src/auth/scopes';
 import { configureApp } from '../src/bootstrap';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { pkceChallenge } from '../src/common/pkce';
@@ -1687,7 +1688,7 @@ describe('domain invariants (the constitution), through an API key', () => {
     expect((await db.query(`SELECT org_id FROM api_keys WHERE name = 'issued'`)).rows).toEqual([
       { org_id: home },
     ]);
-    const inTeam = await insertApiKey(db, ada, team, { scopes });
+    const inTeam = await insertApiKey(db, ada, team, { scopes: [...scopes, ...Object.keys(TEAM_SCOPES)] });
     const keys = [
       [issued, home, team],
       [inTeam, team, home],

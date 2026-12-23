@@ -171,10 +171,10 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
         orgId,
         hash(keyA),
         keyA.slice(0, 12),
-        JSON.stringify(['workflow:read', 'connection:read']),
+        JSON.stringify(['workflow:view', 'connection:list']),
         hash(readOnlyKey),
         readOnlyKey.slice(0, 12),
-        JSON.stringify(['workflow:read']),
+        JSON.stringify(['workflow:view']),
       ],
     );
   }
@@ -633,7 +633,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(connections.map((c) => c.id)).toEqual([connManaged]);
   });
 
-  it('a key without connection:read neither sees nor may call the tool', async () => {
+  it('a key without connection:list neither sees nor may call the tool', async () => {
     const client = await connect(readOnlyKey);
     const { tools } = await client.listTools();
     expect(tools.map((t) => t.name)).toContain('orchestr_get_run');

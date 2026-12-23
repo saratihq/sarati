@@ -10,6 +10,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 type ToolResult = { structuredContent?: Record<string, unknown>; isError?: boolean };
@@ -108,16 +109,15 @@ describe('Platform MCP workflow reads (e2e, real client, isolated DB)', () => {
     );
     await db.query(
       `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'MCP Workspace', false, now(), now()),
-              ($2, 'Other Workspace', false, now(), now())`,
-      [orgId, foreignOrgId],
+       VALUES ($1, 'Other Workspace', false, now(), now())`,
+      [foreignOrgId],
     );
     await db.query(
       `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now()),
-              (gen_random_uuid(), $3, $4, 'owner', now())`,
-      [orgId, userId, foreignOrgId, foreignUserId],
+       VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
+      [foreignOrgId, foreignUserId],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'MCP Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'read',  $3, 'ork_mcpwf_re', '["workflow:read"]', now()),

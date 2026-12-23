@@ -20,6 +20,7 @@ import {
 } from '../connections/run-as-account';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 import type { AgentModelAuth, AgentModelPort, ModelCallRequest, ModelTurn } from '../runtime/agent';
+import { holdsAccountsBack } from '../runtime/dry-run';
 import { resolveSdkAuthHandle } from './sdk-auth';
 
 /** Test-only fetch in place of the agent model call's network hop: the SDK's SSRF-guarded one for a direct credential, `composioFetch`'s for a managed one. */
@@ -103,7 +104,7 @@ export class AgentModelCallProvider implements AgentModelPort {
     step: RunAsStep,
     auth: AgentModelAuth,
   ): Promise<{ connection: unknown; externalUserId: string }> {
-    if (isInlineCredential(auth.connection)) {
+    if (isInlineCredential(auth.connection) && !holdsAccountsBack(auth.dryRun)) {
       return { connection: auth.connection, externalUserId: auth.externalUserId };
     }
     const account = await resolveRunAs(step, auth, this.connections);

@@ -10,7 +10,7 @@ import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
 import { starterOf } from '../runs/run-access';
 import { withoutStepLog } from '../runs/run-failure';
-import { CANNOT_POLL_NOTE, mayReadRuns } from '../runs/run-read-access';
+import { cannotPollNote, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
 import type { RunOutcome } from '../runtime/run-plan';
 import { extractChatReply, withoutAgentSteps } from '../runtime/terminal-output';
@@ -100,7 +100,7 @@ export class WorkflowInvokeService {
     const outcome = await running.catch((err: unknown) => {
       throw readsRuns ? err : withoutStepLog(err);
     });
-    return this.answer(ir, outcome, readsRuns);
+    return this.answer(ir, outcome, principal);
   }
 
   /**
@@ -159,11 +159,12 @@ export class WorkflowInvokeService {
   }
 
   /** The workflow's ANSWER, never its whole output scope — one rule, shared with chat and sub-workflows. */
-  private answer(ir: WorkflowIR, outcome: RunOutcome, readsRuns: boolean): InvokeResult {
+  private answer(ir: WorkflowIR, outcome: RunOutcome, principal: Principal): InvokeResult {
+    const readsRuns = mayReadRuns(principal);
     if ('status' in outcome) {
       return readsRuns
         ? { run_id: outcome.run_id, status: 'running', poll_with: `/api/runs/${outcome.run_id}` }
-        : { run_id: outcome.run_id, status: 'running', note: CANNOT_POLL_NOTE };
+        : { run_id: outcome.run_id, status: 'running', note: cannotPollNote(principal) };
     }
     const reply = extractChatReply(ir, outcome);
     return {

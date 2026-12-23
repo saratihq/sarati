@@ -21,7 +21,7 @@ import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
-import { runAccessOf, starterOf, type RunAccess } from './run-access';
+import { dryRunFor, runAccessOf, starterOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
@@ -242,7 +242,7 @@ export class RunsController {
       orgId: principal.activeOrgId,
       runId: this.requestedRunId(req, body.run_id),
       source: 'api',
-      dryRun: body.dry_run,
+      dryRun: dryRunFor(principal, body.dry_run),
       authored: true,
       startedBy: starterOf(principal),
     });
@@ -259,7 +259,7 @@ export class RunsController {
     const opts: IrRunOptions = {
       ...this.runOptions(req, body, 'manual'),
       pins: body.pins,
-      dryRun: body.dry_run,
+      dryRun: dryRunFor(requirePrincipal(req), body.dry_run),
     };
     return body.await_ms === undefined
       ? this.runs.runFromIr(body.workflow_ir, opts)

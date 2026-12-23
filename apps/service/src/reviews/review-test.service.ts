@@ -296,9 +296,9 @@ export class ReviewTestService {
     );
   }
 
-  /** Default payload: the workflow's latest completed run's trigger, else `{}`. */
+  /** Default payload: the trigger of the tester's latest completed run of the workflow, else `{}`; a key's or an agent's is left out, since the test runs for real on data the tester never saw. */
   private async defaultPayload(opts: TestBranchOptions, workflowId: string): Promise<unknown> {
-    const latest = await this.runs.latestRunOutputs(opts.principal.user.id, workflowId);
+    const latest = await this.runs.latestRunOutputs(opts.principal.user.id, workflowId, { skipKeys: true });
     if (latest?.shortened.includes('trigger')) {
       throw new DomainError(
         "The latest run's trigger data was too large to keep, so there is nothing to test with. Paste an example as JSON instead.",

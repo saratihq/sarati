@@ -189,30 +189,29 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
   });
 
   it('a key pinned to one org is refused when it asks for another', async () => {
-    const orgA = randomUUID();
     const orgB = randomUUID();
     const pinnedKey = 'ork_pinned_org_key_0000000000002';
     await db.query(
       `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1,'A',false,now(),now()), ($2,'B',false,now(),now())`,
-      [orgA, orgB],
+       VALUES ($1,'B',false,now(),now())`,
+      [orgB],
     );
     await db.query(
       `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(),$1,$3,'owner',now()), (gen_random_uuid(),$2,$3,'owner',now())`,
-      [orgA, orgB, userId],
+       VALUES (gen_random_uuid(),$1,$2,'owner',now())`,
+      [orgB, userId],
     );
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'org-a-only', $3, 'ork_pinned_o', $4::json, now())`,
-      [userId, orgA, hash(pinnedKey), JSON.stringify(['workflow:read'])],
+       VALUES (gen_random_uuid(), $1, $2, 'personal-only', $3, 'ork_pinned_o', $4::json, now())`,
+      [userId, keysOrg, hash(pinnedKey), JSON.stringify(['workflow:read'])],
     );
 
     // Its own org: fine.
     await request(app.getHttpServer())
       .get('/api/workflows')
       .set('Authorization', `Bearer ${pinnedKey}`)
-      .set('X-Org-Id', orgA)
+      .set('X-Org-Id', keysOrg)
       .expect(200);
 
     // A different org the OWNER legitimately belongs to — membership alone is too weak for a bearer key.

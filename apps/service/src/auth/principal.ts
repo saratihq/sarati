@@ -38,6 +38,11 @@ export function isTeamKey(principal: Principal | undefined): boolean {
   return principal?.kind === 'api_key' && !principal.personal;
 }
 
+/** What records of a key's or an agent's doings call it: `runtime_runs.started_by_kind`, `domain_events.actor_type`. */
+export function recordedKindOf({ holder }: ApiKeyPrincipal): 'api_key' | 'agent' {
+  return holder === 'agent' ? 'agent' : 'api_key';
+}
+
 /** The refusal when a key issued for one org is used against another. */
 export const KEY_SCOPED_TO_OTHER_ORG = 'This API key is scoped to a different organization';
 

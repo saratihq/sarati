@@ -1,5 +1,7 @@
-import { isOrgPinned, type Principal } from '../auth/principal';
+import { isOrgPinned, isTeamKey, principalScopes, recordedKindOf, type Principal } from '../auth/principal';
+import { scopeSatisfied, TEAM_ONLY_SCOPE } from '../auth/scopes';
 import type { RunSource } from '../database/entities/runtime-run.entity';
+import type { DryRun } from '../runtime/dry-run';
 import type { RunStarter } from '../runtime/run-recorder.service';
 import type { PolicyService } from '../policy/policy.service';
 
@@ -7,7 +9,15 @@ import type { PolicyService } from '../policy/policy.service';
 export function starterOf(principal: Principal): RunStarter {
   return principal.kind === 'user'
     ? { kind: 'person', id: principal.user.id }
-    : { kind: principal.holder === 'agent' ? 'agent' : 'api_key', id: principal.id };
+    : { kind: recordedKindOf(principal), id: principal.id };
+}
+
+/** The dry run this caller asks for, or false: it may use its person's accounts, unless a key or agent of a team workspace lacks the permission. */
+export function dryRunFor(principal: Principal, asked: boolean | undefined): DryRun {
+  if (!asked) return false;
+  return {
+    readsAccounts: !isTeamKey(principal) || scopeSatisfied(principalScopes(principal), TEAM_ONLY_SCOPE),
+  };
 }
 
 /** How far a caller may reach into run history: always their own runs, org-wide only for an interactive session. */

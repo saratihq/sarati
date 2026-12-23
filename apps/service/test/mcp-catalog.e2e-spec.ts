@@ -10,6 +10,7 @@ import { Client as PgClient } from 'pg';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 interface SearchHit {
@@ -67,16 +68,7 @@ describe('Platform MCP catalog tools (e2e, real client, isolated DB)', () => {
        VALUES ($1, 'mcp-catalog@e2e.local', 'MCP Catalog Owner', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'MCP Catalog Workspace', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [orgId, userId],
-    );
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'MCP Catalog Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'read', $3, 'ork_mcp_cata', '["workflow:read"]', now())`,

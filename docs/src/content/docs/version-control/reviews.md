@@ -36,7 +36,8 @@ over, close the first review. It stays in the activity feed as closed.
 - Comments are per review.
 
 Pick the environment to run against, and whether the trigger payload comes from the **latest run**
-or JSON you paste. Trigger data of more than 16,000 characters isn't kept whole with its run: the test
+or JSON you paste. The latest run is your own newest one that finished, and never one an API key or a
+connected agent started: its data is what they chose, so paste it if you want to test with it. Trigger data of more than 16,000 characters isn't kept whole with its run: the test
 is then refused before anything runs, and asks you to paste an example. On **Default (your connections)** each step runs as the account picked on it, or
 your only active one for its app; under an environment, as that environment's.
 

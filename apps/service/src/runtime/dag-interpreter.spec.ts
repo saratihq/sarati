@@ -1174,7 +1174,7 @@ describe('a branch that could not resolve its condition says so', () => {
     // The decision itself is still made and still routes — this is a note, not a failure.
     expect(result.outputs.no).toEqual({ ran: 'act.no', props: {} });
 
-    const dry = await interpreter.run(undecidable, { externalUserId: 'u', dryRun: true });
+    const dry = await interpreter.run(undecidable, { externalUserId: 'u', dryRun: { readsAccounts: true } });
     expect(dry.trace.find((entry) => entry.nodeId === 'check')).toEqual({
       ...routing,
       output: { selected_port: 1 },

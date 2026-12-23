@@ -8,7 +8,8 @@ import { newId, now } from '../database/ids';
 export interface DomainEventInput {
   orgId?: string | null;
   actorUserId?: string | null;
-  actorType?: 'user' | 'system' | 'api_key';
+  /** A key's or an agent's event names it too, as `credential_id` in the payload; `actorUserId` is its person. */
+  actorType?: 'user' | 'system' | 'api_key' | 'agent';
   type: string;
   subjectType?: string | null;
   subjectId?: string | null;

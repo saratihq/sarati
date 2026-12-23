@@ -436,6 +436,12 @@ failed, and the connection could end as **Expired** though it still worked. Now 
 
 If a connection says *The provider declined to renew access*, press **Test** once before you reconnect it.
 
+#### An `Idempotency-Key` answers only whoever sent it
+
+A key or agent now gets back only its own kept answers. If you change your API key, or reconnect an
+agent, between a request and its retry, the retry is refused with `422` and the code
+`idempotency_key_taken`. The first request may have gone through: check before you send it again.
+
 #### Runs that wait no longer hold up a stop
 
 **A Code step whose code throws now says so in other words:** its error starts with

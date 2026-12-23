@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import type { RunLimits } from '../entitlements/run-limits';
+import type { DryRun } from './dry-run';
 import type { RunMeter } from './run-meter';
 import type { CalledRunsData } from './stored-data';
 import type { VariableValue } from './variable-rules';
@@ -42,8 +43,8 @@ export interface SubWorkflowContext {
    * authored step's fan-out is the loop the author wrote.
    */
   budget: { remaining: number };
-  /** Parent-run dry-run flag — a preview parent runs the sub-workflow dry too. */
-  dryRun: boolean;
+  /** The parent's own — a preview parent runs the sub-workflow dry too, holding back what it does. */
+  dryRun: DryRun;
   /** The parent's error-lane keying, which the child runs under too, so a legacy parent's child keeps its keys. */
   ownErrorLanePaths: boolean;
   /** The parent's budget mode, which the child runs under too. */
