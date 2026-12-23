@@ -136,6 +136,25 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
     expect(await status('elsewhere')).toBe('running');
   }, 60_000);
 
+  it('a chat past the cap is told so, with Retry-After, since its visitor can send the message again', async () => {
+    const chat = ir(
+      [irNode('chat', 'orchestr:chat', {}), irNode('reply', 'text.concat', { texts: ['hi'], separator: '' })],
+      [edgeOn('chat', 'reply')],
+    );
+    const deployed = await http().post('/api/deploy').send({ workflow_json: chat }).expect(201);
+    const say = () =>
+      http()
+        .post(`/api/chat/${deployed.body.workflow_id as string}/production`)
+        .send({ chatInput: 'hello' });
+    await slotHeld('one');
+    await slotHeld('two');
+
+    expectRefused(await say(), 'workspace.running_runs', MAX_RUNNING, RUNNING_FULL);
+
+    await freeSlot('one');
+    expect((await say().expect(200)).body).toMatchObject({ reply: 'hi' });
+  }, 60_000);
+
   it('WORKSPACE_MAX_UNFINISHED_RUNS counts runs parked on an approval, which do not count as running', async () => {
     await parked('w1');
     await parked('w2');

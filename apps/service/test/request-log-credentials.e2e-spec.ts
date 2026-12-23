@@ -117,6 +117,12 @@ describe('the service log never prints a credential a request carried in its URL
        VALUES (gen_random_uuid(), $1, $2, 'owner', $3, $4, now())`,
       [owner, personalOwner, hash(ownerKey), ownerKey.slice(0, 12)],
     );
+    // A workflow of the owner's with nothing live, so its chat address is dark and its stream opens.
+    await db.query(`INSERT INTO workflows (id, name, user_id, org_id) VALUES ($1, 'Quiet', $2, $3)`, [
+      chatWorkflow,
+      owner,
+      personalOwner,
+    ]);
     ownerSession = await sessionFor(db, owner, SECRET_KEY);
     joinerSession = await sessionFor(db, joiner, SECRET_KEY);
     service = await bootService({
@@ -225,7 +231,7 @@ describe('the service log never prints a credential a request carried in its URL
       'GET',
       `/api/chat/${chatWorkflow}/production/events?session_id=${chatSession}`,
       `/api/chat/${REDACTED}/${REDACTED}/events?session_id=${REDACTED}`,
-      { signal: closing.signal },
+      { key: ownerSession, signal: closing.signal },
     );
     expect(stream.status).toBe(200);
     expect(stream.headers.get('content-type')).toContain('text/event-stream');

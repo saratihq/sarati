@@ -1337,7 +1337,7 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const sessionRef = useRef<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
+  const streamRef = useRef<api.StepStream | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   // Gates Send: with nothing promoted the POST just 404s. `null` = loading, and Send stays enabled.
   const [promoted, setPromoted] = useState<boolean | null>(null);
@@ -1360,11 +1360,11 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
     logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
   }, [turns, busy]);
 
-  // Close any open EventSource on unmount, or the stream leaks and auto-reconnects.
+  // Close any open step stream on unmount, or it leaks.
   useEffect(() => {
     return () => {
-      esRef.current?.close();
-      esRef.current = null;
+      streamRef.current?.close();
+      streamRef.current = null;
     };
   }, []);
 
@@ -1381,9 +1381,9 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
       return next;
     });
 
-  const closeStream = (es: EventSource) => {
-    es.close();
-    if (esRef.current === es) esRef.current = null;
+  const closeStream = (stream: api.StepStream) => {
+    stream.close();
+    if (streamRef.current === stream) streamRef.current = null;
   };
 
   const send = () => {
@@ -1396,27 +1396,23 @@ function ChatTryIt({ workflowId, placeholder }: { workflowId: string; placeholde
     setBusy(true);
 
     // Subscribe to the step stream before posting.
-    const es = api.streamChatEvents(workflowId, CHAT_ENV, sessionId, (step) => {
+    const stream = api.streamChatEvents(workflowId, CHAT_ENV, sessionId, (step) => {
       patchStreamingTurn((turn) => ({ ...turn, steps: [...(turn.steps ?? []), step] }));
     });
-    esRef.current = es;
-    es.onerror = () => {
-      // Stop on any stream error so the browser doesn't auto-reconnect; the POST is authoritative.
-      closeStream(es);
-    };
+    streamRef.current = stream;
 
-    void api
-      .postChatMessage(workflowId, CHAT_ENV, { chatInput: text, sessionId })
+    void stream.opened
+      .then(() => api.postChatMessage(workflowId, CHAT_ENV, { chatInput: text, sessionId }))
       .then((res) => {
         const reply = renderReply(res.reply).trim();
         patchStreamingTurn((turn) => ({ ...turn, streaming: false, text: reply || "(the workflow returned no reply)" }));
       })
-      .catch((e) => {
-        setError(e instanceof Error ? e.message : "Couldn't reach the chat endpoint.");
+      .catch(async (e) => {
+        setError(await api.chatFailureOf(e));
         patchStreamingTurn((turn) => ({ ...turn, streaming: false, errored: true, text: "" }));
       })
       .finally(() => {
-        closeStream(es);
+        closeStream(stream);
         setBusy(false);
       });
   };
@@ -4000,13 +3996,13 @@ function AgentTestPanel({
     | { phase: "done"; answer: string }
     | { phase: "error"; message: string }
   >({ phase: "idle" });
-  const esRef = useRef<EventSource | null>(null);
+  const streamRef = useRef<api.StepStream | null>(null);
 
   // Switching nodes remounts this panel, so the stream must close on unmount.
   useEffect(() => {
     return () => {
-      esRef.current?.close();
-      esRef.current = null;
+      streamRef.current?.close();
+      streamRef.current = null;
     };
   }, []);
 
@@ -4016,24 +4012,20 @@ function AgentTestPanel({
     setState({ phase: "running" });
     const sessionId = newChatSessionId();
     // Subscribe first; only possible with a saved workflow, since the channel is workflow-scoped.
-    if (workflowId) {
-      const es = api.streamChatEvents(workflowId, api.AGENT_TEST_ENV, sessionId, (step) => {
-        setSteps((s) => [...s, step]);
-      });
-      es.onerror = () => {
-        es.close(); // stop browser auto-reconnect; the POST result still renders the trace
-        if (esRef.current === es) esRef.current = null;
-      };
-      esRef.current = es;
-    }
-    void api
-      .testAgentStep({
-        workflow_ir: workflowJson,
-        node_id: nodeId,
-        ...(task.trim() ? { input: task.trim() } : {}),
-        sample_scope: agentTestScope(workflowJson, nodeId, samples),
-        ...(workflowId ? { workflow_id: workflowId, session_id: sessionId } : {}),
-      })
+    const stream = workflowId
+      ? api.streamChatEvents(workflowId, api.AGENT_TEST_ENV, sessionId, (step) => setSteps((s) => [...s, step]))
+      : null;
+    streamRef.current = stream;
+    void Promise.resolve(stream?.opened)
+      .then(() =>
+        api.testAgentStep({
+          workflow_ir: workflowJson,
+          node_id: nodeId,
+          ...(task.trim() ? { input: task.trim() } : {}),
+          sample_scope: agentTestScope(workflowJson, nodeId, samples),
+          ...(workflowId ? { workflow_id: workflowId, session_id: sessionId } : {}),
+        }),
+      )
       .then((res) => {
         const out = res.outputs?.[nodeId] as { text?: string; steps?: AgentStep[] } | undefined;
         // The recorded trace wins, so an unstreamed (unsaved-draft) run still shows every step.
@@ -4044,8 +4036,8 @@ function AgentTestPanel({
         setState({ phase: "error", message: e instanceof Error ? e.message : "The agent test failed." });
       })
       .finally(() => {
-        esRef.current?.close();
-        esRef.current = null;
+        streamRef.current?.close();
+        streamRef.current = null;
       });
   };
 

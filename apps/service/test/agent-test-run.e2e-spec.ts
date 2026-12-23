@@ -10,6 +10,7 @@ import { configureApp } from '../src/bootstrap';
 import { AGENT_MODEL_CALL, type AgentStep } from '../src/runtime/agent';
 import { AgentStepBus } from '../src/runtime/agent-step-bus';
 import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
+import { sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -57,6 +58,8 @@ function draftAgentDoc(): Record<string, unknown> {
     metadata: { engine: 'orchestr' },
   };
 }
+
+const SECRET_KEY = 'an-e2e-secret-key-for-agent-tests';
 
 /** One parsed SSE frame — `event` defaults to `message`; `data` is the raw payload string; `id` is the SSE id (`''` if none). */
 interface SseFrame {
@@ -122,6 +125,8 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     process.env.DBOS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
@@ -149,11 +154,14 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
 
   it('runs the agent alone with its bound tools, streams steps under /draft, and applies the input override', async () => {
     const sessionId = randomUUID();
-    const workflowId = randomUUID(); // streaming rendezvous only — no workflow row needed for a draft test
+    const workflowId = (
+      await asA(http().post('/api/deploy').send({ workflow_json: draftAgentDoc() })).expect(201)
+    ).body.workflow_id as string;
+    const session = await sessionFor(db, userA, SECRET_KEY);
 
     // 1) SUBSCRIBE FIRST on the fixed `draft` env segment — same SSE side-channel as chat try-it.
     const sse = await fetch(`${baseUrl}/api/chat/${workflowId}/draft/events?session_id=${sessionId}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${session}` },
     });
     expect(sse.status).toBe(200);
     const steps: AgentStep[] = [];

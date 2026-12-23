@@ -9,6 +9,7 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -112,6 +113,10 @@ function webhookDoc(): Record<string, unknown> {
   };
 }
 
+const SECRET_KEY = 'an-e2e-secret-key-for-chat-owners';
+
+const COULD_NOT_ANSWER = "This workflow couldn't answer. Its owner can see why in its runs.";
+
 /** The synchronous chat-intake model: activate, then reply with the terminal output. */
 describe('canvas-node chat trigger — activation + synchronous intake (e2e, isolated DB)', () => {
   let app: INestApplication;
@@ -145,6 +150,8 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     process.env.DBOS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -209,8 +216,8 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     const res = await http().post(`/api/chat/${wfId}/production`).send({ chatInput: 'hello' }).expect(200);
     // reply == the unique terminal leaf (`sink`) output.
     expect(res.body.reply).toBe('reply=[hello]');
-    expect((res.body.outputs as Record<string, unknown>).sink).toBe('reply=[hello]');
-    expect((res.body.outputs as Record<string, unknown>).step).toBe('[hello]');
+    // Only these three: no step's own output reaches a visitor.
+    expect(Object.keys(res.body as object).sort()).toEqual(['reply', 'run_id', 'session_id']);
     expect(typeof res.body.run_id).toBe('string');
     // session_id is minted (a uuid) when the client supplies none.
     expect(res.body.session_id).toMatch(/^[0-9a-f-]{36}$/i);
@@ -223,6 +230,88 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
       .expect(200);
     expect(res.body.session_id).toBe('sess-abc-123');
     expect(res.body.reply).toBe('reply=[again]');
+  });
+
+  /** What a visitor is told of a run that failed, and the reason its owner reads on that run. */
+  const failedChat = async (
+    workflowId: string,
+  ): Promise<{ status: string; error?: string | null; steps: Array<{ error: string | null }> }> => {
+    const res = await http()
+      .post(`/api/chat/${workflowId}/production`)
+      .send({ chatInput: 'hello' })
+      .expect(422);
+    const { run_id: runId } = res.body as { run_id: string };
+    expect(res.body).toEqual({ run_id: runId, detail: COULD_NOT_ANSWER });
+
+    await http().get(`/api/runs/${runId}`).expect(401);
+    const session = await sessionFor(db, userA, SECRET_KEY);
+    const run = await http()
+      .get(`/api/runs/${runId}`)
+      .set('Authorization', `Bearer ${session}`)
+      .set('X-Org-Id', orgId)
+      .expect(200);
+    return run.body as Awaited<ReturnType<typeof failedChat>>;
+  };
+
+  it('a run that fails tells its visitor one fixed sentence and the run id, and its owner the reason', async () => {
+    const doc = chatDoc();
+    const nodes = doc.nodes as Array<Record<string, unknown>>;
+    nodes[2] = {
+      ...nodes[2],
+      node_type: 'orchestr:code',
+      parameters: { code: 'throw new Error("no card for " + steps.step)' },
+    };
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: doc }),
+    ).expect(201);
+
+    const run = await failedChat(deployed.body.workflow_id as string);
+    expect(run.status).toBe('error');
+    expect(run.error).toContain('no card for [hello]');
+  });
+
+  it('a last step that fails and is set to Continue tells its visitor no more, and its run stays completed', async () => {
+    const doc = chatDoc();
+    const nodes = doc.nodes as Array<Record<string, unknown>>;
+    nodes[2] = {
+      ...nodes[2],
+      node_type: 'orchestr:code',
+      parameters: { code: 'throw new Error("no card for " + steps.step)', onError: 'continue' },
+    };
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: doc }),
+    ).expect(201);
+
+    const run = await failedChat(deployed.body.workflow_id as string);
+    expect(run.status).toBe('completed');
+    expect(run.error ?? null).toBeNull();
+    expect(run.steps.at(-1)?.error).toContain('no card for [hello]');
+  });
+
+  it('a live version that can’t run says no more to its visitor, and is a failed run its owner reads', async () => {
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: chatDoc() }),
+    ).expect(201);
+    const id = deployed.body.workflow_id as string;
+    // As an upgrade leaves a version that was valid when it went live: here it calls itself.
+    const { rows } = await db.query<{ id: string; workflow_ir: { nodes: Array<Record<string, unknown>> } }>(
+      `SELECT id, workflow_ir FROM workflow_versions WHERE workflow_id = $1`,
+      [id],
+    );
+    const ir = rows[0]!.workflow_ir;
+    ir.nodes[2] = {
+      ...ir.nodes[2],
+      node_type: 'orchestr:call_workflow',
+      parameters: { workflow_id: id, input: {} },
+    };
+    await db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [
+      rows[0]!.id,
+      JSON.stringify(ir),
+    ]);
+
+    const run = await failedChat(id);
+    expect(run.status).toBe('error');
+    expect(run.error).toMatch(/^Workflow can't run: /);
   });
 
   it('a chat POST to an env with no live version is refused (Save ≠ Live gating)', async () => {

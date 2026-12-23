@@ -2,6 +2,7 @@
 // can't POST. Every request carries agentHeaders(); every frame carries a seq (`id:` line) = the replay key.
 
 import { sessionHeaders } from "@/api/client";
+import { type SseFrame, sseFrames } from "@/api/sse";
 import { agentBaseUrl } from "@/lib/config";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_AGENT_URL is unset.
@@ -206,22 +207,9 @@ async function* sse(
     throw new Error(parsed.message ?? parsed.detail ?? `Composer error ${res.status}`);
   }
 
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buf = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-
-    let sep: number;
-    while ((sep = buf.indexOf("\n\n")) >= 0) {
-      const raw = buf.slice(0, sep);
-      buf = buf.slice(sep + 2);
-      const evt = parseSseMessage(raw);
-      if (evt) yield evt;
-    }
+  for await (const frame of sseFrames(res.body)) {
+    const evt = composerEventIn(frame);
+    if (evt) yield evt;
   }
 }
 
@@ -259,19 +247,10 @@ export async function answerQuestion(params: {
   }
 }
 
-function parseSseMessage(raw: string): SequencedComposerEvent | null {
-  let event = "message";
-  let seq = 0;
-  const dataLines: string[] = [];
-  for (const line of raw.split("\n")) {
-    if (line.startsWith("event:")) event = line.slice(6).trim();
-    else if (line.startsWith("id:")) seq = Number(line.slice(3).trim()) || 0;
-    else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-  }
-  if (dataLines.length === 0) return null;
+function composerEventIn({ event, id, data }: SseFrame): SequencedComposerEvent | null {
   try {
-    const data = JSON.parse(dataLines.join("\n")) as ComposerStreamEvent["data"];
-    return { event, data, seq } as SequencedComposerEvent;
+    const parsed = JSON.parse(data) as ComposerStreamEvent["data"];
+    return { event, data: parsed, seq: Number(id) || 0 } as SequencedComposerEvent;
   } catch {
     return null;
   }

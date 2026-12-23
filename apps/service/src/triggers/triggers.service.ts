@@ -50,10 +50,17 @@ import {
 } from '../providers/sdk-webhook.provider';
 import { AgentStepBus, channelKey } from '../runtime/agent-step-bus';
 import type { DagPlan } from '../runtime/dag-plan';
+import type { RunResult } from '../runtime/run-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
-import { type AdmittedRun, isRunExists, type RunDispatchOptions, RunsService } from '../runs/runs.service';
+import {
+  type AdmittedRun,
+  type IrRunOptions,
+  isRunExists,
+  type RunDispatchOptions,
+  RunsService,
+} from '../runs/runs.service';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
-import { extractChatReply } from '../runtime/terminal-output';
+import { extractChatReply, isContinuedFailure, withoutAgentSteps } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
   INCOMING_CHAT_PUBLIC,
@@ -88,10 +95,8 @@ export interface InboundChat {
 export interface ChatReply {
   runId: string;
   sessionId: string;
-  /** The terminal node's output (unknown shape) — see {@link extractChatReply}. */
+  /** The terminal node's output (unknown shape), without an AI Agent's steps — see {@link extractChatReply}. */
   reply: unknown;
-  /** Every executed node's output, keyed by node id (the full run scope). */
-  outputs: Record<string, unknown>;
 }
 
 /** How long the chat intake awaits its run before returning 504 — the run itself keeps going. */
@@ -254,18 +259,11 @@ export class TriggersService {
       trigger: { chatInput: inbound.chatInput, sessionId, action: inbound.action ?? null },
     };
 
-    let plan;
-    try {
-      plan = this.compiler.compile(ir, wf.id);
-    } catch (err) {
-      throw new DomainError(`Chat workflow can't run: ${errorMessage(err)}`, 422);
-    }
-
     // The `finally` close is the single authoritative stream-end signal for the scoped
     // SSE channel — it must fire on every exit (success, error, and timeout alike).
     try {
       const result = await runWithTimeout(
-        this.runs.runExecutable(plan, {
+        this.chatResult(ir, {
           externalUserId: wf.userId ?? '',
           runId,
           initialScope,
@@ -273,6 +271,7 @@ export class TriggersService {
           workflowVersionId: resolved.versionId,
           source: 'trigger',
           chatChannelKey,
+          activeOrgId: wf.orgId,
           ...(resolved.environmentId
             ? { environment: resolved.environment, environmentId: resolved.environmentId, orgId: wf.orgId }
             : {}),
@@ -281,10 +280,26 @@ export class TriggersService {
         runId,
       );
 
-      return { runId, sessionId, reply: extractChatReply(ir, result), outputs: result.outputs };
+      const reply = extractChatReply(ir, result);
+      if (isContinuedFailure(reply)) throw chatRunFailed(runId);
+      return { runId, sessionId, reply: withoutAgentSteps(reply) };
     } finally {
       this.agentStepBus.close(chatChannelKey);
     }
+  }
+
+  // A visitor is told that a run failed, never why: the reason names steps and what they held (ADR 148).
+  private async chatResult(ir: WorkflowIR, opts: IrRunOptions & { runId: string }): Promise<RunResult> {
+    let run: AdmittedRun;
+    try {
+      run = await this.runs.startIr(ir, opts);
+    } catch (err) {
+      const theVisitorsOwn = isDataRefusal(err) || isWorkspaceRunLimit(err);
+      throw err instanceof DomainError && !theVisitorsOwn ? chatRunFailed(opts.runId) : err;
+    }
+    return run.outcome().catch(() => {
+      throw chatRunFailed(opts.runId);
+    });
   }
 
   /**
@@ -1031,6 +1046,12 @@ export function coerceWebhookBody(body: unknown): Record<string, unknown> {
   return body !== null && typeof body === 'object' && !Array.isArray(body)
     ? { ...(body as Record<string, unknown>), body }
     : { body };
+}
+
+function chatRunFailed(runId: string): DomainError {
+  return new DomainError("This workflow couldn't answer. Its owner can see why in its runs.", 422, {
+    run_id: runId,
+  });
 }
 
 function runWithTimeout<T>(work: Promise<T>, ms: number, runId: string): Promise<T> {

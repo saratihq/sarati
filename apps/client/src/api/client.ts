@@ -1,4 +1,5 @@
 import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
+import { sseFrames } from "@/api/sse";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
@@ -2791,7 +2792,6 @@ export interface ChatTurnResponse {
   session_id: string;
   /** The terminal node's output — shape is workflow-defined (e.g. an LLM node's `{ text }`). */
   reply: unknown;
-  outputs: Record<string, unknown>;
 }
 
 /** Send one chat message to a workflow's chat endpoint and await its reply. */
@@ -2806,6 +2806,16 @@ export async function postChatMessage(
     `/chat/${encodeURIComponent(workflowId)}/${encodeURIComponent(environment)}`,
     { method: "POST", body: JSON.stringify(payload) },
   );
+}
+
+/** What went wrong with a chat message: its run's own reason, for someone who may read that run; the chat address tells everyone the same sentence. */
+export async function chatFailureOf(error: unknown): Promise<string> {
+  const told = error instanceof Error ? error.message : "Couldn't reach the chat endpoint.";
+  const runId = error instanceof ApiError ? (error.body as { run_id?: unknown } | null)?.run_id : undefined;
+  if (typeof runId !== "string") return told;
+  const run = await getRun(runId).catch(() => null);
+  // A run whose last step failed and is set to Continue is completed: only the step has the reason.
+  return run?.error ?? run?.steps.findLast((step) => step.error)?.error ?? told;
 }
 
 // ─── Live agent step stream ───
@@ -2825,32 +2835,44 @@ export interface AgentStep {
   text?: string;
 }
 
-/**
- * Stream agent steps for `sessionId`, deduped by SSE frame id (a resumed stream replays seen ids).
- * The caller owns the returned handle and MUST `.close()` it, or EventSource auto-reconnects.
- */
+/** Agent steps being listened to. */
+export interface StepStream {
+  /** Settles once the service listens, or won't; a step sent before then is lost. Never rejects, and never waits longer than {@link STREAM_OPEN_MS}. */
+  opened: Promise<void>;
+  /** Stops listening. */
+  close: () => void;
+}
+
+// The reply comes by its own request, so it doesn't wait for a stream that is slow to open.
+const STREAM_OPEN_MS = 2_000;
+
+/** Listens to the agent steps of `sessionId` as the signed-in person. One that can't open, or breaks, just ends: the reply is authoritative. The caller MUST close it. */
 export function streamChatEvents(
   workflowId: string,
   environment: string,
   sessionId: string,
   onStep: (step: AgentStep) => void,
-): EventSource {
-  const url = `${API_BASE}/chat/${encodeURIComponent(workflowId)}/${encodeURIComponent(
-    environment,
-  )}/events?session_id=${encodeURIComponent(sessionId)}`;
-  const es = new EventSource(url);
-  const seen = new Set<string>();
-  es.onmessage = (evt: MessageEvent) => {
-    const frameId = evt.lastEventId || "";
-    if (frameId) {
-      if (seen.has(frameId)) return;
-      seen.add(frameId);
-    }
-    try {
-      onStep(JSON.parse(evt.data) as AgentStep);
-    } catch {
-      // A malformed frame is skipped rather than tearing down the stream.
-    }
-  };
-  return es;
+): StepStream {
+  const closing = new AbortController();
+  const answer = answerTo(
+    `/chat/${encodeURIComponent(workflowId)}/${encodeURIComponent(environment)}/events?session_id=${encodeURIComponent(sessionId)}`,
+    { headers: { Accept: "text/event-stream" }, signal: closing.signal },
+  );
+  const settled = answer.then(
+    () => undefined,
+    () => undefined,
+  );
+  const waitedEnough = new Promise<undefined>((resolve) => setTimeout(resolve, STREAM_OPEN_MS));
+  void readSteps(answer, closing.signal, onStep).catch(() => undefined);
+  return { opened: Promise.race([settled, waitedEnough]), close: () => closing.abort() };
+}
+
+async function readSteps(answer: Promise<Response>, closed: AbortSignal, onStep: (step: AgentStep) => void): Promise<void> {
+  const res = await answer;
+  if (!res.ok || !res.body) return;
+  for await (const { event, data } of sseFrames(res.body)) {
+    if (closed.aborted) return;
+    // Every other event is a keepalive.
+    if (event === "message") onStep(JSON.parse(data) as AgentStep);
+  }
 }

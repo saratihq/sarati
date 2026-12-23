@@ -12,6 +12,7 @@ import { AGENT_MODEL_CALL, type AgentStep } from '../src/runtime/agent';
 import { AgentStepBus } from '../src/runtime/agent-step-bus';
 import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -61,6 +62,8 @@ function agentChatDoc(): Record<string, unknown> {
   };
 }
 
+const SECRET_KEY = 'an-e2e-secret-key-for-agent-step-streams';
+
 /** One parsed SSE frame — `event` defaults to `message`; `data` is the raw payload string; `id` is the SSE id (`''` if none). */
 interface SseFrame {
   event: string;
@@ -100,6 +103,7 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
 
   let orgId = '';
   let wfId = '';
+  let session = '';
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
@@ -119,6 +123,8 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
     process.env.DBOS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
@@ -128,6 +134,8 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
       .useValue(
         new ScriptedAgentModel([
           { text: 'thinking', toolCalls: [{ id: 'c1', name: 'lookup', input: {} }] },
+          { text: 'here is your answer', toolCalls: [] },
+          { text: 'thinking', toolCalls: [{ id: 'c2', name: 'lookup', input: {} }] },
           { text: 'here is your answer', toolCalls: [] },
         ]),
       )
@@ -141,6 +149,7 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
 
     orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
+    session = await sessionFor(db, userA, SECRET_KEY);
     const deployed = await asA(
       http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: agentChatDoc() }),
     ).expect(201);
@@ -158,7 +167,7 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
     const sessionId = randomUUID();
     // 1) SUBSCRIBE FIRST: `await fetch` resolves once the headers flush, i.e. once subscribed.
     const sse = await fetch(`${baseUrl}/api/chat/${wfId}/production/events?session_id=${sessionId}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${session}` },
     });
     expect(sse.status).toBe(200);
     expect(sse.headers.get('content-type')).toContain('text/event-stream');
@@ -203,8 +212,73 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
     expect(app.get(AgentStepBus).openSessionCount).toBe(0);
   }, 20_000);
 
+  it('gives a visitor the answer of an agent the workflow ends in, without its steps, which its run keeps', async () => {
+    const doc = agentChatDoc() as { nodes: Array<{ id: string }>; edges: Array<{ id: string }> };
+    doc.nodes = doc.nodes.filter((n) => n.id !== 'reply');
+    doc.edges = doc.edges.filter((e) => e.id !== 'e-out');
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: doc }),
+    ).expect(201);
+
+    const res = await http()
+      .post(`/api/chat/${deployed.body.workflow_id as string}/production`)
+      .send({ chatInput: 'hi' })
+      .expect(200);
+    expect(res.body.reply).toEqual({
+      text: 'here is your answer',
+      usage: expect.any(Object) as unknown,
+    });
+    expect(JSON.stringify(res.body)).not.toContain('tool-ran');
+
+    const run = await http()
+      .get(`/api/runs/${res.body.run_id as string}`)
+      .set('Authorization', `Bearer ${session}`)
+      .set('X-Org-Id', orgId)
+      .expect(200);
+    expect(JSON.stringify(run.body.outputs)).toContain('tool-ran');
+  });
+
   it('requires a session_id on the events stream', async () => {
-    await http().get(`/api/chat/${wfId}/production/events`).expect(400);
+    await http()
+      .get(`/api/chat/${wfId}/production/events`)
+      .set('Authorization', `Bearer ${session}`)
+      .expect(400);
+  });
+
+  it('lets only a signed-in person who may read the workflow listen, and no key', async () => {
+    const stranger = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at)
+       VALUES ($1, 'stranger-stream@e2e.local', 'Stranger', now(), now())`,
+      [stranger],
+    );
+    const strangerSession = await sessionFor(db, stranger, SECRET_KEY);
+    const listen = (workflow: string, bearer?: string): request.Test => {
+      const asked = http().get(`/api/chat/${workflow}/production/events?session_id=customer-42`);
+      return bearer ? asked.set('Authorization', `Bearer ${bearer}`) : asked;
+    };
+
+    expect((await listen(wfId).expect(401)).body).toEqual({
+      detail: 'Not authenticated',
+      code: 'no_credentials',
+    });
+    expect((await listen(wfId, keyA).expect(403)).body.code).toBe('session_required');
+
+    // One the person may not read, one that doesn't exist and one that can't are refused alike.
+    for (const workflow of [wfId, randomUUID(), 'no-such-workflow']) {
+      expect((await listen(workflow, strangerSession).expect(404)).body).toEqual({
+        detail: `Workflow ${workflow} not found`,
+      });
+    }
+
+    // Refused however long the check takes: the stream's 200 must not go out before it.
+    await db.query('BEGIN');
+    await db.query('LOCK TABLE workflows IN ACCESS EXCLUSIVE MODE');
+    const slow = listen(wfId, strangerSession).then((res) => res.status);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await db.query('COMMIT');
+    expect(await slow).toBe(404);
+    expect(app.get(AgentStepBus).openSessionCount).toBe(0);
   });
 });
 
@@ -286,6 +360,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
 
   let orgId = '';
   let wfId = '';
+  let session = '';
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
@@ -305,6 +380,8 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
     process.env.DBOS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.LOCAL_AUTH_ENABLED = 'true';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
@@ -322,6 +399,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
 
     orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
+    session = await sessionFor(db, userA, SECRET_KEY);
     const deployed = await asA(
       http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: twoAgentChatDoc() }),
     ).expect(201);
@@ -338,7 +416,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
   it('assigns strictly-monotonic SSE ids across two agent-loop invocations and drops no step', async () => {
     const sessionId = randomUUID();
     const sse = await fetch(`${baseUrl}/api/chat/${wfId}/production/events?session_id=${sessionId}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${session}` },
     });
     expect(sse.status).toBe(200);
 
@@ -368,11 +446,16 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
 
   it('does not leak steps to a subscriber on another workflow with the same session_id', async () => {
     const sessionId = randomUUID();
-    const otherWfId = randomUUID(); // a different (tenant B) workflow — same session id
+    // Another workflow the same person may read — same session id.
+    const otherWfId = (
+      await asA(
+        http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: twoAgentChatDoc() }),
+      ).expect(201)
+    ).body.workflow_id as string;
 
     // Subscriber B: another workflow's events endpoint, SAME session id. Must get NOTHING.
     const sseB = await fetch(`${baseUrl}/api/chat/${otherWfId}/production/events?session_id=${sessionId}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${session}` },
     });
     expect(sseB.status).toBe(200);
     const framesB: SseFrame[] = [];
@@ -380,7 +463,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
 
     // Subscriber A: the firing workflow's events endpoint, same session id. Gets the steps.
     const sseA = await fetch(`${baseUrl}/api/chat/${wfId}/production/events?session_id=${sessionId}`, {
-      headers: { Accept: 'text/event-stream' },
+      headers: { Accept: 'text/event-stream', Authorization: `Bearer ${session}` },
     });
     expect(sseA.status).toBe(200);
     const framesA: SseFrame[] = [];
