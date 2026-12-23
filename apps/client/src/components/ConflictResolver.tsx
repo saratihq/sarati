@@ -6,6 +6,7 @@ import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react"
 import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
+import { readableJson } from "@/lib/changedValue";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 
 // The in-app three-way merge conflict resolver, one decision per card. Endpoint-agnostic: the caller's
@@ -69,7 +70,7 @@ function ValueBlock({ val, tone }: { val: unknown; tone: "neutral" | "source" | 
       className="mt-1.5 max-h-40 overflow-auto rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words m-0"
       style={{ background: bg, color: text }}
     >
-      {empty ? (val === undefined ? "(not set)" : val === null ? "null" : "(empty)") : serialize(val)}
+      {val === "" ? "(empty)" : readableJson(val)}
     </pre>
   );
 }

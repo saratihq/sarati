@@ -78,6 +78,17 @@ describe("ConflictResolver", () => {
     ]);
   });
 
+  it("says not set for a field with no value, apart from an empty text, and still edits it as JSON", async () => {
+    setup([fieldConflict({ source_value: null, target_value: "", ancestor_value: [{ cc: null, note: "null" }] })]);
+    const theirs = screen.getByRole("radio", { name: /Use theirs/ });
+    expect(theirs).toHaveTextContent(/not set$/);
+    expect(screen.getByRole("radio", { name: /Use current/ })).toHaveTextContent(/\(empty\)$/);
+    expect(screen.getByText(/Originally/)).toHaveTextContent('[ { "cc": not set, "note": "null" } ]');
+
+    await userEvent.click(screen.getByRole("radio", { name: /Edit/ }));
+    expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue("null");
+  });
+
   it("refuses to complete while a custom value is not valid JSON", async () => {
     setup([fieldConflict()]);
     await userEvent.click(screen.getByRole("radio", { name: /Edit/ }));

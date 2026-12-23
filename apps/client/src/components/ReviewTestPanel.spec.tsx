@@ -70,9 +70,9 @@ describe("ReviewTestPanel output regression", () => {
     expect(screen.getByText("new")).toBeInTheDocument();
   });
 
-  it("tells null from the text null", () => {
+  it("says not set for no value, apart from the text null", () => {
     renderPanel(summary([{ node_id: "post", path: "body.text", before: null, after: "null" }]));
-    expect(screen.getByText("null")).toBeInTheDocument();
+    expect(screen.getByText("not set")).toBeInTheDocument();
     expect(screen.getByText('"null"')).toBeInTheDocument();
   });
 });
