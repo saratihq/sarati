@@ -10,7 +10,8 @@ import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
 import { newestVersion } from "@/lib/branchChanges";
-import { referToCopies } from "@/lib/copiedReferences";
+import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
+import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -796,14 +797,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     if (!canEditIrGraph(s)) return;
     const doc = s.workflowJson!;
     const nodes = irGraph.getIrNodes(doc);
-    const base =
-      entry.name
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 40) || "step";
-    let id = base;
-    for (let i = 2; nodes.some((n) => n.id === id); i += 1) id = `${base}_${i}`;
+    const id = freeStepId(entry.name, nodes.map((n) => n.id), nodes);
 
     // Wire from the current leaf and place one column right of the widest node.
     const edges = irGraph.getIrEdges(doc);
@@ -989,19 +983,14 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const s = get();
     if (!canEditIrGraph(s) || nodes.length === 0) return [];
     const PASTE_OFFSET = 40;
+    const copied = nodes as unknown as irGraph.IrNode[];
+    const onCanvas = irGraph.getIrNodes(s.workflowJson!);
     // `taken` accumulates, so a pasted batch never collides with itself either.
-    const taken = new Set(irGraph.getIrNodes(s.workflowJson!).map((n) => n.id));
+    const taken = new Set([...onCanvas.map((n) => n.id), ...namesLeftBehind(copied)]);
     const idMap = new Map<string, string>();
     const cloned = nodes.map((n) => {
       const oldId = String(n.id ?? "");
-      const base =
-        String(n.name ?? "step")
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "_")
-          .replace(/^_+|_+$/g, "")
-          .slice(0, 40) || "step";
-      let id = base;
-      for (let i = 2; taken.has(id); i += 1) id = `${base}_${i}`;
+      const id = freeStepId(String(n.name ?? "step"), taken, [...onCanvas, ...copied]);
       taken.add(id);
       if (oldId) idMap.set(oldId, id);
       const pos = (n.position as { x?: number; y?: number }) ?? {};
@@ -1011,7 +1000,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         position: { x: (pos.x ?? 0) + PASTE_OFFSET, y: (pos.y ?? 0) + PASTE_OFFSET },
       };
     });
-    const { nodes: pasted, unsure } = referToCopies(cloned, idMap, s.workflowJson!);
+    const { nodes: pasted, unsure, shared } = referToCopies(cloned, idMap, s.workflowJson!);
     // An edge survives only when BOTH endpoints were copied, so a clone starts detached.
     const clonedEdges = edges
       .filter(
@@ -1043,10 +1032,17 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       nodeCount: irGraph.getIrNodes(nextJson).length,
       connectionsCount: irGraph.countIrEdges(nextJson),
     });
+    const quoted = (names: string[]) => names.map((name) => `"${name}"`).join(", ");
     if (unsure.length > 0) {
       toast.warning(
-        `Check the code of the pasted ${unsure.map((name) => `"${name}"`).join(", ")}`,
+        `Check the code of the pasted ${quoted(unsure)}`,
         'It may still read a step you copied, not the copy. Only steps written as steps.step_id or steps["step_id"] are changed for you.',
+      );
+    }
+    if (shared.names.length > 0) {
+      toast.warning(
+        `Check ${quoted(shared.names)} in the pasted ${quoted(shared.readers)}`,
+        "A loop or the trigger uses that name too, so it was left as it is. It may still read the step you copied, not the copy.",
       );
     }
     return cloned.map((n) => n.id as string);

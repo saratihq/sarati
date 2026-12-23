@@ -1,29 +1,51 @@
+import { getNodeCategory, isAppTriggerNode } from "@/lib/constants";
 import { getIrNodes, type IrNode } from "@/lib/irGraph";
+import { namesOfTheRun } from "@/lib/stepIds";
 
 /** Every `{{…}}` in a text, as the run reads it. */
 export const REFERENCE = /\{\{([^}]+)\}\}/g;
 // `steps.a`, `steps?.a` and `steps["a"]`, but not the `steps` of something else, as in `run.steps.a`.
 const STEP_IN_CODE = /(?<![\w$]|[^.]\.)steps(?:(\??\.)([A-Za-z_$][\w$]*)|((?:\?\.)?\[\s*["'`])([^"'`]+)(?=["'`]\s*\]))/g;
 
-/** What a run fills in under these names comes before any step's output. */
-function namesOfTheRun(nodes: IrNode[]): Set<string> {
-  const names = new Set(["trigger"]);
-  for (const { node_type, parameters } of nodes) {
-    if (node_type !== "orchestr:loop") continue;
-    const item = String(parameters?.item_var ?? "").trim() || "item";
-    for (const name of [item, `${item}Index`, "loopRound", "loopPrev"]) names.add(name);
-  }
+const isTriggerStep = ({ node_type, metadata }: IrNode) =>
+  getNodeCategory(node_type ?? "") === "trigger" || isAppTriggerNode(node_type, metadata as Record<string, unknown> | undefined);
+const rootOf = (reference: string) => reference.split(".")[0]!.trim();
+const codeOf = ({ node_type, parameters }: IrNode) =>
+  node_type === "orchestr:code" && typeof parameters?.code === "string" ? parameters.code : "";
+const textsIn = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : value !== null && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+
+/** The names a step reads outright, and the words of code that may read more of them another way. */
+function namesIn(node: IrNode): { read: Set<string>; words: Set<string> } {
+  const code = codeOf(node);
+  // Code goes to the run as it is written, so `{{…}}` in it is no reference.
+  const filledIn = textsIn(code ? { ...node.parameters, code: null } : node.parameters);
+  const read = new Set([
+    ...filledIn.flatMap((text) => [...text.matchAll(REFERENCE)].map(([, content]) => rootOf(content!))),
+    ...[...code.matchAll(STEP_IN_CODE)].map((found) => (found[2] ?? found[4])!),
+  ]);
+  const words = new Set(code.replace(STEP_IN_CODE, "").split(/[^\w$-]+/));
+  return { read, words: words.has("steps") ? words : new Set() };
+}
+
+/** Every name `pasted` reads, or may read, that none of its own steps has. */
+export function namesLeftBehind(pasted: IrNode[]): Set<string> {
+  const names = new Set(pasted.map(namesIn).flatMap(({ read, words }) => [...read, ...words]));
+  for (const { id } of pasted) names.delete(id);
   return names;
 }
 
-/** `pasted` with each reference to a step that was copied along pointing at its copy, and the names of the Code steps that may still read an original. */
+/** `pasted` with each reference to a step that was copied along pointing at its copy, and which of them may still read an original: the Code steps that name one another way, and the steps that read one under a name the run fills in too. */
 export function referToCopies(
   pasted: IrNode[],
   copies: Map<string, string>,
   doc: Record<string, unknown>,
-): { nodes: IrNode[]; unsure: string[] } {
+): { nodes: IrNode[]; unsure: string[]; shared: { names: string[]; readers: string[] } } {
   const ofTheRun = namesOfTheRun([...pasted, ...getIrNodes(doc)]);
   const copyOf = new Map([...copies].filter(([id]) => !ofTheRun.has(id)));
+  // A trigger step has no output, so its id in another step never means it.
+  const triggers = new Set(pasted.filter(isTriggerStep).map((n) => n.id));
+  const originals = [...copies].flatMap(([id, copy]) => (id === copy || triggers.has(copy) ? [] : [id]));
 
   const inValue = (value: unknown): unknown => {
     if (typeof value === "string") {
@@ -46,16 +68,18 @@ export function referToCopies(
     });
 
   const unsure: string[] = [];
+  const names = new Set<string>();
+  const readers: string[] = [];
   const nodes = pasted.map((node) => {
+    const { read, words } = namesIn(node);
+    if (originals.some((id) => words.has(id))) unsure.push(node.name ?? node.id);
+    const kept = originals.filter((id) => ofTheRun.has(id) && read.has(id));
+    if (kept.length > 0) readers.push(node.name ?? node.id);
+    for (const id of kept) names.add(id);
     const parameters = inValue(node.parameters ?? {}) as Record<string, unknown>;
-    const code = node.node_type === "orchestr:code" ? node.parameters?.code : null;
-    if (typeof code === "string") {
-      // Code goes to the run as it is written, so `{{…}}` in it is no reference.
-      parameters.code = inCode(code);
-      const words = new Set(code.replace(STEP_IN_CODE, "").split(/[^\w$-]+/));
-      if (words.has("steps") && [...copyOf.keys()].some((id) => words.has(id))) unsure.push(node.name ?? node.id);
-    }
+    const code = codeOf(node);
+    if (code) parameters.code = inCode(code);
     return { ...node, parameters };
   });
-  return { nodes, unsure };
+  return { nodes, unsure, shared: { names: [...names], readers } };
 }

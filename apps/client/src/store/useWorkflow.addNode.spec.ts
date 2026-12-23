@@ -27,3 +27,14 @@ describe("adding a Code step from the catalog", () => {
     expect(node?.parameters).toEqual({ code: "// steps holds earlier outputs, trigger the firing event\nreturn steps;" });
   });
 });
+
+describe("the id of a step added from the catalog", () => {
+  const ids = () => (useWorkflow.getState().workflowJson as { nodes: Array<{ id: string }> }).nodes.map((n) => n.id);
+  const add = (name: string, type = "http.send_request") => useWorkflow.getState().addIrNodeFromCatalog({ ...codeEntry, name, type });
+
+  it("comes from its name, and is never one a run fills in itself", () => {
+    for (const name of ["Send it", "Send it", "Trigger", "Item"]) add(name);
+    add("Loop", "orchestr:loop");
+    expect(ids()).toEqual(["send_it", "send_it_2", "trigger_2", "item_2", "loop"]);
+  });
+});
