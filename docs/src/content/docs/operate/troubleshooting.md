@@ -339,9 +339,10 @@ on its own.
 
 The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow,
 so the run was refused before anything was recorded: `429`, with a `Retry-After` header saying when to
-try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A webhook
-sender that retries on `429` delivers again by itself; a schedule or polling trigger keeps its place
-and takes the event on its next poll. On an instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
+try again. Retry once one finishes, or cancel runs waiting on approvals you no longer need. A schedule
+or polling trigger keeps its place and takes the event on its next poll. An event an app sends is lost
+unless the sender tries again once there is room, and Composio stops after about 15 seconds. On an
+instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
 `WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
 
 ## A run is refused: "…unfinished runs… hold as much data as…"

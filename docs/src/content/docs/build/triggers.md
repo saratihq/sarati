@@ -292,7 +292,8 @@ another version.
 
 When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is
-room, at one of the next checks.
+room, at one of the next checks. An event an app sends to Sarati doesn't wait like this, and
+[can be lost](/operate/configuration/#run-limits).
 
 ## Localhost and inbound triggers
 
