@@ -33,6 +33,8 @@ const FIELDS = [
   'requestsMs',
   'runsMs',
   'medianRunMs',
+  'requestsCpu',
+  'runsCpu',
 ];
 
 function table(here, of, forms) {
@@ -58,17 +60,17 @@ function table(here, of, forms) {
   }
 }
 
-for (const memory of [...new Set(rows.map((r) => r.memory))].sort((a, b) => (a ? 1 : 0) - (b ? 1 : 0))) {
-  const here = rows.filter((r) => r.memory === memory);
+const groupOf = (r) =>
+  `${r.memory ? `Each container limited to ${r.memory}` : 'No memory limit, as our compose file starts them'}${r.databaseMs ? `, every answer of the database ${r.databaseMs} ms later` : ''}`;
+for (const group of new Set(rows.map(groupOf))) {
+  const here = rows.filter((r) => groupOf(r) === group);
   const forms = [...new Set(here.map((r) => r.form))];
   const of = (process, form, field) =>
     here
       .filter((r) => calm(r) && r.process === process && r.form === form)
       .map((r) => r[field])
       .filter((v) => v !== undefined);
-  console.log(
-    `\n## ${memory ? `Each container limited to ${memory}` : 'No memory limit, as our compose file starts them'}\n`,
-  );
+  console.log(`\n## ${group}\n`);
   table(here, of, forms);
 
   const few = forms.filter((form) => PROCESSES.some((p) => of(p, form, 'own').length < FEWEST));
@@ -85,9 +87,9 @@ for (const memory of [...new Set(rows.map((r) => r.memory))].sort((a, b) => (a ?
     console.log(`- ${form} over off, a minute after the load: ${both(over('own', form))}`);
   }
   // Every slot counts for this one, calm or not.
-  const lost = here.filter((r) => r.form === 'few').reduce((sum, r) => sum + r.lost, 0);
-  const inside = over('highest', 'few').every((n) => n <= MOST_AT_THE_PEAK);
-  console.log(`- few lost ${lost} of the entries it keeps, in all slots together (at most 0)`);
+  const lost = here.filter((r) => r.form === 'on').reduce((sum, r) => sum + r.lost, 0);
+  const inside = over('highest', 'on').every((n) => n <= MOST_AT_THE_PEAK);
+  console.log(`- tracing lost ${lost} of the entries it keeps, in all slots together (at most 0)`);
   console.log(
     lost === 0 && inside
       ? '\n**Holds: nothing kept is lost, and the peak stays inside the limit.**'

@@ -1,6 +1,6 @@
-// usage: node measure.cjs <form,form,…> <rounds>. Forms: off, slim (tracing on), few (slim with fewer entries). The receiver answers after $RECEIVER_MS.
+// usage: node measure.cjs <form,form,…> <rounds>. Forms: off, on (tracing). The receiver answers after $RECEIVER_MS, the database $DATABASE_MS later than it would.
 // Runs the built images on this machine's network and appends one JSON line per process and slot to $OUT.
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const { appendFileSync, readFileSync } = require('node:fs');
 const http = require('node:http');
@@ -12,6 +12,9 @@ const { OUT, MEMORY } = process.env;
 const SETTLE = Number(process.env.SETTLE_MS ?? 30_000);
 const REST = Number(process.env.REST_MS ?? 60_000);
 const RECEIVER_MS = Number(process.env.RECEIVER_MS ?? 0);
+const DATABASE_MS = Number(process.env.DATABASE_MS || 0);
+const DATABASE = 5432;
+const RELAY = 5433;
 const REQUESTS = 1000;
 const RUNS = 100;
 
@@ -24,7 +27,7 @@ const STEP_TARGET = 8163;
 const MARK = `mark${randomBytes(6).toString('hex')}`;
 const VISITORS = '198.51.';
 let secrets = [];
-const receiver = { bodies: 0, bytes: 0, leaks: new Set(), route: false, sql: false, sums: false };
+const receiver = { bodies: 0, bytes: 0, leaks: new Set(), route: false, sums: false };
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const mb = (bytes) => Math.round((bytes / 1024 / 1024) * 10) / 10;
@@ -75,6 +78,12 @@ function held(pid) {
   const status = readFileSync(`/proc/${pid}/status`, 'utf8');
   const kb = (field) => Number(new RegExp(`^${field}:\\s+(\\d+) kB`, 'm').exec(status)?.[1] ?? 0);
   return { own: (kb('RssAnon') + kb('VmSwap')) * 1024, resident: kb('VmRSS') * 1024 };
+}
+
+/** The processor time a process has used so far, in ms: Linux counts it in hundredths of a second. */
+function worked(pid) {
+  const fields = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1].split(' ');
+  return (Number(fields[11]) + Number(fields[12])) * 10;
 }
 
 /** The processor's time so far, and what other machines on the same host took of it. */
@@ -207,7 +216,6 @@ async function inside(name) {
 
 async function slot(round, form) {
   const traced = form !== 'off';
-  const few = form === 'few';
   const command = ['node', '-r', '/measure/probe.cjs', 'dist/main.js'];
   const password = randomBytes(12).toString('hex');
   const shared = {
@@ -216,9 +224,8 @@ async function slot(round, form) {
     CORS_ORIGINS: SERVICE,
     TRUST_PROXY_HOPS: '1',
     ...(traced ? { M_RECEIVER: `http://127.0.0.1:${RECEIVER}/v1/traces` } : {}),
-    ...(few ? { M_FEW: '1' } : {}),
   };
-  Object.assign(receiver, { bodies: 0, bytes: 0, route: false, sql: false, sums: false });
+  Object.assign(receiver, { bodies: 0, bytes: 0, route: false, sums: false });
   secrets = [MARK, VISITORS];
 
   run('db', 'postgres:16-alpine', {
@@ -233,7 +240,7 @@ async function slot(round, form) {
       ...shared,
       M_NAME: 'sarati-service',
       M_STEP_CALLS: `http://127.0.0.1:${STEP_TARGET}/`,
-      DATABASE_URL: `postgresql://sarati:${password}@127.0.0.1:5432/${MARK}`,
+      DATABASE_URL: `postgresql://sarati:${password}@127.0.0.1:${DATABASE_MS ? RELAY : DATABASE}/${MARK}`,
       FERNET_KEY: `${randomBytes(32).toString('base64url')}=`,
       FRONTEND_URL: SERVICE,
       PUBLIC_BASE_URL: SERVICE,
@@ -282,11 +289,14 @@ async function slot(round, form) {
       'connections',
       'health',
     ];
+    const started = worked(pids.service);
     const requestsMs = await many(REQUESTS, (i) =>
       call(`${SERVICE}/api/${pages[i % pages.length]}`, 'GET', undefined, token),
     );
+    const between = worked(pids.service);
     await many(RUNS, (i) => call(`${SERVICE}/api/hooks/${id}/prod`, 'POST', { t: `${MARK} ${i}` }));
     const runs = await runsEnded();
+    const work = { requestsCpu: between - started, runsCpu: worked(pids.service) - between };
     const agentMs = await many(REQUESTS, (i) =>
       call(`${AGENT}/api/${i % 2 ? 'composer/status' : 'health'}`, 'GET', undefined, token),
     );
@@ -297,7 +307,7 @@ async function slot(round, form) {
     const stolen = Math.round(((after.stolen - before.stolen) / (after.all - before.all)) * 1000) / 10;
 
     for (const [name, speed] of [
-      ['service', { requestsMs, ...runs }],
+      ['service', { requestsMs, ...runs, ...work }],
       ['agent', { requestsMs: agentMs }],
     ]) {
       const rest = held(pids[name]);
@@ -307,6 +317,7 @@ async function slot(round, form) {
       const line = {
         machine: process.env.MACHINE ?? 'here',
         memory: MEMORY || null,
+        databaseMs: DATABASE_MS,
         cores: os.cpus().length,
         load: Math.round(load * 100) / 100,
         stolen,
@@ -331,7 +342,7 @@ async function slot(round, form) {
   }
   if (receiver.leaks.size)
     throw new Error(`a trace held what it must never hold: ${[...receiver.leaks].join(', ')}`);
-  if (traced && !(receiver.route && (few ? receiver.sums : receiver.sql)))
+  if (traced && !(receiver.route && receiver.sums))
     throw new Error('the search of the traces found no route or no queries, so it proves nothing');
   if (traced)
     console.log(
@@ -351,7 +362,6 @@ function receive(req, res) {
       if (body.includes(secret))
         receiver.leaks.add(['a marked value', "a visitor's address", 'a session', "a workflow's id"][i]);
     receiver.route ||= body.includes('/api/workflows/:');
-    receiver.sql ||= body.includes('SELECT ');
     receiver.sums ||= body.includes('sarati.queries.count');
     setTimeout(() => res.writeHead(200, { 'content-type': 'application/x-protobuf' }).end(), RECEIVER_MS);
   });
@@ -359,6 +369,9 @@ function receive(req, res) {
 
 (async () => {
   const servers = [await listen(RECEIVER, receive), await listen(STEP_TARGET, (_, res) => res.end('ok'))];
+  // A process of its own, since this one stands still while it waits for a command.
+  const relay =
+    DATABASE_MS && spawn(process.execPath, [`${__dirname}/relay.cjs`, RELAY, DATABASE, DATABASE_MS], { stdio: 'inherit' });
   try {
     for (let round = 0; round < rounds; round++)
       for (let i = 0; i < forms.length; i++) {
@@ -379,6 +392,7 @@ function receive(req, res) {
     process.exitCode = 1;
   } finally {
     remove('agent', 'service', 'db');
+    if (relay) relay.kill();
     for (const server of servers) {
       server.closeAllConnections();
       server.close();
