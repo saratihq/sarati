@@ -16,24 +16,50 @@ export function landSignedIn(grant: LocalSessionGrant | null, returnTo?: string)
   window.location.replace(safeReturnTo(returnTo));
 }
 
-/** Keep this page to the account it was loaded for: it loads again once another signs in from another tab, once its own signs out on purpose in one, never when a session just ends, and when the Back button brings it back after its own has left; answers how to stop. */
+/** How long after another tab's word this one reads the cookie once more: the cookie comes by a way of its own, at times the slower one. */
+export const COOKIE_LATE_MS = 500;
+
+let left = false;
+
+/** Whether this page loads again because the person it was loaded for has left this browser. */
+export const itsPersonLeft = (): boolean => left;
+
+/** Keep this page to the account it was loaded for: it loads again, once, when another has signed in from another tab, as soon as this one is told, looked at or used; when its own signs out on purpose in one, never when a session just ends; and when the Back button brings it back after its own has left. Answers how to stop. */
 export function keepToOneAccount(): () => void {
   const loadedFor = localSessionUserId();
-  const signedInElsewhere = () => {
+  let last = loadedFor;
+  let late: ReturnType<typeof setTimeout> | undefined;
+  left = false;
+  const follow = (now: string | null) => {
+    if (now === last) return;
+    last = now;
+    left = true;
+    window.location.reload();
+  };
+  const look = () => {
     const now = localSessionUserId();
-    if (loadedFor && now && now !== loadedFor) window.location.reload();
+    if (loadedFor && now && now !== loadedFor) follow(now);
   };
-  const signedOutElsewhere = () => {
-    if (!localSessionUserId()) window.location.reload();
+  const signedInElsewhere = () => {
+    look();
+    clearTimeout(late);
+    late = setTimeout(look, COOKIE_LATE_MS);
   };
+  // Told once the service has ended that session, so it never waits for the cookie to agree.
+  const signedOutElsewhere = () => follow(null);
   const shownAgain = (e: PageTransitionEvent) => {
-    if (e.persisted && localSessionUserId() !== loadedFor) window.location.reload();
+    if (e.persisted) follow(localSessionUserId());
   };
   const stops = [onSessionsChanged(signedInElsewhere)];
   if (loadedFor) stops.push(onChange(signedOutKey(loadedFor), signedOutElsewhere));
+  window.addEventListener("focus", look);
+  document.addEventListener("visibilitychange", look);
   window.addEventListener("pageshow", shownAgain);
   return () => {
     stops.forEach((stop) => stop());
+    clearTimeout(late);
+    window.removeEventListener("focus", look);
+    document.removeEventListener("visibilitychange", look);
     window.removeEventListener("pageshow", shownAgain);
   };
 }

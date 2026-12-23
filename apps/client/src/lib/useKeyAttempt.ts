@@ -13,6 +13,7 @@ import {
 } from "@/lib/issueApiKey";
 import { dropAttempt, isHeld } from "@/lib/keptAttempts";
 import { localSessionUserId } from "@/lib/localSession";
+import { itsPersonLeft } from "@/lib/ownPage";
 
 /** Why the last send made no key the screen can show. */
 export type KeyProblem =
@@ -62,7 +63,7 @@ export function useKeyAttempt() {
     // A sign-out settles what this page holds before it leaves, so the page goes without asking.
     const holdTheTab = (e: BeforeUnloadEvent) => {
       // Its person has left this browser: what it holds is settled at their next sign-in.
-      if (localSessionUserId() !== sentBy.current) return;
+      if (itsPersonLeft() || localSessionUserId() !== sentBy.current) return;
       if (inFlight.current || (open.current && isHeld(open.current))) e.preventDefault();
     };
     window.addEventListener("beforeunload", holdTheTab);

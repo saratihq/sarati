@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import ApiKeysSettings from "@/components/ApiKeysSettings";
 import { PrimaryActionScope } from "@/components/ui/primary-action";
+import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
+import { keepToOneAccount } from "@/lib/ownPage";
 import { signOut } from "@/lib/signOut";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -455,6 +457,26 @@ describe("ApiKeysSettings", () => {
     if (next) signIn(next);
     expect(tabHeld()).toBe(false);
     await act(async () => answer.resolve(ISSUED));
+  });
+
+  it("lets the tab go without asking when its person signs out in another, though the cookie here is still the old one", async () => {
+    const realLocation = window.location;
+    let held: boolean | null = null;
+    const reload = () => void (held = !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+    writeLocalSession(`h.${btoa(JSON.stringify({ sub: "xenia" }))}.s`, new Date(Date.now() + 3_600_000).toISOString());
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { protocol: "http:", reload } });
+    const stop = keepToOneAccount();
+    try {
+      createApiKey.mockRejectedValueOnce(DROPPED);
+      render(<ApiKeysSettings />);
+      await sendForm();
+      await screen.findByRole("alert");
+      window.dispatchEvent(new StorageEvent("storage", { key: signedOutKey("xenia") }));
+      expect(held).toBe(false);
+    } finally {
+      stop();
+      Object.defineProperty(globalThis, "location", { configurable: true, value: realLocation });
+    }
   });
 
   it("keeps Try again on the same attempt when Sarati is too busy to say whether it made the key", async () => {
