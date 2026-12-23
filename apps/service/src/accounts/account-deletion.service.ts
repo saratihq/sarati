@@ -550,6 +550,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
 
   private async empty(tx: EntityManager, orgId: string): Promise<void> {
     await this.forgetRetiredWebhooks(tx, orgId);
+    // Before the events, as a variable's own delete takes them.
+    await rawMutate(tx, `DELETE FROM workspace_vars WHERE org_id = $1`, [orgId]);
     await rawMutate(
       tx,
       `DELETE FROM environment_connections WHERE environment_id IN (SELECT id FROM environments WHERE org_id = $1)`,

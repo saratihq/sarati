@@ -51,6 +51,12 @@ export const OWN_ROWS: readonly OwnRow[] = [
                 WHERE x.user_id = ${alias}.id AND x.org_id IS DISTINCT FROM ${personalOrgIdSql(`${alias}.id`)})`,
   },
   {
+    table: 'workspace_vars',
+    column: 'org_id',
+    held: (alias) =>
+      `EXISTS (SELECT 1 FROM workspace_vars x WHERE x.org_id = ${personalOrgIdSql(`${alias}.id`)})`,
+  },
+  {
     table: 'workflow_versions',
     column: 'author_id',
     held: (alias) =>
