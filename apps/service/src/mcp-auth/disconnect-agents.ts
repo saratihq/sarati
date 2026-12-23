@@ -4,12 +4,12 @@ import { type Credential, type CredentialEnd, recordCredentialsEnded } from '../
 import { rawMutateReturning } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
 
-/** Delete the agents (`agent_grants g`) `which` names, their codes and tokens with them, and record each that ever connected as ended for `reason`, in the caller's transaction; how many it deleted. */
+/** Delete the agents (`agent_grants g`) `which` names, their codes and tokens with them, and record each that ever connected as ended, and why, in the caller's transaction; how many it deleted. */
 export async function disconnectAgents(
   em: EntityManager,
   which: string,
   params: unknown[],
-  reason: CredentialEnd,
+  end: CredentialEnd,
 ): Promise<number> {
   const gone = await rawMutateReturning<Credential & { connected: boolean }>(
     em,
@@ -18,6 +18,6 @@ export async function disconnectAgents(
     params,
   );
   const connected = gone.filter((agent) => agent.connected);
-  await recordCredentialsEnded(sqlOver(em), 'agent', connected, reason);
+  await recordCredentialsEnded(sqlOver(em), 'agent', connected, end);
   return gone.length;
 }

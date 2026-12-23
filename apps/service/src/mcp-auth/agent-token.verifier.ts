@@ -5,6 +5,7 @@ import type { DataSource } from 'typeorm';
 import { TokenExpiredError } from '../auth/auth.errors';
 import type { TokenVerifier, VerifiedIdentity } from '../auth/token-verifier';
 import { rawMutate, rawQuery } from '../database/raw-query';
+import { agentsPausedSql } from '../orgs/agents-paused';
 import { SECRET_PREFIX, secretHash } from './secrets';
 
 /** An agent's access token resolves to its holder, scoped and pinned to their personal workspace exactly as an API key is, and bound to its one resource. */
@@ -43,7 +44,8 @@ export class AgentTokenVerifier implements TokenVerifier {
     await rawMutate(
       em,
       `UPDATE agent_grants SET last_used_at = now()
-        WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`,
+        WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
+          AND NOT ${agentsPausedSql('org_id')}`,
       [held.grant_id],
     );
     return {

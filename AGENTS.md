@@ -85,8 +85,8 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `user.confirm_paused` (the same two, `signed_in_at` and `issuer`), with the `count` and `last_at` of a row a
   day shares; and `agent.connected`, `agent.disconnected`, `api_key.created` and
   `api_key.revoked`, their `name`, `user_id`, `scopes` and `client_id`, their `reason` (`holder`,
-  `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`; `admin` is
-  kept for team workspaces), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
+  `agent`, `code_reused`, `token_reused`, `expired`, `operator`, `membership_ended`, and `admin`, an owner or
+  admin of a team workspace ending somebody's agent there), the `actor_type` `api_key` and `agent`, and the `credential_id` of what either
   did — in `domain_events`. The trim and the daily count find the first four by name.
 - The scope names of a team workspace's keys and agents (`workflow:view`, `workflow:propose`,
   `workflow:call`, `run:preview`, `connection:list`, `connection:use`) — in `api_keys.scopes` and

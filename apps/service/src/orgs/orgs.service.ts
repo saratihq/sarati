@@ -7,6 +7,7 @@ import { isIdShape } from '../database/ids';
 import { OrgMemberEntity, OrganizationEntity, type OrgRole } from '../database/entities/organization.entity';
 import type { UserEntity } from '../database/entities/user.entity';
 
+import { agentsPaused, pausedWorkspace } from './agents-paused';
 import { insertOrg } from './insert-org';
 
 export interface ActiveOrg {
@@ -58,6 +59,12 @@ export class OrgsService {
     const personal = await this.personalOrgOf(em, userId);
     const member = personal ? await this.membership(em, personal.id, userId) : null;
     return { orgId: member?.orgId ?? null, role: member?.role ?? null, isPersonal: member !== null };
+  }
+
+  /** Refuses with `403 agents_paused` while the agents of the workspace `orgId` are turned off (constitution row 24). */
+  async refuseWhilePaused(orgId: string): Promise<void> {
+    const name = await pausedWorkspace(this.dataSource.manager, orgId);
+    if (name !== null) throw agentsPaused(name);
   }
 
   private membership(em: EntityManager, orgId: string, userId: string): Promise<OrgMemberEntity | null> {

@@ -22,7 +22,7 @@ import { readBearer } from './bearer';
 import { SCOPE_METADATA } from './scope.decorator';
 import { ScopeEnforcer } from './scope-enforcer';
 import { teamScopesOf } from './scopes';
-import { attachPrincipal, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
+import { attachPrincipal, isTeamKey, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
 import { RequestLimits } from './request-limits';
 import { SessionStore } from './sessions/session-store';
 import { TOKEN_VERIFIERS, type TokenVerifier, type VerifiedIdentity } from './token-verifier';
@@ -195,6 +195,7 @@ export class AuthGuard implements CanActivate {
         };
     if (requested && !reachesOrg(principal, requested))
       throw new DomainError(scopedToOtherOrg(principal), 403);
+    if (apiKey && isTeamKey(principal)) await this.orgs.refuseWhilePaused(apiKey.orgId);
     attachPrincipal(req, principal);
     return principal;
   }

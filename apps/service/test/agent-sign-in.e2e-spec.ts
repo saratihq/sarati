@@ -19,7 +19,7 @@ import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, sessionFor, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { pause, waitingIn } from './support/lock-probes';
-import { callAs, startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
+import { agentTransport, callAs, startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
 import { toolDoc } from './support/tool-workflow';
 import { holdPort } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -278,6 +278,50 @@ describe('agent sign-in (e2e, isolated DB, real MCP SDK OAuth client)', () => {
       expect(
         (await db.query('SELECT DISTINCT org_id FROM agent_grants WHERE user_id = $1', [ada.id])).rows,
       ).toEqual([{ org_id: ada.personalOrg }]);
+    });
+
+    it('is told so, with nothing to sign in to, while its shared workspace has agents turned off, renews its token meanwhile, and works again on the same connection', async () => {
+      const cy = await insertAccount(db, 'sdk-paused', SECRET_KEY);
+      const agent = new TestAgent(callback, 'Cursor');
+      await signIn(agent, cy, BUILD);
+      const team = (await app.get(OrgManagementService).createOrg(cy.id, 'Acme Studio')).id;
+      // Approved for the personal workspace, the only one there is yet, and moved.
+      await db.query('UPDATE agent_grants SET org_id = $2, scopes = $3::json WHERE user_id = $1', [
+        cy.id,
+        team,
+        JSON.stringify(['workflow:view', 'workflow:propose', 'run:preview']),
+      ]);
+      const turn = (paused: boolean): request.Test =>
+        as(cy.session, http().put(`/api/orgs/${team}/agents`))
+          .send({ paused })
+          .expect(200);
+      const client = new McpClient({ name: 'agent-sign-in-e2e', version: '1.0.0' });
+      await client.connect(agentTransport(mcp, agent));
+      const call = (): Promise<unknown> =>
+        client.callTool({ name: 'orchestr_list_workflows', arguments: {} });
+      const told = /An owner or admin of Acme Studio has turned agents off there/;
+      const asked = agent.authorizationUrl;
+      try {
+        expect(await call()).toMatchObject({ structuredContent: { workflows: [] } });
+        await turn(true);
+        await expect(call()).rejects.toThrow(told);
+
+        const first = agent.tokens()!;
+        await db.query(
+          `UPDATE agent_tokens SET expires_at = now() - interval '1 second'
+            WHERE kind = 'access' AND grant_id IN (SELECT id FROM agent_grants WHERE user_id = $1)`,
+          [cy.id],
+        );
+        await expect(call()).rejects.toThrow(told);
+        expect(agent.tokens()!.access_token).not.toBe(first.access_token);
+
+        await turn(false);
+        expect(await call()).toMatchObject({ structuredContent: { workflows: [] } });
+      } finally {
+        await client.close();
+      }
+      expect(agent.authorizationUrl).toBe(asked);
+      expect(await grantsOf(cy.id)).toBe(1);
     });
 
     it('refreshes an expired access token through the SDK, rotating the refresh token; within a minute the one it replaced gets that same pair back, after that it disconnects the agent', async () => {

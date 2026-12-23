@@ -10,6 +10,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { sessionFor } from './support/accounts';
+import { insertAgent } from './support/api-keys';
 import { configureApp } from '../src/bootstrap';
 import { fernetDecrypt, fernetEncrypt } from '../src/common/crypto/fernet';
 import { EventsService, type DomainEventInput } from '../src/events/events.service';
@@ -28,6 +29,7 @@ interface Team {
   inviteEmail: string;
   token: string;
   cluster?: string;
+  agent?: string;
 }
 
 interface Writer {
@@ -284,6 +286,22 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
       name: 'an org rename',
       event: 'org.renamed',
       send: (t) => asOwner(http().patch(`/api/orgs/${t.org}`)).send({ name: `Renamed ${suffix()}` }),
+      status: 200,
+      heldAt: 'org lock',
+    },
+    {
+      name: 'the switch of its agents',
+      event: 'org.agents_paused',
+      send: (t) => asOwner(http().put(`/api/orgs/${t.org}/agents`)).send({ paused: true }),
+      status: 200,
+      heldAt: 'event',
+    },
+    {
+      name: "an agent's revoke",
+      prepare: async (t) => {
+        t.agent = (await insertAgent(db, member, t.org)).id;
+      },
+      send: (t) => asOwner(http().delete(`/api/orgs/${t.org}/agents/${t.agent ?? ''}`)),
       status: 200,
       heldAt: 'org lock',
     },

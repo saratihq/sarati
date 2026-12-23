@@ -17,6 +17,10 @@ export class OrganizationEntity {
   @Column({ name: 'personal_owner_id', type: 'uuid', nullable: true })
   personalOwnerId!: string | null;
 
+  /** Whether an owner or admin turned the agents of a shared org off (constitution row 24). */
+  @Column({ name: 'agents_paused', type: 'boolean', default: false })
+  agentsPaused!: boolean;
+
   @Column({ name: 'created_at', type: 'timestamptz', nullable: true })
   createdAt!: Date | null;
 

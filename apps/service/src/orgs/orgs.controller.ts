@@ -8,12 +8,13 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Throttle } from '@nestjs/throttler';
-import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -37,6 +38,7 @@ import type { UserEntity } from '../database/entities/user.entity';
 import { MailError } from '../mail/mail-errors';
 import { Mailer } from '../mail/mailer';
 import { inviteMail } from '../mail/templates/invite';
+import { OrgAgentsService, type WorkspaceAgent } from './org-agents.service';
 import { OrgManagementService, type CreatedInvite, type OrgSummary } from './org-management.service';
 import { Scope, SessionOnly } from '../auth/scope.decorator';
 
@@ -64,6 +66,11 @@ class TransferOwnershipDto {
   user_id!: string;
 }
 
+class SetAgentsDto {
+  @IsBoolean()
+  paused!: boolean;
+}
+
 class CreateInviteDto {
   /** Checked by the service, which answers `email_invalid` for an address no sign-up could hold. */
   @IsString()
@@ -82,6 +89,7 @@ export class OrgsController {
 
   constructor(
     private readonly mgmt: OrgManagementService,
+    private readonly agents: OrgAgentsService,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly mailer: Mailer,
   ) {}
@@ -248,6 +256,45 @@ export class OrgsController {
     const principal = requirePrincipal(req);
     const { org } = await this.requireManager(orgId, principal);
     await this.mgmt.revokeInvite(org.id, principal.user.id, inviteId);
+    return { status: 'revoked' };
+  }
+
+  /** The agents members let work here, and whether they are turned off; every member may read it. */
+  @SessionOnly()
+  @Get(':id/agents')
+  async listAgents(
+    @Req() req: Request,
+    @Param('id') orgId: string,
+  ): Promise<{ paused: boolean; agents: WorkspaceAgent[] }> {
+    const principal = requirePrincipal(req);
+    const { org, role } = await this.requireMember(orgId, principal);
+    return this.agents.list(org, { userId: principal.user.id, role });
+  }
+
+  /** Turns every agent here off or on again. A session's alone, so no agent and no key turns them back on. */
+  @SessionOnly()
+  @Put(':id/agents')
+  async setAgents(
+    @Req() req: Request,
+    @Param('id') orgId: string,
+    @Body() body: SetAgentsDto,
+  ): Promise<{ paused: boolean }> {
+    const principal = requirePrincipal(req);
+    const { org } = await this.requireManager(orgId, principal);
+    await this.agents.setPaused(org, principal.user.id, body.paused);
+    return { paused: body.paused };
+  }
+
+  @SessionOnly()
+  @Delete(':id/agents/:agentId')
+  async revokeAgent(
+    @Req() req: Request,
+    @Param('id') orgId: string,
+    @Param('agentId') agentId: string,
+  ): Promise<{ status: string }> {
+    const principal = requirePrincipal(req);
+    const { org, role } = await this.requireMember(orgId, principal);
+    await this.agents.revoke(org, { userId: principal.user.id, role }, agentId);
     return { status: 'revoked' };
   }
 

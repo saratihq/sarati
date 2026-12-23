@@ -324,7 +324,9 @@ CREATE TABLE public.organizations (
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
     environments_seeded_at timestamp with time zone,
-    personal_owner_id uuid
+    personal_owner_id uuid,
+    agents_paused boolean DEFAULT false NOT NULL,
+    CONSTRAINT organizations_agents_paused_check CHECK ((NOT (is_personal AND agents_paused)))
 );
 
 

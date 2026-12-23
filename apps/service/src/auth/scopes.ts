@@ -48,6 +48,11 @@ export function teamScopesOf(held: readonly string[] | null): ApiScope[] {
   return Object.entries(TEAM_SCOPES).flatMap(([name, scope]) => (held?.includes(name) ? [scope] : []));
 }
 
+/** The names in `held` that count in a team workspace, for a person to read. */
+export function teamNamesOf(held: readonly string[]): string[] {
+  return Object.keys(TEAM_SCOPES).filter((name) => held.includes(name));
+}
+
 /** The name a team workspace's key or agent holds `scope` by, for a refusal to name. */
 export function teamNameOf(scope: ApiScope): string {
   return Object.entries(TEAM_SCOPES).find(([, stands]) => stands === scope)?.[0] ?? scope;
