@@ -14,6 +14,7 @@ import { markDeletion } from '../src/accounts/account-deletion.sql';
 import { sqlOverClient } from '../src/database/sql-port';
 import { insertAccount, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
+import { holding, type Jar, refreshCookieOf, SAME_SITE, sessionIdOf } from './support/browser-jar';
 import { OidcBrowser } from './support/oidc-browser';
 import { type RealIdp, startRealIdp } from './support/oidc-idp';
 import { THIS_SERVICE } from './support/service-process';
@@ -29,24 +30,6 @@ import {
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SEVEN_DAYS_S = 7 * 24 * 60 * 60;
-const SAME_SITE = { 'Sec-Fetch-Site': 'same-origin' };
-
-/** One browser: its address, its user agent, and what it holds — an access token and the refresh cookie. */
-interface Jar {
-  address: string;
-  agent: string;
-  token: string;
-  cookie: string;
-}
-
-function refreshCookieOf(res: request.Response): { value: string; attributes: string } | null {
-  const raw = ([] as string[])
-    .concat(res.headers['set-cookie'] ?? [])
-    .find((c) => c.startsWith('sarati_refresh='));
-  if (!raw) return null;
-  const [pair, ...attributes] = raw.split('; ');
-  return { value: pair!.slice('sarati_refresh='.length), attributes: attributes.join('; ') };
-}
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -91,8 +74,6 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       .set(headers);
 
   const me = (jar: Jar): request.Test => as(jar, from(app, jar.address).get('/api/auth/me'));
-
-  const sessionIdOf = (jar: Jar): string => decodeJwt(jar.token).sid as string;
 
   // The token a refresh mints once the holder last proved who they are `minutes` ago.
   const aged = async (jar: Jar, minutes: number): Promise<Jar> => {
@@ -322,7 +303,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       (jar, who) =>
         as(jar, from(app, jar.address).post('/api/account/password'))
           .send({ current_password: who.password, new_password: 'a-new-password-for-this-account' })
-          .expect(204),
+          .expect(200),
     ],
   ])('a replaced cookie somebody keeps sending every 29 s, once its owner %s', (_act, act) => {
     const keptAlive = async (who: Account): Promise<{ laptop: Jar; current: string; stolen: Jar }> => {
@@ -343,6 +324,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
       const { current, stolen } = await keptAlive(owner);
       await me(stolen).expect(200);
       const phone = await signIn(owner);
+      let answered: request.Response;
 
       const holder = new Client({ connectionString: databaseUrl });
       await holder.connect();
@@ -354,7 +336,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
         const waiting = refresh(stolen).then((res) => res.status);
         await waitingOnLocks(2);
         await holder.query('COMMIT');
-        await acted;
+        answered = await acted;
         expect(await waiting).toBe(401);
       } finally {
         await holder.end();
@@ -365,19 +347,19 @@ describe('revocable sessions (e2e, isolated DB)', () => {
         expect(refused.body).not.toHaveProperty('token');
       }
       await me(stolen).expect(401);
-      await me(phone).expect(200);
-      await refresh(phone).expect(200);
+      const kept = holding(phone, answered);
+      await me(kept).expect(200);
+      await refresh(kept).expect(200);
     });
 
-    it("from the session it belongs to, which is kept, works only until that browser's next renewal and then ends the session", async () => {
+    it('from the session it belongs to, gets nothing either, and ends nothing: that session goes on under a new id', async () => {
       const owner = await person('kept-session');
       const { laptop, current, stolen } = await keptAlive(owner);
-      await act(laptop, owner);
-      expect(refreshCookieOf(await refresh(stolen).expect(200))?.value).toBe(current);
-      const next = refreshCookieOf(await refresh(laptop, current).expect(200))!.value;
-      await refresh(stolen).expect(401);
-      await refresh(laptop, next).expect(401);
+      const kept = holding(laptop, await act({ ...laptop, cookie: current }, owner));
+      for (const cookie of [stolen.cookie, current]) await refresh(stolen, cookie).expect(401);
       await me(stolen).expect(401);
+      await me(kept).expect(200);
+      await refresh(kept).expect(200);
     });
   });
 
@@ -635,18 +617,23 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     );
     const fresh = { ...here, token: (await reverify(here, di.password).expect(200)).body.token as string };
     const ended = await as(fresh, from(app, fresh.address).post(path)).expect(200);
-    expect(ended.body).toEqual({ revoked: 2 });
+    expect(ended.body).toEqual({
+      revoked: 2,
+      token: expect.any(String),
+      expires_at: expect.any(String),
+      session_expires_at: expect.any(String),
+    });
     expect(ended.headers['cache-control']).toBe('no-store');
     for (const gone of [two, three]) {
       await me(gone).expect(401);
       await refresh(gone).expect(401);
     }
-    await me(fresh).expect(200);
+    const kept = holding(fresh, ended);
     expect(
-      (await as(fresh, from(app, fresh.address).get('/api/account/sessions')).expect(200)).body.map(
+      (await as(kept, from(app, kept.address).get('/api/account/sessions')).expect(200)).body.map(
         (s: { id: string }) => s.id,
       ),
-    ).toEqual([sessionIdOf(here)]);
+    ).toEqual([sessionIdOf(kept)]);
   });
 
   it('an API key never lists, ends, confirms or signs out a session, and minting one confirms it is you', async () => {
@@ -930,7 +917,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
           secretKey: SSO_SECRET_KEY,
           openSignup: false,
         }),
-      ).toBe(true);
+      ).toEqual({ kept: null });
       const login = from(app)
         .post('/api/auth/local/login')
         .send({ email: jo.email, password: jo.password })

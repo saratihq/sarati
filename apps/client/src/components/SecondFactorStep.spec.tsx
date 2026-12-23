@@ -23,7 +23,7 @@ const resume = vi.mocked(session.resumeSession);
 const GRANT = { token: "t", expires_at: "", session_expires_at: "" } as unknown as api.LocalSessionGrant;
 const ANSWER: api.SecondFactorRequired = {
   second_factor_required: true,
-  second_factor_token: "sf-1",
+  second_factor_token: "sf-1.a-secret",
   expires_in: 300,
   expires_at: "",
 };
@@ -75,7 +75,7 @@ describe("SecondFactorStep: an authenticator code", () => {
     await user.click(codeBox());
     await user.paste("123 456");
 
-    expect(complete).toHaveBeenCalledWith("sf-1", { totp: "123456" });
+    expect(complete).toHaveBeenCalledWith("sf-1.a-secret", { totp: "123456" });
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(GRANT));
   });
 
@@ -103,7 +103,7 @@ describe("SecondFactorStep: an authenticator code", () => {
     expect(codeBox()).toHaveValue("222222");
     complete.mockResolvedValueOnce(GRANT);
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(complete).toHaveBeenLastCalledWith("sf-1", { totp: "222222" });
+    expect(complete).toHaveBeenLastCalledWith("sf-1.a-secret", { totp: "222222" });
   });
 
   it.each([
@@ -177,7 +177,7 @@ describe("SecondFactorStep: a backup code", () => {
     expect(complete).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
 
-    expect(complete).toHaveBeenCalledWith("sf-1", { backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(complete).toHaveBeenCalledWith("sf-1.a-secret", { backup_code: "ABCDEFGHIJKLMNOP" });
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(GRANT));
   });
 
@@ -189,7 +189,7 @@ describe("SecondFactorStep: a backup code", () => {
 
     expect(backupBox()).toHaveValue("ABCD EFGH IJKL MNOP");
     await user.click(screen.getByRole("button", { name: "Continue" }));
-    expect(complete).toHaveBeenCalledWith("sf-1", { backup_code: "ABCDEFGHIJKLMNOP" });
+    expect(complete).toHaveBeenCalledWith("sf-1.a-secret", { backup_code: "ABCDEFGHIJKLMNOP" });
   });
 
   it("holds Continue for anything that can't be a backup code", async () => {
@@ -265,7 +265,7 @@ describe("SecondFactorStep: a code whose answer never arrived", () => {
     const { onSignedIn } = show({ restored: true });
     expect(screen.getByRole("status")).toHaveTextContent("Checking your sign-in...");
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledWith(null));
-    expect(resume).toHaveBeenCalledTimes(1);
+    expect(resume.mock.calls).toEqual([["sf-1"]]);
     expect(keptSecondFactorStep(["password"])).toBeNull();
   });
 

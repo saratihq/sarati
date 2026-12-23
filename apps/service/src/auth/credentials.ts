@@ -5,12 +5,14 @@ import { emitAccountEvent } from './account-events';
 import { endPasswordResets } from './email-challenges';
 import { BREACH_RECHECK_AFTER_MS } from './limits';
 import { accountFailureKeyOf, clearSignInFailures } from './local/sign-in-failures';
-import { holdKeptSession, revokeSessions } from './sessions/session-rows';
+import type { IssuedSession } from './sessions/issued-session';
+import { sessionEnded } from './sessions/session-principal';
+import { endOtherSessions, holdKeptSession, revokeSessions } from './sessions/session-rows';
 
 /** Who set a password, as its `user.password_changed` event records it (persisted): the operator's CLI, an emailed reset, a change from Settings, or a first password set there. */
 export type PasswordWriter = 'operator' | 'reset' | 'change' | 'set';
 
-/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY` and `OPEN_SIGNUP`, which pick the failure count its password is checked under. */
+/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY` and `OPEN_SIGNUP`, which pick the failure count its password is checked under; `SECRET_KEY` also signs the session kept. */
 export interface PasswordWrite {
   userId: string;
   hashedPassword: string;
@@ -20,8 +22,11 @@ export interface PasswordWrite {
   openSignup: boolean;
 }
 
-/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and the failure count its own password checks run under (`accountFailureKeyOf`); false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
-export async function writePassword(sql: Sql, write: PasswordWrite): Promise<boolean> {
+/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and the failure count its own password checks run under (`accountFailureKeyOf`); the session kept, under its new id, null for none; false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
+export async function writePassword(
+  sql: Sql,
+  write: PasswordWrite,
+): Promise<{ kept: IssuedSession | null } | false> {
   const { userId, via, keepSessionId } = write;
   await sql('SELECT pg_advisory_xact_lock($1, 0)', [ADMISSION_LOCK_SPACE]);
   const [account] = await sql(
@@ -36,11 +41,23 @@ export async function writePassword(sql: Sql, write: PasswordWrite): Promise<boo
      SELECT id FROM written`,
     [userId, write.hashedPassword],
   );
-  await revokeSessions(sql, userId, via === 'reset' ? 'password_reset' : 'password_changed', keepSessionId);
+  const kept = await endSessions(sql, write);
   await endPasswordResets(sql, userId);
   await clearSignInFailures(sql, await accountFailureKeyOf(sql, write.secretKey, write.openSignup, userId));
   await emitAccountEvent(sql, userId, 'user.password_changed', { via });
-  return true;
+  return { kept };
+}
+
+async function endSessions(sql: Sql, write: PasswordWrite): Promise<IssuedSession | null> {
+  const { userId, via, keepSessionId: keep, secretKey } = write;
+  const reason = via === 'reset' ? 'password_reset' : 'password_changed';
+  if (keep === null) {
+    await revokeSessions(sql, userId, reason);
+    return null;
+  }
+  const others = await endOtherSessions(sql, { userId, keep, reason, secretKey });
+  if (!others) throw sessionEnded();
+  return others.kept;
 }
 
 /** Whether a sign-in checks the account's password against the breached list again: it never was, it changed since, or the last check is a week old. */

@@ -234,6 +234,16 @@ describe("ReverifyDialog: confirming it's you in place", () => {
   });
 });
 
+it("ReverifyDialog says why a password's answer was not waited for", async () => {
+  signsInWith(true, [], []);
+  vi.mocked(api.reverifyPassword).mockRejectedValueOnce(new api.LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."));
+  render(deleting());
+  await userEvent.type(await screen.findByLabelText("Password"), "a-passphrase{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This browser signed out before Sarati answered. This may have gone through. Sign in to check.",
+  );
+});
+
 describe("ReverifyDialog: an account with two-step verification on", () => {
   const reverifyCode = vi.mocked(api.reverifySecondFactor);
   const enrolled = (password = true) => {
@@ -259,6 +269,18 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
 
   beforeEach(() => {
     reverifyCode.mockReset();
+  });
+
+  it("says why its answer was not waited for when this browser signed in to another account, never that Sarati can't be reached", async () => {
+    enrolled();
+    reverifyCode.mockRejectedValue(new api.LeftMeanwhile("This browser signed in to another account before Sarati answered", "Reload the page."));
+    const { onConfirmed } = open();
+    await userEvent.click(await screen.findByLabelText("Authenticator code"));
+    await userEvent.keyboard("654321");
+    const said = await screen.findByRole("alert");
+    expect(said).toHaveTextContent("This browser signed in to another account before Sarati answered");
+    expect(said).toHaveTextContent("This may have gone through. Reload the page.");
+    expect(onConfirmed).not.toHaveBeenCalled();
   });
 
   it("asks only for a code, never the password or a provider, and confirms as its last digit lands", async () => {

@@ -45,7 +45,7 @@ const SPENDING_TOTP = '%UPDATE user_totp SET last_step%';
 const SPENDING_BACKUP = '%UPDATE user_backup_codes SET used_at%';
 const ADMISSION = '%pg_advisory_xact_lock%';
 const ENDING_ONE = '%UPDATE auth_sessions s SET revoked_at = now(), revoked_reason = $3%';
-const SIGNING_OUT_OTHERS = '%FROM users u WHERE u.id = $1 FOR SHARE%';
+const SIGNING_OUT_OTHERS = 'SELECT 1 FROM users u WHERE u.id = $1 FOR NO KEY UPDATE';
 const STEP_ACCOUNT = [
   '%FROM users u WHERE u.id = $1%FOR SHARE%',
   '%FROM users u WHERE u.id = $1%FOR NO KEY UPDATE%',
@@ -56,6 +56,8 @@ const KEPT_SESSION = /FROM auth_sessions kept WHERE/;
 interface Enrolled {
   secret: string;
   backupCodes: string[];
+  /** The access token of the session that turned it on, under its new id. */
+  session: string;
 }
 
 const setCookieOf = (res: request.Response): string[] =>
@@ -96,7 +98,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
       .send({ code: totpNow(secret) })
       .expect(200);
     await freshStep(userId);
-    return { secret, backupCodes: confirmed.body.backup_codes as string[] };
+    return {
+      secret,
+      backupCodes: confirmed.body.backup_codes as string[],
+      session: confirmed.body.token as string,
+    };
   };
 
   /** The pid of a request of this suite, none of `seen`, once it waits on a lock at a statement like one of `statements`; null if `until` settles first. */
@@ -324,8 +330,8 @@ describe('two-step verification (e2e, isolated DB)', () => {
       backup_codes_left: 0,
     });
 
-    const confirm = (code: string) =>
-      as(ada.session, from(app).post('/api/account/two-step/totp/confirm')).send({ code });
+    const confirm = (code: string, session = ada.session) =>
+      as(session, from(app).post('/api/account/two-step/totp/confirm')).send({ code });
     const wrong = wrongTotpNow(secret);
     expect((await confirm(wrong).expect(400)).body.code).toBe('code_invalid');
     const confirmed = await confirm(totpNow(secret)).expect(200);
@@ -333,12 +339,13 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(codes).toHaveLength(10);
     expect(new Set(codes).size).toBe(10);
     for (const code of codes) expect(code).toMatch(/^[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/);
-    expect((await confirm(totpNow(secret)).expect(409)).body.code).toBe('two_step_already_on');
+    const session = confirmed.body.token as string;
+    expect((await confirm(totpNow(secret), session).expect(409)).body.code).toBe('two_step_already_on');
     expect(
-      (await as(ada.session, from(app).post('/api/account/two-step/totp')).send({}).expect(409)).body.code,
+      (await as(session, from(app).post('/api/account/two-step/totp')).send({}).expect(409)).body.code,
     ).toBe('two_step_already_on');
 
-    expect((await me(ada.session).expect(200)).body.sign_in.two_step).toEqual({
+    expect((await me(session).expect(200)).body.sign_in.two_step).toEqual({
       on: true,
       backup_codes_left: 10,
     });
@@ -357,7 +364,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
 
   it('answers a password sign-in of an enrolled account with a step no guard, refresh or me accepts, and its code with a session', async () => {
     const bo = await person('bo');
-    const { secret } = await enrol(bo.id, bo.session);
+    const { secret, session } = await enrol(bo.id, bo.session);
     const token = stepOf(await login(bo));
 
     expect((await me(token).expect(401)).body.code).toBe('token_rejected');
@@ -370,7 +377,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(
       (await db.query(`SELECT state FROM auth_sessions WHERE id = $1`, [token.split('.')[0]])).rows,
     ).toEqual([{ state: 'pending_second_factor' }]);
-    const listed = await as(bo.session, from(app).get('/api/account/sessions')).expect(200);
+    const listed = await as(session, from(app).get('/api/account/sessions')).expect(200);
     expect(listed.body.map((s: { id: string }) => s.id)).not.toContain(token.split('.')[0]);
 
     const granted = await secondFactor(token, { totp: totpNow(secret) }).expect(200);
@@ -414,7 +421,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
 
   it('spends one backup code once when two steps give it at the same moment', async () => {
     const who = await person('backup-race');
-    const { backupCodes } = await enrol(who.id, who.session);
+    const { backupCodes, session } = await enrol(who.id, who.session);
     const steps = [stepOf(await login(who)), stepOf(await login(who))];
     const answers = await holding(
       { sql: 'SELECT 1 FROM user_backup_codes WHERE user_id = $1 FOR UPDATE', params: [who.id] },
@@ -435,7 +442,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       [who.id],
     );
     expect(rows).toEqual([{ spent: 1 }]);
-    expect((await me(who.session).expect(200)).body.sign_in.two_step).toEqual({
+    expect((await me(session).expect(200)).body.sign_in.two_step).toEqual({
       on: true,
       backup_codes_left: 9,
     });
@@ -616,7 +623,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(setCookieOf(stamped)).toHaveLength(1);
     expect((await reverify({ totp: totpNow(secret) }).expect(400)).body.code).toBe('code_invalid');
     await reverify({ backup_code: backupCodes[0]! }).expect(200);
-    await change(stamped.body.token as string).expect(204);
+    await change(stamped.body.token as string).expect(200);
   });
 
   it('answers the wrong code that pauses the account’s second factor with the pause, confirming it’s you as at sign-in', async () => {
@@ -647,15 +654,15 @@ describe('two-step verification (e2e, isolated DB)', () => {
     const started = await as(token, from(app, address).post('/api/auth/oidc/reverify/start'))
       .send({ binding_hash: bindingHash })
       .expect(200);
-    await enrol(made.body.user.id as string, token);
-    const before = await verifiedAt(token);
+    const { session } = await enrol(made.body.user.id as string, token);
+    const before = await verifiedAt(session);
 
     const callback = await new OidcBrowser().authorize(
       started.body.authorize_url as string,
       REDIRECT_URI,
       'sub-uri',
     );
-    const refused = await as(token, from(app, address).post('/api/auth/oidc/reverify/complete')).send({
+    const refused = await as(session, from(app, address).post('/api/auth/oidc/reverify/complete')).send({
       code: callback.code,
       state: callback.state,
       binding,
@@ -667,7 +674,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       undefined,
     ]);
     expect(setCookieOf(refused)).toEqual([]);
-    expect(await verifiedAt(token)).toBe(before);
+    expect(await verifiedAt(session)).toBe(before);
   });
 
   it('keeps no answer that shows a secret under an Idempotency-Key, and refuses its replay rather than show it again', async () => {
@@ -680,7 +687,9 @@ describe('two-step verification (e2e, isolated DB)', () => {
       keyed('vee-confirm', from(app).post('/api/account/two-step/totp/confirm')).send({
         code: totpNow(secret),
       });
-    const codes = (await totpConfirm().expect(200)).body.backup_codes as string[];
+    const turnedOn = (await totpConfirm().expect(200)).body as { backup_codes: string[]; token: string };
+    const codes = turnedOn.backup_codes;
+    vee.session = turnedOn.token;
     await freshStep(vee.id);
     const regenerate = () =>
       keyed('vee-codes', from(app).post('/api/account/two-step/backup-codes')).send({
@@ -733,7 +742,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       ].map((path) => [path, 409, 'answer_shown_once']),
     );
     const kept = rows.map((row) => row.body).join('');
-    for (const shown of [secret, ...codes, ...fresh, apiKey, access, providerAccess]) {
+    for (const shown of [secret, ...codes, turnedOn.token, ...fresh, apiKey, access, providerAccess]) {
       expect(kept).not.toContain(shown);
     }
 
@@ -750,9 +759,9 @@ describe('two-step verification (e2e, isolated DB)', () => {
 
   it('makes new backup codes and turns off only by a code, after which a sign-in is a session again', async () => {
     const ivy = await person('ivy');
-    const { secret, backupCodes } = await enrol(ivy.id, ivy.session);
+    const { secret, backupCodes, session } = await enrol(ivy.id, ivy.session);
     const regenerate = (body: Record<string, string>) =>
-      as(ivy.session, from(app).post('/api/account/two-step/backup-codes')).send(body);
+      as(session, from(app).post('/api/account/two-step/backup-codes')).send(body);
     expect((await regenerate({}).expect(400)).body.code).toBe('reverify_one_method');
     expect((await regenerate({ backup_code: 'AAAA-AAAA-AAAA-AAAA' }).expect(400)).body).toMatchObject({
       code: 'code_invalid',
@@ -773,7 +782,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       (await as(key, from(app).delete('/api/account/two-step')).send({ totp: '000000' }).expect(403)).body
         .code,
     ).toBe('session_required');
-    await as(ivy.session, from(app).delete('/api/account/two-step'))
+    await as(session, from(app).delete('/api/account/two-step'))
       .send({ totp: totpNow(secret) })
       .expect(204);
     expect(
@@ -781,8 +790,8 @@ describe('two-step verification (e2e, isolated DB)', () => {
     ).toEqual([{ n: 0 }]);
     expect(Object.keys((await login(ivy).expect(200)).body)).toContain('token');
     expect(
-      (await as(ivy.session, from(app).delete('/api/account/two-step')).send({ totp: '000000' }).expect(409))
-        .body.code,
+      (await as(session, from(app).delete('/api/account/two-step')).send({ totp: '000000' }).expect(409)).body
+        .code,
     ).toBe('two_step_off');
     const events = await db.query(
       `SELECT type, payload FROM domain_events WHERE subject_id = $1 AND type LIKE 'user.%' AND type <> 'user.two_step_enabled'
@@ -797,17 +806,17 @@ describe('two-step verification (e2e, isolated DB)', () => {
 
   it('emails a confirmed address when two-step turns on, gets new backup codes and turns off, and nothing to one never confirmed', async () => {
     const kai = await person('kai');
-    const { secret, backupCodes } = await enrol(kai.id, kai.session);
+    const { secret, backupCodes, session } = await enrol(kai.id, kai.session);
     const on = await catcher.to(kai.email, ON_SUBJECT);
     expect(on.text).toContain('Every other device signed in to the account was signed out.');
     expect(on.text).not.toContain(secret);
-    const fresh = await as(kai.session, from(app).post('/api/account/two-step/backup-codes'))
+    const fresh = await as(session, from(app).post('/api/account/two-step/backup-codes'))
       .send({ backup_code: backupCodes[0]! })
       .expect(200);
     const codes = await catcher.to(kai.email, CODES_SUBJECT);
     expect(codes.text).toContain('the old ones no longer work');
     for (const code of fresh.body.backup_codes as string[]) expect(codes.text).not.toContain(code);
-    await turnOff(kai.session, { totp: totpNow(secret) }).expect(204);
+    await turnOff(session, { totp: totpNow(secret) }).expect(204);
     expect((await catcher.to(kai.email, OFF_SUBJECT)).text).toContain("from the account's settings");
 
     const lou = await person('lou');
@@ -864,10 +873,10 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(await factorRows(ned.id)).toEqual({ totp: 0, codes: 0 });
     expect((await turnOff(ned.session).expect(409)).body.code).toBe('two_step_off');
 
-    const { secret } = await enrol(ned.id, ned.session);
-    expect((await turnOff(ned.session).expect(400)).body.code).toBe('reverify_one_method');
+    const { secret, session } = await enrol(ned.id, ned.session);
+    expect((await turnOff(session).expect(400)).body.code).toBe('reverify_one_method');
     expect(await factorRows(ned.id)).toEqual({ totp: 1, codes: 10 });
-    await turnOff(ned.session, { totp: totpNow(secret) }).expect(204);
+    await turnOff(session, { totp: totpNow(secret) }).expect(204);
     expect(await factorRows(ned.id)).toEqual({ totp: 0, codes: 0 });
   });
 
@@ -1059,7 +1068,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       await me(other).expect(200);
     });
 
-    it('holds the session that confirms until two-step is on, so another device signing it out meanwhile waits and then ends it', async () => {
+    it('holds the session that confirms until two-step is on, so another device signing it out meanwhile waits, and is itself the one signed out', async () => {
       const ray = await person('confirm-holds-session');
       const other = await sessionFor(db, ray.id, SSO_SECRET_KEY);
       const started = await as(ray.session, from(app).post('/api/account/two-step/totp'))
@@ -1076,15 +1085,18 @@ describe('two-step verification (e2e, isolated DB)', () => {
         parked.release();
         const confirmed = await confirming;
         expect([confirmed.status, (confirmed.body.backup_codes as string[]).length]).toEqual([200, 10]);
-        expect((await signingOut).status).toBe(204);
+        const refused = await signingOut;
+        expect([refused.status, refused.body.code]).toEqual([404, 'session_not_found']);
+        await me(confirmed.body.token as string).expect(200);
       } finally {
         parked.restore();
       }
       expect(await factorRows(ray.id)).toEqual({ totp: 1, codes: 10 });
-      expect([await endedAs(ray.session), await endedAs(other)]).toEqual(['revoked', 'others_revoked']);
+      await me(ray.session).expect(401);
+      expect(await endedAs(other)).toBe('others_revoked');
     });
 
-    it('signs out every other device only once a confirm holding the account is done, so the two never deadlock', async () => {
+    it('signs out every other device only once a confirm holding the account is done, by when its own session has ended, so it ends none and the two never deadlock', async () => {
       const kim = await person('confirm-beside-sign-out-all');
       const other = await sessionFor(db, kim.id, SSO_SECRET_KEY);
       const third = await sessionFor(db, kim.id, SSO_SECRET_KEY);
@@ -1101,25 +1113,23 @@ describe('two-step verification (e2e, isolated DB)', () => {
         );
         expect(await waiterAt([SIGNING_OUT_OTHERS], [], signingOutAll)).not.toBeNull();
         parked.release();
-        expect((await confirming).status).toBe(200);
+        const confirmed = await confirming;
+        expect(confirmed.status).toBe(200);
         const all = await signingOutAll;
-        expect([all.status, all.body.revoked]).toEqual([200, 1]);
+        expect([all.status, all.body.code]).toEqual([401, 'session_ended']);
+        await me(confirmed.body.token as string).expect(200);
       } finally {
         parked.restore();
       }
       expect(await probes.deadlocksSince(before)).toBe(0);
       expect(await factorRows(kim.id)).toEqual({ totp: 1, codes: 10 });
-      expect(await Promise.all([kim.session, other, third].map(endedAs))).toEqual([
-        'others_revoked',
-        'others_revoked',
-        'others_revoked',
-      ]);
+      expect(await Promise.all([other, third].map(endedAs))).toEqual(['others_revoked', 'others_revoked']);
     });
 
     it('refuses a password confirmation two-step turned on beneath once it was checked, stamping nothing', async () => {
       const tia = await person('reverify-under-enrol');
       const recent = await sessionFor(db, tia.id, SSO_SECRET_KEY, { verifiedAgoMs: 9 * 60_000 });
-      const started = await as(recent, from(app).post('/api/account/two-step/totp')).send({}).expect(200);
+      await as(recent, from(app).post('/api/account/two-step/totp')).send({}).expect(200);
       const before = await verifiedAt(recent);
       const parked = probes.holdQuery(/UPDATE auth_sessions s\s+SET authenticated_at = now\(\)/, 'before');
       try {
@@ -1127,7 +1137,8 @@ describe('two-step verification (e2e, isolated DB)', () => {
           .send({ password: tia.password })
           .then((res) => res);
         await reached(parked.arrived, 'the confirmation stamping its session');
-        await confirm(recent, totpNow(started.body.secret as string)).expect(200);
+        // Turned on in the table alone: through its route the session would have a new id, and the stamp nothing to find.
+        await db.query(`UPDATE user_totp SET confirmed_at = now() WHERE user_id = $1`, [tia.id]);
         parked.release();
         const refused = await reverifying;
         expect([refused.status, refused.body.code, refused.body.token]).toEqual([
@@ -1290,7 +1301,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
       const made = await oidcSessionOf(subject);
       mover = made.body.user.id as string;
       session = made.body.token as string;
-      ({ secret } = await enrol(mover, session));
+      ({ secret, session } = await enrol(mover, session));
     });
 
     const addressOf = async (): Promise<string> =>

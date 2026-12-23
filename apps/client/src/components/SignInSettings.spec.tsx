@@ -206,6 +206,17 @@ describe("SignInSettings", () => {
     expect(toast.success).toHaveBeenCalledWith("Single sign-on disconnected", "You no longer sign in with single sign-on.");
   });
 
+  it("says a disconnect may have gone through when this browser signed out before the answer, never that it couldn't", async () => {
+    unlink.mockRejectedValueOnce(new api.LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."));
+    account({ password: true, providers: { github: { connected: true, email: "a@users.example" } } });
+    render(<SignInSettings />);
+    await userEvent.click(await screen.findByRole("button", { name: "Disconnect GitHub" }));
+    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("This browser signed out before Sarati answered", "This may have gone through. Sign in to check."),
+    );
+  });
+
   it("asks a stale session to confirm it's you, then disconnects", async () => {
     unlink.mockRejectedValueOnce(new api.ApiError("Confirm it's you.", 403, "reauth_required"));
     account({ password: true, providers: { github: { connected: true, email: "a@users.example" } } });

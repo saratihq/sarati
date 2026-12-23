@@ -480,6 +480,8 @@ const CHALLENGE_ROWS =
 const FACTOR_ROWS =
   /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?user_(?:totp|backup_codes)\b|^user_(?:totp|backup_codes)$/i;
 const SESSION_INSERT = /\binsert\s+into\s+(?:"?public"?\.)?"?auth_sessions\b/gi;
+const SESSION_ENDING =
+  /\bupdate\s+(?:"?public"?\.)?"?auth_sessions"?\s+(?:\w+\s+)?set\s[^;]*?\brevoked_at\s*=/gi;
 const HELD_ROWS = /\b(?:from|join|update|into)\s+(?:"?public"?\.)?"?held_addresses\b|^held_addresses$/i;
 const HELD_WRITE = /\b(?:update|into)\s+(?:"?public"?\.)?"?held_addresses\b/i;
 
@@ -607,6 +609,51 @@ describe('vault: one definition site per load-bearing question', () => {
       'auth/sessions/session-rows.ts',
       'auth/sessions/session-store.ts',
     ]);
+  });
+
+  /** Constitution #30: an act that ends an account's other sessions and keeps one does it through `endOtherSessions`, which gives the one kept a new id; every other ending is of one session or of them all. A new site here either keeps none, or belongs in `endOtherSessions`. */
+  it('the other sessions of an account are ended, and one kept, only by endOtherSessions', () => {
+    const endings = sources().flatMap((f) =>
+      spelledStrings(f.text).flatMap((text) => [...text.matchAll(SESSION_ENDING)].map(() => f.rel)),
+    );
+    expect(endings).toEqual([
+      'auth/sessions/session-rows.ts',
+      'auth/sessions/session-store.ts',
+      'auth/sessions/session-store.ts',
+    ]);
+
+    const calling = (name: string): string[] =>
+      sources().flatMap((f) => Array<string>(callsTo(f.text, name)).fill(f.rel));
+    expect(calling('endLiveRows')).toEqual([
+      'auth/sessions/session-rows.ts',
+      'auth/sessions/session-rows.ts',
+    ]);
+    expect(calling('revokeSessions')).toEqual([
+      'auth/credentials.ts',
+      'auth/two-step/second-factors.ts',
+      'scripts/link-sso.cli.ts',
+      'scripts/sign-out.cli.ts',
+    ]);
+    expect(calling('endOtherSessions')).toEqual([
+      'auth/credentials.ts',
+      'auth/sessions/session-store.ts',
+      'auth/sign-in/sign-in.service.ts',
+      'auth/two-step/second-factors.ts',
+    ]);
+    const oneByOne = sources().filter((f) => /\bsessions\.(?:revoke|endOpened)\(/.test(f.text));
+    expect(oneByOne.map((f) => f.rel).sort()).toEqual([
+      'auth/sessions/account-sessions.controller.ts',
+      'auth/sessions/session-refresh.controller.ts',
+      'auth/sign-in/sign-in.service.ts',
+    ]);
+  });
+
+  /** Constitution #30: the browser sends a request again after `token_expired` or `token_rejected`, whatever the request does, so only the guard, which runs before any handler, may answer them. */
+  it('an access token is refused as expired or rejected only by the guard', () => {
+    const answering = sources().filter((f) =>
+      spelledStrings(f.text).some((text) => text === 'token_expired' || text === 'token_rejected'),
+    );
+    expect(answering.map((f) => f.rel)).toEqual(['auth/auth.guard.ts']);
   });
 
   /** Constitution #33: one statement opens every session row, deciding there whether it waits for a second factor; a code is judged only in `second-factors.ts`, which with the deletion alone reads or writes an account's factors. */

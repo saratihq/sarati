@@ -955,17 +955,21 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       const token = await sessionFor(db, ownerAccount.id, SSO_SECRET_KEY, {
         via: { method: 'oidc', idp: GOOGLE_ISSUER },
       });
-      await from(app).delete('/api/auth/github/link').set('Authorization', `Bearer ${token}`).expect(204);
+      const disconnected = await from(app)
+        .delete('/api/auth/github/link')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      const kept = disconnected.body.token as string;
       const notice = await mail.to('owner@example.com', 'GitHub was disconnected from your Sarati account');
       expect(notice.text).toContain('You can no longer sign in to Sarati with GitHub');
-      const last = await from(app).delete('/api/auth/google/link').set('Authorization', `Bearer ${token}`);
+      const last = await from(app).delete('/api/auth/google/link').set('Authorization', `Bearer ${kept}`);
       expect({ status: last.status, code: last.body.code }).toEqual({
         status: 409,
         code: 'oidc_last_sign_in_method',
       });
       const notLinked = await from(app)
         .delete('/api/auth/github/link')
-        .set('Authorization', `Bearer ${token}`);
+        .set('Authorization', `Bearer ${kept}`);
       expect(notLinked.body.code).toBe('oidc_not_linked');
     });
 
@@ -981,7 +985,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         await from(app)
           .delete('/api/auth/google/link')
           .set('Authorization', `Bearer ${account.session}`)
-          .expect(204);
+          .expect(200);
       };
       const connected = 'Google was connected to your Sarati account';
       const disconnected = 'Google was disconnected from your Sarati account';
@@ -1073,7 +1077,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         .post('/api/auth/local/login')
         .send({ email: solo.email, password: 'a-first-passphrase-of-its-own' })
         .expect(200);
-      await from(app).delete('/api/auth/github/link').set('Authorization', `Bearer ${token}`).expect(204);
+      await from(app).delete('/api/auth/github/link').set('Authorization', `Bearer ${token}`).expect(200);
     });
 
     it('ends every other session the provider opened once it is disconnected, on its next request and its refresh, and keeps the rest', async () => {
@@ -1089,10 +1093,10 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       const here = await signIn('github', octocat.login);
       expect([elsewhere.status, here.status]).toEqual([200, 200]);
 
-      await from(app)
+      const disconnected = await from(app)
         .delete('/api/auth/github/link')
         .set('Authorization', `Bearer ${here.body.token as string}`)
-        .expect(204);
+        .expect(200);
       await mail.to(account.email, 'GitHub was disconnected from your Sarati account');
 
       const meWith = (token: string) => from(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
@@ -1102,7 +1106,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         .set('Cookie', `sarati_refresh=${refreshCookieOf(elsewhere)}`)
         .set(SAME_SITE);
       expect(refreshed.status).toBe(401);
-      expect((await meWith(here.body.token as string)).status).toBe(200);
+      expect((await meWith(disconnected.body.token as string)).status).toBe(200);
       expect((await meWith(account.session)).status).toBe(200);
       const ended = await db.query(
         `SELECT method, idp, revoked_reason FROM auth_sessions WHERE user_id = $1 AND revoked_at IS NOT NULL`,
@@ -1184,11 +1188,14 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         from(app)
           .delete('/api/auth/google/link')
           .set('Authorization', `Bearer ${disconnecting.token}`)
-          .then((res) => res);
+          .then((res) => {
+            disconnecting.token = res.body.token as string;
+            return res;
+          });
 
       for (const [name, send, status] of [
         ['connect', connect, 200],
-        ['disconnect', disconnect, 204],
+        ['disconnect', disconnect, 200],
       ] as const) {
         expect({ name, ...(await heldUp(HOLD_ADMISSION, [ADMISSION_LOCK_SPACE], send)) }).toEqual({
           name,
@@ -1249,7 +1256,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         }).toEqual(
           disconnectFirst
             ? { connected: 200, disconnected: 409, left: [GOOGLE_ISSUER, GITHUB_ISSUER] }
-            : { connected: 200, disconnected: 204, left: [GITHUB_ISSUER] },
+            : { connected: 200, disconnected: 200, left: [GITHUB_ISSUER] },
         );
       }
     });
@@ -1263,14 +1270,19 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
           [id, issuer, `racer-${randomUUID()}`],
         );
       }
-      const token = await sessionFor(db, id, SSO_SECRET_KEY, { via: { method: 'oidc', idp: GOOGLE_ISSUER } });
+      // Each from a session its own provider opened, which the other disconnect leaves alone.
+      const [google, github] = await Promise.all(
+        [GOOGLE_ISSUER, GITHUB_ISSUER].map((issuer) =>
+          sessionFor(db, id, SSO_SECRET_KEY, { via: { method: 'oidc', idp: issuer } }),
+        ),
+      );
 
       await side.query('BEGIN');
       await side.query('LOCK TABLE user_identities IN SHARE MODE');
       let both: Promise<request.Response[]>;
       try {
         both = Promise.all(
-          (['google', 'github'] as const).map((provider) =>
+          Object.entries({ google, github }).map(([provider, token]) =>
             from(app)
               .delete(`/api/auth/${provider}/link`)
               .set('Authorization', `Bearer ${token}`)
@@ -1282,7 +1294,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         await side.query('COMMIT');
       }
       const answers = (await both).map((res) => res.status).sort();
-      expect(answers).toEqual([204, 409]);
+      expect(answers).toEqual([200, 409]);
       const left = await db.query(`SELECT 1 FROM user_identities WHERE user_id = $1`, [id]);
       expect(left.rows).toHaveLength(1);
     });
@@ -1469,7 +1481,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         }).toEqual({
           door,
           parked,
-          unlinked: 204,
+          unlinked: 200,
           signedIn: [401, 'oidc_not_linked'],
           liveSessions: 0,
           identities: 0,
@@ -1510,7 +1522,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         ...(await leftOn(account, GITHUB_ISSUER)),
       }).toEqual({
         signedIn: 200,
-        unlinked: 204,
+        unlinked: 200,
         me: 401,
         ended: ['provider_disconnected'],
         liveSessions: 0,
@@ -1575,7 +1587,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
       }).toEqual({
         disconnectWaited: ['the admission lock'],
         signedIn: [200, signingIn.moved],
-        unlinked: 204,
+        unlinked: 200,
         me: 401,
         ended: ['provider_disconnected'],
         liveSessions: 0,
@@ -1723,13 +1735,13 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         password: false,
         providers: { github: { connected: true }, oidc: { connected: true } },
       });
-      const setPassword = () =>
+      const setPassword = (session: string) =>
         from(app)
           .post('/api/account/password')
-          .set('Authorization', `Bearer ${token}`)
+          .set('Authorization', `Bearer ${session}`)
           .send({ new_password: 'a-first-passphrase-beside-both' });
 
-      const refused = await setPassword();
+      const refused = await setPassword(token);
       expect({ status: refused.status, code: refused.body.code }).toEqual({
         status: 409,
         code: 'password_follows_provider',
@@ -1741,8 +1753,11 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
         catcher!.messages.filter((m) => m.to.includes(mixed.email) && m.subject === RESET_CODE_SUBJECT),
       ).toEqual([]);
 
-      await from(app).delete('/api/auth/oidc/link').set('Authorization', `Bearer ${token}`).expect(204);
-      await setPassword().expect(204);
+      const disconnected = await from(app)
+        .delete('/api/auth/oidc/link')
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      await setPassword(disconnected.body.token as string).expect(200);
       await from(app)
         .post('/api/auth/local/login')
         .send({ email: mixed.email, password: 'a-first-passphrase-beside-both' })

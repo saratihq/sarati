@@ -6,6 +6,7 @@ import { isAppTriggerNode } from "@/lib/constants";
 import { activeConnections, matchingConnections } from "@/lib/connections";
 import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
+import { onSessionsChanged } from "@/lib/sessionsChanged";
 import { UNTITLED_WORKFLOW, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 
 /**
@@ -96,19 +97,23 @@ export function adoptSessionForWorkflow(workflowId: string): void {
 let turnBaseIr: Record<string, unknown> | null = null;
 /** Same-field collisions found while merging; relayed to the agent at turn end. */
 let pendingConflicts: ComposerMergeConflict[] = [];
-let tokenTimer: ReturnType<typeof setInterval> | null = null;
+let stopHandingToken: (() => void) | null = null;
 
 function startTokenRefresh(sessionId: string): void {
   stopTokenRefresh();
+  const hand = () => void agent.refreshSessionToken(sessionId);
   // An access token lives 10 minutes, so an unattended build would otherwise outlive the one it began with.
-  tokenTimer = setInterval(() => void agent.refreshSessionToken(sessionId), 45_000);
+  const timer = setInterval(hand, 45_000);
+  const unhear = onSessionsChanged(hand);
+  stopHandingToken = () => {
+    clearInterval(timer);
+    unhear();
+  };
 }
 
 function stopTokenRefresh(): void {
-  if (tokenTimer) {
-    clearInterval(tokenTimer);
-    tokenTimer = null;
-  }
+  stopHandingToken?.();
+  stopHandingToken = null;
 }
 
 /** Stamp the composer's name on a workflow that has never been named by hand. */

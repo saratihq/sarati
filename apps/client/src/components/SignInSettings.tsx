@@ -179,7 +179,8 @@ function MethodRow({ ref, provider, link, lastWayIn: onlyWayIn, onChanged }: Met
       onChanged();
     } catch (err) {
       if (err instanceof api.ApiError && err.code === "reauth_required") return setReverifying("disconnect");
-      toast.error("Couldn't disconnect", err instanceof Error ? err.message : undefined);
+      if (err instanceof api.LeftMeanwhile) toast.error(err.title, err.body);
+      else toast.error("Couldn't disconnect", err instanceof Error ? err.message : undefined);
       onChanged();
     }
   };

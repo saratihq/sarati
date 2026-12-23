@@ -74,7 +74,8 @@ export function SecondFactorStep({ step, restored = false, onSignedIn, onBack, b
 
   // A code whose answer never reached this tab may already have opened the session; its refresh cookie says so.
   const signedInMeanwhile = async (): Promise<boolean> => {
-    if ((await resumeSession()) !== "held") return false;
+    // The step's token opens with the id its session keeps once it passes.
+    if ((await resumeSession(step.token.split(".")[0])) !== "held") return false;
     forgetSecondFactorStep();
     await onSignedIn(null);
     return true;

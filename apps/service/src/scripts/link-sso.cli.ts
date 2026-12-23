@@ -173,7 +173,7 @@ async function moveOff(db: Client, issuer: string, subject: string, userId: stri
   );
   const holder = rows[0]!;
   await db.query('DELETE FROM user_identities WHERE issuer = $1 AND subject = $2', [issuer, subject]);
-  const ended = await revokeSessions(sqlOverClient(db), userId, 'provider_disconnected', null, issuer);
+  const ended = await revokeSessions(sqlOverClient(db), userId, 'provider_disconnected', issuer);
   const releases = holder.hashed_password === null;
   if (releases) {
     await db.query('UPDATE users SET email_verified = false, updated_at = now() WHERE id = $1', [userId]);

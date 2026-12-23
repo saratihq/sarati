@@ -335,6 +335,19 @@ trigger's and a teammate's test included, with what each step returned. Until no
 your own runs. This goes for the runs already kept, too: a test that read someone's own mail is then
 there for their teammates to open. **Runs I started** on that page lists only yours.
 
+#### Signing out your other devices also stops a copy of this one
+
+Changing your password, signing out every other device, turning two-step verification on and
+disconnecting Google, GitHub or single sign-on keep the device you're on signed in, now under a new
+session: a copy of its cookies stops working at once.
+
+- **A page left open from before the upgrade signs in again after one of these.** Reload it first.
+- **A script that does one with a session's token has to use the new token it gets back.** The old
+  one is refused from then on. `POST /api/account/password` and `DELETE /api/auth/<provider>/link`
+  answer `200` with `token`, `expires_at` and `session_expires_at`, where they answered `204`, and
+  `POST /api/account/sessions/revoke-others` and `POST /api/account/two-step/totp/confirm` add those
+  three to their answer. Each also sets a new refresh cookie. [API keys](/agents/api-keys/) are unchanged.
+
 ### v0.2.37
 
 #### Only a reference written in the workflow is filled in

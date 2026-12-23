@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { announceSessionsChanged, onSessionsChanged, tellOtherTabs } from "@/lib/sessionsChanged";
+import { announceSessionsChanged, announceSigningOut, onSessionsChanged, onSigningOut, tellOtherTabs } from "@/lib/sessionsChanged";
 
 const KEY = "sarati:sessions-changed";
 /** What this tab hears when another stores `key`. */
@@ -28,4 +28,19 @@ it("tells the other tabs by a stored value, and fails nothing where none can be 
     throw new DOMException("full", "QuotaExceededError");
   });
   expect(tellOtherTabs).not.toThrow();
+});
+
+it("tells this tab and the others of a sign-out about to be asked for, which is no change to the sessions yet", () => {
+  const [leaving, changed] = [vi.fn(), vi.fn()];
+  const stops = [onSigningOut(leaving), onSessionsChanged(changed)];
+  const stored = vi.spyOn(window.localStorage, "setItem");
+  announceSigningOut();
+  expect(leaving).toHaveBeenCalledTimes(1);
+  const [key] = stored.mock.calls[0]!;
+  elsewhere(key);
+  expect(leaving).toHaveBeenCalledTimes(2);
+  expect(changed).not.toHaveBeenCalled();
+  stops.forEach((stop) => stop());
+  elsewhere(key);
+  expect(leaving).toHaveBeenCalledTimes(2);
 });

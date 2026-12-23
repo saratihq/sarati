@@ -342,7 +342,7 @@ describe('mail paused by its provider (e2e, isolated DB)', () => {
         await as(owner.session)
           .post('/api/account/password')
           .send({ current_password: owner.password, new_password: NEW_PASSWORD })
-          .expect(204);
+          .expect(200);
         await new Promise((resolve) => setTimeout(resolve, 200));
       });
       expect(fake.posted.length).toBe(postsBefore);

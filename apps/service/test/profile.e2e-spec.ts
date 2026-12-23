@@ -497,12 +497,17 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         current_password: current,
         new_password: next,
       });
+    /** Changes the password; the account's session goes on under the id the answer gives it. */
+    const passwordChanged = async (account: Account): Promise<void> => {
+      const res = await changePassword(account, account.password, NEW_PASSWORD).expect(200);
+      account.session = res.body.token as string;
+    };
     const reverify = (account: Account, password: string) =>
       call('post', '/api/auth/session/reverify', account.session).send({ password });
     /** The password notices dispatched while `account` changes its password from Settings, then gives 10 wrong current passwords. */
     const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
       const mailed = await mailDispatchedDuring(async () => {
-        await changePassword(account, account.password, NEW_PASSWORD).expect(204);
+        await passwordChanged(account);
         for (let i = 0; i < 10; i++)
           await changePassword(account, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
       });
@@ -572,7 +577,7 @@ describe('profile: name and email (e2e, isolated DB)', () => {
         expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
         await reverify(guessed.account, guessed.account.password).expect(200);
         expect(await wrongAt(guessed.account.email, 4)).toEqual(Array(4).fill(401));
-        await changePassword(guessed.account, guessed.account.password, NEW_PASSWORD).expect(204);
+        await passwordChanged(guessed.account);
         expect(await wrongAt(guessed.account.email, 2)).toEqual(Array(2).fill(401));
         expect((await login(guessed.account.email, guessed.holder.password)).body.code).toBe(
           'invalid_credentials',
@@ -643,12 +648,12 @@ describe('profile: name and email (e2e, isolated DB)', () => {
             via === 'reverify' ? reverify(owner, owner.password) : login(owner.email, owner.password);
           const answered = inFlight.then((res) => ({ status: res.status, code: res.body.code as unknown }));
           await reached(held.arrived, `the ${via}`);
-          await changePassword(owner, owner.password, NEW_PASSWORD).expect(204);
+          await passwordChanged(owner);
           expect(await tenWrongAt(owner.email)).toEqual(Array(10).fill(401));
           held.release();
           expect(await answered).toEqual(
             via === 'reverify'
-              ? { status: 200, code: undefined }
+              ? { status: 401, code: 'session_ended' }
               : { status: 401, code: 'invalid_credentials' },
           );
         } finally {
