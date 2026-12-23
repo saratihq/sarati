@@ -585,4 +585,48 @@ describe('compileWorkflowIrDag → DagInterpreter: Switch (orchestr:switch)', ()
     expect(off.outputs.hit).toBeUndefined();
     expect(off.outputs.miss).toBeUndefined();
   });
+
+  describe("a loop's Items", () => {
+    const loopOver = (items: string, scope: Record<string, unknown> = {}): Promise<RunResult> => {
+      const loop = { ...loopNode('each', { items }), name: 'Each order' };
+      return run(ir([loop, act('do', { value: '{{item}}' })], [edge('each', 'do')]), scope);
+    };
+    const valuesOf = async (items: string, scope?: Record<string, unknown>): Promise<unknown[]> => {
+      const rounds = (await loopOver(items, scope)).outputs.each as { do: { props: { value: unknown } } }[];
+      return rounds.map((round) => round.do.props.value);
+    };
+
+    it('may be a list written as JSON, its references filled in with their types kept', async () => {
+      expect(await valuesOf('["ana", "ben"]')).toEqual(['ana', 'ben']);
+      expect(await valuesOf('[]')).toEqual([]);
+      expect(await valuesOf('[1, "{{trigger.n}}", "no. {{trigger.n}}"]', { trigger: { n: 2 } })).toEqual([
+        1,
+        2,
+        'no. 2',
+      ]);
+    });
+
+    it('is as long as it was written, whatever its references hold', async () => {
+      const name = 'ana", "ben"], ["{{trigger.secret}}';
+      expect(await valuesOf('["{{trigger.name}}"]', { trigger: { name, secret: 'x' } })).toEqual([name]);
+    });
+
+    it('never reads text a step returned as a list, nor a list a reference is mixed into', async () => {
+      const refused =
+        'The loop "Each order" has no list to go through: its Items gave text. Write a list as ["ana", "ben"], or turn the text into one in a Code step before the loop.';
+      await expect(loopOver('{{ask.text}}', { ask: { text: '["ana", "ben"]' } })).rejects.toThrow(refused);
+      await expect(loopOver('[{{ask.a}}, {{ask.b}}]', { ask: { a: 1, b: 2 } })).rejects.toThrow(refused);
+      await expect(loopOver('ana, ben')).rejects.toThrow(refused);
+    });
+
+    it('that give nothing, or one value, end the run with what they gave', async () => {
+      const seed = { rows: { id: 1 }, n: 3, none: null };
+      const gave = (what: string) =>
+        `The loop "Each order" has no list to go through: its Items gave ${what}.`;
+      await expect(loopOver('{{seed.nope}}', { seed })).rejects.toThrow(gave('nothing'));
+      await expect(loopOver('{{seed.none}}', { seed })).rejects.toThrow(gave('nothing'));
+      await expect(loopOver('{{seed.rows}}', { seed })).rejects.toThrow(gave('an object'));
+      await expect(loopOver('{{seed.n}}', { seed })).rejects.toThrow(gave('a number'));
+    });
+  });
 });

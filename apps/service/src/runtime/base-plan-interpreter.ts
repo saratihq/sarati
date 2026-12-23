@@ -265,7 +265,8 @@ export interface ExecutableWait {
 /** Iteration fields shared by `ForEachNode` / `DagForEachNode` (the body is run by the caller). */
 export interface ExecutableForEach {
   id: string;
-  items: string;
+  name?: string;
+  items: string | unknown[];
   itemVar: string;
 }
 
@@ -745,9 +746,7 @@ export abstract class BasePlanInterpreter {
     runBody: (childScope: Record<string, unknown>, childPath: string) => Promise<void>,
   ): Promise<void> {
     const resolved = resolveReference(node.items, scope, undefined, this.inputBudget(`forEach "${node.id}"`));
-    if (!Array.isArray(resolved)) {
-      throw new Error(`forEach "${node.id}": items "${node.items}" did not resolve to an array`);
-    }
+    if (!Array.isArray(resolved)) throw noListToGoThrough(node.name ?? node.id, resolved);
     const items: unknown[] = resolved;
     const max = ctx.limits?.[RUN_LOOP_ROUNDS] ?? null;
     if (max !== null) {
@@ -1342,6 +1341,18 @@ const unresolvedNote = (ref: string): string => `Reference {{${ref}}} resolved t
 
 const without = (fields: Record<string, unknown>, given: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(fields).filter(([name]) => !Object.hasOwn(given, name)));
+
+/** The failure of a loop whose Items gave something else than a list; text is never read as one (it may come from outside the workflow). */
+function noListToGoThrough(loop: string, given: unknown): Error {
+  const start = `The loop "${loop}" has no list to go through: its Items gave`;
+  if (typeof given === 'string') {
+    return new Error(
+      `${start} text. Write a list as ["ana", "ben"], or turn the text into one in a Code step before the loop.`,
+    );
+  }
+  if (given === undefined || given === null) return new Error(`${start} nothing.`);
+  return new Error(`${start} ${typeof given === 'object' ? 'an object' : `a ${typeof given}`}.`);
+}
 
 /** Render an agent message's content as text for the model (a string stays verbatim; else JSON). */
 function renderAgentContent(value: unknown): string {

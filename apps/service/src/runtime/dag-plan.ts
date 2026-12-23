@@ -66,7 +66,10 @@ export interface DagSwitchNode {
 export interface DagForEachNode {
   kind: 'forEach';
   id: string;
-  items: string;
+  /** The name a person knows the step by — what a refusal names. */
+  name?: string;
+  /** An expression giving a list, or the list itself as the author wrote it, its references still to be filled in. */
+  items: string | unknown[];
   itemVar: string;
   body: DagPlan;
   guards: Guard[];

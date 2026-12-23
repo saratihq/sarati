@@ -676,3 +676,67 @@ describe('a chat that ends in a loop', () => {
     expect(flagged([trigger('orchestr:webhook'), ...steps], body)).toEqual([]);
   });
 });
+
+describe('a loop with no list to go through', () => {
+  const wire = (source: string, target: string, port = 0, lane = 'main') => ({
+    id: `${source}-${port}-${lane}-${target}`,
+    source_node_id: source,
+    source_port: port,
+    target_node_id: target,
+    target_port: 0,
+    port_type: lane,
+  });
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+  const loop = (parameters: object, id = 'loop') =>
+    node({ id, name: 'Each order', node_type: 'orchestr:loop', parameters });
+  const warned = (nodes: unknown[], edges: unknown[]) => {
+    const report = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+  const over = (parameters: object) =>
+    warned([start, loop(parameters), node()], [wire('start', 'loop'), wire('loop', 'say')]);
+
+  it('is saved with a warning that names it, whatever its Items say instead', () => {
+    expect(over({ items: 'ana, ben' })).toEqual([
+      {
+        code: 'loop_without_list',
+        node_id: 'loop',
+        node_name: 'Each order',
+        node_type: 'orchestr:loop',
+        message:
+          'The loop "Each order" has no list to go through, so a run fails there. Write one as ["ana", "ben"], or use a list from an earlier step.',
+      },
+    ]);
+    for (const items of ['[ana, ben]', "['ana']", '{"a": 1}', '5', '[{{trigger.a}}, {{trigger.b}}]']) {
+      expect(over({ items }).map((w) => w.code)).toEqual(['loop_without_list']);
+    }
+  });
+
+  it('is not warned about when its Items are a list or one reference, nor in while mode', () => {
+    for (const items of ['["ana"]', '[]', '["{{trigger.name}}"]', '{{trigger.rows}}', ' {{trigger.rows}} ']) {
+      expect(over({ items })).toEqual([]);
+    }
+    const condition = { left: '{{loopRound}}', op: 'lt', right: 2 };
+    expect(over({ mode: 'while', condition, max_iterations: 3, items: 'ana, ben' })).toEqual([]);
+  });
+
+  it('is warned about once, inside another loop and on an error output two steps share', () => {
+    const inner = warned(
+      [start, loop({ items: '["a"]' }), loop({ items: 'ana' }, 'inner'), node()],
+      [wire('start', 'loop'), wire('loop', 'inner'), wire('inner', 'say')],
+    );
+    expect(inner.map((w) => w.node_id)).toEqual(['inner']);
+    const shared = warned(
+      [start, node({ id: 'one' }), node({ id: 'two' }), loop({ items: 'ana' }), node()],
+      [
+        wire('start', 'one'),
+        wire('one', 'two'),
+        wire('one', 'loop', 0, 'error'),
+        wire('two', 'loop', 0, 'error'),
+        wire('loop', 'say'),
+      ],
+    );
+    expect(shared.map((w) => w.node_id)).toEqual(['loop']);
+  });
+});

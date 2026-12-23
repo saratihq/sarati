@@ -9,7 +9,9 @@ import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagPlan } from '../runtime/dag-plan';
+import { childPlans } from '../runtime/event-wait';
 import { planRefusal } from '../runtime/plan-size';
+import { wholeReference } from '../runtime/reference-scan';
 import { loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
@@ -335,15 +337,42 @@ function planSizeProblem(plan: DagPlan): ValidationError | null {
 function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
   if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
   const loops = new Set(loopsThatAnswer(ir as unknown as WorkflowIR));
-  return nodes
-    .filter((node) => loops.has(node.id))
-    .map((node) => ({
-      code: 'chat_ends_in_loop',
-      node_id: node.id,
-      node_name: node.name,
-      node_type: node.node_type,
-      message: `This chat ends in the loop "${node.name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
-    }));
+  return warnAt(
+    nodes.filter((node) => loops.has(node.id)),
+    'chat_ends_in_loop',
+    (name) =>
+      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
+  );
+}
+
+/** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
+function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const loops = new Set<string>();
+  const open = [plan];
+  for (let next = open.pop(); next; next = open.pop()) {
+    for (const node of next.nodes) {
+      if (node.kind === 'forEach' && typeof node.items === 'string' && !wholeReference(node.items)) {
+        loops.add(node.id);
+      }
+      open.push(...childPlans(node));
+    }
+  }
+  return warnAt(
+    nodes.filter((node) => loops.has(node.id)),
+    'loop_without_list',
+    (name) =>
+      `The loop "${name}" has no list to go through, so a run fails there. Write one as ["ana", "ben"], or use a list from an earlier step.`,
+  );
+}
+
+function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
+  return nodes.map((node) => ({
+    code,
+    node_id: node.id,
+    node_name: node.name,
+    node_type: node.node_type,
+    message: message(node.name),
+  }));
 }
 
 function compiled(
@@ -499,7 +528,7 @@ function gate(
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   const { plan, problem } = compiled(ir, workflowId);
   if (problem) errors.push(problem);
-  else warnings.push(...rawListReplies(ir, nodes));
+  else warnings.push(...rawListReplies(ir, nodes), ...loopsWithoutList(plan, nodes));
 
   const report = {
     valid: errors.length === 0,

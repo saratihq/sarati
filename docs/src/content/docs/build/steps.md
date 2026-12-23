@@ -31,6 +31,23 @@ stored separately, up to 25 MB each, and do not count; they are deleted with the
 error output or *Continue* catches it like any other failure. Return less by selecting the fields you
 need, filtering, or fetching a page at a time — see [Limits](/run/runs/#limits).
 
+## A loop's list
+
+A **Loop** goes through a list from an earlier step, such as `{{fetch_rows.rows}}`, or one you write
+into *Items* yourself as JSON:
+
+```json
+["ana", "{{trigger.name}}"]
+```
+
+Anything else isn't a list, and the run fails at the loop. Saving warns you when that is already
+certain. Text a step returns stays text even when it looks like a list, an AI step's answer for example.
+Turn it into a list in a **Code** step before the loop:
+
+```js
+return JSON.parse(steps.ask.text);
+```
+
 ## What a workflow answers with
 
 A chat's reply, and what a **Call workflow** step, an agent or an API call gets back, is what the

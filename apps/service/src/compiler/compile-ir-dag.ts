@@ -635,6 +635,16 @@ function buildDagNode(
   }
 }
 
+/** The list a loop's Items field holds, written out as JSON; null when it holds anything else, such as a reference. */
+export function listWrittenIn(items: string): unknown[] | null {
+  try {
+    const written: unknown = JSON.parse(items);
+    return Array.isArray(written) ? written : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Loop-Over-Items (slice 6) → a `DagForEachNode`; the body references `{{item}}` /
  * `{{itemIndex}}`. `body` is an empty placeholder — `buildScopedDag` peels and attaches the real one.
@@ -650,14 +660,13 @@ function buildForEachNode(
       `Loop "${node.name}" needs an "items" expression resolving to an array (e.g. {{step.rows}})`,
     );
   }
-  const items = translate(rawItems);
-  if (typeof items !== 'string') {
-    throw new Error(`Loop "${node.name}": "items" must be a single expression, not a structured value`);
-  }
+  // Read before its references are filled in, so what they hold never changes what the list is.
+  const items = translate(listWrittenIn(rawItems) ?? rawItems) as string | unknown[];
   const rawItemVar = node.parameters.item_var;
   const itemVar =
     typeof rawItemVar === 'string' && rawItemVar.trim() !== '' ? rawItemVar.trim() : DEFAULT_ITEM_VAR;
-  return { kind: 'forEach', id: node.id, items, itemVar, body: { id: `${node.id}:body`, nodes: [] }, guards };
+  const body = { id: `${node.id}:body`, nodes: [] };
+  return { kind: 'forEach', id: node.id, name: node.name, items, itemVar, body, guards };
 }
 
 /**
