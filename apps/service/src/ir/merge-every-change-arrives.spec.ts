@@ -334,6 +334,31 @@ describe('one field of a step, as people write it', () => {
     },
   );
 
+  it.each<[string, Json, Json]>([
+    ['one of them', 0, { x: 1 }],
+    ['what stands beside every level', 0, 'replaced'],
+    ['all of them', 2, { x: 1 }],
+  ])(
+    'many keys far inside cost no text for every level above them, where the other side changed %s',
+    (_name, leaf, beside) => {
+      const [keys, levels] = [500, 180];
+      const nested = (leaves: Json, first: Json, next: Json): WorkflowIR => {
+        let value: Rec = Object.fromEntries(Array.from({ length: keys }, (_, i) => [`k${i}`, leaves]));
+        value.k0 = first;
+        for (let level = 0; level < levels; level++) value = { in: value, next };
+        return withData(value);
+      };
+      const sides = [nested(0, 0, { x: 1 }), nested(1, 1, { x: 1 }), nested(leaf, 2, beside)] as const;
+      const texts = jest.spyOn(JSON, 'stringify');
+      try {
+        expect(threeWayMerge(...sides).conflicts).toHaveLength(leaf === 0 ? 1 : keys);
+        expect(texts.mock.calls.length).toBeLessThan(10 * (keys + levels));
+      } finally {
+        texts.mockRestore();
+      }
+    },
+  );
+
   it('a conflict in the settings lands the side that was picked', () => {
     const settings = (k: string): WorkflowIR => document({}, {}, { k });
     const sides = [settings('a'), settings('b'), settings('c')] as const;

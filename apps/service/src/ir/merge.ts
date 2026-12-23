@@ -256,14 +256,13 @@ export function threeWayMerge(
  * so that two changes of one place always meet under one key.
  */
 function widened(diff: IRDiff, side: WorkflowIR, other: IRDiff): IRDiff {
-  const wholes = new Map(other.entries.filter((e) => e.keys !== null).map((e) => [keyOf(e), e]));
-  const told = new Set<string>();
+  const wholes = wholesOf(other);
+  const told = new Set<IRDiffEntry>();
   const entries = diff.entries.flatMap((e) => {
     const whole = enclosing(e, wholes);
     if (!whole?.keys) return [e];
-    const key = keyOf(whole);
-    if (told.has(key)) return [];
-    told.add(key);
+    if (told.has(whole)) return [];
+    told.add(whole);
     const keys = whole.keys;
     return [
       {
@@ -278,11 +277,32 @@ function widened(diff: IRDiff, side: WorkflowIR, other: IRDiff): IRDiff {
   return { ...diff, entries };
 }
 
-function enclosing(e: IRDiffEntry, wholes: ReadonlyMap<string, IRDiffEntry>): IRDiffEntry | undefined {
-  if (e.keys === null) return undefined;
-  for (let length = 1; length < e.keys.length; length++) {
-    const whole = wholes.get(placeKey(e.target_id, e.keys.slice(0, length)));
-    if (whole) return whole;
+/** Changes of a place that held keys, as a tree of the steps and keys that lead to them. */
+interface Wholes {
+  change?: IRDiffEntry;
+  inside: Map<string, Wholes>;
+}
+
+function wholesOf(diff: IRDiff): Wholes {
+  const root: Wholes = { inside: new Map() };
+  for (const e of diff.entries) {
+    if (e.keys === null || !isRecord(e.old_value)) continue;
+    let at = root;
+    for (const key of [e.target_id, ...e.keys]) {
+      const next = at.inside.get(key) ?? { inside: new Map() };
+      at.inside.set(key, next);
+      at = next;
+    }
+    at.change = e;
+  }
+  return root;
+}
+
+function enclosing(e: IRDiffEntry, wholes: Wholes): IRDiffEntry | undefined {
+  let at = wholes.inside.get(e.target_id);
+  for (const key of e.keys?.slice(0, -1) ?? []) {
+    at = at?.inside.get(key);
+    if (!at || at.change) return at?.change;
   }
   return undefined;
 }
