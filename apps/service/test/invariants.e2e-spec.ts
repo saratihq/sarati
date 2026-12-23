@@ -679,11 +679,15 @@ describe('domain invariants (the constitution)', () => {
     expect((await mergeFromBranches(wf)).body).toMatchObject({ review_id: review });
 
     // Any review into main counts, and the LATEST test of these heads decides.
-    const sibling = await http()
-      .post(`/api/workflows/${wf}/reviews`)
-      .send({ source_branch: 'lane', target_branch: 'main', title: 'second look' })
-      .expect(201);
-    const siblingId = sibling.body.id as string;
+    // Inserted, not opened: two live reviews of one pair can only come from an earlier release.
+    const siblingId = randomUUID();
+    await db.query(
+      `INSERT INTO workflow_reviews
+         (id, workflow_id, source_branch_id, target_branch_id, title, status, author_id, created_at, updated_at)
+       SELECT $1, workflow_id, source_branch_id, target_branch_id, 'second look', 'open', author_id, now(), now()
+         FROM workflow_reviews WHERE id = $2`,
+      [siblingId, review],
+    );
     expect(await test(wf, siblingId, {})).toBe('green');
     expect(await blockedOnCard(wf, review)).toBeNull();
     expect(await test(wf, siblingId, { fail: true })).toBe('red');

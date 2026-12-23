@@ -403,6 +403,28 @@ describe('orchestr_open_review (e2e, real MCP client, isolated DB)', () => {
     expect(await repoState()).toEqual(before);
   });
 
+  it('a duplicate of a review held by a request for changes says who asked, with the same code and id', async () => {
+    await db.query(
+      `INSERT INTO review_approvals (id, review_id, reviewer_id, decision, created_at)
+       SELECT gen_random_uuid(), id, author_id, 'rejected', now() FROM workflow_reviews WHERE id = $1`,
+      [cleanReviewId],
+    );
+    try {
+      const { error } = await refusal({
+        workflow_id: wfId,
+        source_branch: 'clean',
+        target_branch: 'main',
+        title: 'Another way in',
+      });
+      expect(error).toBe(
+        "The review of 'clean' into 'main' is still under way: Review Author asked for changes on their own review. " +
+          `Fix 'clean' and get it approved, or close it to start over. (review_already_open: review ${cleanReviewId})`,
+      );
+    } finally {
+      await db.query('DELETE FROM review_approvals WHERE review_id = $1', [cleanReviewId]);
+    }
+  });
+
   it('a branch main already has cannot be proposed — the code says why, and no review is created', async () => {
     const idleId = randomUUID();
     await db.query(
