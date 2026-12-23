@@ -1719,6 +1719,15 @@ describe('domain invariants (the constitution), through an API key', () => {
       const refused = await as(key, http().get('/api/workflows').set('X-Org-Id', other)).expect(403);
       expect(refused.body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
     }
+    const second = (await app.get(OrgManagementService).createOrg(ada, 'Second team')).id;
+    const there = await as(signedIn, http().post('/api/deploy').set('X-Org-Id', second))
+      .send({ workflow_json: webhookDoc('made in the second team') })
+      .expect(201);
+    for (const key of [issued, inTeam]) {
+      await as(key, http().get(`/api/workflows/${there.body.workflow_id as string}`)).expect(404);
+      const refused = await as(key, http().get('/api/workflows').set('X-Org-Id', second)).expect(403);
+      expect(refused.body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
+    }
     const orgs = (await as(issued, http().get('/api/orgs')).expect(200)).body.orgs as Array<{ id: string }>;
     expect(orgs.map((o) => o.id)).toEqual([home]);
     await closed(as(inTeam, http().get('/api/orgs')));
