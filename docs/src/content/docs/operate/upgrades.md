@@ -70,10 +70,10 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26 or v0.2.25**,
-runs carry on as they do here: each resumes a run this version started, on the same engine. Its
-approvals stay listed and answerable there, a **Wait** step wakes there, a step it was running when
-you went back runs again there, and coming back to this version picks it up where it was.
+**To v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26
+or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
+engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
+running when you went back runs again there, and coming back to this version picks it up where it was.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -163,6 +163,8 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.36** needs nothing else. What [v0.2.37 changed](#v0237) ends with it.
 
 **Going back to v0.2.35** needs nothing else. The [limits v0.2.36 added](#v0236) end with it.
 
@@ -350,6 +352,8 @@ session: a copy of its cookies stops working at once.
 
 ### v0.2.37
 
+There is no migration and no new setting, and v0.2.36's data works as it is.
+
 #### Only a reference written in the workflow is filled in
 
 [Text that comes in with a run](/build/data/#insert-a-reference) — a form, a chat message, an app's
@@ -365,6 +369,23 @@ as before, beside such text too.
 - **`{{$account.email}}` in a Call workflow step's input is passed on as text.** Use it in the app step
   of the workflow it calls instead. Saving such a workflow warns you.
 - **Saving warns about a reference in an AI Agent's system prompt,** which was never filled in there.
+- **A run in progress during the upgrade** follows this from its next step on, and an AI Agent step at
+  work from its next tool call on.
+
+#### Also changed
+
+- **Undo stops at the merge after "Rebase onto latest".** Before, undoing further and saving could take a
+  colleague's change out again. The version your colleague saved still has it.
+- **One blocked visitor no longer makes others reach a limit early.** Someone told "Rate limit exceeded", or
+  stopped from signing in after a try or two, may have met this.
+- **A connected agent stays connected while its vendor's site is down.** Before, it could ask you to approve
+  it again.
+- **The sign-in screen offers "Try again" after 10 seconds without an answer**, and an invite opened then no
+  longer looks used or invalid.
+- **Moving several steps saves all of them**, moves by arrow key too. A focused step opens with [Enter or
+  Space](/build/canvas/#use-the-keyboard), and a workflow list that can't load says so and offers **Retry**.
+- **A stop always gets its last log lines out**, such as the name of a dry run it cut off. They were
+  sometimes missing. Your other runs carry on after the restart, as before.
 
 ### v0.2.36
 
