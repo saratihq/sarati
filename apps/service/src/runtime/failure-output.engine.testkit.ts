@@ -5,7 +5,7 @@ import type { AgentModelPort } from './agent';
 import type { CodeRunner } from './code-runner';
 import { DagInterpreter } from './dag-interpreter';
 import type { RunRecorder } from './run-recorder.service';
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileWorkflowIrDag, type ErrorOutputs } from '../compiler/compile-ir-dag';
 import { loopAround, type Drawing, type StepKind, type World } from './failure-output.oracle.testkit';
 
 /** Runs a drawing on the real compiler and engine, in memory, and tells what ran in the oracle's own terms. */
@@ -164,8 +164,12 @@ const placeOf = (key: string): string => key.replace(/[^/]+#error\//g, '');
 
 const OPERATION = /^(?<at>(?:[^/]*\/)*)(?<step>[^/#:]+)(?:#(?:\d+|final):(?:model|tool:(?<tool>.+)))?$/;
 
-export async function seenIn(drawing: Drawing, setting: Setting): Promise<Seen> {
-  const plan = compileWorkflowIrDag(documentOf(drawing, setting));
+export async function seenIn(
+  drawing: Drawing,
+  setting: Setting,
+  errorOutputs: ErrorOutputs = 'lanes',
+): Promise<Seen> {
+  const plan = compileWorkflowIrDag(documentOf(drawing, setting), undefined, undefined, errorOutputs);
   const seen: Seen = { ended: 'completed', ran: [], tools: new Map(), error: null };
   const durable = substrate({
     run: (name, fn) => {

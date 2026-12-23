@@ -1,6 +1,6 @@
 import type { IRNode } from '../ir/models';
 import { APP_SLUG } from '../runtime/app-slug';
-import type { Condition, CompareOp } from '../runtime/conditions';
+import type { Condition, CompareOp } from '../runtime/condition';
 import { type CodeNode, RETRY_WAIT_MAX_MS, type RunNode } from '../runtime/run-plan';
 import { assertAnswerableTopic } from '../runtime/timer-wait';
 

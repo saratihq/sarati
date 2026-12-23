@@ -1,7 +1,7 @@
 import type { DagPlan } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { VARS_NAME } from '../runtime/run-names';
-import { VARS_ROOT } from './vars-ref';
+import { VARS_ROOT } from '../runtime/variable-rules';
 
 const MENTIONED = /(?<![\w$])\$vars(?![\w$])/;
 

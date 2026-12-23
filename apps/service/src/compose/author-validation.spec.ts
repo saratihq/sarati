@@ -104,6 +104,48 @@ describe('the one author-time gate', () => {
     expect(NODE_ID_RE.test('send_email-2')).toBe(true);
   });
 
+  it('warns of a reference no run can read, in a field that is filled in and nowhere else, and still saves it', () => {
+    const report = (text: string, over: Record<string, unknown> = {}) =>
+      validateForSave(
+        doc({ nodes: [node({ parameters: { texts: [text], separator: '' }, ...over })] }),
+        FACTS,
+      );
+    const single = "{{trigger.name ?? 'you'}}";
+    expect(report(`Hi ${single}`)).toMatchObject({
+      valid: true,
+      ref_warnings: [
+        `"Say" uses ${single}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes.`,
+      ],
+    });
+    const between = '{{trigger.a ?? $vars.channel ?? trigger.b}}';
+    const last =
+      'A run only starts when every variable it reads has a value, so what follows a variable is never used. Put the variable last.';
+    expect(report(between)).toMatchObject({
+      valid: true,
+      ref_warnings: [`"Say" uses ${between}, which can't be read. ${last}`],
+    });
+    for (const read of ['{{trigger.name ?? "you"}}', '{{trigger.name ?? $vars.channel}}']) {
+      expect(report(read)).toMatchObject({ valid: true, ref_warnings: [] });
+    }
+    const inCode = { node_type: 'orchestr:code', parameters: { code: `return "${single}";` } };
+    expect(report('', inCode)).toMatchObject({ valid: true, ref_warnings: [] });
+  });
+
+  it('refuses a variable with a ?? behind it, as every version has', () => {
+    const { errors } = validateForSave(
+      doc({ nodes: [node({ parameters: { texts: ['{{$vars.channel ?? "you"}}'], separator: '' } })] }),
+      FACTS,
+    );
+    expect(errors).toEqual([
+      expect.objectContaining({
+        code: 'unreadable_reference',
+        node_id: 'say',
+        message:
+          '"Say" uses {{$vars.channel ?? "you"}}, which can\'t be read. A run only starts when every variable it reads has a value, so what follows a variable is never used. Put the variable last.',
+      }),
+    ]);
+  });
+
   it('rejects a node name that is no text, which no screen can draw; one with none is fine', () => {
     for (const name of [{ a: 1 }, ['a'], 7, true]) {
       const report = validateAuthoredIr(doc({ nodes: [{ ...node(), name }] }), FACTS);

@@ -1,4 +1,4 @@
-import type { Condition } from './conditions';
+import type { Condition } from './condition';
 
 /**
  * RunPlan — the nested-TREE plan shape a client POSTs directly, deliberately separate from the

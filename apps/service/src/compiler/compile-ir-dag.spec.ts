@@ -816,6 +816,44 @@ describe('an error lane several steps share', () => {
   });
 });
 
+describe('an error output compiled as a path', () => {
+  const guardsOf = (nodes: IRNode[], edges: IREdge[]) => {
+    const { nodes: steps } = compileWorkflowIrDag(ir(nodes, edges), undefined, undefined, 'paths');
+    const loop = steps.find((n) => n.kind === 'forEach');
+    return Object.fromEntries(
+      [...steps, ...(loop?.body.nodes ?? [])].map((n) => [
+        n.id,
+        n.guards.map(({ source, port }) => `${source}:${port}`),
+      ]),
+    );
+  };
+
+  it('leads to its step in the same plan, which waits for it beside the others', () => {
+    const drawn = [act('a'), act('tell'), act('send')];
+    expect(guardsOf(drawn, [edge('a', 'send'), errEdge('a', 'tell'), edge('tell', 'send')])).toEqual({
+      a: [],
+      tell: ['a#error:0'],
+      send: ['a:0', 'tell:0'],
+    });
+  });
+
+  it('is not followed over the edge of a loop, from inside or from outside', () => {
+    const drawn = [act('seed'), loopNode('loop'), act('x'), act('alert'), act('done')];
+    const wired = [edge('seed', 'loop'), edge('loop', 'x', 0), edge('loop', 'done', 1)];
+    const inside = { seed: [], loop: ['seed:0'], done: ['loop:1'] };
+    expect(guardsOf(drawn, [...wired, errEdge('x', 'done'), errEdge('x', 'alert')])).toEqual({
+      ...inside,
+      x: [],
+      alert: ['x#error:0'],
+    });
+    expect(guardsOf(drawn, [...wired, errEdge('seed', 'x'), errEdge('seed', 'alert')])).toEqual({
+      ...inside,
+      x: [],
+      alert: ['seed#error:0'],
+    });
+  });
+});
+
 describe('a workflow too large for a run', () => {
   const row = (count: number, prefix: string): IRNode[] =>
     Array.from({ length: count }, (_, i) => act(`${prefix}${i}`));

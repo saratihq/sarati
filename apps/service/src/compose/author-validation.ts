@@ -3,7 +3,7 @@ import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
-import { VARS_ROOT } from '../compiler/vars-ref';
+import { VARS_ROOT } from '../runtime/variable-rules';
 import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';

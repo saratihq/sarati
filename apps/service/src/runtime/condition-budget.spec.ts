@@ -8,7 +8,8 @@ import {
   RUN_CONDITION_CHARS,
   RunConditions,
 } from './condition-budget';
-import { evaluateCondition, routedPort, type CompareOp, type Condition } from './conditions';
+import type { CompareOp, Condition } from './condition';
+import { evaluateCondition, routedPort } from './conditions';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagNode, DagPlan, Guard } from './dag-plan';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';

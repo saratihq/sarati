@@ -1,6 +1,6 @@
 import type { DagAgentTool } from './agent';
-import type { CompareOp, Condition } from './conditions';
-import type { DagNode, DagPlan, Guard } from './dag-plan';
+import type { CompareOp, Condition } from './condition';
+import { type DagNode, type DagPlan, errorPortOf, failureOf, type Guard } from './dag-plan';
 import { frozen } from './frozen.testkit';
 
 /** Test support, not in the production bundle: seeded random DAG plans covering every shape a durable replay meets. */
@@ -76,6 +76,8 @@ export interface PlanMix {
   /** How deep plans nest, and how many nodes the top level has. */
   depth: number;
   size: [number, number];
+  /** Chance a wire from a step that can fail leaves by its error output. */
+  failurePaths?: number;
 }
 
 /** The mix every fuzz plan is drawn from. */
@@ -99,6 +101,9 @@ export const ROUTED_MIX: PlanMix = {
   depth: 1,
   size: [6, 12],
 };
+
+/** {@link FUZZ_MIX} with steps that fail more often, and wires that leave by their error output. */
+export const FAILURE_PATHS_MIX: PlanMix = { ...FUZZ_MIX, size: [4, 9], roots: 0.15, failurePaths: 0.4 };
 
 const OPS: CompareOp[] = ['truthy', 'falsy', 'eq', 'ne', 'gt', 'lt', 'contains'];
 const RIGHTS: unknown[] = [null, 0, 'x', true, false, 1];
@@ -124,6 +129,7 @@ export const FEATURES = [
   'continue',
   'retry',
   'error-lane',
+  'failure-path',
   'lane-then-fatal',
   'call-workflow',
   'while',
@@ -238,8 +244,9 @@ class PlanBuilder {
   private props(): FuzzActionProps {
     const roll = this.rand();
     let behaviour: Behaviour = 'ok';
-    if (roll < 0.1) behaviour = 'fails';
-    else if (roll < 0.18) behaviour = 'fails-once';
+    const often = this.mix.failurePaths ? 3 : 1;
+    if (roll < 0.1 * often) behaviour = 'fails';
+    else if (roll < 0.18 * often) behaviour = 'fails-once';
     if (behaviour !== 'ok') this.features.add(behaviour);
     return { latencyMs: this.int(1, 400), behaviour, yields: this.yields() };
   }
@@ -431,6 +438,10 @@ class PlanBuilder {
     if (earlier.length === 0 || this.chance(this.mix.roots)) return [];
     return Array.from({ length: this.int(1, 2) }, () => {
       const source = earlier[this.int(0, earlier.length - 1)]!;
+      if (this.mix.failurePaths && canFail(source) && this.chance(this.mix.failurePaths)) {
+        this.features.add('failure-path');
+        return { source: errorPortOf(source.id), port: 0 };
+      }
       return { source: source.id, port: this.int(0, ports(source) - 1) };
     });
   }
@@ -441,7 +452,7 @@ function upstream(guards: readonly Guard[], earlier: readonly DagNode[]): DagNod
   const byId = new Map(earlier.map((n) => [n.id, n]));
   const found = new Map<string, DagNode>();
   const visit = (id: string): void => {
-    const node = byId.get(id);
+    const node = byId.get(failureOf(id) ?? id);
     if (!node || found.has(id)) return;
     found.set(id, node);
     for (const g of node.guards) visit(g.source);
@@ -449,6 +460,9 @@ function upstream(guards: readonly Guard[], earlier: readonly DagNode[]): DagNod
   for (const g of guards) visit(g.source);
   return [...found.values()];
 }
+
+const canFail = ({ kind }: DagNode): boolean =>
+  kind === 'action' || kind === 'agent' || kind === 'callWorkflow';
 
 function ports(node: DagNode): number {
   if (node.kind === 'if') return 2;

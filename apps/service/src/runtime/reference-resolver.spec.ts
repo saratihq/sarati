@@ -125,4 +125,11 @@ describe('resolveReferences', () => {
       expect(unresolved).toEqual(['fetch.body.x', 'fetch.body.y']);
     });
   });
+
+  it('reads a step whose id is a number before a ??, and the number itself behind it', () => {
+    expect(resolveReferences({ x: '{{5 ?? 7}}' }, { '5': 'from the step', '7': 'no' })).toEqual({
+      x: 'from the step',
+    });
+    expect(resolveReferences({ x: '{{5 ?? 7}}' }, { '5': null, '7': 'no' })).toEqual({ x: 7 });
+  });
 });

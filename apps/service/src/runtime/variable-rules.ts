@@ -1,5 +1,8 @@
 /** What a workspace's variables may be called and hold: one vocabulary for the table and for what refers to it. */
 
+/** The reserved root of `{{$vars.<name>}}` — persisted in saved workflows, so renaming it is a data migration. */
+export const VARS_ROOT = '$vars';
+
 /** What a variable holds, in every environment alike. */
 export const VARIABLE_TYPES = ['text', 'number', 'boolean'] as const;
 

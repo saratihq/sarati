@@ -1,5 +1,5 @@
 import type { AgentProvider, DagAgentTool } from './agent';
-import type { Condition } from './conditions';
+import type { Condition } from './condition';
 import type { ActionNode, CodeNode, DelayNode, WaitForEventNode } from './run-plan';
 import type { VariableUse } from './variable-rules';
 
@@ -194,3 +194,12 @@ export const scopeStart = (): DagSwitchNode => ({ kind: 'switch', id: SCOPE_STAR
 
 /** Whether a node or guard's source is {@link scopeStart}, which nobody drew. */
 export const isScopeStart = (id: string): boolean => id === SCOPE_START;
+
+const ERROR_PORT = '#error';
+
+/** What a guard names as its source when it waits for `id` to fail; persisted in the plan of every run. */
+export const errorPortOf = (id: string): string => `${id}${ERROR_PORT}`;
+
+/** The step whose failure a guard's `source` waits for; null for a guard on anything else. */
+export const failureOf = (source: string): string | null =>
+  source.endsWith(ERROR_PORT) ? source.slice(0, -ERROR_PORT.length) : null;

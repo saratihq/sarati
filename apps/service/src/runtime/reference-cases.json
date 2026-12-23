@@ -2,7 +2,7 @@
   "about": [
     "What stands inside {{…}} and what it means: every reader in the service, the editor and the assistant is held to this one list.",
     "text: what a person wrote, in a field of step C, which also runs when nothing fails; by: \"handler\" where a step that only runs after a failure reads it. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, K failed and is set to Continue, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, and order what a loop calls its item.",
-    "names: the steps it names, in order; only what can be a step's id counts. becomes: the same text after each step of `replace` was replaced, as when steps are copied.",
+    "names: the steps it names, in order; only what can be a step's id counts.",
     "value: what C gets. missing: it gets nothing, and the run notes it. refused: C fails with this sentence. None of the three: the text stays as it is.",
     "warns: what saving says about it; it is saved all the same.",
     "new: from the release that knows ??; the others are read this way today."
@@ -95,56 +95,40 @@
   },
   "skipped": ["S"],
   "loops": ["L", "M"],
-  "replace": {
-    "A": "A2",
-    "F": "F2",
-    "X": "X2",
-    "G": "G2",
-    "S": "S2",
-    "L": "L2",
-    "M": "M2",
-    "K": "K2"
-  },
   "cases": [
     {
       "says": "no reference",
       "text": "hello",
-      "names": [],
-      "becomes": "hello"
+      "names": []
     },
     {
       "says": "a value, with its type",
       "text": "{{A.count}}",
       "names": ["A"],
-      "becomes": "{{A2.count}}",
       "value": 0
     },
     {
       "says": "spaces inside, kept when a step is replaced",
       "text": "{{ A . text }}",
       "names": ["A"],
-      "becomes": "{{ A2 . text }}",
       "value": "hello"
     },
     {
       "says": "inside a text",
       "text": "Say {{A.text}} {{F.text}}!",
       "names": ["A", "F"],
-      "becomes": "Say {{A2.text}} {{F2.text}}!",
       "value": "Say hello from F!"
     },
     {
       "says": "an item of a list",
       "text": "{{A.rows.1.id}}",
       "names": ["A"],
-      "becomes": "{{A2.rows.1.id}}",
       "value": 8
     },
     {
       "says": "a whole step",
       "text": "{{F}}",
       "names": ["F"],
-      "becomes": "{{F2}}",
       "value": {
         "text": "from F"
       }
@@ -153,126 +137,108 @@
       "says": "null is a value",
       "text": "{{A.nothing}}",
       "names": ["A"],
-      "becomes": "{{A2.nothing}}",
       "value": null
     },
     {
       "says": "a field that isn't there",
       "text": "{{A.other}}",
       "names": ["A"],
-      "becomes": "{{A2.other}}",
       "missing": true
     },
     {
       "says": "a step that was skipped",
       "text": "{{S.text}}",
       "names": ["S"],
-      "becomes": "{{S2.text}}",
       "missing": true
     },
     {
       "says": "the trigger is no step",
       "text": "{{trigger.email}}",
       "names": [],
-      "becomes": "{{trigger.email}}",
       "value": "me@example.com"
     },
     {
       "says": "?? without spaces belongs to the name",
       "text": "{{trigger.Any more??}}",
       "names": [],
-      "becomes": "{{trigger.Any more??}}",
       "value": "no"
     },
     {
       "says": "a step's name in a text that is no reference",
       "text": "A.text {A.text} {{A.text}",
       "names": [],
-      "becomes": "A.text {A.text} {{A.text}",
       "value": "A.text {A.text} {{A.text}"
     },
     {
       "says": "nothing inside",
       "text": "{{}}",
       "names": [],
-      "becomes": "{{}}",
       "value": "{{}}"
     },
     {
       "says": "the account a step runs as is filled later",
       "text": "{{$account.email}}",
       "names": [],
-      "becomes": "{{$account.email}}",
       "value": "{{$account.email}}"
     },
     {
       "says": "a step this workflow doesn't have",
       "text": "{{Z.text}}",
       "names": ["Z"],
-      "becomes": "{{Z.text}}",
       "refused": "Reference {{Z.text}} points at unknown step \"Z\""
     },
     {
       "says": "why a step failed",
       "text": "{{X.error.message}}",
       "names": ["X"],
-      "becomes": "{{X2.error.message}}",
       "value": "boom"
     },
     {
       "says": "a step inside a loop, by its round",
       "text": "{{L.0.A.text}}",
       "names": ["L", "A"],
-      "becomes": "{{L2.0.A2.text}}",
       "value": "one"
     },
     {
       "says": "a step inside a loop inside a loop",
       "text": "{{L.0.M.0.A.text}}",
       "names": ["L", "M", "A"],
-      "becomes": "{{L2.0.M2.0.A2.text}}",
       "value": "deep"
     },
     {
       "says": "the item a loop is at is no step",
       "text": "{{order.name}}",
       "names": [],
-      "becomes": "{{order.name}}",
       "value": "Tea"
     },
     {
       "says": "nor is its place in the list",
       "text": "{{orderIndex}}",
       "names": [],
-      "becomes": "{{orderIndex}}",
       "value": 1
     },
     {
       "says": "nor is a While's round",
       "text": "{{loopRound}}",
       "names": [],
-      "becomes": "{{loopRound}}",
       "value": 2
     },
     {
       "says": "why a step failed in the round before",
       "text": "{{loopPrev.A.error.message}}",
       "names": ["A"],
-      "becomes": "{{loopPrev.A2.error.message}}",
       "value": "boom"
     },
     {
       "says": "the partial answer of an agent that failed",
       "text": "{{G.text}}",
       "names": ["G"],
-      "becomes": "{{G2.text}}",
       "value": "half an answer"
     },
     {
       "says": "a loop's rounds, one of them with a failed step",
       "text": "{{L}}",
       "names": ["L"],
-      "becomes": "{{L2}}",
       "value": [
         {
           "A": {
@@ -309,7 +275,6 @@
       "text": "{{X}}",
       "by": "handler",
       "names": ["X"],
-      "becomes": "{{X2}}",
       "value": {
         "error": {
           "message": "boom"
@@ -322,7 +287,6 @@
       "text": "{{G}}",
       "by": "handler",
       "names": ["G"],
-      "becomes": "{{G2}}",
       "value": {
         "text": "half an answer",
         "error": {
@@ -335,14 +299,12 @@
       "says": "a value of a step set to Continue that failed",
       "text": "{{K.text}}",
       "names": ["K"],
-      "becomes": "{{K2.text}}",
       "missing": true
     },
     {
       "says": "a whole step set to Continue that failed",
       "text": "{{K}}",
       "names": ["K"],
-      "becomes": "{{K2}}",
       "value": {
         "error": {
           "message": "boom"
@@ -354,7 +316,6 @@
       "says": "?? without spaces, before a step",
       "text": "{{A.text??F.text}}",
       "names": ["A"],
-      "becomes": "{{A2.text??F.text}}",
       "missing": true,
       "warns": "\"C\" uses {{A.text??F.text}}. Put a space on each side of ??: {{A.text ?? F.text}}"
     },
@@ -362,7 +323,6 @@
       "says": "?? with a space on one side only",
       "text": "{{A.other ??\"none\"}}",
       "names": ["A"],
-      "becomes": "{{A2.other ??\"none\"}}",
       "missing": true,
       "warns": "\"C\" uses {{A.other ??\"none\"}}. Put a space on each side of ??: {{A.other ?? \"none\"}}"
     },
@@ -370,7 +330,6 @@
       "says": "?? without spaces between two whole steps",
       "text": "{{A??F}}",
       "names": [],
-      "becomes": "{{A??F}}",
       "refused": "Reference {{A??F}} points at unknown step \"A??F\"",
       "warns": "\"C\" uses {{A??F}}. Put a space on each side of ??: {{A ?? F}}"
     },
@@ -379,7 +338,6 @@
       "text": "{{A.text ?? F.text}}",
       "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.text ?? F2.text}}",
       "value": "hello"
     },
     {
@@ -387,7 +345,6 @@
       "text": "{{X.text ?? F.text}}",
       "new": true,
       "names": ["X", "F"],
-      "becomes": "{{X2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -395,7 +352,6 @@
       "text": "{{S.text ?? F.text}}",
       "new": true,
       "names": ["S", "F"],
-      "becomes": "{{S2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -403,7 +359,6 @@
       "text": "{{A.other ?? F.text}}",
       "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.other ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -411,7 +366,6 @@
       "text": "{{A.nothing ?? F.text}}",
       "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.nothing ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -419,7 +373,6 @@
       "text": "{{A.count ?? 5}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{A2.count ?? 5}}",
       "value": 0
     },
     {
@@ -427,7 +380,6 @@
       "text": "{{A.empty ?? \"none\"}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{A2.empty ?? \"none\"}}",
       "value": ""
     },
     {
@@ -435,7 +387,6 @@
       "text": "{{A.no ?? F.text}}",
       "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.no ?? F2.text}}",
       "value": false
     },
     {
@@ -443,7 +394,6 @@
       "text": "{{X.text ?? S.text ?? F.text}}",
       "new": true,
       "names": ["X", "S", "F"],
-      "becomes": "{{X2.text ?? S2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -451,7 +401,6 @@
       "text": "{{X.text ?? \"unknown\"}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.text ?? \"unknown\"}}",
       "value": "unknown"
     },
     {
@@ -459,7 +408,6 @@
       "text": "{{X.text ?? \"F.text ?? A\"}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.text ?? \"F.text ?? A\"}}",
       "value": "F.text ?? A"
     },
     {
@@ -467,7 +415,6 @@
       "text": "{{X.text ?? \"\"}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.text ?? \"\"}}",
       "value": ""
     },
     {
@@ -475,7 +422,6 @@
       "text": "{{X.count ?? -1.5}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.count ?? -1.5}}",
       "value": -1.5
     },
     {
@@ -483,14 +429,12 @@
       "text": "Hi {{X.name ?? \"you\"}}, {{A.text}}",
       "new": true,
       "names": ["X", "A"],
-      "becomes": "Hi {{X2.name ?? \"you\"}}, {{A2.text}}",
       "value": "Hi you, hello"
     },
     {
       "says": "no alternative has a value",
       "text": "{{S.text ?? A.other}}",
       "names": ["S", "A"],
-      "becomes": "{{S2.text ?? A2.other}}",
       "missing": true
     },
     {
@@ -498,7 +442,6 @@
       "text": "{{X ?? F}}",
       "new": true,
       "names": ["X", "F"],
-      "becomes": "{{X2 ?? F2}}",
       "value": {
         "text": "from F"
       }
@@ -508,7 +451,6 @@
       "text": "{{G.text ?? F.text}}",
       "new": true,
       "names": ["G", "F"],
-      "becomes": "{{G2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -516,7 +458,6 @@
       "text": "{{X.email ?? trigger.email}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.email ?? trigger.email}}",
       "value": "me@example.com"
     },
     {
@@ -524,7 +465,6 @@
       "text": "{{loopPrev.A.text ?? \"start\"}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{loopPrev.A2.text ?? \"start\"}}",
       "value": "start"
     },
     {
@@ -532,7 +472,6 @@
       "text": "{{L.1.A.text ?? F.text}}",
       "new": true,
       "names": ["L", "A", "F"],
-      "becomes": "{{L2.1.A2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -540,7 +479,6 @@
       "text": "{{order.email ?? A.text}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{order.email ?? A2.text}}",
       "value": "hello"
     },
     {
@@ -548,7 +486,6 @@
       "text": "{{K.text ?? F.text}}",
       "new": true,
       "names": ["K", "F"],
-      "becomes": "{{K2.text ?? F2.text}}",
       "value": "from F"
     },
     {
@@ -556,7 +493,6 @@
       "text": "{{X.text}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2.text}}",
       "refused": "\"C\" reads \"text\" from \"X\", which failed. Write {{X.text ?? ...}} to say what to use then."
     },
     {
@@ -564,7 +500,6 @@
       "text": "{{X}}",
       "new": true,
       "names": ["X"],
-      "becomes": "{{X2}}",
       "refused": "\"C\" reads \"X\", which failed. Write {{X ?? ...}} to say what to use then."
     },
     {
@@ -572,7 +507,6 @@
       "text": "{{G}}",
       "new": true,
       "names": ["G"],
-      "becomes": "{{G2}}",
       "refused": "\"C\" reads \"G\", which failed. Write {{G ?? ...}} to say what to use then."
     },
     {
@@ -580,7 +514,6 @@
       "text": "{{loopPrev.A}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{loopPrev.A2}}",
       "refused": "\"C\" reads \"A\", which failed. Write {{loopPrev.A ?? ...}} to say what to use then."
     },
     {
@@ -588,7 +521,6 @@
       "text": "Dear {{X.contact.name}}",
       "new": true,
       "names": ["X"],
-      "becomes": "Dear {{X2.contact.name}}",
       "refused": "\"C\" reads \"contact.name\" from \"X\", which failed. Write {{X.contact.name ?? ...}} to say what to use then."
     },
     {
@@ -596,7 +528,6 @@
       "text": "{{loopPrev.A.text}}",
       "new": true,
       "names": ["A"],
-      "becomes": "{{loopPrev.A2.text}}",
       "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{loopPrev.A.text ?? ...}} to say what to use then."
     },
     {
@@ -604,7 +535,6 @@
       "text": "{{L.1.A.text}}",
       "new": true,
       "names": ["L", "A"],
-      "becomes": "{{L2.1.A2.text}}",
       "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{L.1.A.text ?? ...}} to say what to use then."
     },
     {
@@ -612,80 +542,78 @@
       "text": "{{X.text ?? loopPrev.A.text}}",
       "new": true,
       "names": ["X", "A"],
-      "becomes": "{{X2.text ?? loopPrev.A2.text}}",
       "refused": "\"C\" reads \"text\" from \"X\" and \"text\" from \"A\", which failed. End with a fixed value, such as ?? \"none\", to say what to use then."
     },
     {
-      "says": "a step this workflow doesn't have, even when it isn't needed",
+      "says": "a step this workflow doesn't have, when it isn't needed",
       "text": "{{A.text ?? Z.text}}",
       "new": true,
       "names": ["A", "Z"],
-      "becomes": "{{A2.text ?? Z.text}}",
-      "refused": "Reference {{A.text ?? Z.text}} points at unknown step \"Z\""
+      "value": "hello",
+      "warns": "\"C\" references {{A.text ?? Z.text}}, but no step \"Z\" exists — so it never gives a value"
+    },
+    {
+      "says": "the same, when it is needed",
+      "text": "{{A.gone ?? null}}",
+      "new": true,
+      "names": ["A", "null"],
+      "missing": true,
+      "warns": "\"C\" references {{A.gone ?? null}}, but no step \"null\" exists — so it never gives a value"
     },
     {
       "says": "nothing after ??",
       "text": "{{A.text ?? }}",
-      "new": true,
       "names": ["A"],
-      "becomes": "{{A2.text ?? }}",
-      "refused": "{{A.text ?? }} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ??}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "a fixed value that isn't the last",
       "text": "{{A.text ?? \"none\" ?? F.text}}",
-      "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.text ?? \"none\" ?? F2.text}}",
-      "refused": "{{A.text ?? \"none\" ?? F.text}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? \"none\" ?? F.text}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "a fixed value alone after nothing",
       "text": "{{ ?? \"none\"}}",
-      "new": true,
       "names": [],
-      "becomes": "{{ ?? \"none\"}}",
-      "refused": "{{ ?? \"none\"}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "refused": "Reference {{?? \"none\"}} points at unknown step \"?? \"none\"\"",
+      "warns": "\"C\" uses {{?? \"none\"}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "a sum",
       "text": "{{A.count ?? F.count + 1}}",
-      "new": true,
       "names": ["A", "F"],
-      "becomes": "{{A2.count ?? F2.count + 1}}",
-      "refused": "{{A.count ?? F.count + 1}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "missing": true,
+      "warns": "\"C\" uses {{A.count ?? F.count + 1}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "a text in single quotes",
       "text": "{{A.text ?? 'none'}}",
-      "new": true,
       "names": ["A"],
-      "becomes": "{{A2.text ?? 'none'}}",
-      "refused": "{{A.text ?? 'none'}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? 'none'}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "a text left open",
       "text": "{{A.text ?? \"none}}",
-      "new": true,
       "names": ["A"],
-      "becomes": "{{A2.text ?? \"none}}",
-      "refused": "{{A.text ?? \"none}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "missing": true,
+      "warns": "\"C\" uses {{A.text ?? \"none}}, which can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
     },
     {
       "says": "the account a step runs as",
       "text": "{{A.email ?? $account.email}}",
-      "new": true,
       "names": ["A"],
-      "becomes": "{{A2.email ?? $account.email}}",
-      "refused": "{{A.email ?? $account.email}} can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
+      "missing": true,
+      "warns": "\"C\" uses {{A.email ?? $account.email}}, which can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
     },
     {
       "says": "the same, first",
       "text": "{{$account.email ?? \"none\"}}",
-      "new": true,
       "names": [],
-      "becomes": "{{$account.email ?? \"none\"}}",
-      "refused": "{{$account.email ?? \"none\"}} can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
+      "warns": "\"C\" uses {{$account.email ?? \"none\"}}, which can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
     }
   ],
   "items": ["order"],

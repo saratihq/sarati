@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileWorkflowIrDag, type ErrorOutputs } from '../compiler/compile-ir-dag';
 import { validateForSave, type AuthoringFacts } from '../compose/author-validation';
 import { drawingFor, drawn, sketch, soundDrawingFor } from './failure-output.drawings.testkit';
 import {
@@ -57,13 +57,17 @@ const toolsText = (tools: ReadonlyMap<string, string[]>): string =>
     .join('; ');
 
 /** Null when the engine did what the oracle says; else both, on the drawing. */
-async function disagreement(drawing: Drawing, setting: Setting): Promise<string | null> {
+async function disagreement(
+  drawing: Drawing,
+  setting: Setting,
+  errorOutputs: ErrorOutputs = 'lanes',
+): Promise<string | null> {
   const story = storyOf(drawing, setting);
   const tell = (seen: string): string =>
     `${sketch(drawing)}\n    oracle: ${story.ended}, ran ${shown(drawing, story).join(' ')}\n    engine: ${seen}`;
   let seen;
   try {
-    seen = await seenIn(drawing, setting);
+    seen = await seenIn(drawing, setting, errorOutputs);
   } catch (err) {
     return tell(`refused: ${String(err)}`);
   }
@@ -84,10 +88,14 @@ function agentFails(setting: Setting, key: string): boolean {
 }
 
 /** The three shortest disagreements over `drawings`, or an empty text. */
-async function brokenOver(drawings: Iterable<[number, Drawing]>, failing: Failing): Promise<string> {
+async function brokenOver(
+  drawings: Iterable<[number, Drawing]>,
+  failing: Failing,
+  errorOutputs: ErrorOutputs = 'lanes',
+): Promise<string> {
   const broken: string[] = [];
   for (const [seed, drawing] of drawings) {
-    const found = await disagreement(drawing, settingFor(seed, drawing, failing));
+    const found = await disagreement(drawing, settingFor(seed, drawing, failing), errorOutputs);
     if (found) broken.push(`seed ${seed}: ${found}`);
   }
   if (broken.length === 0) return '';
@@ -287,6 +295,21 @@ describe('failure output: what the engine does', () => {
       expect(await disagreement(drawing, exampleSetting(drawing, fails))).toBeNull();
     });
   }
+});
+
+describe('failure output as paths: what the engine does', () => {
+  it.each(['nothing', 'handled', 'anything'] as const)(
+    'runs every generated drawing as the rule says when %s fails',
+    async (failing) => {
+      expect(await brokenOver(generated(), failing, 'paths')).toBe('');
+    },
+    120_000,
+  );
+
+  it.each(EXAMPLES)('%s: %s', async (_says, shape, fails) => {
+    const drawing = drawn(shape);
+    expect(await disagreement(drawing, exampleSetting(drawing, fails), 'paths')).toBeNull();
+  });
 });
 
 describe('failure output: what may be saved', () => {

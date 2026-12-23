@@ -9,6 +9,8 @@
 
 import { accountRefIn } from './account-ref';
 import { isFileHandle } from './blob-store';
+import { type FailedRead, type FailureReader, valueAt } from './failed-reads';
+import { type Alternative, readingOf } from './reference-grammar';
 import { findReferences, replaceReferences, wholeReference, type FoundReference } from './reference-scan';
 import { StepInputBudget } from './step-input-budget';
 
@@ -27,8 +29,12 @@ export function resolveReferences(
   onUnresolved?: UnresolvedRefSink,
   budget = new StepInputBudget(),
   readAccount?: AccountReader,
+  failures?: FailureReader,
 ): Record<string, unknown> {
-  return resolveReference(props, outputs, onUnresolved, budget, readAccount) as Record<string, unknown>;
+  return resolveReference(props, outputs, onUnresolved, budget, readAccount, failures) as Record<
+    string,
+    unknown
+  >;
 }
 
 /**
@@ -41,12 +47,16 @@ export function resolveReference(
   onUnresolved?: UnresolvedRefSink,
   budget = new StepInputBudget(),
   readAccount?: AccountReader,
+  failures?: FailureReader,
 ): unknown {
-  return budget.fill(value, (text) => resolveString(text, outputs, budget, onUnresolved, readAccount));
+  return budget.fill(value, (text) =>
+    resolveString(text, outputs, budget, onUnresolved, readAccount, failures),
+  );
 }
 
 // `$`-prefixed refs are RESERVED: none names a step, and only `$account` is ever filled.
-const isReserved = (ref: string): boolean => ref.trim().startsWith('$');
+const isReserved = ([first, ...others]: Alternative[]): boolean =>
+  others.length === 0 && first !== undefined && 'text' in first && first.text.startsWith('$');
 
 function resolveString(
   str: string,
@@ -54,18 +64,21 @@ function resolveString(
   budget: StepInputBudget,
   onUnresolved?: UnresolvedRefSink,
   readAccount?: AccountReader,
+  failures?: FailureReader,
 ): unknown {
   const whole = wholeReference(str);
-  if (whole && !isReserved(refOf(whole))) {
-    const ref = refOf(whole);
-    const value = lookup(ref, outputs); // whole string is one ref → keep the value's type
-    // `null` is a real value, not a miss.
-    if (value === undefined) onUnresolved?.(ref);
-    return value;
+  if (whole) {
+    const { alternatives } = readingOf(whole.content);
+    if (!isReserved(alternatives)) {
+      const value = read(whole, alternatives, outputs, failures); // whole string is one ref → keep the value's type
+      // `null` is a real value, not a miss.
+      if (value === undefined) onUnresolved?.(refOf(whole));
+      return value;
+    }
   }
   return replaceReferences(str, findReferences(str), (found) => {
-    const ref = refOf(found);
-    if (!isReserved(ref)) return interpolate(lookup(ref, outputs), budget);
+    const { alternatives } = readingOf(found.content);
+    if (!isReserved(alternatives)) return interpolate(read(found, alternatives, outputs, failures), budget);
     const account = readAccount ? accountRefIn(found) : null;
     if (!readAccount || !account) return str.slice(found.start, found.end);
     return str.slice(found.start, account.start) + budget.takeText(readAccount(account.field));
@@ -75,24 +88,34 @@ function resolveString(
 // Braces around nothing but spaces keep one, so the error quotes them as written: `{{ }}`.
 const refOf = ({ content }: FoundReference): string => content.trim() || content.slice(-1);
 
-function lookup(ref: string, outputs: Record<string, unknown>): unknown {
-  const segments = ref
-    .split('.')
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-
-  const [stepId, ...path] = segments;
-  if (stepId === undefined) throw new Error(`Empty reference "{{${ref}}}"`);
-  if (!Object.prototype.hasOwnProperty.call(outputs, stepId)) {
-    throw new Error(`Reference {{${ref}}} points at unknown step "${stepId}"`);
+/** The first of `alternatives` that has a value; of several, null is none, and so is a step the workflow doesn't have, but for the first. */
+function read(
+  found: FoundReference,
+  alternatives: readonly Alternative[],
+  outputs: Record<string, unknown>,
+  failures?: FailureReader,
+): unknown {
+  const alone = alternatives.length === 1;
+  const failed: FailedRead[] = [];
+  for (const [i, alternative] of alternatives.entries()) {
+    if ('fixed' in alternative) return alternative.fixed;
+    const root = alternative.path[0]?.name;
+    if (root === undefined) throw new Error(`Empty reference "{{${refOf(found)}}}"`);
+    if (!Object.hasOwn(outputs, root)) {
+      if (i > 0) continue;
+      throw new Error(`Reference {{${refOf(found)}}} points at unknown step "${root}"`);
+    }
+    const failure = failures?.failedOn(alternative.path, outputs, alone);
+    if (failure) {
+      failed.push(failure);
+      continue;
+    }
+    const value = valueAt(alternative.path, outputs);
+    if (alone || (value !== undefined && value !== null)) return value;
   }
-
-  let current: unknown = outputs[stepId];
-  for (const key of path) {
-    if (current === null || current === undefined) return undefined;
-    current = (current as Record<string, unknown>)[key];
-  }
-  return current;
+  const refusal = failed.length === alternatives.length && failures?.refusal(failed, refOf(found));
+  if (refusal) throw new Error(refusal.message);
+  return undefined;
 }
 
 function interpolate(value: unknown, budget: StepInputBudget): string {

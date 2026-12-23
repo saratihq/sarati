@@ -43,6 +43,28 @@ describe('lintDataRefs', () => {
     expect(warnings[0]).toContain('no step "ghost" exists');
   });
 
+  it('judges each side of ??, and takes no fixed value for a step', () => {
+    const uses = (text: string) =>
+      lintDataRefs(
+        doc([
+          node('1st', 'Fetch', 'sheets.get_row', {}),
+          node('aaa', 'Notify', 'slack.send_message', { text }),
+        ]),
+      );
+    expect(uses('{{1st.name ?? trigger.name ?? "ghost.name"}}')).toEqual([]);
+    expect(uses('{{1st.count ?? 5}}')).toEqual([]);
+    expect(uses('{{1st.name ?? ghost.name}}')).toEqual([
+      '"Notify" references {{1st.name ?? ghost.name}}, but no step "ghost" exists — so it never gives a value',
+    ]);
+    expect(uses('{{1st.rows ?? []}}')).toEqual([
+      '"Notify" references {{1st.rows ?? []}}, but no step "[]" exists — so it never gives a value',
+    ]);
+    expect(uses('{{trigger.name??1st.name}}')).toEqual([
+      '"Notify" uses {{trigger.name??1st.name}}. Put a space on each side of ??: {{trigger.name ?? 1st.name}}',
+    ]);
+    expect(uses('{{trigger.Any more??}} {{trigger.What??no}}')).toEqual([]);
+  });
+
   it('finds refs nested in arrays and objects, deduped per step+root', () => {
     const ir = doc([
       node('aaa', 'Notify', 'slack.send_message', {

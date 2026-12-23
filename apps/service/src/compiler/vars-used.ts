@@ -1,8 +1,8 @@
 import { edgePortType, type IREdge, type IRNode } from '../ir/models';
-import type { VariableUse } from '../runtime/variable-rules';
+import { type VariableUse, VARS_ROOT } from '../runtime/variable-rules';
 import { isCodeNode, isIfNode } from './compile-ir';
 import { AGENT_TOOL_PORT_TYPE, isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
-import { variablesIn, VARS_ROOT } from './vars-ref';
+import { variablesIn } from './vars-ref';
 
 /** A workflow document, whole or not. */
 interface Doc {

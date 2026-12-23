@@ -1,4 +1,4 @@
-import type { DagNode, DagPlan, DagWaitForEventNode } from './dag-plan';
+import { type DagNode, type DagPlan, type DagWaitForEventNode, failureOf } from './dag-plan';
 
 /** The prefix of a step's own receive, which no authored wait may use. */
 export const EVENT_TOPIC_PREFIX = 'orchestr:wait:';
@@ -142,7 +142,7 @@ function inPlanGuards(plan: DagPlan): InPlanGuard[][] {
   const index = new Map(plan.nodes.map((n, i) => [n.id, i]));
   return plan.nodes.map((node, i) =>
     node.guards.flatMap((g) => {
-      const source = index.get(g.source);
+      const source = index.get(failureOf(g.source) ?? g.source);
       return source !== undefined && source < i ? [{ source, port: g.port }] : [];
     }),
   );
