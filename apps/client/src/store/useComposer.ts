@@ -99,6 +99,46 @@ let turnBaseIr: Record<string, unknown> | null = null;
 let pendingConflicts: ComposerMergeConflict[] = [];
 let stopHandingToken: (() => void) | null = null;
 
+const UNREACHABLE = "Can't reach the composer. Check your connection, then try again.";
+const CONNECTION_LOST =
+  "The connection to the composer broke. Reload the page soon to see how far it got: it stops after 90 seconds without an open page.";
+const STOPPED_EARLY = "The composer stopped before it was done. Send a message to carry on.";
+
+/** A turn's events as this page reads them, over the stream it opened and the one that picks it up. */
+interface TurnReading {
+  mine: AbortController;
+  workflowId?: string;
+  /** The message this page sent, already in its thread; absent when it joined a turn. */
+  sent?: string;
+  /** Still in the history a reattach begins with. */
+  replaying: boolean;
+  /** The last event read, where a broken stream is picked up; undefined until the server answered. */
+  lastSeq?: number;
+  /** An answer was asked for whose end this page hasn't read. */
+  open: boolean;
+  /** The server is still at that answer, as far as it said. */
+  running: boolean;
+}
+
+/** How a stream came to its end; an Error is the server's refusal. */
+type StreamEnd = "ended" | "dead" | "stopped" | "broken" | Error;
+
+/** A moment for the network to settle; longer while the browser is offline, but within the 90 seconds the server keeps the turn. */
+async function networkSettled(signal: AbortSignal): Promise<void> {
+  const wait = (ms: number, sooner?: string) =>
+    new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      const now = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener("abort", now, { once: true });
+      if (sooner) window.addEventListener(sooner, now, { once: true, signal });
+    });
+  await wait(1_000);
+  if (!signal.aborted && !navigator.onLine) await wait(75_000, "online");
+}
+
 function startTokenRefresh(sessionId: string): void {
   stopTokenRefresh();
   const hand = () => void agent.refreshSessionToken(sessionId);
@@ -203,9 +243,10 @@ export const useComposer = create<ComposerStore>((set, get) => {
       // The server may hand back a NEW id after a restart-driven retry — keep the refresh on the live one.
       startTokenRefresh(evt.data.session_id);
     } else if (evt.event === "user_message") {
-      // Replay only; supersedes a standing offer exactly as send() does, so replay ends in the same state.
+      // Replay only; supersedes a standing offer and an earlier failure exactly as send() does, so replay ends in the same state.
       set((s) => ({
         offerPending: false,
+        failure: null,
         thread: [...s.thread, { id: nextEntryId++, kind: "user", text: evt.data.text }],
       }));
     } else if (evt.event === "assistant_text") {
@@ -382,35 +423,81 @@ export const useComposer = create<ComposerStore>((set, get) => {
     }
   };
 
-  // Stream one turn into the store. Returns true iff the session died, having forgotten the dead id so
-  // `send` can retry ONCE; streaming/controller cleanup is the CALLER's job, so a retry stays one turn.
-  const streamTurn = async (
-    message: string,
-    canvas: Record<string, unknown> | null,
-    mine: AbortController,
-    workflowId?: string,
-  ): Promise<boolean> => {
-    try {
-      for await (const evt of agent.composerStream(
-        { message, sessionId: get().sessionId, workflowId, ir: canvas, branch: useWorkflow.getState().editBranch },
-        mine.signal,
-      )) {
-        // An abort doesn't take back the events that had already arrived.
-        if (mine.signal.aborted) return false;
-        // A dead session is recoverable, not a user error — drop the stale id and signal a retry.
-        if (evt.event === "error" && /unknown or expired session/i.test(evt.data.message)) {
-          forgetSession(workflowId);
-          set({ sessionId: undefined });
-          return true;
+  // Reads one stream into the store. Returns true iff the session is dead, having forgotten its id.
+  const read = async (events: AsyncGenerator<agent.SequencedComposerEvent>, turn: TurnReading): Promise<boolean> => {
+    for await (const evt of events) {
+      // An abort doesn't take back the events that had already arrived.
+      if (turn.mine.signal.aborted) return false;
+      if (evt.event === "error" && /unknown or expired session/i.test(evt.data.message)) {
+        forgetSession(turn.workflowId);
+        set({ sessionId: undefined });
+        return true;
+      }
+      if (evt.event === "replayed") {
+        // A joined turn merges from the canvas it started on, so only the composer's own changes land on this one.
+        if (turn.replaying) {
+          const base = evt.data.turn_base ?? useWorkflow.getState().workflowJson;
+          turnBaseIr = base ? clone(base) : null;
         }
-        await handleEvent(evt, workflowId);
+        turn.replaying = false;
+        turn.running = evt.data.turn_base !== undefined;
+        continue;
       }
-    } catch (e) {
-      if (!mine.signal.aborted) {
-        set({ failure: e instanceof Error ? e.message : "The composer is unreachable." });
+      if (evt.event === "session") {
+        // A reattach's `session` frame carries the newest number, ahead of the history it is about to send.
+        turn.lastSeq ??= turn.replaying ? 0 : evt.seq;
+      } else {
+        turn.lastSeq = evt.seq;
+        turn.running = true;
       }
+      if (evt.event === "user_message") turn.open = true;
+      else if (evt.event === "snapshot") turn.open = evt.data.busy;
+      // An error without a number is a refusal: no answer was begun.
+      else if (evt.event === "done" || (evt.event === "error" && evt.seq === 0)) turn.open = false;
+      if (evt.event === "user_message" && evt.data.text === turn.sent) continue;
+      await handleEvent(evt, turn.workflowId, turn.replaying);
     }
     return false;
+  };
+
+  // Reads one stream through and says how it ended: the server closes every answer with `done`, so an end without it is a break too.
+  const readThrough = async (
+    events: AsyncGenerator<agent.SequencedComposerEvent>,
+    turn: TurnReading,
+  ): Promise<StreamEnd> => {
+    try {
+      if (await read(events, turn)) return "dead";
+      if (!turn.open) return "ended";
+      return turn.running ? "broken" : "stopped";
+    } catch (e) {
+      // fetch() and its body fail with a bare TypeError when the connection does.
+      if (!(e instanceof TypeError)) return e instanceof Error ? e : new Error(UNREACHABLE);
+      return turn.open || turn.replaying ? "broken" : "ended";
+    }
+  };
+
+  // Follows a turn to its end, picking it up ONCE where the connection broke: the server keeps it going for a while.
+  // Returns true iff the session was dead from the start; streaming/controller cleanup is the CALLER's job.
+  const follow = async (events: AsyncGenerator<agent.SequencedComposerEvent>, turn: TurnReading): Promise<boolean> => {
+    const { mine, workflowId } = turn;
+    const fail = (failure: string) => {
+      if (!mine.signal.aborted) set({ failure });
+      return false;
+    };
+    const end = await readThrough(events, turn);
+    if (mine.signal.aborted) return false;
+    if (end instanceof Error) return fail(end.message);
+    if (end === "stopped") return fail(STOPPED_EARLY);
+    if (end !== "broken") return end === "dead";
+    if (turn.lastSeq === undefined) return fail(UNREACHABLE);
+
+    await networkSettled(mine.signal);
+    if (mine.signal.aborted) return false;
+    const where = { sessionId: get().sessionId, workflowId, scratch: !workflowId, lastEventSeq: turn.lastSeq };
+    const again = await readThrough(agent.composerAttach(where, mine.signal), turn);
+    if (again === "ended") return false;
+    if (again === "stopped" || again === "dead") return fail(STOPPED_EARLY);
+    return fail(turn.open ? CONNECTION_LOST : UNREACHABLE);
   };
 
   return {
@@ -446,11 +533,23 @@ export const useComposer = create<ComposerStore>((set, get) => {
       const sid = get().sessionId;
       if (sid) startTokenRefresh(sid);
       try {
+        const stream = () =>
+          follow(
+            agent.composerStream(
+              {
+                message: trimmed,
+                sessionId: get().sessionId,
+                workflowId,
+                ir: canvas,
+                branch: useWorkflow.getState().editBranch,
+              },
+              mine.signal,
+            ),
+            { mine, workflowId, sent: trimmed, replaying: false, open: true, running: true },
+          );
         // An agent-service restart drops the in-memory session — retry ONCE on a fresh one.
-        const dead = await streamTurn(trimmed, canvas, mine, workflowId);
-        if (dead && !mine.signal.aborted) {
-          await streamTurn(trimmed, canvas, mine, workflowId);
-        }
+        const dead = await stream();
+        if (dead && !mine.signal.aborted) await stream();
       } finally {
         stopTokenRefresh();
         // Only the ACTIVE stream may clear the flag; a superseded one finishes late and must die silently.
@@ -515,36 +614,11 @@ export const useComposer = create<ComposerStore>((set, get) => {
       controller = mine;
       set({ streaming: true, failure: null, sessionId });
       if (sessionId) startTokenRefresh(sessionId);
-      let replaying = true;
       try {
-        for await (const evt of agent.composerAttach(
-          { sessionId, workflowId, scratch: !workflowId, lastEventSeq: 0 },
-          mine.signal,
-        )) {
-          if (mine.signal.aborted) return;
-          // A dead session isn't an error to show — just start fresh next send.
-          if (evt.event === "error" && /unknown or expired session/i.test(evt.data.message)) {
-            forgetSession(workflowId);
-            set({ sessionId: undefined });
-            return;
-          }
-          // The server may resolve a DIFFERENT session — keep the token refresh on the live one.
-          if (evt.event === "session" && evt.data.session_id !== sessionId) {
-            startTokenRefresh(evt.data.session_id);
-          }
-          if (evt.event === "replayed") {
-            replaying = false;
-            // A joined turn merges from the canvas it started on, so only the composer's own changes land on this one.
-            const base = evt.data.turn_base ?? useWorkflow.getState().workflowJson;
-            turnBaseIr = base ? clone(base) : null;
-            continue;
-          }
-          await handleEvent(evt, workflowId, replaying);
-        }
-      } catch (e) {
-        if (!mine.signal.aborted) {
-          set({ failure: e instanceof Error ? e.message : "The composer is unreachable." });
-        }
+        await follow(
+          agent.composerAttach({ sessionId, workflowId, scratch: !workflowId, lastEventSeq: 0 }, mine.signal),
+          { mine, workflowId, replaying: true, open: false, running: false },
+        );
       } finally {
         stopTokenRefresh();
         if (controller === mine) {

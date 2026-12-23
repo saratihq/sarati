@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
@@ -412,6 +412,90 @@ describe("a reattach restores the conversation, never the canvas", () => {
 
     expect(idsOf(canvas())).toEqual(["trigger", "build_digest", "summarize"]);
     expect(paramsOf(canvas(), "build_digest")?.code).toBe("return 42;");
+  });
+});
+
+describe("a connection that breaks while the composer builds", () => {
+  const cutAfter = (events: agent.SequencedComposerEvent[]) =>
+    async function* () {
+      for (const evt of events) yield evt;
+      throw new TypeError("network error");
+    };
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("the step it added meanwhile lands on the open canvas, beside what the person changed", async () => {
+    await openEditor(withDigest, { log: [] });
+    composerStream.mockImplementationOnce(cutAfter([{ event: "session", data: { session_id: "s-1" }, seq: 0 }]));
+    composerAttach.mockImplementationOnce(
+      scripted([
+        { event: "op_applied", data: { ops: [], ir: withReport }, seq: 2 },
+        { event: "replayed", data: { turn_base: withDigest }, seq: 2 },
+        { event: "done", data: { session_id: "s-1", duration_ms: 1 }, seq: 3 },
+      ]),
+    );
+    const sending = useComposer.getState().send("Email me the report", "wf-1");
+    useWorkflow.getState().updateIrNode("build_digest", { parameters: { language: "js", code: "return 42;" } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+
+    expect(idsOf(canvas())).toEqual(["trigger", "build_digest", "send_report"]);
+    expect(paramsOf(canvas(), "build_digest")?.code).toBe("return 42;");
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("a step it added before the break and filled in after it is filled in on the canvas", async () => {
+    const filled = docOf(
+      [trigger, digest, { ...report, parameters: { ...report.parameters, subject: "Weekly digest" } }],
+      withReport.edges as unknown[],
+    );
+    await openEditor(withDigest, { log: [] });
+    composerStream.mockImplementationOnce(
+      cutAfter([
+        { event: "session", data: { session_id: "s-1" }, seq: 0 },
+        { event: "op_applied", data: { ops: [], ir: withReport }, seq: 2 },
+      ]),
+    );
+    composerAttach.mockImplementationOnce(
+      scripted([
+        { event: "replayed", data: { turn_base: withDigest }, seq: 2 },
+        { event: "op_applied", data: { ops: [], ir: filled }, seq: 3 },
+        { event: "done", data: { session_id: "s-1", duration_ms: 1 }, seq: 4 },
+      ]),
+    );
+    const sending = useComposer.getState().send("Email me the report", "wf-1");
+    await vi.advanceTimersByTimeAsync(500);
+    useWorkflow.getState().updateIrNode("build_digest", { parameters: { language: "js", code: "return 42;" } });
+    await vi.advanceTimersByTimeAsync(500);
+    await sending;
+
+    expect(paramsOf(canvas(), "send_report")?.subject).toBe("Weekly digest");
+    expect(paramsOf(canvas(), "build_digest")?.code).toBe("return 42;");
+  });
+
+  it("history cut off while the editor opens still never lands on the canvas", async () => {
+    await openEditor(withDigest, { log: [] });
+    useComposer.getState().reset();
+    composerAttach
+      .mockImplementationOnce(cutAfter([{ event: "user_message", data: { text: "Email me the report" }, seq: 1 }]))
+      .mockImplementationOnce(
+        scripted([
+          { event: "op_applied", data: { ops: [], ir: withReport }, seq: 2 },
+          { event: "done", data: { session_id: "s-1", duration_ms: 1 }, seq: 3 },
+          { event: "replayed", data: {}, seq: 3 },
+        ]),
+      );
+    const opening = useComposer.getState().attach("wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await opening;
+
+    expect(irContentKey(canvas())).toBe(irContentKey(withDigest));
+    expect(useWorkflow.getState().dirty).toBe(false);
   });
 });
 
