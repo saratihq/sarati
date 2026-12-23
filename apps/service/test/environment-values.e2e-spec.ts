@@ -609,6 +609,29 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     });
   });
 
+  it('reads back with its variables apart: in no step name, in no step of their own, and beside no output left out', async () => {
+    const t = await team();
+    await channel(t, { production: '#sales' });
+    const doc = says('orchestr:webhook');
+    doc.nodes[1] = { ...doc.nodes[1]!, name: 'Tell {{$vars.channel}}' };
+    const wf = await deploy(t, doc);
+    await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+    const [run] = await ended(wf);
+    const path = `/api/runs/${encodeURIComponent(run!.id)}`;
+
+    const { variables, ...rest } = (await get(t, `${path}?step_outputs=false`).expect(200)).body;
+    expect(variables).toEqual({ channel: '#sales' });
+    expect(rest.steps).toMatchObject([{ step_key: 'say', name: 'Tell {{$vars.channel}}' }]);
+    expect(JSON.stringify(rest)).not.toMatch(/#sales|vars\$/);
+
+    const whole = (await get(t, path).expect(200)).body;
+    expect(whole).toMatchObject({ variables, outputs: { say: 'to #sales' } });
+    expect(JSON.stringify(whole)).not.toContain('vars$');
+    const output = (step: string) => get(t, `${path}/step-output?step_key=${encodeURIComponent(step)}`);
+    expect((await output('say').expect(200)).body.output).toBe('to #sales');
+    await output('vars$').expect(404);
+  });
+
   describe('a Code step', () => {
     const TELLS = 'return { to: $vars.channel, all: $vars, steps: Object.keys(steps) };';
     const tells = (code: string) =>
