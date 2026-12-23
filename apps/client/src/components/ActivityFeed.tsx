@@ -229,6 +229,54 @@ function UpdateLabel({ offer }: { offer: UpdateOffer }) {
   );
 }
 
+/** What a merge changed on its target, whatever either branch did since; nothing when no version of it is left to compare. */
+function MergedChanges({ workflowId, target, versionId }: { workflowId: string; target: string; versionId: string }) {
+  const [pair, setPair] = useState<{ before: WorkflowVersionSummary; merged: WorkflowVersionSummary } | "gone" | "failed" | null>(null);
+  useEffect(() => {
+    let current = true;
+    api
+      .listVersions(workflowId, target)
+      .then(({ versions }) => {
+        if (!current) return;
+        const merged = versions.find((v) => v.id === versionId);
+        const before = merged && versions.find((v) => v.id === merged.parent_id);
+        setPair(merged && before ? { before, merged } : "gone");
+      })
+      .catch(() => {
+        if (current) setPair("failed");
+      });
+    return () => {
+      current = false;
+    };
+  }, [workflowId, target, versionId]);
+
+  if (pair === "gone") return null;
+  if (pair === "failed") return <p className="text-[12px] text-[var(--orchestr-ink-subtle)] m-0 py-2">Couldn&apos;t load what this merge changed. Reopen to retry.</p>;
+  if (!pair) return <DetailsLoading />;
+  return (
+    <>
+      <p className="text-[12px] text-[var(--orchestr-ink-muted)] m-0 mb-1 wrap-anywhere">What the merge changed on {target}:</p>
+      <DiffView
+        workflowId={workflowId}
+        fromVersion={pair.before.version_number}
+        toVersion={pair.merged.version_number}
+        fromVersionId={pair.before.id}
+        toVersionId={pair.merged.id}
+        fromBranch={target}
+        toBranch={target}
+      />
+    </>
+  );
+}
+
+function DetailsLoading() {
+  return (
+    <div className="flex items-center justify-center py-4">
+      <SaratiLoader size={24} />
+    </div>
+  );
+}
+
 function ReviewFeedCard({
   workflowId,
   review,
@@ -260,7 +308,7 @@ function ReviewFeedCard({
   const [testResult, setTestResult] = useState<ReviewTestSummary | null>(null);
 
   useEffect(() => {
-    if (!expanded || resolved) return;
+    if (!expanded || resolved || review.status === "merged") return;
     let cancelled = false;
     Promise.all([
       api.listVersions(workflowId, review.target_branch),
@@ -282,7 +330,7 @@ function ReviewFeedCard({
     return () => {
       cancelled = true;
     };
-  }, [expanded, resolved, workflowId, review.target_branch, review.source_branch]);
+  }, [expanded, resolved, workflowId, review.status, review.target_branch, review.source_branch]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -407,16 +455,21 @@ function ReviewFeedCard({
             </div>
           )}
 
-          {nothingToReview ? (
+          {status === "merged" ? (
+            <>
+              {!detail && !detailError && <DetailsLoading />}
+              {detail?.merged_version_id && (
+                <MergedChanges workflowId={workflowId} target={review.target_branch} versionId={detail.merged_version_id} />
+              )}
+            </>
+          ) : nothingToReview ? (
             <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">
               Nothing to review — {review.target_branch} already has every change on {review.source_branch}.
             </div>
           ) : diffUnavailable ? (
             <div className="text-[12px] text-[var(--orchestr-ink-subtle)] py-2">Changes couldn&apos;t be loaded for these branches.</div>
           ) : !diffVersions || (!detail && !detailError) ? (
-            <div className="flex items-center justify-center py-4">
-              <SaratiLoader size={24} />
-            </div>
+            <DetailsLoading />
           ) : (
             <DiffView
               workflowId={workflowId}

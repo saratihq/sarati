@@ -159,7 +159,8 @@ written, and `orchestr_open_review` reads the review as `mergeable: false`. Fix 
 whose head holds it, save, and merge again.
 
 After a successful merge the target branch has a new version — the merge commit — and the review is
-marked merged in the feed.
+marked merged in the feed. **From v0.2.40 on**, its **Details** keep showing what the merge changed on the
+target, whatever happens to either branch later.
 
 **The merge does not deploy.** Production still points where it pointed. Promote the new version
 when you want it live — see [Save, version, publish](/version-control/save-version-publish/).

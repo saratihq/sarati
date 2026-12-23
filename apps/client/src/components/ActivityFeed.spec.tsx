@@ -16,6 +16,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listReviews: vi.fn(),
   listBranches: vi.fn(),
   getReview: vi.fn(),
+  getVersionDiff: vi.fn(),
   mergeBranch: vi.fn(),
   updateBranch: vi.fn(),
   approveReview: vi.fn(),
@@ -126,6 +127,109 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("closed")).toBeInTheDocument();
     expect(screen.queryByText(/no longer blocks merging/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test this branch" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ActivityFeed on a merged review", () => {
+  const version = (id: string, version_number: number, parent_id: string | null) => ({
+    id,
+    version_number,
+    parent_id,
+    workflow_json: {},
+    tags: [],
+    branch_name: "main",
+  });
+  const main = [version("v-3", 3, "v-2"), version("v-2", 2, "v-1"), version("v-1", 1, null)];
+  const mergedInto = (merged_version_id: string | null | undefined) => {
+    const ended = { ...review, status: "merged" };
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [ended] });
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, ...ended, merged_version_id, up_to_date: true });
+  };
+  const open = async () => {
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+    await screen.findByText("No comments yet.");
+  };
+  const says = () => screen.queryByText("What the merge changed on main:");
+
+  beforeEach(() => {
+    vi.mocked(api.listVersions).mockReset();
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf", env_pointers: [], versions: main });
+    vi.mocked(api.getVersionDiff).mockReset();
+    vi.mocked(api.getVersionDiff).mockResolvedValue({
+      from_version: 1,
+      to_version: 2,
+      from_branch: "main",
+      to_branch: "main",
+      entries: [{ operation: "modify_node", target_id: "a", target_name: "Announce", path: "parameters.text", old_value: "x", new_value: "y" }],
+      summary: "1 change",
+    });
+  });
+
+  it("shows what its own merge changed on the target, though the target has moved on", async () => {
+    mergedInto("v-2");
+    await open();
+
+    expect(await screen.findByText("1 change — main v1 → main v2")).toBeInTheDocument();
+    expect(says()).toBeInTheDocument();
+    expect(screen.getByText("Announce")).toBeInTheDocument();
+    expect(vi.mocked(api.getVersionDiff).mock.calls).toEqual([
+      ["wf", 1, 2, { fromVersionId: "v-1", toVersionId: "v-2", fromBranch: "main", toBranch: "main" }],
+    ]);
+    expect(api.listVersions).not.toHaveBeenCalledWith("wf", "lane");
+  });
+
+  it.each([
+    ["the merge brought nothing, or its version is gone", null],
+    ["the service doesn't name a version", undefined],
+    ["the version isn't on the target any more", "v-9"],
+    ["the version before it is gone", "v-1"],
+  ])("says nothing about changes when %s", async (_, merged) => {
+    mergedInto(merged);
+    await open();
+    await act(async () => {});
+
+    expect(says()).toBeNull();
+    expect(screen.queryByText("No changes")).toBeNull();
+    expect(screen.queryByText(/couldn't be loaded|Couldn't load/)).toBeNull();
+    expect(api.getVersionDiff).not.toHaveBeenCalled();
+  });
+
+  it("says so when the change can't be loaded, and loads it on reopening", async () => {
+    mergedInto("v-2");
+    let down = true;
+    vi.mocked(api.listVersions).mockImplementation(async (_, branch) => {
+      if (branch === "main" && down) throw new Error("down");
+      return { workflow_id: "wf", env_pointers: [], versions: main };
+    });
+    // The feed's own list asks without failing first: only the card's question is the one that fails.
+    vi.mocked(api.listVersions).mockResolvedValueOnce({ workflow_id: "wf", env_pointers: [], versions: main });
+    await open();
+    expect(await screen.findByText("Couldn't load what this merge changed. Reopen to retry.")).toBeInTheDocument();
+
+    down = false;
+    const details = screen.getByRole("button", { name: "Details" });
+    await userEvent.click(details);
+    await userEvent.click(details);
+    expect(await screen.findByText("1 change — main v1 → main v2")).toBeInTheDocument();
+  });
+
+  it("turns from what the branch proposed to what the merge changed once it is merged", async () => {
+    const approved = { ...approvedDetail, approval_current: true, approval_stale_reason: null };
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "approved" }] });
+    vi.mocked(api.getReview).mockResolvedValue(approved);
+    const feed = (refreshKey: number) => (
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={refreshKey} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />
+    );
+    const { rerender } = render(feed(0));
+    await vi.waitFor(() => expect(api.getVersionDiff).toHaveBeenCalled());
+    expect(says()).toBeNull();
+
+    mergedInto("v-3");
+    rerender(feed(1));
+    await vi.waitFor(() => expect(says()).toBeInTheDocument());
+    await vi.waitFor(() =>
+      expect(api.getVersionDiff).toHaveBeenLastCalledWith("wf", 2, 3, expect.objectContaining({ fromVersionId: "v-2", toVersionId: "v-3" })),
+    );
   });
 });
 

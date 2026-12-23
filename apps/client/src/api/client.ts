@@ -1953,6 +1953,8 @@ export interface ReviewDetail extends ReviewSummary {
   source_head_version_id?: string | null;
   /** The target branch's head — the version the review is held against. */
   target_head_version_id?: string | null;
+  /** The version its merge made on the target; null while unmerged, when the merge brought nothing, and once that version is gone. */
+  merged_version_id?: string | null;
   /** True when the target already has every change on the source: nothing is left to review. */
   up_to_date?: boolean;
   /** Whose request for changes still holds the review; empty when nobody's does. */

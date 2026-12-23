@@ -232,6 +232,7 @@ export class ReviewsService {
       ...summary,
       source_head_version_id: source?.headVersionId ?? null,
       target_head_version_id: target?.headVersionId ?? null,
+      merged_version_id: review.mergedVersionId,
       up_to_date: source && target ? await this.targetHasSource(em, source, target) : false,
       changes_requested_by: decisions
         .filter((d) => d.decision === 'rejected')

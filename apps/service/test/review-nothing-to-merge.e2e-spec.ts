@@ -186,5 +186,42 @@ describe('a branch with nothing the target lacks (e2e, isolated DB, mock auth)',
       .expect(201);
     expect(merged.body.merged_version_id).toBeNull();
     expect(await mainVersions(wf)).toBe(before);
+    const after = await http().get(`/api/workflows/${wf}/reviews/${review.body.id}`).expect(200);
+    expect(after.body.merged_version_id).toBeNull();
+  });
+
+  it('a merged review keeps naming the version it became, so its own change stays readable for good', async () => {
+    const wf = await workflow();
+    const mergeOf = async (name: string): Promise<{ review: string; version: string }> => {
+      await branch(wf, name);
+      await commit(wf, name, name);
+      const review = (await openReview(wf, name).expect(201)).body.id as string;
+      const at = `/api/workflows/${wf}/reviews/${review}`;
+      expect((await http().get(at).expect(200)).body.merged_version_id).toBeNull();
+      await http().post(`${at}/approve`).send({ decision: 'approved' }).expect(201);
+      const merged = await http().post(`${at}/merge`).send({}).expect(201);
+      return { review, version: merged.body.merged_version_id as string };
+    };
+    const [first, second] = [await mergeOf('first'), await mergeOf('second')];
+    await commit(wf, 'first', 'first again');
+    await commit(wf, 'main', 'main moved on');
+
+    const list = await http().get(`/api/workflows/${wf}/versions?branch=main`).expect(200);
+    const versions = list.body.versions as Array<{ id: string; parent_id: string }>;
+    const changeOf = async ({ review, version }: { review: string; version: string }): Promise<string[]> => {
+      const detail = await http().get(`/api/workflows/${wf}/reviews/${review}`).expect(200);
+      expect(detail.body.merged_version_id).toBe(version);
+      const before = versions.find((v) => v.id === version)!.parent_id;
+      const diff = await http()
+        .get(`/api/workflows/${wf}/diff?from_version_id=${before}&to_version_id=${version}`)
+        .expect(200);
+      return (diff.body.entries as Array<{ old_value: string; new_value: string }>).flatMap((e) => [
+        e.old_value,
+        e.new_value,
+      ]);
+    };
+    const code = (label: string): string => `return { label: '${label}' };`;
+    expect(await changeOf(first)).toEqual([code('main v1'), code('first')]);
+    expect(await changeOf(second)).toEqual([code('first'), code('second')]);
   });
 });
