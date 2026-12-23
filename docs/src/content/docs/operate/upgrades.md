@@ -459,6 +459,8 @@ that is months ago. If the workflow sends emails, those go out too.
   could start itself with its own answers.
 - **Nor for mail that a Gmail filter keeps out of the inbox,** unless you choose its label in the
   trigger. With a label chosen, all mail that gets the label counts, except what you only sent.
+- **On a Gmail connection with your own credentials,** *New email* with a label and no search text now
+  starts for all mail with that label too, except what you sent. Until now that mail also had to be in the inbox.
 
 #### New task in Asana starts for new tasks only
 
