@@ -248,7 +248,7 @@ export default function PreviewPanel({
     <div ref={rootRef} className="flex flex-col h-full min-h-0">
       {bare && canEditIr && (
         // pr-3 keeps the toolbar off the edge while the canvas below runs edge-to-edge.
-        <div className="flex justify-end items-center gap-2 mb-2 pr-3">
+        <div className="relative flex justify-end items-center gap-2 mb-2 pr-3">
           <HistoryButtons
             undo={undo}
             redo={redo}
@@ -265,7 +265,7 @@ export default function PreviewPanel({
       {bare && canEditIr && <ConnectCaptureBanner />}
       {!bare && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-1.5">
+          <div className="relative flex flex-wrap items-center justify-between gap-3 mb-1.5">
             <div className="min-w-0">
               <h3
                 className="text-[17px] font-semibold m-0"

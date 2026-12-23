@@ -136,7 +136,8 @@ export default function EditorRunButton() {
   const withheld = view?.dry ? withheldSteps(view.trace, workflowJson) : [];
 
   return (
-    <div className="relative shrink-0 flex items-center gap-2">
+    // Below 1024 px the result hangs from the toolbar's row: the button is too far left to hold it.
+    <div className="lg:relative shrink-0 flex items-center gap-2">
       {/* A draft never saved is in no workspace's list. */}
       {workspace.kind === "team" && workflowId && (
         <span className="hidden xl:block max-w-[260px] truncate text-[11px] mr-1" style={{ color: "var(--orchestr-ink-subtle)" }}>

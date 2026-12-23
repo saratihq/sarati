@@ -117,6 +117,23 @@ describe("PreviewPanel side panel", () => {
   });
 
   it.each([
+    ["the composer canvas", true],
+    ["the classic editor", false],
+  ])("a run's result on %s hangs from the whole toolbar below 1024 px, and from its button above", async (_, bare) => {
+    const doc = structuredClone(useWorkflow.getState().workflowJson) as { nodes: Array<{ parameters: object }> };
+    doc.nodes[1]!.parameters = { text: "Paid" };
+    useWorkflow.setState({ workflowJson: doc as never });
+    render(<PreviewPanel bare={bare} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+
+    const result = (await screen.findByRole("button", { name: "Dismiss run result" })).closest(".absolute")!;
+    expect(result).toHaveClass("right-0", "top-full");
+    expect(result.parentElement).toHaveClass("lg:relative");
+    expect(result.parentElement).not.toHaveClass("relative");
+    expect(result.closest(".relative")).toContainElement(screen.getByRole("button", { name: "+ Add step" }));
+  });
+
+  it.each([
     ["stays open beside the canvas", 1040, true],
     ["makes way where it covers the canvas", 12, false],
   ])("the catalog %s once a step is added", async (_, room, stays) => {
