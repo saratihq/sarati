@@ -638,7 +638,8 @@ function buildDagNode(
 /** The list a loop's Items field holds, written out as JSON; null when it holds anything else, such as a reference. */
 export function listWrittenIn(items: string): unknown[] | null {
   try {
-    const written: unknown = JSON.parse(items);
+    // JSON refuses the no-break space or byte order mark a copied text can start with.
+    const written: unknown = JSON.parse(items.trim());
     return Array.isArray(written) ? written : null;
   } catch {
     return null;

@@ -714,7 +714,9 @@ describe('a loop with no list to go through', () => {
   });
 
   it('is not warned about when its Items are a list or one reference, nor in while mode', () => {
-    for (const items of ['["ana"]', '[]', '["{{trigger.name}}"]', '{{trigger.rows}}', ' {{trigger.rows}} ']) {
+    const copied = '\uFEFF\u00A0["ana"]\u00A0';
+    const lists = ['["ana"]', '[]', '["{{trigger.name}}"]', '{{trigger.rows}}', ' {{trigger.rows}} ', copied];
+    for (const items of lists) {
       expect(over({ items })).toEqual([]);
     }
     const condition = { left: '{{loopRound}}', op: 'lt', right: 2 };

@@ -376,6 +376,8 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     expect(itemsOf(' [\n  1,\n  {"id": "{{seed.id}}"}\n] ')).toEqual([1, { id: '{{seed.id}}' }]);
     expect(itemsOf('["{{ $node[\\"seed\\"].json.id }}"]')).toEqual(['{{seed.body.id}}']);
     expect(itemsOf('[]')).toEqual([]);
+    // As copied from a web page or a file: a byte order mark, no-break spaces.
+    expect(itemsOf('\uFEFF\u00A0["ana", "ben"]\u00A0')).toEqual(['ana', 'ben']);
     for (const text of ['{{seed.rows}}', '[ana, ben]', '[{{seed.a}}, 2]', '{"a": 1}', '5']) {
       expect(itemsOf(text)).toBe(text);
     }
