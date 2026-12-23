@@ -94,8 +94,8 @@ describe('text Postgres cannot read back (e2e)', () => {
     expect(deployed.status).toBe(201);
     return ((await deployed.json()) as { workflow_id: string }).workflow_id;
   };
-  const deliver = async (workflowId: string): Promise<string> => {
-    const fired = await send('POST', `/api/hooks/${workflowId}/production`, `{"text":"${BROKEN}"}`);
+  const deliver = async (workflowId: string, hooks = '/api/hooks', query = ''): Promise<string> => {
+    const fired = await send('POST', `${hooks}/${workflowId}/production${query}`, `{"text":"${BROKEN}"}`);
     expect(fired.status).toBe(202);
     return ((await fired.json()) as { run_id: string }).run_id;
   };
@@ -148,6 +148,38 @@ describe('text Postgres cannot read back (e2e)', () => {
     const run = await read<{ outputs: { file: { body: unknown } } }>(`/api/runs/${runId}`);
     expect(run.outputs.file.body).toEqual({ text: KEPT });
   });
+
+  it('so does what an app sends to its address in capitals, or with a NUL in the query, which no run is given', async () => {
+    const workflowId = await deploy([FILE(), TAKEN()]);
+    for (const [hooks, query] of [
+      ['/API/Hooks', ''],
+      ['/api/hooks', '?from=a%00b'],
+    ] as const)
+      expect(await ended(await deliver(workflowId, hooks, query))).toBe('completed');
+    expect(fixture.taken).toEqual([HANDED_ON, HANDED_ON]);
+  });
+
+  it.each([
+    ['GET', '/api/orgs/invites/a%00b'],
+    ['GET', '/api/connections?app=%00'],
+    ['GET', '/api/workflows/a%00b'],
+    ['POST', '/api/hooks/a%00b/production'],
+    ['POST', '/api/hooks/WORKFLOW/a%00b'],
+  ])(
+    'a NUL in the address of %s %s is refused with the reason, never an error of ours',
+    async (method, path) => {
+      const workflowId = path.includes('WORKFLOW') ? await deploy([FILE()]) : '';
+      const answer = await send(
+        method,
+        path.replace('WORKFLOW', workflowId),
+        method === 'POST' ? '{}' : undefined,
+      );
+      expect([answer.status, await answer.json()]).toEqual([
+        400,
+        { detail: "The address can't hold a NUL character (%00)" },
+      ]);
+    },
+  );
 
   it('a run taken up again after a crash hands the next step the same bytes as the first time', async () => {
     const workflowId = await deploy([FILE(), TAKEN()]);
