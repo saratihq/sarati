@@ -92,6 +92,24 @@ describe("reading a run's steps (e2e, DBOS on)", () => {
     ]);
   });
 
+  it('a step with a long name is called by its first 80 characters, in every round', async () => {
+    await run(
+      'long-name',
+      [
+        code('list', 'List', 'return [1, 2];'),
+        named('Each', irNode('loop', 'orchestr:loop', { items: '{{list}}' })),
+        code('ship', 'S'.repeat(5_000), 'return "shipped";'),
+      ],
+      chain(['list', 'loop', 'ship']),
+    );
+
+    const said = `${'S'.repeat(79)}…`;
+    expect(namesOf((await read('long-name')).steps).slice(-2)).toEqual([
+      ['loop#0/ship', said],
+      ['loop#1/ship', said],
+    ]);
+  });
+
   it('a run recorded before runs kept the names reads without them', async () => {
     await run('earlier', [code('one', 'The first step', 'return 1;')], []);
     await limits.db.query(

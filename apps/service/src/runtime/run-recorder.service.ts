@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
+import { nameSaid } from '../common/said';
 import { cutText, whole, wholeJson } from '../common/whole-json';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
@@ -1107,11 +1108,11 @@ function stepNamesIn(plan: DagPlan): Record<string, string> {
   return Object.fromEntries(names);
 }
 
-/** The name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
+/** The start of the name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
 export function stepNameIn(stepNames: unknown, nodeId: string): string | null {
   if (stepNames === null || typeof stepNames !== 'object' || !Object.hasOwn(stepNames, nodeId)) return null;
   const name = (stepNames as Record<string, unknown>)[nodeId];
-  return typeof name === 'string' ? name : null;
+  return typeof name === 'string' ? nameSaid(name) : null;
 }
 
 /** The run's outputs map, capped PER STEP — one oversized value must never take the whole map down. */

@@ -195,6 +195,18 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       .expect(404);
   });
 
+  it('the inbox calls a step by the first 80 characters of its name', async () => {
+    const ir = approvalIr('long', 15_000, false);
+    Object.assign((ir.nodes as Array<Record<string, unknown>>)[0]!, { name: 'A'.repeat(5_000) });
+    const pending = http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: ir, run_id: 'appr-long' })
+      .then((r) => r);
+    expect((await awaitWaiting('appr-long')).step_name).toBe(`${'A'.repeat(79)}…`);
+    await http().post('/api/runs/appr-long/events').send({ topic: 'long', payload: {} }).expect(200);
+    expect((await pending).status).toBe(201);
+  });
+
   it('approval cycle: pause on wait_for_event → waiting list → event delivers → run completes with the payload', async () => {
     // Kick the run off WITHOUT awaiting — it parks on the wait node.
     const pending = http()
