@@ -525,6 +525,27 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(JSON.stringify(result)).toContain(markerA);
   });
 
+  it('gives the variables a run was given, as the REST read does, and null for one that uses none', async () => {
+    const ofA = (r: request.Test): request.Test => asSessionA(r.set('X-Org-Id', orgId));
+    await ofA(
+      http().post('/api/variables').send({ name: 'channel', type: 'text', default_value: '#before' }),
+    ).expect(201);
+    const runId = 'mcp-with-a-variable';
+    const uses = markerIr('mcp run workflow', '{{$vars.channel}}');
+    await ofA(
+      http().post('/api/runs/from-ir').send({ workflow_ir: uses, workflow_id: workflowId, run_id: runId }),
+    ).expect(201);
+    await ofA(http().patch('/api/variables/channel').send({ default_value: '#after' })).expect(200);
+
+    const ref = `${userA}:${runId}`;
+    const rest = await ofA(http().get(`/api/runs/${encodeURIComponent(ref)}`)).expect(200);
+    expect(rest.body.variables).toEqual({ channel: '#before' });
+    const given = await call(keyA, 'orchestr_get_run', { run_id: ref });
+    expect(given.structuredContent).toMatchObject({ variables: { channel: '#before' } });
+    const without = await call(keyA, 'orchestr_get_run', { run_id: refA() });
+    expect(without.structuredContent).toMatchObject({ variables: null });
+  });
+
   it('the runs panel is unchanged: the REST read still carries output + output_preview', async () => {
     const res = await asSessionA(
       http()

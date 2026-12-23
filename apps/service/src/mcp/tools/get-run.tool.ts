@@ -66,6 +66,8 @@ const Output = z.object({
   workflow_name: z.string().nullable(),
   workflow_version_id: z.string().nullable(),
   environment: z.string().nullable(),
+  /** The `{{$vars.…}}` values the run was given as it started, which later changes leave alone; null for one that uses none. */
+  variables: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).nullable(),
   source: z.string().nullable(),
   /** The run fired no state-changing external call. */
   dry_run: z.boolean(),
@@ -133,7 +135,7 @@ export class GetRunTool implements McpTool {
   readonly scope: ApiScope = 'workflow:read';
   readonly title = 'Get a run';
   readonly description =
-    "Run status, per-step log — each answered wait names who answered it — the failing node and any warnings — and, for a waiting run, whether it resumes on its own, waits for someone to answer it, or has a decision on its way. A key reads only runs recorded as its holder's, in a workspace the key reaches — whether one of their keys or sessions started the run or a trigger fired it as them. Reach over other members' runs belongs to a signed-in session, not to a key.";
+    "Run status, per-step log — each answered wait names who answered it — the failing node and any warnings, the variables it was given — and, for a waiting run, whether it resumes on its own, waits for someone to answer it, or has a decision on its way. A key reads only runs recorded as its holder's, in a workspace the key reaches — whether one of their keys or sessions started the run or a trigger fired it as them. Reach over other members' runs belongs to a signed-in session, not to a key.";
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -169,6 +171,7 @@ export class GetRunTool implements McpTool {
       workflow_name: detail.workflow_name,
       workflow_version_id: detail.workflow_version_id,
       environment: detail.environment,
+      variables: detail.variables,
       source: detail.source,
       dry_run: detail.dry_run,
       started_at: detail.started_at ?? null,
