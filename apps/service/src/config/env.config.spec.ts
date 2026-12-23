@@ -340,6 +340,18 @@ describe('env config', () => {
     );
   });
 
+  it('reads UNFINISHED_RUNS_MAX_BYTES as bytes, unset or empty as a share of the heap, 0 as none; a negative, a fraction or a unit refused', () => {
+    expect(validateEnv({}).unfinishedRunsMaxBytes).toBeNull();
+    expect(validateEnv({ UNFINISHED_RUNS_MAX_BYTES: ' ' }).unfinishedRunsMaxBytes).toBeNull();
+    expect(validateEnv({ UNFINISHED_RUNS_MAX_BYTES: '0' }).unfinishedRunsMaxBytes).toBe(0);
+    expect(validateEnv({ UNFINISHED_RUNS_MAX_BYTES: ' 536870912 ' }).unfinishedRunsMaxBytes).toBe(
+      536_870_912,
+    );
+    for (const value of ['-1', '1.5', '512MB']) {
+      expect(() => validateEnv({ UNFINISHED_RUNS_MAX_BYTES: value })).toThrow(/UNFINISHED_RUNS_MAX_BYTES/);
+    }
+  });
+
   it('reads RUN_HISTORY_MAX_AGE_HOURS and STEP_OUTPUT_MAX_BYTES; 0 allowed; a negative, a fraction or hours past 876000 refused', () => {
     expect(validateEnv({})).toMatchObject({ runHistoryMaxAgeHours: 336, stepOutputMaxBytes: 4_194_304 });
     expect(

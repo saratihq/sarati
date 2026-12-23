@@ -82,8 +82,9 @@ COMPOSER_MODEL=claude-opus-4-8
 ## Run limits
 
 Every run runs within limits, so one workflow can't run forever or take an instance over. The
-defaults leave a normal install alone; lower them on an instance strangers can use. Each number
-applies per workspace, `0` turns that limit off, and none may be more than `2147483647`. Every
+defaults leave a normal install alone; lower them on an instance strangers can use. Each number but
+the last applies per workspace, `0` turns that limit off, and none but the last may be more than
+`2147483647`. Every
 organization is a workspace with numbers of its own, and anyone signed in can create organizations,
 so the workspace limits bound what runs at once in one workspace, not what one person runs.
 
@@ -94,6 +95,7 @@ so the workspace limits bound what runs at once in one workspace, not what one p
 | `RUN_MAX_ACTIVE_SECONDS` | `86400` | Seconds a run may stay in flight, counted from its start, the last time it came back from waiting, or the service's last start, whichever is latest — so a restart, like the end of a wait, starts its clock again. Time the whole run is parked — on an approval, or a long **Wait**, a **Wait** in a workflow it calls included — never counts, and nor does time the service is down. A branch parked beside a busy one doesn't stop the clock. |
 | `WORKSPACE_MAX_RUNNING_RUNS` | `1000` | Runs one workspace may have running at once. A run with a branch busy beside a parked one is running. |
 | `WORKSPACE_MAX_UNFINISHED_RUNS` | `10000` | Runs one workspace may have running or waiting — on an approval or a timer — at once. |
+| `UNFINISHED_RUNS_MAX_BYTES` | a quarter of the memory Node gives the service | Memory all running and waiting runs of the instance may hold together before a new one is refused, in bytes. One workspace may hold half of it, so an instance with a single workspace gets only half unless you raise the number. |
 
 - **A run past one of its limits ends** in `error`, reading *Run limit reached:* and naming the limit
   and the variable that raises it. The step that would have crossed it does nothing, and no error
@@ -110,6 +112,19 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   when Composio sends the event again. A branch test needs room for both of its runs, or runs
   neither, and a live run over MCP that is refused costs none of the caller's hourly live runs. A run
   another run calls is never counted or refused.
+- **What unfinished runs hold in memory** is counted for the whole instance. Until it ends, a run keeps
+  its trigger's data, its steps and every result so far in memory, also while it waits. A new run that
+  would take all of them past `UNFINISHED_RUNS_MAX_BYTES`, or its workspace past half of it, is refused
+  the same way, with `429`; a run with no other beside it is always let in. A run already going is never
+  stopped for it. Only while the memory is full, and only for a run that has taken more than an even share
+  since it filled up, is a step's result not kept: the step fails although it did its work, with an error
+  an error output or *Continue* catches. What the runs take can bring them to twice the number, a little
+  more with thousands of runs, and what waited through a restart comes on top, so raise it only on a
+  machine with the memory for that.
+- **After a start that failed**, the next one ends the largest unfinished runs, each saying why, until the
+  rest fit twice `UNFINISHED_RUNS_MAX_BYTES`, or once it when the start before failed too. A start after a
+  normal stop, after one that stayed up for a minute, or after one that failed for another reason, such as
+  a port in use, ends none.
 - **Tests of a single step** are counted on their own: a workspace may have as many running at once as
   `WORKSPACE_MAX_RUNNING_RUNS` allows runs, and never more than 20. One more is refused with `429`
   until one finishes.

@@ -154,14 +154,14 @@ export async function alreadyEnded(app: Sql, scopedRunId: string): Promise<boole
 }
 
 // Before DBOS first launches, its database or schema doesn't exist yet, and so no run is in flight.
-function noneBeforeFirstLaunch(err: unknown): never[] {
+export function noneBeforeFirstLaunch(err: unknown): never[] {
   const code = (err as { code?: unknown }).code;
   if (code === '3D000' || code === '42P01') return [];
   throw err;
 }
 
 // A held lock answers as an error the retry waits out, rather than holding the run's recovery up unseen.
-const LOCK_TIMEOUT_MS = 1_000;
+export const LOCK_TIMEOUT_MS = 1_000;
 const FIRST_RETRY_MS = 100;
 const LAST_RETRY_MS = 5_000;
 const ATTEMPTS = 40;
@@ -274,7 +274,11 @@ export class RecoveryGuard implements OnModuleDestroy {
 
 // End the run holding its lock, crediting each claimed wait and the run with its decider as the reaper does, and each step
 // still under way with a stop of its own; false if it had ended.
-async function endNotResumable(em: EntityManager, scopedRunId: string, message: string): Promise<boolean> {
+export async function endNotResumable(
+  em: EntityManager,
+  scopedRunId: string,
+  message: string,
+): Promise<boolean> {
   await lockRunRow(em, scopedRunId);
   const leads = claimLeads((await parkedSteps(em, scopedRunId)).filter((s) => s.claimedAt !== null));
   const latest = latestClaim(leads);

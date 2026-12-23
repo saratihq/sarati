@@ -36,6 +36,12 @@ const MARK_CHARS_PER_COST = 10;
 const RUN_COST_STEPS = 4;
 const RUN_BYTES_STEPS = 16;
 
+// What a list or an object holds in memory beside its contents, and what each key of an object does, in bytes as measured.
+const HELD_PER_LIST = 64;
+const HELD_PER_KEY = 24;
+/** What a run holds however small its data. */
+export const HELD_PER_RUN = 32 * 1024;
+
 // What superjson writes per byte of a byte array at most: "255,".
 const BYTE_ARRAY_BYTES_PER_BYTE = 4;
 
@@ -134,6 +140,8 @@ function digits(index: number): number {
 class StoredDataWalk {
   bytes = 0;
   cost = 0;
+  lists = 0;
+  keys = 0;
   over: keyof Bounds | null = null;
   private readonly stack: Frame[] = [];
 
@@ -178,6 +186,7 @@ class StoredDataWalk {
       return;
     }
     this.stack.push({ ...open(item as object), depth: depth + 1, path });
+    this.lists++;
     this.spend(1, depth + this.pieceCost);
   }
 
@@ -207,6 +216,7 @@ class StoredDataWalk {
       if (child === undefined) this.spend(0, frame.depth + this.mark(frame.depth, path));
       return;
     }
+    this.keys++;
     this.spend((frame.written++ > 0 ? 1 : 0) + (leafBytes(key, this.left()) ?? 0) + 1, 0);
     this.visit(child, frame.depth, path);
   }
@@ -223,6 +233,53 @@ export function jsonBytesExceed(value: unknown, max: number): boolean {
   return new StoredDataWalk({ bytes: max, cost: Infinity, depth: Infinity }).walk(value).over !== null;
 }
 
+// Every byte is counted, however many.
+const UNBOUNDED: Bounds = { bytes: Number.MAX_SAFE_INTEGER, cost: Infinity, depth: Infinity };
+
+const heldOf = (bytes: number, lists: number, keys: number): number =>
+  bytes + HELD_PER_LIST * lists + HELD_PER_KEY * keys;
+
+/** What `value` holds in memory, in bytes; null once its JSON takes more than `max` (0 for no limit). */
+export function heldBytes(value: unknown, max = 0): number | null {
+  if (value === undefined) return 0;
+  const walked = new StoredDataWalk(max === 0 ? UNBOUNDED : { ...UNBOUNDED, bytes: max }).walk(value);
+  return walked.over ? null : heldOf(walked.bytes, walked.lists, walked.keys);
+}
+
+/** What a run starts from. */
+export interface RunStart {
+  plan: unknown;
+  pins?: Record<string, unknown>;
+  initialScope?: Record<string, unknown>;
+}
+
+/** What a run holds from its start to its end; one the engine `stored` holds the text of its start too. */
+export function startHeldBytes({ plan, pins, initialScope }: RunStart, stored: boolean): number {
+  let [bytes, lists, keys] = [0, 0, 0];
+  const count = (value: unknown, places = 1): void => {
+    if (value === undefined) return;
+    const walked = new StoredDataWalk(UNBOUNDED).walk(value);
+    bytes += places * walked.bytes;
+    lists += walked.lists;
+    keys += walked.keys;
+  };
+  count(plan);
+  count(pins);
+  for (const value of Object.values(initialScope ?? {})) {
+    const { data, places } = triggerData(value);
+    count(data, places);
+    // Spread beside itself, a body keeps its keys twice and shares what they hold.
+    if (places > 1) keys += Object.keys(data as object).length;
+  }
+  return HELD_PER_RUN + heldOf(stored ? 2 * bytes : bytes, lists, keys);
+}
+
+/** What the stored text of a run's start and of its results holds once loaded, as SQL over the text `column`. */
+export const heldSql = (column: string, texts: 1 | 2): string =>
+  `(${texts} * octet_length(${column})::bigint
+    + ${HELD_PER_LIST}::bigint * (octet_length(${column}) - octet_length(translate(${column}, '[{', '')))
+    + ${HELD_PER_KEY}::bigint * (octet_length(${column}) - octet_length(replace(${column}, ':', ''))))`;
+
 /** The most the data stored under a limit of `maxBytes` may cost; a limit of 0 sets none. */
 export function costMaximum(maxBytes: number): number {
   return maxBytes === 0 ? Infinity : Math.max(LEAST_COST_MAXIMUM, 2 * maxBytes);
@@ -231,6 +288,47 @@ export function costMaximum(maxBytes: number): number {
 // The most bytes one run may hold where one step may return `stepMaxBytes`; a limit of 0 sets none.
 function runBytesMaximum(stepMaxBytes: number): number {
   return stepMaxBytes === 0 ? Infinity : Math.max(LEAST_RUN_BYTES_MAXIMUM, RUN_BYTES_STEPS * stepMaxBytes);
+}
+
+// The most one run may cost where one step may return `stepMaxBytes`; a limit of 0 sets none.
+function runCostMaximum(stepMaxBytes: number): number {
+  return RUN_COST_STEPS * costMaximum(stepMaxBytes);
+}
+
+/** What loading a run's stored start costs, counted from its text alone: every list and object in it as a run counts one. */
+export class StoredStartCost {
+  private readonly max: number;
+  private cost = 0;
+  private depth = 0;
+  private quoted = false;
+  private escaped = false;
+
+  constructor(stepMaxBytes: number) {
+    // A webhook's body is stored twice.
+    this.max = 2 * runCostMaximum(stepMaxBytes);
+  }
+
+  /** Whether `bytes` of text could be over the maximum: as costly as they can be, each list holds the next. */
+  couldExceed(bytes: number): boolean {
+    const lists = bytes / 2;
+    return lists * ((lists + 1) / 2 + RUN_PIECE_COST) > this.max;
+  }
+
+  /** Counts the next part of the text; whether the start is over the maximum by now. */
+  exceedsWith(part: string): boolean {
+    for (let i = 0; i < part.length; i++) this.read(part[i]!);
+    return this.cost > this.max;
+  }
+
+  private read(char: string): void {
+    if (this.escaped) this.escaped = false;
+    else if (this.quoted) {
+      if (char === '\\') this.escaped = true;
+      else if (char === '"') this.quoted = false;
+    } else if (char === '"') this.quoted = true;
+    else if (char === '[' || char === '{') this.cost += ++this.depth + RUN_PIECE_COST;
+    else if (char === ']' || char === '}') this.depth--;
+  }
 }
 
 /** Why a run can't store `value` under a limit of `maxBytes`, as the error it is refused with; null when it can. */
@@ -299,7 +397,7 @@ export class RunDataTotal {
     /** A called run's tree; left out for the top one, whose replay would find its called runs at another point. */
     private readonly calledRuns?: CalledRunsData,
   ) {
-    this.max = { bytes: runBytesMaximum(stepMaxBytes), cost: RUN_COST_STEPS * costMaximum(stepMaxBytes) };
+    this.max = { bytes: runBytesMaximum(stepMaxBytes), cost: runCostMaximum(stepMaxBytes) };
     for (const value of Object.values(initialScope ?? {})) {
       const { data, places } = triggerData(value);
       this.add(data, places);

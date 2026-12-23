@@ -369,6 +369,22 @@ once wherever they connect from. [Rate limits](/operate/configuration/#rate-limi
 - **The message changed** from *Rate limit exceeded. Please try again later.* to *Too many requests.
   Try again in 24 seconds.* The status is still `429`, so a script should read that, not the words.
 
+#### Running and waiting runs share one maximum of memory
+
+A new run is refused with `429` once all of them
+together hold a quarter of the memory Node gives the service, or those of one workspace half of that
+([`UNFINISHED_RUNS_MAX_BYTES`](/operate/configuration/#run-limits)). An instance with a single workspace
+gets only that half unless you raise the number.
+
+- **Runs waiting when you upgrade all go on**, also when they hold more than the maximum. The service says
+  so in its log, and refuses new runs until enough have finished. The one exception is a run started before
+  v0.2.36 with data nested hundreds of levels deep: it is ended, saying why.
+- **If the upgraded service doesn't stay up for lack of memory**, start it again: it then ends the largest
+  waiting runs, each saying why, and keeps the others. To keep them all, give it more memory first. Going
+  back to v0.2.37 in between doesn't change that: the next start of v0.2.38 still ends them if they don't fit.
+- If thousands of runs wait in one workspace, set the number higher before you upgrade, or new runs there
+  may be refused until enough have finished.
+
 ### v0.2.37
 
 There is no migration and no new setting, and v0.2.36's data works as it is.

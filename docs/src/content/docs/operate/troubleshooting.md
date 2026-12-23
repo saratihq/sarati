@@ -318,6 +318,32 @@ sender that retries on `429` delivers again by itself; a schedule or polling tri
 and takes the event on its next poll. On an instance you run, `WORKSPACE_MAX_RUNNING_RUNS` and
 `WORKSPACE_MAX_UNFINISHED_RUNS` raise the limits.
 
+## A run is refused: "…unfinished runs… hold as much data as…"
+
+Running and waiting runs keep their data in memory until they end, and together they may hold
+`UNFINISHED_RUNS_MAX_BYTES`, one workspace half of it
+([Run limits](/operate/configuration/#run-limits)). The run was refused before anything was recorded:
+`429`, with a `Retry-After` header. Finish or cancel runs that wait with a lot of data; a cancelled one
+gives its room back within about 15 seconds. To keep each run small, start it with an id or a link and
+fetch the data in a step after the wait. On an instance you run, give the service more memory, or raise
+the variable if it has memory to spare.
+
+A step that fails with *This step did its work, but its result was not kept: …* is the same limit for a run
+already going. If it sent a message or wrote a row, that happened, and running it again does it a second time.
+An error output or *Continue* catches it. *The called workflow was not started: …* is the limit for a call to another
+workflow, before its first step. A decision sent with more than 16 KB of data can be answered *This decision
+was not taken: …*; the run goes on waiting, so send it again with less.
+
+## A run ends with "This run couldn't go on after a restart: …"
+
+*…the unfinished runs together held more data than the server has memory for, and this was one of the
+largest*: the service had just failed to start, or stopped within its first minute, and this start ended
+the largest runs so that the others could go on. The service's log names each run it ended and how much it
+held. Give the service more memory, then run it again.
+
+*…what it started with is nested too deeply, or in too many pieces, to load again*: run it again with less
+data, or data that is nested less.
+
 ## A run reads "…so it can't be resumed safely — run it again."
 
 The service stopped — a restart, a crash or an upgrade — and resuming the run, which v0.2.24 or

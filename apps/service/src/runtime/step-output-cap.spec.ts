@@ -2,6 +2,7 @@ import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
 import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
 import { PassThroughDurableStep, type DurableStep } from '../providers/durable-step';
 import { substrate } from '../providers/durable-step.testkit';
+import { HeldData } from './held-data';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { MeteredDurableStep } from './run-meter';
 import { jsonBytesExceed, stepOutputTooLarge } from './step-output-cap';
@@ -9,6 +10,7 @@ import { jsonBytesExceed, stepOutputTooLarge } from './step-output-cap';
 const bytes = (value: unknown): number => Buffer.byteLength(JSON.stringify(value));
 const KIB_64 = 65_536;
 const clock = new VirtualClock();
+const unlimited = () => new HeldData(0).open('run', 'workspace', () => 0);
 
 // One execution of a one-op run on `wf`, its op returning `value`, under the cap `max` (0: none): what it settled with.
 async function execute(
@@ -17,7 +19,7 @@ async function execute(
   max: number,
 ): Promise<{ value?: unknown; error?: unknown }> {
   const sequenced = new SequencedDurableStep(simOps(new SimExecution(wf, () => 5), clock));
-  const durable: DurableStep = max > 0 ? new OutputCappedDurableStep(sequenced, max) : sequenced;
+  const durable: DurableStep = max > 0 ? new OutputCappedDurableStep(sequenced, max, unlimited()) : sequenced;
   let settled: { value?: unknown; error?: unknown } | undefined;
   void durable
     .root(() => durable.run('big', () => Promise.resolve(value)))
@@ -126,7 +128,7 @@ describe('OutputCappedDurableStep', () => {
         }
       },
     });
-    const capped = new OutputCappedDurableStep(recording, 64);
+    const capped = new OutputCappedDurableStep(recording, 64, unlimited());
     await expect(capped.run('big', () => Promise.resolve('x'.repeat(100)))).rejects.toMatchObject({
       details: { code: 'step_output_too_large' },
     });
@@ -175,9 +177,9 @@ describe('OutputCappedDurableStep', () => {
     const substrates: DurableStep[] = [
       new PassThroughDurableStep(),
       sequenced,
-      new OutputCappedDurableStep(sequenced, 100),
+      new OutputCappedDurableStep(sequenced, 100, unlimited()),
       new MeteredDurableStep(
-        new OutputCappedDurableStep(sequenced, 100),
+        new OutputCappedDurableStep(sequenced, 100, unlimited()),
         { charge: () => Promise.resolve(), resuming: () => Promise.resolve() },
         false,
       ),
@@ -185,5 +187,65 @@ describe('OutputCappedDurableStep', () => {
     for (const durable of substrates) {
       for (const error of [refusal, replay.error, deserialized]) expect(durable.isFatal(error)).toBe(false);
     }
+  });
+
+  describe('and what the unfinished runs have room for', () => {
+    const MAX = 100_000;
+    const small = 'x'.repeat(1_000);
+    const large = 'x'.repeat(60_000);
+    const capped = (data: HeldData, id: string) => {
+      const run = data.open(id, 'workspace', () => 0);
+      return { run, durable: new OutputCappedDurableStep(new PassThroughDurableStep(), KIB_64, run) };
+    };
+
+    it('refuses a result past the maximum inside its body, only to the run that has taken more than an even share since', async () => {
+      const data = new HeldData(1.5 * MAX);
+      const [first, second] = [capped(data, 'first'), capped(data, 'second')];
+      first.run.add(1.5 * MAX);
+      await first.durable.run('a', () => Promise.resolve(large));
+      await expect(first.durable.run('b', () => Promise.resolve(large))).rejects.toMatchObject({
+        status: 422,
+        details: { code: 'unfinished_runs_full' },
+      });
+      expect(first.run.size).toBe(1.5 * MAX + 60_002);
+      await first.durable.run('c', () => Promise.resolve('x'.repeat(14_000)));
+      await expect(second.durable.run('a', () => Promise.resolve(large))).resolves.toBe(large);
+      await expect(second.durable.run('b', () => Promise.resolve(large))).rejects.toMatchObject({
+        status: 422,
+      });
+    });
+
+    it('counts results of steps side by side as each comes, so they are not all let in on the same room', async () => {
+      const { run, durable } = capped(new HeldData(MAX), 'run');
+      const settled = await Promise.allSettled(
+        ['a', 'b', 'c'].map((name) => durable.run(name, () => Promise.resolve(large))),
+      );
+      expect(settled.map(({ status }) => status)).toEqual(['fulfilled', 'fulfilled', 'rejected']);
+      expect(run.size).toBe(120_004);
+    });
+
+    it('counts a result a replay brings back without refusing it, and takes back one the substrate could not record', async () => {
+      const run = new HeldData(MAX).open('run', 'workspace', () => 0);
+      const replaying = new PassThroughDurableStep();
+      jest.spyOn(replaying, 'run').mockResolvedValue('x'.repeat(2 * MAX));
+      await new OutputCappedDurableStep(replaying, KIB_64, run).run('a', () =>
+        Promise.reject(new Error('ran')),
+      );
+      expect(run.size).toBe(2 * MAX + 2);
+
+      const other = new HeldData(MAX).open('run', 'workspace', () => 0);
+      const failing = new PassThroughDurableStep();
+      jest.spyOn(failing, 'run').mockImplementation(async (_name, fn) => {
+        await fn();
+        throw new Error('not recorded');
+      });
+      const durable = new OutputCappedDurableStep(failing, KIB_64, other);
+      await expect(durable.run('a', () => Promise.resolve(small))).rejects.toThrow('not recorded');
+      expect(other.size).toBe(0);
+
+      other.add(2 * MAX);
+      await expect(durable.run('b', () => Promise.resolve(small))).rejects.toThrow('not recorded');
+      expect(other).toMatchObject({ size: 2 * MAX, over: 0 });
+    });
   });
 });

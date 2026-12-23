@@ -148,7 +148,7 @@ describe('DbosRuntime, held to the launch', () => {
     await new DbosLifecycle(config({ dbosEnabled: false }), off, jobs, code).onApplicationBootstrap();
 
     const stopped = runtime();
-    new DbosLifecycle(config({ dbosEnabled: true }), stopped, jobs, code).onModuleDestroy();
+    await new DbosLifecycle(config({ dbosEnabled: true }), stopped, jobs, code).onModuleDestroy();
 
     for (const [runtimeOf, reason] of [
       [failed, 'DBOS failed to launch: no system database'],
@@ -165,7 +165,7 @@ describe('DbosRuntime, held to the launch', () => {
     const runtime = new DbosRuntime({} as DagInterpreter);
     const lifecycle = new DbosLifecycle(config({ dbosEnabled: true }), runtime, jobs, code);
     await lifecycle.onApplicationBootstrap();
-    lifecycle.onModuleDestroy();
+    await lifecycle.onModuleDestroy();
 
     for (const { call } of callEach(runtime)) await call;
     expect(dbosCalled()).toBeGreaterThanOrEqual(METHODS.length);

@@ -152,6 +152,10 @@ with the code `run_limit_reached`, the `limit` it reached and its `max`. A run t
 room for is never recorded: its caller gets `429` with the code `workspace_run_limit` and a
 `Retry-After` header.
 
+A run keeps its data in memory until it ends, also while it waits, and all unfinished runs of the instance
+share one maximum (`UNFINISHED_RUNS_MAX_BYTES`), of which one workspace may hold half. A new run past it is
+refused the same way. For runs that wait long, start with an id or a link and fetch the data after the wait.
+
 A step may return at most 4 MB of data, measured as the JSON it is stored as
 (`STEP_OUTPUT_MAX_BYTES`). A step returning more fails with
 *Step returned too much data: more than 4 MB…*, which an error output or *Continue* catches, and an AI

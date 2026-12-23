@@ -2207,6 +2207,19 @@ CREATE TABLE public.agent_tokens (
 CREATE INDEX ix_agent_tokens_grant_id ON public.agent_tokens USING btree (grant_id);
 
 --
+-- Name: instance_state; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.instance_state (
+    id boolean DEFAULT true NOT NULL,
+    unsettled_starts integer DEFAULT 0 NOT NULL,
+    CONSTRAINT instance_state_pkey PRIMARY KEY (id),
+    CONSTRAINT instance_state_one_row_check CHECK (id)
+);
+
+INSERT INTO public.instance_state (id) VALUES (true);
+
+--
 -- PostgreSQL database dump complete
 --
 

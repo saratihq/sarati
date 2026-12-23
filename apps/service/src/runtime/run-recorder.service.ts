@@ -251,8 +251,26 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null);
   }
 
-  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room. */
-  async runsAdmitted(runs: readonly RunAdmission[]): Promise<boolean[]> {
+  /** Whether an earlier process began this run. Fails open: a run that waited through a restart must never end for a read that failed. */
+  async begunEarlier(scopedRunId: string): Promise<boolean> {
+    try {
+      const [row] = await rawQuery<{ earlier: boolean }>(
+        this.dataSource.manager,
+        `SELECT started_at < $2 AS earlier FROM runtime_runs WHERE id = $1`,
+        [scopedRunId, await this.inFlightFloor()],
+      );
+      return row?.earlier === true;
+    } catch (err) {
+      this.logger.warn(`reading when run ${scopedRunId} began failed: ${errorMessage(err)}`);
+      return true;
+    }
+  }
+
+  /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */
+  async runsAdmitted(
+    runs: readonly RunAdmission[],
+    assertRoom?: (recorded: readonly boolean[]) => void,
+  ): Promise<boolean[]> {
     const [first] = runs;
     if (!first) return [];
     const workspace = first.meta.orgId ?? null;
@@ -286,6 +304,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
         ]);
         await assertWorkspaceRoom(tx, workspace, first.userId, caps);
       }
+      assertRoom?.(recorded);
       return recorded;
     });
   }
