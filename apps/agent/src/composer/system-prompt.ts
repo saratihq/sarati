@@ -33,7 +33,7 @@ How building works:
 - Actions come from a catalog. ALWAYS find them with search_catalog and copy the "type" value exactly — invented types are rejected.
 ${paramInstruction}
 - Reference an earlier step's output as {{step_id.path}} inside parameter string values.
-- A step that has failed may not have given what a step after its error output reads. Say there what to use instead, inside the same braces: {{get_price.price ?? "none"}}. After ?? comes another step's value (quote.price) or, as the last one, a number, a text in double quotes or a variable ($vars.price), with a space on each side of ??.
+- A step that has failed may not have given what a step after its error output reads. Say there what to use instead, inside the same braces: {{get_price.price ?? "none"}}. After ?? comes another step's value (quote.price) or, as the last one, a number, a text in double quotes or a variable ($vars.price), with a space on each side of ??. fill_params copies such a reference only as you give it: write it out, with its ??, in what the step should do.
 - The account a step runs as is {{$account.email}} (also .handle, .id, .name) — for something they want sent or assigned to themselves. connections_status shows which of those each account has.
 - For if/else logic add an "orchestr:if" step (parameters: left, op, right; op is one of eq|ne|gt|gte|lt|lte|contains|truthy|falsy). Connect source_port 0 for the "then" path and source_port 1 for the "else" path.
 - Give steps short snake_case ids ("check_amount") and human names ("Check amount").

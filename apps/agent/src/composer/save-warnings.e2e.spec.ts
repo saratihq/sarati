@@ -14,8 +14,16 @@ import { composerSystemPrompt } from './system-prompt';
 
 const SECRET = 'shared-secret-off-the-data-volume';
 const COMPOSER = 'claude-sonnet-5-5';
+const FILLER = 'claude-haiku-4-5';
+
+/** What the composer asks `fill_params` for. */
+interface Fill {
+  node_id: string;
+  intent: string;
+}
 
 interface Asked {
+  model: string;
   system: unknown;
   messages: { content: string | { type: string; tool_use_id?: string; content?: { text: string }[] }[] }[];
 }
@@ -23,7 +31,7 @@ interface Asked {
 /** A made-up model that keeps to its instructions: it makes its change, puts right each warning about a step it placed, and tells the person the others. It knows only what it is sent. */
 class Model {
   readonly asked: Asked[] = [];
-  private change: object[] = [];
+  private change: object[] | Fill = [];
   /** What it writes into the Reply, one try after the other, while saving warns of it. */
   private tries: string[] = [];
   private readonly calls: string[] = [];
@@ -40,7 +48,7 @@ class Model {
   }
 
   /** Forgets the turn before; the conversation it is sent may still hold it. */
-  begin(change: object[], tries: string[]): void {
+  begin(change: object[] | Fill, tries: string[]): void {
     this.asked.length = 0;
     this.calls.length = 0;
     this.change = change;
@@ -58,7 +66,9 @@ class Model {
 
   private async answer(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (req.method !== 'POST') return void res.writeHead(404).end();
-    this.asked.push((await json(req)) as Asked);
+    const asked = (await json(req)) as Asked;
+    if (asked.model === FILLER) return this.fill(res, asked);
+    this.asked.push(asked);
     const results = this.results();
     const warned = results.map((result) => result.match(/(?<=^- ).+/gm) ?? []);
     const mine = (warning: string): boolean => warning.startsWith('"Reply"');
@@ -69,11 +79,31 @@ class Model {
     else this.say(res, ['Done.', ...last].join(' '));
   }
 
-  private edit(res: ServerResponse, ops: object[]): void {
+  /** As the model behind `fill_params`: a step's text is what it should do, its references as long as the rules know them. */
+  private fill(res: ServerResponse, { system, messages }: Asked): void {
+    const intent = /^The step should: (.+)$/m.exec(messages[0]!.content as string)![1]!;
+    const keeps = String(system).includes('copy a reference with ?? in it');
+    const texts = [keeps ? intent : intent.replace(/ \?\? [^}]*/g, '')];
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        id: `msg_${randomUUID()}`,
+        type: 'message',
+        role: 'assistant',
+        model: FILLER,
+        content: [{ type: 'text', text: JSON.stringify({ texts, separator: '' }) }],
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    );
+  }
+
+  private edit(res: ServerResponse, change: object[] | Fill): void {
     const id = `toolu_${randomUUID()}`;
     this.calls.push(id);
-    const call = { type: 'tool_use', id, name: 'mcp__composer__apply_ops' };
-    const delta = { type: 'input_json_delta', partial_json: JSON.stringify({ ops }) };
+    const [tool, input] = Array.isArray(change) ? ['apply_ops', { ops: change }] : ['fill_params', change];
+    const call = { type: 'tool_use', id, name: `mcp__composer__${tool}` };
+    const delta = { type: 'input_json_delta', partial_json: JSON.stringify(input) };
     this.stream(res, 'tool_use', { ...call, input: {} }, delta);
   }
 
@@ -96,6 +126,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
   const stub = new ServiceStub();
   const model = new Model();
   let agent: AgentProcess;
+  let judged: ReturnType<typeof applyOpsJudged>;
 
   const step = (id: string, name: string, node_type: string, parameters: object = {}) => ({
     id,
@@ -141,13 +172,19 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
         offersTrigger: (type) => type.startsWith('orchestr:'),
         variables: new Set(['price']),
       };
-      return applyOpsJudged(ir, ops.map(parseOp), new Set(['text.concat']), facts, { known });
+      judged = applyOpsJudged(ir, ops.map(parseOp), new Set(['text.concat']), facts, { known });
+      return judged;
+    });
+    const parameters = { texts: { type: 'ARRAY', required: true }, separator: { type: 'SHORT_TEXT' } };
+    stub.replies.set('/api/compose/catalog', {
+      entry: { type: 'text.concat', name: 'Join', description: '', auth: 'none', parameters },
     });
     await stub.listen();
     agent = await AgentProcess.start({
       SECRET_KEY: SECRET,
       WORKFLOW_SERVICE_URL: stub.url,
       COMPOSER_MODEL: COMPOSER,
+      PARAM_MODEL: FILLER,
       ANTHROPIC_BASE_URL: await model.listen(),
     });
   }, 60_000);
@@ -160,7 +197,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
 
   async function turn(
     start: string | WorkflowIR,
-    change: object[],
+    change: object[] | Fill,
     { tries = [], session }: { tries?: string[]; session?: string } = {},
   ): Promise<{ edits: SseEvent['data'][]; said: string; session: string }> {
     model.begin(change, tries);
@@ -230,33 +267,46 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
     }
   }, 60_000);
 
+  const [shown = ''] = composerSystemPrompt(true).match(/\{\{[^}]*\?\?[^}]*\}\}/) ?? [];
+  /** "Alert" runs where "Get price" has failed. */
+  const priced = {
+    ...canvas('orchestr:trigger'),
+    nodes: [
+      step('trigger', 'Start', 'orchestr:trigger'),
+      step('quote', 'Get quote', 'text.concat', { texts: ['9'], separator: '' }),
+      step('get_price', 'Get price', 'text.concat', { texts: ['9'], separator: '' }),
+      step('alert', 'Alert', 'text.concat', { texts: ['No price.'], separator: '' }),
+    ],
+    edges: [
+      { ...wire, id: 'a', target_node_id: 'quote', port_type: 'main' },
+      { ...wire, id: 'b', source_node_id: 'quote', target_node_id: 'get_price', port_type: 'main' },
+      { ...wire, id: 'c', source_node_id: 'get_price', target_node_id: 'alert', port_type: 'error' },
+    ],
+  } as unknown as WorkflowIR;
+  const alerted = (edits: SseEvent['data'][]) =>
+    (edits.at(-1)!.ir as WorkflowIR).nodes.find(({ id }) => id === 'alert')!.parameters.texts;
+
   it('writes a fallback as its instructions show it, and saving has nothing to say of it', async () => {
-    const [shown = ''] = composerSystemPrompt(true).match(/\{\{[^}]*\?\?[^}]*\}\}/) ?? [];
-    const drawn = {
-      ...canvas('orchestr:trigger'),
-      nodes: [
-        step('trigger', 'Start', 'orchestr:trigger'),
-        step('quote', 'Get quote', 'text.concat', { texts: ['9'], separator: '' }),
-        step('get_price', 'Get price', 'text.concat', { texts: ['9'], separator: '' }),
-        step('alert', 'Alert', 'text.concat', { texts: ['No price.'], separator: '' }),
-      ],
-      edges: [
-        { ...wire, id: 'a', target_node_id: 'quote', port_type: 'main' },
-        { ...wire, id: 'b', source_node_id: 'quote', target_node_id: 'get_price', port_type: 'main' },
-        { ...wire, id: 'c', source_node_id: 'get_price', target_node_id: 'alert', port_type: 'error' },
-      ],
-    } as unknown as WorkflowIR;
     const write = async (...texts: string[]) => {
       const change = { op: 'update_node', node_id: 'alert', parameters: { texts } };
-      const { edits, said } = await turn(drawn, [change]);
-      const { nodes } = edits.at(-1)!.ir as WorkflowIR;
-      expect(nodes.find(({ id }) => id === 'alert')!.parameters.texts).toEqual(texts);
+      const { edits, said } = await turn(priced, [change]);
+      expect(alerted(edits)).toEqual(texts);
       return said;
     };
     const other = ['quote.price', '0', '$vars.price', 'quote.price ?? 0'];
     expect(await write(shown, ...other.map((value) => shown.replace('"none"', value)))).toBe('Done.');
     const tight = shown.replace(' ?? ', '??');
     expect(await write(tight)).toBe(`Done. "Alert" uses ${tight}. Put a space on each side of ??: ${shown}`);
+  }, 60_000);
+
+  it('has a step filled in with the whole fallback it asked for, and a save warns of nothing', async () => {
+    const intent = `Tell them that the price is ${shown}`;
+    const { edits } = await turn(priced, { node_id: 'alert', intent });
+    expect(alerted(edits)).toEqual([intent]);
+    expect(judged).toMatchObject({ errors: [], warnings: [], ref_warnings: [] });
+    expect(JSON.stringify(model.asked.at(-1)!.system)).toContain(
+      'write it out, with its ??, in what the step should do',
+    );
   }, 60_000);
 
   it('hears that an agent it drew is not given its tool, and nothing of one drawn before it came', async () => {

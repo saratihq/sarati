@@ -102,7 +102,7 @@ export function validateParams(
 }
 
 const FILLER_SYSTEM = `You fill in ONE automation action's parameters. You receive the action's full parameter schema, what the step should do, and any current values. Reply with ONLY a JSON object of parameter values — no prose, no markdown fences.
-Rules: use ONLY parameter names from the schema; include every required parameter; reference upstream data as "{{step_id.path}}" or "{{trigger.path}}" inside string values; copy a "{{$vars.name}}" the step should use exactly as it is given, and never write one that isn't; keep values realistic and minimal; never invent credentials or ids you don't have — leave optional unknowns out.`;
+Rules: use ONLY parameter names from the schema; include every required parameter; reference upstream data as "{{step_id.path}}" or "{{trigger.path}}" inside string values; copy a "{{$vars.name}}" the step should use exactly as it is given, and never write one that isn't; copy a reference with ?? in it, such as {{get_price.price ?? "none"}}, exactly as it is given too, escaping its double quotes as JSON needs; keep values realistic and minimal; never invent credentials or ids you don't have — leave optional unknowns out.`;
 
 export async function fillParams(
   complete: ParamCompleteFn,
