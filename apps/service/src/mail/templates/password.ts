@@ -138,7 +138,7 @@ export function confirmPausedMail(mail: {
       heading: told.heading,
       paragraphs: [
         told.what,
-        `If this wasn't you, sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.`,
+        `If this wasn't you, sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.${through ? ` Then sign that device out of ${through} too, or it can sign in to Sarati again.` : ''}`,
       ],
       action: {
         label: "See where you're signed in",

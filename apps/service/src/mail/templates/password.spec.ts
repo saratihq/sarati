@@ -76,6 +76,7 @@ describe('the password emails', () => {
         `sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.\n\nSee where you're signed in: https://sarati.example.com/settings/security#sessions`,
       );
       expect(mail.text).toContain("For the next 24 hours we won't email you if this happens again");
+      expect(mail.text).not.toContain('sign in to Sarati again');
     },
   );
 
@@ -90,6 +91,9 @@ describe('the password emails', () => {
       expect(mail.subject).toBe(`Too many wrong passwords on devices signed in to Sarati with ${name}`);
       expect(mail.text).toContain(
         `Too many wrong passwords were given on devices signed in to your Sarati account with ${name}. The last came on December 23, 2026 at 04:05 (dates in UTC), from Chrome on macOS, signed in since December 3, 2026. For 60 minutes, your password can't confirm it's you on any of them. Other ways to confirm it's you still work, and devices signed in another way aren't affected.`,
+      );
+      expect(mail.text).toContain(
+        `if you can't tell which one it is. Then sign that device out of ${name} too, or it can sign in to Sarati again.\n\nSee where`,
       );
       expect(confirmPausedMail({ ...PAUSE, given: 'password', provider, device: null }).text).toContain(
         '(dates in UTC), from a device signed in since December 3, 2026. For',

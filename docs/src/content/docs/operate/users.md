@@ -657,17 +657,23 @@ on all your devices signed in the same way, and pause on all of them; Google, Gi
 still confirms it's you there, or a two-step code where two-step verification is on. Devices signed in
 with your password keep a count of their own, and so do two-step codes on every device.
 
-Your other devices and signing in aren't affected, nor does a pause at
-[sign-in](#too-many-wrong-passwords) affect a device that's signed in: someone at a device you left
-signed in, or who only knows your address, can't stop you from confirming it's you elsewhere and
-signing that device out. Reloading, signing out the others, or signing in again gives no fresh tries:
-signing in with the password takes the password itself.
+Signing in, and devices signed in another way, aren't affected, nor does a pause at
+[sign-in](#too-many-wrong-passwords) affect a device that's signed in. So nobody at a device you left
+signed in, or who only knows your address, can stop you from confirming it's you: on your devices that
+share the pause, Google, GitHub or single sign-on still does it, or a two-step code. Then sign that
+device out under **Where you're signed in**. If it was signed in with Google, GitHub or single sign-on,
+sign it out there too, or it can sign in to Sarati again.
+
+Reloading, signing out the others, or signing in again gives no fresh tries: signing in with the
+password takes the password itself.
 
 The account is emailed the first time in a day that this happens, at an address it holds confirmed,
 or through an invite while no other account holds it confirmed, with a link to **Where you're signed
-in**. If that email can't be sent, the next pause is emailed instead. Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email
-and your address is confirmed, Google, GitHub or single sign-on confirms it's you where one is
-connected, and otherwise whoever runs this Sarati can set a new one with `sarati-set-password`.
+in**. If that email certainly wasn't sent, the next pause is emailed instead.
+
+Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email and your
+address is confirmed, Google, GitHub or single sign-on confirms it's you where one is connected, and
+otherwise whoever runs this Sarati can set a new one with `sarati-set-password`.
 
 ### Setting a password from the server
 

@@ -1037,7 +1037,8 @@ another way or on another device, or see
 [the ways on from there](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). The
 account is emailed which device it was and when, once a day at most — the log says
 `Emailed confirm_paused <user id>`. If it wasn't you, sign that device out under
-**Settings → Security → Where you're signed in**.
+**Settings → Security → Where you're signed in**, and out of Google, GitHub or single sign-on too if
+it was signed in that way, or it can sign in to Sarati again.
 
 ## Signing in: a two-step code "isn't right"
 
