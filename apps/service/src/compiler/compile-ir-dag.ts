@@ -174,6 +174,7 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
     byId,
     irIndex,
     lowering,
+    mainEdges.filter((e) => skipped(e.source_node_id)).map((e) => e.target_node_id),
   );
 }
 
@@ -318,6 +319,7 @@ function buildScopedDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
+  triggered: readonly string[] = [],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const scopeMain = mainEdges.filter((e) => present.has(e.source_node_id) && present.has(e.target_node_id));
@@ -456,7 +458,7 @@ function buildScopedDag(
   const structuralEdges = structuralMain.filter(
     (e) => structuralIds.has(e.source_node_id) && structuralIds.has(e.target_node_id),
   );
-  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering);
+  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering, triggered);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
 
   // ── Attach each loop's body sub-plan (recursively compiled; its roots ungated) ───
@@ -557,6 +559,7 @@ function flattenDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
+  triggered: readonly string[],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const guardsByTarget = new Map<string, Guard[]>();
@@ -591,8 +594,28 @@ function flattenDag(
       if (next === 0) ready.push(target);
     }
   }
-  const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
+  const stepOf = (nodeId: string, guards: Guard[]): DagNode => lowering.step(byId.get(nodeId)!, guards);
+  for (const nodeId of triggered) {
+    const guards = guardsByTarget.get(nodeId);
+    if (!guards) continue;
+    const always = firstStepGuards(nodeId, guardsByTarget, stepOf);
+    guards.push(...always.filter((a) => !guards.some((g) => g.source === a.source && g.port === a.port)));
+  }
+  const dagNodes = order.map((node) => stepOf(node.id, guardsByTarget.get(node.id) ?? []));
   return { id, nodes: dagNodes };
+}
+
+/** What stands for the trigger's wire to `nodeId`: all outputs of a first step before it, since one is always live and it waits for that step anyway. */
+function firstStepGuards(
+  nodeId: string,
+  guardsByTarget: ReadonlyMap<string, Guard[]>,
+  stepOf: (id: string, guards: Guard[]) => DagNode,
+): Guard[] {
+  let source = nodeId;
+  for (let own = guardsByTarget.get(source); own; own = guardsByTarget.get(source)) source = own[0]!.source;
+  const first = stepOf(source, []);
+  const others = first.kind === 'switch' ? first.cases.length : first.kind === 'if' ? 1 : 0;
+  return Array.from({ length: others + 1 }, (_, port) => ({ source, port }));
 }
 
 /** One IR node → one flat `DagNode`, reusing compile-ir.ts's per-node mapping. */

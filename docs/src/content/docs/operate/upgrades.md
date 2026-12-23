@@ -348,6 +348,24 @@ describes, and the installer warns when it starts such a version.
 step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
 If they shouldn't, put a step after the loop that says what they may read.
 
+#### A step wired from the trigger now always runs
+
+If such a step also had a wire from behind an **If** or a **Switch**, it ran only when that side was
+taken, although the canvas showed a wire straight from the trigger. Now it runs every time, in live
+workflows too, once what is before it is done. What it reads from a step that was skipped is empty. If it
+should run on that side only, remove its wire from the trigger and publish again.
+
+To list these steps in your live workflows, before you upgrade (on one container,
+`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH live AS (SELECT w.name, p.environment, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id) SELECT DISTINCT live.name AS workflow, environment, found.name AS step FROM live CROSS JOIN LATERAL (WITH RECURSIVE step AS (SELECT n->>'id' AS at, n->>'name' AS name, n->>'node_type' AS type, n->>'node_type' ~* '^orchestr:(webhook|schedule|chat)\$|trigger\$' OR coalesce(n->'metadata'->>'trigger', '') = 'true' AS starts FROM json_array_elements(doc->'nodes') n), wire AS (SELECT a.at AS a, a.type, a.starts, e->>'target_node_id' AS b, coalesce(e->>'port_type', 'main') = 'main' AND NOT (a.type = 'orchestr:loop' AND coalesce(e->>'source_port', '0') = '0') AS on_way FROM json_array_elements(doc->'edges') e JOIN step a ON a.at = e->>'source_node_id'), way AS (SELECT at, true AS always FROM step WHERE NOT starts AND at NOT IN (SELECT b FROM wire WHERE NOT starts) UNION SELECT b, always AND type NOT IN ('orchestr:if', 'orchestr:switch') FROM way JOIN wire ON a = at WHERE on_way) SELECT step.name FROM step JOIN way USING (at) WHERE at IN (SELECT b FROM wire WHERE starts AND on_way) GROUP BY at, step.name HAVING NOT bool_or(always)) found ORDER BY 1, 2, 3"
+```
+
+`(0 rows)` means there is none. A step that both sides of an If lead to is listed as well; it ran every
+time already.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

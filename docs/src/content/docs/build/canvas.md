@@ -22,6 +22,10 @@ To wire by hand, drag from one step's output port to another's input port.
 Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
 ```
 
+A step with several wires into it runs once. It waits until every step before it has run or been
+skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,
+even with a second wire from behind an **If** that went the other way.
+
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
 
@@ -62,7 +66,7 @@ Every step has two settings in its inspector.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
 the steps that should handle the failure. The error lane runs *instead of* the normal path, never
-both.
+both. Its steps run only after that failure, even with a wire from the trigger as well.
 
 ## Save
 
