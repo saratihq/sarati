@@ -1436,6 +1436,9 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
       materialized: { props: { interval_minutes: 10 } },
     });
     await cycle;
+    for (let i = 0; i < 400 && (await runStatus()) !== 'completed'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     expect(await runStatus()).toBe('completed');
   });
 

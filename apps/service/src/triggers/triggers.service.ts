@@ -624,7 +624,7 @@ export class TriggersService {
     return account === null || account === deliveryAccountId;
   }
 
-  /** One poll cycle over the enabled schedule/polling activations, firing the due ones; once `signal` aborts it admits nothing more and waits on no run. Never throws. */
+  /** One poll cycle over the enabled schedule/polling activations, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
   async runActivationPollCycle(signal?: AbortSignal): Promise<void> {
     try {
       const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
@@ -713,13 +713,13 @@ export class TriggersService {
     if (reaped > 0) this.logger.log(`composio orphan reaper: deleted ${reaped} orphaned trigger instance(s)`);
   }
 
-  /** Fire one due activation (schedule/polling). Compile/resolve failures land on its `last_error`. */
+  /** Fire one due activation (schedule/polling), answering how many runs it admitted. Compile/resolve failures land on its `last_error`. */
   private async pollActivation(
     loaded: RuntimeTriggerActivationEntity,
     signal: AbortSignal | undefined,
   ): Promise<number> {
     // A reconcile holding the lock is changing this activation; the next cycle polls what it leaves.
-    const polled = await ifActivationUnlocked(this.pool, loaded.id, async () => {
+    const admitted = await ifActivationUnlocked(this.pool, loaded.id, async () => {
       const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, {
         where: { id: loaded.id },
       });
@@ -732,23 +732,13 @@ export class TriggersService {
       this.logger.warn(`activation ${loaded.id}: not polled this cycle: ${errorMessage(err)}`);
       return null;
     });
-    if (!polled) return 0;
-    // Only awaiting a run happens outside the lock (a run can wait for days); every write to the activation's store stays inside it.
-    for (const run of polled) {
-      if (signal?.aborted) break;
-      await run.outcome(signal).catch((err: unknown) => {
-        if (!(err instanceof ShuttingDown)) {
-          this.logger.warn(`activation ${loaded.id}: fired run failed: ${String(err)}`);
-        }
-      });
-    }
-    return polled.length;
+    return admitted ?? 0;
   }
 
   private async pollLockedActivation(
     row: RuntimeTriggerActivationEntity,
     signal: AbortSignal | undefined,
-  ): Promise<AdmittedRun[] | null> {
+  ): Promise<number | null> {
     const em = this.dataSource.manager;
     try {
       const target = await this.resolveActivationTarget(row);
@@ -761,17 +751,14 @@ export class TriggersService {
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
       const store = new HeldWritesStore(activationStore);
       const events = await this.pollableEvents(row, store, target.wf);
-      const admitted: AdmittedRun[] = [];
       for (const event of events) {
         if (signal?.aborted) throw new ShuttingDown();
-        admitted.push(
-          await this.admitActivationRun(
-            row,
-            target,
-            plan,
-            nameBasedId(row.id, epoch, event.key),
-            event.payload,
-          ),
+        await this.admitActivationRun(
+          row,
+          target,
+          plan,
+          nameBasedId(row.id, epoch, event.key),
+          event.payload,
         );
       }
       // The last write, so the epoch moves only with the cursor: a key the trigger later yields again names a new run.
@@ -782,7 +769,7 @@ export class TriggersService {
         { id: row.id },
         { lastPolledAt: now(), lastError: null },
       );
-      return admitted;
+      return events.length;
     } catch (err) {
       // A stop leaves the activation as it was, its cursor unmoved, for the next boot to poll.
       if (err instanceof ShuttingDown) throw err;
@@ -795,14 +782,14 @@ export class TriggersService {
     }
   }
 
-  // A run an activation's trigger fired, of the version its environment points at.
+  // Admits a run an activation's trigger fired, of the version its environment points at; its outcome lands on the run.
   private admitActivationRun(
     row: RuntimeTriggerActivationEntity,
     { wf, env, versionId }: ActivationTarget,
     plan: DagPlan,
     runId: string,
     payload: unknown,
-  ): Promise<AdmittedRun> {
+  ): Promise<void> {
     return this.admitEvent(
       plan,
       {
@@ -825,12 +812,11 @@ export class TriggersService {
     plan: DagPlan,
     opts: RunDispatchOptions & { runId: string },
     settled: (err: unknown) => err is DomainError,
-  ): Promise<AdmittedRun> {
+  ): Promise<void> {
     try {
-      return await this.runs.admit(plan, opts);
+      await this.runs.admit(plan, opts);
     } catch (err) {
       if (!settled(err)) throw err;
-      return { runId: opts.runId, outcome: () => Promise.reject(err) };
     }
   }
 

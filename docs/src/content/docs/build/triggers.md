@@ -203,6 +203,9 @@ it found) only once each run it starts is recorded and started. A check that fai
 made again, and a run it had already started does not run twice. The items one check finds each start
 their own run, and those runs go on side by side.
 
+A schedule starts its next run on time, even while its last one is still going. If two at once would
+do harm, give it more time between runs.
+
 ## Changing a live app trigger
 
 An app trigger that is live in an environment is registered with the app — a webhook in GitHub or
@@ -257,7 +260,7 @@ When a check of a polled trigger or a schedule fails, the overview reads **Live,
 failing** and gives the error. No runs start until a check works. That check clears the error by
 itself and picks up from where the trigger stopped.
 
-When a check finds more than the workspace may [run at once](/operate/configuration/#run-limits), it
+When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is
 room, at one of the next checks.
 
