@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 
 import type { ApiScope } from '../../auth/scopes';
+import { DomainError } from '../../common/domain-error';
 import { ReviewProposalService } from '../../reviews/review-proposal.service';
+import { REVIEW_ALREADY_OPEN } from '../../reviews/reviews.service';
 import type { McpCallContext, McpTool } from '../mcp-tool';
 
 const Input = z.object({
@@ -64,6 +66,15 @@ const Output = z.object({
     ),
 });
 
+/** An agent may read only the message, so there it carries the code and the review's id too. */
+function withReviewNamed(e: DomainError): DomainError {
+  return new DomainError(
+    `${e.message} (${REVIEW_ALREADY_OPEN}: review ${String(e.details?.review_id)})`,
+    e.status,
+    e.details,
+  );
+}
+
 @Injectable()
 export class OpenReviewTool implements McpTool {
   readonly name = 'orchestr_open_review';
@@ -83,14 +94,18 @@ export class OpenReviewTool implements McpTool {
 
   constructor(private readonly proposals: ReviewProposalService) {}
 
-  run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
+  async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const args = Input.parse(input);
-    return this.proposals.open(ctx.principal, {
-      workflowId: args.workflow_id,
-      sourceBranch: args.source_branch,
-      targetBranch: args.target_branch,
-      title: args.title,
-      description: args.description ?? null,
-    });
+    try {
+      return await this.proposals.open(ctx.principal, {
+        workflowId: args.workflow_id,
+        sourceBranch: args.source_branch,
+        targetBranch: args.target_branch,
+        title: args.title,
+        description: args.description ?? null,
+      });
+    } catch (e) {
+      throw e instanceof DomainError && e.details?.code === REVIEW_ALREADY_OPEN ? withReviewNamed(e) : e;
+    }
   }
 }

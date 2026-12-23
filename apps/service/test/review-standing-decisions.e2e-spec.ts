@@ -480,7 +480,7 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
       expect((await r.openAnother().expect(409)).body).toMatchObject({
         code: 'review_already_open',
         review_id: r.reviewId,
-        detail: `${wayOn}, or close it to start over. (review_already_open: review ${r.reviewId})`,
+        detail: `${wayOn}, or close it to start over.`,
       });
       expect(await r.listed()).toHaveLength(1);
     },

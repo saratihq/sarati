@@ -171,6 +171,15 @@ function testIsCurrent(result: ReviewTestSummary | null, detail: ReviewDetail | 
   );
 }
 
+/** A merge refused for conflicts, which the source takes and resolves first; it takes the place of the button that asked. */
+interface UpdateOffer {
+  source: string;
+  target: string;
+  /** Null for a merge asked for on the branch itself. */
+  reviewId: string | null;
+  refusal: string;
+}
+
 interface ReviewFeedCardProps {
   workflowId: string;
   review: ReviewSummary;
@@ -186,12 +195,34 @@ interface ReviewFeedCardProps {
     shownVersionId: string | null,
   ) => void;
   onMergeRequest: (review: ReviewSummary) => void;
+  updateOffer: UpdateOffer | null;
+  onUpdate: (offer: UpdateOffer) => void;
   onCloseReview: (review: ReviewSummary) => void;
   /** Bumped after any pre-merge test in the feed: a test on one review can change whether another may merge. */
   testEpoch: number;
   onTested: () => void;
   /** Bumped by the page after any change — a protection toggle or a merge can change the gate's answer too. */
   refreshKey: number;
+}
+
+function UpdateButton({
+  size,
+  offer,
+  busy,
+  onUpdate,
+}: {
+  size: "xs" | "sm";
+  offer: UpdateOffer;
+  busy: boolean;
+  onUpdate: (offer: UpdateOffer) => void;
+}) {
+  return (
+    <Button size={size} variant="secondary" className="max-w-full" disabled={busy} onClick={() => onUpdate(offer)}>
+      <span className="truncate">
+        Update {offer.source} from {offer.target}
+      </span>
+    </Button>
+  );
 }
 
 function ReviewFeedCard({
@@ -202,6 +233,8 @@ function ReviewFeedCard({
   environments,
   onApproval,
   onMergeRequest,
+  updateOffer,
+  onUpdate,
   onCloseReview,
   testEpoch,
   onTested,
@@ -280,6 +313,7 @@ function ReviewFeedCard({
   const nothingToReview = actionable && detail?.up_to_date === true;
   // A protected merge needs an approval of the source's current version; an older one is stale.
   const approvalStale = status === "approved" && detail?.target_protected === true && detail.approval_current === false;
+  const canMerge = !nothingToReview && status === "approved" && !approvalStale;
   const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
   // Comments/approvals are rejected server-side once a review is merged/closed.
   const canCollaborate = actionable;
@@ -516,7 +550,7 @@ function ReviewFeedCard({
                   blocking={detail.merge_blocked_by_test}
                 />
               )}
-              <div className="flex gap-2">
+              <div className="flex gap-2 flex-wrap">
                 {!nothingToReview && (
                   <>
                     <Button
@@ -535,10 +569,13 @@ function ReviewFeedCard({
                     >
                       Request changes
                     </Button>
-                    {status === "approved" && !approvalStale && (
+                    {canMerge && !updateOffer && (
                       <Button variant="secondary" size="sm" onClick={() => onMergeRequest(review)} disabled={busy}>
                         Merge
                       </Button>
+                    )}
+                    {canMerge && updateOffer && (
+                      <UpdateButton size="sm" offer={updateOffer} busy={busy} onUpdate={onUpdate} />
                     )}
                   </>
                 )}
@@ -546,6 +583,11 @@ function ReviewFeedCard({
                   Close
                 </Button>
               </div>
+              {canMerge && updateOffer && (
+                <p className="text-[11px]" style={{ color: "var(--orchestr-danger)" }}>
+                  {updateOffer.refusal}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -588,8 +630,7 @@ export default function ActivityFeed({
   // Per-environment live pointers: env badges and the promote picker both read from here.
   const [envPointers, setEnvPointers] = useState<EnvPointer[]>([]);
   const [error, setError] = useState<string | null>(null);
-  // Set when a merge into a protected branch was refused for conflicts: the branch takes the target's changes first.
-  const [updateOffer, setUpdateOffer] = useState<{ source: string; target: string } | null>(null);
+  const [updateOffer, setUpdateOffer] = useState<UpdateOffer | null>(null);
   const mergeRefusal = useRef<number | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   // When this branch was forked (branch row created_at) — null on main/unknown.
@@ -841,6 +882,7 @@ export default function ActivityFeed({
     setError(null);
     try {
       const recorded = await api.approveReview(workflowId, review.id, decision, comment, shownVersionId);
+      setUpdateOffer(null);
       if (decision === "rejected") toast.success("Changes requested");
       else if (recorded.review_status === "approved") toast.success("Review approved");
       else toast.info("Your approval is recorded", "The review still has changes requested.");
@@ -857,6 +899,7 @@ export default function ActivityFeed({
   const handleMerge = async (review: ReviewSummary) => {
     setBusy(true);
     setError(null);
+    setUpdateOffer(null);
     try {
       const result = await api.mergeReview(workflowId, review.id);
       if (result.status === "merged") {
@@ -872,7 +915,7 @@ export default function ActivityFeed({
       // Toast as well as banner: the top banner can be scrolled off when merging from deep in the feed.
       const msg = e instanceof Error ? e.message : "Failed to merge review";
       setError(msg);
-      offerUpdateOn(e, review.source_branch, review.target_branch);
+      offerUpdateOn(e, { source: review.source_branch, target: review.target_branch, reviewId: review.id, refusal: msg });
       mergeRefusal.current = toast.error("Couldn't merge", msg);
     } finally {
       setBusy(false);
@@ -883,6 +926,7 @@ export default function ActivityFeed({
   const handleMergeBranch = async () => {
     setBusy(true);
     setError(null);
+    setUpdateOffer(null);
     try {
       const result = await api.mergeBranch(workflowId, branch, "main");
       if (result.status === "merged") {
@@ -895,21 +939,22 @@ export default function ActivityFeed({
         );
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to merge branch");
-      offerUpdateOn(e, branch, "main");
+      const msg = e instanceof Error ? e.message : "Failed to merge branch";
+      setError(msg);
+      offerUpdateOn(e, { source: branch, target: "main", reviewId: null, refusal: msg });
     } finally {
       setBusy(false);
     }
   };
 
-  const offerUpdateOn = (e: unknown, source: string, target: string) => {
+  const offerUpdateOn = (e: unknown, offer: UpdateOffer) => {
     // A protected source takes no update itself; the refusal says to branch off it instead.
     const refusal = api.asProtectedMergeConflicts(e);
-    setUpdateOffer(refusal && !refusal.source_protected ? { source, target } : null);
+    setUpdateOffer(refusal && !refusal.source_protected ? offer : null);
   };
 
   // The branch takes the target's changes and resolves the conflicts here, where a review and a test see them.
-  const handleUpdateFrom = async ({ source, target }: { source: string; target: string }) => {
+  const handleUpdateFrom = async ({ source, target }: UpdateOffer) => {
     // The refusal this update answers is obsolete, and it would sit over the resolver's footer.
     if (mergeRefusal.current !== null) toast.dismiss(mergeRefusal.current);
     mergeRefusal.current = null;
@@ -1344,10 +1389,8 @@ export default function ActivityFeed({
           style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
         >
           <span>{error}</span>
-          {updateOffer && (
-            <Button size="xs" variant="secondary" disabled={busy} onClick={() => void handleUpdateFrom(updateOffer)}>
-              Update {updateOffer.source} from {updateOffer.target}
-            </Button>
+          {updateOffer?.reviewId === null && (
+            <UpdateButton size="xs" offer={updateOffer} busy={busy} onUpdate={(offer) => void handleUpdateFrom(offer)} />
           )}
         </div>
       )}
@@ -1488,6 +1531,8 @@ export default function ActivityFeed({
                 environments={sortedEnvs}
                 onApproval={handleApproval}
                 onMergeRequest={handleMergeRequest}
+                updateOffer={updateOffer?.reviewId === item.review.id ? updateOffer : null}
+                onUpdate={(offer) => void handleUpdateFrom(offer)}
                 onCloseReview={handleCloseRequest}
                 testEpoch={testEpoch}
                 onTested={bumpTestEpoch}
