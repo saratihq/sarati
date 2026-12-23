@@ -9,6 +9,8 @@ import type {
   DagSwitchNode,
   DagWhileNode,
 } from '../runtime/dag-plan';
+import { drawn } from '../runtime/failure-output.drawings.testkit';
+import { documentOf, settingFor } from '../runtime/failure-output.engine.testkit';
 import { MAX_PLAN_BYTES, PlanRoom, planRefusal } from '../runtime/plan-size';
 import { compileForCall } from './compile-for-run';
 import { compileWorkflowIrDag, withoutErrorOutputs } from './compile-ir-dag';
@@ -835,6 +837,26 @@ describe('an error output compiled as a path', () => {
       tell: ['a#error:0'],
       send: ['a:0', 'tell:0'],
     });
+  });
+
+  it('makes no plan where an agent is behind a tool its flow or its loop begins with, which today runs without its tools', () => {
+    const drawings: Array<[shape: string, tool: string | null]> = [
+      ['S>G:G; G~S; G~t', 'S'],
+      ['S>K; K>G:G; G~S; G~t; G!h', 'S'],
+      ['T>A; A>L:L; L*S; S>G:G; G~t; G~S', 'S'],
+      ['S>L:L; L*G:G; G~t; L>1>H:G; H~S', 'S'],
+      ['T>A; A>G:G; G~t; G!h', null],
+      ['T>A; A>L:L; L*G:G; G~t; A!H:G; H~u', null],
+      ['T>A; A>L:L; L*B; B>M:L; M*G:G; G~t', null],
+    ];
+    for (const [shape, tool] of drawings) {
+      const drawing = drawn(shape);
+      const document = documentOf(drawing, settingFor(0, drawing, 'nothing'));
+      expect(() => compileWorkflowIrDag(document)).not.toThrow();
+      const asPaths = expect(() => compileWorkflowIrDag(document, undefined, undefined, 'paths'));
+      if (tool === null) asPaths.not.toThrow();
+      else asPaths.toThrow(`Agent tool "${tool}" must be a dedicated node`);
+    }
   });
 
   it('is not followed over the edge of a loop, from inside or from outside', () => {

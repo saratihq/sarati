@@ -582,14 +582,22 @@ function buildScopedDag(
   //    a tool target must be dedicated, like a loop body / error lane. ──────────────
   const toolTargetsByAgent = new Map<string, string[]>();
   const allToolLaneIds = new Set<string>();
+  const refuseTool = (id: string): never => {
+    throw new Error(
+      `Agent tool "${byId.get(id)?.name ?? id}" must be a dedicated node, not one already in the main flow or another branch`,
+    );
+  };
   for (const e of scopeTool) {
-    if (!mainReachable.has(e.source_node_id)) continue; // nested agent — peeled in its own scope
-    const target = e.target_node_id;
-    if (mainReachable.has(target) || allBodyLaneIds.has(target) || errorLaneIds.has(target)) {
-      throw new Error(
-        `Agent tool "${byId.get(target)?.name ?? target}" must be a dedicated node, not one already in the main flow or another branch`,
-      );
+    const [agent, target] = [e.source_node_id, e.target_node_id];
+    if (!mainReachable.has(agent)) {
+      // Nested, and peeled in its own scope; or behind a tool the flow begins with, where as lanes it runs without its tools.
+      if (asPaths && !allBodyLaneIds.has(agent)) {
+        refuseTool([...toolTargets].find((id) => reachable([id], fullSucc).has(agent)) ?? target);
+      }
+      continue;
     }
+    if (mainReachable.has(target) || allBodyLaneIds.has(target) || errorLaneIds.has(target))
+      refuseTool(target);
     addTarget(toolTargetsByAgent, e);
     allToolLaneIds.add(target);
   }

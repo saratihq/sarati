@@ -150,9 +150,9 @@ describe('the note of an error output on publishing', () => {
     expect(notes('T>A; A>C; A!B; B>C; C!H')).toEqual([
       'A: In a coming version "Alert" no longer runs when "Get price" fails. To keep it, lead a wire from the error output of "Get price" to "Alert". 1 more thing changes after "Get price".',
     ]);
-    expect(notes('T>A; A>G:G; G~A; A>L:L; L*M:G; M~H; A!H')).toEqual([
+    expect(notes('T>B; B>A; C!L:L; L*G:G; G~A; G~H; A!H')[0]).toBe(
       'A: In a coming version "Alert" no longer runs when "Get price" fails, and the run ends as failed. To keep it, give the agent its own copy of "Get price" and "Alert".',
-    ]);
+    );
   });
 });
 
@@ -230,9 +230,9 @@ describe('the advice of a note', () => {
     ],
     [
       'the step is a tool as well',
-      'T>A; A>L:L; L*G:G; G~A; A!H',
+      'T>B; B>A; C!L:L; L*G:G; G~A; A!H',
       'give the agent its own copy of "Get price"',
-      'T>A; A>L:L; L*G:G; G~a; A!H',
+      'T>B; B>A; C!L:L; L*G:G; G~a; A!H',
     ],
   ])('keeps a handler that would be lost where %s', (_where, shape, advice, done) => {
     expect(notes(shape).filter((note) => note.includes('no longer runs'))).toEqual([
@@ -279,9 +279,10 @@ describe('the report over live versions', () => {
         ['T>A; T>P:E; P>B; A!H; B!H'],
         ['T>A; A>L:L; L*C; A!C'],
         ['T>A; A>L:L; L*G:G; G~C; A!C'],
-        ['T>A; A>G:G; G~A; A>L:L; L*M:G; M~H; A!H'],
+        ['T>B; B>A; C!L:L; L*G:G; G~A; G~H; A!H'],
         ['C>H; L:L*H; A>C; A!L'],
         ['T>A; A>A; A!H'],
+        ['T>A; A>G:G; G~A; G~D; G!H'],
       ),
     ).toEqual([
       'In a coming version, a run goes on after the error output of a step has handled its failure. Today the run stops there.',
@@ -295,6 +296,7 @@ describe('the report over live versions', () => {
       '  Workflow 3: after "Get stock" fails, "Update sheet" ("Update sheet")',
       '  Workflow 6: after "Get price" fails, "Approve" and "Get stock" ("Approve")',
       '  Workflow 6: after "Get stock" fails, "Get price" ("Get price")',
+      '  Workflow 9: after "Update sheet" fails, "Get stock" and "Get price" ("Get stock")',
       '',
       'These wires are ignored today and are followed then, on to the steps after them. Remove one you do not want:',
       '  Workflow 4: "Alert" to "Log"',
@@ -314,6 +316,7 @@ describe('the report over live versions', () => {
       '',
       'These go on running as they do today, because of how they are drawn:',
       '  Workflow 10: Loop body must lead to dedicated steps, not one already in the main flow ("Alert")',
+      '  Workflow 12: Agent tool "Get price" must be a dedicated node, not one already in the main flow or another branch',
       '',
       'These could not be judged:',
       '  Workflow 11: no run of it can start today, as it does not compile',
