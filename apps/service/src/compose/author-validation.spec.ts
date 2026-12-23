@@ -793,6 +793,23 @@ describe('a chat with two last steps', () => {
     ]);
     expect(started('orchestr:webhook')).toEqual([]);
   });
+
+  it('is fine where one of the two is a loop whose steps return nothing, one of them started in every round too', () => {
+    const nodes = [
+      node({ id: 'start', name: 'Start', node_type: 'orchestr:chat', parameters: {} }),
+      node({ id: 'loop', node_type: 'orchestr:loop', parameters: { items: '["a"]' } }),
+      node({ id: 'if', node_type: 'orchestr:if', parameters: { left: '{{item}}', op: 'eq', right: 'a' } }),
+      node({
+        id: 'wait',
+        node_type: 'orchestr:wait_for_duration',
+        parameters: { amount: 0.1, unit: 'minutes' },
+      }),
+      node({ id: 'reply' }),
+    ];
+    const edges = wires('start>loop start>reply loop>if if>wait loop>wait');
+    const { warnings } = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(warnings.map((w) => w.code)).toEqual(['chat_ends_in_loop']);
+  });
 });
 
 /** Each wire as `from>to`, its output and kind after it where they aren't the first and `main`. */

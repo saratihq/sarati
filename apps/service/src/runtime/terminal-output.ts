@@ -74,7 +74,7 @@ export function lastStepsRunTogether({ nodes }: DagPlan): [string, string] | nul
 /** Whether a step ever returns something: an If, a Switch and a Wait don't, nor does a loop of nothing else. */
 function canAnswer(node: DagNode): boolean {
   if (node.kind === 'forEach' || node.kind === 'while') return node.body.nodes.some(canAnswer);
-  return !isRouter(node) && node.kind !== 'delay';
+  return node.kind !== 'if' && node.kind !== 'switch' && node.kind !== 'delay';
 }
 
 /** Whether a step only chooses which way a run goes on. */
