@@ -190,11 +190,16 @@ jobs:
           done
           curl -fsS http://localhost:8095/api/ready >/dev/null \
             || { echo "::error::the one-container install to stop does not come up"; docker logs one-stop 2>&1 | tail -60; exit 1; }
+          # A chat's live steps go only to a signed-in person who may read its workflow.
+          token=$(curl -fsS -X POST http://localhost:8095/api/auth/local/register -H 'content-type: application/json' \
+            -d '{"email":"owner@check.test","password":"a-long-enough-passphrase","name":"Owner"}' | jq -r .token)
+          workflow=$(curl -fsS -X POST http://localhost:8095/api/deploy -H "Authorization: Bearer $token" -H 'content-type: application/json' \
+            -d '{"workflow_json":{"name":"Held","nodes":[{"id":"chat","name":"Chat","node_type":"orchestr:chat","parameters":{}}],"edges":[]}}' | jq -r .workflow_id)
           # A live chat event stream, read raw: one that ends cleanly has its closing chunk, one cut by a kill does not.
-          python3 - >held-status 2>held.log <<'PY' &
-          import socket, sys, time
+          TOKEN=$token WORKFLOW=$workflow python3 - >held-status 2>held.log <<'PY' &
+          import os, socket, sys, time
           s = socket.create_connection(("127.0.0.1", 8095), timeout=10)
-          s.sendall(b"GET /api/chat/00000000-0000-4000-8000-000000000000/production/events?session_id=held HTTP/1.1\r\nHost: localhost:8095\r\nAccept: text/event-stream\r\n\r\n")
+          s.sendall("GET /api/chat/{WORKFLOW}/production/events?session_id=held HTTP/1.1\r\nHost: localhost:8095\r\nAuthorization: Bearer {TOKEN}\r\nAccept: text/event-stream\r\n\r\n".format(**os.environ).encode())
           s.settimeout(60)
           data = body = b""
           try:
