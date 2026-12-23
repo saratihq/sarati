@@ -382,6 +382,13 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.41
 
+#### Unused one-click triggers at Composio are removed
+
+Sarati now removes, within about half an hour, every one-click trigger at Composio that sits on an account
+connected in Sarati and that no live workflow here uses. Before you upgrade, give a second install made from
+the same database a Composio key of its own, and move triggers you made at Composio yourself to an account
+connected there.
+
 #### History says which key or agent acted for a person
 
 A version, a review, a comment and a run made by an API key or a connected agent now name it after its person,

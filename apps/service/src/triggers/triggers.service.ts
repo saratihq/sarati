@@ -669,7 +669,7 @@ export class TriggersService implements OnModuleInit {
 
   /**
    * Delete every live Composio trigger instance on an account this install connected that no live activation
-   * references — one Composio project can also serve another install, or the person's own code.
+   * references; another install's, or a person's own code's, is spared only on an account this install didn't connect.
    * TWO-STRIKE grace is required: only reap an instance seen orphaned on the previous pass
    * too, so an in-flight subscribe (instance created, row not yet committed) is never killed.
    */
