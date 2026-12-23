@@ -42,6 +42,10 @@ const TEXTS: Array<[string, string, string]> = [
   ['another control character', String.raw`{"name":"\u0001"}`, String.raw`{"name":"\u0001"}`],
 ];
 
+/** What a trigger keeps, half an emoji in it: a webhook's registration in its settings, a poll in the id of an event it has seen. */
+const REGISTERED = String.raw`{"webhookUrl":"https://e2e.example/hook","registration":{"subscriptionId":"1"},"props":{"q":"\ud83d"}}`;
+const SEEN = String.raw`["id:cut \ud83d","id:\u0000"]`;
+
 /** A server set up without a locale makes its databases in SQL_ASCII, which knows no character by its number. */
 const ENCODINGS = [
   ['UTF8', '', ''],
@@ -80,7 +84,8 @@ describe.each(ENCODINGS)(
       (
         await db.query(
           `SELECT id::text, xmin::text FROM domain_events UNION ALL SELECT id::text, xmin::text FROM workflow_reviews
-         UNION ALL SELECT id::text, xmin::text FROM review_test_results ORDER BY 1`,
+         UNION ALL SELECT id::text, xmin::text FROM review_test_results
+         UNION ALL SELECT activation_id::text || key, xmin::text FROM runtime_activation_store ORDER BY 1`,
         )
       ).rows;
 
@@ -128,6 +133,21 @@ describe.each(ENCODINGS)(
           JSON.stringify(tested),
         ],
       );
+      const [org, env, hook, poll] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+      await db.query(
+        `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, 'o', false, now(), now())`,
+        [org],
+      );
+      await db.query(`INSERT INTO environments (id, org_id, name) VALUES ($1, $2, 'staging')`, [env, org]);
+      await db.query(
+        `INSERT INTO runtime_trigger_activations (id, workflow_id, environment_id, trigger_node_id, kind, trigger_type, materialized)
+         VALUES ($1, $3, $4, 'hook', 'registered_webhook', 'github.new_push', '{}'), ($2, $3, $4, 'poll', 'polling', 'http.new_item', '{}')`,
+        [hook, poll, workflow, env],
+      );
+      await db.query(
+        `INSERT INTO runtime_activation_store (activation_id, key, value) VALUES ($1, 'webhook.registration', $3), ($2, 'poll.seen', $4)`,
+        [hook, poll, REGISTERED, SEEN],
+      );
     }, 60_000);
 
     afterAll(() => db.end());
@@ -168,6 +188,27 @@ describe.each(ENCODINGS)(
       ]);
       expect(rows).toEqual([{ text: '{"name":"cut �"}' }]);
     }, 60_000);
+
+    it('goes through, leaves the id of an event a poll has seen as its app sent it, and repairs a webhook registration, both times', async () => {
+      for (const time of ['first', 'second']) {
+        await upgrade();
+        const { rows } = await db.query(
+          `SELECT s.key, s.value::text AS value, a.webhook_url FROM runtime_activation_store s
+             JOIN runtime_trigger_activations a ON a.id = s.activation_id ORDER BY s.key`,
+        );
+        expect([time, rows]).toEqual([
+          time,
+          [
+            { key: 'poll.seen', value: SEEN, webhook_url: null },
+            {
+              key: 'webhook.registration',
+              value: REGISTERED.replace(String.raw`\ud83d`, '�'),
+              webhook_url: 'https://e2e.example/hook',
+            },
+          ],
+        ]);
+      }
+    }, 60_000);
   },
 );
 
@@ -179,6 +220,14 @@ describe('what 077 repairs', () => {
     );
     const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(migration)!;
     expect(CANARY).toContain(`'${first}${second}'`);
+  });
+
+  it('032 looks for the same in a registration', () => {
+    const text = (file: string): string => readFileSync(join(THIS_SERVICE, 'db', 'migrations', file), 'utf8');
+    const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(
+      text('077_event_text_whole.sql'),
+    )!;
+    expect(text('032_activation_webhook_url.sql').split(`'${first}${second}'`)).toHaveLength(3);
   });
 
   it('027 and 077 look for the same', () => {
