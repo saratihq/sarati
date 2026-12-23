@@ -6,7 +6,7 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 /** A production boot with no DBOS_APP_VERSION, in a process of its own. */
 describe('DBOS_APP_VERSION in production (e2e)', () => {
   it('stops a boot without it, saying to set it once and never change it', async () => {
-    const started = await startService({
+    const started = startService({
       service: THIS_SERVICE,
       databaseUrl: await createE2eDatabase(ADMIN_URL),
       env: {

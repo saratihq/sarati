@@ -15,7 +15,7 @@ import { CLIENT_DOCUMENT_FETCH } from '../src/mcp-auth/oauth-clients.service';
 import { insertAccount, type Account } from './support/accounts';
 import { loopbackCertificate } from './support/loopback-tls';
 import { startSignIn, TestAgent, toolsOf } from './support/mcp-agent';
-import { freePort } from './support/service-process';
+import { holdPort } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const SECRET_KEY = 'agent-sign-in-cimd-e2e-secret-key-for-hs256-sessions';
@@ -43,7 +43,8 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
   let base: string;
   let db: Client;
   let ada: Account;
-  let callback: string;
+  // Named by the agents and never called.
+  const callback = 'http://127.0.0.1:33418/callback';
   const fetched: string[] = [];
   const documents = new Map<string, Document>();
   const urlOf = (path: string): string => `${origin}${path}`;
@@ -138,7 +139,6 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     });
     await new Promise<void>((resolve) => host.listen(0, '127.0.0.1', resolve));
     origin = `https://127.0.0.1:${(host.address() as AddressInfo).port}`;
-    callback = `http://127.0.0.1:${await freePort()}/callback`;
     documents.set('/agent.json', { headers: { 'cache-control': 'max-age=600' }, body: named });
     documents.set('/uncached.json', { headers: { 'cache-control': 'no-store' }, body: named });
     documents.set('/mismatch.json', {
@@ -159,8 +159,8 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
     ada = await insertAccount(db, 'cimd', SECRET_KEY);
-    const port = await freePort();
-    base = `http://127.0.0.1:${port}`;
+    const held = await holdPort();
+    base = `http://127.0.0.1:${held.port}`;
     Object.assign(process.env, {
       DATABASE_URL: databaseUrl,
       PGBOSS_ENABLED: 'false',
@@ -182,7 +182,7 @@ describe('agent sign-in with a client metadata document (e2e, a loopback https h
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
-    await app.listen(port, '127.0.0.1');
+    await held.handTo(app.getHttpServer());
   }, 60_000);
 
   afterAll(async () => {
