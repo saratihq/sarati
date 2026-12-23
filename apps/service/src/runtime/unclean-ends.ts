@@ -64,7 +64,7 @@ const STRIKE = `
         SELECT run_id, id, step_key, kind, NULL AS called_by FROM open
          WHERE begun_in = $1::bigint AND kind IN ('action', 'code', 'agent', 'callWorkflow') AND next_try_at IS NULL
         UNION ALL
-        SELECT parent_run_id, NULL, NULL, NULL, parent_step_key FROM open WHERE parent_run_id IS NOT NULL
+        SELECT DISTINCT parent_run_id, NULL::uuid, NULL, NULL, parent_step_key FROM open WHERE parent_run_id IS NOT NULL
       ) steps_and_calls
   ), at_work AS (
     SELECT id, EXISTS (
