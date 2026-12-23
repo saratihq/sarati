@@ -1,5 +1,6 @@
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { compileWorkflowIrDag } from './compile-ir-dag';
+import { seeded } from '../runtime/random-dag-plan.testkit';
 import { assertReadsNoVariable, varsLeftAsText, varsUsedBy } from './vars-used';
 
 const step = (
@@ -185,6 +186,46 @@ describe('which variables a workflow reads', () => {
       ['to'],
       [],
     ],
+    [
+      'a workflow called as a step, and as a tool of an agent on an error output',
+      [
+        step({ text: 'hi' }, undefined, 'app'),
+        agent,
+        step({ workflow_id: 'other', input: { to: v('to') } }, 'orchestr:call_workflow'),
+      ],
+      [wire('app', 'post'), wire('app', 'ai', 'error'), wire('ai', 'post', 'tool')],
+      ['task', 'to'],
+      ['ai'],
+    ],
+    [
+      'a workflow called as a step, and bound to the agent it leads to',
+      [
+        step({ text: 'hi' }, undefined, 'app'),
+        step({ workflow_id: 'other', input: { to: v('to') } }, 'orchestr:call_workflow'),
+        agent,
+      ],
+      [wire('ai', 'post', 'tool'), wire('post', 'ai')],
+      ['to', 'task'],
+      ['ai'],
+    ],
+    [
+      'an agent as a step, also bound to another on its error output, whose tool it can not be',
+      [step({ text: 'hi' }, undefined, 'app'), agent, step({ input: v('sorry') }, 'orchestr:agent', 'sorry')],
+      [wire('app', 'ai'), wire('ai', 'sorry', 'error'), wire('sorry', 'ai', 'tool')],
+      ['task', 'sorry'],
+      ['ai'],
+    ],
+    [
+      'an If bound as a tool, which it can not be, to an agent that another of its tools leads to',
+      [
+        agent,
+        step(when('seen'), 'orchestr:if', 'check'),
+        step({ workflow_id: 'other', input: { to: v('to') } }, 'orchestr:call_workflow', 'calls'),
+      ],
+      [wire('ai', 'check', 'tool'), wire('ai', 'calls', 'tool'), wire('calls', 'ai')],
+      ['task', 'seen_left', 'seen_right', 'to'],
+      ['ai'],
+    ],
     ['nothing of a Wait', [step({ topic: v('topic') }, 'orchestr:wait_for_event')], [], [], ['post']],
     ['nothing of a trigger', [step({ path: v('path') }, 'orchestr:webhook')], [], [], ['post']],
     [
@@ -216,6 +257,49 @@ describe('which variables a workflow reads', () => {
       { name: 'a', node_id: 'post', node_name: 'Post to Slack' },
       { name: 'c', node_id: 'sorry', node_name: 'sorry' },
     ]);
+  });
+
+  it('is what the compiled plan reads, in thousands of random drawings that compile', () => {
+    const random = seeded(74);
+    const roll = (sides: number): number => Math.floor(random() * sides);
+    const KINDS: Record<string, (value: string) => Record<string, unknown>> = {
+      'text.concat': (value) => ({ texts: [value] }),
+      'orchestr:agent': (value) => ({ system_prompt: 'x', input: value }),
+      'orchestr:call_workflow': (value) => ({ workflow_id: 'other', input: { to: value } }),
+      'orchestr:if': (value) => ({ left: value, op: 'eq', right: 'x' }),
+      'orchestr:loop': (value) => ({ items: value }),
+    };
+    const kinds = Object.keys(KINDS);
+    const seen = { compiled: 0, asBoth: 0 };
+    while (seen.compiled < 4000) {
+      const steps = Array.from({ length: 3 + roll(5) }, (_, i) => {
+        const kind = kinds[roll(kinds.length)]!;
+        return step(KINDS[kind]!(v(`v${i}`)), kind, `n${i}`);
+      });
+      const nodes = [step({}, 'orchestr:webhook', 'start'), ...steps];
+      const edges = Array.from({ length: steps.length + roll(3) }, () => {
+        const from = nodes[roll(nodes.length)]!;
+        const bindsTools = from.node_type === 'orchestr:agent' && roll(2) === 0;
+        const twoOutputs = ['orchestr:if', 'orchestr:loop'].includes(from.node_type);
+        const port = bindsTools ? 'tool' : ['main', 'main', 'error'][roll(3)]!;
+        return wire(from.id, steps[roll(steps.length)]!.id, port, twoOutputs ? roll(2) : 0);
+      });
+      let plan: string;
+      try {
+        plan = JSON.stringify(compile(nodes, edges));
+      } catch {
+        continue;
+      }
+      seen.compiled += 1;
+      const tools = new Set(edges.filter((e) => e.port_type === 'tool').map((e) => e.target_node_id));
+      if (edges.some((e) => e.port_type !== 'tool' && tools.has(e.target_node_id))) seen.asBoth += 1;
+      const read = [...new Set([...plan.matchAll(/\{\{vars\$\.(\w+)\}\}/g)].map(([, name]) => name!))];
+      const used = varsUsedBy(doc(nodes, edges)).map(({ name }) => name);
+      if (used.sort().join() !== read.sort().join()) {
+        throw new Error(`reads ${read.join()}, named ${used.join()}: ${JSON.stringify({ nodes, edges })}`);
+      }
+    }
+    expect(seen.asBoth).toBeGreaterThan(100);
   });
 
   it('leaves out what names no variable', () => {

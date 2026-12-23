@@ -114,6 +114,13 @@ export function isSwitchNode(node: IRNode): boolean {
  *   pointing at it is a hard error; undefined skips the check.
  */
 export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: string): DagPlan {
+  return compileFilling(ir, enclosingWorkflowId);
+}
+
+/** What hands on a step's values: the compiler's own translator, or whoever wants to see them. */
+type FillerFor = (node: IRNode) => (value: unknown) => unknown;
+
+function compileFilling(ir: WorkflowIR, enclosingWorkflowId?: string, fillerFor?: FillerFor): DagPlan {
   for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
   const nameToId = new Map(ir.nodes.map((n) => [n.name, n.id]));
@@ -154,11 +161,9 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
       !skipped(e.target_node_id),
   );
   const toolEdges = ir.edges.filter((e) => bindsTool(e, byId));
-  const lowering = lowerOnce(
-    ({ id, name }) =>
-      makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name })),
-    enclosingWorkflowId,
-  );
+  const translatorFor: FillerFor = ({ id, name }) =>
+    makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name }));
+  const lowering = lowerOnce(fillerFor ?? translatorFor, enclosingWorkflowId);
 
   return buildScopedDag(
     ir.name || 'workflow',
@@ -180,32 +185,42 @@ function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
   return !!from && !!to && !isTriggerNode(from) && !isTriggerNode(to) && isAgentNode(from);
 }
 
-/** Each step of a document with the values a run fills references in, as the compiler hands them on; one that can't be compiled is left out. */
+/** Each step of a document with the values a run fills references in, as compiling it hands them on. Of a document that can't be compiled, each step on its own, but for those that can't be. */
 export function valuesFilledIn(ir: {
   nodes?: unknown;
   edges?: unknown;
 }): Array<{ node: IRNode; values: unknown[] }> {
-  const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
-  const nodes = records(ir.nodes) as IRNode[];
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
-  const tools = new Set(toolEdges.map((e) => e.target_node_id));
-  return nodes.flatMap((node) => {
-    const values: unknown[] = [];
-    const handedOn = (value: unknown): unknown => {
+  const filled = new Map<IRNode, unknown[]>();
+  const recorderFor: FillerFor = (node) => {
+    const values = filled.get(node) ?? [];
+    filled.set(node, values);
+    return (value) => {
       values.push(value);
       return value;
     };
+  };
+  const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+  const nodes = records(ir.nodes) as IRNode[];
+  try {
+    compileFilling(ir as WorkflowIR, undefined, recorderFor);
+    return nodes.map((node) => ({ node, values: filled.get(node) ?? [] }));
+  } catch {
+    filled.clear();
+  }
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
+  const tools = new Set(toolEdges.map((e) => e.target_node_id));
+  const lowering = lowerOnce(recorderFor, undefined);
+  return nodes.flatMap((node) => {
     // Nothing of these two is filled, and a Code step's text would be translated for nothing.
-    if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values }];
+    if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values: [] }];
     try {
-      const lowering = lowerOnce(() => handedOn, undefined);
       if (tools.has(node.id)) lowering.tool(node);
       else lowering.step(node, []);
     } catch {
       return [];
     }
-    return [{ node, values }];
+    return [{ node, values: filled.get(node) ?? [] }];
   });
 }
 
@@ -216,10 +231,7 @@ interface Lowering {
 }
 
 // Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
-function lowerOnce(
-  translatorFor: (node: IRNode) => (value: unknown) => unknown,
-  enclosingWorkflowId: string | undefined,
-): Lowering {
+function lowerOnce(translatorFor: FillerFor, enclosingWorkflowId: string | undefined): Lowering {
   const steps = new Map<IRNode, DagNode>();
   const tools = new Map<IRNode, DagAgentTool>();
   return {
