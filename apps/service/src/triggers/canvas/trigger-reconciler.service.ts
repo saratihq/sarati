@@ -32,7 +32,7 @@ import {
   WEBHOOK_SECRET_KEY,
   WebhookCredentialError,
 } from '../../providers/sdk-webhook.provider';
-import { activationError } from '../activation-error';
+import { activationError, storedReason } from '../activation-error';
 import { withActivationLock } from '../activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore } from '../activation-store';
 import {
@@ -1081,11 +1081,9 @@ function slotReason(
   if (read?.decision.kind !== 'refused') {
     throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
   }
-  if (held === null) return read.decision.message;
-  return heldTriggerMessage(
-    read.environment,
-    { name: read.name, app: read.slot.app },
-    whileHeld(held, desired),
+  if (held === null) return storedReason(read.decision.message);
+  return storedReason(
+    heldTriggerMessage(read.environment, { name: read.name, app: read.slot.app }, whileHeld(held, desired)),
   );
 }
 

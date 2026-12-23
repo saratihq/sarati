@@ -986,6 +986,22 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     },
   );
 
+  it('a held-back trigger with a very long step name keeps a reason of at most 1,000 characters, written once', async () => {
+    const { app: appSlug, nodeType, props } = TRIGGERS.polling;
+    const { org, production } = await workspace('reconcile long name');
+    const name = 'n'.repeat(5_000);
+    const { wf } = await deploy(org, { ...triggerDoc(nodeType, name, props), name: 'Long step name' });
+
+    const stored = await activation(wf, production);
+    expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug, name, '').slice(0, 1_000));
+    const updated = async (): Promise<unknown> =>
+      (await db.query(`SELECT updated_at FROM runtime_trigger_activations WHERE id = $1`, [stored.id]))
+        .rows[0];
+    const before = await updated();
+    await reconcile(wf);
+    expect(await updated()).toEqual(before);
+  });
+
   it.each(RAILS.flatMap((rail) => FAULTS.map((fault): [Rail, Fault] => [rail, fault])))(
     'a %s trigger whose slot is %s is not stood up, asking nothing of any app, says why on its activation, and stands up once a slot move serves it',
     async (rail, fault) => {
