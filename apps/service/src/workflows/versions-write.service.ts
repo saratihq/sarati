@@ -27,6 +27,7 @@ import { BranchService } from './branch.service';
 import { VersionsReadService } from './versions-read.service';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import { EnvPointersService, PROD_ENV } from './env-pointers.service';
+import { eventPayloadOf } from './example-workflow';
 import { lockWorkflowForPointerMove, lockWorkflowForWrite } from './workflow-row-lock';
 
 export interface CommitInput {
@@ -290,56 +291,66 @@ export class VersionsWriteService {
 
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, input.workflowId);
-      const wf = await em.findOne(WorkflowEntity, { where: { id: input.workflowId } });
-      if (!wf) throw new DomainError(`Workflow ${input.workflowId} not found`, 404);
-      const branch = await this.branches.lockBranchByName(em, wf.id, input.branchName);
-
-      // Rollback deliberately still lands here — it is the documented recovery path.
-      if (branch.isProtected) {
-        throw new DomainError(
-          `Branch '${branch.name}' is protected — commit to a branch and open a review to bring it in`,
-          409,
-          { code: 'branch_protected' },
-        );
-      }
-
-      // Demanded HERE because the same key is a bearer on this route AND on the tool wrapping it.
-      if (branch.headVersionId && input.principal?.kind === 'api_key' && !input.baseVersionId) {
-        throw new DomainError(BASE_VERSION_REQUIRED, 400, { code: 'base_version_id_required' });
-      }
-
-      // Optimistic concurrency: a base that is no longer the head means another commit landed
-      // mid-edit → 409, never a clobber. The branch row is FOR UPDATE-locked, so this read is authoritative.
-      if (input.baseVersionId != null && branch.headVersionId !== input.baseVersionId) {
-        throw await this.branchMoved(em, branch, input.baseVersionId, irData);
-      }
-
-      // A no-diff commit mints nothing (invariant #3) — the head IS the save.
-      if (branch.headVersionId) {
-        const head = await em.findOne(WorkflowVersionEntity, { where: { id: branch.headVersionId } });
-        if (head?.workflowIr && diffAgainstHead(head.workflowIr, irData).entries.length === 0) {
-          return { version: head, refWarnings: refWarningsOf(irData, facts), warnings: [], noChanges: true };
-        }
-      }
-
-      // The ONE author-time gate: a doc that only fails at RUN must fail at SAVE, and a
-      // hand-written document faces exactly what an ops-built one does. Write path only — reads of
-      // an existing phantom stay open so the user can fix it.
-      const report = assertAuthoredIrValid(irData, facts, wf.id);
-
-      const version = await this.insertVersion(em, {
-        wf,
-        branch,
-        workflowJson: irData,
-        workflowIr: irData,
-        commitMessage: input.commitMessage,
-        author: input.author,
-        actorId: input.actorId,
-        eventType: 'workflow.committed',
-      });
-      // Broken data refs and the gate's warnings surface at save, not at run time.
-      return { version, refWarnings: report.ref_warnings, warnings: report.warnings };
+      return this.commitIn(em, input, facts);
     });
+  }
+
+  /** Same commit, inside the CALLER's transaction, which holds the workflow row; `facts` are the author gate's, read before it opened. */
+  async commitIn(
+    em: EntityManager,
+    input: CommitInput & { workflowId: string },
+    facts: AuthoringFacts,
+  ): Promise<CommitResult> {
+    const irData = documentOf(input);
+    const wf = await em.findOne(WorkflowEntity, { where: { id: input.workflowId } });
+    if (!wf) throw new DomainError(`Workflow ${input.workflowId} not found`, 404);
+    const branch = await this.branches.lockBranchByName(em, wf.id, input.branchName);
+
+    // Rollback deliberately still lands here — it is the documented recovery path.
+    if (branch.isProtected) {
+      throw new DomainError(
+        `Branch '${branch.name}' is protected — commit to a branch and open a review to bring it in`,
+        409,
+        { code: 'branch_protected' },
+      );
+    }
+
+    // Demanded HERE because the same key is a bearer on this route AND on the tool wrapping it.
+    if (branch.headVersionId && input.principal?.kind === 'api_key' && !input.baseVersionId) {
+      throw new DomainError(BASE_VERSION_REQUIRED, 400, { code: 'base_version_id_required' });
+    }
+
+    // Optimistic concurrency: a base that is no longer the head means another commit landed
+    // mid-edit → 409, never a clobber. The branch row is FOR UPDATE-locked, so this read is authoritative.
+    if (input.baseVersionId != null && branch.headVersionId !== input.baseVersionId) {
+      throw await this.branchMoved(em, branch, input.baseVersionId, irData);
+    }
+
+    // A no-diff commit mints nothing (invariant #3) — the head IS the save.
+    if (branch.headVersionId) {
+      const head = await em.findOne(WorkflowVersionEntity, { where: { id: branch.headVersionId } });
+      if (head?.workflowIr && diffAgainstHead(head.workflowIr, irData).entries.length === 0) {
+        return { version: head, refWarnings: refWarningsOf(irData, facts), warnings: [], noChanges: true };
+      }
+    }
+
+    // The ONE author-time gate: a doc that only fails at RUN must fail at SAVE, and a
+    // hand-written document faces exactly what an ops-built one does. Write path only — reads of
+    // an existing phantom stay open so the user can fix it.
+    const report = assertAuthoredIrValid(irData, facts, wf.id);
+
+    const version = await this.insertVersion(em, {
+      wf,
+      branch,
+      workflowJson: irData,
+      workflowIr: irData,
+      commitMessage: input.commitMessage,
+      author: input.author,
+      actorId: input.actorId,
+      eventType: 'workflow.committed',
+    });
+    // Broken data refs and the gate's warnings surface at save, not at run time.
+    return { version, refWarnings: report.ref_warnings, warnings: report.warnings };
   }
 
   /**
@@ -622,7 +633,7 @@ export class VersionsWriteService {
       type: args.eventType,
       subjectType: 'version',
       subjectId: version.id,
-      payload: { branch: branch.name, version_number: nextVersion },
+      payload: eventPayloadOf(wf, { branch: branch.name, version_number: nextVersion }),
     });
     return version;
   }
