@@ -36,25 +36,26 @@ const NOT_PLAIN_ASCII = /[^\x20-\x7e]/gu;
 const ONLY_SPACES = /^ +$/;
 const JOINED_TO_PREVIOUS = /^[\p{M}\p{Emoji_Modifier}\p{Regional_Indicator}\u200c\u200d\ufe0e\ufe0f]/u;
 
-const readsAsAnotherType = (text: string): boolean =>
-  !Number.isNaN(Number(text)) || text === "true" || text === "false" || text === "null";
+/** How a field with no value reads. */
+const NOT_SET = "not set";
+const OTHER_TYPES = new Set(["true", "false", "null", NOT_SET]);
+const readsAsAnotherType = (text: string): boolean => !Number.isNaN(Number(text)) || OTHER_TYPES.has(text);
 
-function isJson(text: string): boolean {
-  try {
-    JSON.parse(text);
-    return true;
-  } catch {
-    return false;
-  }
+// Laid out, a line ends in a bare null only where there is no value: text ends in its quote.
+const NO_VALUE = /null(?=,?(?:\n|$))/g;
+
+/** A value as JSON laid out for a person, `not set` wherever there is none: for reading, never to be parsed. */
+export function readableJson(value: unknown): string {
+  return JSON.stringify(value ?? null, null, 2).replace(NO_VALUE, NOT_SET);
 }
 
 const isStructure = (value: unknown): boolean => typeof value === "object" && value !== null;
 
 // Text goes in quotes where, bare, it would read as nothing, as another type, or as text in quotes.
 function textOf(value: unknown, other: unknown, isWhole: boolean): string {
-  if (value === null || value === undefined) return "null";
+  if (value === null || value === undefined) return NOT_SET;
   if (isStructure(value)) {
-    const laidOut = JSON.stringify(value, null, 2);
+    const laidOut = readableJson(value);
     return isWhole ? laidOut : laidOut.replace(/\n */g, " ");
   }
   if (typeof value !== "string") return String(value);
@@ -62,7 +63,7 @@ function textOf(value: unknown, other: unknown, isWhole: boolean): string {
     value.trim() !== value ||
     readsAsAnotherType(value) ||
     (value.startsWith('"') && value.endsWith('"')) ||
-    (isStructure(other) && isJson(value));
+    (isStructure(other) && /^[[{]/.test(value));
   return quoted ? `"${value}"` : value;
 }
 

@@ -31,8 +31,14 @@ describe("showChange", () => {
     ["plain text stays bare", "before", "after", "before", "after"],
     ["a number that became text", 1, "1", "1", '"1"'],
     ["true that became text", true, "true", "true", '"true"'],
-    ["null in a test's output that became text", null, "null", "null", '"null"'],
-    ["a value where there was none, never compared with the word null", null, "nope", "null", "nope"],
+    ["nothing that became the text null", null, "null", "not set", '"null"'],
+    ["nothing that became the text not set", null, "not set", "not set", '"not set"'],
+    ["nothing that became an empty text", null, "", "not set", '""'],
+    ["a value where there was none, never compared with the words for none", null, "nope", "not set", "nope"],
+    ["a field left empty inside an object", { a: "x" }, { a: null }, '{ "a": ⟦"x"⟧ }', '{ "a": ⟦not set⟧ }'],
+    ["the text null inside a list", [null], ["a \" null"], "[ ⟦not set⟧ ]", '[ ⟦"a \\" null"⟧ ]'],
+    ["a line separator after the text null", [null], ["null\u2028"], "[ ⟦not set⟧ ]", '[ ⟦"null<character U+2028>"⟧ ]'],
+    ["a list that became the way it reads", [null], "[ not set ]", "[ not set ]", '"[ not set ]"'],
     ["text with a leading zero", "01", "1", '"⟦0⟧1"', '"1"'],
     ["empty text", "", "x", '""', "x"],
     ["one space", " ", "-", '" "', "-"],
@@ -75,7 +81,7 @@ describe("showChange", () => {
     const pieces = [
       ..."ab1\"0. \n\t\r{}[]:,-↵⇥",
       "é", "e\u0301", "\u0301", "\u00a0", "\u200b", "\u200c", "\u200d", "\ufe0f", "\ufeff", "\u202e", "\u2028", "\u3000",
-      "👍", "🏽", "👨‍👩‍👧", "🇺🇸", "🇺🇦", "null", "true", "می\u200cخواهم", "lorem ipsum dolor sit amet ".repeat(5),
+      "👍", "🏽", "👨‍👩‍👧", "🇺🇸", "🇺🇦", "null", "not set", "true", "می\u200cخواهم", "lorem ipsum dolor sit amet ".repeat(5),
     ];
     const text = (): string => Array.from({ length: next(6) }, () => pieces[next(pieces.length)]).join("");
     const edited = (value: string): string => {
@@ -98,7 +104,9 @@ describe("showChange", () => {
         [before, parsed(before)],
         [[before], [changed]],
         [{ k: before }, JSON.stringify({ k: before }, null, 2)],
-      ][next(4)] as [unknown, unknown];
+        [null, before],
+        [[null], [before]],
+      ][next(6)] as [unknown, unknown];
       if (isDeepStrictEqual(a, b)) continue;
       compared++;
       const [old, now] = pair(a, b);

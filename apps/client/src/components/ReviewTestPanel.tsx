@@ -9,6 +9,7 @@ import type { EnvironmentSummary } from "@/api/environments";
 import ChangedValue from "@/components/ChangedValue";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { readableJson } from "@/lib/changedValue";
 import { timeAgo } from "@/lib/format";
 import { REAL_RUN_CONSEQUENCE } from "@/lib/realRun";
 import { toast } from "@/lib/toast";
@@ -44,7 +45,7 @@ function EntryCountCell({ count, added, sample }: { count: number; added: boolea
   return (
     <span
       className="inline-block py-0.5 px-1.5 rounded text-[10px] align-middle"
-      title={JSON.stringify(sample)}
+      title={readableJson(sample)}
       style={{
         background: added ? "var(--orchestr-success-tint)" : "var(--orchestr-danger-tint)",
         color: added ? "var(--orchestr-success)" : "var(--orchestr-danger)",

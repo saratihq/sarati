@@ -55,6 +55,17 @@ describe("DiffView", () => {
     expect(screen.getByText('"1"')).toBeInTheDocument();
   });
 
+  it("says not set for each empty field of an added step", async () => {
+    const step = { name: "Email", parameters: { subject: null }, credentials: null };
+    getVersionDiff.mockResolvedValue(
+      response({ entries: [entry({ operation: "add_node", path: null, old_value: null, new_value: step })] }),
+    );
+    renderDiff();
+    expect(await screen.findByText(/"Email"/)).toHaveTextContent(
+      '{ "name": "Email", "parameters": { "subject": not set }, "credentials": not set',
+    );
+  });
+
   it("names what changed once per step, however many fields did", async () => {
     getVersionDiff.mockResolvedValue(
       response({ entries: [entry(), entry({ path: "parameters.language", old_value: "js", new_value: "py" })] }),

@@ -70,8 +70,8 @@ plus every output field that moved:
 ```
 ✓ Passed                          Tested just now
 fetch_top_stories · count         45 → 7
-fetch_top_stories · stories[7]    {…} → null
-fetch_top_stories · stories[8]    {…} → null
+fetch_top_stories · stories[7]    {…} → not set
+fetch_top_stories · stories[8]    {…} → not set
 ```
 
 :::caution
