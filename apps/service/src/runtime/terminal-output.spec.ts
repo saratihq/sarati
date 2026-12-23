@@ -1,4 +1,4 @@
-import { isContinuedFailure, withoutAgentSteps } from './terminal-output';
+import { isContinuedFailure, visitorReply, withoutAgentSteps } from './terminal-output';
 
 const answer = (text: string) => ({
   text,
@@ -45,5 +45,32 @@ describe('isContinuedFailure', () => {
     for (const reply of [{ error: { message: 'an app’s own field' } }, 'text', null, undefined, [failure]]) {
       expect(isContinuedFailure(reply)).toBe(false);
     }
+  });
+});
+
+describe('visitorReply', () => {
+  const failure = { error: { message: 'no card for Ann' }, __errored: true };
+
+  it.each([
+    ['in a field of its own', { result: failure, kept: 'yes' }, { result: { __errored: true }, kept: 'yes' }],
+    ['in a loop’s rounds', [{ say: 'hi' }, { say: failure }], [{ say: 'hi' }, { say: { __errored: true } }]],
+    [
+      'with an AI Agent’s partial answer',
+      { inner: [{ ...answer('partly'), ...failure }] },
+      { inner: [{ ...told('partly'), __errored: true }] },
+    ],
+  ])('leaves out why a step failed %s, for a visitor only', (_where, reply, read) => {
+    expect(visitorReply(reply)).toEqual(read);
+    expect(JSON.stringify(withoutAgentSteps(reply))).toContain('no card for Ann');
+  });
+
+  it('drops an AI Agent’s steps too, and keeps an app’s own error field', () => {
+    expect(visitorReply({ agent: answer('a') })).toEqual({ agent: told('a') });
+    const own = { error: { message: 'none found' }, items: [] };
+    expect(visitorReply(own)).toEqual(own);
+  });
+
+  it('is null where the last step gave nothing', () => {
+    expect([visitorReply(undefined), visitorReply(null)]).toEqual([null, null]);
   });
 });

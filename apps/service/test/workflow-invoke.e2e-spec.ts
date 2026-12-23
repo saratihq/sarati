@@ -351,6 +351,26 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
     expect(run.status).toBe('error');
   });
 
+  it('a failure set to Continue that an answer hands on reaches a key holding ONLY workflow:invoke with its error', async () => {
+    const handsOn = toolDoc('published');
+    const nodes = handsOn.nodes as Array<Record<string, unknown>>;
+    const code = (parameters: Record<string, unknown>) => ({ node_type: 'orchestr:code', parameters });
+    nodes[1] = { ...nodes[1], ...code({ code: 'throw new Error("no such customer")', onError: 'continue' }) };
+    nodes[2] = { ...nodes[2], ...code({ code: 'return { result: steps.step }' }) };
+    const id = (await asA(http().post('/api/deploy').send({ workflow_json: handsOn })).expect(201)).body
+      .workflow_id as string;
+
+    const told = await http()
+      .post(`/api/workflows/${id}/invoke`)
+      .set('Authorization', `Bearer ${invokeOnlyKey}`)
+      .set('X-Org-Id', orgA)
+      .send({ arguments: { customer: 'ada' } })
+      .expect(200);
+    expect(told.body.output).toEqual({
+      result: { error: { message: expect.stringContaining('no such customer') as string }, __errored: true },
+    });
+  });
+
   it('an AI Agent’s answer reaches a key holding ONLY workflow:invoke without the agent’s steps', async () => {
     const at = { type_version: 1, position: { x: 0, y: 0 }, metadata: {} };
     const agent = {
