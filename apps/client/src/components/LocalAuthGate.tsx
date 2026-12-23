@@ -10,6 +10,7 @@ import { ServiceUnreachable } from "@/components/ServiceUnreachable";
 import { Button } from "@/components/ui/button";
 import { SaratiLoader } from "@/components/SaratiLogo";
 import { readLocalSession } from "@/lib/localSession";
+import { landSignedIn } from "@/lib/ownPage";
 import { safeReturnTo, signInHrefFor } from "@/lib/returnTo";
 import { placeList, providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
@@ -62,7 +63,6 @@ const queryParam = (name: string) =>
 export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }) {
   const { status, error, retry } = useLocalAuthStatus();
   const [retried, setRetried] = useState(false);
-  const router = useRouter();
   const password = status?.enabled === true;
   const providers = status?.providers ?? [];
   // Only the instance's own single sign-on admits strangers; Google and GitHub admit the first account and invitees.
@@ -74,8 +74,8 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
 
   // A live local session has no business on the sign-in screens; a reset stays open to it, for an address that is paused.
   useEffect(() => {
-    if (variant !== "reset" && local && readLocalSession()) router.replace(safeReturnTo());
-  }, [local, router, variant]);
+    if (variant !== "reset" && local && readLocalSession()) landSignedIn(null);
+  }, [local, variant]);
 
   if (!local || !status) {
     if (!status && !error) {
@@ -105,11 +105,9 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
     );
   }
 
-  const done = () => router.replace(safeReturnTo());
-
   if (variant === "reset") {
     if (password && status.password_reset) {
-      return <PasswordReset status={status} signInHref={signInHrefFor(safeReturnTo())} onSignedIn={done} />;
+      return <PasswordReset status={status} signInHref={signInHrefFor(safeReturnTo())} onSignedIn={landSignedIn} />;
     }
     return password ? (
       <AuthNotice
@@ -133,7 +131,7 @@ export default function LocalAuthGate({ variant }: { variant: LocalAuthVariant }
     retried,
     returnTo: safeReturnTo(),
     signInHref: "/login",
-    onSignedIn: done,
+    onSignedIn: landSignedIn,
   };
 
   if (bootstrapping) {

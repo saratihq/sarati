@@ -63,7 +63,7 @@ function arrive(query: string, pending?: flow.PendingFlow) {
       pathname: CALLBACK,
       search: query,
       href: `${realLocation.origin}${CALLBACK}${query}`,
-      assign: (url: string) => void navigatedTo.push(url),
+      replace: (url: string) => void navigatedTo.push(url),
     },
   });
 }
@@ -120,7 +120,7 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
 
     expect(screen.getByText("Finishing sign-in...")).toBeInTheDocument();
     expect(replaceState).toHaveBeenCalledWith(null, "", CALLBACK);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(completeSignIn).toHaveBeenCalledWith("oidc", {
       code: "c-1",
       state: "st-1",
@@ -132,7 +132,7 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
   it("re-checks where to land, so a planted return_to cannot leave the origin", async () => {
     arrive("?code=c-1&state=st-1", signIn({ return_to: "/\\evil.example" }));
     render(<ProviderCallback provider="oidc" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/"]));
   });
 
   it("enters the org an invite just joined with a full reload", async () => {
@@ -152,7 +152,7 @@ describe("ProviderCallback: finishing the flow this tab started", () => {
         <ProviderCallback provider="oidc" />
       </StrictMode>,
     );
-    await waitFor(() => expect(router.replace).toHaveBeenCalled());
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(completeSignIn).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("heading")).not.toBeInTheDocument();
   });
@@ -285,7 +285,7 @@ describe("ProviderCallback: a flow this tab did not start", () => {
   it("forgets the remembered flow, so reloading the callback cannot replay it", async () => {
     arrive("?code=c-1&state=st-1", signIn());
     render(<ProviderCallback provider="oidc" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalled());
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(flow.takePending()).toBeNull();
   });
 });
@@ -453,7 +453,7 @@ describe("ProviderCallback: Google and GitHub", () => {
   it("finishes a GitHub sign-in on GitHub's own route", async () => {
     arrive("?code=c-1&state=st-1", atGithub());
     render(<ProviderCallback provider="github" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(completeSignIn).toHaveBeenCalledWith("github", { code: "c-1", state: "st-1", binding: "bind-1" });
   });
 
@@ -924,7 +924,7 @@ describe("ProviderCallback: reloading the page", () => {
 
     reload();
     render(<ProviderCallback provider="github" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: "s-held" });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     clearLocalSession();
@@ -950,7 +950,7 @@ describe("ProviderCallback: reloading the page", () => {
   it("forgets a flow that finished, so a later visit with no answer says it began elsewhere", async () => {
     arrive("?code=c-1&state=st-1", signIn());
     render(<ProviderCallback provider="oidc" />);
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
 
     reload();
     render(<ProviderCallback provider="oidc" />);
@@ -1002,7 +1002,7 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
 
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: "s-held" });
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     clearLocalSession();
@@ -1041,11 +1041,11 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     render(<ProviderCallback provider="github" />);
     expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: "s-before" });
-    expect(router.replace).not.toHaveBeenCalled();
+    expect(navigatedTo).toEqual([]);
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
 
     await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(abandon).toHaveBeenCalledTimes(2);
     expect(keptAnswer()).toBeUndefined();
     clearLocalSession();
@@ -1058,7 +1058,7 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(resumeSession).toHaveBeenCalledTimes(1);
     expect(abandon).not.toHaveBeenCalled();
-    expect(router.replace).not.toHaveBeenCalled();
+    expect(navigatedTo).toEqual([]);
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
 
     await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
@@ -1258,7 +1258,7 @@ describe("ProviderCallback: an account with two-step verification on", () => {
     await userEvent.keyboard("123456");
 
     expect(completeStep).toHaveBeenCalledWith("sf-1", { totp: "123456" });
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(resumeSession).not.toHaveBeenCalled();
   });
 
@@ -1282,7 +1282,7 @@ describe("ProviderCallback: an account with two-step verification on", () => {
     render(<ProviderCallback provider="oidc" />);
 
     expect(screen.getByRole("heading", { name: "Two-step verification" })).toBeInTheDocument();
-    await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
+    await waitFor(() => expect(navigatedTo).toEqual(["/workflows/w1"]));
     expect(completeSignIn).toHaveBeenCalledTimes(1);
     expect(completeStep).not.toHaveBeenCalled();
     expect(window.sessionStorage.getItem("sarati.second-factor")).toBeNull();
