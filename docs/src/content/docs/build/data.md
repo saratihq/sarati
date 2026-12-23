@@ -98,5 +98,9 @@ which.
 After testing a step you can **Pin for runs**. The pinned output is then used instead of calling
 the service again, so you can build and re-run the rest of the workflow against a fixed payload.
 
+When you open the editor again, it shows the answers of your latest run. An answer of more than
+16,000 characters is stored shortened, so its step counts as not tested: test it again before you
+pick its fields or pin it.
+
 Pinned data is a build-time convenience. **Clear** it before you rely on the workflow in
 production.

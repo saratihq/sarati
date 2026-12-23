@@ -88,6 +88,71 @@ describe('run samples + catch inbox (e2e, isolated DB, mock auth)', () => {
     await request(app.getHttpServer()).delete(`/api/workflows/${wfId}`).expect(200);
   });
 
+  it('an answer stored shortened is no sample, and a run that brings one as a pin is refused by the name of its step', async () => {
+    const step = (id: string, name: string, texts: string[]) => ({
+      id,
+      name,
+      node_type: 'text.concat',
+      type_version: 1,
+      parameters: { texts, separator: '' },
+      position: { x: 0, y: 0 },
+      metadata: {},
+    });
+    const workflow_ir = {
+      version: '1',
+      name: 'large answers',
+      description: '',
+      nodes: [
+        { ...step('trigger', 'Trigger', []), node_type: 'orchestr:trigger', parameters: {} },
+        step('letter', 'Write letter', ['Dear ', '{{trigger.body}}']),
+        step('short', 'Say done', ['done']),
+      ],
+      edges: [
+        { id: 'e1', source: 'trigger', target: 'letter' },
+        { id: 'e2', source: 'letter', target: 'short' },
+      ],
+      settings: {},
+      metadata: { engine: 'orchestr' },
+    };
+    const http = () => request(app.getHttpServer());
+    const deployed = await http().post('/api/deploy').send({ workflow_json: workflow_ir }).expect(201);
+    const workflow_id = deployed.body.workflow_id as string;
+    const body = 'x'.repeat(20_000);
+    const ran = await http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir, workflow_id, run_id: 'large-answers', trigger_payload: { body } })
+      .expect(201);
+    expect(ran.body.outputs.letter).toBe(`Dear ${body}`);
+
+    const { sample } = (await http().get(`/api/runs/samples?workflow_id=${workflow_id}`).expect(200)).body;
+    expect(sample.outputs).toEqual({ short: 'done' });
+    expect(sample.shortened.sort()).toEqual(['letter', 'trigger']);
+
+    const stored = (await http().get('/api/runs/large-answers').expect(200)).body.outputs.letter;
+    expect(stored).toMatchObject({ truncated: true, max_chars: 16_000 });
+    const runs = async () =>
+      (await http().get(`/api/runs?workflow_id=${workflow_id}`).expect(200)).body.runs.length as number;
+    const before = await runs();
+    const refused = await http()
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir, workflow_id, pins: { letter: stored } })
+      .expect(400);
+    expect(JSON.stringify(refused.body)).toContain(
+      'The pinned answer of \\"Write letter\\" was shortened when it was stored. Test the step again, then pin it.',
+    );
+    expect(await runs()).toBe(before);
+
+    const whole = await http()
+      .post('/api/runs/from-ir')
+      .send({
+        workflow_ir,
+        workflow_id,
+        pins: { letter: { truncated: true, preview: 'Dear' }, gone: stored },
+      })
+      .expect(201);
+    expect(whole.body.outputs.letter).toEqual({ truncated: true, preview: 'Dear' });
+  });
+
   it('catch inbox: mint → public intake → poll; unknown and expired ids 404', async () => {
     const minted = await request(app.getHttpServer()).post('/api/catch').expect(201);
     const catchId = minted.body.catch_id as string;

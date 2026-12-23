@@ -106,6 +106,14 @@ import { shownEmailSql } from '../accounts/deleted-user';
 /** ~2KB cap for the per-step `output_preview` the runs panel renders. */
 const OUTPUT_PREVIEW_CHARS = 2_048;
 
+/** A run's stored outputs as sample data, each the whole answer; `shortened` names those kept only as their head. */
+export interface RunSample {
+  run_id: string;
+  finished_at: string | null;
+  outputs: Record<string, unknown>;
+  shortened: string[];
+}
+
 export interface RunDispatchOptions {
   externalUserId: string;
   runId?: string;
@@ -931,6 +939,7 @@ export class RunsService implements OnApplicationShutdown {
     if (opts.workflowId) await this.runnableWorkflow(opts.workflowId, opts.activeOrgId ?? null);
     const runId = opts.runId ?? randomUUID();
     const plan = await this.compile({ ir }, opts, runId);
+    assertPinnedWhole(ir, opts.pins ?? {});
     return { plan, dispatch: { ...opts, runId, orgId: opts.orgId ?? opts.activeOrgId ?? null } };
   }
 
@@ -1301,12 +1310,9 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   /** The caller's most recent COMPLETED run of a workflow, as the editor's sample data. User-scoped: one member's payloads aren't another's. */
-  async latestRunOutputs(
-    externalUserId: string,
-    workflowId: string,
-  ): Promise<Record<string, unknown> | null> {
+  async latestRunOutputs(externalUserId: string, workflowId: string): Promise<RunSample | null> {
     if (!this.dataSource) return null;
-    const rows: Array<{ run_id: string; outputs: Record<string, unknown>; finished_at: Date | null }> =
+    const rows: Array<{ run_id: string; outputs: Record<string, unknown> | null; finished_at: Date | null }> =
       await this.dataSource.query(
         `SELECT run_id, outputs, finished_at
            FROM runtime_runs
@@ -1317,15 +1323,18 @@ export class RunsService implements OnApplicationShutdown {
       );
     const row = rows[0];
     if (!row) return null;
+    const stored = Object.entries(row.outputs ?? {});
+    const whole = stored.filter(([, output]) => truncatedValueOf(output) === null);
     return {
       run_id: row.run_id,
       finished_at: row.finished_at?.toISOString() ?? null,
-      outputs: row.outputs,
+      outputs: Object.fromEntries(whole),
+      shortened: stored.filter((entry) => !whole.includes(entry)).map(([id]) => id),
     };
   }
 
   /** {@link latestRunOutputs} for a caller who must still be able to reach the workflow's runs. */
-  async sampleFor(access: RunAccess, workflowId: string): Promise<Record<string, unknown> | null> {
+  async sampleFor(access: RunAccess, workflowId: string): Promise<RunSample | null> {
     if (!this.dataSource) return null;
     const rows: Array<{ org_id: string | null }> = await this.dataSource.query(
       `SELECT org_id FROM workflows WHERE id = $1`,
@@ -1813,6 +1822,17 @@ function previewOf(output: unknown): string | null {
   const stored = truncatedValueOf(output);
   const raw = stored ? stored.preview : JSON.stringify(output);
   return raw.length > OUTPUT_PREVIEW_CHARS ? `${raw.slice(0, OUTPUT_PREVIEW_CHARS)}…` : raw;
+}
+
+/** Refuses a run that would replay the stored head of a step's answer as the answer itself. */
+function assertPinnedWhole(ir: WorkflowIR, pins: Record<string, unknown>): void {
+  const step = ir.nodes.find((node) => truncatedValueOf(pins[node.id]) !== null);
+  if (!step) return;
+  throw new DomainError(
+    `The pinned answer of "${step.name || step.id}" was shortened when it was stored. Test the step again, then pin it.`,
+    400,
+    { code: 'pinned_answer_shortened', node_id: step.id },
+  );
 }
 
 /** What was cut from an oversized step output, or null when the value was stored whole. */
