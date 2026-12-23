@@ -38,10 +38,12 @@ const WEEK_HOURS = 7 * 24;
 const PROVIDER_PAUSE_MS = 5 * 60_000;
 /** How long an email waits, as long as no answer says whose trouble it is, before others are asked beside its person: nearly the day it may wait. */
 const NEARLY_A_DAY = `interval '23 hours'`;
+/** When it is tried for the last time: so shortly before it is given up that hardly a server put right by then is missed. */
+const LAST_TRY = `interval '23 hours 55 minutes'`;
 
-/** SQL for how long an email waits for its next try after an answer that doesn't say whose trouble it is: as long again as it has waited, six hours at most and never past {@link NEARLY_A_DAY}, and half an hour from then on. */
+/** SQL for how long an email waits for its next try after an answer that doesn't say whose trouble it is: as long again as it has waited, six hours at most and never past {@link NEARLY_A_DAY}, and from then on half an hour, but never past {@link LAST_TRY}. */
 const backOff = (e: string): string =>
-  `GREATEST(interval '5 minutes', CASE WHEN ${e}.tried_at >= ${e}.created_at + ${NEARLY_A_DAY} THEN interval '30 minutes'
+  `GREATEST(interval '5 minutes', CASE WHEN ${e}.tried_at >= ${e}.created_at + ${NEARLY_A_DAY} THEN LEAST(interval '30 minutes', ${e}.created_at + ${LAST_TRY} - ${e}.tried_at)
      ELSE LEAST(${e}.tried_at - ${e}.created_at, interval '6 hours', ${e}.created_at + ${NEARLY_A_DAY} - ${e}.tried_at) END)`;
 
 /** SQL true once an email may be tried: again after five minutes, longer than a send, so a try whose answer is still awaited is never made twice at once, or after its {@link backOff} where it is one of $3 and the provider has answered nothing since ($1); for the last time after an hour, or six where the provider has answered nothing since, so an outage doesn't use every try up. */
@@ -561,18 +563,20 @@ export class FailureEmailSender {
     );
   }
 
-  // Nothing of it went out, so it takes none of the day's room, and unless its number told somebody else, whoever it goes to now is asked at once: not its reader, if they were `asked`.
-  private async toldNobody({ emailId, alertId, number }: Waiting, asked: boolean): Promise<void> {
+  // Nothing of it went out, so it takes none of the day's room, and unless its number told somebody else, whoever it goes to now is asked at once: not its reader, if they were `asked`. In this order: a stop before the last leaves an email that waits and surely didn't go out.
+  private async toldNobody(waiting: Waiting, asked: boolean): Promise<void> {
+    const { emailId, alertId, number } = waiting;
+    await this.giveBack(waiting, asked ? 1 : 0);
+    await rawMutate(
+      this.dataSource.manager,
+      `UPDATE failure_alerts SET next_email_at = now() WHERE id = $1 AND emails < $2`,
+      [alertId, number],
+    );
     await rawMutate(
       this.dataSource.manager,
       `UPDATE failure_emails SET settled_at = now(), tries = 0, failures = NULL, tried_at = CASE WHEN $2 THEN tried_at END
         WHERE id = $1`,
       [emailId, asked],
-    );
-    await rawMutate(
-      this.dataSource.manager,
-      `UPDATE failure_alerts SET next_email_at = now() WHERE id = $1 AND emails < $2`,
-      [alertId, number],
     );
   }
 

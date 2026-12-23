@@ -537,6 +537,51 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(owner)).not.toContain('“Quiet” failed in production');
     }, 60_000);
 
+    it.each(['the others are due', 'the email is settled'])(
+      'a stop while a refusal is recorded, before %s, keeps nobody from being asked',
+      async (before) => {
+        const { owner, second, maker, flow } = await team();
+        const received = () => [maker, owner, second].map((who) => mailTo(who).length);
+        await fail(flow);
+        await count();
+        const holders = ['failure_alerts', 'failure_emails'].map((table) => ({
+          table,
+          client: new Client({ connectionString: process.env.DATABASE_URL }),
+        }));
+        const [alerts, emails] = holders;
+        const hold = async ({ table, client }: (typeof holders)[number]): Promise<void> => {
+          await client.query('BEGIN');
+          await client.query(`SELECT 1 FROM ${table} FOR UPDATE`);
+        };
+        await Promise.all(holders.map(({ client }) => client.connect()));
+        refused.set(maker.email, { code: 550, message: '5.1.1 No such user' });
+        const deliver = jest.spyOn(app.get(Mailer)['transport']!, 'deliver');
+        deliver.mockImplementationOnce(async () => {
+          await hold(alerts!);
+          throw new MailRecipientRefused('the server refused the recipient (550 5.1.1)', 'recipient');
+        });
+        try {
+          const stopped = sender()
+            .send(never, 10_000)
+            .catch((err: unknown) => String(err));
+          let [pid] = await waitingIn(db, /UPDATE failure_alerts/);
+          if (before === 'the email is settled') {
+            await hold(emails!);
+            await alerts!.client.query('ROLLBACK');
+            [pid] = await waitingIn(db, /UPDATE failure_emails/);
+          }
+          await db.query(`SELECT pg_cancel_backend($1)`, [pid]);
+          expect(await stopped).toContain('canceling statement');
+        } finally {
+          await Promise.all(holders.map(({ client }) => client.end()));
+          deliver.mockRestore();
+        }
+        expect(received()).toEqual([0, 0, 0]);
+        await everyFiveMinutes(10);
+        expect(received()).toEqual([0, 1, 1]);
+      },
+    );
+
     it('a message refused for what it holds says nothing of the address: the owners are asked, and the maker again next time', async () => {
       const { owner, second, maker, flow } = await team();
       const received = () => [maker, owner, second].map((who) => mailTo(who).length);
@@ -843,7 +888,7 @@ describe('failure emails (e2e)', () => {
       60_000,
     );
 
-    it('is asked for again after as long again as it has waited, six hours at most, and for the last times once the owners are asked too: twelve times in a day, not every five minutes', async () => {
+    it('is asked for again after as long again as it has waited, six hours at most, and for the last times once the owners are asked too: thirteen times in a day, the last minutes before it is given up, not every five minutes', async () => {
       const maker = await person('waits');
       await fail(await flowOf(maker.id, maker.personalOrg));
       let asked = 0;
@@ -851,7 +896,7 @@ describe('failure emails (e2e)', () => {
       await against({ refuseRecipient }, async () => {
         await pass();
         // Each is seen a minute late, so it adds a minute to what the next one waits.
-        for (const [tries, minutes] of [5, 6, 13, 27, 55, 111, 223, 360, 360, 211, 30].entries()) {
+        for (const [tries, minutes] of [5, 6, 13, 27, 55, 111, 223, 360, 360, 211, 30, 23].entries()) {
           await later((minutes - 1) * MINUTE);
           await pass();
           expect(asked).toBe(tries + 1);
@@ -861,7 +906,7 @@ describe('failure emails (e2e)', () => {
         }
         await everyFiveMinutes(60);
       });
-      expect(asked).toBe(12);
+      expect(asked).toBe(13);
     });
 
     it.each<[string, () => Promise<unknown>]>([
@@ -894,6 +939,15 @@ describe('failure emails (e2e)', () => {
       refused.clear();
       await against('closed', async () => void (await everyFiveMinutes(330)));
       expect(await everyFiveMinutes(60, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
+    });
+
+    it('to the maker alone where nobody else can be asked, put right a quarter of an hour before the day is over: the maker still hears', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(23 * 60 + 45);
+      refused.clear();
+      expect(await everyFiveMinutes(30, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(15);
     });
 
     it.each([5, 15])(
