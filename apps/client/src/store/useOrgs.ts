@@ -56,7 +56,7 @@ export function actsAsOwner(s: Pick<OrgState, "orgs" | "activeOrgId">): boolean 
 
 /**
  * Env-pointer moves (publish/promote/restore), and a branch test under an environment, are owner/admin-only in a
- * non-personal org. Returns true while the org list loads — the service stays the backstop, so nobody is falsely locked out.
+ * non-personal org. True while your role isn't known, as when the org list failed to load: the service refuses who may not, so nobody is falsely locked out.
  */
 export function canMoveEnvPointers(s: Pick<OrgState, "orgs" | "activeOrgId">): boolean {
   return actsAsOwner(s) ?? true;

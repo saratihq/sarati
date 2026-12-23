@@ -97,9 +97,10 @@ describe("ComposerBar sending a message", () => {
 });
 
 describe("ComposerBar save offer", () => {
-  const offerFor = async (role: "member" | "owner"): Promise<string> => {
+  const offerFor = async (role: "member" | "owner" | "not known"): Promise<string> => {
     composerStatus.mockResolvedValue({ available: true });
-    useOrgs.setState({ orgs: [{ id: "o1", name: "Team", is_personal: false, role }], activeOrgId: "o1" });
+    const orgs = role === "not known" ? [] : [{ id: "o1", name: "Team", is_personal: false, role }];
+    useOrgs.setState({ orgs, activeOrgId: "o1" });
     useComposer.setState({ offerPending: true });
     render(<ComposerBar />);
     return (await screen.findByTestId("offer-save-live")).textContent?.trim() ?? "";
@@ -111,6 +112,10 @@ describe("ComposerBar save offer", () => {
 
   it("offers only to save it to a member, whose new workflow an owner or admin turns on", async () => {
     expect(await offerFor("member")).toBe("Save");
+  });
+
+  it("promises nothing about turning it on while your role there isn't known", async () => {
+    expect(await offerFor("not known")).toBe("Save");
   });
 
   it("offers a draft, never to turn it on, for a new workflow started from a template", async () => {

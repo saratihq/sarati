@@ -6,7 +6,7 @@ import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { useComposer, type ThreadEntry } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useStepAccounts } from "@/store/useStepAccounts";
-import { canMoveEnvPointers, useOrgs } from "@/store/useOrgs";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { Button } from "@/components/ui/button";
 import ConnectAppButton from "./ConnectAppButton";
 import { SaratiLoader } from "./SaratiLogo";
@@ -31,7 +31,7 @@ export default function ComposerBar({
   const reset = useComposer((s) => s.reset);
   const offerPending = useComposer((s) => s.offerPending);
   // A member of a shared org saves a new workflow; turning it on is an owner's or admin's call.
-  const canTurnOn = useOrgs(canMoveEnvPointers);
+  const canTurnOn = useOrgs(actsAsOwner) === true;
   const fromTemplate = useWorkflow((s) => s.templateSlug !== null);
   const accepting = useComposer((s) => s.accepting);
   const acceptOffer = useComposer((s) => s.acceptOffer);
