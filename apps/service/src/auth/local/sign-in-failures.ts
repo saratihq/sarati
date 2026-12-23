@@ -15,7 +15,7 @@ import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { heldAddress, heldMailboxOf } from '../../mail/recipient';
 import { confirmPausedMail, signInPausedMail } from '../../mail/templates/password';
 import { twoStepPausedMail } from '../../mail/templates/two-step';
-import { recordSignInPaused } from '../account-events';
+import { type Paused, recordPaused } from '../account-events';
 import {
   CONFIRM_NOTICE_EVERY_MS,
   FAILURE_WINDOW_MS,
@@ -168,7 +168,7 @@ export class SignInFailures implements OnModuleDestroy {
     if (!holder || hash === null) return null;
     if (right) return { userId: holder.id, hashedPassword: hash, typedAt: email, [PROVEN_PASSWORD]: true };
     if (turn.pausedUntil) {
-      this.recordPaused(holder.id, 'password', turn.pausedUntil);
+      this.record(holder.id, { factor: 'password', until: turn.pausedUntil, signedInAt: null });
       await this.mailPaused(holder.id, turn.pausedUntil);
     }
     return null;
@@ -185,6 +185,8 @@ export class SignInFailures implements OnModuleDestroy {
       return true;
     }
     if (!turn.pausedUntil) return false;
+    const signedInAt = opened.signed_in_at;
+    this.record(session.user.id, { factor: 'password', until: turn.pausedUntil, signedInAt });
     await this.mailConfirmPaused(session.user.id, opened, 'password');
     throw confirmPaused(seconds(SIGN_IN_PAUSE_MS));
   }
@@ -219,15 +221,18 @@ export class SignInFailures implements OnModuleDestroy {
     return this.codeTurn({ userId: session.user.id, session: opened, key, pauseNotice: null }, turn);
   }
 
-  /** Email the account of `turn`, a signed-in session's, when the wrong code it counted is the one that paused that session's confirming. */
+  /** Record that confirming is paused in the signed-in session that gave the wrong code `turn` counted, and email its account, when that code is the one that paused it. */
   async sessionCodeWrong(turn: SecondFactorTurn): Promise<void> {
-    if (turn.session && turn.pausesForS !== null)
-      await this.mailConfirmPaused(turn.userId, turn.session, 'code');
+    if (!turn.session || !turn.pausedUntil) return;
+    const signedInAt = turn.session.signed_in_at;
+    this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, signedInAt });
+    await this.mailConfirmPaused(turn.userId, turn.session, 'code');
   }
 
   /** Record that the second factor of `turn`'s account is paused, and email it, when the wrong code `turn` counted is the one that paused it; once a pause. */
   secondFactorWrong(turn: SecondFactorTurn): void {
-    if (turn.pausedUntil) this.recordPaused(turn.userId, 'second_factor', turn.pausedUntil);
+    if (turn.pausedUntil)
+      this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, signedInAt: null });
     const notice = turn.pauseNotice;
     if (!notice) return;
     const { frontendUrl } = this.env;
@@ -243,8 +248,8 @@ export class SignInFailures implements OnModuleDestroy {
   }
 
   // Off the request: a wrong code's own transaction may hold the account's row, and an answer takes no longer for an address with an account.
-  private recordPaused(userId: string, factor: 'password' | 'second_factor', until: Date): void {
-    const recorded: Promise<void> = recordSignInPaused(this.dataSource, userId, factor, until).finally(() => {
+  private record(userId: string, paused: Paused): void {
+    const recorded: Promise<void> = recordPaused(this.dataSource, userId, paused).finally(() => {
       this.recording.delete(recorded);
     });
     this.recording.add(recorded);

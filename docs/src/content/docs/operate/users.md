@@ -548,12 +548,14 @@ back at when something seems wrong:
 | Each sign-in | how: password, Google, GitHub or single sign-on, and whether an authenticator or a backup code proved it |
 | Devices signed out by anything but **Sign out** on the device itself | why, how many, and, when it was one, when that device had signed in |
 | Password sign-in or two-step codes [paused](#too-many-wrong-passwords) | which of the two, and until when |
+| Passwords or codes [paused on a device that's signed in](#too-many-wrong-tries-on-a-device-thats-signed-in) | which of the two, until when, and when that device had signed in |
 | An agent connected or disconnected | its name, what it may do, and why it ended |
 | An API key made or revoked | its name, what it may do, and why it ended |
 
-The first three are deleted after 90 days. In one day (UTC) an account's first 20 sign-ins, and the
-first 20 times devices were signed out, each have a record; the rest of that day share one with a
-count. The pauses of a day share one too. Records of agents and API keys are kept until the account
+The first four are deleted after 90 days. In one day (UTC) an account's first 20 sign-ins, the first
+20 times devices were signed out, and the first 20 pauses on signed-in devices (passwords and codes
+apart) each have a record; the rest of that day share one with a count. The pauses of signing in of a
+day share one too. Records of agents and API keys are kept until the account
 is deleted, which deletes them all.
 
 None holds an IP address, the device, or any part of a password, code or key. An agent chooses its
@@ -565,7 +567,7 @@ No screen shows these yet. An operator reads one account's in the database (on o
 `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
 
 ```bash
-cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT e.created_at, e.type, e.payload FROM domain_events e JOIN organizations o ON o.id = e.org_id JOIN users u ON u.id = o.personal_owner_id WHERE lower(u.email) = 'someone@example.com' AND (e.type IN ('user.signed_in', 'user.session_revoked', 'user.sign_in_paused') OR e.type LIKE 'agent.%' OR e.type LIKE 'api_key.%') ORDER BY e.created_at"
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT e.created_at, e.type, e.payload FROM domain_events e JOIN organizations o ON o.id = e.org_id JOIN users u ON u.id = o.personal_owner_id WHERE lower(u.email) = 'someone@example.com' AND (e.type IN ('user.signed_in', 'user.session_revoked', 'user.sign_in_paused', 'user.confirm_paused') OR e.type LIKE 'agent.%' OR e.type LIKE 'api_key.%') ORDER BY e.created_at"
 ```
 
 ## Passwords

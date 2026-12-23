@@ -7,7 +7,7 @@ import type request from 'supertest';
 import { DataSource, EntityManager } from 'typeorm';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { recordSignInPaused, trimSignInEvents } from '../src/auth/account-events';
+import { recordPaused, trimSignInEvents } from '../src/auth/account-events';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
 import { revokeSessions } from '../src/auth/sessions/session-rows';
 import { ACCOUNT_EVENT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
@@ -19,6 +19,7 @@ import { refreshCookieOf } from './support/browser-jar';
 import { deferred, lockProbes, pause, reached } from './support/lock-probes';
 import { OidcBrowser } from './support/oidc-browser';
 import { type RealIdp, startRealIdp } from './support/oidc-idp';
+import { rateMinute } from './support/rate-minute';
 import { REDIRECT_URI, SSO_SECRET_KEY, bootSsoApp, from, newBinding, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 import { stepNow, totpNow, wrongTotpNow } from './support/totp';
@@ -41,6 +42,7 @@ describe('security events (e2e, isolated DB)', () => {
   let databaseUrl: string;
   let restoreEnv: () => void;
   let deletionPass: () => Promise<unknown>;
+  let aMinuteLater: () => void;
   const errors: string[] = [];
 
   const probes = lockProbes(
@@ -145,6 +147,7 @@ describe('security events (e2e, isolated DB)', () => {
       OIDC_CLIENT_ID: idp.clientId,
       OIDC_CLIENT_SECRET: idp.clientSecret,
     });
+    aMinuteLater = rateMinute(app);
     const deletion = app.get(AccountDeletionService);
     deletionPass = deletion.sweep.bind(deletion);
     jest.spyOn(deletion, 'sweep').mockResolvedValue();
@@ -355,9 +358,9 @@ describe('security events (e2e, isolated DB)', () => {
       expect(await payloads(fay.id, 'user.sign_in_paused')).toEqual([]);
     });
 
-    it('of the second factor has a row of its own, at a sign-in and at confirming it’s you, though the wrong code’s own writes are rolled back', async () => {
+    it('of the second factor at sign-in has a row of its own, though the wrong code’s own writes are rolled back', async () => {
       const gus = await person('gus');
-      const { secret, token } = await enrol(gus.id, await signIn(gus));
+      const { secret } = await enrol(gus.id, await signIn(gus));
       const wrongAtSignIn = async (codes: number): Promise<void> => {
         const step = (await login(gus).expect(200)).body.second_factor_token as string;
         for (let i = 0; i < codes; i++) await secondFactor(step, { totp: wrongTotpNow(secret) });
@@ -367,9 +370,8 @@ describe('security events (e2e, isolated DB)', () => {
       await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused')).length === 1);
 
       await endPause();
-      for (let i = 0; i < 10; i++) {
-        await as(token, from(app).post('/api/auth/session/reverify')).send({ totp: wrongTotpNow(secret) });
-      }
+      await wrongAtSignIn(5);
+      await wrongAtSignIn(5);
       await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused'))[0]!.count === 2);
       await tenWrong(gus.email);
       await eventually(async () => (await payloads(gus.id, 'user.sign_in_paused')).length === 2);
@@ -378,6 +380,71 @@ describe('security events (e2e, isolated DB)', () => {
       ).toEqual([
         { factor: 'second_factor', count: 2 },
         { factor: 'password', count: 1 },
+      ]);
+      expect(await payloads(gus.id, 'user.confirm_paused')).toEqual([]);
+    });
+
+    const tenWrongOn = async (token: string, given: Record<string, string>): Promise<void> => {
+      aMinuteLater();
+      const answers: number[] = [];
+      for (let i = 0; i < 10; i++)
+        answers.push((await as(token, from(app).post('/api/auth/session/reverify')).send(given)).status);
+      expect(answers.at(-1)).toBe(429);
+    };
+    const WRONG = { password: 'not-the-password-at-all' };
+
+    it('on a device that’s signed in is recorded as its own kind, for each factor and each device, naming when that device signed in', async () => {
+      const una = await person('una');
+      const [stolen, own] = [await signIn(una), await signIn(una)];
+      const [stolenAt, ownAt] = [await signedInAt(stolen), await signedInAt(own)];
+      await tenWrongOn(stolen, WRONG);
+      await eventually(async () => (await payloads(una.id, 'user.confirm_paused')).length === 1);
+      await tenWrongOn(own, WRONG);
+      await eventually(async () => (await payloads(una.id, 'user.confirm_paused')).length === 2);
+      await db.query(`UPDATE auth_sessions SET authenticated_at = now() WHERE id = $1`, [sid(own)]);
+      const { secret, token } = await enrol(una.id, own);
+      await tenWrongOn(token, { totp: wrongTotpNow(secret) });
+      await eventually(async () => (await payloads(una.id, 'user.confirm_paused')).length === 3);
+      await as(token, from(app).post('/api/auth/session/reverify')).send({ totp: wrongTotpNow(secret) });
+      await pause(300);
+
+      const paused = (factor: string, signed_in_at: string) => ({
+        factor,
+        paused_until: expect.any(String) as unknown,
+        signed_in_at,
+      });
+      const [first, ...rest] = await payloads(una.id, 'user.confirm_paused');
+      expect([first, ...rest]).toEqual([
+        paused('password', stolenAt),
+        paused('password', ownAt),
+        paused('second_factor', ownAt),
+      ]);
+      const left = Date.parse(first!.paused_until as string) - Date.now();
+      expect(left).toBeGreaterThan(3_500_000);
+      expect(left).toBeLessThanOrEqual(3_600_000);
+      expect((await payloads(una.id, 'user.signed_in')).map((row) => row.signed_in_at)).toEqual([
+        stolenAt,
+        ownAt,
+      ]);
+      expect(await payloads(una.id, 'user.sign_in_paused')).toEqual([]);
+      expect(errors).toEqual([]);
+    });
+
+    it('on a device past the day’s twenty of its factor shares one row, which names the last', async () => {
+      const vic = await person('vic');
+      await seed(vic.id, vic.personalOrg, 'user.confirm_paused', 20, '0 seconds', { factor: 'password' });
+      const token = await signIn(vic);
+      await tenWrongOn(token, WRONG);
+      await eventually(async () => (await payloads(vic.id, 'user.confirm_paused')).length === 21);
+      const rows = await payloads(vic.id, 'user.confirm_paused');
+      expect(rows.filter((row) => row.count !== undefined)).toEqual([
+        {
+          factor: 'password',
+          paused_until: expect.any(String),
+          signed_in_at: await signedInAt(token),
+          count: 1,
+          last_at: expect.any(String),
+        },
       ]);
     });
   });
@@ -444,7 +511,7 @@ describe('security events (e2e, isolated DB)', () => {
       );
       await db.query(
         `CREATE TRIGGER refuse_sign_in_events BEFORE INSERT ON domain_events FOR EACH ROW
-         WHEN (NEW.type IN ('user.signed_in', 'user.session_revoked', 'user.sign_in_paused'))
+         WHEN (NEW.type IN ('user.signed_in', 'user.session_revoked', 'user.confirm_paused'))
          EXECUTE FUNCTION refuse_sign_in_events()`,
       );
       try {
@@ -453,6 +520,14 @@ describe('security events (e2e, isolated DB)', () => {
         await me(here).expect(200);
         await as(here, from(app).delete(`/api/account/sessions/${sid(phone)}`)).expect(204);
         await me(phone).expect(401);
+        aMinuteLater();
+        const guess = () =>
+          as(here, from(app).post('/api/auth/session/reverify')).send({
+            password: 'not-the-password-at-all',
+          });
+        for (let i = 0; i < 9; i++) await guess().expect(401);
+        expect((await guess().expect(429)).body.code).toBe('confirm_paused');
+        await eventually(() => Promise.resolve(errors.length === 4));
       } finally {
         await db.query('DROP TRIGGER refuse_sign_in_events ON domain_events');
         await db.query('DROP FUNCTION refuse_sign_in_events()');
@@ -462,6 +537,7 @@ describe('security events (e2e, isolated DB)', () => {
         `Lost the record user.signed_in of account ${jan.id} (P0001)`,
         `Lost the record user.signed_in of account ${jan.id} (P0001)`,
         `Lost the record user.session_revoked of account ${jan.id} (P0001)`,
+        `Lost the record user.confirm_paused of account ${jan.id} (P0001)`,
       ]);
     });
 
@@ -688,7 +764,8 @@ describe('security events (e2e, isolated DB)', () => {
 
     await as(token, from(app).post('/api/account/deletion')).send({ confirm_email: pat.email }).expect(202);
     const marked = await held();
-    await recordSignInPaused(app.get(DataSource), pat.id, 'password', new Date());
+    for (const signedInAt of [null, new Date()])
+      await recordPaused(app.get(DataSource), pat.id, { factor: 'password', until: new Date(), signedInAt });
     expect(await held()).toBe(marked);
     expect(errors).toEqual([]);
 
@@ -697,9 +774,9 @@ describe('security events (e2e, isolated DB)', () => {
   });
 
   describe('the trim', () => {
-    it('deletes the three sign-in types past ninety days, however many, and nothing else', async () => {
+    it('deletes the four sign-in types past ninety days, however many, and nothing else', async () => {
       const lee = await person('lee');
-      const types = ['user.signed_in', 'user.session_revoked', 'user.sign_in_paused'];
+      const types = ['user.signed_in', 'user.session_revoked', 'user.sign_in_paused', 'user.confirm_paused'];
       await seed(lee.id, lee.personalOrg, 'user.signed_in', 2_300, '91 days');
       for (const type of types) {
         await seed(lee.id, lee.personalOrg, type, 1, '91 days');
@@ -708,7 +785,7 @@ describe('security events (e2e, isolated DB)', () => {
       const kept = ['user.password_changed', 'user.email_changed', 'user.provisioned', 'org.invite_emailed'];
       for (const type of kept) await seed(lee.id, lee.personalOrg, type, 1, '400 days');
 
-      expect(await trimSignInEvents(app.get(EntityManager))).toBe(2_303);
+      expect(await trimSignInEvents(app.get(EntityManager))).toBe(2_304);
       const { rows } = await db.query<{ type: string; n: number }>(
         `SELECT type, count(*)::int AS n FROM domain_events WHERE subject_id = $1 GROUP BY type ORDER BY type`,
         [lee.id],

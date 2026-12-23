@@ -12,7 +12,8 @@ import type { SessionMethod } from './sessions/session-method';
 const SIGNED_IN = 'user.signed_in';
 const SESSION_REVOKED = 'user.session_revoked';
 const SIGN_IN_PAUSED = 'user.sign_in_paused';
-const SIGN_IN_EVENTS = [SIGNED_IN, SESSION_REVOKED, SIGN_IN_PAUSED];
+const CONFIRM_PAUSED = 'user.confirm_paused';
+const SIGN_IN_EVENTS = [SIGNED_IN, SESSION_REVOKED, SIGN_IN_PAUSED, CONFIRM_PAUSED];
 const TRIM_BATCH = 1_000;
 
 /** What proved the second factor of a sign-in (persisted in `user.signed_in`). */
@@ -81,26 +82,31 @@ export function recordSessionsRevoked(
   });
 }
 
-/** Record that wrong guesses paused the `factor` of `userId`, in a transaction of its own, unless the account is deleted: one row a day for each factor. Never rejects. */
-export async function recordSignInPaused(
-  dataSource: DataSource,
-  userId: string,
-  factor: 'password' | 'second_factor',
-  pausedUntil: Date,
-): Promise<void> {
+/** What wrong guesses paused: `factor` at sign-in, or, given `signedInAt`, only on the signed-in device whose sign-in began then. */
+export interface Paused {
+  factor: 'password' | 'second_factor';
+  until: Date;
+  signedInAt: Date | null;
+}
+
+/** Record that wrong guesses on `userId` paused what `paused` says, in a transaction of its own, unless the account is deleted: at sign-in, one row a day for each factor. Never rejects. */
+export async function recordPaused(dataSource: DataSource, userId: string, paused: Paused): Promise<void> {
+  const { factor, until, signedInAt } = paused;
+  const type = signedInAt ? CONFIRM_PAUSED : SIGN_IN_PAUSED;
+  const device = signedInAt && { signed_in_at: signedInAt.toISOString() };
   try {
     await dataSource.transaction((em) => {
-      return orLost(sqlOver(em), SIGN_IN_PAUSED, [userId], async (sql) => {
+      return orLost(sqlOver(em), type, [userId], async (sql) => {
         const live = await sql(`SELECT 1 FROM users u WHERE u.id = $1 AND ${liveAccountSql('u')} FOR SHARE`, [
           userId,
         ]);
         if (live.length === 0) return;
-        const payload = { factor, paused_until: pausedUntil.toISOString() };
-        await writeInDay(sql, userId, SIGN_IN_PAUSED, payload, 0);
+        const payload = { factor, paused_until: until.toISOString(), ...device };
+        await writeInDay(sql, userId, type, payload, device ? SIGN_IN_EVENT_ROWS_PER_DAY : 0);
       });
     });
   } catch (err) {
-    lost(SIGN_IN_PAUSED, [userId], err);
+    lost(type, [userId], err);
   }
 }
 

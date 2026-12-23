@@ -79,13 +79,14 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The events `user.two_step_enabled`, `user.two_step_disabled` (with `via` `user` or `operator`)
   and `user.backup_codes_regenerated` — in `domain_events`.
 - The events `user.signed_in` (`signed_in_at`, `method`, `issuer`, `second_factor` `totp` or
-  `backup_code`), `user.session_revoked` (`reason`, `sessions`, `signed_in_at`) and
-  `user.sign_in_paused` (`factor` `password` or `second_factor`, `paused_until`), with the `count` and
-  `last_at` of a row a day shares; and `agent.connected`, `agent.disconnected`, `api_key.created` and
+  `backup_code`), `user.session_revoked` (`reason`, `sessions`, `signed_in_at`),
+  `user.sign_in_paused` (`factor` `password` or `second_factor`, `paused_until`) and
+  `user.confirm_paused` (the same two and `signed_in_at`), with the `count` and `last_at` of a row a
+  day shares; and `agent.connected`, `agent.disconnected`, `api_key.created` and
   `api_key.revoked`, their `name`, `user_id`, `scopes` and `client_id`, their `reason` (`holder`,
   `agent`, `code_reused`, `token_reused`, `expired`, `operator`; `admin` and `membership_ended` are
   kept for team workspaces) and the `actor_type` `agent` — in `domain_events`. The trim and the daily
-  count find the first three by name.
+  count find the first four by name.
 - The `sarati_refresh` cookie, its value format `<session id>.<secret>` and its path
   `/api/auth/session`, and the `sid` claim of an access token — renaming any signs everyone out.
 - The `auth_sessions.revoked_reason` values and the `reverify` purpose of `oidc_login_states` — in

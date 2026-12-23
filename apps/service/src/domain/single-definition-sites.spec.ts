@@ -688,7 +688,7 @@ describe('vault: one definition site per load-bearing question', () => {
         .filter((f) => spelledStrings(f.text).some((text) => events.test(text)))
         .map((f) => f.rel)
         .sort();
-    expect(spelling(/\buser\.(signed_in|session_revoked|sign_in_paused)\b/)).toEqual([
+    expect(spelling(/\buser\.(signed_in|session_revoked|sign_in_paused|confirm_paused)\b/)).toEqual([
       'auth/account-events.ts',
     ]);
     expect(spelling(/\b(agent\.(dis)?connected|api_key\.(created|revoked))\b/)).toEqual([

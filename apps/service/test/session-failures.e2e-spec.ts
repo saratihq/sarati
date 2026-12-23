@@ -1,5 +1,4 @@
 import type { INestApplication } from '@nestjs/common';
-import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import type request from 'supertest';
 
@@ -7,6 +6,7 @@ import { AccountDeletionService } from '../src/accounts/account-deletion.service
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { pause } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
+import { rateMinute } from './support/rate-minute';
 import { bootSsoApp, clientAddress, from, snapshotEnv, SSO_SECRET_KEY } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 import { stepNow, totpNow, wrongTotpNow } from './support/totp';
@@ -32,7 +32,8 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
   let db: Client;
   let catcher: MailCatcher;
   let restoreEnv: () => void;
-  let minute = 0;
+  /** The rate limits' minute has passed: ten requests from one sign-in are let through again. */
+  let aMinuteLater: () => void;
 
   beforeAll(async () => {
     restoreEnv = snapshotEnv();
@@ -47,11 +48,7 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
       EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
     });
     jest.spyOn(app.get(AccountDeletionService), 'sweep').mockResolvedValue();
-    const requests = app.get<ThrottlerStorage>(ThrottlerStorage);
-    const count = requests.increment.bind(requests);
-    jest
-      .spyOn(requests, 'increment')
-      .mockImplementation((key, ...rest) => count(`${minute}:${key}`, ...rest));
+    aMinuteLater = rateMinute(app);
   }, 60_000);
 
   afterAll(async () => {
@@ -62,8 +59,6 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     process.env.DATABASE_URL = ADMIN_URL;
   });
 
-  /** The rate limits' minute has passed: ten requests from one sign-in are let through again. */
-  const aMinuteLater = () => void (minute += 1);
   const person = (label: string): Promise<Account> => insertAccount(db, label, SSO_SECRET_KEY);
   const sessionOf = (who: Account, opts: { verifiedAgoMs?: number } = AGED): Promise<string> =>
     sessionFor(db, who.id, SSO_SECRET_KEY, opts);
