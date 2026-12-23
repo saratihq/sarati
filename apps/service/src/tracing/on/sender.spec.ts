@@ -127,6 +127,13 @@ describe('the sender', () => {
     );
   });
 
+  it('makes nothing ready to send at a stop with no time left', async () => {
+    const { sender, make, deliveries } = setUp();
+    make(10);
+    await sender.shutdown(0);
+    expect(deliveries).toEqual([]);
+  });
+
   it('goes on when an entry cannot be read, and counts it', () => {
     const { sender, make } = setUp();
     const broken = {

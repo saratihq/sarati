@@ -76,7 +76,8 @@ export class Sender implements SpanProcessor {
 
   /** Sends what still waits, within the `leftMs` a stop has left; what is not delivered by then counts as lost. */
   async shutdown(leftMs = LAST_SEND_MS): Promise<void> {
-    await settlesWithin(this.batch.shutdown(), Math.min(leftMs, LAST_SEND_MS));
+    // Without any, not even begun: making a full queue ready to send takes time of its own.
+    if (leftMs > 0) await settlesWithin(this.batch.shutdown(), Math.min(leftMs, LAST_SEND_MS));
     this.counts.undelivered += this.waiting + this.underWay;
     this.waiting = this.underWay = 0;
   }
