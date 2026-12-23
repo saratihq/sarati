@@ -104,6 +104,13 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     return { ...jar, token: res.body.token as string, cookie: refreshCookieOf(res)!.value };
   };
 
+  /** Lets `seconds` more go by since the session's last rotation. */
+  const sinceRotation = (jar: Jar, seconds: number): Promise<unknown> =>
+    db.query(`UPDATE auth_sessions SET rotated_at = rotated_at - make_interval(secs => $2) WHERE id = $1`, [
+      sessionIdOf(jar),
+      seconds,
+    ]);
+
   const reverify = (jar: Jar, password: string): request.Test =>
     as(jar, from(app, jar.address).post('/api/auth/session/reverify')).send({ password });
 
@@ -129,6 +136,16 @@ describe('revocable sessions (e2e, isolated DB)', () => {
         `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
       );
       if ((rows[0] as { n: number }).n > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+
+  const waitingOnLocks = async (count: number): Promise<void> => {
+    for (;;) {
+      const { rows } = await db.query<{ n: number }>(
+        `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      );
+      if (rows[0]!.n >= count) return;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
   };
@@ -240,6 +257,128 @@ describe('revocable sessions (e2e, isolated DB)', () => {
     expect((await me({ ...jar, token: first.body.token as string }).expect(401)).body.code).toBe(
       'token_rejected',
     );
+  });
+
+  it('a browser whose answers keep getting lost is sent the same new cookie for as long as it asks again within 30 s, and one a re-verification rotated away is not', async () => {
+    const holder = await person('keeps-asking');
+    const jar = await signIn(holder);
+    const rotated = refreshCookieOf(await refresh(jar).expect(200))!.value;
+    for (let asked = 0; asked < 4; asked += 1) {
+      await sinceRotation(jar, 20);
+      expect(refreshCookieOf(await refresh(jar).expect(200))?.value).toBe(rotated);
+    }
+    const carriedOn = await refresh(jar, rotated).expect(200);
+    await sinceRotation(jar, 31);
+    await refresh(jar).expect(401);
+    await me({ ...jar, token: carriedOn.body.token as string }).expect(401);
+
+    const confirming = await signIn(holder);
+    await reverify(confirming, holder.password).expect(200);
+    const since = async (): Promise<Date> =>
+      (await db.query(`SELECT rotated_at FROM auth_sessions WHERE id = $1`, [sessionIdOf(confirming)]))
+        .rows[0].rotated_at as Date;
+    const at = await since();
+    expect(refreshCookieOf(await refresh(confirming).expect(200))).toBeNull();
+    expect(await since()).toEqual(at);
+  });
+
+  it('a replaced cookie sent every 29 s ends the session once ten minutes have gone by since the renewal, however lately it was sent; a browser back after hours that renews and then loses its answers has those ten minutes too', async () => {
+    const goesBy = (jar: Jar, seconds: number): Promise<unknown> =>
+      db.query(
+        `UPDATE auth_sessions SET rotated_at = rotated_at - make_interval(secs => $2),
+                last_seen_at = last_seen_at - make_interval(secs => $2) WHERE id = $1`,
+        [sessionIdOf(jar), seconds],
+      );
+    const asksUntilRefused = async (jar: Jar, current: string): Promise<number> => {
+      for (let asked = 0; asked < 40; asked += 1) {
+        await goesBy(jar, 29);
+        const res = await refresh(jar);
+        if (res.status === 401) return asked;
+        expect(refreshCookieOf(res)?.value).toBe(current);
+      }
+      return Infinity;
+    };
+    const jar = await signIn(await person('ten-minutes'));
+    const current = refreshCookieOf(await refresh(jar).expect(200))!.value;
+    await goesBy(jar, 8 * 3600);
+    const next = refreshCookieOf(await refresh(jar, current).expect(200))!.value;
+
+    // The twentieth, 580 s on, starts the 30 s for the last time.
+    expect(await asksUntilRefused({ ...jar, cookie: current }, next)).toBe(21);
+    const { rows } = await db.query(`SELECT revoked_reason FROM auth_sessions WHERE id = $1`, [
+      sessionIdOf(jar),
+    ]);
+    expect(rows).toEqual([{ revoked_reason: 'refresh_reuse' }]);
+    await refresh(jar, next).expect(401);
+  });
+
+  describe.each<[string, (jar: Jar, who: Account) => request.Test]>([
+    [
+      'signs out of every other device',
+      (jar) => as(jar, from(app, jar.address).post('/api/account/sessions/revoke-others')).expect(200),
+    ],
+    [
+      'changes the password',
+      (jar, who) =>
+        as(jar, from(app, jar.address).post('/api/account/password'))
+          .send({ current_password: who.password, new_password: 'a-new-password-for-this-account' })
+          .expect(204),
+    ],
+  ])('a replaced cookie somebody keeps sending every 29 s, once its owner %s', (_act, act) => {
+    const keptAlive = async (who: Account): Promise<{ laptop: Jar; current: string; stolen: Jar }> => {
+      const laptop = await signIn(who);
+      const current = refreshCookieOf(await refresh(laptop).expect(200))!.value;
+      let token = laptop.token;
+      for (let asked = 0; asked < 3; asked += 1) {
+        await sinceRotation(laptop, 29);
+        const answer = await refresh(laptop).expect(200);
+        expect(refreshCookieOf(answer)?.value).toBe(current);
+        token = answer.body.token as string;
+      }
+      return { laptop, current, stolen: { ...laptop, token } };
+    };
+
+    it('from another device, gets nothing: not the replaced cookie, not the current one it was sent, not the access token, nor an ask already waiting', async () => {
+      const owner = await person('kept-alive');
+      const { current, stolen } = await keptAlive(owner);
+      await me(stolen).expect(200);
+      const phone = await signIn(owner);
+
+      const holder = new Client({ connectionString: databaseUrl });
+      await holder.connect();
+      try {
+        await holder.query('BEGIN');
+        await holder.query(`SELECT 1 FROM auth_sessions WHERE id = $1 FOR UPDATE`, [sessionIdOf(stolen)]);
+        const acted = act(phone, owner).then((res) => res);
+        await parkedOrSettled(acted);
+        const waiting = refresh(stolen).then((res) => res.status);
+        await waitingOnLocks(2);
+        await holder.query('COMMIT');
+        await acted;
+        expect(await waiting).toBe(401);
+      } finally {
+        await holder.end();
+      }
+
+      for (const cookie of [stolen.cookie, current]) {
+        const refused = await refresh(stolen, cookie).expect(401);
+        expect(refused.body).not.toHaveProperty('token');
+      }
+      await me(stolen).expect(401);
+      await me(phone).expect(200);
+      await refresh(phone).expect(200);
+    });
+
+    it("from the session it belongs to, which is kept, works only until that browser's next renewal and then ends the session", async () => {
+      const owner = await person('kept-session');
+      const { laptop, current, stolen } = await keptAlive(owner);
+      await act(laptop, owner);
+      expect(refreshCookieOf(await refresh(stolen).expect(200))?.value).toBe(current);
+      const next = refreshCookieOf(await refresh(laptop, current).expect(200))!.value;
+      await refresh(stolen).expect(401);
+      await refresh(laptop, next).expect(401);
+      await me(stolen).expect(401);
+    });
   });
 
   it('a browser that never got a rotation recovers by sending its refresh again, and tabs that race one end holding the same cookie', async () => {

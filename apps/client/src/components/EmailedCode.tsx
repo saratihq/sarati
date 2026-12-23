@@ -11,6 +11,7 @@ import {
   emailPauseNotice,
   isEmailPauseCode,
   retryAfterOf,
+  unheard,
   waitText,
   type AuthErrorCopy,
   type CodeSubject,
@@ -39,6 +40,8 @@ export interface PendingCode {
   expiresAt: number;
   /** When it was sent, in epoch milliseconds; 0 when that isn't known. */
   sentAt: number;
+  /** Set once a code got no answer, so it may have finished it. */
+  unheard?: true;
   /** Set once no code can finish it. */
   ended?: EndedCode;
 }
@@ -66,7 +69,7 @@ const isEnded = (value: unknown): value is EndedCode => {
 /** What a tab kept of a step it was on, as a {@link PendingCode}, ended or not, or null when it isn't one. */
 export function restoredPending(stored: Partial<PendingCode> | null): PendingCode | null {
   if (!stored) return null;
-  const { challengeId, email, resendAt, resendsLeft, expiresAt, sentAt, ended } = stored;
+  const { challengeId, email, resendAt, resendsLeft, expiresAt, sentAt, unheard, ended } = stored;
   if (typeof challengeId !== "string" || typeof email !== "string") return null;
   if (typeof resendAt !== "number" || typeof resendsLeft !== "number" || typeof expiresAt !== "number") return null;
   return {
@@ -76,6 +79,7 @@ export function restoredPending(stored: Partial<PendingCode> | null): PendingCod
     resendsLeft,
     expiresAt,
     sentAt: typeof sentAt === "number" ? sentAt : 0,
+    ...(unheard === true ? { unheard } : {}),
     ...(isEnded(ended) ? { ended } : {}),
   };
 }
@@ -153,6 +157,7 @@ export function useCodeStep(
       ...pending,
       resendAt: holdsResend ? until : pending.resendAt,
       resendsLeft: code === "too_many_codes" && waitS === null ? 0 : pending.resendsLeft,
+      ...(during === "verify" && unheard(err) ? { unheard: true } : {}),
       ...(ended ? { ended } : {}),
     });
     takeNow();

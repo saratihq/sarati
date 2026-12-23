@@ -40,6 +40,12 @@ const inviteUnusable = (ownAccount: boolean): AuthErrorCopy => ({
   body: `It may be for another address, already used, or expired. ${ownAccount ? "You can still make an account of your own." : "Ask whoever invited you for a new one."}`,
   action: "none",
 });
+// The browser itself sends a sign-up again when its connection drops, so the only answer heard may refuse the invite that just made the account.
+const INVITE_SPENT: AuthErrorCopy = {
+  title: "This invite can't be used any more",
+  body: "An invite works once. If this one just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.",
+  action: "sign_in",
+};
 
 /** Why `check` holds a button back, or null once it passed or where there is none. */
 export function botCheckBlocker(check: BotCheckHandle | undefined): string | null {
@@ -222,12 +228,9 @@ export function LocalAuthForm({
       if (reset && onBreached) return onBreached(reset, email.trim());
       const code = err instanceof api.ApiError ? err.code : undefined;
       const ownAccount = ownAccountOf(err);
-      const copy =
-        withoutInviteHref && code === "signup_closed"
-          ? inviteUnusable(ownAccount)
-          : !registering && code === "password_breached"
-            ? signInBreached(err)
-            : authErrorOf(err);
+      let copy = authErrorOf(err);
+      if (inviteToken && code === "signup_closed") copy = withoutInviteHref ? inviteUnusable(ownAccount) : INVITE_SPENT;
+      else if (!registering && code === "password_breached") copy = signInBreached(err);
       setError({ copy, code, ownAccount, paused: emailPauseOf(err) !== null });
     }
   };

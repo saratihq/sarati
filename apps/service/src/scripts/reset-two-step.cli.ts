@@ -67,7 +67,7 @@ async function main(): Promise<void> {
     );
     const told = reset.mailTo
       ? await notify(reset.mailTo, account.id)
-      : 'Their address is not confirmed, so they were not emailed.';
+      : 'Their address is not confirmed or gets no mail, so they were not emailed.';
     process.stdout.write(`${told}\n`);
   } finally {
     await db.end();

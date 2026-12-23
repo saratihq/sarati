@@ -1,10 +1,10 @@
-import { dueForRefresh, refreshSession, type Renewal } from "@/api/session";
+import { dropRenewal, dueForRefresh, refreshSession, type Renewal, whileNoneRenews } from "@/api/session";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, writeLocalSession } from "@/lib/localSession";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
-import { announceSessionsChanged } from "@/lib/sessionsChanged";
+import { announceSessionsChanged, tellOtherTabs } from "@/lib/sessionsChanged";
 import { forgetProviderCallback } from "@/lib/signInProviders";
 
 // Resolved in @/lib/config, which fails a production build when NEXT_PUBLIC_API_URL is unset.
@@ -257,6 +257,16 @@ export async function request<T>(
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
+/** `send`'s answer, or the server counted as unreachable once `ms` go by without one; the request is then given up. */
+async function answeredWithin<T>(ms: number, send: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const deadline = AbortSignal.timeout(ms);
+  try {
+    return await send(deadline);
+  } catch (e) {
+    throw deadline.aborted && !(e instanceof ApiError) ? new Error(UNREACHABLE) : e;
+  }
+}
+
 // ─── Auth Types ───
 
 export interface AuthUser {
@@ -451,17 +461,15 @@ function landSignIn(answer: SignInAnswer): SignInAnswer {
 
 const SIGNED_OUT: Sender = { token: null, orgId: null };
 
-/** How long the service may take to say what sign-in it offers before it counts as unreachable. */
-export const AUTH_STATUS_DEADLINE_MS = 10_000;
+/** How long the service may take to say what sign-in it offers, to read or accept an invite, or to give up a sign-in, before it counts as unreachable. */
+export const ANSWER_DEADLINE_MS = 10_000;
+
+/** How long a sign-in, sign-up or confirmation may take: the service itself waits up to 10 seconds for each answer from a provider or the bot check. */
+export const SIGN_IN_DEADLINE_MS = 20_000;
 
 /** Unauthenticated: what sign-in this instance offers; sent signed out, so it never waits on a session's renewal. */
 export async function getLocalAuthStatus(): Promise<LocalAuthStatus> {
-  const deadline = AbortSignal.timeout(AUTH_STATUS_DEADLINE_MS);
-  try {
-    return await request("/auth/local/status", { signal: deadline }, { as: SIGNED_OUT });
-  } catch (e) {
-    throw deadline.aborted ? new Error(UNREACHABLE) : e;
-  }
+  return answeredWithin(ANSWER_DEADLINE_MS, (signal) => request("/auth/local/status", { signal }, { as: SIGNED_OUT }));
 }
 
 /** Unauthenticated: whether this instance's email is paused — its provider's limit is spent, or the provider is down — so no code can be sent until it ends; null while it sends. */
@@ -514,10 +522,12 @@ export async function localRegister(body: {
   invite_token?: string;
   bot_token?: string;
 }): Promise<SignInAnswer | PendingSignUp> {
-  const answer = await request<SignInAnswer | PendingSignUp>(
-    "/auth/local/register",
-    { method: "POST", body: JSON.stringify(body) },
-    { redirectOn401: false },
+  const answer = await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+    request<SignInAnswer | PendingSignUp>(
+      "/auth/local/register",
+      { method: "POST", body: JSON.stringify(body), signal },
+      { redirectOn401: false },
+    ),
   );
   return isPendingSignUp(answer) ? answer : landSignIn(answer);
 }
@@ -525,10 +535,12 @@ export async function localRegister(body: {
 /** Open the account a sign-up's emailed code proves. Persists the session. */
 export async function verifySignUp(challengeId: string, code: string): Promise<SignInAnswer> {
   return landSignIn(
-    await request<SignInAnswer>(
-      "/auth/local/register/verify",
-      { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code }) },
-      { redirectOn401: false },
+    await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+      request<SignInAnswer>(
+        "/auth/local/register/verify",
+        { method: "POST", body: JSON.stringify({ challenge_id: challengeId, code }), signal },
+        { redirectOn401: false },
+      ),
     ),
   );
 }
@@ -583,6 +595,8 @@ export async function changePassword(body: { current_password?: string; new_pass
 // A session in this tab finishes any sign-in step it was waiting at.
 function persistGrant<G extends SessionGrant>(grant: G): G {
   writeLocalSession(grant.token, grant.session_expires_at);
+  dropRenewal();
+  tellOtherTabs();
   forgetSecondFactorStep();
   return grant;
 }
@@ -631,10 +645,12 @@ export async function completeProviderSignIn(
   answer: ProviderAnswer,
 ): Promise<SignInAnswer> {
   return landSignIn(
-    await request<SignInAnswer>(
-      providerPath(provider, "complete"),
-      { method: "POST", body: JSON.stringify(answer) },
-      { redirectOn401: false },
+    await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+      request<SignInAnswer>(
+        providerPath(provider, "complete"),
+        { method: "POST", body: JSON.stringify(answer), signal },
+        { redirectOn401: false },
+      ),
     ),
   );
 }
@@ -644,17 +660,20 @@ export async function abandonProviderSignIn(
   provider: SignInProvider,
   flow: { state: string; binding: string; keepSessionId: string | null },
 ): Promise<void> {
-  await request(
-    providerPath(provider, "abandon"),
-    {
-      method: "POST",
-      body: JSON.stringify({
-        state: flow.state,
-        binding: flow.binding,
-        ...(flow.keepSessionId ? { keep_session_id: flow.keepSessionId } : {}),
-      }),
-    },
-    { redirectOn401: false },
+  await answeredWithin(ANSWER_DEADLINE_MS, (signal) =>
+    request(
+      providerPath(provider, "abandon"),
+      {
+        method: "POST",
+        body: JSON.stringify({
+          state: flow.state,
+          binding: flow.binding,
+          ...(flow.keepSessionId ? { keep_session_id: flow.keepSessionId } : {}),
+        }),
+        signal,
+      },
+      { redirectOn401: false },
+    ),
   );
 }
 
@@ -683,26 +702,32 @@ export async function unlinkProvider(provider: SignInProvider): Promise<void> {
 
 // ─── Sessions: confirming it's you, and where you're signed in ───
 
+// Waits for a renewal RENEWAL_WAIT_MS in all, its own included, and never goes out while one may still answer.
+async function confirmAt(path: string, body: unknown): Promise<void> {
+  // Asked first, so it has its turn before the confirmation does.
+  const renewed = getAuthToken();
+  await whileNoneRenews(
+    async () => {
+      await renewed;
+      const as = { token: readLocalSession(), orgId: getActiveOrgId() };
+      persistGrant(
+        await answeredWithin(SIGN_IN_DEADLINE_MS, (signal) =>
+          request<SessionGrant>(path, { method: "POST", body: JSON.stringify(body), signal }, { as }),
+        ),
+      );
+    },
+    () => Promise.reject(new Error(UNREACHABLE)),
+  );
+}
+
 /** Confirm it's you by the account's password; a wrong one is a 401 the dialog shows, never a sign-out. */
 export async function reverifyPassword(password: string): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify({ password }) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt("/auth/session/reverify", { password });
 }
 
 /** Confirm it's you by a second factor, the only way an account with two-step on can. Persists the renewed session. */
 export async function reverifySecondFactor(factor: SecondFactor): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      "/auth/session/reverify",
-      { method: "POST", body: JSON.stringify(factor) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt("/auth/session/reverify", factor);
 }
 
 // ─── Two-step verification: an authenticator app and backup codes ───
@@ -747,13 +772,7 @@ export async function startProviderReverify(provider: SignInProvider, bindingHas
 
 /** Finish confirming it's you through a provider. Persists the renewed session. */
 export async function completeProviderReverify(provider: SignInProvider, answer: ProviderAnswer): Promise<void> {
-  persistGrant(
-    await request<SessionGrant>(
-      providerPath(provider, "reverify/complete"),
-      { method: "POST", body: JSON.stringify(answer) },
-      { redirectOn401: false },
-    ),
-  );
+  await confirmAt(providerPath(provider, "reverify/complete"), answer);
 }
 
 /** A browser signed in to this account. */
@@ -1002,15 +1021,33 @@ export async function disconnectAgent(agentId: string): Promise<void> {
 export async function previewOrgInvite(
   token: string,
 ): Promise<{ org_id: string; org_name: string; role: OrgRole }> {
-  return request(`/orgs/invites/${encodeURIComponent(token)}`);
+  return answeredWithin(ANSWER_DEADLINE_MS, (signal) =>
+    request(`/orgs/invites/${encodeURIComponent(token)}`, { signal }, { as: SIGNED_OUT }),
+  );
+}
+
+/** The org an invite names, spent or not, when whoever is signed in already belongs to it; null for anyone else, whom the service tells nothing more than the preview does. */
+export async function memberThroughInvite(token: string): Promise<{ org_id: string; name: string } | null> {
+  try {
+    return await answeredWithin(ANSWER_DEADLINE_MS, (signal) =>
+      request<{ org_id: string; name: string }>(
+        `/orgs/invites/${encodeURIComponent(token)}/membership`,
+        { signal },
+        { redirectOn401: false },
+      ),
+    );
+  } catch (e) {
+    if (e instanceof ApiError && e.status < 500 && e.status !== 429) return null;
+    throw e;
+  }
 }
 
 export async function acceptOrgInvite(
   token: string,
 ): Promise<{ org_id: string; name: string }> {
-  return request(`/orgs/invites/${encodeURIComponent(token)}/accept`, {
-    method: "POST",
-  });
+  return answeredWithin(ANSWER_DEADLINE_MS, (signal) =>
+    request(`/orgs/invites/${encodeURIComponent(token)}/accept`, { method: "POST", signal }),
+  );
 }
 
 // ─── Types ───

@@ -474,6 +474,17 @@ export class OrgManagementService {
     return { org_id: org.id, org_name: org.name, role: invite.role };
   }
 
+  /** The org the invite `token` names, spent or not, for `userId` who is a member of it; anyone else gets {@link previewInvite}'s 404, so it tells nobody who is one. */
+  async memberThroughInvite(userId: string, token: string): Promise<{ org_id: string; name: string }> {
+    const em = this.dataSource.manager;
+    const invite = await em.findOne(OrgInviteEntity, { where: { token } });
+    const org = invite && (await em.findOne(OrganizationEntity, { where: { id: invite.orgId } }));
+    const member =
+      org && !org.isPersonal && (await em.findOne(OrgMemberEntity, { where: { orgId: org.id, userId } }));
+    if (!member) throw new DomainError('Invite not found or expired', 404);
+    return { org_id: org.id, name: org.name };
+  }
+
   /** The account the invite was sent to joins with the invited role; already-a-member is a no-op. */
   async acceptInvite(userId: string, token: string): Promise<{ org_id: string; name: string }> {
     const joined = await this.joinByInvite(userId, token);

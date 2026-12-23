@@ -820,6 +820,14 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       ).toEqual([]);
     });
 
+    it('sends a Clerk placeholder no notice that the account left it, and keeps its leaving', async () => {
+      const placeholder = 'user_placeholderleaving001@users.clerk.local';
+      const wes = await insertAccount(db, 'placeholder-wes', SSO_SECRET_KEY, { email: placeholder });
+      const next = unique('placeholder-next');
+      expect((await mailDispatchedDuring(() => changeTo(wes, next))).map(({ to }) => to)).toEqual([next]);
+      expect(await userRow(wes.id)).toMatchObject({ email: next, former_emails: [placeholder] });
+    });
+
     it('answers an address another account holds exactly as a free one, and refuses it only once its code is entered', async () => {
       const bo = await person('held-bo');
       const cy = await person('held-cy');

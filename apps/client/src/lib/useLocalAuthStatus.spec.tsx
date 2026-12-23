@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import JoinPage from "@/app/join/[token]/page";
 import LocalAuthGate from "@/components/LocalAuthGate";
 import { dueForRefresh } from "@/api/session";
-import { AUTH_STATUS_DEADLINE_MS, getLocalAuthStatus } from "@/api/client";
+import { ANSWER_DEADLINE_MS, getLocalAuthStatus } from "@/api/client";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 
 vi.mock("next/navigation", () => ({ useParams: () => ({ token: "inv-1" }), useRouter: () => ({ replace: vi.fn(), push: vi.fn() }) }));
@@ -40,7 +40,7 @@ afterEach(() => {
 it("offers to try again once the service has not answered within the deadline, and signs in when it then does", async () => {
   fetchMock.mockImplementationOnce((_url, init) => unanswered(init)).mockImplementation(async () => answer());
   render(<LocalAuthGate variant="signin" />);
-  await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS - 100));
+  await act(() => vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS - 100));
   expect(screen.getByText(CHECKING)).toBeInTheDocument();
   await act(() => vi.advanceTimersByTimeAsync(200));
   expect(screen.getByRole("heading", { name: "Can't reach your instance" })).toBeInTheDocument();
@@ -58,7 +58,7 @@ it("holds an answer that starts and never finishes to the same deadline", async 
     return new Response(body);
   });
   const asked = expect(getLocalAuthStatus()).rejects.toThrow("Can't reach the Sarati server.");
-  await vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS + 100);
+  await vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS + 100);
   await asked;
 });
 
@@ -94,14 +94,15 @@ describe("the invite page, whose preview answers at once while the status does n
 
   /** The status answered by each of `statuses` in turn, the invite's preview at once. */
   const serve = (...statuses: ((init?: RequestInit) => Promise<Response>)[]) =>
-    fetchMock.mockImplementation((url, init) =>
-      String(url).includes("/orgs/invites/") ? Promise.resolve(preview()) : (statuses.shift() ?? unanswered)(init),
-    );
+    fetchMock.mockImplementation((url, init) => {
+      if (String(url).endsWith("/membership")) return Promise.resolve(Response.json({ detail: "Invite not found or expired" }, { status: 404 }));
+      return String(url).includes("/orgs/invites/") ? Promise.resolve(preview()) : (statuses.shift() ?? unanswered)(init);
+    });
 
   it("tells a signed-out invitee it can't reach the instance, never offering Join, and asks again until the form can show", async () => {
     serve(unanswered, unanswered, async () => answer());
     render(<JoinPage />);
-    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS - 100));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS - 100));
     expect(screen.getByText("Loading invitation...")).toBeInTheDocument();
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(screen.getByRole("heading", { name: UNREACHABLE })).toBeInTheDocument();
@@ -110,7 +111,7 @@ describe("the invite page, whose preview answers at once while the status does n
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(screen.getByText("Loading invitation...")).toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS));
     expect(screen.getByRole("heading", { name: UNREACHABLE })).toHaveFocus();
 
     await user.click(screen.getByRole("button", { name: "Try again" }));
@@ -145,7 +146,7 @@ describe("the invite page, whose preview answers at once while the status does n
     render(<JoinPage />);
     await act(() => vi.advanceTimersByTimeAsync(10));
     expect(screen.getByRole("button", { name: "Join Acme" })).toBeInTheDocument();
-    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS));
     expect(screen.getByRole("button", { name: "Join Acme" })).toBeInTheDocument();
   });
 });
@@ -155,7 +156,7 @@ it("hands focus back and reads the reason out each time trying again by keyboard
   render(<LocalAuthGate variant="signin" />);
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   for (let tries = 0; tries < 2; tries++) {
-    await act(() => vi.advanceTimersByTimeAsync(AUTH_STATUS_DEADLINE_MS));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_DEADLINE_MS));
     expect(screen.getByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
     expect(screen.getByRole("alert")).toHaveTextContent("Check your connection, then try again.");
     screen.getByRole("button", { name: "Try again" }).focus();

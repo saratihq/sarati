@@ -816,7 +816,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
     await expect(catcher.to(lou.email, ON_SUBJECT, 1_000)).rejects.toThrow('reached the mail catcher');
   });
 
-  it('emails an address an invite vouched for, while no account has confirmed it, when two-step turns on, pauses or is turned off by the operator; and emails an overridden one none of these', async () => {
+  it('emails an address an invite vouched for, while no account has confirmed it, when two-step turns on, pauses or is turned off by the operator; and emails an overridden one, or a Clerk placeholder, none of these', async () => {
     const actOn = async (account: Account, subject: string): Promise<string> => {
       await connectSso(account, subject);
       const { secret } = await enrol(account.id, account.session);
@@ -837,12 +837,21 @@ describe('two-step verification (e2e, isolated DB)', () => {
 
     const overridden = await insertAccount(db, 'overridden-notices', SSO_SECRET_KEY, { vouched: true });
     await insertAccount(db, 'overriding-notices', SSO_SECRET_KEY, { email: overridden.email });
-    expect(await actOn(overridden, 'sub-overridden-notices')).toContain(
-      'Their address is not confirmed, so they were not emailed.',
-    );
-    for (const subject of [ON_SUBJECT, PAUSED_SUBJECT, OFF_SUBJECT]) {
-      await expect(catcher.to(overridden.email, subject, 1_000)).rejects.toThrow('reached the mail catcher');
+    const placeholder = await insertAccount(db, 'placeholder-notices', SSO_SECRET_KEY, {
+      email: 'user_placeholdernotices0001@users.clerk.local',
+    });
+    for (const [account, subject] of [
+      [overridden, 'sub-overridden-notices'],
+      [placeholder, 'sub-placeholder-notices'],
+    ] as const) {
+      expect(await actOn(account, subject)).toContain(
+        'Their address is not confirmed or gets no mail, so they were not emailed.',
+      );
     }
+    await pause(1_000);
+    expect(
+      catcher.messages.filter((m) => m.to.includes(overridden.email) || m.to.includes(placeholder.email)),
+    ).toEqual([]);
   }, 30_000);
 
   it('discards a set-up not yet confirmed when no code is given, and turns two-step off only with one', async () => {

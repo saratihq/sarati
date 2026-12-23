@@ -7,7 +7,7 @@ import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
 import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
 import { recordLeaving } from '../../accounts/held-addresses';
-import { ownAddressSql } from '../../accounts/own-address';
+import { noticeTo, ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import { randomToken } from '../../common/pkce';
 import type { EnvConfig } from '../../config/env.config';
@@ -480,17 +480,18 @@ export class SignInService {
     );
   }
 
-  // Sent after the change commits, never under the admission lock, and only to an address that is the account's own.
+  // Sent after the change commits, never under the admission lock, and only to an address {@link noticeTo} takes.
   private notify(
     account: LockedAccount,
     purpose: 'method_connected' | 'method_disconnected',
     identityId: string,
     compose: (frontendUrl: string) => MailContent,
   ): void {
-    if (!account.ownsAddress) return;
+    const to = noticeTo(account.user.email, account.ownsAddress);
+    if (!to) return;
     const { frontendUrl } = this.env;
     this.dispatcher.dispatch(
-      { purpose, ref: identityId, to: account.user.email, idempotencyKey: `${purpose}:${identityId}` },
+      { purpose, ref: identityId, to, idempotencyKey: `${purpose}:${identityId}` },
       () => Promise.resolve(compose(frontendUrl)),
     );
   }

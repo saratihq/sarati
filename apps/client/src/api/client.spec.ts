@@ -5,6 +5,8 @@ import {
   absoluteApiUrl,
   apiOrigin,
   asBranchMoved,
+  acceptOrgInvite,
+  ANSWER_DEADLINE_MS,
   completeProviderSignIn,
   createApiKey,
   currentSender,
@@ -24,6 +26,10 @@ import {
   resendEmailChange,
   verifyEmailChange,
   localLogin,
+  localRegister,
+  memberThroughInvite,
+  previewOrgInvite,
+  SIGN_IN_DEADLINE_MS,
   verifySignUp,
   completePasswordReset,
   completeSecondFactor,
@@ -35,6 +41,7 @@ import {
   isSecondFactorRequired,
   type SecondFactorRequired,
 } from "@/api/client";
+import { refreshSession } from "@/api/session";
 import { LOCAL_SESSION_COOKIE, readLocalSession } from "@/lib/localSession";
 import { SECOND_FACTOR_KEY, keepSecondFactorStep } from "@/lib/secondFactor";
 import { offerResetEmail, offeredResetEmail } from "@/lib/resetEmail";
@@ -556,7 +563,7 @@ describe("request: a lapsed access token", () => {
 
     await expect(request("/x")).resolves.toEqual({ ok: true });
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${API}/x`, `${API}/auth/session/refresh`, `${API}/x`]);
-    expect(fetchMock.mock.calls[1][1]).toEqual({ method: "POST", credentials: "include" });
+    expect(fetchMock.mock.calls[1][1]).toEqual({ method: "POST", credentials: "include", signal: expect.any(AbortSignal) });
     expect((fetchMock.mock.calls[2][1]?.headers as Record<string, string>).Authorization).toBe(`Bearer ${fresh}`);
     expect(navigatedTo).toEqual([]);
   });
@@ -932,5 +939,93 @@ describe("API keys and callable workflows", () => {
     const active = mockFetch(jsonResponse(200, { workflows: [] }));
     await listCallableWorkflows();
     expect(headersOf(active)["X-Org-Id"]).toBe("org-team");
+  });
+});
+
+describe("a request the service never answers", () => {
+  const SILENT = "Can't reach the Sarati server.";
+  const unanswered = (sent: string[]) =>
+    vi.fn((url: string, init?: RequestInit) => {
+      sent.push(url.replace(API, ""));
+      return new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    });
+
+  beforeEach(() => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const limit = new AbortController();
+      setTimeout(() => limit.abort(new DOMException("timed out", "TimeoutError")), ms);
+      return limit.signal;
+    });
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it.each([
+    ["an invite's preview", () => previewOrgInvite("t"), "/orgs/invites/t", ANSWER_DEADLINE_MS],
+    ["whether an invite's reader is a member", () => memberThroughInvite("t"), "/orgs/invites/t/membership", ANSWER_DEADLINE_MS],
+    ["a Join", () => acceptOrgInvite("t"), "/orgs/invites/t/accept", ANSWER_DEADLINE_MS],
+    ["giving up a sign-in", () => abandonProviderSignIn("google", { state: "s", binding: "b", keepSessionId: null }), "/auth/google/abandon", ANSWER_DEADLINE_MS],
+    ["a provider sign-in", () => completeProviderSignIn("google", { code: "c", state: "s", binding: "b" }), "/auth/google/complete", SIGN_IN_DEADLINE_MS],
+    ["a sign-up", () => localRegister({ email: "a@example.com", password: "p" }), "/auth/local/register", SIGN_IN_DEADLINE_MS],
+    ["a sign-up's code", () => verifySignUp("ch", "123456"), "/auth/local/register/verify", SIGN_IN_DEADLINE_MS],
+  ])("counts as unreachable once %s has waited its limit, and not before", async (_what, ask, path, limit) => {
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", unanswered(sent));
+    let failed: unknown = null;
+    void ask().catch((e: unknown) => (failed = e));
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(failed).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect((failed as Error).message).toContain(SILENT);
+    expect(failed).not.toBeInstanceOf(ApiError);
+    expect(sent).toEqual([path]);
+  });
+});
+
+describe("a sign-in that lands while a renewal is under way", () => {
+  it("gives the renewal up, whose late answer would put the old session's cookie back", async () => {
+    const claims = (sub: string, exp: number) => `h.${btoa(JSON.stringify({ sub, exp }))}.s`;
+    const now = Math.floor(Date.now() / 1000);
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${claims("u1", now + 600)}; Path=/`;
+    const fresh = claims("u2", now + 600);
+    const grant = { token: fresh, expires_at: "x", session_expires_at: new Date(Date.now() + 86_400_000).toISOString(), user: { id: "u2" } };
+    let renewal: AbortSignal | undefined;
+    vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => {
+      if (!url.endsWith("/auth/session/refresh")) return Promise.resolve(jsonResponse(200, grant));
+      renewal = init.signal!;
+      return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason as Error)));
+    }));
+    const renewed = refreshSession(claims("u1", now + 600));
+    await vi.waitFor(() => expect(renewal).toBeDefined());
+    await verifySignUp("ch", "123456");
+    expect(renewal!.aborted).toBe(true);
+    await expect(renewed).resolves.toEqual({ kind: "renewed", token: fresh });
+    expect(readLocalSession()).toBe(fresh);
+  });
+});
+
+describe("memberThroughInvite", () => {
+  it("answers the org to a member, null to anyone the service turns down, and throws when it can't tell", async () => {
+    mockFetch(jsonResponse(200, { org_id: "o1", name: "Acme" }));
+    await expect(memberThroughInvite("a/b")).resolves.toEqual({ org_id: "o1", name: "Acme" });
+    for (const status of [401, 403, 404]) {
+      mockFetch(jsonResponse(status, { detail: "no" }));
+      await expect(memberThroughInvite("t")).resolves.toBeNull();
+    }
+    for (const status of [429, 500, 502]) {
+      mockFetch(jsonResponse(status, { detail: "busy" }));
+      await expect(memberThroughInvite("t")).rejects.toMatchObject({ status });
+    }
+  });
+});
+
+describe("previewOrgInvite", () => {
+  it("asks signed out, so a session about to lapse is not renewed first", async () => {
+    const lapsing = `h.${btoa(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 30 }))}.s`;
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${lapsing}; Path=/`;
+    const fetchMock = mockFetch(jsonResponse(200, { org_id: "o1", org_name: "Acme", role: "member" }));
+    await previewOrgInvite("t");
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${API}/orgs/invites/t`]);
+    expect(headersOf(fetchMock)).not.toHaveProperty("Authorization");
   });
 });

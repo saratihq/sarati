@@ -1,5 +1,5 @@
 import { liveAccountSql } from '../../accounts/deleted-user';
-import { ownAddressSql } from '../../accounts/own-address';
+import { noticeTo, ownAddressSql } from '../../accounts/own-address';
 import { ADMISSION_LOCK_SPACE } from '../../database/advisory-lock-spaces';
 import type { Sql } from '../../database/sql-port';
 import { emitAccountEvent } from '../account-events';
@@ -133,7 +133,7 @@ async function lockAccount(
   );
   if (!account) return null;
   const kept = keepSessionId === null || (await holdKeptSession(sql, userId, keepSessionId));
-  return { email: account.email, mailTo: account.owns_address ? account.email : null, kept };
+  return { email: account.email, mailTo: noticeTo(account.email, account.owns_address), kept };
 }
 
 async function deleteFactors(sql: Sql, userId: string): Promise<{ wasOn: boolean }> {

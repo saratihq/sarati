@@ -875,7 +875,7 @@ describe("ProviderCallback: reloading the page", () => {
   });
 
   it.each([
-    ["sign_in", "This sign-in was interrupted", "Try again"],
+    ["sign_in", "This sign-in was interrupted", "Start sign-in again"],
     ["link", "Connecting GitHub was interrupted", "Back to Settings"],
     ["reverify", "Confirming it's you was interrupted", "Back to Settings"],
   ] as const)("says a %s the service was still answering was interrupted, never sending the spent code again", async (purpose, title, action) => {
@@ -983,14 +983,14 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
   it("gives it up without a reload, since the service may have opened a session nobody received, and shows why again on one", async () => {
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
-    expect(await screen.findByRole("heading", { name: "Sign-in didn't finish" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(resumeSession).toHaveBeenCalledTimes(1);
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: null });
 
     reload();
     render(<ProviderCallback provider="github" />);
-    expect(await screen.findByRole("heading", { name: "Sign-in didn't finish" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(beginFlow).toHaveBeenCalledTimes(1));
     expect(completeSignIn).toHaveBeenCalledTimes(1);
     expect(abandon).toHaveBeenCalledTimes(1);
@@ -1012,14 +1012,14 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     abandon.mockRejectedValueOnce(new Error(UNREACHABLE)).mockRejectedValueOnce(new Error(UNREACHABLE));
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
-    await screen.findByRole("heading", { name: "Sign-in didn't finish" });
+    await screen.findByRole("heading", { name: "This sign-in was interrupted" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(abandon).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Sign-in didn't finish" })).toHaveFocus());
+    await waitFor(() => expect(screen.getByRole("heading", { name: "This sign-in was interrupted" })).toHaveFocus());
     expect(beginFlow).not.toHaveBeenCalled();
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(beginFlow).toHaveBeenCalledTimes(1));
     expect(abandon).toHaveBeenCalledTimes(3);
     expect(abandon.mock.invocationCallOrder[2]).toBeLessThan(beginFlow.mock.invocationCallOrder[0]!);
@@ -1039,12 +1039,12 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     abandon.mockRejectedValueOnce(new Error(UNREACHABLE));
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
-    expect(await screen.findByRole("heading", { name: "Sign-in didn't finish" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: "s-before" });
     expect(router.replace).not.toHaveBeenCalled();
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/workflows/w1"));
     expect(abandon).toHaveBeenCalledTimes(2);
     expect(keptAnswer()).toBeUndefined();
@@ -1055,13 +1055,13 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     resumeSession.mockResolvedValueOnce("unknown");
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
-    expect(await screen.findByRole("heading", { name: "Sign-in didn't finish" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(resumeSession).toHaveBeenCalledTimes(1);
     expect(abandon).not.toHaveBeenCalled();
     expect(router.replace).not.toHaveBeenCalled();
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(beginFlow).toHaveBeenCalledTimes(1));
     expect(abandon).toHaveBeenCalledWith("github", { state: "st-1", binding: "bind-1", keepSessionId: null });
   });
@@ -1070,15 +1070,60 @@ describe("ProviderCallback: a sign-in whose request got no answer", () => {
     resumeSession.mockRejectedValue(new TypeError("Failed to fetch"));
     arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
     render(<ProviderCallback provider="github" />);
-    expect(await screen.findByRole("heading", { name: "Sign-in didn't finish" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "This sign-in was interrupted" })).toBeInTheDocument();
     expect(abandon).not.toHaveBeenCalled();
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
 
-    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await userEvent.click(screen.getByRole("button", { name: "Start sign-in again" }));
     await waitFor(() => expect(resumeSession).toHaveBeenCalledTimes(2));
-    expect(await screen.findByRole("button", { name: "Try again" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Start sign-in again" })).toBeEnabled();
     expect(beginFlow).not.toHaveBeenCalled();
     expect(keptAnswer()).toEqual({ state: "st-1", binding: "bind-1" });
+  });
+
+  it.each([
+    ["link", undefined, "Connecting GitHub was interrupted", "Sarati didn't answer. Settings shows whether GitHub is connected.", "Back to Settings"],
+    ["reverify", undefined, "Confirming it's you was interrupted", "Sarati didn't answer. Go back to Settings and try again.", "Back to Settings"],
+    ["reverify", "/oauth/consent", "Confirming it's you was interrupted", "Sarati didn't answer. Go back and try again.", "Go back"],
+  ] as const)("never says a %s (from %s) failed when nobody can tell, and points to where it shows", async (purpose, back_to, title, body, action) => {
+    completeLink.mockRejectedValue(new Error(UNREACHABLE));
+    completeReverify.mockRejectedValue(new Error(UNREACHABLE));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose, ...(back_to ? { back_to } : {}) }));
+    render(<ProviderCallback provider="github" />);
+    expect(await screen.findByRole("heading", { name: title })).toHaveFocus();
+    expect(screen.getByRole("alert")).toHaveTextContent(body);
+    expect(screen.getByRole("button", { name: action })).toBeInTheDocument();
+    expect(abandon).not.toHaveBeenCalled();
+  });
+
+  it("starts a sign-in again only once the status says whether it passes a bot check", async () => {
+    let answer: (status: api.LocalAuthStatus) => void = () => undefined;
+    getLocalAuthStatus.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    arrive("?code=c-1&state=st-1", signIn({ provider: "github" }));
+    render(<ProviderCallback provider="github" />);
+    const again = await screen.findByRole("button", { name: "Start sign-in again" });
+    expect(again).toBeDisabled();
+    await act(async () => answer({ enabled: false, awaiting_bootstrap: false, providers: ["github"], email_delivery: false, password_reset: false }));
+    expect(again).toBeEnabled();
+  });
+
+  it("stops waiting for a confirmation after its limit without stopping it, and stays put when it lands late", async () => {
+    vi.useFakeTimers();
+    try {
+      let answered: () => void = () => undefined;
+      completeReverify.mockReturnValue(new Promise((resolve) => (answered = resolve)));
+      arrive("?code=c-1&state=st-1", signIn({ provider: "github", purpose: "reverify" }));
+      render(<ProviderCallback provider="github" />);
+      await act(() => vi.advanceTimersByTimeAsync(api.SIGN_IN_DEADLINE_MS - 1));
+      expect(screen.getByText("Finishing sign-in...")).toBeInTheDocument();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
+      await act(async () => answered());
+      expect(screen.getByRole("heading", { name: "Confirming it's you was interrupted" })).toBeInTheDocument();
+      expect(router.replace).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
