@@ -1,4 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
+import { isLoopBodyEdge, isLoopNode } from '../compiler/compile-ir-dag';
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
@@ -11,17 +12,34 @@ const RESPOND_NODE_TYPE = 'orchestr:respond';
  * A run's TERMINAL OUTPUT by a deterministic rule — the ONE place both the chat
  * intake and the sub-workflow-as-tool runner read a finished run's "answer", so they can't diverge:
  * an `orchestr:respond` node that ran wins, else the unique non-trigger leaf, else (ambiguous
- * multi-leaf flow) the LAST-EXECUTED leaf by trace order — never an arbitrary output key. The
- * node's output is returned in whatever shape it has, never re-shaped.
+ * multi-leaf flow) the LAST-EXECUTED leaf by trace order — never an arbitrary output key. A loop
+ * nothing follows is a leaf and answers with what each of its rounds ended on; a step inside one never
+ * answers. Any other output is returned in whatever shape it has, never re-shaped.
  */
 export function extractChatReply(ir: WorkflowIR, result: RunResult): unknown {
+  const answering = answeringNodeId(ir, result);
+  if (answering === null) return null;
+  const loops = new Set(ir.nodes.filter(isLoopNode).map((n) => n.id));
+  return answerOfStep(answering, result.outputs[answering], loops, new Set(terminalLeafIds(ir)));
+}
+
+/** A step's output as an answer: a loop's rounds keep only the steps they ended on, a loop inside one likewise. */
+function answerOfStep(id: string, output: unknown, loops: Set<string>, endings: Set<string>): unknown {
+  if (!loops.has(id) || !Array.isArray(output)) return output;
+  return output.map((round: unknown) => {
+    const steps = Object.entries(isRecord(round) ? round : {}).filter(([step]) => endings.has(step));
+    return Object.fromEntries(
+      steps.map(([step, value]) => [step, answerOfStep(step, value, loops, endings)]),
+    );
+  });
+}
+
+function answeringNodeId(ir: WorkflowIR, result: RunResult): string | null {
   const respondNode = ir.nodes.find((n) => n.node_type === RESPOND_NODE_TYPE);
-  if (respondNode && respondNode.id in result.outputs) return result.outputs[respondNode.id];
+  if (respondNode && respondNode.id in result.outputs) return respondNode.id;
 
   const leaves = terminalLeafIds(ir);
-  if (leaves.length === 0) return null;
-  if (leaves.length === 1) return result.outputs[leaves[0]!];
-  return result.outputs[lastExecutedLeaf(leaves, result.trace)];
+  return leaves.length > 1 ? lastExecutedLeaf(leaves, result) : (leaves[0] ?? null);
 }
 
 /** Whether a reply is a failure its step was set to Continue past: it holds the error's text, which can say what the workflow read. */
@@ -68,20 +86,27 @@ function isAgentResult({ text, usage, steps }: Partial<Record<keyof AgentResult,
 
 const isAgentStep = (step: unknown): boolean => isRecord(step) && 'step_index' in step && 'kind' in step;
 
-/** Real (non-trigger) nodes with no outgoing `main` edge — the workflow's terminal leaves. */
+/** Real (non-trigger) nodes with no outgoing `main` edge but a loop's into its body — the workflow's terminal leaves. */
 function terminalLeafIds(ir: WorkflowIR): string[] {
   const triggerIds = new Set(ir.nodes.filter(isTriggerNode).map((n) => n.id));
-  const hasMainOut = new Set(
-    ir.edges.filter((e) => edgePortType(e) === MAIN_PORT_TYPE).map((e) => e.source_node_id),
+  const loopIds = new Set(ir.nodes.filter(isLoopNode).map((n) => n.id));
+  const goesOn = new Set(
+    ir.edges
+      .filter((e) => edgePortType(e) === MAIN_PORT_TYPE && !isLoopBodyEdge(e, loopIds))
+      .map((e) => e.source_node_id),
   );
-  return ir.nodes.filter((n) => !triggerIds.has(n.id) && !hasMainOut.has(n.id)).map((n) => n.id);
+  return ir.nodes.filter((n) => !triggerIds.has(n.id) && !goesOn.has(n.id)).map((n) => n.id);
 }
 
-/** The leaf that executed LAST (scan the ordered trace from the end); IR-last as the fallback. */
-function lastExecutedLeaf(leaves: string[], trace: TraceEntry[]): string {
+/** The leaf that executed LAST (scan the ordered trace from the end); else the last with an output: a loop with no rounds has no trace. */
+function lastExecutedLeaf(leaves: string[], { trace, outputs }: RunResult): string {
   const leafSet = new Set(leaves);
-  for (let i = trace.length - 1; i >= 0; i--) {
-    if (leafSet.has(trace[i]!.node)) return trace[i]!.node;
-  }
-  return leaves[leaves.length - 1]!;
+  const traced = trace.findLast((entry) => leafSet.has(flowStepOf(entry)));
+  if (traced) return flowStepOf(traced);
+  return leaves.findLast((id) => outputs[id] !== undefined) ?? leaves.at(-1)!;
+}
+
+/** The step of the flow itself a trace entry belongs to: the outermost loop for what its rounds ran, a handler for its own. */
+function flowStepOf({ nodeId }: TraceEntry): string {
+  return nodeId.replace(/^(?:[^/]+#error\/)+/, '').split(/[#/]/, 1)[0]!;
 }

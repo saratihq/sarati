@@ -589,6 +589,26 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(result.outputs.after).toBe('GOT:SUB_RESULT:from-the-parent');
   });
 
+  it('(S1b) a child that ends in a loop hands on the list of its rounds', async () => {
+    const twice = {
+      mode: 'while',
+      condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+      max_iterations: 5,
+    };
+    const looping = {
+      ...echoDoc(),
+      name: 'sub echo twice',
+      nodes: [
+        toolTrigger('sub_echo_twice', 'Echoes its input back twice'),
+        wfNode('loop', 'orchestr:loop', twice),
+        wfNode('echo', 'text.concat', { texts: ['{{trigger.q}}', '{{loopRound}}'], separator: ' ' }),
+      ],
+      edges: [wfEdge('in', 'trigger', 'loop', 'main'), wfEdge('body', 'loop', 'echo', 'main')],
+    };
+    const result = await runStep(stepParentDoc(await deploy(looping), { q: 'hi' }));
+    expect(result.outputs.callwf).toEqual([{ echo: 'hi 0' }, { echo: 'hi 1' }]);
+  });
+
   it('(S2) the child is recorded as a run of its OWN workflow, pointing back at the calling step', async () => {
     const { run_id: parentRunId } = await app
       .get(RunsService)

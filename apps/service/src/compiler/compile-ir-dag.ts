@@ -76,8 +76,13 @@ export function agentModelProvider(node: { node_type: unknown; parameters?: unkn
 }
 
 /** The single loop-type predicate (mirrors `isIfNode`); the loop is a structured node with a nested body. */
-function isLoopNode(node: IRNode): boolean {
+export function isLoopNode(node: IRNode): boolean {
   return node.node_type === ORCHESTR_LOOP;
+}
+
+/** Whether a main `edge` leads into the body of one of the loops `loopIds`, not on from it. */
+export function isLoopBodyEdge(edge: IREdge, loopIds: ReadonlySet<string>): boolean {
+  return loopIds.has(edge.source_node_id) && edge.source_port === LOOP_BODY_PORT;
 }
 
 /** The single agent-type predicate (mirrors `isIfNode`); its tools peel from `port_type:'tool'` edges. */
@@ -323,8 +328,7 @@ function buildScopedDag(
 
   // ── Loop body edges (a loop node's `source_port: 0` outgoing main edges) ────────
   const loopIds = new Set(nodes.filter(isLoopNode).map((n) => n.id));
-  const startsBody = (e: IREdge): boolean =>
-    loopIds.has(e.source_node_id) && e.source_port === LOOP_BODY_PORT;
+  const startsBody = (e: IREdge): boolean => isLoopBodyEdge(e, loopIds);
   const bodyEdges = scopeMain.filter(startsBody);
   const bodyStartsByLoop = successorsOf(bodyEdges);
   const allBodyStarts = new Set(bodyEdges.map((e) => e.target_node_id));

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
 
@@ -154,7 +155,13 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
@@ -391,5 +398,61 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
       [wfId],
     );
     expect(rows.rows[0].n).toBe(0);
+  });
+
+  /** {@link chatDoc} with a loop of two rounds after its trigger, whose rounds run `body` one after another. */
+  const loopingChat = (name: string, body: Array<Record<string, unknown>>): Record<string, unknown> => {
+    const { nodes, edges, ...doc } = chatDoc() as Record<string, unknown> & {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+    const [chat, step] = nodes;
+    const loop = {
+      ...step,
+      id: 'loop',
+      name: 'Twice',
+      node_type: 'orchestr:loop',
+      parameters: {
+        mode: 'while',
+        condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+        max_iterations: 5,
+      },
+    };
+    const chain = [chat!, loop, ...body.map((own) => ({ ...step, ...own }))];
+    return {
+      ...doc,
+      name,
+      nodes: chain,
+      edges: chain.slice(1).map((target, i) => ({
+        ...edges[0],
+        id: `e-${i}`,
+        source_node_id: chain[i]!.id,
+        target_node_id: target.id,
+      })),
+    };
+  };
+  const replyOf = async (doc: Record<string, unknown>): Promise<unknown> =>
+    (await answerOf(await deploy(doc))).reply;
+
+  it('a chat workflow that ends in a loop replies with the list of its rounds', async () => {
+    expect(await replyOf(loopingChat('chat that loops', [{ id: 'step' }]))).toEqual([
+      { step: '[hello]' },
+      { step: '[hello]' },
+    ]);
+  });
+
+  it('a round tells a visitor neither what its steps in between returned nor why its last step failed', async () => {
+    const failsOnce = {
+      id: 'say',
+      name: 'Say',
+      node_type: 'orchestr:code',
+      parameters: {
+        code: 'if (steps.loopRound === 0) throw new Error("no card for " + steps.look); return "sent";',
+        onError: 'continue',
+      },
+    };
+    expect(
+      await replyOf(loopingChat('chat that looks up', [{ id: 'look', name: 'Look' }, failsOnce])),
+    ).toEqual([{ say: { __errored: true } }, { say: 'sent' }]);
   });
 });

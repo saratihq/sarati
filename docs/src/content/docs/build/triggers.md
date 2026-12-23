@@ -164,9 +164,10 @@ Other answers:
 ### What a visitor reads
 
 `reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
-loop with nothing after it gives `null` too: draw the step that answers after the loop. Of the other
-steps, `reply` holds only what that last step puts into it, so look at that step before you give the
-address to anyone:
+loop with nothing after it gives [a list with an entry for each
+round](/build/steps/#what-a-workflow-answers-with): draw the step that answers after the loop. Of the
+other steps, `reply` holds only what that last step puts into it, so look at that step before you give
+the address to anyone:
 
 - **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
   `{{agent}}`, has them in it: write `{{agent.text}}`.

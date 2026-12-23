@@ -31,6 +31,19 @@ stored separately, up to 25 MB each, and do not count; they are deleted with the
 error output or *Continue* catches it like any other failure. Return less by selecting the fields you
 need, filtering, or fetching a page at a time — see [Limits](/run/runs/#limits).
 
+## What a workflow answers with
+
+A chat's reply, and what a **Call workflow** step, an agent or an API call gets back, is what the
+workflow's last step returned. With several endings, it is the one that finished last.
+
+A **Loop** with nothing after it answers with a list of what each round's last step returned, and an
+empty list when it had no rounds. To answer with something else, such as one message, add a step after
+the loop.
+
+When a round's last step fails and is set to *Continue*, the list holds its error in that place. Someone
+chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). An error output inside the loop ends the run, and the answer is
+then empty.
+
 ## App actions
 
 Everything else in the catalog is an action: send a message, create an issue, fetch a record.
