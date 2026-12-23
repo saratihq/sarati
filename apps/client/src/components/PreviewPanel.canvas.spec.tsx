@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
+import { NODE_WIDTH } from "@/components/WorkflowNode";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -193,6 +194,21 @@ describe("a step the keyboard reaches", () => {
 
     await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
     expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { fetch: { x: 0, y: 5 }, shape: { x: 300, y: 5 } }]]);
+  });
+
+  it("comes into view when it is added at the end of a row that fills the canvas", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("react-flow__node") ? NODE_WIDTH : 1000;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+    await openEditor();
+    act(() => void useWorkflow.getState().addIrNodeFromCatalog({ type: "http.get", name: "Added", parameters: {} } as api.NodeTypeEntry));
+
+    const [x] = at(steps().at(-1)!.id);
+    await waitFor(() => {
+      const [, left, zoom] = /translate\(([-\d.]+)px.*scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform)!;
+      expect((x! + NODE_WIDTH) * Number(zoom) + Number(left)).toBeLessThan(1000);
+    });
   });
 
   it("is moved and removed by them after its settings were opened and closed", async () => {

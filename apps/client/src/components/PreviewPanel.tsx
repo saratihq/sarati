@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Undo2, Redo2 } from "lucide-react";
+import type { NodeTypeEntry } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useCanvasClipboard } from "@/lib/useCanvasClipboard";
@@ -12,6 +13,7 @@ import FlowCanvas from "./FlowCanvas";
 import IrNodeInspector from "./IrNodeInspector";
 import NodeCatalogPanel from "./NodeCatalogPanel";
 import EditorRunButton from "./EditorRunButton";
+import { NODE_WIDTH } from "./WorkflowNode";
 
 /** Undo/redo pair for the editor chrome — recognition over recall beside Run. */
 function HistoryButtons({
@@ -174,6 +176,18 @@ export default function PreviewPanel({
       Array.from(steps).find((step) => step.dataset.id === nodeId)?.focus();
     });
   }, []);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
+  const coveredWidth = useCallback(() => panelRef.current?.offsetWidth ?? 0, []);
+  // On a narrow screen the catalog covers the canvas, so it makes way for the step it added.
+  const addFromCatalog = useCallback(
+    (entry: NodeTypeEntry) => {
+      addIrNodeFromCatalog(entry);
+      if (!panelRef.current || panelRef.current.offsetLeft >= NODE_WIDTH) return;
+      closeSlot();
+      addButtonRef.current?.focus();
+    },
+    [addIrNodeFromCatalog, closeSlot],
+  );
   const toggleCatalog = useCallback(
     () => setSlot((s) => (s?.kind === "catalog" ? null : { kind: "catalog" })),
     [],
@@ -244,7 +258,7 @@ export default function PreviewPanel({
             canRedo={canRedo}
           />
           <EditorRunButton />
-          <Button variant="secondary" size="sm" onClick={toggleCatalog}>
+          <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
             {catalogOpen ? "Close catalog" : "+ Add step"}
           </Button>
         </div>
@@ -281,7 +295,7 @@ export default function PreviewPanel({
                   canRedo={canRedo}
                 />
                 <EditorRunButton />
-                <Button variant="secondary" size="sm" onClick={toggleCatalog}>
+                <Button variant="secondary" size="sm" ref={addButtonRef} onClick={toggleCatalog}>
                   {catalogOpen ? "Close catalog" : "+ Add step"}
                 </Button>
               </div>
@@ -325,6 +339,7 @@ export default function PreviewPanel({
           transparent
           onNodeClick={canEditIr ? handleNodeClick : undefined}
           onNodeKeyOpen={canEditIr ? handleNodeKeyOpen : undefined}
+          coveredWidth={coveredWidth}
           onCanvasClick={closeSlot}
           onNodesMoved={updateNodePositions}
           onConnectNodes={addWorkflowConnection}
@@ -350,7 +365,7 @@ export default function PreviewPanel({
               />
             ) : (
               <NodeCatalogPanel
-                onAdd={addIrNodeFromCatalog}
+                onAdd={addFromCatalog}
                 onClose={closeSlot}
               />
             )}

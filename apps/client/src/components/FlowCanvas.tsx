@@ -22,6 +22,7 @@ import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
 import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
 import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
+import { addedStepView, FRAME } from "@/lib/addedStepView";
 import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import type { NodePositions } from "@/store/useWorkflow";
@@ -104,6 +105,8 @@ interface FlowCanvasProps {
   ) => void;
   /** Enter or Space on a focused step: what a click opens, for a host that takes focus along with it. */
   onNodeKeyOpen?: (nodeId: string) => void;
+  /** How many px of the canvas's right a panel floating over it covers now. */
+  coveredWidth?: () => number;
   /** Skip node entrance springs, for a settled canvas that would otherwise replay them on mount. */
   staticEntrance?: boolean;
 }
@@ -360,6 +363,7 @@ function FlowCanvasInner({
   onViewportChange,
   onNodeClick,
   onNodeKeyOpen,
+  coveredWidth,
   staticEntrance = false,
 }: FlowCanvasProps) {
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -460,7 +464,7 @@ function FlowCanvasInner({
 
   // THE framing every editor re-fit uses.
   const refit = useCallback(
-    (duration = 300) => fitView({ maxZoom: 0.9, padding: 0.22, duration }),
+    (duration = 300) => fitView({ ...FRAME, duration }),
     [fitView],
   );
 
@@ -475,8 +479,8 @@ function FlowCanvasInner({
     return () => window.clearTimeout(t);
   }, [refitKey, editable, usePreparsed, refit]);
 
-  // Keep editor adds on camera: a new step lands right of the widest node, often off-viewport, where
-  // it is invisible and a drag released on its covered handle pans instead of wiring.
+  // Keep editor adds on camera: a new step lands right of the widest node, often off-viewport or under
+  // the catalog. `fitView` can't bring it in: React Flow doesn't hold the step yet.
   const knownIdsRef = useRef<Set<string> | null>(null);
   useEffect(() => {
     const prev = knownIdsRef.current;
@@ -487,15 +491,9 @@ function FlowCanvasInner({
     const fresh = parsed.nodes.filter((n) => !prev.has(n.id));
     if (fresh.length === 0) return;
     const { width, height } = rfStoreApi.getState();
-    const vp = getViewport();
-    const NODE_H = 56; // card height estimate — fresh nodes aren't measured yet
-    const outOfView = fresh.some((n) => {
-      const x = n.position.x * vp.zoom + vp.x;
-      const y = n.position.y * vp.zoom + vp.y;
-      return x < 0 || y < 0 || x + NODE_WIDTH * vp.zoom > width || y + NODE_H * vp.zoom > height;
-    });
-    if (outOfView) refit();
-  }, [parsed, editable, usePreparsed, refit, getViewport, rfStoreApi]);
+    const view = addedStepView(parsed.nodes, fresh, { width, height, covered: coveredWidth?.() ?? 0 }, getViewport());
+    if (view) setViewport(view, { duration: 300 });
+  }, [parsed, editable, usePreparsed, getViewport, setViewport, rfStoreApi, coveredWidth]);
 
   // The "add step" affordances layer on top of `parsed`, leaving the node cache above untouched.
   const handleInsert = useCallback(
@@ -712,7 +710,7 @@ function FlowCanvasInner({
     if (!focusNodeId) return;
     const node = allNodes.find((n) => n.id === focusNodeId);
     if (!node) return;
-    const NODE_H = 56; // card-height estimate — matches the out-of-view heuristic above
+    const NODE_H = 56; // card-height estimate
     setCenter(node.position.x + NODE_WIDTH / 2, node.position.y + NODE_H / 2, {
       zoom: getViewport().zoom,
       duration: 400,
@@ -946,8 +944,8 @@ function FlowCanvasInner({
         onEdgesChange={editable ? onEdgesChange : undefined}
         deleteKeyCode={editable ? ["Backspace", "Delete"] : null}
         fitView={!syncedViewport}
-        fitViewOptions={{ maxZoom: 0.9, padding: 0.22 }}
-        minZoom={0.3}
+        fitViewOptions={FRAME}
+        minZoom={FRAME.minZoom}
         maxZoom={2}
         onMove={handleMove}
         onNodeClick={handleNodeClick}
