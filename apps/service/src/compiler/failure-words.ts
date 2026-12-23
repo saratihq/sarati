@@ -121,8 +121,7 @@ const GROUPS: ReadonlyArray<{
       ),
   },
   {
-    heading:
-      'These wires are ignored today and then as well, and saving the workflow is then refused with these words:',
+    heading: 'These wires are ignored today and then as well:',
     tell: (found, say) => {
       const lost = new Set(changesOf(found).flatMap((change) => change.lost));
       return leftOutOf(found)
@@ -131,7 +130,7 @@ const GROUPS: ReadonlyArray<{
     },
   },
   {
-    heading: 'These are drawn in a way that is then no longer accepted:',
+    heading: 'These go on running as they do today, because of how they are drawn:',
     tell: (found) => ('refused' in found && found.refused !== null ? [found.refused] : []),
   },
   {

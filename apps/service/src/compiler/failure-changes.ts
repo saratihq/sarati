@@ -60,7 +60,7 @@ export interface LeftOutWire extends Wire {
 }
 
 export interface FailureChanges {
-  /** Why no run can be made of the drawing then; nothing else is told of it. */
+  /** Why the drawing can't be run that way, so that it goes on as today; nothing else is told of it. */
   refused: string | null;
   changes: FailureChange[];
   leftOut: LeftOutWire[];
