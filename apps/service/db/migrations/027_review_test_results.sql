@@ -38,10 +38,14 @@ DECLARE
     || '|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})';
 BEGIN
   UPDATE public.workflow_reviews
-     SET last_test = regexp_replace(last_test::text, broken, '\1�', 'gi')::json
+     SET last_test = replace(replace(regexp_replace(regexp_replace(replace(last_test::text, '\\', '\u005c'),
+           '\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})', '\\U\1\\U\2', 'gi'),
+           '\\u(?:0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '�', 'g'), '\U', '\u'), '\u005c', '\\')::json
    WHERE last_test::text LIKE '%\\u%' AND last_test::text ~* broken;
   UPDATE public.review_test_results
-     SET summary = regexp_replace(summary::text, broken, '\1�', 'gi')::json
+     SET summary = replace(replace(regexp_replace(regexp_replace(replace(summary::text, '\\', '\u005c'),
+           '\\u(d[89ab][0-9a-f]{2})\\u(d[c-f][0-9a-f]{2})', '\\U\1\\U\2', 'gi'),
+           '\\u(?:0000|[dD][89a-fA-F][0-9a-fA-F]{2})', '�', 'g'), '\U', '\u'), '\u005c', '\\')::json
    WHERE summary::text LIKE '%\\u%' AND summary::text ~* broken;
 END $$;
 
