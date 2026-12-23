@@ -23,3 +23,6 @@ export const ACCOUNT_EVENT_LOCK_SPACE = 7307;
 
 /** The example lock's space: one key per workspace, so two requests for its example make one between them. */
 export const EXAMPLE_LOCK_SPACE = 7308;
+
+/** The variable lock's space: one key per workspace, so its variables are added in turn and each counts the ones added before it. */
+export const VARIABLE_LOCK_SPACE = 7309;

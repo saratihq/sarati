@@ -352,6 +352,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='instance_state' AND column_name='unsettled_starts'",
   },
   {
+    migration: '074_workspace_vars.sql',
+    probe:
+      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_workspace_var_values_environment_id'",
+  },
+  {
     migration: '076_unclean_ends.sql',
     probe: "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_run_steps_struck'",
   },

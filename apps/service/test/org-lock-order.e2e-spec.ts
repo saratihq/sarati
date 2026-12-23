@@ -163,6 +163,12 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
 
   const fillSlot = (t: Team): request.Test =>
     asOwner(http().put(`/api/environments/${t.env}/slots/gmail`), t.org).send({ connection_id: gmail });
+  const addVariable = (t: Team): request.Test =>
+    asOwner(http().post('/api/variables'), t.org).send({
+      name: 'channel',
+      type: 'text',
+      values: { [t.env]: '#test' },
+    });
   const setOrgKey = (t: Team, name: string): request.Test =>
     asOwner(http().put(`/api/platform-keys/${name}`), t.org).send({ value: `${name}-${suffix()}` });
 
@@ -327,6 +333,34 @@ describe('every write under an org takes the org row first (e2e, isolated DB, st
       send: (t) => asOwner(http().delete(`/api/environments/${t.env}/slots/gmail`), t.org),
       status: 200,
       heldAt: 'org lock',
+    },
+    {
+      name: 'a variable create',
+      event: 'environment.value_changed',
+      send: addVariable,
+      status: 201,
+      heldAt: 'org lock',
+    },
+    {
+      name: 'a variable change',
+      event: 'environment.value_changed',
+      prepare: async (t) => {
+        await addVariable(t).expect(201);
+      },
+      send: (t) =>
+        asOwner(http().patch('/api/variables/channel'), t.org).send({ values: { [t.env]: suffix() } }),
+      status: 200,
+      heldAt: 'event',
+    },
+    {
+      name: 'a variable delete',
+      event: 'environment.value_changed',
+      prepare: async (t) => {
+        await addVariable(t).expect(201);
+      },
+      send: (t) => asOwner(http().delete('/api/variables/channel'), t.org),
+      status: 200,
+      heldAt: 'event',
     },
     {
       name: 'an org platform key set',

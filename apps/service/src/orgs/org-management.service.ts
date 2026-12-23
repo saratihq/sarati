@@ -30,6 +30,7 @@ import { Mailer } from '../mail/mailer';
 import { deliverableAddress } from '../mail/recipient';
 import { isUniqueViolation } from '../database/pg-errors';
 import { sqlOver } from '../database/sql-port';
+import { forgetRecordedValues } from '../environments/recorded-values';
 import { insertOrg } from './insert-org';
 import {
   admissionRootOf,
@@ -153,6 +154,7 @@ export class OrgManagementService {
     const clusters = await this.dataSource.transaction(async (em) => {
       const connections = await lockOrgForDelete(em, org.id, () => this.refuseWhileWorkflows(em, org.id));
       const removal = await this.connections.deleteLocked(em, connections);
+      await forgetRecordedValues(em, org.id);
       await this.events.emit(em, {
         orgId: org.id,
         actorUserId: actorId,

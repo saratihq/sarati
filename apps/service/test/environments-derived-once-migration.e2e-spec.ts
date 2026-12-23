@@ -192,6 +192,7 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
         `ALTER TABLE public.workflow_env_pointers DROP COLUMN environment_id`,
         `ALTER TABLE public.runtime_runs DROP COLUMN environment_id`,
         `DROP TABLE public.environment_connections`,
+        `DROP TABLE public.workspace_var_values`,
         `DROP TABLE public.environments`,
         `ALTER TABLE public.organizations DROP COLUMN environments_seeded_at`,
       ]) {
