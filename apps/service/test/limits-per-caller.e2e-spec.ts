@@ -294,6 +294,11 @@ describe('rate limits per person, session, key and agent (e2e, isolated DB)', ()
     it('counts a request with no credential by its address', async () => {
       expect(await statuses(LIMIT + 1, null, { from: newAddress() })).toEqual([...times(LIMIT, 401), 429]);
     });
+
+    it('lets an office behind one address open the sign-in screen 300 times a minute', async () => {
+      const signInScreen = { path: '/api/auth/local/status', from: newAddress() };
+      expect(await statuses(301, null, signInScreen)).toEqual([...times(300, 200), 429]);
+    });
   });
 
   describe('a stolen session', () => {

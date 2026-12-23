@@ -97,6 +97,7 @@ export class LocalAuthController {
   ) {}
 
   /** What sign-in this instance offers, so the client knows whether to draw a form, which provider buttons, which doors strangers may sign up through and whether only some domains may, which bot check to render, which terms to link, whether it sends mail and whether a forgotten password can be reset; `oidc` repeats whether `providers` holds it, for one release. */
+  @Throttle({ default: { limit: 300, ttl: 60_000 } })
   @Get('status')
   async status(): Promise<
     {

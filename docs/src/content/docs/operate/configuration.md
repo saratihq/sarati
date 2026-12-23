@@ -187,7 +187,8 @@ runaway script never locks its owner out of the browser.
   too](/operate/users/#too-many-wrong-passwords). Confirming it's you, and changing a password or an
   email address, count per address as well.
 - **Requests that aren't signed in count per address:** sign-in, five attempts a minute, sign-up,
-  webhooks and chat.
+  webhooks and chat. The sign-in screen itself may be opened 300 times a minute from one address, so
+  an office doesn't use it up.
 - **Refused keys and tokens count per address too:** past 240 in a minute, that address has every key
   or agent token Sarati hasn't accepted lately refused unread. People signed in there aren't affected.
 - **A connected agent** may renew its sign-in 10 times a minute.
