@@ -1,5 +1,6 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -413,6 +414,23 @@ type WaitNode = DagDelayNode | DagWaitForEventNode;
 
 const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
 
+/** Each wire of an error output that leads to a step of the normal path or of another loop, which no run follows. */
+function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const ignored = ignoredErrorWires(ir as unknown as WorkflowIR, plan);
+  const nameOf = (id: string): string => nodes.find((node) => node.id === id)?.name ?? id;
+  return nodes.flatMap((node) =>
+    ignored
+      .filter(({ from }) => from === node.id)
+      .flatMap(({ from, to, failing }) =>
+        warnAt([node], 'error_wire_not_followed', (name) =>
+          from === failing
+            ? `"${nameOf(to)}" doesn't run when "${name}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${name}" a step of its own.`
+            : `"${nameOf(to)}" doesn't run after "${name}" when "${nameOf(failing)}" has failed: the wire isn't followed, because steps outside the error output of "${nameOf(failing)}" lead to "${nameOf(to)}" too. Put a copy of "${nameOf(to)}" after "${name}" instead.`,
+        ),
+      ),
+  );
+}
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -599,6 +617,7 @@ function gate(
   else {
     warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
+    warnings.push(...wiresNotFollowed(ir, plan, nodes));
   }
 
   const report = {

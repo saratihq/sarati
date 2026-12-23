@@ -795,6 +795,88 @@ describe('a chat with two last steps', () => {
   });
 });
 
+/** Each wire as `from>to`, its output and kind after it where they aren't the first and `main`. */
+const wires = (text: string) =>
+  text.split(' ').map((wire) => {
+    const [path, port = '0', kind = 'main'] = wire.split(':') as [string, string?, string?];
+    const [source, target] = path.split('>');
+    return {
+      id: wire,
+      source_node_id: source,
+      source_port: Number(port),
+      target_node_id: target,
+      target_port: 0,
+      port_type: kind,
+    };
+  });
+
+describe('an error output wired to a step that is not its own', () => {
+  const steps = (...ids: string[]) => ids.map((id) => node({ id, name: id }));
+  const loop = node({
+    id: 'loop',
+    name: 'loop',
+    node_type: 'orchestr:loop',
+    parameters: { items: '["a"]' },
+  });
+  const warned = (nodes: object[], edges: string) => {
+    const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+    const report = validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const notCalled = (step: string, handler: string) => [
+    'error_wire_not_followed',
+    step,
+    `"${handler}" doesn't run when "${step}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${step}" a step of its own.`,
+  ];
+  const endsThere = (failing: string, handler: string, next: string) => [
+    'error_wire_not_followed',
+    handler,
+    `"${next}" doesn't run after "${handler}" when "${failing}" has failed: the wire isn't followed, because steps outside the error output of "${failing}" lead to "${next}" too. Put a copy of "${next}" after "${handler}" instead.`,
+  ];
+
+  it('is saved with a warning where one handler is to serve a step in a loop and one outside it', () => {
+    const wired = 'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error';
+    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([notCalled('pay', 'alert')]);
+    const outside = 'start>loop loop>send loop>report:1 send>report:0:error';
+    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([notCalled('send', 'report')]);
+  });
+
+  it('is saved with a warning where a handler leads on to a step of the normal path or of a loop', () => {
+    const back = 'start>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([endsThere('pay', 'fix', 'ship')]);
+    const deeper = 'start>pay start>pack pack>ship pay>fix:0:error fix>tell tell>ship';
+    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([
+      endsThere('pay', 'tell', 'ship'),
+    ]);
+    const shared = 'start>pay start>loop loop>send pay>fix:0:error send>mend:0:error fix>tell mend>tell';
+    expect(warned([...steps('pay', 'send', 'fix', 'mend', 'tell'), loop], shared)).toEqual([
+      endsThere('pay', 'fix', 'tell'),
+    ]);
+    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([
+      endsThere('pay', 'fix', 'ship'),
+    ]);
+  });
+
+  it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {
+    expect(
+      warned(steps('pay', 'ship', 'fix', 'tell'), 'start>pay pay>ship pay>fix:0:error fix>tell'),
+    ).toEqual([]);
+    const shared = 'start>pay pay>ship pay>fix:0:error ship>fix:0:error fix>tell';
+    expect(warned(steps('pay', 'ship', 'fix', 'tell'), shared)).toEqual([]);
+    const inLane = 'start>pay pay>fix:0:error fix>loop loop>send loop>done:1';
+    expect(warned([...steps('pay', 'fix', 'send', 'done'), loop], inLane)).toEqual([]);
+  });
+
+  it('says nothing of a step the trigger or a loop is wired to beside the error output it belongs to', () => {
+    expect(warned(steps('pay', 'fix'), 'start>pay start>fix pay>fix:0:error')).toEqual([]);
+    expect(warned([...steps('pay', 'fix'), loop], 'start>loop loop>pay loop>fix pay>fix:0:error')).toEqual(
+      [],
+    );
+  });
+});
+
 describe('a chat that waits longer than it is waited for', () => {
   const wait = (id: string, seconds: unknown) =>
     node({
@@ -817,20 +899,6 @@ describe('a chat that waits longer than it is waited for', () => {
     node_type: 'orchestr:if',
     parameters: { left: '{{trigger.chatInput}}', op: 'eq', right: 'a' },
   });
-  /** Each wire as `from>to`, its output and kind after it where they aren't the first and `main`. */
-  const wires = (text: string) =>
-    text.split(' ').map((wire) => {
-      const [path, port = '0', kind = 'main'] = wire.split(':') as [string, string?, string?];
-      const [source, target] = path.split('>');
-      return {
-        id: wire,
-        source_node_id: source,
-        source_port: Number(port),
-        target_node_id: target,
-        target_port: 0,
-        port_type: kind,
-      };
-    });
   const saved = (nodes: object[], edges: string, trigger = 'orchestr:chat') => {
     const start = node({ id: 'start', name: 'Start', node_type: trigger, parameters: {} });
     return validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
