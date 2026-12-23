@@ -1,4 +1,4 @@
-import type { FetchLike, FetchLikeResponse } from '@sarati/actions-sdk';
+import { ActionError, type FetchLike, type FetchLikeResponse } from '@sarati/actions-sdk';
 
 import type { ConnectionsService } from '../connections/connections.service';
 import { InMemoryStore } from './provider-store';
@@ -308,5 +308,38 @@ describe('SdkPollingProvider', () => {
     await expect(
       provider.loadOptions('airtable.new_record', 'tableId', { externalUserId: 'u1' }),
     ).rejects.toThrow(/not a dropdown/i);
+  });
+
+  describe('an answer that is too large', () => {
+    const REFUSAL = 'https://api.example.com answered with more than 16 MB, the most a step can read.';
+    const refuses = (detail?: unknown): FetchLike => {
+      return () =>
+        Promise.reject(new ActionError({ code: 'http_error', message: REFUSAL, retryable: false, detail }));
+    };
+    const connections = {
+      getCredential: () => Promise.resolve({ access_token: 'tok' }),
+    } as unknown as ConnectionsService;
+    const poll = (type: string, props: Record<string, unknown>, detail?: unknown) =>
+      new SdkPollingProvider(connections, refuses(detail)).pollOne(type, {
+        externalUserId: 'u1',
+        props,
+        auth: type === 'http.new_item' || type === 'rss.new_item' ? null : { connectionId: 'c1' },
+        store: new InMemoryStore(),
+      });
+
+    it.each([
+      ['http.new_item', HTTP_PROPS, 'Use an address that sends a shorter list.'],
+      ['rss.new_item', HTTP_PROPS, 'Use a shorter feed.'],
+      ['sheets.new_row', { spreadsheetId: 's', range: 'Sheet1' }, 'Use a range with fewer rows or columns.'],
+    ])('tells %s what helps, since it has no smaller pages to ask for', async (type, props, advice) => {
+      await expect(poll(type, props, { code: 'answer_too_large' })).rejects.toThrow(
+        `This list is too large for a trigger to read. ${advice}`,
+      );
+    });
+
+    it('leaves every other refusal, and every other trigger, its own words', async () => {
+      await expect(poll('http.new_item', HTTP_PROPS)).rejects.toThrow(REFUSAL);
+      await expect(poll('slack.new_channel', {}, { code: 'answer_too_large' })).rejects.toThrow(REFUSAL);
+    });
   });
 });
