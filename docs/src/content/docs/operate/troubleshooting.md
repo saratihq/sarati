@@ -1005,9 +1005,11 @@ Look in this order:
    is on. Somebody who sees no switch gets no email.
 4. **The log line about the email.** `Could not email workflow_failed <id>: …` says what the mail server answered. A full
    mailbox is tried three times: at once, after five minutes, and an hour later, or six hours later where the server has
-   taken nothing since or Sarati was restarted. While the server takes no mail from Sarati at all, it is asked every five
-   minutes, and the emails go once it does. If it refuses one person's address alone, the workspace's owners are emailed
-   instead, within a day.
+   taken nothing since or Sarati was restarted. While the server can't be reached or takes no mail from Sarati at all, it
+   is asked every five minutes, and the emails go once it does. When its answer leaves open whether it means one person or
+   everybody, such as `Relay access denied`, each try waits twice as long as the one before, up to six hours. Once you
+   have put it right, a restart sends what is waiting at once. If it refuses one person's address alone, the workspace's
+   owners are emailed instead, within a day.
 5. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
    `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
 

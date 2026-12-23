@@ -804,6 +804,11 @@ describe('failure emails (e2e)', () => {
         await later(HOUR + 1_000);
       }
     };
+    // What a restart forgets.
+    const restarted = (): void => {
+      Object.assign(sender(), { providerPausedUntil: 0, answeredAt: 0 });
+      sender()['unclear'].clear();
+    };
     const switchOf = async (who: Account, org: string, flow: Flow) =>
       (
         await http()
@@ -838,19 +843,75 @@ describe('failure emails (e2e)', () => {
       60_000,
     );
 
-    it('to everybody for nearly a day asks the owners too, once, and where it ends then the maker alone hears', async () => {
-      const { owner, second, maker, flow } = await team();
-      for (const who of [maker, owner, second]) refused.set(who.email, RELAY);
-      await fail(flow);
-      await pass();
-      await later(23 * HOUR + MINUTE);
-      await everyFiveMinutes(15);
-      for (const who of [maker, owner, second])
-        expect(await emailRows(who)).toMatchObject([{ tries: 0, settled: false }]);
+    it('is asked for again after as long again as it has waited, six hours at most, and for the last times once the owners are asked too: twelve times in a day, not every five minutes', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      let asked = 0;
+      const refuseRecipient = () => ((asked += 1), RELAY);
+      await against({ refuseRecipient }, async () => {
+        await pass();
+        // Each is seen a minute late, so it adds a minute to what the next one waits.
+        for (const [tries, minutes] of [5, 6, 13, 27, 55, 111, 223, 360, 360, 211, 30].entries()) {
+          await later((minutes - 1) * MINUTE);
+          await pass();
+          expect(asked).toBe(tries + 1);
+          await later(2 * MINUTE);
+          await pass();
+          expect(asked).toBe(tries + 2);
+        }
+        await everyFiveMinutes(60);
+      });
+      expect(asked).toBe(12);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      [
+        'another gets through',
+        async () => {
+          const other = await person('gets-through');
+          await fail(await flowOf(other.id, other.personalOrg));
+        },
+      ],
+      ['the service is restarted', () => Promise.resolve(restarted())],
+    ])('is asked for again at once where %s, however long it would still wait', async (_what, happens) => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(330);
       refused.clear();
       await everyFiveMinutes(60);
-      expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+      expect(mailTo(maker)).toHaveLength(0);
+      await happens();
+      await pass();
+      expect(mailTo(maker)).toHaveLength(1);
     });
+
+    it('is asked for again within five minutes once the server is back, where it was gone meanwhile', async () => {
+      const maker = await person('waits');
+      await fail(await flowOf(maker.id, maker.personalOrg));
+      refused.set(maker.email, RELAY);
+      await everyFiveMinutes(330);
+      refused.clear();
+      await against('closed', async () => void (await everyFiveMinutes(330)));
+      expect(await everyFiveMinutes(60, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
+    });
+
+    it.each([5, 15])(
+      'to everybody for 23 hours and %i minutes asks the owners too, once, and where it ends then the maker alone hears',
+      async (minutes) => {
+        const { owner, second, maker, flow } = await team();
+        for (const who of [maker, owner, second]) refused.set(who.email, RELAY);
+        await fail(flow);
+        await pass();
+        await later(23 * HOUR + MINUTE);
+        await everyFiveMinutes(minutes);
+        for (const who of [maker, owner, second])
+          expect(await emailRows(who)).toMatchObject([{ tries: 0, settled: false }]);
+        refused.clear();
+        await everyFiveMinutes(60);
+        expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+      },
+    );
 
     it('to everybody for nearly a day, put right with a restart minutes after the last try: the owners wait for the maker, who alone hears', async () => {
       const { owner, second, maker, org, flow } = await team();
@@ -864,7 +925,7 @@ describe('failure emails (e2e)', () => {
       await pass();
       expect((await Promise.all(everybody.map(emailRows))).flat()).toHaveLength(4);
       refused.clear();
-      Object.assign(sender(), { providerPausedUntil: 0, answeredAt: 0 });
+      restarted();
       for (let minute = 1; minute < 5; minute++) {
         await later(MINUTE);
         await pass();
@@ -1218,6 +1279,8 @@ describe('failure emails (e2e)', () => {
     });
 
     describe('five hours without mail lose nobody their email:', () => {
+      // An answer that doesn't say whose trouble it is isn't asked for again every five minutes.
+      const UNTIL_NEXT = 6 * 60;
       it.each<[string, Outage, number, number]>([
         ['nothing listens', 'closed', 5, 0],
         [
@@ -1229,18 +1292,18 @@ describe('failure emails (e2e)', () => {
         ['a server that hangs once it let us in', new MailUnavailable('no answer', false, 'unclear'), 65, 0],
         ['421 to every recipient', refusing(421, '4.3.2 Shutting down'), 5, 0],
         ['a refused sender', { refuseSender: { code: 550, message: '5.1.8 Sender unknown' } }, 5, 0],
-        ['451 to every recipient', refusing(451, '4.3.0 Temporary system problem'), 5, 0],
-        ['no relaying for anybody', refusing(554, '5.7.1 Relay access denied'), 5, 0],
+        ['451 to every recipient', refusing(451, '4.3.0 Temporary system problem'), UNTIL_NEXT, 0],
+        ['no relaying for anybody', refusing(554, '5.7.1 Relay access denied'), UNTIL_NEXT, 0],
         [
           'Postfix, the sender’s domain unknown, to every recipient',
           refusing(550, '5.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'Postfix, the sender’s domain not looked up, to every recipient',
           refusing(450, '4.1.8 <no-reply@e2e.local>: Sender address rejected: Domain not found'),
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
@@ -1249,26 +1312,31 @@ describe('failure emails (e2e)', () => {
             550,
             '5.1.0 <no-reply@e2e.local>: Sender address rejected: User unknown in virtual mailbox table',
           ),
-          5,
+          UNTIL_NEXT,
           0,
         ],
-        ['Exim, the sender not verified, to every recipient', refusing(550, 'Sender verify failed'), 5, 0],
+        [
+          'Exim, the sender not verified, to every recipient',
+          refusing(550, 'Sender verify failed'),
+          UNTIL_NEXT,
+          0,
+        ],
         [
           'Gmail, the day’s limit used up, to every message',
           { refuseMessage: { code: 550, message: '5.4.5 Daily user sending limit exceeded.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'SES, the day’s limit used up, to every message',
           { refuseMessage: { code: 454, message: 'Throttling failure: Daily message quota exceeded.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
           'SES, an address not verified, to every message',
           { refuseMessage: { code: 554, message: 'Message rejected: Email address is not verified.' } },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         [
@@ -1279,7 +1347,7 @@ describe('failure emails (e2e)', () => {
               message: 'The from address does not match a verified Sender Identity.',
             },
           },
-          5,
+          UNTIL_NEXT,
           0,
         ],
         ['every answer lost once the message was handed over', { losesAnswer: () => true }, 65, 2],
@@ -1295,7 +1363,9 @@ describe('failure emails (e2e)', () => {
             for (const who of people) {
               expect(handedOver.filter((mail) => mail.to.includes(who.email))).toHaveLength(copies);
             }
-            const waited = await everyFiveMinutes(120, () => people.every((who) => mailTo(who).length > 0));
+            const waited = await everyFiveMinutes(UNTIL_NEXT, () =>
+              people.every((who) => mailTo(who).length > 0),
+            );
             expect(waited).toBeLessThanOrEqual(within);
             await everyFiveMinutes(60);
             expect(people.map((who) => subjectsTo(who))).toEqual(

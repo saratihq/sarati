@@ -36,12 +36,18 @@ const DAY_MS = 24 * HOUR_MS;
 const WEEK_HOURS = 7 * 24;
 /** How long nothing is sent once the provider took nothing, whoever it was for. */
 const PROVIDER_PAUSE_MS = 5 * 60_000;
-/** SQL true once an email may be tried: again after five minutes, longer than a send, so a try whose answer is still awaited is never made twice at once; for the last time after an hour, or six where the provider has answered nothing since ($1), so an outage doesn't use every try up. */
-const MAY_TRY = `(e.tried_at IS NULL OR e.tried_at <= now() - CASE WHEN e.tries < 2 THEN interval '5 minutes'
-  WHEN e.tried_at < $1 THEN interval '1 hour' ELSE interval '6 hours' END)`;
+/** How long an email waits, as long as no answer says whose trouble it is, before others are asked beside its person: nearly the day it may wait. */
+const NEARLY_A_DAY = `interval '23 hours'`;
 
-/** SQL true for an email that has waited nearly the day it may: as long as no answer said whose trouble it is, this is when others are asked beside its person. */
-const WAITED_A_DAY = `e.created_at <= now() - interval '23 hours'`;
+/** SQL for how long an email waits for its next try after an answer that doesn't say whose trouble it is: as long again as it has waited, six hours at most and never past {@link NEARLY_A_DAY}, and half an hour from then on. */
+const backOff = (e: string): string =>
+  `GREATEST(interval '5 minutes', CASE WHEN ${e}.tried_at >= ${e}.created_at + ${NEARLY_A_DAY} THEN interval '30 minutes'
+     ELSE LEAST(${e}.tried_at - ${e}.created_at, interval '6 hours', ${e}.created_at + ${NEARLY_A_DAY} - ${e}.tried_at) END)`;
+
+/** SQL true once an email may be tried: again after five minutes, longer than a send, so a try whose answer is still awaited is never made twice at once, or after its {@link backOff} where it is one of $3 and the provider has answered nothing since ($1); for the last time after an hour, or six where the provider has answered nothing since, so an outage doesn't use every try up. */
+const mayTry = (e: string): string =>
+  `(${e}.tried_at IS NULL OR ${e}.tried_at <= now() - CASE WHEN ${e}.id = ANY($3::uuid[]) AND ${e}.tried_at >= $1 THEN ${backOff(e)}
+     WHEN ${e}.tries < 2 THEN interval '5 minutes' WHEN ${e}.tried_at < $1 THEN interval '1 hour' ELSE interval '6 hours' END)`;
 
 const waits = (e: string): string =>
   `${e}.settled_at IS NULL AND ${e}.tries < ${FAILURE_EMAIL_TRIES} AND ${e}.user_id IS NOT NULL AND ${e}.created_at > now() - interval '24 hours'`;
@@ -157,6 +163,8 @@ export class FailureEmailSender {
   private providerPausedUntil = 0;
   /** When the provider last took a message or said why not this one. */
   private answeredAt = 0;
+  /** The ids of the emails whose last answer didn't say whose trouble it is; a restart, which may have put it right, forgets them. */
+  private readonly unclear = new Set<string>();
 
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
@@ -190,14 +198,15 @@ export class FailureEmailSender {
 
   // One that never went out counts for nothing; one that did counts toward the day's limits even once its workflow is gone.
   private async dropOld(): Promise<void> {
-    await rawMutate(
+    const dropped = await rawMutateReturning<{ id: string }>(
       this.dataSource.manager,
       `DELETE FROM failure_emails WHERE id IN (
          SELECT e.id FROM failure_emails e
           WHERE NOT ${countsToday('e')} AND NOT ${inVain('e')}
             AND (e.tries = 0 OR NOT EXISTS (SELECT 1 FROM failure_alerts a WHERE a.id = e.alert_id))
-            FOR UPDATE SKIP LOCKED)`,
+            FOR UPDATE SKIP LOCKED) RETURNING id`,
     );
+    for (const { id } of dropped) this.unclear.delete(id);
   }
 
   /** Deletes every count and every record of an email, for an instance that sends none any more; each person's switches stay. */
@@ -206,7 +215,7 @@ export class FailureEmailSender {
     await this.dataSource.query(`DELETE FROM failure_alerts`);
   }
 
-  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them, and where a stop came between the two, only once the maker may be asked again.
+  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them, and only once the maker may be asked again.
   private async nextWaiting({ tried }: Pass): Promise<Waiting | null> {
     const [row] = await rawQuery<{
       id: string;
@@ -225,20 +234,20 @@ export class FailureEmailSender {
     }>(
       this.dataSource.manager,
       `SELECT e.id, e.user_id AS recipient_id, e.tries, e.failures IS NOT NULL AS may_have_gone, e.tried_at IS NOT NULL AS tried,
-              ${WAITED_A_DAY} AS waited_a_day,
+              e.created_at <= now() - ${NEARLY_A_DAY} AS waited_a_day,
               EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number
                         AND m.user_id = w.user_id
                         AND (m.settled_at IS NULL OR m.tries = 0 OR m.created_at = e.created_at)) AS beside_maker,
               e.alert_id, e.number, ${OF_OLD_TROUBLE} AS of_old_trouble, w.id AS workflow_id, w.user_id, w.org_id
          FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id JOIN workflows w ON w.id = a.workflow_id
-        WHERE ${waits('e')} AND ${MAY_TRY}
+        WHERE ${waits('e')} AND ${mayTry('e')}
           AND NOT EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id
-                             AND ${waits('m')} AND m.tried_at > now() - interval '5 minutes' AND m.id <> ALL($2::uuid[]))
+                             AND ${waits('m')} AND NOT ${mayTry('m')} AND m.id <> ALL($2::uuid[]))
         ORDER BY COALESCE((SELECT m.tried_at FROM failure_emails m
                             WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id AND ${waits('m')}
                             ORDER BY m.created_at LIMIT 1), e.tried_at) NULLS FIRST,
                  e.created_at, e.user_id IS DISTINCT FROM w.user_id, e.id LIMIT 1`,
-      [new Date(this.answeredAt), tried],
+      [new Date(this.answeredAt), tried, [...this.unclear]],
     );
     if (!row) return null;
     return {
@@ -390,6 +399,7 @@ export class FailureEmailSender {
     const attempt = await this.begin(waiting);
     if (!attempt) return;
     pass.tried.push(id);
+    this.unclear.delete(id);
     try {
       const content = await this.compose(waiting.id, recipient, attempt);
       await this.mailer.send(
@@ -454,7 +464,10 @@ export class FailureEmailSender {
   // One that may have gone out counts whosever trouble it was, as a server that answers too late would be sent it for ever.
   private async record({ waiting, recipient, err }: Trouble, everybodys: boolean): Promise<void> {
     if (!err.surelyUnsent) return this.counted(waiting.emailId);
-    if (everybodys) return this.giveBack(waiting);
+    if (everybodys) {
+      if (err.concerns === 'unclear') this.unclear.add(waiting.emailId);
+      return this.giveBack(waiting);
+    }
     const refused = err instanceof MailRecipientRefused;
     if (!refused && waiting.tries + 1 < FAILURE_EMAIL_TRIES) return this.giveBack(waiting, 0);
     await (waiting.mayHaveGone ? this.close(waiting.emailId) : this.toldNobody(waiting, true));
