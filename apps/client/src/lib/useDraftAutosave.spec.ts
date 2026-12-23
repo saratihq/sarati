@@ -101,19 +101,29 @@ describe("an editor still open in another tab when its person signs out", () => 
     expect(titles()).toEqual(["Kept"]);
   });
 
-  it("keeps it again once the same person is back, also if that session then ends by itself", () => {
+  it("nor while the cookie still reads signed in, or once the same person is back from another tab", () => {
     const { rerender, unmount } = openEditor(edited("Agreed to lose"));
     vi.advanceTimersByTime(800);
+    dropEveryDraft("user_1");
+    window.dispatchEvent(new Event("pagehide"));
+    clearLocalSession();
+    signIn("user_1");
+    rerender(edited("Typed since"));
+    vi.advanceTimersByTime(800);
+    unmount();
+    expect(titles()).toEqual([]);
+  });
+
+  it("keeps its draft after a sign-out that never was: somebody else's, or the browser's storage cleared", () => {
     signOutOnPurpose();
     vi.advanceTimersByTime(60_000);
     signIn("user_1");
-    rerender(edited("Since coming back"));
-    vi.advanceTimersByTime(800);
-    expect(titles()).toEqual(["Since coming back"]);
-    clearLocalSession();
-    rerender(edited("After it ended"));
+    const { rerender, unmount } = openEditor(edited("Kept"));
+    dropEveryDraft("user_2");
+    window.localStorage.clear();
+    rerender(edited("Kept since"));
     unmount();
-    expect(titles()).toEqual(["After it ended"]);
+    expect(titles()).toEqual(["Kept since"]);
   });
 });
 

@@ -4,7 +4,6 @@
 
 import type { WorkflowVersionSummary } from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
-import { localSessionUserId } from "@/lib/localSession";
 
 /** What unsaved edits were made on: the version a save of them is checked against, and the document they changed. */
 export interface DraftBase {
@@ -54,14 +53,20 @@ function storage(userId: string | null | undefined): Storage | null {
 /** What this browser stores once this account signed out here on purpose: its session has ended and its drafts are deleted. */
 export const signedOutKey = (userId: string) => `orchestr:drafts-deleted:${userId}`;
 
-/** Whether this account signed out here on purpose, deleting its drafts, since `seenSignedIn`, and hasn't come back. */
-export function draftsDeletedSince(userId: string, seenSignedIn: number): boolean {
-  if (localSessionUserId() === userId) return false;
-  try {
-    return Number(storage(userId)?.getItem(signedOutKey(userId)) ?? 0) >= seenSignedIn;
-  } catch {
-    return false;
-  }
+/** Answers, whenever it is called, whether this account has signed out here on purpose since: by the mark alone, as the cookie can read signed in for some milliseconds more. */
+export function watchSignOut(userId: string | null | undefined): () => boolean {
+  const mark = () => {
+    try {
+      return storage(userId)?.getItem(signedOutKey(userId!)) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const before = mark();
+  return () => {
+    const now = mark();
+    return now !== null && now !== before;
+  };
 }
 
 /** Stores the draft under `key`; false when the browser would not take it: storage full, or blocked. */
