@@ -40,13 +40,7 @@ export class WorkflowsController {
     @Query('limit') limit = '50',
     @Query('offset') offset = '0',
   ): Promise<Record<string, unknown>> {
-    const principal = requirePrincipal(req);
-    return this.reads.listWorkflows(
-      principal.user.id,
-      principal.activeOrgId,
-      parseIntOr(limit, 50),
-      parseIntOr(offset, 0),
-    );
+    return this.reads.listWorkflows(requirePrincipal(req), parseIntOr(limit, 50), parseIntOr(offset, 0));
   }
 
   /** What a step may call, judged in each environment. Declared BEFORE `:workflowId`, as `callable` is. */

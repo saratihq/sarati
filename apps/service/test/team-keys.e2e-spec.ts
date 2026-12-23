@@ -351,6 +351,43 @@ describe('a team workspace’s keys and agents can only propose (e2e, real MCP c
     expect(await committed(agent.token, 'by-agent')).toEqual(by('agent', agent.id));
   });
 
+  it('is told in the list that a trigger failed, not what its app answered, which its person and a personal key are', async () => {
+    const answered = 'vendor-said-8815: no mailbox jo@example.com';
+    const listed = async (bearer: string, id: string): Promise<Record<string, unknown>[]> => {
+      const { body } = await as(bearer, http().get('/api/workflows')).expect(200);
+      return body.workflows.find((wf: { id: string }) => wf.id === id).triggers;
+    };
+    const failing = async (id: string): Promise<void> => {
+      const { rowCount } = await db.query(
+        `UPDATE runtime_trigger_activations SET last_error = $2 WHERE workflow_id = $1`,
+        [id, answered],
+      );
+      expect(rowCount).toBe(1);
+    };
+    const own = await deployAs(app, member.session, member.personalOrg, 'own flow');
+    await failing(own);
+    await failing(workflowId);
+    try {
+      const shown = expect.objectContaining({ status: 'error', last_error: answered });
+      expect(await listed(await keyOf(member, ['workflow:read'], member.personalOrg), own)).toEqual([shown]);
+      const { body } = await as(owner.session, http().get('/api/workflows'))
+        .set('X-Org-Id', team)
+        .expect(200);
+      expect(body.workflows[0].triggers).toEqual([shown]);
+
+      const [told] = await listed(await keyOf(owner, EVERYTHING), workflowId);
+      expect(told).toMatchObject({ status: 'error', active: true, environment: 'production' });
+      expect(told).not.toHaveProperty('last_error');
+      expect(JSON.stringify(told)).not.toContain('vendor-said');
+      const { token } = await insertAgent(db, owner.id, team, { scopes: EVERYTHING });
+      const byTool = await tool(token, 'orchestr_list_workflows', {});
+      expect(byTool.structuredContent).toMatchObject({ workflows: [{ id: workflowId }] });
+      expect(JSON.stringify(byTool)).not.toContain('vendor-said');
+    } finally {
+      await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL`);
+    }
+  });
+
   it('only reads when its person may only read', async () => {
     const key = await keyOf(viewer, EVERYTHING);
     const at = `/api/workflows/${workflowId}`;
