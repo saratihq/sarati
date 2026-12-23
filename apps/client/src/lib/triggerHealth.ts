@@ -17,8 +17,9 @@ export interface HealthView {
   heldBack: Array<{ environment: string; reason: string }>;
   /** Where each trouble is. */
   troubles: Record<Trouble, Scope>;
-  /** Where it starts nothing until a check works, and where until a version that can run is live. */
+  /** Where it starts nothing until a check works, until it can be set up at its app again, and until a version that can run is live. */
   untilChecked: Scope;
+  untilSetUp: Scope;
   untilPublished: Scope;
   /** Whether an account assigned to an environment would put any of it right. */
   wantsAccount: boolean;
@@ -91,11 +92,11 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
   // A held or held-back activation's last_error is why, never a failed run.
   const running = active.filter((h) => !h.held_back_by_slot);
   const failed = running.filter((h) => h.last_error);
-  const where = (is: (trouble: Pick<TriggerTrouble, "kind" | "fix">) => boolean): Scope =>
+  const where = (is: (trouble: Pick<TriggerTrouble, "kind" | "fix">, h: TriggerActivationHealth) => boolean): Scope =>
     scopeOf(
       active.filter((h) => {
         const trouble = troubleOf(h);
-        return trouble !== null && is(trouble);
+        return trouble !== null && is(trouble, h);
       }),
       active,
     );
@@ -111,7 +112,8 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
       refusing: where(({ kind }) => kind === "refusing"),
       waiting: where(({ kind }) => kind === "waiting"),
     },
-    untilChecked: where(({ kind, fix }) => kind === "failing" && fix !== "version"),
+    untilChecked: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && POLLED_KINDS.has(h.kind)),
+    untilSetUp: where(({ kind, fix }, h) => kind === "failing" && fix !== "version" && !POLLED_KINDS.has(h.kind)),
     untilPublished: where(({ kind, fix }) => kind === "refusing" || (kind === "failing" && fix === "version")),
     wantsAccount: active.some((h) => troubleOf(h)?.fix === "account"),
     moreWaiting: scopeOf(running.filter((h) => h.more_waiting), active),

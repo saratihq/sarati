@@ -15,8 +15,8 @@ export interface ActivationFault {
   cause: FaultCause;
   /** When it began failing, with nothing since that worked. */
   since: string;
-  /** It was failing already when this was first recorded, so it began at `since` or before. */
-  at_least?: true;
+  /** When this was first recorded of one that was failing already, for an earlier release: it began at `since` or before. */
+  first_seen_at?: string;
   tried_at: string;
   /** How long its tries have failed one after another; a time in which none was made adds {@link LONGEST_GAP_MS} at most. */
   failing_ms: number;
@@ -51,14 +51,16 @@ export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): O
   const { during, cause, reason } = failure;
   const known = faultOf(row);
   const before = known && startsNothing(known) && startsNothing(failure) ? known : null;
-  const lastTry = before ? new Date(before.tried_at) : during === 'check' ? row.lastPolledAt : null;
+  // Not of one that failed for an earlier release: what lies before it was first seen doesn't count.
+  const lastCheck = during === 'check' && (known || row.lastError === null) ? row.lastPolledAt : null;
+  const lastTry = before ? new Date(before.tried_at) : lastCheck;
   const gap = lastTry ? Math.min(Math.max(at.getTime() - lastTry.getTime(), 0), LONGEST_GAP_MS) : 0;
   const fault: ActivationFault = {
     reason,
     during,
     cause,
     ...(before
-      ? { since: before.since, ...(before.at_least && { at_least: true }) }
+      ? { since: before.since, ...(before.first_seen_at && { first_seen_at: before.first_seen_at }) }
       : beganAt(row, during, reason, at)),
     tried_at: at.toISOString(),
     failing_ms: (before?.failing_ms ?? 0) + gap,
@@ -73,12 +75,12 @@ export function startsNothing({ during, cause }: Pick<Failure, 'during' | 'cause
   return during !== 'event' || cause === 'version';
 }
 
-/** Whether it has gone on long enough to be told about: an hour, or a day of tries when it may pass by itself. What is refused, held or can't run stays so with no try; of the rest only the time in which it was tried counts. */
+/** Whether it has gone on long enough to be told about: an hour, or a day of tries when it may pass by itself. What is refused, held or can't run stays so with no try; of the rest only the time in which it was tried counts, and of one that began under an earlier release only the time since it was first seen, so an upgrade tells of nothing at once. */
 export function hasLasted(fault: ActivationFault, at: Date = now()): boolean {
   if (!startsNothing(fault)) return false;
   if (fault.during === 'check' || fault.during === 'set_up')
     return fault.refused_ms >= HOUR_MS || fault.failing_ms >= DAY_MS;
-  return at.getTime() - Date.parse(fault.since) >= HOUR_MS;
+  return at.getTime() - Date.parse(fault.first_seen_at ?? fault.since) >= HOUR_MS;
 }
 
 function mayPass(cause: FaultCause): boolean {
@@ -91,12 +93,12 @@ function beganAt(
   during: FaultMoment,
   reason: string,
   at: Date,
-): Pick<ActivationFault, 'since' | 'at_least'> {
+): Pick<ActivationFault, 'since' | 'first_seen_at'> {
+  const from = (since: Date) => ({ since: since.toISOString(), first_seen_at: at.toISOString() });
   const { lastError } = row;
-  const earlier = lastError !== null && faultOf(row) === null;
-  if (earlier && during === 'check' && !recordedWorkspaceRunLimit(lastError))
-    return { since: (row.lastPolledAt ?? at).toISOString(), at_least: true };
-  if (earlier && lastError === reason)
-    return { since: (during === 'slot' ? row.updatedAt : at).toISOString(), at_least: true };
+  if (lastError !== null && faultOf(row) === null) {
+    if (during === 'check' && !recordedWorkspaceRunLimit(lastError)) return from(row.lastPolledAt ?? at);
+    if (lastError === reason) return from(during === 'slot' ? row.updatedAt : at);
+  }
   return { since: at.toISOString() };
 }

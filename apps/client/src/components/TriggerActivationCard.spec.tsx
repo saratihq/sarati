@@ -193,6 +193,17 @@ describe("TriggerActivationCard", () => {
       expect(screen.queryByText(/failing|No runs start/)).toBeNull();
     });
 
+    it("says one its app no longer lets renew starts nothing until it can be set up there again, beside a poll that starts nothing until a check works", () => {
+      card([
+        activation({ ...failed, kind: "composio_subscription", last_error: "The account has expired" }),
+        activation({ ...failed, environment: "staging", environment_id: "env-staging" }),
+      ]);
+
+      expect(dot("Live, but its trigger is failing")).toBe("var(--orchestr-warning)");
+      expect(screen.getByText("No runs start in production until it can be set up at its app again.")).toBeTruthy();
+      expect(screen.getByText("No runs start in staging until a check works.")).toBeTruthy();
+    });
+
     it("leaves an app's event that couldn't start a run live, since the next one may", () => {
       card([activation({ ...failed, kind: "composio_subscription", last_error: "This event can't run", trouble: null })]);
 

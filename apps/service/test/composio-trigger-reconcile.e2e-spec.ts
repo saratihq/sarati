@@ -5,12 +5,13 @@ import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
 
-import { ComposioProvider } from '../src/connections/composio.provider';
+import { ComposioProvider, ComposioRequestError } from '../src/connections/composio.provider';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
 import { ComposioTriggerProvider } from '../src/providers/composio-trigger.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
+import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { listComposioTriggers } from './support/composio-trigger-listing';
 import { listenOnLoopback } from './support/listen';
@@ -333,6 +334,23 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL, fault = NULL WHERE id = $1`, [
         id,
       ]);
+    });
+
+    it('one that Composio refuses to renew reads as failing at once, and as working once it is renewed', async () => {
+      const troubleShown = async (): Promise<unknown> => {
+        const health = await app.get(TriggerSignalsService).healthOf([wf]);
+        return health.get(wf)![0]!.trouble;
+      };
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await troubleShown()).toBeNull();
+      createSpy.mockRejectedValueOnce(new Error('fetch failed'));
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await troubleShown()).toBeNull();
+      createSpy.mockRejectedValueOnce(new ComposioRequestError('the account has expired', 400));
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await troubleShown()).toMatchObject({ kind: 'failing', fix: 'trigger', lasting: false });
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await troubleShown()).toBeNull();
     });
 
     // FIX A: self-heal reads pre-sweep state, so an id-write hitting 0 rows orphans the fresh ti_.

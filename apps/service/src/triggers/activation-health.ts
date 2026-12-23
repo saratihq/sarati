@@ -1,4 +1,4 @@
-import { type ActivationFault, type FaultCause, hasLasted } from './activation-fault';
+import { type ActivationFault, type FaultCause, hasLasted, startsNothing } from './activation-fault';
 import type { ActivationKind } from './canvas/trigger-activation';
 
 /** What keeps a trigger from starting runs as it should: it takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
@@ -106,7 +106,7 @@ export function troubleOf(
     kind,
     fix: fault && FIXES[fault.cause],
     since: fault?.since ?? null,
-    since_at_least: fault?.at_least === true,
+    since_at_least: fault?.first_seen_at !== undefined,
     lasting: STARTS_NOTHING.has(kind) && fault !== null && hasLasted(fault),
   };
 }
@@ -117,11 +117,19 @@ const STARTS_NOTHING: ReadonlySet<TroubleKind> = new Set(['not_listening', 'fail
 function kindOf(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): TroubleKind | null {
   if (!entry.active) return null;
   if (!entry.listening) return 'not_listening';
-  if (entry.held_back_by_slot) return 'held';
+  if (entry.held_back_by_slot) return pausedAtComposio(entry, fault) ? 'not_listening' : 'held';
   if (entry.last_error === null) return null;
   if (entry.last_refused_at) return 'refusing';
-  // An app's event that couldn't start a run says nothing of the next one, unless no run of the live version can.
+  // An app's event that couldn't start a run says nothing of the next one, unless no run of the live version can; a subscription that can't be renewed starts none either, once that isn't likely to pass.
   if (entry.kind !== 'polling' && entry.kind !== 'schedule')
-    return fault?.cause === 'version' ? 'failing' : null;
+    return fault && startsNothing(fault) && (fault.cause !== 'passing' || hasLasted(fault))
+      ? 'failing'
+      : null;
   return entry.status === 'at_run_limit' ? 'waiting' : 'failing';
+}
+
+// Composio pauses a trigger whose account has expired and tells nobody, so a held one that is sent nothing for as long as a trouble has to last is taken to start nothing.
+function pausedAtComposio(entry: Omit<ActivationHealth, 'trouble'>, fault: ActivationFault | null): boolean {
+  if (entry.kind !== 'composio_subscription' || !fault || !hasLasted(fault)) return false;
+  return !entry.last_polled_at || Date.parse(entry.last_polled_at) <= Date.parse(fault.since);
 }

@@ -1154,6 +1154,21 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     },
   );
 
+  it('a held Composio trigger, which Composio pauses with its account, reads as not listening once an hour has brought no event, and as held again with the next one', async () => {
+    const { org, production, account, wf, live } = await liveTrigger('composio', 'paused at Composio');
+    await setStatus(account, 'expired');
+    await reconcile(wf);
+    const trouble = async () => (await shownOn(org, wf, production)).trouble;
+    expect(await trouble()).toMatchObject({ kind: 'held', fix: 'account', lasting: false });
+    await db.query(
+      `UPDATE runtime_trigger_activations SET fault = fault || jsonb_build_object('since', $2::text) WHERE workflow_id = $1`,
+      [wf, new Date(Date.now() - 3_600_000).toISOString()],
+    );
+    expect(await trouble()).toMatchObject({ kind: 'not_listening', fix: 'account', lasting: true });
+    expect(await deliver('composio', wf, live, 'D_AFTER_AN_HOUR')).toMatchObject({ fired: 1 });
+    expect(await trouble()).toMatchObject({ kind: 'held', fix: 'account', lasting: false });
+  });
+
   const LAPSES = [
     'a check finds its credential unreadable',
     'its OAuth token lapses with no way to renew it',
@@ -2816,7 +2831,8 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
 
         const first = await assignNew();
         await app.get(ConnectionsService).setStatus(first, 'expired', 'Access has expired');
-        await becomes(rail === 'polling' ? gone : { kind: 'held', fix: 'account', lasting: false });
+        // Only a webhook registered at the app itself is still sent events.
+        await becomes(rail === 'webhook' ? { kind: 'held', fix: 'account', lasting: false } : gone);
         await asA(http().delete(`/api/connections/${first}?force=true`)).expect(200);
         await becomes(gone);
         await nextVersion();
@@ -2843,11 +2859,16 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         fix: 'account',
         since: '2026-12-20T09:12:00.000Z',
         since_at_least: true,
-        lasting: true,
+        lasting: false,
       };
       expect((await shownOn(org, wf, production)).trouble).toEqual(trouble);
       await reconcile(wf);
       expect((await shownOn(org, wf, production)).trouble).toEqual(trouble);
+      await db.query(
+        `UPDATE runtime_trigger_activations SET fault = fault || jsonb_build_object('first_seen_at', $2::text) WHERE workflow_id = $1`,
+        [wf, new Date(Date.now() - 3_600_000).toISOString()],
+      );
+      expect((await shownOn(org, wf, production)).trouble).toEqual({ ...trouble, lasting: true });
     });
 
     // An account of `org`'s production cluster, as an earlier release's connect made one, found working.

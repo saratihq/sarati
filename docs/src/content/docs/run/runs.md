@@ -320,6 +320,7 @@ there to fail then. The email says since when, and what puts it right:
 | What is wrong | When it is emailed |
 |---|---|
 | The environment's account is gone or no longer active, and the trigger starts nothing | After an hour |
+| The account of a one-click trigger is no longer active, and its app has sent nothing since | After an hour |
 | The live version can't run | After an hour |
 | The app says no to the trigger, or it can't be set up as it is | After an hour of tries |
 | The app doesn't answer, is out of order or asks for fewer requests | Once no check has worked for 24 hours |
@@ -330,6 +331,8 @@ there to fail then. The email says since when, and what puts it right:
   that stays broken is told of again a day later, and once a week after the third email.
 - **Sarati can't see an app that stops sending.** A webhook somebody deleted at the app looks like one that has nothing
   to say.
+- **Calls with a wrong signature show and email nothing**, even if every call is turned away for it: anybody who knows
+  the address can send such calls. If a webhook starts no runs, compare its secret with the one at the app.
 
 The button opens the workflow's overview at its **Trigger** card, which gives the reason in full. The email leaves
 it out, as it can contain what the app answered.

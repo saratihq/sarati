@@ -389,8 +389,9 @@ also turn them off for one workflow or for all
 ([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)). Runs that failed before the upgrade email nobody.
 Going back, none is sent; coming forward again, a workflow that failed there in the last 24 hours is emailed about.
 They are emailed too when its trigger stops working
-([when, and what is wrong](/run/runs/#when-its-trigger-stops-working)), and a trigger already broken at the upgrade is
-told of an hour or a day after it.
+([when, and what is wrong](/run/runs/#when-its-trigger-stops-working)). A trigger already broken at the upgrade is told
+of an hour or a day after it. Such triggers take at most half of a day's emails, so with many of them the last are told of
+on a later day.
 
 **The overview keeps a trigger's error through a publish that leaves the trigger as it was**, and the publish says so,
 until a check works. Until now it was gone for up to a minute and then came back. An app's trigger whose live version

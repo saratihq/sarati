@@ -29,10 +29,13 @@ function statusOf(
 }
 
 // What its state means for the runs it starts, one line each.
-function notesOf({ troubles, untilChecked, untilPublished, moreWaiting, leftOut }: HealthView): string[] {
+function notesOf({ troubles, untilChecked, untilSetUp, untilPublished, moreWaiting, leftOut }: HealthView): string[] {
   const notes: string[] = [];
   if (untilChecked.environments.length > 0) {
     notes.push(`${scoped("No runs start", untilChecked)} until a check works.`);
+  }
+  if (untilSetUp.environments.length > 0) {
+    notes.push(`${scoped("No runs start", untilSetUp)} until it can be set up at its app again.`);
   }
   if (untilPublished.environments.length > 0) {
     notes.push(`${scoped("No runs start", untilPublished)} until a version that can run is live.`);

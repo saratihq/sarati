@@ -123,19 +123,33 @@ describe("a trigger's fault", () => {
   it('there before this was recorded began at the last check, or once the row was last set up, or before', () => {
     const old = fresh({ lastError: 'HTTP 401', lastPolledAt: at(0), updatedAt: at(-24 * HOUR) });
     const known = failing(old, REFUSED, MINUTE, 2 * MINUTE);
-    expect(faultOf(known)).toMatchObject({ since: at(0).toISOString(), at_least: true });
+    expect(faultOf(known)).toMatchObject({
+      since: at(0).toISOString(),
+      first_seen_at: at(MINUTE).toISOString(),
+    });
     const slot: Failure = { during: 'slot', cause: 'account', reason: 'HTTP 401' };
     expect(failedAt(old, slot, at(MINUTE)).fault).toMatchObject({
       since: at(-24 * HOUR).toISOString(),
-      at_least: true,
+      first_seen_at: at(MINUTE).toISOString(),
     });
-    expect(failedAt(old, { ...slot, reason: 'another' }, at(MINUTE)).fault).toEqual(
-      expect.not.objectContaining({ at_least: true }),
+    expect(failedAt(old, { ...slot, reason: 'another' }, at(MINUTE)).fault).not.toHaveProperty(
+      'first_seen_at',
     );
     const full = { ...old, lastError: FULL.message };
-    expect(failedAt(full, REFUSED, at(MINUTE)).fault).toEqual(
-      expect.not.objectContaining({ at_least: true }),
-    );
+    expect(failedAt(full, REFUSED, at(MINUTE)).fault).not.toHaveProperty('first_seen_at');
+  });
+
+  it('there before this was recorded has lasted only an hour or a day after it was first seen', () => {
+    const old = fresh({ lastError: 'HTTP 401', lastPolledAt: at(-20 * MINUTE), updatedAt: at(-24 * HOUR) });
+    const held = {
+      ...old,
+      ...failedAt(old, { during: 'slot', cause: 'account', reason: 'HTTP 401' }, at(0)),
+    };
+    expect([lasts(held, HOUR - 1), lasts(held, HOUR)]).toEqual([false, true]);
+    const refused = (ms: number): boolean => lasts(failing(old, REFUSED, 0, ms), ms);
+    expect([refused(59 * MINUTE), refused(HOUR)]).toEqual([false, true]);
+    const passing = (ms: number): boolean => lasts(failing(old, PASSING, 0, ms), ms);
+    expect([passing(24 * HOUR - MINUTE), passing(24 * HOUR)]).toEqual([false, true]);
   });
 });
 

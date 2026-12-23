@@ -28,13 +28,14 @@ const never = new AbortController().signal;
 const FEED = '<rss version="2.0"><channel><title>Posts</title></channel></rss>';
 /** What every feed's address answers. */
 let status = 200;
+let answer = 'MARKED-ANSWER';
 const feed: FetchLike = () =>
   Promise.resolve({
     status,
     headers: {
       forEach: (cb: (value: string, key: string) => void) => cb('application/rss+xml', 'content-type'),
     },
-    text: () => Promise.resolve(status === 200 ? FEED : 'MARKED-ANSWER'),
+    text: () => Promise.resolve(status === 200 ? FEED : answer),
     arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
   });
 
@@ -83,7 +84,7 @@ describe('trigger emails (e2e)', () => {
     during: FaultMoment,
     cause: FaultCause,
     agoMs = 2 * HOUR,
-    over: { paused?: boolean; environment?: string; node?: string } = {},
+    over: { paused?: boolean; environment?: string; node?: string; old?: boolean } = {},
   ): Promise<void> => {
     const reason = `MARKED-REASON ${cause}`;
     const fault: ActivationFault = {
@@ -91,6 +92,7 @@ describe('trigger emails (e2e)', () => {
       during,
       cause,
       since: new Date(Date.now() - agoMs).toISOString(),
+      ...(over.old && { first_seen_at: new Date(Date.now() - agoMs).toISOString() }),
       tried_at: new Date().toISOString(),
       failing_ms: agoMs,
       refused_ms: cause === 'passing' ? 0 : agoMs,
@@ -158,6 +160,7 @@ describe('trigger emails (e2e)', () => {
     silent.clear();
     refused.clear();
     status = 200;
+    answer = 'MARKED-ANSWER';
   });
 
   afterAll(async () => {
@@ -295,6 +298,44 @@ describe('trigger emails (e2e)', () => {
       expect(subjectsTo(maker)).toEqual([about(flow)]);
       expect(mailTo(maker)[0]!.text).toContain(way);
       expect(`${mailTo(maker)[0]!.text}${mailTo(maker)[0]!.html}`).not.toContain('MARKED');
+    }
+  });
+
+  it('tells a team that an owner or admin can assign the account, as its maker may not', async () => {
+    const [owner, maker] = [await person('team-owner'), await person('team-member')];
+    const team = await teamOf(owner);
+    await addMember(db, team, maker.id, 'member');
+    await breakTrigger(await flowOf(maker.id, team), 'slot', 'account');
+    await pass();
+    expect(mailTo(maker)[0]!.text).toContain(
+      'An owner or admin can assign a working account to production, under Integrations → Environments.',
+    );
+  });
+
+  it.each([
+    ['cut in the middle of an emoji', '😀'.repeat(800), 'x' + '😀'.repeat(800)],
+    ['holding a NUL', 'not \0 allowed', 'nor \0 here'],
+  ])('one whose app answers with text %s is known to fail', async (_, ...answers) => {
+    const maker = await person('odd-answer');
+    const { body } = await http()
+      .post('/api/deploy')
+      .set('Authorization', `Bearer ${maker.session}`)
+      .set('X-Org-Id', maker.personalOrg)
+      .send({ workflow_json: rss('Odd') })
+      .expect(201);
+    const failing = async () =>
+      (
+        await db.query<{ last_error: string | null; cause: string | null }>(
+          `SELECT last_error, fault ->> 'cause' AS cause FROM runtime_trigger_activations WHERE workflow_id = $1`,
+          [body.workflow_id],
+        )
+      ).rows[0]!;
+    status = 404;
+    for (const text of answers) {
+      answer = text;
+      await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL, fault = NULL`);
+      await checkAll();
+      expect(await failing()).toMatchObject({ cause: 'refused', last_error: expect.stringContaining('404') });
     }
   });
 
@@ -491,6 +532,61 @@ describe('trigger emails (e2e)', () => {
       await breakTrigger(flow, 'call', 'version', 10 * MINUTE, { environment: rows[0]!.id });
       await pass();
       expect(subjectsTo(maker)).toEqual([about(flow)]);
+    });
+  });
+
+  describe('right after an upgrade that finds many triggers broken since before', () => {
+    const OLD = { old: true };
+    const perDay = async (most: number, during: () => Promise<void>): Promise<void> => {
+      const env = app.get<ConfigService<{ env: EnvConfig }, true>>(ConfigService).get('env', { infer: true });
+      const before = env.failureEmailsPerDay;
+      env.failureEmailsPerDay = most;
+      try {
+        await during();
+      } finally {
+        env.failureEmailsPerDay = before;
+      }
+    };
+    const sent = () => catcher.messages.map((mail) => mail.subject);
+
+    it('tells of failed runs first, of a trigger that broke since next, and of the old ones in half of the day’s emails at most', () =>
+      perDay(6, async () => {
+        // It fails for the second day, and its trigger is one of the old ones.
+        const failing = await flowFor('runs', 'Runs');
+        await fail(failing.flow);
+        await pass();
+        await later(25 * HOUR);
+        catcher.messages.length = 0;
+        for (let i = 0; i < 5; i++)
+          await breakTrigger((await flowFor(`old-${i}`, `Old ${i}`)).flow, 'slot', 'account', 2 * HOUR, OLD);
+        await breakTrigger((await flowFor('new', 'New')).flow, 'slot', 'account');
+        await fail(failing.flow);
+        await breakTrigger(failing.flow, 'slot', 'account', 2 * HOUR, OLD);
+        await pass();
+        expect(sent()).toEqual([
+          about({ name: 'Runs' }),
+          about({ name: 'New' }),
+          ...Array.from({ length: 3 }, () => expect.stringMatching(/“Old \d”/) as string),
+        ]);
+        // The last of the day is kept for what fails today.
+        await fail((await flowFor('last', 'Later')).flow);
+        await pass();
+        expect(sent().slice(5)).toEqual(['“Later” failed in production']);
+      }));
+
+    it('leaves each person part of their own day’s emails too', async () => {
+      const maker = await person('has-many');
+      const flows = [];
+      for (let i = 0; i < 5; i++) flows.push(await flowOf(maker.id, maker.personalOrg, `Old ${i}`));
+      for (const flow of flows) await breakTrigger(flow, 'slot', 'account', 2 * HOUR, OLD);
+      await pass();
+      expect(subjectsTo(maker)).toHaveLength(3);
+      await fail(await flowOf(maker.id, maker.personalOrg, 'Runs'));
+      await pass();
+      expect(subjectsTo(maker).slice(3)).toEqual([expect.stringContaining('Runs')]);
+      await later(25 * HOUR);
+      await pass();
+      expect(new Set(subjectsTo(maker).slice(0, 3).concat(subjectsTo(maker).slice(4))).size).toBe(5);
     });
   });
 

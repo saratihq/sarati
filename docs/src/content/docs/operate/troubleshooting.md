@@ -251,7 +251,8 @@ being active is **held** as it was, and the overview's reason says what it still
 is not listening and picks up from where it stopped once a **Test** under Integrations finds that
 account working, while a webhook or subscription still starts a run for each delivery, which the
 service checks without the account. Composio may stop sending for a one-click account that has
-expired, so there the reason says that new events may not start runs. One whose new version's change, or move to a renamed
+expired: the reason says that new events may not start runs, and after an hour without an event the
+trigger reads **Not listening**. One whose new version's change, or move to a renamed
 environment's URL, waits for the account is not listening either, and starts afresh once the account
 works again. One whose move to a new public URL for the service waits still starts a run for each
 delivery that reaches the service at its old address, and moves once the account works again. A

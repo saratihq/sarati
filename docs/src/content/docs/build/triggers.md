@@ -289,7 +289,10 @@ itself and picks up from where the trigger stopped.
 When a webhook's live version can't run, it reads **Live, but its calls are refused** and gives the
 reason and the time of the last refused call. The next call that is accepted clears it, and so does
 another version. A trigger that listens to an app and whose live version can't run reads **Live, but its
-trigger is failing** until another version is live.
+trigger is failing** until another version is live. So does one from a one-click app that the app no longer lets Sarati
+renew, until it can be set up there again.
+
+Calls turned away for a wrong signature don't show here, as anybody who knows the address can send them.
 
 [You're emailed](/run/runs/#when-its-trigger-stops-working) when a trigger goes on not working.
 

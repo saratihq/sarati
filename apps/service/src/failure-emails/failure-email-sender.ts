@@ -60,8 +60,22 @@ const failedSince = (but: string): string =>
 
 const FAILED_TODAY = `a.last_failed_at > now() - interval '24 hours'`;
 
+/** SQL true for an alert that is about failed runs, whatever its trigger does. */
+const OF_RUNS = `COALESCE(${FAILED_TODAY} AND ${failedSince('0')}, false)`;
+
+/** SQL true for an alert that is about its trigger alone, in a trouble from before the upgrade that first saw it. */
+const OF_OLD_TROUBLE = `(${triggerInTrouble('a')} AND NOT ${OF_RUNS} AND (a.trigger_trouble ->> 'since_at_least')::boolean)`;
+
+/** SQL true for an email that is about such a trouble, or will be. */
+const ofOldTrouble = (e: string): string =>
+  `(${e}.last_failed_at IS NULL AND (COALESCE(${e}.trigger_trouble,
+     (SELECT oa.trigger_trouble FROM failure_alerts oa WHERE oa.id = ${e}.alert_id AND oa.trigger_ended_at IS NULL)) ->> 'since_at_least')::boolean)`;
+
+/** How many of a day's emails may be about troubles from before an upgrade, which finds them all at once. */
+const roomForOld = (perDay: number): number => Math.ceil(perDay / 2);
+
 /** SQL true for an alert somebody could be emailed about now: its trigger is in trouble, or it failed within the day and more often than its last email said, that one is a day or a week old and none is on its way. */
-const DUE = `a.next_email_at <= now() AND (${triggerInTrouble('a')} OR (${FAILED_TODAY} AND ${failedSince('0')}))
+const DUE = `a.next_email_at <= now() AND (${triggerInTrouble('a')} OR ${OF_RUNS})
   AND NOT EXISTS (SELECT 1 FROM failure_emails e WHERE e.alert_id = a.id AND ${waits('e')})`;
 
 /** SQL for how many of the day's emails went to the maker of the workflow `w`, or to owners standing in for them. */
@@ -78,6 +92,8 @@ interface DueAlert extends WatchedWorkflow {
   alertId: string;
   /** Which of its emails goes next. */
   number: number;
+  /** Whether it is about a trouble of its trigger's from before an upgrade. */
+  ofOldTrouble: boolean;
 }
 
 interface Waiting extends DueAlert {
@@ -123,6 +139,7 @@ interface Try {
   workflow: string;
   environment: string;
   org: string | null;
+  in_team: boolean;
 }
 
 interface LastRun {
@@ -201,6 +218,7 @@ export class FailureEmailSender {
       beside_maker: boolean;
       alert_id: string;
       number: number;
+      of_old_trouble: boolean;
       workflow_id: string;
       user_id: string | null;
       org_id: string | null;
@@ -211,7 +229,7 @@ export class FailureEmailSender {
               EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number
                         AND m.user_id = w.user_id
                         AND (m.settled_at IS NULL OR m.tries = 0 OR m.created_at = e.created_at)) AS beside_maker,
-              e.alert_id, e.number, w.id AS workflow_id, w.user_id, w.org_id
+              e.alert_id, e.number, ${OF_OLD_TROUBLE} AS of_old_trouble, w.id AS workflow_id, w.user_id, w.org_id
          FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id JOIN workflows w ON w.id = a.workflow_id
         WHERE ${waits('e')} AND ${MAY_TRY}
           AND NOT EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id
@@ -233,6 +251,7 @@ export class FailureEmailSender {
       besideMaker: row.beside_maker,
       alertId: row.alert_id,
       number: row.number,
+      ofOldTrouble: row.of_old_trouble,
       id: row.workflow_id,
       userId: row.user_id,
       orgId: row.org_id,
@@ -253,8 +272,9 @@ export class FailureEmailSender {
       );
       return 'nobody';
     }
-    const room = this.perDay - (await this.sentInTheLastDay());
-    if (room <= 0) return 'day_full';
+    const room = await this.roomFor(alert);
+    // Whatever else is due then is such a trouble too.
+    if (room <= 0) return alert.ofOldTrouble && (await this.roomFor()) > 0 ? 'none_due' : 'day_full';
     // One statement, so a stop leaves both or neither, and an alert deleted or claimed meanwhile claims nothing.
     await rawQuery(
       this.dataSource.manager,
@@ -271,23 +291,25 @@ export class FailureEmailSender {
     return 'claimed';
   }
 
-  // A first failure before a repeat, then whoever has had the fewest today, then whichever has waited longest.
+  // Failed runs before triggers in trouble, and those from before an upgrade last; of each a first email before a repeat, then whoever has had the fewest today, then whichever has waited longest.
   private async due(limit = ''): Promise<DueAlert[]> {
     const rows = await rawQuery<{
       alert_id: string;
       number: number;
+      of_old_trouble: boolean;
       id: string;
       user_id: string | null;
       org_id: string | null;
     }>(
       this.dataSource.manager,
-      `SELECT a.id AS alert_id, a.emails + 1 AS number, w.id, w.user_id, w.org_id
+      `SELECT a.id AS alert_id, a.emails + 1 AS number, ${OF_OLD_TROUBLE} AS of_old_trouble, w.id, w.user_id, w.org_id
          FROM failure_alerts a JOIN workflows w ON w.id = a.workflow_id
-        WHERE ${DUE} ORDER BY a.emails > 0, ${MAKERS_TODAY}, a.next_email_at, a.id ${limit}`,
+        WHERE ${DUE} ORDER BY NOT ${OF_RUNS}, ${OF_OLD_TROUBLE}, a.emails > 0, ${MAKERS_TODAY}, a.next_email_at, a.id ${limit}`,
     );
     return rows.map((row) => ({
       alertId: row.alert_id,
       number: row.number,
+      ofOldTrouble: row.of_old_trouble,
       id: row.id,
       userId: row.user_id,
       orgId: row.org_id,
@@ -302,8 +324,9 @@ export class FailureEmailSender {
     const full = await rawQuery<{ user_id: string }>(
       this.dataSource.manager,
       `SELECT e.user_id FROM failure_emails e WHERE e.user_id = ANY($1::uuid[]) AND ${countsToday('e')}
-        GROUP BY e.user_id HAVING count(*) >= ${FAILURE_EMAILS_PER_PERSON}`,
-      [ids],
+        GROUP BY e.user_id HAVING count(*) >= ${FAILURE_EMAILS_PER_PERSON}
+            OR ($2 AND count(*) FILTER (WHERE ${ofOldTrouble('e')}) >= ${roomForOld(FAILURE_EMAILS_PER_PERSON)})`,
+      [ids, alert.ofOldTrouble],
     );
     for (const { user_id: userId } of full) off.add(userId);
     const told = await this.lastTold(ids);
@@ -336,12 +359,16 @@ export class FailureEmailSender {
     return this.config.get('env', { infer: true }).failureEmailsPerDay;
   }
 
-  private async sentInTheLastDay(): Promise<number> {
-    const [row] = await rawQuery<{ sent: number }>(
+  // How many of the day's emails are left, for `alert` or for whatever comes.
+  private async roomFor(alert?: DueAlert): Promise<number> {
+    const [sent] = await rawQuery<{ all: number; old: number }>(
       this.dataSource.manager,
-      `SELECT count(*)::int AS sent FROM failure_emails e WHERE ${countsToday('e')}`,
+      `SELECT count(*)::int AS all, (count(*) FILTER (WHERE ${ofOldTrouble('e')}))::int AS old
+         FROM failure_emails e WHERE ${countsToday('e')}`,
     );
-    return row?.sent ?? 0;
+    const left = this.perDay - (sent?.all ?? 0);
+    const ofOld = roomForOld(this.perDay) - (sent?.old ?? 0);
+    return Math.max(alert?.ofOldTrouble ? Math.min(left, ofOld) : left, 0);
   }
 
   // Once a day, as otherwise nobody learns that workflows fail unheard of.
@@ -439,7 +466,7 @@ export class FailureEmailSender {
   private async askOwnersToo({ waiting, recipient, err }: Trouble): Promise<boolean> {
     if (!waiting.waitedADay || !err.surelyUnsent || recipient.as !== 'maker') return false;
     const owners = await this.toEmail(waiting, [recipient.userId]);
-    const room = Math.max(this.perDay - (await this.sentInTheLastDay()), 0);
+    const room = await this.roomFor(waiting);
     const asked = await rawMutate(
       this.dataSource.manager,
       `INSERT INTO failure_emails (alert_id, user_id, number)
@@ -486,7 +513,7 @@ export class FailureEmailSender {
         WHERE a.id = e.alert_id AND e.id = $1 AND e.tries = $2 AND e.settled_at IS NULL
           AND (e.failures IS NOT NULL OR a.failures > 0 OR ${triggerInTrouble('a')})
         RETURNING e.number, e.failures, e.first_failed_at, e.last_failed_at, e.last_run_id, e.trigger_trouble,
-                  w.name AS workflow, env.name AS environment, o.name AS org,
+                  w.name AS workflow, env.name AS environment, o.name AS org, NOT COALESCE(o.is_personal, true) AS in_team,
                   (SELECT count(*) > 1 FROM runtime_trigger_activations t
                     WHERE t.workflow_id = w.id AND t.environment_id = env.id) AS has_other_trigger`,
       [emailId, tries],
@@ -553,6 +580,7 @@ export class FailureEmailSender {
         trouble,
         failed: last && { times: attempt.failures, last },
         hasOtherTrigger: attempt.has_other_trigger,
+        inTeam: attempt.in_team,
       });
     const [run] = await rawQuery<LastRun>(
       this.dataSource.manager,

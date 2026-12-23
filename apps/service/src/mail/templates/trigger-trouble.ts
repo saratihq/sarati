@@ -14,11 +14,13 @@ export interface TriggerTroubleMail extends AboutWorkflow {
   failed: { times: number; last: Date } | null;
   /** Whether it has another trigger there, which only a workflow saved over the API can. */
   hasOtherTrigger: boolean;
+  /** Whether its workspace is a team's, where not everybody may assign an account. */
+  inTeam: boolean;
 }
 
-function wayOut({ trouble: { fix }, environment }: TriggerTroubleMail): string {
+function wayOut({ trouble: { fix }, environment, inTeam }: TriggerTroubleMail): string {
   if (fix === 'account')
-    return `Assign a working account to ${suppliedName(environment)}, under Integrations → Environments.`;
+    return `${inTeam ? 'An owner or admin can assign' : 'Assign'} a working account to ${suppliedName(environment)}, under Integrations → Environments.`;
   if (fix === 'version') return 'Publish a version that can run.';
   return 'Open the workflow. Its Trigger card says what is wrong.';
 }

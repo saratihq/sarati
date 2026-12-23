@@ -4,7 +4,9 @@ import { type ActivationHealth, type TroubleKind, troubleOf } from './activation
 type Entry = Omit<ActivationHealth, 'trouble'>;
 
 const NOW = new Date().toISOString();
-const TWO_HOURS_AGO = new Date(Date.now() - 2 * 3_600_000).toISOString();
+const START = Date.now();
+const hoursAgo = (hours: number): string => new Date(START - hours * 3_600_000).toISOString();
+const TWO_HOURS_AGO = hoursAgo(2);
 
 const entry = (over: Partial<Entry> = {}): Entry => ({
   environment: 'production',
@@ -25,14 +27,14 @@ const entry = (over: Partial<Entry> = {}): Entry => ({
 });
 const failed = { status: 'error', last_error: 'why' } as const;
 const heldBack = { ...failed, held_back_by_slot: true, listening: false } as const;
-const lastingFault = (during: FaultMoment, cause: FaultCause): ActivationFault => ({
+const lastingFault = (during: FaultMoment, cause: FaultCause, hours = 2): ActivationFault => ({
   reason: 'why',
   during,
   cause,
-  since: TWO_HOURS_AGO,
+  since: hoursAgo(hours),
   tried_at: NOW,
-  failing_ms: 2 * 3_600_000,
-  refused_ms: cause === 'passing' ? 0 : 2 * 3_600_000,
+  failing_ms: hours * 3_600_000,
+  refused_ms: cause === 'passing' ? 0 : hours * 3_600_000,
 });
 
 describe('what is wrong with a trigger', () => {
@@ -112,6 +114,37 @@ describe('what is wrong with a trigger', () => {
     expect(trouble && [trouble.kind, trouble.fix, trouble.lasting]).toEqual(expected);
     expect(trouble?.since ?? null).toBe(expected && fault ? TWO_HOURS_AGO : null);
   });
+
+  it.each([
+    ['whose account is not active, sent nothing since', 2, hoursAgo(3), ['not_listening', true]],
+    ['whose account is not active, never sent anything', 2, null, ['not_listening', true]],
+    ['whose account has not been active for less than an hour', 0.9, hoursAgo(3), ['held', false]],
+    ['whose account is not active, but which was sent something since', 2, hoursAgo(1), ['held', false]],
+  ] as Array<[string, number, string | null, [TroubleKind, boolean]]>)(
+    'a Composio trigger %s, is taken for what it is',
+    (_, hours, last_polled_at, expected) => {
+      const held = { ...failed, held_back_by_slot: true, last_polled_at } as const;
+      const of = (kind: Entry['kind']) =>
+        troubleOf(entry({ ...held, kind }), lastingFault('slot', 'account', hours))!;
+      const trouble = of('composio_subscription');
+      expect([trouble.kind, trouble.lasting]).toEqual(expected);
+      expect(of('registered_webhook').kind).toBe('held');
+    },
+  );
+
+  it.each([
+    ['refused', 0, ['failing', false]],
+    ['refused', 1, ['failing', true]],
+    ['passing', 23, null],
+    ['passing', 24, ['failing', true]],
+  ] as Array<[FaultCause, number, [TroubleKind, boolean] | null]>)(
+    'a Composio trigger whose renewal is %s for %s hours is failing once that is no passing trouble',
+    (cause, hours, expected) => {
+      const live = entry({ ...failed, kind: 'composio_subscription' });
+      const trouble = troubleOf(live, lastingFault('set_up', cause, hours));
+      expect(trouble && [trouble.kind, trouble.lasting]).toEqual(expected);
+    },
+  );
 
   it('is what the card worked out by itself before, but for a version none of an app’s events can run', () => {
     const polled = (e: Entry): boolean => e.kind === 'polling' || e.kind === 'schedule';
