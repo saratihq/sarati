@@ -37,9 +37,19 @@ describe("ParamDiffDrawer", () => {
     expect(screen.getByText("null")).toBeInTheDocument();
   });
 
+  it("says a changed step type in words", () => {
+    const change = { section: "type", path: "node_type", kind: "modified", oldValue: "gmail.send_message", newValue: "slack.send_message" } as const;
+    render(
+      <ParamDiffDrawer detail={{ key: "send", name: "Send", nameShared: false, status: "modified", changes: [change] }} nodeType="slack.send_message" onClose={vi.fn()} />,
+    );
+    const drawer = screen.getByRole("dialog");
+    expect(drawer).toHaveTextContent(/Gmail · Send message.*Slack · Send message/);
+    expect(drawer).not.toHaveTextContent(/node_type|send_message/);
+  });
+
   it.each([
-    [true, "gmail.send_message · mail_2"],
-    [false, "gmail.send_message"],
+    [true, "Gmail · Send message mail_2"],
+    [false, "Gmail · Send message"],
   ])("says the step's id under its name when another step has it too (%s)", (nameShared, line) => {
     render(
       <ParamDiffDrawer
@@ -48,7 +58,7 @@ describe("ParamDiffDrawer", () => {
         onClose={vi.fn()}
       />,
     );
-    expect(screen.getByText(/^gmail\.send_message/)).toHaveTextContent(line);
+    expect(screen.getByText(/^Gmail · Send message/)).toHaveTextContent(line);
     expect(screen.getByRole("dialog")).toHaveTextContent(nameShared ? "mail_2" : /^(?!.*mail_2)/);
   });
 });

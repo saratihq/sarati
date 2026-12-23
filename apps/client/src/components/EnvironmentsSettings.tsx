@@ -15,7 +15,7 @@ import { useNodeIcons } from "@/store/useNodeIcons";
 import NodeIcon from "./NodeIcon";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
-import { useOrgs, activeOrgOf } from "@/store/useOrgs";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { isProtectedEnv } from "@/lib/envPresentation";
 
 // The environments surface: one row per environment, one slot per app. Slots are
@@ -50,11 +50,9 @@ interface PendingAssign {
 }
 
 export default function EnvironmentsSettings() {
-  // Members see the curation read-only; the API 403s their writes anyway.
-  const canManage = useOrgs((s) => {
-    const org = activeOrgOf(s);
-    return !org || org.is_personal || org.role === "owner" || org.role === "admin";
-  });
+  // Members see the curation read-only, and so does anyone until the list says their role; this page has no other part that asks for it.
+  const canManage = useOrgs(actsAsOwner) === true;
+  useEffect(() => void useOrgs.getState().fetchOrgs(), []);
   const [environments, setEnvironments] = useState<Environment[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pool, setPool] = useState<Connection[]>([]);
@@ -287,9 +285,7 @@ export default function EnvironmentsSettings() {
         title={confirmDelete ? `Delete ${confirmDelete.name}?` : ""}
         message={
           confirmDelete
-            ? `Deleting ${confirmDelete.name} removes ${confirmDelete.pointer_count} deployment ` +
-              `pointer${confirmDelete.pointer_count === 1 ? "" : "s"} and unbinds ${confirmDelete.trigger_count} ` +
-              `trigger${confirmDelete.trigger_count === 1 ? "" : "s"}. Runs scoped to it will stop.`
+            ? whatDeletingStops(confirmDelete)
             : ""
         }
         confirmLabel="Delete environment"
@@ -350,6 +346,12 @@ function UrlChangeList({ changes }: { changes: envApi.UrlChange[] }) {
   );
 }
 
+function whatDeletingStops({ name, pointer_count: workflows, trigger_count: triggers }: Environment): string {
+  const [workflow, trigger] = [workflows === 1 ? "workflow stops" : "workflows stop", triggers === 1 ? "trigger" : "triggers"];
+  if (workflows === 0) return triggers === 0 ? `No workflow runs in ${name}.` : `${triggers} ${trigger} in ${name} will stop.`;
+  return `${workflows} ${workflow} running in ${name}${triggers > 0 ? `, with ${triggers} ${trigger}` : ""}.`;
+}
+
 function assignMessage({ app, connection, alsoIn }: PendingAssign): string {
   const parts = [`${connectionLabel(connection)} will handle ${appDisplayName(app)}.`];
   if (alsoIn.length > 0) {
@@ -398,6 +400,7 @@ function EnvironmentRow({
   deleting: boolean;
   onDelete: () => void;
 }) {
+  const isMember = useOrgs(actsAsOwner) === false;
   const locked = isProtectedEnv(env);
   // Only assigned slots render; new ones enter through "+ Assign an app".
   const visibleApps = slotApps.filter((app) => env.slots.some((s) => s.app === app) || picker === app);
@@ -433,9 +436,9 @@ function EnvironmentRow({
 
       {visibleApps.length === 0 && (
         <p className="text-[11px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {!canManage
+          {isMember
             ? "No accounts assigned yet — a workspace owner curates this environment."
-            : slotApps.length === 0
+            : canManage && slotApps.length === 0
               ? "Nothing to assign yet — connect an app under Default first."
               : "No accounts assigned yet."}
         </p>
@@ -760,7 +763,7 @@ function AssignPicker({
     >
       <div className="flex items-center justify-between gap-2 mb-1.5 px-1">
         <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
-          Pick a {appName} account from Default
+          Pick an account for {appName} from Default
         </span>
         <button
           type="button"

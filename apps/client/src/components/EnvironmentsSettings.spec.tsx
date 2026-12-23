@@ -5,10 +5,12 @@ import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
 import EnvironmentsSettings from "@/components/EnvironmentsSettings";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
+import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listConnections: vi.fn(),
+  listOrgs: vi.fn(),
 }));
 
 vi.mock("@/api/environments", async (importOriginal) => ({
@@ -46,6 +48,8 @@ async function renameTo(name: string): Promise<void> {
 }
 
 beforeEach(() => {
+  useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
+  vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [] });
   listEnvironments.mockReset().mockResolvedValue({ environments: [qa] });
   renameEnvironment.mockReset();
   deleteEnvironment.mockReset();
@@ -79,6 +83,47 @@ describe("EnvironmentsSettings list", () => {
     const remove = screen.getByRole("button", { name: "Delete qa" });
     expect(document.activeElement).toContainElement(remove);
     expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+  });
+});
+
+describe("EnvironmentsSettings for someone in an organization", () => {
+  const acme = (role: api.OrgRole): api.OrgSummary => ({ id: "org-a", name: "Acme", is_personal: false, role });
+  const owners = () => screen.queryAllByRole("button", { name: /^(Rename|Delete) qa$|New environment|Assign/ });
+
+  it.each<[api.OrgRole, boolean]>([
+    ["member", false],
+    ["admin", true],
+    ["owner", true],
+  ])("shows a %s an owner's buttons only once the organization says so: %s", async (role, may) => {
+    useOrgs.setState({ activeOrgId: "org-a" });
+    const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();
+    vi.mocked(api.listOrgs).mockReturnValue(answer.promise);
+    render(<EnvironmentsSettings />);
+    expect(await screen.findByText("No accounts assigned yet.")).toBeInTheDocument();
+    expect(owners()).toEqual([]);
+
+    await act(async () => answer.resolve({ orgs: [acme(role)] }));
+    expect(owners().length > 0).toBe(may);
+    expect(screen.queryAllByText(/a workspace owner curates this environment/)).toHaveLength(may ? 0 : 1);
+  });
+
+  it("has them in a personal workspace from the start", async () => {
+    vi.mocked(api.listOrgs).mockReturnValue(new Promise(() => {}));
+    render(<EnvironmentsSettings />);
+    expect(await screen.findByRole("button", { name: "Delete qa" })).toBeInTheDocument();
+  });
+});
+
+describe("EnvironmentsSettings asking before a delete", () => {
+  it.each([
+    [0, 0, "No workflow runs in qa."],
+    [1, 0, "1 workflow stops running in qa."],
+    [2, 1, "2 workflows stop running in qa, with 1 trigger."],
+  ])("with %i workflows and %i triggers says what stops", async (pointer_count, trigger_count, words) => {
+    listEnvironments.mockResolvedValue({ environments: [{ ...qa, pointer_count, trigger_count }] });
+    render(<EnvironmentsSettings />);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete qa" }));
+    expect(within(screen.getByRole("dialog", { name: "Delete qa?" })).getByText(words)).toBeInTheDocument();
   });
 });
 

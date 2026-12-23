@@ -7,6 +7,7 @@ import ExampleStrip from "@/components/ExampleStrip";
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listReviews: vi.fn(),
+  getReview: vi.fn(),
   getWorkflow: vi.fn(),
 }));
 
@@ -20,6 +21,7 @@ const review = (id: string, status: string): api.ReviewSummary => ({
   approval_count: 0,
 });
 const answers = (reviews: api.ReviewSummary[] | Error, live: number | null = 1, latest = 1) => {
+  vi.mocked(api.getReview).mockResolvedValue({ last_test: null } as api.ReviewDetail);
   if (reviews instanceof Error) vi.mocked(api.listReviews).mockRejectedValue(reviews);
   else vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews });
   vi.mocked(api.getWorkflow).mockResolvedValue({
@@ -54,6 +56,26 @@ it("on the review's own page says how to finish it, then what Production still r
   answers([review("r1", "merged")], 2, 2);
   rerender(<ExampleStrip workflowId="wf" refreshKey={2} />);
   await waitFor(() => expect(strip()).toBeNull());
+});
+
+it.each([
+  ["red", true, "The test failed. Fix the change, then test it again."],
+  ["red", false, "Check the change, approve it, then merge."],
+  ["green", true, "Check the change, approve it, then merge."],
+] as const)("after a %s test, of these versions: %s, says %s", async (verdict, last_test_current, line) => {
+  answers([review("r1", "open")]);
+  vi.mocked(api.getReview).mockResolvedValue({ last_test: { verdict }, last_test_current } as api.ReviewDetail);
+  render(<ExampleStrip workflowId="wf" />);
+
+  await says(line);
+});
+
+it("still says how to finish the review when its test can't be asked for", async () => {
+  answers([review("r1", "open")]);
+  vi.mocked(api.getReview).mockRejectedValue(new Error("offline"));
+  render(<ExampleStrip workflowId="wf" />);
+
+  await says("Check the change, approve it, then merge.");
 });
 
 it("names the version that is really live", async () => {

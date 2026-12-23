@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Minus, RefreshCw, ArrowRight } from "lucide-react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
 import { hasValue, kindAt } from "@/lib/changedValue";
+import { fieldInWords, typeInWords } from "@/lib/stepType";
 import ChangedValue from "./ChangedValue";
 import { SaratiLoader } from "./SaratiLogo";
 import StepId from "./StepId";
@@ -23,32 +23,30 @@ interface DiffViewProps {
   toBranch?: string;
 }
 
-const OP_COLORS: Record<string, { bg: string; text: string; icon: typeof Plus }> = {
-  add_node: { bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)", icon: Plus },
-  remove_node: { bg: "var(--orchestr-danger-tint)", text: "var(--orchestr-danger)", icon: Minus },
-  modify_node: { bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)", icon: RefreshCw },
-  rename_node: { bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink)", icon: RefreshCw },
-  add_edge: { bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)", icon: ArrowRight },
-  remove_edge: { bg: "var(--orchestr-danger-tint)", text: "var(--orchestr-danger)", icon: ArrowRight },
-  modify_settings: { bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)", icon: RefreshCw },
+const CHANGED = { label: "changed", bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)" };
+const OPERATIONS: Record<string, { label: string; bg: string; text: string }> = {
+  add_node: { label: "added", bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)" },
+  remove_node: { label: "removed", bg: "var(--orchestr-danger-tint)", text: "var(--orchestr-danger)" },
+  rename_node: { label: "renamed", bg: "var(--orchestr-accent-tint)", text: "var(--orchestr-ink)" },
+  add_edge: { label: "connection added", bg: "var(--orchestr-success-tint)", text: "var(--orchestr-success)" },
+  remove_edge: { label: "connection removed", bg: "var(--orchestr-danger-tint)", text: "var(--orchestr-danger)" },
 };
 
 function OperationLabel({ op }: { op: string }) {
-  const label = op.replace("_edge", " connection").replace("_", " ");
-  const style = OP_COLORS[op] || OP_COLORS.modify_node;
+  const style = OPERATIONS[op] ?? CHANGED;
   return (
     <span
       className="text-[9px] py-[2px] px-2 rounded font-semibold uppercase"
       style={{ background: style.bg, color: style.text }}
     >
-      {label}
+      {style.label}
     </span>
   );
 }
 
 /** Both sides of one change; a side with no value shows none, and a key gone from inside a value says so. */
 function ChangedPair({ entry }: { entry: DiffEntry }) {
-  const { old_value: before, new_value: after } = entry;
+  const [before, after] = [entry.old_value, entry.new_value].map((value) => typeInWords(entry.path, value));
   const kind = kindAt(entry.path);
   const [hadValue, isSet] = [hasValue(before, kind), hasValue(after, kind)];
   return (
@@ -206,7 +204,7 @@ export default function DiffView({
                   <div key={i} className="py-1 text-[11px]">
                     {entry.path && (
                       <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                        {entry.path}
+                        {fieldInWords(entry.path, entry.old_value, entry.new_value)}
                       </span>
                     )}
                     <ChangedPair entry={entry} />

@@ -74,6 +74,12 @@ describe("WorkflowRunsPage", () => {
       expect(rows.map((row) => /by (\S+?)(?=Default)/.exec(row.textContent ?? "")?.[1] ?? null)).toEqual(["Ada", null, null, "bo@example.com"]);
     });
 
+    it("leaves its name to the line above it, which has it already", async () => {
+      render(<WorkflowRunsPage />);
+      await screen.findAllByRole("button", { expanded: false });
+      expect(screen.queryByRole("heading")).toBeNull();
+    });
+
     it("says in words what started a run", async () => {
       listRuns.mockResolvedValue({ runs: [run({ source: "review_test" }), run({ run_id: "called", source: "sub_workflow" })] });
       render(<WorkflowRunsPage />);

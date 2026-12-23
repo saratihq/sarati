@@ -54,6 +54,14 @@ describe("ConflictResolver", () => {
     expect(completeButton()).toBeEnabled();
   });
 
+  it("says two types of one step in words", () => {
+    setup([fieldConflict({ field_path: "node_type", source_value: "orchestr:webhook", target_value: "orchestr:schedule", ancestor_value: "orchestr:trigger" })]);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveTextContent("Trigger");
+    for (const words of ['"Webhook"', '"Schedule"', '"Manual start"']) expect(screen.getByText(words)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(/node_type|orchestr:/);
+  });
+
   it("sends one resolution per conflict, keyed by node and field", async () => {
     const { onResolve, onMerged } = setup([fieldConflict()]);
     await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
@@ -126,8 +134,8 @@ describe("ConflictResolver", () => {
     expect(screen.getByText(/was edited or connected/)).toHaveTextContent(
       "was edited or connected to something on main and deleted on lane",
     );
-    expect(screen.getByRole("radio", { name: /Keep the edited node/ })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(/The node goes, with its connections\.$/);
+    expect(screen.getByRole("radio", { name: /Keep the edited step/ })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(/The step goes, with its connections\.$/);
   });
 
   it("hands the focus back to what opened it, and to the page's part it was opened in once that is gone", () => {
@@ -167,7 +175,7 @@ describe("ConflictResolver", () => {
 
       await userEvent.click(accept(0));
       expect(accept(1)).toHaveTextContent('"Tell maya" then has nothing before it');
-      await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited node/ })[0]);
+      await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited step/ })[0]);
       expect(accept(1)).not.toHaveTextContent("Tell maya");
     });
 

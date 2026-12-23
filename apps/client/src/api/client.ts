@@ -1597,6 +1597,8 @@ export interface WorkflowVersionListResponse {
   /** Per-environment live pointers, prod first (H1) — env badges' data source. */
   env_pointers?: EnvPointer[];
   versions: WorkflowVersionSummary[];
+  /** Asked for a branch: main already has everything on it, so nothing is left to review or merge. */
+  up_to_date?: boolean;
 }
 
 export async function listVersions(
@@ -1961,6 +1963,8 @@ export interface ReviewTestSummary {
   base: ReviewTestRun;
   head: ReviewTestRun;
   regression: ReviewTestRegression;
+  /** The steps the regression speaks of, by id, as the tested versions name them; one that is gone from both isn't here. */
+  steps?: Record<string, { name: string; name_shared: boolean }>;
 }
 
 /** A step a test would refuse for want of an account. */

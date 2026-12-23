@@ -500,7 +500,7 @@ export default function WorkflowDiffPage() {
           >
             ~
           </span>
-          Click a modified node to see what changed.
+          Click a modified step to see what changed.
         </div>
       )}
 

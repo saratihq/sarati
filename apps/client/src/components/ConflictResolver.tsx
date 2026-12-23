@@ -9,6 +9,7 @@ import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
 import { rememberOpener } from "@/lib/focusReturn";
 import { keysOfPath } from "@/lib/keysOfPath";
+import { fieldInWords, typeInWords } from "@/lib/stepType";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 import StepId from "./StepId";
 
@@ -37,8 +38,10 @@ interface Decision {
 }
 
 // "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
-function fieldLabel(path: string | null): string {
+function fieldLabel({ field_path: path, ancestor_value, source_value, target_value }: ConflictInfo): string {
   if (!path) return "value";
+  const named = fieldInWords(path, ancestor_value, source_value, target_value);
+  if (named !== path) return named;
   const parts = keysOfPath(path) ?? [path];
   if (parts[0] === "parameters") parts.shift();
   return parts.length ? parts.join(" › ") : path;
@@ -216,8 +219,8 @@ function ConflictCard({
         </div>
         {conflict.kind === "field" ? (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-            <span style={{ color: "var(--orchestr-ink)" }}>{fieldLabel(conflict.field_path)}</span>
-            {conflict.field_path && conflict.field_path !== fieldLabel(conflict.field_path) && (
+            <span style={{ color: "var(--orchestr-ink)" }}>{fieldLabel(conflict)}</span>
+            {conflict.field_path?.includes(".") && conflict.field_path !== fieldLabel(conflict) && (
               <span className="ml-1.5 font-mono text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {conflict.field_path}
               </span>
@@ -245,13 +248,13 @@ function ConflictCard({
           </span>{" "}
           was edited or connected to something on{" "}
           <span style={{ color: "var(--orchestr-ink)" }}>{editedOn}</span> and deleted on{" "}
-          <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited node, or accept the
+          <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited step, or accept the
           deletion?
         </p>
         <div role="radiogroup" aria-label={`Resolve ${spokenName}`} className="space-y-1.5">
-          <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited node">
+          <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited step">
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Pencil size={11} className="shrink-0" /> The node stays, with its edits and connections.
+              <Pencil size={11} className="shrink-0" /> The step stays, with its edits and connections.
             </span>
           </OptionRow>
           <OptionRow
@@ -262,7 +265,7 @@ function ConflictCard({
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               <Trash2 size={11} className="shrink-0" />
               <span className="min-w-0 break-words">
-                The node goes, with its connections.
+                The step goes, with its connections.
                 {leftAlone.length > 0 &&
                   ` ${new Intl.ListFormat("en").format(leftAlone)} then ${leftAlone.length === 1 ? "has nothing before it and runs" : "have nothing before them and run"} on every start.`}
               </span>
@@ -288,16 +291,16 @@ function ConflictCard({
       {header}
       <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
         Originally
-        <ValueBlock val={conflict.ancestor_value} tone="neutral" kind={kind} />
+        <ValueBlock val={typeInWords(conflict.field_path, conflict.ancestor_value)} tone="neutral" kind={kind} />
       </div>
-      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict.field_path)}`} className="space-y-1.5 mt-2.5">
+      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict)}`} className="space-y-1.5 mt-2.5">
         <OptionRow
           selected={decision.choice === "source"}
           onSelect={() => set("source")}
           label="Use theirs"
           hint={sourceBranch}
         >
-          <ValueBlock val={conflict.source_value} tone="source" kind={kind} absent={absent} />
+          <ValueBlock val={typeInWords(conflict.field_path, conflict.source_value)} tone="source" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow
           selected={decision.choice === "target"}
@@ -305,7 +308,7 @@ function ConflictCard({
           label="Use current"
           hint={targetBranch}
         >
-          <ValueBlock val={conflict.target_value} tone="target" kind={kind} absent={absent} />
+          <ValueBlock val={typeInWords(conflict.field_path, conflict.target_value)} tone="target" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow selected={editing} onSelect={() => set("custom")} label="Edit" hint="write a custom value">
           {editing && (

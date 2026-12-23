@@ -76,6 +76,34 @@ describe("ReviewTestPanel output regression", () => {
     expect(screen.getByText("new")).toBeInTheDocument();
   });
 
+  it("names each step it speaks of, with its id only where another has the name, and by its id one that is gone", () => {
+    renderPanel({
+      ...summary([
+        { node_id: "convert", path: "eur", before: 1, after: 2 },
+        { node_id: "mail_2", path: "ok", before: true, after: false },
+      ]),
+      regression: {
+        changed: [
+          { node_id: "convert", path: "eur", before: 1, after: 2 },
+          { node_id: "mail_2", path: "ok", before: true, after: false },
+        ],
+        added: ["log"],
+        removed: ["old_step"],
+      },
+      steps: {
+        convert: { name: "Convert the amount", name_shared: false },
+        mail_2: { name: "Send email", name_shared: true },
+        log: { name: "Write it down", name_shared: false },
+      },
+    });
+
+    for (const name of ["Convert the amount", "Send email", "mail_2", "Write it down", "old_step"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("convert")).toBeNull();
+    expect(screen.queryByText("log")).toBeNull();
+  });
+
   it("says not set for no value, apart from the text null", () => {
     renderPanel(summary([{ node_id: "post", path: "body.text", before: null, after: "null" }]));
     expect(screen.getByText("not set")).toBeInTheDocument();
@@ -192,7 +220,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("you have 2 active gmail accounts — pick one on the step");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toHaveAttribute(
       "href",
       "/workflows/wf/edit?branch=add-email",
     );
@@ -211,7 +239,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("isn't active — pick another of your gmail accounts");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
@@ -249,7 +277,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs as an account for slack, not gmail");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open Integrations" })).not.toBeInTheDocument();
   });
 
@@ -288,7 +316,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
     renderRunnable();
     expect(await screen.findByTestId("test-readiness")).toHaveTextContent("runs only on a one-click (managed) slack account");
-    expect(screen.getByRole("link", { name: "Open add-email to pick its account" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: 'Open "add-email" to pick its account' })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open Integrations" })).toHaveAttribute("href", "/integrations");
   });
 

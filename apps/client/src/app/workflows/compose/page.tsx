@@ -21,6 +21,7 @@ import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 import { hasStepBeyondTrigger, useMissingRequired } from "@/lib/workflow-validation";
 import { useComposerAvailable } from "@/lib/useComposerAvailable";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { composerCovers } from "@/lib/composerCovers";
 import { irContentKey } from "@/lib/irCompare";
 import { ApiError } from "@/api/client";
@@ -41,6 +42,14 @@ export default function ComposeNewWorkflowPage() {
       <ComposeNewWorkflow />
     </Suspense>
   );
+}
+
+/** `mayPublish` is null until it is known. */
+function whatFirstSaveDoes(mayPublish: boolean | null): string {
+  if (mayPublish === null) return "Save creates its first version";
+  return mayPublish
+    ? "the first Save puts it live, later ones wait until you publish"
+    : "Save keeps it off until an owner or admin turns it on";
 }
 
 type TemplateLoad =
@@ -120,6 +129,10 @@ function ComposeNewWorkflow() {
     if (!seeded || !name || docName === name) return;
     setWorkflowDocName(name);
   }, [seeded, name, docName, setWorkflowDocName]);
+
+  // Who saves decides whether the first save goes live, and nothing else on this page asks for the workspaces.
+  const mayPublish = useOrgs(actsAsOwner);
+  useEffect(() => void useOrgs.getState().fetchOrgs(), []);
 
   const hasSteps = hasStepBeyondTrigger(workflowJson);
   // The create gate: nothing incomplete deploys straight to LIVE.
@@ -245,7 +258,7 @@ function ComposeNewWorkflow() {
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {fromTemplate
               ? "From a template · Save keeps it as a draft until you publish it"
-              : "New workflow · Save creates the first version on Sarati"}
+              : `New workflow · ${whatFirstSaveDoes(mayPublish)}`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">

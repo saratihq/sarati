@@ -60,7 +60,7 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
       .then(({ connections: c }) => {
         setConnections(c);
         setError(null);
-        useNodeIcons.getState().fetchIcons(c.slice(0, 6).map((x) => `${x.provider}.connection`));
+        useNodeIcons.getState().fetchIcons([...new Set(c.map((x) => `${x.provider}.connection`))].slice(0, 6));
       })
       .catch((e: unknown) => setError(e instanceof Error ? e.message : "Couldn't load your connections"));
   }, []);
@@ -68,8 +68,8 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
     load();
   }, [load, epoch]);
 
-  const shown = (connections ?? []).slice(0, 6);
-  const extra = (connections ?? []).length - shown.length;
+  const apps = [...new Set((connections ?? []).map((c) => c.provider))];
+  const shown = apps.slice(0, 6);
 
   return (
     <section className="mb-10">
@@ -101,13 +101,17 @@ function DefaultPool({ epoch, onManage }: { epoch: number; onManage: () => void 
         ) : (
           <>
             <span className="flex items-center gap-1.5">
-              {shown.map((c) => (
-                <NodeIcon key={c.id} nodeType={`${c.provider}.connection`} size={16} />
+              {shown.map((app) => (
+                <NodeIcon key={app} nodeType={`${app}.connection`} size={16} />
               ))}
+              {apps.length > shown.length && (
+                <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  +{apps.length - shown.length}
+                </span>
+              )}
             </span>
             <span className="text-[12px] flex-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-              {connections.length} app{connections.length === 1 ? "" : "s"} connected
-              {extra > 0 ? ` (+${extra} more)` : ""}
+              {connections.length} account{connections.length === 1 ? "" : "s"} connected
             </span>
           </>
         )}

@@ -196,7 +196,10 @@ describe("deploy: a member's new workflow is saved, not live", () => {
     await useWorkflow.getState().deploy();
 
     expect(useWorkflow.getState().createdLive).toBe(true);
-    expect(useToasts.getState().toasts[0]).toMatchObject({ title: "Created on Sarati" });
+    expect(useToasts.getState().toasts[0]).toMatchObject({
+      title: "Created on Sarati",
+      description: '"Blog watcher" v1 is on main and live — later saves wait until you publish them',
+    });
   });
 });
 

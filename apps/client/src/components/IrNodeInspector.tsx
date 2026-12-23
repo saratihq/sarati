@@ -2473,6 +2473,9 @@ function GenericVerifyFields({
   );
 }
 
+const hasFields = (sample: unknown): boolean =>
+  sample != null && (typeof sample !== "object" || Object.keys(sample).length > 0);
+
 /**
  * "Sample event" on the trigger node itself; the payload lands in the same trigger sample every
  * `.field` picker reads. Kind decides the capture affordances.
@@ -2491,7 +2494,8 @@ function TriggerSampleSection({
   onSample: (payload: unknown) => void;
   onClear: () => void;
 }) {
-  const captured = Object.prototype.hasOwnProperty.call(samples, "trigger");
+  // A run by hand carries an empty one, which has no field to pick.
+  const captured = hasFields(samples.trigger);
   return (
     <div className="rounded-md p-2.5 space-y-1.5" style={{ border: "1px solid var(--orchestr-line)" }} data-testid="trigger-sample-section">
       <span className="block text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
@@ -3282,7 +3286,7 @@ function SwitchCasesEditor({
           <span style={{ color: "var(--orchestr-ink-subtle)" }}> · output {cases.length + 1}</span>
         </span>
         <span className="text-[10px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs when no case matches — wire it from the last handle on the node.
+          Runs when no case matches — wire it from the last handle on the step.
         </span>
       </div>
     </div>
@@ -3379,7 +3383,7 @@ function IfEditor({
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
         When the condition holds, the flow leaves on <strong>then</strong> (the first output); otherwise
-        it leaves on <strong>else</strong> (the second). Wire each from its handle on the node.
+        it leaves on <strong>else</strong> (the second). Wire each from its handle on the step.
       </p>
     </div>
   );
@@ -4159,7 +4163,7 @@ function AgentEditor({
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
-        Give the agent <strong>tools</strong> by wiring action nodes to the agent&apos;s{" "}
+        Give the agent <strong>tools</strong> by wiring action steps to the agent&apos;s{" "}
         <strong>tools</strong>{" "}handle (the AI-tinted socket at its base) — each becomes a tool it can call
         and return from. The agent&apos;s reply flows on from its normal output.
       </p>

@@ -220,7 +220,7 @@ describe("WorkflowDiffPage with two steps of one name", () => {
     fireEvent.click(await screen.findByRole("button", { name: "mail_2 Send email modified-old" }));
 
     const drawer = screen.getByRole("dialog", { name: "Diff for Send email" });
-    expect(drawer).toHaveTextContent("slack.send_message · mail_2");
+    expect(drawer).toHaveTextContent("Slack · Send message mail_2");
     expect(drawer).toHaveTextContent("ben");
     expect(drawer).not.toHaveTextContent("ana");
     expect(lit()).toEqual([["mail_2 Send email modified-old"], ["mail_2 Send email modified-new"]]);

@@ -242,7 +242,7 @@ export default function PreviewPanel({
     ? "Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire"
     : irBacked
       ? "Preview of your workflow — create it on the engine when it looks right."
-      : "Click a node to configure it · drag cards to rearrange · drag port → port to wire steps";
+      : "Click a step to configure it · drag cards to rearrange · drag port → port to wire steps";
 
   return (
     <div ref={rootRef} className="flex flex-col h-full min-h-0">

@@ -16,6 +16,8 @@ import { UserEntity } from '../database/entities/user.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { EventsService } from '../events/events.service';
+import { stepsSharingAName } from '../ir/diff';
+import { nodeById, type WorkflowIR } from '../ir/models';
 import {
   assertHeadShown,
   BranchService,
@@ -25,6 +27,7 @@ import {
 } from '../workflows/branch.service';
 import { eventPayloadOf } from '../workflows/example-workflow';
 import { conflictsBody } from '../workflows/merge-conflicts-body';
+import { VersionsReadService } from '../workflows/versions-read.service';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
 import type { ReviewTestSummary } from './review-test.types';
 import {
@@ -52,6 +55,8 @@ export const NOTHING_TO_REVIEW = 'nothing_to_review';
 export interface NamedReviewTest extends ReviewTestSummary {
   source_version: NamedVersion | null;
   target_version: NamedVersion | null;
+  /** The steps its regression speaks of, by id, as the tested versions name them; `name_shared` where another step has the name too. */
+  steps: Record<string, { name: string; name_shared: boolean }>;
 }
 
 /** Why a second review of the same branches is refused, and the way on. */
@@ -86,6 +91,7 @@ export class ReviewsService {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly branches: BranchService,
     private readonly events: EventsService,
+    private readonly versionsRead: VersionsReadService,
   ) {}
 
   async createReview(
@@ -140,7 +146,7 @@ export class ReviewsService {
       });
     }
 
-    if (await this.targetHasSource(em, source, target)) {
+    if (await this.branches.hasAllOf(em, target, source)) {
       throw new DomainError(
         `'${sourceBranchName}' has no changes that '${targetBranchName}' doesn't already have — there is nothing to review.`,
         409,
@@ -241,7 +247,7 @@ export class ReviewsService {
       source_head_version_id: source?.headVersionId ?? null,
       target_head_version_id: target?.headVersionId ?? null,
       merged_version_id: review.mergedVersionId,
-      up_to_date: source && target ? await this.targetHasSource(em, source, target) : false,
+      up_to_date: source && target ? await this.branches.hasAllOf(em, target, source) : false,
       changes_requested_by: decisions
         .filter((d) => d.decision === 'rejected')
         .map((d) => ({
@@ -475,11 +481,33 @@ export class ReviewsService {
   async namingVersions(workflowId: string, test: ReviewTestSummary): Promise<NamedReviewTest> {
     const name = (versionId: string | null): Promise<NamedVersion | null> =>
       versionId ? this.branches.namedVersion(workflowId, versionId) : Promise.resolve(null);
-    const [source_version, target_version] = await Promise.all([
+    const [source_version, target_version, steps] = await Promise.all([
       name(test.source_version_id),
       name(test.target_version_id),
+      this.stepsNamed(workflowId, test),
     ]);
-    return { ...test, source_version, target_version };
+    return { ...test, source_version, target_version, steps };
+  }
+
+  private async stepsNamed(
+    workflowId: string,
+    { regression, source_version_id, target_version_id }: ReviewTestSummary,
+  ): Promise<NamedReviewTest['steps']> {
+    const { changed, added, removed } = regression;
+    const ids = [...new Set([...changed.map((c) => c.node_id), ...added, ...removed])];
+    if (ids.length === 0) return {};
+    const irOf = async (versionId: string | null): Promise<WorkflowIR> => {
+      const version = versionId ? await this.versionsRead.findVersionById(workflowId, versionId) : null;
+      return (version?.workflowJson ?? { nodes: [], edges: [] }) as unknown as WorkflowIR;
+    };
+    const [source, target] = await Promise.all([irOf(source_version_id), irOf(target_version_id)]);
+    const shared = stepsSharingAName(target, source);
+    return Object.fromEntries(
+      ids.flatMap((id) => {
+        const step = (nodeById(source, id) ?? nodeById(target, id))?.name;
+        return step ? [[id, { name: step, name_shared: shared.has(id) }]] : [];
+      }),
+    );
   }
 
   /** Whether the review's last test ran on what the branches hold now; null when it was never tested. */
@@ -545,16 +573,6 @@ export class ReviewsService {
       error: blocking.error,
       tested_at: blocking.testedAt,
     };
-  }
-
-  private async targetHasSource(
-    em: EntityManager,
-    source: WorkflowBranchEntity,
-    target: WorkflowBranchEntity,
-  ): Promise<boolean> {
-    if (!source.headVersionId) return true;
-    if (!target.headVersionId) return false;
-    return this.branches.historyContains(em, target.headVersionId, source.headVersionId);
   }
 
   private async toSummary(

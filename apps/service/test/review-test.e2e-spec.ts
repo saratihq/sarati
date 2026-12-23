@@ -128,6 +128,33 @@ describe('review pre-merge test — "Test this branch" (e2e, isolated DB, mock a
     // The detail surfaces the latest test.
     const detail = await request(server()).get(`/api/workflows/${wfId}/reviews/${reviewId}`).expect(200);
     expect(detail.body.last_test.verdict).toBe('green');
+
+    // Both answers name the step the regression speaks of, as the versions tested call it.
+    const steps = { code: { name: 'Compute', name_shared: false } };
+    expect(res.body.steps).toEqual(steps);
+    expect(detail.body.last_test.steps).toEqual(steps);
+  }, 30_000);
+
+  it('a step only one side has is named too, one the branch removed included, and a name two have is marked shared', async () => {
+    const doc = codeWf("return { msg: 'base' };") as { nodes: Array<{ id: string }>; edges: object[] };
+    const twin = { ...doc.nodes[1]!, id: 'code_2' };
+    const edge = { ...doc.edges[0]!, target_node_id: 'code_2' };
+    await request(server()).post(`/api/workflows/${wfId}/branches`).send({ name: 'twin' }).expect(201);
+    await request(server())
+      .post(`/api/workflows/${wfId}/commit`)
+      .send({
+        workflow_json: { ...doc, nodes: [doc.nodes[0], twin], edges: [edge] },
+        branch: 'twin',
+      })
+      .expect(201);
+
+    const res = await test(await createReview('twin', 'Another step in its place')).expect(201);
+
+    expect(res.body.regression).toMatchObject({ added: ['code_2'], removed: ['code'] });
+    expect(res.body.steps).toEqual({
+      code: { name: 'Compute', name_shared: true },
+      code_2: { name: 'Compute', name_shared: true },
+    });
   }, 30_000);
 
   it('red: the branch head errors where the baseline passes → verdict red', async () => {

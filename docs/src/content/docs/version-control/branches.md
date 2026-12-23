@@ -56,3 +56,6 @@ for it to be unprotected.
 
 Either way its reviews are deleted with it and its versions drop out of the feed. An environment
 already running one of them keeps running it.
+
+Once main has everything on a branch that was kept, the branch offers no review and no merge until you
+save a change on it.

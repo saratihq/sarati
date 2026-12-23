@@ -106,6 +106,11 @@ describe("appDisplayName", () => {
     { slug: "slack", name: "Slack" },
     { slug: "microsoft_teams", name: "Microsoft Teams" },
     { slug: "google--drive", name: "Google Drive" },
+    { slug: "github", name: "GitHub" },
+    { slug: "openai", name: "OpenAI" },
+    { slug: "hubspot", name: "HubSpot" },
+    { slug: "clickup", name: "ClickUp" },
+    { slug: "constructor", name: "Constructor" },
     { slug: "", name: "" },
   ])("renders $slug as $name", ({ slug, name }) => {
     expect(appDisplayName(slug)).toBe(name);

@@ -499,9 +499,10 @@ Without an Anthropic key the composer is absent, not broken: **New workflow** op
 the editor has no Composer panel. An organization's empty dashboard says which of the two reasons it
 is; in your personal workspace, look for a missing key first.
 
-**"AI composer needs an Anthropic API key — add one under Settings"** — the workspace you are in has
-no key. In an organization an owner or admin adds one under **Provider keys** on its page in Settings; in your
-personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
+**"AI composer needs an Anthropic API key — add one under Settings"**, or in an organization
+**"… for Acme — an owner or admin adds it in Settings"** — the workspace you are in has no key. An
+organization uses its own key, never yours: an owner or admin adds one under **Provider keys** on its page in
+Settings. In your personal workspace you add your own under **Settings → Keys**. It takes effect immediately; reload any
 other tab that was already open.
 
 **"AI composer isn't configured on this instance — see docs"** — the agent container is missing the

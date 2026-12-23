@@ -31,8 +31,28 @@ export function connectionLabel(c: Connection): string {
   return named ? `${c.provider} · ${named}` : c.provider;
 }
 
+/** Apps that spell their name otherwise than capitals at the front of each word. */
+const SPELLED_OTHERWISE = new Map([
+  ["ai", "AI"],
+  ["clickup", "ClickUp"],
+  ["csv", "CSV"],
+  ["github", "GitHub"],
+  ["graphql", "GraphQL"],
+  ["hackernews", "Hacker News"],
+  ["http", "HTTP"],
+  ["hubspot", "HubSpot"],
+  ["json", "JSON"],
+  ["openai", "OpenAI"],
+  ["pdf", "PDF"],
+  ["qrcode", "QR Code"],
+  ["rss", "RSS"],
+  ["xml", "XML"],
+]);
+
 /** Human name for an app slug when the catalog name isn't at hand: "google-sheets" → "Google Sheets". */
 export function appDisplayName(slug: string): string {
+  const spelled = SPELLED_OTHERWISE.get(slug);
+  if (spelled) return spelled;
   return slug
     .split(/[-_]+/)
     .filter(Boolean)

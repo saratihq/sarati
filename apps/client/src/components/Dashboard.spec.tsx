@@ -105,6 +105,7 @@ describe("Dashboard of an empty team workspace", () => {
     expect(await screen.findByText("Build it on the canvas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New workflow" })).toHaveAttribute("data-variant", "ai");
     expect(screen.queryByRole("button", { name: "Open the example" })).toBeNull();
+    expect(screen.getByText(/AI composer needs an Anthropic API key for Acme/)).toBeInTheDocument();
   });
 
   it("offers no example while its workspaces are still loading", async () => {

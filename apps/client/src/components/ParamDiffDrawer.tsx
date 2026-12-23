@@ -5,8 +5,10 @@ import { X, Target, ChevronDown, ChevronRight } from "lucide-react";
 import { DIFF_COLORS } from "@/lib/constants";
 import { kindAt } from "@/lib/changedValue";
 import type { NodeDiffDetail, NodeParamChange } from "@/lib/diffHelpers";
+import { fieldInWords, stepTypeLabel, typeInWords } from "@/lib/stepType";
 import ChangedValue from "./ChangedValue";
 import NodeIcon from "./NodeIcon";
+import StepId from "./StepId";
 import { Button } from "@/components/ui/button";
 
 interface ParamDiffDrawerProps {
@@ -41,7 +43,7 @@ const COLORS = {
 
 function ChangeRow({ change }: { change: NodeParamChange }) {
   const accent = change.kind === "added" ? COLORS.add : change.kind === "removed" ? COLORS.remove : COLORS.modify;
-  const { oldValue: before, newValue: after } = change;
+  const [before, after] = [change.oldValue, change.newValue].map((value) => typeInWords(change.path, value));
   const kind = kindAt(change.path);
   const symbol = change.kind === "added" ? "+" : change.kind === "removed" ? "−" : "~";
   return (
@@ -51,7 +53,7 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
           {symbol}
         </span>
         <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }}>
-          {change.path}
+          {fieldInWords(change.path, change.oldValue, change.newValue)}
         </span>
         {kind === "part" && change.kind === "removed" && (
           <span className="text-[11px]" style={{ color: COLORS.muted }}>
@@ -177,8 +179,8 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
                   )}
                 </div>
                 {(nodeType || detail.nameShared) && (
-                  <div className="text-[10px] mt-0.5 font-mono" style={{ color: COLORS.muted }}>
-                    {[nodeType, detail.nameShared && detail.key].filter(Boolean).join(" · ")}
+                  <div className="text-[11px] mt-0.5" style={{ color: COLORS.muted }}>
+                    {nodeType && stepTypeLabel(nodeType)} {detail.nameShared && <StepId id={detail.key} />}
                   </div>
                 )}
               </div>
@@ -189,8 +191,8 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
                   variant="ghost"
                   size="icon-sm"
                   onClick={onJumpToNode}
-                  title="Jump to node on canvas"
-                  aria-label="Jump to node on canvas"
+                  title="Jump to step on canvas"
+                  aria-label="Jump to step on canvas"
                 >
                   <Target size={14} />
                 </Button>
@@ -240,7 +242,7 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
 
           {detail.changes.length === 0 && (
             <div className="px-4 py-8 text-center text-[12px]" style={{ color: COLORS.muted }}>
-              Nothing changed in this node's params.
+              Nothing changed in this step's settings.
             </div>
           )}
         </div>

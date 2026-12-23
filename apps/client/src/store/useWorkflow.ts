@@ -682,7 +682,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       }
       toast.success(
         "Created on Sarati",
-        `"${deployResult.name}" is under version control — v1 on main`,
+        `"${deployResult.name}" v1 is on main and live — later saves wait until you publish them`,
       );
       warnInactiveTrigger(deployResult);
       return { left: left() };
@@ -1206,7 +1206,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const saved = left() ? `v${version.version_number} of "${String(workflowJson.name)}" saved` : `v${version.version_number} saved`;
     if (!onMain) {
       toast.success(
-        `${saved} on ${editBranch}`,
+        `${saved} on "${editBranch}"`,
         "Committed to this branch — merge into main when it's ready to release.",
       );
     } else {
@@ -1303,7 +1303,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         set({ isLoading: false });
         toast.error(
           "Nothing to edit yet",
-          `This workflow has no committed version on ${branch}.`,
+          `This workflow has no committed version on "${branch}".`,
         );
         return NOT_OPENED;
       }
@@ -1317,7 +1317,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         set({ isLoading: false });
         toast.error(
           "Version not found",
-          `v${fromVersion} doesn't exist on ${branch}.`,
+          `v${fromVersion} doesn't exist on "${branch}".`,
         );
         return NOT_OPENED;
       }

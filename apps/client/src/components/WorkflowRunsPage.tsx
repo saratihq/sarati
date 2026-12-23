@@ -548,25 +548,16 @@ export default function WorkflowRunsPage() {
 
   return (
     <div>
-      <div className="mb-6">
-        <div className="flex flex-wrap items-center gap-3 min-h-8">
-          <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">Runs</h2>
-          {anyActive && (
-            <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              auto-refreshing…
-            </span>
-          )}
-          {workspace.kind === "team" && (
-            <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
-          )}
-        </div>
-        <div className="mt-1 flex flex-wrap items-baseline gap-x-6 gap-y-2">
-          {workspace.kind === "team" && (
-            <p className="flex-[1_1_260px] text-[12px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
-            </p>
-          )}
+      <div className="mb-4 flex flex-wrap items-center gap-x-6 gap-y-2 min-h-8 text-[12px]">
+        {(workspace.kind === "team" || anyActive) && (
+          <p className="flex-auto m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            {workspace.kind === "team" && `Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
+            {anyActive && <span className={workspace.kind === "team" ? "ml-3" : undefined}>auto-refreshing…</span>}
+          </p>
+        )}
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 md:ml-auto">
           <WorkflowFailureEmails key={workflowId} workflowId={workflowId} />
+          {workspace.kind === "team" && <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} />}
         </div>
       </div>
 

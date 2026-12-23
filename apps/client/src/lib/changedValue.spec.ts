@@ -129,6 +129,14 @@ describe("showChange", () => {
     );
   });
 
+  it("says a whole step's type in words, and leaves a field of that name inside one alone", () => {
+    const step = { node_type: "orchestr:webhook", parameters: { node_type: "orchestr:webhook" } };
+    expect(readableJson(step, "step").replace(/\n */g, " ")).toBe(
+      '{ "node_type": "Webhook", "parameters": { "node_type": "orchestr:webhook" } }',
+    );
+    expect(step.node_type).toBe("orchestr:webhook");
+  });
+
   it.each([
     [null, "step"],
     ["credentials", "field"],

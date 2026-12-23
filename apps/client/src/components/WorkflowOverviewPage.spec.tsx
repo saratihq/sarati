@@ -5,19 +5,21 @@ import * as api from "@/api/client";
 import WorkflowOverviewPage from "@/components/WorkflowOverviewPage";
 import { useOrgs } from "@/store/useOrgs";
 
+let search = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
   usePathname: () => "/workflows/wf-1/overview",
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/components/WorkflowDetail", () => ({
   useWorkflowContext: () => ({ workflowId: "wf-1", workflowName: "Digest", setWorkflowName: vi.fn() }),
 }));
 vi.mock("@/components/ActivityFeed", () => ({
-  default: ({ onMerged }: { onMerged: (target: string) => void }) => (
+  default: ({ onMerged, onTested }: { onMerged: (target: string) => void; onTested: () => void }) => (
     <>
       <p>Activity</p>
       <button onClick={() => onMerged("main")}>Merge it</button>
+      <button onClick={onTested}>Test it</button>
     </>
   ),
 }));
@@ -33,6 +35,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   listBranches: vi.fn(),
   listTriggerActivations: vi.fn(),
   listReviews: vi.fn(),
+  getReview: vi.fn(),
   publishWorkflow: vi.fn(),
 }));
 
@@ -48,6 +51,8 @@ const workflow = (live: number | null, source = "composer") =>
   }) as unknown as Awaited<ReturnType<typeof api.getWorkflow>>;
 
 beforeEach(() => {
+  search = "";
+  vi.mocked(api.getReview).mockResolvedValue({ last_test: null } as api.ReviewDetail);
   useOrgs.setState({ orgs: [], activeOrgId: null });
   vi.mocked(api.getWorkflow).mockResolvedValue(workflow(1));
   vi.mocked(api.listBranches).mockResolvedValue({
@@ -80,6 +85,12 @@ describe("WorkflowOverviewPage: publishing by keyboard", () => {
   });
 });
 
+it("says on a branch's page that Publish is about main", async () => {
+  search = "branch=less-sugar";
+  render(<WorkflowOverviewPage />);
+  expect(await screen.findByRole("button", { name: "Publish main v2" })).toBeInTheDocument();
+});
+
 describe("WorkflowOverviewPage on the example", () => {
   const strip = () => screen.queryByRole("region", { name: "Example" });
   const reviewIs = (status: string) =>
@@ -97,6 +108,17 @@ describe("WorkflowOverviewPage on the example", () => {
     reviewIs("merged");
     await userEvent.click(screen.getByRole("button", { name: "Merge it" }));
     await waitFor(() => expect(strip()).toHaveTextContent("Production still runs version 1 until you publish."));
+  });
+
+  it("says to fix the change as soon as its test fails", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue(workflow(1, "example"));
+    reviewIs("open");
+    render(<WorkflowOverviewPage />);
+    await waitFor(() => expect(strip()).toHaveTextContent("Check the change, approve it, then merge."));
+
+    vi.mocked(api.getReview).mockResolvedValue({ last_test: { verdict: "red" }, last_test_current: true } as api.ReviewDetail);
+    await userEvent.click(screen.getByRole("button", { name: "Test it" }));
+    await waitFor(() => expect(strip()).toHaveTextContent("The test failed. Fix the change, then test it again."));
   });
 
   it("says nothing on any other workflow, a copy of the example included", async () => {

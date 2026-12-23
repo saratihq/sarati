@@ -1,4 +1,5 @@
 import { keysOfPath } from "@/lib/keysOfPath";
+import { stepTypeLabel } from "@/lib/stepType";
 
 /** What a value is the whole of: a step, one of its fields, or a part inside a field's value. */
 export type ValueKind = "step" | "field" | "part";
@@ -62,8 +63,13 @@ const EMPTY_FIELD = /(?<=\n(?: {2}| {4})"(?:[^"\\]|\\.)*": )null(?=,?\n)/g;
 /** A value as JSON laid out for a person, `not set` for a field that has none: for reading, never to be parsed. */
 export function readableJson(value: unknown, kind: ValueKind = "field"): string {
   if (!hasValue(value, kind)) return NOT_SET;
-  const laidOut = JSON.stringify(value, null, 2);
-  return kind === "step" ? laidOut.replace(EMPTY_FIELD, NOT_SET) : laidOut;
+  if (kind !== "step") return JSON.stringify(value, null, 2);
+  return JSON.stringify(withTypeInWords(value), null, 2).replace(EMPTY_FIELD, NOT_SET);
+}
+
+function withTypeInWords(step: unknown): unknown {
+  const type = (step as { node_type?: unknown }).node_type;
+  return typeof type === "string" ? { ...(step as object), node_type: stepTypeLabel(type) } : step;
 }
 
 const isStructure = (value: unknown): boolean => typeof value === "object" && value !== null;

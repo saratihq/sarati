@@ -120,7 +120,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
             className="text-[10px] shrink-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}
           >
-            {timeAgo(workflow.created_at)}
+            {`created ${timeAgo(workflow.created_at)}`}
           </span>
         )}
       </div>
@@ -174,7 +174,7 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
         </span>
         <span style={{ color: "var(--orchestr-ink-faint)" }}>·</span>
         <span>
-          {workflow.node_count} node{workflow.node_count !== 1 ? "s" : ""}
+          {workflow.node_count} step{workflow.node_count !== 1 ? "s" : ""}
         </span>
         {workflow.version_count != null && workflow.version_count > 0 && (
           <>

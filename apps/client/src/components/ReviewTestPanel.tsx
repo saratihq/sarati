@@ -7,6 +7,7 @@ import * as api from "@/api/client";
 import type { NamedVersion, ReviewTestReadiness, ReviewTestRun, ReviewTestSummary, ShownVersions } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import ChangedValue from "@/components/ChangedValue";
+import StepId from "@/components/StepId";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { readableJson } from "@/lib/changedValue";
@@ -60,18 +61,35 @@ function EntryCountCell({ count, added, sample }: { count: number; added: boolea
   );
 }
 
-// One node-id chip for whole outputs that appeared / disappeared head-vs-baseline.
-function NodeChip({ id, tone }: { id: string; tone: "added" | "removed" }) {
+// A step by its name, with its id where another has the name too; by its id alone once it is gone from both versions.
+function StepName({ id, steps }: { id: string; steps: ReviewTestSummary["steps"] }) {
+  const step = steps?.[id];
+  if (!step) return <span className="font-mono">{id}</span>;
+  return (
+    <>
+      <span>{step.name}</span>
+      {step.name_shared && (
+        <>
+          {" "}
+          <StepId id={id} />
+        </>
+      )}
+    </>
+  );
+}
+
+// One step's chip for whole outputs that appeared / disappeared head-vs-baseline.
+function StepChip({ id, steps, tone }: { id: string; steps: ReviewTestSummary["steps"]; tone: "added" | "removed" }) {
   const added = tone === "added";
   return (
     <span
-      className="inline-block py-0.5 px-1.5 rounded font-mono text-[10px]"
+      className="inline-block py-0.5 px-1.5 rounded text-[11px]"
       style={{
         background: added ? "var(--orchestr-success-tint)" : "var(--orchestr-danger-tint)",
         color: added ? "var(--orchestr-success)" : "var(--orchestr-danger)",
       }}
     >
-      {id}
+      <StepName id={id} steps={steps} />
     </span>
   );
 }
@@ -148,7 +166,7 @@ function TestReadiness({
           href={`/workflows/${workflowId}/edit?branch=${encodeURIComponent(sourceBranch)}`}
           className="inline-block mr-3 underline underline-offset-2 font-semibold"
         >
-          {`Open ${sourceBranch} to pick ${toPick === 1 ? "its account" : "their accounts"}`}
+          {`Open "${sourceBranch}" to pick ${toPick === 1 ? "its account" : "their accounts"}`}
         </Link>
       )}
       {toConnect && (
@@ -248,8 +266,8 @@ function TestResult({
         <div className="space-y-1.5">
           {changed.map((c) => (
             <div key={`${c.node_id}:${c.path}`} className="flex items-center gap-1.5 flex-wrap text-[11px]">
-              <span className="font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
-                {c.node_id}
+              <span style={{ color: "var(--orchestr-ink-muted)" }}>
+                <StepName id={c.node_id} steps={result.steps} />
               </span>
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>·</span>
               <span className="font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
@@ -274,7 +292,7 @@ function TestResult({
             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>Added output:</span>
               {added.map((id) => (
-                <NodeChip key={id} id={id} tone="added" />
+                <StepChip key={id} id={id} steps={result.steps} tone="added" />
               ))}
             </div>
           )}
@@ -282,7 +300,7 @@ function TestResult({
             <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
               <span style={{ color: "var(--orchestr-ink-subtle)" }}>Removed output:</span>
               {removed.map((id) => (
-                <NodeChip key={id} id={id} tone="removed" />
+                <StepChip key={id} id={id} steps={result.steps} tone="removed" />
               ))}
             </div>
           )}

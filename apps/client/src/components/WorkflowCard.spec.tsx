@@ -50,6 +50,12 @@ describe("WorkflowCard", () => {
     expect(screen.getAllByText("Active")).toHaveLength(2);
   });
 
+  it("counts steps, and says what its time is of", () => {
+    list({ node_count: 1, created_at: new Date(Date.now() - 3 * 86_400_000).toISOString() });
+    expect(screen.getByText("1 step")).toBeTruthy();
+    expect(screen.getByText("created 3d ago")).toBeTruthy();
+  });
+
   it("says Paused for one with nothing live in production, whatever its triggers elsewhere do", () => {
     list({ active: false, triggers: [activation({ environment: "staging", listening: false })] });
     expect(screen.getByText("Paused")).toBeTruthy();

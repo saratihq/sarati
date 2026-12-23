@@ -338,7 +338,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
             position={Position.Bottom}
             className="wf-port wf-port-tool"
             style={{ left: "32%" }}
-            title="tools — wire action nodes here to give the agent tools it can call"
+            title="tools — wire action steps here to give the agent tools it can call"
             isConnectable={connectable ?? false}
           />
         )}

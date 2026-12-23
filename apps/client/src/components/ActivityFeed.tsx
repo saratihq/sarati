@@ -26,7 +26,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { RetryRegion } from "@/components/ui/retry-region";
 import { GLOSSARY, Tooltip } from "@/components/ui/term";
 import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
-import { branchHasNothingNew, newestVersion } from "@/lib/branchChanges";
+import { newestVersion } from "@/lib/branchChanges";
 import { timeAgo } from "@/lib/format";
 import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
 import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/reviewCard";
@@ -641,7 +641,7 @@ function ReviewFeedCard({
                 >
                   {detail?.approval_stale_reason === "unversioned"
                     ? "Approved before approvals covered one exact version"
-                    : `Approved before the latest changes to ${review.source_branch}`}{" "}
+                    : `Approved before the latest changes to "${review.source_branch}"`}{" "}
                   — approve it again to merge into {review.target_branch}.
                 </div>
               )}
@@ -716,6 +716,8 @@ interface ActivityFeedProps {
   refreshKey: number;
   /** Called after any mutation in the feed so siblings (environments rail) refetch too. */
   onChanged: () => void;
+  /** Called once a branch test has its result. */
+  onTested?: () => void;
   /** Called after a successful merge so the parent lands the view on the target branch. */
   onMerged: (targetBranch: string) => void;
   /** Deep link (?review=) — scroll that review card into view once loaded. */
@@ -729,6 +731,7 @@ export default function ActivityFeed({
   branch,
   refreshKey,
   onChanged,
+  onTested,
   onMerged,
   initialReviewId,
   initialVersion,
@@ -737,8 +740,13 @@ export default function ActivityFeed({
   const isMain = branch === "main";
 
   const [versions, setVersions] = useState<WorkflowVersionSummary[] | null>(null);
+  // Main has everything on this branch, so a review or a merge of it would hold nothing.
+  const [nothingNew, setNothingNew] = useState(false);
   const [testEpoch, setTestEpoch] = useState(0);
-  const bumpTestEpoch = useCallback(() => setTestEpoch((e) => e + 1), []);
+  const bumpTestEpoch = () => {
+    setTestEpoch((e) => e + 1);
+    onTested?.();
+  };
   const [reviews, setReviews] = useState<ReviewSummary[] | null>(null);
   // Per-environment live pointers: env badges and the promote picker both read from here.
   const [envPointers, setEnvPointers] = useState<EnvPointer[]>([]);
@@ -774,6 +782,7 @@ export default function ActivityFeed({
   if (resetKey !== lastResetKey) {
     setLastResetKey(resetKey);
     setVersions(null);
+    setNothingNew(false);
     setReviews(null);
     setEnvPointers([]);
     setError(null);
@@ -795,6 +804,7 @@ export default function ActivityFeed({
       .then(([v, r, b]) => {
         if (cancelled) return;
         setVersions(v.versions);
+        setNothingNew(v.up_to_date === true);
         setEnvPointers(v.env_pointers ?? []);
         setReviews(r.reviews);
         const row = b?.branches.find((entry) => entry.name === branch);
@@ -861,7 +871,6 @@ export default function ActivityFeed({
     });
 
   const headVersionNumber = (versions ?? []).reduce((m, v) => Math.max(m, v.version_number), 0);
-  const nothingNew = !isMain && branchHasNothingNew(versions ?? []);
 
   // Gate: the Promote menu is the only pointer-mover, so gating this one button covers both
   // directions; a plain org member would otherwise hit a 403.
@@ -1319,7 +1328,7 @@ export default function ActivityFeed({
           )}
         </div>
         <p className="text-[12px] m-0 mt-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
-          {branch} starts from {source} v{v.version_number}.
+          {`"${branch}" starts from ${source} v${v.version_number}.`}
           {isOnlyHistory && " What you change here stays on this branch until you merge it."}
         </p>
         {isOnlyHistory && (
@@ -1654,7 +1663,9 @@ export default function ActivityFeed({
               </Tooltip>
               {nothingNew && (
                 <span className="text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  No changes on {branch} yet — save one to review or merge it.
+                  {(versions ?? []).some((v) => !v.is_fork_point)
+                    ? `main has everything on "${branch}" — save a change to review or merge it again.`
+                    : `No changes on "${branch}" yet — save one to review or merge it.`}
                 </span>
               )}
             </div>
@@ -1670,7 +1681,7 @@ export default function ActivityFeed({
         !error && (
           <div className="rounded-xl p-6 text-center" style={CARD_STYLE}>
             <div className="text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-              No activity on {branch} yet.
+              {`No activity on ${isMain ? branch : `"${branch}"`} yet.`}
             </div>
             <div className="text-[12px] mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
               Commit a version or open a review and it will show up here.

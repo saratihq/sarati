@@ -161,6 +161,27 @@ describe('a branch with nothing the target lacks (e2e, isolated DB, mock auth)',
     expect(branches.body.branches.map((b: { name: string }) => b.name)).toContain('idle');
   });
 
+  it("a branch's versions say whether main already has them all, and main's own never do", async () => {
+    const wf = await workflow();
+    const upToDate = async (name: string): Promise<unknown> =>
+      (await http().get(`/api/workflows/${wf}/versions?branch=${name}`).expect(200)).body.up_to_date;
+    await branch(wf, 'change');
+    expect(await upToDate('change')).toBe(true);
+
+    await commit(wf, 'change', 'change v1');
+    expect(await upToDate('change')).toBe(false);
+
+    const review = (await openReview(wf, 'change').expect(201)).body.id as string;
+    const at = `/api/workflows/${wf}/reviews/${review}`;
+    await http().post(`${at}/approve`).send({ decision: 'approved' }).expect(201);
+    await http().post(`${at}/merge`).send({}).expect(201);
+    expect(await upToDate('change')).toBe(true);
+    expect(await upToDate('main')).toBe(false);
+
+    await commit(wf, 'change', 'change v2');
+    expect(await upToDate('change')).toBe(false);
+  });
+
   it('a review whose changes reached main another way says it is up to date, and merging it mints nothing', async () => {
     const wf = await workflow();
     await branch(wf, 'twice');

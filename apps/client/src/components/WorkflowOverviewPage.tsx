@@ -54,6 +54,7 @@ export default function WorkflowOverviewPage() {
 
   // Bumped after any mutation so the feed and the environments rail refetch.
   const [refreshKey, setRefreshKey] = useState(0);
+  const [tests, setTests] = useState(0);
   const handleChanged = useCallback(() => setRefreshKey((k) => k + 1), []);
 
   // A completed merge lands the view on the target branch — the merged-away
@@ -134,6 +135,8 @@ export default function WorkflowOverviewPage() {
   }, [workflowId, refreshKey]);
 
   const hasUnpublished = hasUnpublishedVersion(release);
+  // What is published is always main's, whichever branch the page shows.
+  const publishLabel = `Publish ${branch === "main" ? "" : "main "}v${release?.latest}`;
 
   // Prod-publish gate: a plain member of a non-personal org can't
   // move the live pointer — the service 403s Publish, so disable it with a why.
@@ -154,7 +157,7 @@ export default function WorkflowOverviewPage() {
     <div ref={page}>
       {isExample && (
         <div className="sticky top-0 z-20 -mt-2 mb-4 py-2 empty:hidden" style={{ background: "var(--orchestr-surface)" }}>
-          <ExampleStrip workflowId={workflowId} refreshKey={refreshKey} className="px-4 border rounded-xl" />
+          <ExampleStrip workflowId={workflowId} refreshKey={refreshKey + tests} className="px-4 border rounded-xl" />
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-6">
@@ -178,13 +181,13 @@ export default function WorkflowOverviewPage() {
                 title={`v${release.latest} is ready — publish it to make it live`}
               >
                 <Rocket size={13} />
-                Publish v{release.latest}
+                {publishLabel}
               </Button>
             ) : (
               <Tooltip content={ENV_POINTER_GATE.publish}>
                 <Button variant="success" size="sm" disabled>
                   <Rocket size={13} />
-                  Publish v{release.latest}
+                  {publishLabel}
                 </Button>
               </Tooltip>
             ))}
@@ -226,6 +229,7 @@ export default function WorkflowOverviewPage() {
           refreshKey={refreshKey}
           onChanged={handleChanged}
           onMerged={handleMerged}
+          onTested={() => setTests((n) => n + 1)}
           initialReviewId={initialReviewId}
           initialVersion={initialVersion}
         />

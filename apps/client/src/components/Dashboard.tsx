@@ -367,7 +367,7 @@ export default function Dashboard() {
                     <>
                       Add steps from the catalog, wire them together, and test the
                       workflow as you go.
-                      {composer ? ` ${composerDisabledHint(composer)}.` : ""}
+                      {composer ? ` ${composerDisabledHint(composer, workspace)}.` : ""}
                     </>
                   )}
                 </p>
@@ -400,7 +400,7 @@ export default function Dashboard() {
                 icon={<Zap size={15} />}
               />
               <StatTile
-                label="Nodes orchestrated"
+                label="Steps"
                 value={approx(stats.nodes)}
                 icon={<Boxes size={15} />}
               />

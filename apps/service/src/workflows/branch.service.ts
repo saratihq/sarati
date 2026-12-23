@@ -563,6 +563,17 @@ export class BranchService {
     return rows.length > 0;
   }
 
+  /** Whether `target` already holds every change on `source`, so a merge would bring nothing. */
+  async hasAllOf(
+    em: EntityManager,
+    target: WorkflowBranchEntity,
+    source: WorkflowBranchEntity,
+  ): Promise<boolean> {
+    if (!source.headVersionId) return true;
+    if (!target.headVersionId) return false;
+    return this.historyContains(em, target.headVersionId, source.headVersionId);
+  }
+
   /** Whether `versionId` was once this branch's own head: on its first-parent line, not merely merged into it. */
   async wasHeadOf(em: EntityManager, headId: string, versionId: string): Promise<boolean> {
     const rows = await rawQuery<{ found: number }>(

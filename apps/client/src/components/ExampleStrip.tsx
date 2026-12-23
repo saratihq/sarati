@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getWorkflow, listReviews } from "@/api/client";
+import { getReview, getWorkflow, listReviews } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
@@ -10,6 +10,8 @@ const ENDED = new Set(["merged", "closed"]);
 /** What the example still has to show: a review to finish, or the version Production runs behind the merge. */
 interface Left {
   reviewId?: string;
+  /** The last test of just these versions failed. */
+  testFailed?: boolean;
   behind?: number;
 }
 
@@ -19,7 +21,10 @@ async function whatIsLeft(workflowId: string): Promise<Left> {
     getWorkflow(workflowId),
   ]);
   const waiting = reviews.find((r) => !ENDED.has(r.status));
-  if (waiting) return { reviewId: waiting.id };
+  if (waiting) {
+    const detail = await getReview(workflowId, waiting.id).catch(() => null);
+    return { reviewId: waiting.id, testFailed: detail?.last_test_current === true && detail.last_test?.verdict === "red" };
+  }
   const merged = reviews.some((r) => r.status === "merged");
   return merged && live != null && latest != null && latest > live ? { behind: live } : {};
 }
@@ -36,7 +41,7 @@ export default function ExampleStrip({
   onReview?: (reviewId: string) => void;
   className?: string;
 }) {
-  const [{ reviewId, behind }, setLeft] = useState<Left>({});
+  const [{ reviewId, testFailed, behind }, setLeft] = useState<Left>({});
   useEffect(() => {
     let current = true;
     whatIsLeft(workflowId)
@@ -52,7 +57,9 @@ export default function ExampleStrip({
   if (!reviewId && behind === undefined) return null;
   const next = onReview
     ? "This is an example. Run it, then review the change."
-    : "Check the change, approve it, then merge.";
+    : testFailed
+      ? "The test failed. Fix the change, then test it again."
+      : "Check the change, approve it, then merge.";
 
   return (
     <section

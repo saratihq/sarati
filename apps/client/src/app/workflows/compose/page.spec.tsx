@@ -11,6 +11,7 @@ import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
 import { windowOf } from "@/lib/windowWidth.testing";
 import { useComposer } from "@/store/useComposer";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 const replace = vi.fn();
@@ -46,6 +47,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
   listNodeTypes: vi.fn(),
+  listOrgs: vi.fn(),
 }));
 
 const step = (id: string, name: string) => ({
@@ -95,6 +97,8 @@ beforeEach(() => {
   useComposer.getState().reset();
   useWorkflow.getState().reset();
   vi.mocked(agent.composerStream).mockImplementation(async function* () {});
+  useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
+  vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [] });
   vi.mocked(api.listNodeTypes).mockResolvedValue({
     node_types: [
       {
@@ -106,6 +110,29 @@ beforeEach(() => {
         parameters: { to: { type: "STRING", required: true }, subject: { type: "STRING", required: true } },
       },
     ],
+  });
+});
+
+describe("the compose page's line under the name", () => {
+  const line = () => screen.getByText(/^New workflow · /).textContent!.replace("New workflow · ", "");
+
+  it("says the first save goes live in a workspace of your own", () => {
+    render(<ComposeNewWorkflowPage />);
+    expect(line()).toBe("the first Save puts it live, later ones wait until you publish");
+  });
+
+  it.each<[api.OrgRole, string]>([
+    ["admin", "the first Save puts it live, later ones wait until you publish"],
+    ["member", "Save keeps it off until an owner or admin turns it on"],
+  ])("in an organization says what it does for a %s, and neither before the role is known", async (role, words) => {
+    useOrgs.setState({ activeOrgId: "org-a" });
+    const answer = Promise.withResolvers<{ orgs: api.OrgSummary[] }>();
+    vi.mocked(api.listOrgs).mockReturnValue(answer.promise);
+    render(<ComposeNewWorkflowPage />);
+    expect(line()).toBe("Save creates its first version");
+
+    await act(async () => answer.resolve({ orgs: [{ id: "org-a", name: "Acme", is_personal: false, role }] }));
+    expect(line()).toBe(words);
   });
 });
 

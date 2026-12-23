@@ -25,7 +25,7 @@ describe("EnvironmentsRail", () => {
 
     expect(await screen.findByText("Not live yet")).toBeInTheDocument();
     expect(screen.queryByText("Live on Sarati")).not.toBeInTheDocument();
-    expect(screen.getByText("latest: v1")).toBeInTheDocument();
+    expect(screen.getByText("latest on main: v1")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: /Publish/ }));
     expect(onRequestPublish).toHaveBeenCalledTimes(1);

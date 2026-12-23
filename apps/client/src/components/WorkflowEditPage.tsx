@@ -159,7 +159,8 @@ export default function WorkflowEditPage() {
 
   // The server refuses a commit to a protected branch; say so before the edit, not after it.
   const branchProtected = useWorkflow((s) => s.editBranchProtected);
-  const saveBlocked = branchProtected ? `${branch} is protected — changes come in through a review` : null;
+  const branchInText = onMain ? branch : `"${branch}"`;
+  const saveBlocked = branchProtected ? `${branchInText} is protected — changes come in through a review` : null;
   useEffect(() => {
     if (!id) return;
     let cancelled = false;
@@ -277,14 +278,14 @@ export default function WorkflowEditPage() {
           </div>
           <p className="text-[11px] m-0 leading-tight truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {branchProtected
-              ? `${branch} is protected · start a branch and open a review to change it`
+              ? `${branchInText} is protected · start a branch and open a review to change it`
               : effectiveFromVersion
               ? `Continuing from v${effectiveFromVersion} · Save creates a new version, v${effectiveFromVersion} stays as it was`
               : !onMain
-              ? `Editing branch ${branch} · saves commit to this branch, the live workflow is untouched`
+              ? `Editing branch ${branchInText} · saves commit to this branch, the live workflow is untouched`
               : liveVersion === null
               ? "Editing a draft · saves commit a new version, and it runs on its own once published"
-              : "Editing the live workflow · saves commit a new version on Sarati"}
+              : `Editing main · v${liveVersion} stays live until you publish what you save`}
           </p>
         </div>
         <div className="ml-auto min-w-0 flex flex-wrap items-center justify-end gap-x-2.5 gap-y-2">
@@ -396,7 +397,7 @@ export default function WorkflowEditPage() {
       {state === "ready" && resumeDraft && (
         <ResumeDraftModal
           title="Resume your draft?"
-          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the live version.`}
+          message={`You have unsaved edits from ${timeAgo(resumeDraft.savedAt)}. Continue where you left off, or start fresh from the saved version.`}
           onContinue={handleResume}
           onStartFresh={handleStartFresh}
         />
