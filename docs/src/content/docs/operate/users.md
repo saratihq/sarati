@@ -56,7 +56,8 @@ with that address; someone who continues with single sign-on, or opens the link 
 joins only if their account holds that address confirmed — for an account single sign-on made, one
 the provider confirmed (the `email_verified` claim) — or, on a Sarati that sends no email, if it is
 the account that signed up through an invite to that address while no other account holds it
-confirmed. Anyone else is refused, and the invite stays pending:
+confirmed. Anyone else is refused, and the invite stays pending; the page offers
+**Sign out**, which comes back to the invite:
 
 ```json
 {"code":"invite_email_mismatch",

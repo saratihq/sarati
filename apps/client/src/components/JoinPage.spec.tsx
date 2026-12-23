@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import JoinPage from "@/app/join/[token]/page";
 import { termsLine, visibleText } from "@/components/SignInTerms.testing";
+import { draftKeyOf, saveDraft, unsavedWorkflows } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import * as flow from "@/lib/providerFlow";
 import { useTitle } from "@/lib/useDocumentTitle";
@@ -20,6 +21,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   previewOrgInvite: vi.fn(),
   memberThroughInvite: vi.fn(),
   acceptOrgInvite: vi.fn(),
+  signOut: vi.fn(),
 }));
 vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
@@ -101,6 +103,30 @@ describe("JoinPage: an invitee with no session", () => {
 
     expect(await screen.findByLabelText("Password")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue with single sign-on" })).not.toBeInTheDocument();
+  });
+});
+
+describe("JoinPage: back at the invite after signing out", () => {
+  afterEach(() => window.history.replaceState(null, "", "/"));
+  const note = () => screen.queryByText(/may still be signed in/);
+
+  it("says the provider may still be signed in, as sign-in does, only once somebody has signed out of one here", async () => {
+    offer(true, ["google"]);
+    const { unmount } = render(<JoinPage />);
+    await screen.findByText(/Already have an account/);
+    expect(note()).toBeNull();
+    unmount();
+
+    window.history.replaceState(null, "", "/join/inv-1?signed_out=1");
+    const again = render(<JoinPage />);
+    expect(await screen.findByText("Signed out of Sarati — Google may still be signed in.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
+    again.unmount();
+
+    offer(true, []);
+    render(<JoinPage />);
+    await screen.findByText(/Already have an account/);
+    expect(note()).toBeNull();
   });
 });
 
@@ -241,6 +267,65 @@ describe("JoinPage: a signed-in account", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
     expect(await screen.findByText(/sent to a different email address than a@example.com/)).toBeInTheDocument();
     expect(screen.queryByText(/Ask whoever invited you for a fresh link/)).not.toBeInTheDocument();
+  });
+
+  describe("signed in as somebody the invite isn't for", () => {
+    const refusedJoin = async (code = "invite_email_mismatch") => {
+      vi.mocked(api.acceptOrgInvite).mockRejectedValue(new api.ApiError("This invite isn't for you.", 403, code));
+      const user = userEvent.setup();
+      render(<JoinPage />);
+      await user.click(await screen.findByRole("button", { name: "Join Acme" }));
+      return { user, leave: await screen.findByRole("button", { name: "Sign out" }) };
+    };
+
+    beforeEach(() => {
+      vi.mocked(api.signOut).mockReset().mockResolvedValue();
+      writeLocalSession(`h.${btoa(JSON.stringify({ sub: "u1" }))}.s`, new Date(Date.now() + 3_600_000).toISOString());
+    });
+    afterEach(() => localStorage.clear());
+
+    it.each(["invite_email_mismatch", "invite_email_unverified"])("signs them out and comes back to the invite (%s)", async (code) => {
+      const { user, leave } = await refusedJoin(code);
+      expect(screen.getByRole("button", { name: "Go to dashboard" })).toBeInTheDocument();
+      await user.click(leave);
+      expect(vi.mocked(api.signOut).mock.calls).toEqual([["/join/inv-1"]]);
+    });
+
+    it("asks about their unsaved edits first, and stays signed in on a no", async () => {
+      saveDraft("u1", draftKeyOf("u1", "wf_1", "tab"), { ir: { nodes: [] }, name: "Invoice sync", savedAt: "2026-12-22T09:00:00.000Z" });
+      const { user, leave } = await refusedJoin();
+      await user.click(leave);
+      expect(screen.getByRole("dialog", { name: "Sign out?" })).toHaveTextContent("“Invoice sync” will be deleted");
+      await user.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(api.signOut).not.toHaveBeenCalled();
+      expect(unsavedWorkflows("u1")).toEqual(["Invoice sync"]);
+      expect(leave).toHaveFocus();
+
+      await user.click(leave);
+      await user.click(screen.getByRole("button", { name: "Sign out and delete" }));
+      expect(vi.mocked(api.signOut).mock.calls).toEqual([["/join/inv-1"]]);
+      expect(unsavedWorkflows("u1")).toEqual([]);
+    });
+
+    it("is busy, the way to the dashboard closed, until the service has ended the session", async () => {
+      vi.mocked(api.signOut).mockReturnValue(new Promise(() => undefined));
+      const { user, leave } = await refusedJoin();
+      await user.click(leave);
+      expect(leave).toHaveTextContent("Signing out…");
+      expect(leave).toHaveFocus();
+      await user.click(leave);
+      await user.click(screen.getByRole("button", { name: "Go to dashboard" }));
+      expect(api.signOut).toHaveBeenCalledTimes(1);
+      expect(push).not.toHaveBeenCalled();
+    });
+
+    it("offers no signing out for an invite that is spent, since nobody else can use it either", async () => {
+      vi.mocked(api.acceptOrgInvite).mockRejectedValue(new api.ApiError("Invite not found or expired", 404));
+      render(<JoinPage />);
+      await userEvent.click(await screen.findByRole("button", { name: "Join Acme" }));
+      await screen.findByText("Invite not found or expired");
+      expect(screen.queryByRole("button", { name: /Sign out/ })).not.toBeInTheDocument();
+    });
   });
 
   it("asks for a fresh link when the invite is spent", async () => {

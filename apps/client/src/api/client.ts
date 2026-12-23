@@ -117,11 +117,11 @@ async function endThisSession(token: string): Promise<void> {
   throw new ApiError(SIGN_OUT_UNCONFIRMED, res.status, errorCodeOf(body), body);
 }
 
-/** End this browser's session and go to sign-in; rejects, keeping it, when the service did not confirm it ended. */
-export async function signOut(): Promise<void> {
+/** End this browser's session and go to `landOn`, a page of ours that signs people in, with `signed_out` when their provider may not have; rejects, keeping it, when the service did not confirm it ended. */
+export async function signOut(landOn = "/login"): Promise<void> {
   if (typeof window === "undefined") return;
   if (!readLocalSession()) {
-    window.location.assign("/login");
+    window.location.assign(landOn);
     return;
   }
   const viaSso = localSessionMethod() === "oidc";
@@ -138,7 +138,7 @@ export async function signOut(): Promise<void> {
   if (itsPersonLeft()) return;
   forgetThisAccount();
   tellOtherTabs();
-  window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
+  window.location.assign(viaSso ? `${landOn}?signed_out=1` : landOn);
 }
 
 // Human-readable message out of any backend/proxy error shape: `detail` string or array, `message`, `error`.

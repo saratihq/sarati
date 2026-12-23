@@ -8,13 +8,14 @@ import * as api from "@/api/client";
 import type { OrgRole } from "@/api/client";
 import { AuthScreen } from "@/components/AuthScreen";
 import { ServiceUnreachable } from "@/components/ServiceUnreachable";
+import { useSignOut } from "@/components/SignOutQuestion";
 import { Button } from "@/components/ui/button";
 import { authErrorOf } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
 import { openWorkspace } from "@/lib/ownPage";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
-import { providerList } from "@/lib/signInProviders";
+import { placeList, providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 import { SaratiLoader } from "@/components/SaratiLogo";
 
@@ -41,6 +42,8 @@ export default function JoinPage() {
   const params = useParams();
   const token = typeof params.token === "string" ? params.token : "";
   const router = useRouter();
+  const here = `/join/${encodeURIComponent(token)}`;
+  const { signOutHere, signingOut, question } = useSignOut(undefined, here);
 
   const { status, error: statusError, retry } = useLocalAuthStatus();
   const [signedIn] = useState(() => Boolean(readLocalSession()));
@@ -142,7 +145,7 @@ export default function JoinPage() {
   if (unreachable) return <ServiceUnreachable error={unreachable} onRetry={tryAgain} />;
 
   if (!error && formReady && status) {
-    const here = `/join/${encodeURIComponent(token)}`;
+    const providerMayBeSignedIn = providers.length > 0 && new URLSearchParams(window.location.search).has("signed_out");
     return (
       <AuthScreen
         password={password}
@@ -184,6 +187,9 @@ export default function JoinPage() {
             >
               Sign in
             </Link>
+            {providerMayBeSignedIn && (
+              <span className="block mt-2">Signed out of Sarati — {placeList(providers)} may still be signed in.</span>
+            )}
           </p>
         }
       />
@@ -247,7 +253,16 @@ export default function JoinPage() {
               Ask whoever invited you for a fresh link — invites expire and can only be used once.
             </p>
           )}
-          {deadLinkWithoutInvite ? (
+          {notYours ? (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="ghost" onClick={() => router.push("/")} disabled={signingOut} focusableWhenDisabled>
+                Go to dashboard
+              </Button>
+              <Button variant="ai" onClick={() => void signOutHere()} pending={signingOut}>
+                {signingOut ? "Signing out…" : "Sign out"}
+              </Button>
+            </div>
+          ) : deadLinkWithoutInvite ? (
             <Button variant="ai" onClick={() => router.push(deadLinkWithoutInvite)}>
               Continue without the invite
             </Button>
@@ -256,6 +271,7 @@ export default function JoinPage() {
               Go to dashboard
             </Button>
           )}
+          {question}
         </div>
       ) : member ? (
         <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>

@@ -413,6 +413,17 @@ describe("signOut", () => {
     expect(navigatedTo).toEqual(["/login?signed_out=1"]);
   });
 
+  it.each([
+    ["password", "/join/inv-1"],
+    ["oidc", "/join/inv-1?signed_out=1"],
+  ])("lands on the page it is told to, a %s session's with the word about its provider or without", async (method, landed) => {
+    mockFetch(new Response(null, { status: 204 }));
+    document.cookie = `${LOCAL_SESSION_COOKIE}=${sessionToken({ sub: "u1", method, exp: inTenMinutes() })}; Path=/`;
+    await signOut("/join/inv-1");
+    await signOut("/join/inv-1");
+    expect(navigatedTo).toEqual([landed, "/join/inv-1"]);
+  });
+
   it("ends the session at the service first, with its cookie, then sends a password user to /login", async () => {
     const fetchMock = mockFetch(new Response(null, { status: 204 }));
     const token = sessionToken({ sub: "u1", method: "password", exp: inTenMinutes() });
