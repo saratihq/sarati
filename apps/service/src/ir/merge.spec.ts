@@ -97,6 +97,35 @@ describe('threeWayMerge — resolution-aware field conflicts', () => {
     expect(() => threeWayMerge(ancestor, source, target, resolutions)).toThrow(DomainError);
   });
 
+  it('refuses a custom choice without a value, instead of removing the field; null is a value', () => {
+    const custom = { node_id: 'a', field_path: 'parameters.texts', choice: 'custom' } as const;
+    const refused =
+      "The custom choice for 'Step A' (parameters.texts) has no value, so nothing was merged. Send one in 'value'; null counts.";
+    expect(() => threeWayMerge(ancestor, source, target, [custom])).toThrow(new DomainError(refused));
+
+    const { merged } = threeWayMerge(ancestor, source, target, [{ ...custom, value: null }]);
+    expect(merged!.nodes.find((n) => n.id === 'a')!.parameters.texts).toBeNull();
+  });
+
+  it.each(['name', 'node_type'] as const)(
+    "refuses a custom %s that isn't a text with something in it",
+    (key) => {
+      const having = (value: string): WorkflowIR => {
+        const side = ir('base', 'b');
+        side.nodes[1]![key] = value;
+        return side;
+      };
+      const merge = (value: unknown): WorkflowIR =>
+        threeWayMerge(having('one'), having('two'), having('three'), [
+          { node_id: 'a', field_path: key, choice: 'custom', value },
+        ]).merged!;
+      for (const value of [null, '', '  ', 5, { a: 1 }]) {
+        expect(() => merge(value)).toThrow("has to be a text that isn't empty, so nothing was merged.");
+      }
+      expect(merge('four').nodes.find((n) => n.id === 'a')![key]).toBe('four');
+    },
+  );
+
   it('keeps non-conflicting changes from both sides while resolving the conflict', () => {
     // source also edits b; target leaves b — non-overlapping, should survive.
     const src = ir('src', 'src-edited-b');

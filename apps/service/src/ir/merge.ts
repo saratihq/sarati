@@ -213,6 +213,7 @@ export function threeWayMerge(
       continue;
     }
     assertLegalChoice(c, r);
+    assertCustomValue(c, r);
     applied.push({ conflict: c, resolution: r });
   }
   if (unresolved.length > 0) {
@@ -380,6 +381,25 @@ function assertLegalChoice(conflict: ConflictEntry, resolution: MergeResolution)
   }
 }
 
+/** A step's name and type are never empty, whoever writes them. */
+const NAMING = new Set(['name', 'node_type']);
+const isText = (value: unknown): boolean => typeof value === 'string' && value.trim() !== '';
+
+function assertCustomValue(conflict: ConflictEntry, { choice, value }: MergeResolution): void {
+  if (choice !== 'custom' || conflict.keys === null) return;
+  const at = `'${conflict.node_name || conflict.node_id}' (${conflict.field_path})`;
+  if (value === undefined) {
+    throw new DomainError(
+      `The custom choice for ${at} has no value, so nothing was merged. Send one in 'value'; null counts.`,
+    );
+  }
+  if (NAMING.has(conflict.keys[0]!) && !isText(value)) {
+    throw new DomainError(
+      `The custom choice for ${at} has to be a text that isn't empty, so nothing was merged.`,
+    );
+  }
+}
+
 function applyFieldResolution(base: WorkflowIR, conflict: ConflictEntry, resolution: MergeResolution): void {
   const value =
     resolution.choice === 'source'
@@ -471,13 +491,7 @@ function chosenSide(
 }
 
 function isWholeNode(value: unknown): value is Record<string, unknown> {
-  return (
-    isRecord(value) &&
-    typeof value.name === 'string' &&
-    value.name.trim() !== '' &&
-    typeof value.node_type === 'string' &&
-    value.node_type.trim() !== ''
-  );
+  return isRecord(value) && [...NAMING].every((key) => isText(value[key]));
 }
 
 function edgesAtNode(side: WorkflowIR): Map<string, IREdge[]> {

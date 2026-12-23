@@ -238,6 +238,15 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
       expect(dataOf(await review.head('main'))).toStrictEqual(main);
     });
 
+    it('a custom answer without a value is refused and removes nothing; with one it lands', async () => {
+      const review = await underReview(withData({ x: 1 }), withData({ x: 2 }), withData({ x: 3 }));
+      const custom = { node_id: 'send', field_path: 'parameters.data.x', choice: 'custom' };
+      expect((await review.attempt(door, [custom]).expect(400)).body.detail).toContain('has no value');
+      expect(dataOf(await review.head('main'))).toStrictEqual({ x: 3 });
+      expect((await review.merge(door, [{ ...custom, value: null }])).status).toBe('merged');
+      expect(dataOf(await review.head('main'))).toStrictEqual({ x: null });
+    });
+
     it('a conflict on a key with a dot is named exactly, and only that name answers it', async () => {
       const review = await underReview(
         withData({ user: { name: 'x' }, 'user.name': 'ana' }),
