@@ -863,6 +863,11 @@ function ReferenceTextInput({
     inputRef.current.setSelectionRange(caret, caret);
   }, [value]);
 
+  const backToField = useCallback(() => {
+    setMenu(null);
+    inputRef.current?.focus();
+  }, []);
+
   // Escape is claimed in capture so the panel behind stays open; a scroll/resize invalidates the fixed anchor.
   useEffect(() => {
     if (!menu) return;
@@ -870,7 +875,7 @@ function ReferenceTextInput({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      setMenu(null);
+      backToField();
     };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("scroll", close, true);
@@ -880,7 +885,7 @@ function ReferenceTextInput({
       window.removeEventListener("scroll", close, true);
       window.removeEventListener("resize", close);
     };
-  }, [menu]);
+  }, [menu, backToField]);
 
   // `caretInside` parks the caret before the closing `}}`, so `.field` appends cleanly.
   const insertToken = (token: string, caretInside: boolean) => {
@@ -951,7 +956,7 @@ function ReferenceTextInput({
       {menu &&
         createPortal(
           <>
-            <div className="fixed inset-0 z-40" onClick={() => setMenu(null)} />
+            <div className="fixed inset-0 z-40" onClick={backToField} />
             <div
               role="menu"
               aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}

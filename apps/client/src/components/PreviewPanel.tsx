@@ -26,7 +26,7 @@ function HistoryButtons({
   canRedo: boolean;
 }) {
   return (
-    <div className="flex items-center">
+    <div className="flex items-center" data-canvas-history>
       <Button
         variant="ghost"
         size="icon-sm"
