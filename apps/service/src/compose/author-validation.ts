@@ -338,7 +338,7 @@ export function runVerdict(
   if (problem) return { problem, warnings: [] };
   const tooLarge = contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
-  const warnings = nameClashWarnings(ir, plan);
+  const warnings = nameClashWarnings(ir, plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
   return { problem: stuck || null, warnings };
 }
@@ -427,20 +427,34 @@ type WaitNode = DagDelayNode | DagWaitForEventNode;
 
 const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
 
+/** A warning, and what of its step it is about, where a step can have several of the kind or one after another. */
+type Told = [ValidationError, about: unknown];
+
+function wireWarning(
+  edge: Record<string, unknown>,
+  source: DocNode,
+  code: string,
+  message: (name: string) => string,
+): Told[] {
+  const wire = [edgePortType(edge), edge.source_port, edge.target_node_id, edge.target_port];
+  return warnAt([source], code, message).map((warning) => [warning, wire]);
+}
+
 /** Each wire of an error output that leads to a step of the normal path or of another loop, which no run follows. */
-function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const ignored = ignoredErrorWires(ir as unknown as WorkflowIR, plan);
   const nameOf = (id: string): string => nodes.find((node) => node.id === id)?.name ?? id;
   return nodes.flatMap((node) =>
     ignored
       .filter(({ from }) => from === node.id)
-      .flatMap(({ from, to, failing }) =>
-        warnAt([node], 'error_wire_not_followed', (name) =>
+      .flatMap(({ from, to, failing }) => {
+        const wire = { port_type: from === failing ? 'error' : MAIN_PORT_TYPE, target_node_id: to };
+        return wireWarning(wire, node, 'error_wire_not_followed', (name) =>
           from === failing
             ? `"${nameOf(to)}" doesn't run when "${name}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${name}" a step of its own.`
             : `"${nameOf(to)}" doesn't run after "${name}" when "${nameOf(failing)}" has failed: the wire isn't followed, because steps outside the error output of "${nameOf(failing)}" lead to "${nameOf(to)}" too. Put a copy of "${nameOf(to)}" after "${name}" instead.`,
-        ),
-      ),
+        );
+      }),
   );
 }
 
@@ -462,7 +476,7 @@ export function outputsText(node: Parameters<typeof outputsOf>[0] & Pick<DocNode
 }
 
 /** Each wire from an output its If or Switch doesn't have; a run follows any other step's wires whatever their number. */
-function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const routers = nodes.filter(({ node_type: type }) => type === 'orchestr:if' || type === 'orchestr:switch');
   const outputs = new Map(routers.map((node) => [node.id, outputsOf(node)?.length]));
@@ -475,8 +489,9 @@ function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Valid
     if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port < count) return [];
     const from = typeof port === 'number' ? `output ${port} of ` : '';
     const unnamed = from ? '' : "it doesn't say which output it leaves by, and ";
-    return warnAt(
-      [source],
+    return wireWarning(
+      edge,
+      source,
       'wire_not_followed',
       () =>
         `The wire from ${from}"${stepName(source)}" to "${stepName(target)}" isn't followed: ${unnamed}${outputsText(source)}.`,
@@ -485,14 +500,15 @@ function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Valid
 }
 
 /** Each tool wire from a step that is no agent; a run goes on as if it weren't there. */
-function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   return edgesOf(ir).flatMap((edge) => {
     const source = byId.get(String(edge.source_node_id));
     const target = byId.get(String(edge.target_node_id));
     if (!source || !target || edgePortType(edge) !== AGENT_TOOL_PORT_TYPE || hasTools(source)) return [];
-    return warnAt(
-      [source],
+    return wireWarning(
+      edge,
+      source,
       'wire_not_followed',
       () =>
         `The tool wire from "${stepName(source)}" to "${stepName(target)}" isn't followed: only an AI Agent has tools, so a run goes on as if it weren't there.`,
@@ -558,17 +574,20 @@ function compiled(
 }
 
 /** A warning for each step whose id is a name the run fills in too. */
-function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): ValidationError[] {
+function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): Told[] {
   const clashes = nameClashes(plan);
   if (clashes.length === 0) return [];
   const byId = new Map(nodesOf(ir).map((node) => [node.id, node]));
-  return clashes.map((clash) => ({
-    code: 'reserved_node_id',
-    message: clashMessage(clash, (id) => byId.get(id)?.name || id),
-    node_id: clash.id,
-    node_name: byId.get(clash.id)?.name,
-    node_type: byId.get(clash.id)?.node_type,
-  }));
+  return clashes.map((clash) => [
+    {
+      code: 'reserved_node_id',
+      message: clashMessage(clash, (id) => byId.get(id)?.name || id),
+      node_id: clash.id,
+      node_name: byId.get(clash.id)?.name,
+      node_type: byId.get(clash.id)?.node_type,
+    },
+    [clash.by, clash.effect],
+  ]);
 }
 
 /** Every node whose type needs a credential — the ONE answer to "is this step's auth wired up?". */
@@ -683,11 +702,13 @@ export function validateAuthoredIr(
   return gate(ir, facts, workflowId).report;
 }
 
-function gate(
-  ir: Record<string, unknown>,
-  facts: AuthoringFacts,
-  workflowId: string | undefined,
-): { report: ValidationReport; plan: DagPlan | null } {
+interface Judged {
+  report: ValidationReport;
+  plan: DagPlan | null;
+  told: ReadonlyMap<ValidationError, unknown>;
+}
+
+function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const nodes = nodesOf(ir);
@@ -696,12 +717,21 @@ function gate(
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   const { plan, problem } = compiled(ir, workflowId);
+  const told = new Map<ValidationError, unknown>(
+    plan
+      ? [
+          ...wiresNotFollowed(ir, plan, nodes),
+          ...nameClashWarnings(ir, plan),
+          ...wiresFromNoOutput(ir, nodes),
+          ...toolWiresWithoutAgent(ir, nodes),
+        ]
+      : [],
+  );
   if (problem) errors.push(problem);
   else {
     warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
-    warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
-    warnings.push(...wiresFromNoOutput(ir, nodes), ...toolWiresWithoutAgent(ir, nodes));
+    warnings.push(...told.keys());
   }
 
   const report = {
@@ -711,7 +741,48 @@ function gate(
     ref_warnings: refWarningsOf(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
-  return { report, plan };
+  return { report, plan, told };
+}
+
+/** What an edit makes a save warn of. */
+export interface EditWarnings extends Pick<ValidationReport, 'warnings' | 'ref_warnings'> {
+  /** Whether `warnings` may hold some the document had before the edit: it didn't compile, so they couldn't be told apart. */
+  may_be_older: boolean;
+}
+
+/** The warnings a save of `after` gives and one of `before` didn't, whatever its steps were called then. */
+export function warningsOfEdit(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  facts: AuthoringFacts,
+): EditWarnings {
+  const [was, is] = [gate(before, facts), gate(after, facts)];
+  const names = new Map(nodesOf(after).map(({ id, name }) => [id, name]));
+  const renamed = nodesOf(before).map((node) => ({ ...node, name: names.get(node.id) ?? node.name }));
+  const warnings = beyond(is.report.warnings.map(subjectIn(is)), was.report.warnings.map(subjectIn(was)));
+  const refs = refWarningsOf({ ...before, nodes: renamed }, facts);
+  return {
+    warnings: warnings.map((at) => is.report.warnings[at]!),
+    ref_warnings: beyond(is.report.ref_warnings, refs).map((at) => is.report.ref_warnings[at]!),
+    may_be_older: warnings.length > 0 && is.plan !== null && was.plan === null,
+  };
+}
+
+/** What a warning is about, however it is worded: its kind, its step and what of it. */
+function subjectIn({ told }: Judged): (warning: ValidationError) => string {
+  return (warning) => JSON.stringify([warning.code, warning.node_id, told.get(warning)]);
+}
+
+/** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */
+function beyond(now: string[], before: string[]): number[] {
+  const left = new Map<string, number>();
+  for (const one of before) left.set(one, (left.get(one) ?? 0) + 1);
+  return now.flatMap((one, at) => {
+    const known = left.get(one) ?? 0;
+    if (known === 0) return [at];
+    left.set(one, known - 1);
+    return [];
+  });
 }
 
 /** The commit path's face: the first error becomes a 422 carrying its machine code. */

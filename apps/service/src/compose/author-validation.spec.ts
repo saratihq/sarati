@@ -16,6 +16,7 @@ import {
   validateAuthoredIr,
   runVerdict,
   validateForSave,
+  warningsOfEdit,
   type AuthoringFacts,
 } from './author-validation';
 
@@ -1202,5 +1203,173 @@ describe('a wire from an output its step does not have', () => {
     expect(warned({ ...agent, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
     const gone = { ...wired('orchestr:if', 0), edges: [{ ...edge, target_node_id: 'gone' }] };
     expect(warned(gone)).toEqual([]);
+  });
+});
+
+describe('the warnings an edit brings', () => {
+  const equals = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
+  const start = (type: string) => node({ id: 'start', name: 'Start', node_type: type, parameters: {} });
+  const long = node({
+    id: 'wait',
+    name: 'Wait for finance',
+    node_type: 'orchestr:wait_for_duration',
+    parameters: { amount: 2, unit: 'hours' },
+  });
+  const say = (id: string, text = 'hi') =>
+    node({ id, name: id, parameters: { texts: [text], separator: '' } });
+  const route = (...cases: string[]) =>
+    node({
+      id: 'route',
+      name: 'Route',
+      node_type: 'orchestr:switch',
+      parameters: { cases: cases.map(equals) },
+    });
+  const wire = (source: string, target: string, port = 0, lane = 'main') => ({
+    id: `${source}-${target}`,
+    source_node_id: source,
+    source_port: port,
+    target_node_id: target,
+    target_port: 0,
+    port_type: lane,
+  });
+  const chat = doc({ nodes: [start('orchestr:chat'), long], edges: [wire('start', 'wait')] });
+  const brought = (before: Record<string, unknown>, after: Record<string, unknown>, facts = FACTS) => {
+    const { warnings, ref_warnings, may_be_older } = warningsOfEdit(before, after, facts);
+    return { warnings: warnings.map((w) => w.message), ref_warnings, may_be_older };
+  };
+  const NOTHING = { warnings: [], ref_warnings: [], may_be_older: false };
+
+  it('are none for what the document warned of before, also when the step has another name by now', () => {
+    const more = {
+      ...chat,
+      nodes: [start('orchestr:chat'), { ...long, name: 'Finance decides' }, say('reply')],
+      edges: [wire('start', 'wait'), wire('wait', 'reply')],
+    };
+    expect(validateAuthoredIr(more, FACTS).warnings).toHaveLength(1);
+    expect(brought(chat, more)).toEqual(NOTHING);
+    expect(brought(chat, chat)).toEqual(NOTHING);
+  });
+
+  it('name a step that was there before when the edit is what makes a save warn of it', () => {
+    const manual = { ...chat, nodes: [start('orchestr:trigger'), long] };
+    expect(brought(manual, chat)).toEqual({
+      ...NOTHING,
+      warnings: [expect.stringContaining('When this chat reaches "Wait for finance", visitors get no reply')],
+    });
+  });
+
+  it('are about each wire by itself: one that led nowhere before is not named, however it is worded now', () => {
+    const steps = ['a', 'b', 'c', 'old'].map((id) => say(id));
+    const edges = [wire('route', 'a'), wire('route', 'b', 1), wire('route', 'c', 2), wire('route', 'old', 5)];
+    const three = doc({ nodes: [route('x', 'y', 'z'), ...steps], edges });
+    const one = { ...three, nodes: [route('x'), ...steps] };
+    expect(validateAuthoredIr(three, FACTS).warnings.map((w) => w.message)).toEqual([
+      'The wire from output 5 of "Route" to "old" isn\'t followed: "Route" has outputs 0 to 3.',
+    ]);
+    expect(brought(three, one).warnings).toEqual([
+      'The wire from output 2 of "Route" to "c" isn\'t followed: "Route" has outputs 0 to 1.',
+    ]);
+  });
+
+  it.each([
+    ['another output', wire('route', 'old', 6), 'The wire from output 6 of "Route" to "old"'],
+    ['another step at its end', wire('route', 'a', 5), 'The wire from output 5 of "Route" to "a"'],
+    ['another step at its start', wire('other', 'old', 5), 'The wire from output 5 of "Other" to "old"'],
+    ['a tool wire', wire('route', 'old', 5, 'tool'), 'The tool wire from "Route" to "old"'],
+  ])('name a wire that leads nowhere in place of one that did: %s', (_, instead, said) => {
+    const nodes = [route('x'), { ...route('x'), id: 'other', name: 'Other' }, say('a'), say('old')];
+    const before = doc({ nodes, edges: [wire('route', 'old', 5)] });
+    expect(brought(before, { ...before, edges: [instead] }).warnings).toEqual([
+      expect.stringContaining(`${said} isn't followed`),
+    ]);
+  });
+
+  const each = node({
+    id: 'each',
+    name: 'Each',
+    node_type: 'orchestr:loop',
+    parameters: { items: '["ana"]' },
+  });
+
+  it('are about each ignored error wire by itself, and by the wire it is', () => {
+    const nodes = [each, say('send'), say('report'), say('log')];
+    const loop = [wire('each', 'send'), wire('each', 'report', 1), wire('report', 'log')];
+    const toReport = wire('send', 'report', 0, 'error');
+    const toLog = wire('send', 'log', 0, 'error');
+    const before = doc({ nodes, edges: [...loop, toReport] });
+    const ignored = (step: string) => expect.stringContaining(`"${step}" doesn't run when "send" fails`);
+    expect(brought(doc({ nodes, edges: loop }), before).warnings).toEqual([ignored('report')]);
+    expect(brought(before, doc({ nodes, edges: [...loop, toLog] })).warnings).toEqual([ignored('log')]);
+    expect(brought(before, doc({ nodes, edges: [toLog, ...loop, toReport] })).warnings).toEqual([
+      ignored('log'),
+    ]);
+    const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));
+    expect(brought(before, { ...before, nodes: renamed })).toEqual(NOTHING);
+  });
+
+  it('name an ignored wire that takes the place of an ignored error wire to the same step', () => {
+    const nodes = [say('pay'), say('alert'), say('next'), each, say('send')];
+    const path = [wire('pay', 'next'), wire('next', 'each'), wire('each', 'send')];
+    const before = doc({ nodes, edges: [...path, wire('alert', 'send', 0, 'error')] });
+    const after = doc({
+      nodes,
+      edges: [...path, wire('pay', 'alert', 0, 'error'), wire('alert', 'send')],
+    });
+    const codes = (ir: Record<string, unknown>) =>
+      validateAuthoredIr(ir, FACTS).warnings.map((w) => [w.code, w.node_id]);
+    expect([codes(before), codes(after)]).toEqual([
+      [['error_wire_not_followed', 'alert']],
+      [['error_wire_not_followed', 'alert']],
+    ]);
+    expect(brought(before, after).warnings).toEqual([
+      expect.stringContaining('"send" doesn\'t run after "alert" when "pay" has failed'),
+    ]);
+  });
+
+  it('name a step whose id is a name the run fills in again when it now fails, or another loop fills it in', () => {
+    const other = { ...each, id: 'other', name: 'Other' };
+    const nodes = [say('item'), each, other, say('greet')];
+    const hidden = doc({ nodes, edges: [wire('item', 'each'), wire('each', 'greet')] });
+    expect(validateAuthoredIr(hidden, FACTS).warnings.map((w) => w.message)).toEqual([
+      expect.stringContaining('Inside the loop "Each", {{item}} is what the loop fills in'),
+    ]);
+    const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));
+    expect(brought(hidden, { ...hidden, nodes: renamed })).toEqual(NOTHING);
+    const inside = { ...hidden, edges: [wire('each', 'greet'), wire('greet', 'item')] };
+    expect(brought(hidden, inside).warnings).toEqual([expect.stringContaining('"item" can\'t run')]);
+    const elsewhere = { ...hidden, edges: [wire('item', 'other'), wire('other', 'greet')] };
+    expect(brought(hidden, elsewhere).warnings).toEqual([
+      expect.stringContaining('Inside the loop "Other", {{item}} is what the loop fills in'),
+    ]);
+  });
+
+  it('count a reference that points at nothing by the step it is in, whatever that step was called', () => {
+    const broken = doc({ nodes: [say('one', '{{gone.x}}')] });
+    const renamed = { ...broken, nodes: [{ ...say('one', '{{gone.x}}'), name: 'First' }] };
+    expect(brought(broken, renamed)).toEqual(NOTHING);
+    const twice = { ...renamed, nodes: [...renamed.nodes, { ...say('two', '{{gone.x}}'), name: 'First' }] };
+    expect(brought(broken, twice)).toEqual({
+      ...NOTHING,
+      ref_warnings: ['"First" references {{gone.x}}, but no step "gone" exists — the run would fail there'],
+    });
+  });
+
+  it('are all of a new document, and say when older ones may be among them', () => {
+    const blank = doc({ nodes: [] });
+    expect(brought(blank, chat)).toMatchObject({ warnings: [expect.anything()], may_be_older: false });
+    const steps = [start('orchestr:chat'), long, route()];
+    const halfDone = { ...chat, nodes: steps };
+    expect(brought(chat, halfDone)).toEqual(NOTHING);
+    expect(brought(halfDone, { ...halfDone, nodes: [...steps, say('x')] })).toEqual(NOTHING);
+    expect(brought(halfDone, chat)).toMatchObject({ warnings: [expect.anything()], may_be_older: true });
+    expect(brought(halfDone, doc())).toEqual(NOTHING);
+  });
+
+  it('leave out an app trigger that could not be checked before either', () => {
+    const steps = [node({ ...start('gmail.new_email'), metadata: { trigger: true } }), say('a')];
+    const app = doc({ nodes: steps });
+    const more = { ...app, nodes: [...steps, say('b')] };
+    expect(validateAuthoredIr(more, UNLISTED).warnings).toHaveLength(1);
+    expect(brought(app, more, UNLISTED)).toEqual(NOTHING);
   });
 });

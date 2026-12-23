@@ -2,6 +2,7 @@ import { fork } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { json } from 'node:stream/consumers';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -34,8 +35,8 @@ export class ServiceStub {
   started = 0;
   /** Subs whose accounts are deleted: the service answers them 401. */
   readonly deleted = new Set<string>();
-  /** What the service answers at other paths, by path. */
-  readonly replies = new Map<string, object>();
+  /** What the service answers at other paths, by path: the same each time, or what it makes of the request's body. */
+  readonly replies = new Map<string, object | ((body: unknown) => object)>();
   url = '';
   private readonly reads = new Map<string, number>();
   private readonly held: ServerResponse[] = [];
@@ -68,7 +69,11 @@ export class ServiceStub {
   private answer(req: IncomingMessage, res: ServerResponse): void {
     const reply = this.replies.get(req.url?.split('?', 1)[0] ?? '');
     if (reply) {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+      const send = (body: object) =>
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+      if (typeof reply === 'function')
+        void json(req).then((body) => send((reply as (body: unknown) => object)(body)));
+      else send(reply);
     } else if (req.url === SCRIPT_ROUTE.release) {
       this.held.push(res);
       this.onHold();

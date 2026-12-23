@@ -4,7 +4,7 @@ import { z } from 'zod';
 import type { ApiScope } from '../../auth/scopes';
 import { DomainError } from '../../common/domain-error';
 import {
-  applyOpsDetailed,
+  applyOpsJudged,
   ApplyOpsError,
   emptyIr,
   MAX_OPS_PER_BATCH,
@@ -16,6 +16,7 @@ import type { WorkflowIR } from '../../ir/models';
 import { WorkflowAccessService } from '../../workflows/workflow-access.service';
 import { judgedIn } from '../judged-in';
 import type { McpCallContext, McpTool } from '../mcp-tool';
+import { ValidationIssue } from './validate.tool';
 
 /**
  * The vocabulary lives in the description, not in the input schema: the MCP runtime rejects a
@@ -56,6 +57,19 @@ const Output = z.object({
       'The edited document. NOTHING was saved — pass this to orchestr_validate to check it, then to orchestr_commit to write it to a branch.',
     ),
   applied: z.array(z.string()).describe('What each op did, in the order the ops were given.'),
+  warnings: z
+    .array(ValidationIssue)
+    .describe(
+      "What a commit would now warn of and would not have before these ops; orchestr_validate gives every warning. Put right what the ops got wrong; anything else is the person's to decide, so tell them and leave it.",
+    ),
+  ref_warnings: z
+    .array(z.string())
+    .describe('Data references that will not resolve at run time and are new with these ops.'),
+  may_be_older: z
+    .boolean()
+    .describe(
+      'True when the document did not compile before these ops: `warnings` may then hold some it already had.',
+    ),
 });
 
 /** An agent assembles a document from a read projection; fill only what it could not know. */
@@ -75,7 +89,7 @@ export class EditWorkflowTool implements McpTool {
   readonly scope: ApiScope = 'workflow:write';
   readonly title = 'Edit a workflow document';
   readonly description =
-    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document plus a line per op saying what it did. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
+    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document, a line per op saying what it did, and the warnings the ops brought. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -103,12 +117,12 @@ export class EditWorkflowTool implements McpTool {
     const document = toDocument(raw);
     try {
       const ops = rawOps.map((op, index) => parseOp(op, index));
-      const { offersTrigger } = await this.catalog.authoringFactsFor(
+      const facts = await this.catalog.authoringFactsFor(
         opNodeTypes(ops),
         await judgedIn(this.access, ctx, workflowId),
       );
-      const { ir, applied } = applyOpsDetailed(document, ops, this.catalog.allowedTypes(), offersTrigger);
-      return { workflow_ir: ir as unknown as Record<string, unknown>, applied };
+      const { ir, ...told } = applyOpsJudged(document, ops, this.catalog.allowedTypes(), facts);
+      return { workflow_ir: ir as unknown as Record<string, unknown>, ...told };
     } catch (err) {
       // The op-indexed message is the point: it tells the agent WHICH op to fix.
       if (err instanceof ApplyOpsError) throw new DomainError(err.message, 422);

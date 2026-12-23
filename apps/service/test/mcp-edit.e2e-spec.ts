@@ -461,12 +461,13 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
         headers: { authorization: `Bearer ${editKey}`, 'content-type': 'application/json' },
         body: JSON.stringify({ ir: two.workflow_ir, ops: [cases('order')] }),
       });
-      const answer = (await composer.json()) as { ir: unknown; applied: string[] };
+      const answer = (await composer.json()) as { ir: unknown; applied: string[]; warnings: unknown[] };
       expect(answer.applied).toEqual([
         'updated node "route": set parameters cases. The default is now output 1; the wire from output 1 to "Tell finance" now belongs to the default; the wire from output 2 leads nowhere now.',
       ]);
 
       const saved = await ok('orchestr_create_workflow', { name: 'Shrunk', workflow_ir: answer.ir });
+      expect(answer).toMatchObject({ warnings: saved.warnings, ref_warnings: [], may_be_older: false });
       expect((saved.warnings as { code: string; message: string }[]).map((w) => [w.code, w.message])).toEqual(
         [
           [
@@ -503,6 +504,60 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
       expect(ways.any!.sort()).toEqual(['one', 'two']);
       const mended = await editing(old, [{ op: 'disconnect', ...tool }]);
       expect(mended.workflow_ir.edges).toEqual([]);
+    });
+  });
+
+  it('answers with what a save would newly warn of, and never again with what it was told before', async () => {
+    const start = node('trigger', 'orchestr:trigger', {}, 0);
+    const wait = node('wait', 'orchestr:wait_for_duration', { amount: 2, unit: 'hours' }, 300);
+    const waits = {
+      ...irJson(),
+      nodes: [start, wait],
+      edges: [edge({ source_node_id: 'trigger', target_node_id: 'wait' })],
+    };
+    const told = async (workflow_ir: unknown, ops: unknown[]) => {
+      const { structuredContent } = await call('orchestr_edit_workflow', { workflow_ir, ops });
+      const { warnings, ref_warnings, may_be_older } = structuredContent!;
+      const codes = (warnings as { code: string; node_id: string }[]).map((w) => [w.code, w.node_id]);
+      return { ir: structuredContent!.workflow_ir, codes, ref_warnings, may_be_older };
+    };
+    const say = (id: string, text: string) => ({
+      op: 'add_node',
+      node: { id, name: id, node_type: 'text.concat', parameters: { texts: [text], separator: '' } },
+    });
+
+    const chat = await told(waits, [{ op: 'update_node', node_id: 'trigger', node_type: 'orchestr:chat' }]);
+    expect(chat).toMatchObject({
+      codes: [['chat_waits_too_long', 'wait']],
+      ref_warnings: [],
+      may_be_older: false,
+    });
+    const next = await told(chat.ir, [
+      { op: 'update_node', node_id: 'wait', name: 'Finance decides' },
+      say('reply', '{{gone.text}}'),
+      { op: 'connect', source_node_id: 'wait', target_node_id: 'reply' },
+    ]);
+    expect(next).toMatchObject({
+      codes: [],
+      ref_warnings: [
+        '"reply" references {{gone.text}}, but no step "gone" exists — the run would fail there',
+      ],
+      may_be_older: false,
+    });
+
+    const { structuredContent: all } = await call('orchestr_validate', { workflow_ir: next.ir });
+    expect(all).toMatchObject({
+      warnings: [{ code: 'chat_waits_too_long' }],
+      ref_warnings: [expect.any(String)],
+    });
+
+    const half = { op: 'add_node', node: { id: 'route', node_type: 'orchestr:switch' } };
+    const broken = await told(next.ir, [half]);
+    expect(broken).toMatchObject({ codes: [], ref_warnings: [], may_be_older: false });
+    expect(await told(broken.ir, [{ op: 'remove_node', node_id: 'route' }])).toMatchObject({
+      codes: [['chat_waits_too_long', 'wait']],
+      ref_warnings: [],
+      may_be_older: true,
     });
   });
 });

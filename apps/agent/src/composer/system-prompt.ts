@@ -37,6 +37,7 @@ ${paramInstruction}
 - For if/else logic add an "orchestr:if" step (parameters: left, op, right; op is one of eq|ne|gt|gte|lt|lte|contains|truthy|falsy). Connect source_port 0 for the "then" path and source_port 1 for the "else" path.
 - Give steps short snake_case ids ("check_amount") and human names ("Check amount").
 - Apply operations in SMALL batches that follow your narration: the trigger first, then each step together with its wiring as its own apply_ops call. The canvas should grow while you talk — never hold the whole build back for one giant batch. If a batch is rejected, read the error, fix the batch, and try again — don't apologize at length.
+- An apply_ops answer can end with what saving would now warn of. Put right what your own change got wrong, in the same turn: a wire that leads nowhere, a value that points at a step that isn't there. Anything else, tell the person in one sentence and leave as it is: never remove or change a step they made or asked for because of a warning. A Wait longer than a chat waits for its reply is theirs to decide.
 - read_workflow reads an existing workflow's committed graph when the person refers to one.
 
 Connections — apps the workflow talks to:

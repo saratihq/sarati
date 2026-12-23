@@ -6,7 +6,8 @@ import { Allow, IsArray, IsObject, IsOptional } from 'class-validator';
 import { AuthGuard } from '../auth/auth.guard';
 import type { WorkflowIR } from '../ir/models';
 
-import { ApplyOpsError, applyOpsDetailed, MAX_OPS_PER_BATCH, opNodeTypes, parseOp } from './apply-ops';
+import { ApplyOpsError, applyOpsJudged, MAX_OPS_PER_BATCH, opNodeTypes, parseOp } from './apply-ops';
+import type { EditWarnings } from './author-validation';
 import type { DetailedCatalogEntry } from './catalog-entry';
 import {
   ComposeCatalogService,
@@ -68,7 +69,7 @@ export class ComposeController {
   async applyOps(
     @Req() req: Request,
     @Body() body: ApplyOpsDto,
-  ): Promise<{ ir: WorkflowIR; applied: string[] }> {
+  ): Promise<{ ir: WorkflowIR; applied: string[] } & EditWarnings> {
     if (body.ops.length === 0) {
       throw new HttpException({ detail: 'ops must be a non-empty array' }, 422);
     }
@@ -78,11 +79,11 @@ export class ComposeController {
     const principal = requirePrincipal(req);
     try {
       const ops = body.ops.map((raw, i) => parseOp(raw, i));
-      const { offersTrigger } = await this.catalog.authoringFactsFor(opNodeTypes(ops), {
+      const facts = await this.catalog.authoringFactsFor(opNodeTypes(ops), {
         userId: principal.user.id,
         orgId: principal.activeOrgId,
       });
-      return applyOpsDetailed(irOrNull(body.ir), ops, this.catalog.allowedTypes(), offersTrigger);
+      return applyOpsJudged(irOrNull(body.ir), ops, this.catalog.allowedTypes(), facts);
     } catch (err) {
       if (err instanceof ApplyOpsError) {
         // 422 with the agent-facing message — the tool echoes it into the loop.

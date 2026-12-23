@@ -7,6 +7,7 @@ import { Client } from 'pg';
 
 import { Collector, type SentEntry } from '../../../service/test/support/collector';
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
+import { answerEvents, streamEvents } from '../testing/anthropic-stream';
 import { AgentProcess, readToEnd, ServiceStub, type SseEvent } from '../testing/composer-harness';
 import { mintLocalSession } from '../testing/local-session';
 
@@ -55,12 +56,7 @@ class Model {
 
   private answer({ stream, messages }: { stream?: boolean; messages: unknown[] }, res: ServerResponse): void {
     const asked = JSON.stringify(messages.at(-1));
-    const message = {
-      id: `msg_${MARK}_${++this.answered}`,
-      type: 'message',
-      role: 'assistant',
-      stop_sequence: null,
-    };
+    const id = `msg_${MARK}_${++this.answered}`;
     if (!stream && this.mood === 'refuses') {
       const error = { type: 'authentication_error', message: `${this.words} is no key` };
       res
@@ -71,13 +67,22 @@ class Model {
     if (!stream) {
       const content = [{ type: 'text', text: JSON.stringify({ text: this.words }) }];
       const usage = { input_tokens: tokensOf(this.words), output_tokens: tokensOf(this.words) };
-      res
-        .writeHead(200, { 'content-type': 'application/json' })
-        .end(JSON.stringify({ ...message, model: FILLER, content, stop_reason: 'end_turn', usage }));
+      res.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          id,
+          type: 'message',
+          role: 'assistant',
+          stop_sequence: null,
+          model: FILLER,
+          content,
+          stop_reason: 'end_turn',
+          usage,
+        }),
+      );
       return;
     }
     const filled = asked.includes('tool_result');
-    const [content_block, deltas] = filled
+    const [content_block, deltas]: [object, object[]] = filled
       ? [{ type: 'text', text: '' }, this.pieces().map((text) => ({ type: 'text_delta', text }))]
       : [
           {
@@ -98,33 +103,17 @@ class Model {
       cache_read_input_tokens: 200,
       cache_creation_input_tokens: 3_000,
     };
-    const ending = [
-      { type: 'content_block_stop', index: 0 },
-      {
-        type: 'message_delta',
-        delta: { stop_reason: filled ? (this.mood === 'refuses' ? 'refusal' : 'end_turn') : 'tool_use' },
-        usage: { output_tokens: tokensOf(this.words) },
-      },
-      { type: 'message_stop' },
-    ];
-    const events = [
-      {
-        type: 'message_start',
-        message: {
-          ...message,
-          model: COMPOSER,
-          content: [],
-          stop_reason: null,
-          usage: { ...usage, output_tokens: 1 },
-        },
-      },
-      { type: 'content_block_start', index: 0, content_block },
-      ...deltas.map((delta) => ({ type: 'content_block_delta', index: 0, delta })),
-      ...(filled && this.mood === 'hangs' ? [] : ending),
-    ];
-    res.writeHead(200, { 'content-type': 'text/event-stream' });
-    for (const event of events) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    if (events.at(-1) === ending.at(-1)) res.end();
+    const events = answerEvents({
+      message: { id, model: COMPOSER },
+      usage,
+      output_tokens: tokensOf(this.words),
+      stop_reason: filled ? (this.mood === 'refuses' ? 'refusal' : 'end_turn') : 'tool_use',
+      content_block,
+      deltas,
+    });
+    const hangs = filled && this.mood === 'hangs';
+    streamEvents(res, hangs ? events.slice(0, -3) : events);
+    if (!hangs) res.end();
     else this.server.emit('hanging');
   }
 

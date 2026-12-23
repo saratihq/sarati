@@ -33,7 +33,17 @@ export interface TriggerCatalogEntry {
 }
 
 /** `applied`: what each op did, in op order. */
-export type ApplyOpsResult = { ok: true; ir: WorkflowIr; applied: string[] } | { ok: false; detail: string };
+export type ApplyOpsResult =
+  | {
+      ok: true;
+      ir: WorkflowIr;
+      applied: string[];
+      /** What a save would now warn of and wouldn't have before the batch. */
+      warnings: string[];
+      /** The draft couldn't be checked before the batch, so some of `warnings` may be older. */
+      mayBeOlder: boolean;
+    }
+  | { ok: false; detail: string };
 
 /** A run/test outcome: `ok:false` is a RUN failure (a product signal), not a transport error. */
 export type RunOutcome = { ok: true; outputs: Record<string, unknown> } | { ok: false; detail: string };
@@ -114,11 +124,24 @@ export class WorkflowServiceClient {
   async applyOps(ir: WorkflowIr | null, ops: ComposeOp[], caller: CallerContext): Promise<ApplyOpsResult> {
     const { status, body } = await this.request('POST', '/api/compose/apply-ops', caller, { ir, ops });
     if (status === 201 || status === 200) {
-      const { ir: doc, applied } = body as { ir?: unknown; applied?: string[] };
+      const answer = body as {
+        ir?: unknown;
+        applied?: string[];
+        warnings?: { message: string }[];
+        ref_warnings?: string[];
+        may_be_older?: boolean;
+      };
+      const { ir: doc, applied = [], warnings = [], ref_warnings: refs = [] } = answer;
       if (!doc || typeof doc !== 'object') {
         throw new WorkflowServiceError('apply-ops returned no ir document', status);
       }
-      return { ok: true, ir: doc as WorkflowIr, applied: applied ?? [] };
+      return {
+        ok: true,
+        ir: doc as WorkflowIr,
+        applied,
+        warnings: [...warnings.map(({ message }) => message), ...refs],
+        mayBeOlder: answer.may_be_older ?? false,
+      };
     }
     if (status === 422 || status === 400) {
       return { ok: false, detail: detailOf(body) ?? `apply-ops rejected the batch (${status})` };

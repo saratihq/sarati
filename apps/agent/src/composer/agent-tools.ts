@@ -119,6 +119,7 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
       'starts: "orchestr:webhook" (something sends a request), "orchestr:schedule" (parameters: exactly one of ' +
       '{interval_minutes:N} or {cron:"0 9 * * 1-5"}, plus optional {timezone:"Europe/Zurich"}), ' +
       "or an app trigger type from find_trigger. Re-typing replaces the trigger's parameters. Actions keep their type.\n" +
+      'The answer ends with what saving would now warn of because of the batch, if anything.\n' +
       'The batch is atomic — on rejection nothing changed; fix the reported op and retry.',
     {
       ops: z
@@ -356,6 +357,15 @@ interface ToolResult {
   isError?: boolean;
 }
 
+/** What saving would now warn of, as the end of an apply_ops answer; nothing when it wouldn't. */
+function warnedOf(warnings: string[], mayBeOlder: boolean): string[] {
+  if (warnings.length === 0) return [];
+  const lead = mayBeOlder
+    ? "Saving would warn of this. The draft couldn't be checked before this batch, so some of it may be older than your change:"
+    : "Saving would now warn of this, and didn't before this batch:";
+  return [lead, ...warnings.map((warning) => `- ${warning}`)];
+}
+
 /**
  * The apply_ops handler, exported for direct unit testing: a landed batch
  * updates the session draft AND emits op_applied to the canvas; a rejected
@@ -370,7 +380,8 @@ export async function runApplyOps(ctx: ToolContext, ops: ComposeOp[]): Promise<T
     }
     ctx.session.draftIr = result.ir;
     ctx.emit({ event: 'op_applied', data: { ops: settled, ir: result.ir } });
-    const text = [summarizeDraft(result.ir), ...result.applied, ...notes].join('\n');
+    const warned = warnedOf(result.warnings, result.mayBeOlder);
+    const text = [summarizeDraft(result.ir), ...result.applied, ...notes, ...warned].join('\n');
     return { content: [{ type: 'text', text }] };
   } catch (err) {
     return toolError(err);

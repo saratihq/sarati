@@ -6,6 +6,7 @@ import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
 import {
   admitsTrigger,
   type AuthoringFacts,
+  type EditWarnings,
   hasTools,
   isToolEligibleTarget,
   MAX_WORKFLOW_STEPS,
@@ -15,6 +16,7 @@ import {
   sizeProblem,
   uncheckedTriggerMessage,
   unknownTriggerTypeHint,
+  warningsOfEdit,
 } from './author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { namesFilledInBy, TRIGGER_NAME } from '../runtime/run-names';
@@ -697,6 +699,20 @@ export function applyOpsDetailed(
   if (tooLarge && !(input && sizeProblem(input))) throw new ApplyOpsError(tooLarge.message);
   layoutNewNodes(ir, ctx.unplaced);
   return { ir, applied };
+}
+
+/** {@link applyOpsDetailed}, plus what a save of the result warns of and one of `input` didn't. */
+export function applyOpsJudged(
+  input: WorkflowIR | null,
+  ops: ComposeOp[],
+  allowedTypes: ReadonlySet<string>,
+  facts: AuthoringFacts,
+): { ir: WorkflowIR; applied: string[] } & EditWarnings {
+  const edited = applyOpsDetailed(input, ops, allowedTypes, facts.offersTrigger);
+  const [before, after] = [input ?? emptyIr(), edited.ir].map(
+    (ir) => ir as unknown as Record<string, unknown>,
+  );
+  return { ...edited, ...warningsOfEdit(before!, after!, facts) };
 }
 
 /**

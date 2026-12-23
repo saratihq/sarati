@@ -362,6 +362,10 @@ Saving now warns of a tool wire from a step that is no **AI Agent**. No run ever
 step it leads to runs as if the wire weren't there. The composer and connected agents can no longer
 draw one.
 
+The composer and connected agents now hear, with each edit, what saving would newly warn of, such as a
+Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
+wrong, and to tell you the rest and leave it alone.
+
 ### v0.2.39
 
 #### Before you upgrade: a trigger that had stopped goes on from where it stood
