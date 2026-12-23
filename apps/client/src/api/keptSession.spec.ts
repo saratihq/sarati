@@ -40,7 +40,7 @@ function service(live: string) {
   // A renewal and an act bring a cookie; Pat's own renewal, Pat's.
   const keeps = (path: string, live: string) => {
     if (path === "/auth/session/refresh") return state.cookie === "t" ? "t" : live;
-    return ACTS.some(([, act]) => act === path) ? live : null;
+    return path === RESET || ACTS.some(([, act]) => act === path) ? live : null;
   };
   const handle = (path: string, token: string | undefined, sent: string | undefined): Response => {
     if (path === "/auth/session/refresh") {
@@ -56,6 +56,7 @@ function service(live: string) {
     if (sid !== state.live && sid !== "t") return refusal(state.door);
     state.ran.push(path);
     if (path === "/account/password" || path.endsWith("/link")) return act();
+    if (path === RESET) return act();
     if (path === "/account/sessions/revoke-others") return act({ revoked: 2 });
     if (path === "/account/two-step/totp/confirm") return act({ backup_codes: ["AAAA"] });
     if (path === "/account/two-step") return refusal("session_ended");
@@ -128,6 +129,7 @@ afterEach(() => {
 });
 
 const changePassword = (tab: Tab) => tab.changePassword({ new_password: "a-new-passphrase" });
+const RESET = "/auth/local/password-reset/complete";
 /** Nothing came of `work`, not even an error, and its page loads again, once. */
 async function neverHeard(work: Promise<unknown>): Promise<void> {
   expect(await Promise.race([settled(work), pass(60_000).then(() => "nothing")])).toBe("nothing");
@@ -444,6 +446,35 @@ describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, pa
     await settled(there.request("/workflows"));
     expect(readLocalSession()).toBeNull();
     expect(state.ran).toEqual([path]);
+  });
+});
+
+describe("on a page that has seen somebody else sign in here, and is loading again as theirs", () => {
+  /** `act` answered in `here` only once Pat has signed in in `there` and `here` has noticed. */
+  const answeredTooLate = async (path: string, act: (tab: Tab) => Promise<unknown>) => {
+    const { state, letGo, acting } = await unheard(path, act);
+    await patSignsIn(there);
+    void here.request("/workflows");
+    await pass();
+    expect(reloads).toBe(1);
+    letGo();
+    return { state, acting };
+  };
+
+  it.each(ACTS)("%s, once answered, leaves no session of this account behind, and nothing is said", async (_name, path, act) => {
+    const { state, acting } = await answeredTooLate(path, act);
+    await neverHeard(acting);
+    expect([localSessionId(), state.live]).toEqual(["t", "nobody"]);
+    const ending = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/sign-out"));
+    // Outlives the page, whose load would cut it off.
+    expect(ending?.[1]).toMatchObject({ credentials: "omit", keepalive: true });
+  });
+
+  it("a password reset, once answered, signs this browser in whole: its token and its cookie are one session's", async () => {
+    const { state, acting } = await answeredTooLate(RESET, (tab) => tab.completePasswordReset("c", "123456", "a-new-passphrase"));
+    await pass();
+    expect([localSessionId(), state.cookie, state.live]).toEqual(["s'", "s'", "s'"]);
+    expect(await acting).toHaveProperty("value");
   });
 });
 

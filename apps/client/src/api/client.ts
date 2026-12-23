@@ -237,9 +237,12 @@ async function send(path: string, options: RequestInit | undefined, sender: Send
     ...(await senderHeaders(sender)),
     ...(options?.headers as Record<string, string>),
   };
+  let bringsSession = false;
   try {
     // `include`, so a sign-in served from another origin of this site can set its refresh cookie.
-    return await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
+    const res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
+    bringsSession = itsPersonLeft() && (await opensSession(res));
+    return res;
   } catch (e) {
     // fetch() rejects with a bare TypeError when the server is unreachable.
     if (e instanceof TypeError) {
@@ -247,10 +250,14 @@ async function send(path: string, options: RequestInit | undefined, sender: Send
     }
     throw e;
   } finally {
-    // An answer still on its way as the page loads again would flash an error, or go to sign-in over that load.
-    if (itsPersonLeft()) await forever();
+    // An answer still on its way as the page loads again would flash an error, or go to sign-in over that load; one that brings a session is heard all the same, to be taken up or ended.
+    if (itsPersonLeft() && !bringsSession) await forever();
   }
 }
+
+// Its cookie is this browser's by now, whatever becomes of the answer.
+const opensSession = async (res: Response): Promise<boolean> =>
+  Boolean(((await res.clone().json().catch(() => null)) as Partial<SessionGrant> | null)?.session_expires_at);
 
 // The renewal had no answer for now, so the session is kept and the request reports why.
 function renewalFailed(renewal: Extract<Renewal, { kind: "unavailable" }>): Error {
@@ -697,6 +704,7 @@ async function whileStillHeld<T extends SessionGrant | undefined>(held: string |
     leaveIf(leftSince(held));
     if (!left) return answer;
     if (answer?.token) void endUnheld(answer.token);
+    if (itsPersonLeft()) await forever();
   } catch (e) {
     if (!left) throw e;
   } finally {
@@ -707,9 +715,13 @@ async function whileStillHeld<T extends SessionGrant | undefined>(held: string |
 
 // Named by its token alone: the cookie this browser sends may be somebody else's by now.
 const endUnheld = (token: string) =>
-  fetch(`${API_BASE}/auth/session/sign-out`, { method: "POST", credentials: "omit", headers: { Authorization: `Bearer ${token}` } }).catch(
-    () => undefined,
-  );
+  fetch(`${API_BASE}/auth/session/sign-out`, {
+    method: "POST",
+    credentials: "omit",
+    // Outlives this page, which may be loading again.
+    keepalive: true,
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => undefined);
 
 // Why this browser no longer holds the account `held` was, or null while it does.
 function leftSince(held: string | null): LeftMeanwhile | null {
