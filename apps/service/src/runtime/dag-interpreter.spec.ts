@@ -1112,26 +1112,30 @@ describe('a branch that could not resolve its condition says so', () => {
   const interpreter = new DagInterpreter(echoProvider());
 
   it('records the routing decision and names the reference behind it', async () => {
-    const result = await interpreter.run(
-      plan([
-        action('a'),
-        {
-          kind: 'if',
-          id: 'check',
-          condition: { left: '{{a.missingField}}', op: 'eq', right: 'x' },
-          guards: [guard('a')],
-        },
-        action('yes', {}, [guard('check', 0)]),
-        action('no', {}, [guard('check', 1)]),
-      ]),
-      { externalUserId: 'u' },
-    );
+    const undecidable = plan([
+      action('a'),
+      {
+        kind: 'if',
+        id: 'check',
+        condition: { left: '{{a.missingField}}', op: 'eq', right: 'x' },
+        guards: [guard('a')],
+      },
+      action('yes', {}, [guard('check', 0)]),
+      action('no', {}, [guard('check', 1)]),
+    ]);
+    const warnings = ['Reference {{a.missingField}} resolved to nothing.'];
+    const routing = { nodeId: 'check', node: 'check', warnings };
 
-    const routing = result.trace.find((entry) => entry.nodeId === 'check');
-    expect(routing?.warnings).toEqual(['Reference {{a.missingField}} resolved to nothing.']);
+    const result = await interpreter.run(undecidable, { externalUserId: 'u' });
+    expect(result.trace.find((entry) => entry.nodeId === 'check')).toEqual(routing);
     // The decision itself is still made and still routes — this is a note, not a failure.
-    expect(routing?.output).toEqual({ selected_port: 1 });
     expect(result.outputs.no).toEqual({ ran: 'act.no', props: {} });
+
+    const dry = await interpreter.run(undecidable, { externalUserId: 'u', dryRun: true });
+    expect(dry.trace.find((entry) => entry.nodeId === 'check')).toEqual({
+      ...routing,
+      output: { selected_port: 1 },
+    });
   });
 
   it('stays quiet for `falsy`, where a missing value IS the question being asked', async () => {

@@ -156,6 +156,10 @@ describe('dry run (e2e, isolated DB, mock auth)', () => {
       'read',
     ]);
     expect(res.body.outputs).not.toHaveProperty('pause');
+    expect((res.body.trace as Array<{ output: unknown }>).slice(0, 2).map((t) => t.output)).toMatchObject([
+      { dry_run: true, withheld: 'delay' },
+      { dry_run: true, withheld: 'wait' },
+    ]);
 
     const detail = await request(app.getHttpServer()).get('/api/runs/dry-waits').expect(200);
     expect(detail.body.status).toBe('completed');

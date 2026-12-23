@@ -117,7 +117,8 @@ export interface TraceEntry {
   nodeId: string;
   /** The node's own id, whatever path its step ran under. */
   node: string;
-  output: unknown;
+  /** What a dry run's step returned, or did instead; a real run's are in {@link RunResult.outputs} and its history alone. */
+  output?: unknown;
   /** Non-fatal honesty notes from the action's rail — observational, the step still succeeded. */
   warnings?: string[];
 }
