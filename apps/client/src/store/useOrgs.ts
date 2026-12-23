@@ -4,6 +4,7 @@ import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import * as api from "@/api/client";
 import type { OrgSummary } from "@/api/client";
+import { askAgain } from "@/lib/askAgain";
 
 // Organization scope for the whole client; the active selection lives in the api-client module and is
 // mirrored here so React can subscribe. Switching orgs is a FULL PAGE RELOAD on purpose — it's the only
@@ -65,17 +66,7 @@ export const ENV_POINTER_GATE = {
 
 let pending: Promise<void> | null = null;
 
-/** The wait before a failed first load is asked again; it doubles up to the most. */
-export const ORGS_RETRY_MS = { first: 2_000, most: 30_000 };
-let retry: ReturnType<typeof setTimeout> | undefined;
-let failures = 0;
-
-function askAgainLater(e: unknown): void {
-  const refusal = e instanceof api.ApiError ? e : null;
-  if (refusal?.status === 401) return;
-  const wait = Math.min(ORGS_RETRY_MS.most, ORGS_RETRY_MS.first * 2 ** failures++);
-  retry = setTimeout(() => void useOrgs.getState().fetchOrgs(), Math.max(wait, (refusal?.retryAfterS ?? 0) * 1000));
-}
+const again = askAgain(() => void useOrgs.getState().fetchOrgs());
 
 async function loadOrgs(set: (partial: Partial<OrgState>) => void, held: boolean): Promise<void> {
   // Self-heal a stale selection, or every request 403s forever; what the page loaded under it was refused, so it reloads.
@@ -95,7 +86,7 @@ async function loadOrgs(set: (partial: Partial<OrgState>) => void, held: boolean
       leaveStale();
       return loadOrgs(set, true);
     }
-    askAgainLater(e);
+    again.later(e);
   }
 }
 
@@ -107,7 +98,6 @@ export const useOrgs = create<OrgState>((set, get) => ({
   fetchOrgs: (opts) => {
     if (pending) return opts?.force ? pending.then(() => get().fetchOrgs(opts)) : pending;
     if (get().loaded && !opts?.force) return Promise.resolve();
-    clearTimeout(retry);
     pending = loadOrgs(set, opts?.held ?? false).finally(() => {
       pending = null;
     });
