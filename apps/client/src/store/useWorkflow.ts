@@ -233,16 +233,17 @@ interface WorkflowState {
 
 const saidOfSaves = new Map<string, number[]>();
 
-/** The toasts about saving `branch` that stay until closed: a save of it that goes through takes the earlier ones down. */
+/** The toasts about saving `branch` that stay until closed: a save of it that goes through takes down those there when it began, never what a later save said. */
 function saidOfSaving(workflowId: string, branch: string) {
   const key = `${workflowId}:${branch}`;
+  const before = saidOfSaves.get(key) ?? [];
   return {
     keep: (id: number | undefined) => {
       if (id !== undefined) saidOfSaves.set(key, [...(saidOfSaves.get(key) ?? []), id]);
     },
     takeDown: () => {
-      for (const id of saidOfSaves.get(key) ?? []) toast.dismiss(id);
-      saidOfSaves.delete(key);
+      for (const id of before) toast.dismiss(id);
+      saidOfSaves.set(key, (saidOfSaves.get(key) ?? []).filter((id) => !before.includes(id)));
     },
   };
 }

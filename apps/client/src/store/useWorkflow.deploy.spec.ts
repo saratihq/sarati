@@ -112,9 +112,10 @@ describe("deploy: what the service flagged about the document it saved", () => {
 describe("what a save said that lasts until it is closed", () => {
   const flagged = (message: string): api.SaveWarning => ({ code: "x", message });
   const lasting = () => useToasts.getState().toasts.filter((t) => t.kind !== "success").map((t) => t.description);
-  const save = (over: Partial<api.WorkflowVersionSummary> | Error, branch = "main", workflowId = "wf-1") => {
+  const save = (over: Partial<api.WorkflowVersionSummary> | Error | Promise<api.WorkflowVersionSummary>, branch = "main", workflowId = "wf-1") => {
     useWorkflow.setState({ workflowId, workflowJson: { nodes: [{ id: "start" }], edges: [] }, lastGeneratedJson: { nodes: [], edges: [] }, editBranch: branch, baseVersionId: "v1" });
-    if (over instanceof Error) commitVersion.mockRejectedValue(over);
+    if (over instanceof Promise) commitVersion.mockReturnValueOnce(over);
+    else if (over instanceof Error) commitVersion.mockRejectedValue(over);
     else commitVersion.mockResolvedValue({ id: "v2", version_number: 2, ...over } as api.WorkflowVersionSummary);
     return useWorkflow.getState().saveDeployedEdits();
   };
@@ -136,6 +137,20 @@ describe("what a save said that lasts until it is closed", () => {
     useWorkflow.getState().reset();
     expect(await failed).toEqual({ kind: "left" });
     expect(lasting()).toEqual([expect.stringMatching(/^no connection\./)]);
+    await save({});
+    expect(lasting()).toEqual([]);
+  });
+
+  it("stays when a slower save from before it goes through", async () => {
+    await save({ warnings: [flagged("from before both")] });
+    let land!: (version: api.WorkflowVersionSummary) => void;
+    const slow = save(new Promise<api.WorkflowVersionSummary>((resolve) => (land = resolve)));
+    useWorkflow.getState().reset();
+    await save(new Error("no connection"));
+    expect(lasting()).toEqual(["from before both", "no connection"]);
+    land({ id: "v2", version_number: 2 } as api.WorkflowVersionSummary);
+    expect(await slow).toEqual({ kind: "left" });
+    expect(lasting()).toEqual(["no connection"]);
     await save({});
     expect(lasting()).toEqual([]);
   });
