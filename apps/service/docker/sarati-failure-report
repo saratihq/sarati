@@ -1,0 +1,10 @@
+#!/bin/sh
+# List what changes for the live workflows in a coming version when a step with an error output fails, from inside the container:
+#   docker exec sarati sarati-failure-report
+# `docker exec` starts from the IMAGE environment, not the boot process's, so the one-container
+# image leaves what it computed in /data/runtime.env; under compose it is already in the environment.
+if [ -z "$DATABASE_URL" ] && [ -f /data/runtime.env ]; then
+  . /data/runtime.env
+  export DATABASE_URL
+fi
+exec node "${SARATI_SERVICE_DIR:-/app}/dist/scripts/failure-report.cli.js" "$@"

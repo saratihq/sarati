@@ -1170,6 +1170,28 @@ describe('a step whose id is a name the run fills in', () => {
     }
     expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
+
+  it('says what an error output will do otherwise after that, to who puts it live and not on a save', () => {
+    const ir = doc({
+      nodes: [start, node(), node({ id: 'trigger', name: 'Send mail' }), node({ id: 'log', name: 'Log' })],
+      edges: [link('start', 'say'), link('say', 'trigger', 'error'), link('start', 'log')],
+    });
+    const { warnings } = validateForSave(ir, FACTS);
+    expect(warnings.map(({ code }) => code)).toEqual(['reserved_node_id']);
+    expect(runVerdict(ir)).toEqual({
+      problem: null,
+      warnings: [
+        ...warnings,
+        {
+          code: 'error_output_changes',
+          node_id: 'say',
+          message: expect.stringMatching(
+            /^In a coming version "Log" also runs .* lead a wire from "[^"]*" to "Log"\.$/,
+          ),
+        },
+      ],
+    });
+  });
 });
 
 describe('a wire from an output its step does not have', () => {

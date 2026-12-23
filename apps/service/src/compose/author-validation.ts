@@ -1,6 +1,7 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { failureNotes } from '../compiler/failure-words';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { VARS_ROOT } from '../runtime/variable-rules';
@@ -344,7 +345,7 @@ function checkEdges(
   }
 }
 
-/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. Only here is said what its error outputs will do otherwise in a coming version, to the person who puts it live: an agent told of it on a save would set about repairing it. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
@@ -356,7 +357,12 @@ export function runVerdict(
   if (tooLarge) return { problem: tooLarge, warnings: [] };
   const warnings = nameClashWarnings(ir, plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
-  return { problem: stuck || null, warnings };
+  const notes = failureNotes(ir as unknown as WorkflowIR).map(({ step, message }) => ({
+    code: 'error_output_changes',
+    message,
+    node_id: step,
+  }));
+  return { problem: stuck || null, warnings: [...warnings, ...notes] };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {

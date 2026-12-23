@@ -15,6 +15,8 @@ export interface Setting extends World {
   picks(router: string): number | 'by round';
   /** How many rounds a loop has each time it runs; a While has at least one. */
   size(loop: string): number;
+  /** A text an app step sends, an agent is asked or a While compares its round with, for what it reads of other steps. */
+  reads?(step: string): string | undefined;
 }
 
 export interface Seen {
@@ -24,6 +26,8 @@ export interface Seen {
   /** The tools each agent called. */
   tools: Map<string, string[]>;
   error: string | null;
+  /** What each step failed with, and what an agent was told each tool did. */
+  errors: string[];
 }
 
 /** What may fail in a run: nothing, only steps whose failure is handled (an agent's tool among them), or any step. */
@@ -93,6 +97,7 @@ function parametersOf(
   setting: Setting,
 ): Record<string, unknown> {
   const onError = setting.continues(id) ? { onError: 'continue' } : {};
+  const text = setting.reads?.(id);
   const kindOf = (step: string | null) => drawing.steps.find((s) => s.id === step)?.kind;
   const taken = (port: number): Record<string, unknown> => {
     const picks = kind === 'if' || kind === 'switch' ? setting.picks(id) : 0;
@@ -102,11 +107,11 @@ function parametersOf(
   };
   switch (kind) {
     case 'action':
-      return { tool_name: id, ...onError };
+      return { tool_name: id, ...(text && { text }), ...onError };
     case 'code':
       return { code: `return "${id}"`, ...onError };
     case 'agent':
-      return { max_steps: 5, ...onError };
+      return { max_steps: 5, ...(text && { input: text }), ...onError };
     case 'call':
       return { workflow_id: 'wf-child', tool_name: id, ...onError };
     case 'if':
@@ -118,7 +123,9 @@ function parametersOf(
     case 'while':
       return {
         mode: 'while',
-        condition: { left: '{{loopRound}}', op: 'lt', right: setting.size(id) - 1 },
+        condition: text
+          ? { left: text, op: 'ne', right: 'never' }
+          : { left: '{{loopRound}}', op: 'lt', right: setting.size(id) - 1 },
         max_iterations: 9,
       };
     case 'event':
@@ -170,7 +177,7 @@ export async function seenIn(
   errorOutputs: ErrorOutputs = 'lanes',
 ): Promise<Seen> {
   const plan = compileWorkflowIrDag(documentOf(drawing, setting), undefined, undefined, errorOutputs);
-  const seen: Seen = { ended: 'completed', ran: [], tools: new Map(), error: null };
+  const seen: Seen = { ended: 'completed', ran: [], tools: new Map(), error: null, errors: [] };
   const durable = substrate({
     run: (name, fn) => {
       const key = placeOf(name.slice(plan.id.length + 1));
@@ -187,13 +194,14 @@ export async function seenIn(
   });
   const model: AgentModelPort = {
     askAgainIn: () => null,
-    call: ({ messages, tools }) =>
-      Promise.resolve({
+    call: ({ messages, tools }) => {
+      const results = messages.filter(({ role }) => role === 'tool');
+      seen.errors.push(...results.map((result) => JSON.stringify(result)));
+      return Promise.resolve({
         text: 'done',
-        toolCalls: messages.some((m) => m.role === 'tool')
-          ? []
-          : tools.map(({ name }) => ({ id: name, name, input: {} })),
-      }),
+        toolCalls: results.length > 0 ? [] : tools.map(({ name }) => ({ id: name, name, input: {} })),
+      });
+    },
   };
   const provider = {
     key: 'memory',
@@ -203,10 +211,11 @@ export async function seenIn(
   const interpreter = new DagInterpreter(provider, undefined, undefined, code, model);
   interpreter.setSubWorkflowRunner({ run: () => Promise.resolve({ ok: true }) });
   const recorder = new Proxy({} as RunRecorder, {
-    get: (_, method) =>
-      method === 'stepStarted'
-        ? (_run: string, key: string) => Promise.resolve(void seen.ran.push(placeOf(key)))
-        : () => Promise.resolve(null),
+    get: (_, method) => (_run: string, key: string, _output: unknown, error: unknown) => {
+      if (method === 'stepStarted') seen.ran.push(placeOf(key));
+      if (method === 'stepFinished' && typeof error === 'string') seen.errors.push(error);
+      return Promise.resolve(null);
+    },
   });
   const lists = Object.fromEntries(
     drawing.steps.map(({ id, kind }) => [id, kind === 'each' ? Array(setting.size(id)).fill('item') : []]),

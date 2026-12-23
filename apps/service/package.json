@@ -40,7 +40,8 @@
     "data:disposable-domains": "ts-node --transpile-only test/disposable-domains/generate.ts",
     "auth:sign-out": "node dist/scripts/sign-out.cli.js",
     "auth:reset-two-step": "node dist/scripts/reset-two-step.cli.js",
-    "runs:legacy-report": "node dist/scripts/legacy-report.cli.js"
+    "runs:legacy-report": "node dist/scripts/legacy-report.cli.js",
+    "workflows:failure-report": "node dist/scripts/failure-report.cli.js"
   },
   "dependencies": {
     "@dbos-inc/dbos-sdk": "4.23.6",

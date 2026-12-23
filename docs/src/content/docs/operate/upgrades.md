@@ -64,11 +64,35 @@ not yet stopped, which stays as it ended. A run can still move on between the re
 restart, so each is judged again as it resumes. On a five-container install it is
 `docker compose exec service` instead; running it by hand, `docker exec sarati`.
 
+### Error outputs in a coming version
+
+Today a run stops once the error output of a step has handled its failure: a step that runs beside the
+failed one can be cut off, and a loop doesn't go on with its next round. In a coming version the run
+goes on after that, as after any other step, so a run that ends as completed today can then end as
+failed. Nothing changes until that version. This lists what it will change for the workflows that are
+live now:
+
+```bash
+cd sarati && docker compose exec sarati sarati-failure-report
+```
+
+It only reads, and needs nothing but the database. For most installs the answer is
+`Nothing changes for your workflows.` Otherwise it names each such workflow with the environments that
+run it, what will be different after which step, and what to change now so that it does the same in
+both versions. Publishing, promoting or restoring a workflow tells you the worst of it for each error
+output. [What a coming version changes](/build/canvas/#what-a-coming-version-changes) shows each kind with
+a drawing. On a five-container install it is `docker compose exec service` instead; running it by hand,
+`docker exec sarati`.
+
 ### Going back
 
 Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by hand, name the version
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
+
+**To v0.2.40 or earlier**, a fallback in a reference isn't understood: `{{get_price.price ?? "none"}}`
+gives an empty value there, even when the step returned a price. Remove the fallbacks from what is live
+before you go back.
 
 **To v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28,
 v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same

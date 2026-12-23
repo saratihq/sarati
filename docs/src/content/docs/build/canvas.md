@@ -94,6 +94,80 @@ Where a step has none of these:
 - **An agent's tool** — the agent reads the error and decides what to do next.
 - **Wait for event** — nobody answering in time isn't a failure. The run goes on without an answer.
 
+### What a coming version changes
+
+Today the run ends once an error lane is done. In a coming version it goes on after that, as after any
+other step. Nothing changes until then, and nothing for a workflow in which only the lane runs after the
+failed step.
+
+Where something does change, publishing tells you the worst of it for each error output, and what to do.
+Repair that, publish again, and you read the next. Whoever runs the instance can
+[list everything at once](/operate/upgrades/#error-outputs-in-a-coming-version). What you change now works
+the same in both versions.
+
+In these drawings "Get price" fails, and "Alert" is on its error output.
+
+**A later step reads what the failed one never gave.** "Log" runs after "Alert", asks for the price and
+fails too, so the run ends as failed:
+
+```
+Get price ────────────────────► Log
+    └── error ──► Alert ─────────┘
+```
+
+Give the reference a fallback: `{{get_price.price ?? "none"}}`. What stands after `??` is used when there
+is no value, and that works today already. Put a space on each side of `??`, and a text in double quotes.
+Or remove the wire from "Alert" to "Log".
+
+**A step that handles the failure no longer does.** "Alert" is inside a loop that "Get price" isn't in, so
+it can't be reached from there, and the run ends as failed:
+
+```
+Get stock ── error ──► Each order ── each ──► Alert
+    └──► Get price ── error ────────────────────┘
+```
+
+The same goes for a step outside the loop the failed one is in, and for an agent's tool. Give "Get price"
+its own copy of "Alert".
+
+**A step beside the failed one runs as well.** Today the failure can cut "Update sheet" off:
+
+```
+Start ──► Get price ── error ──► Alert
+  └─────► Update sheet
+```
+
+If it should run, there is nothing to do. If not, lead a wire from "Get price" to "Update sheet": it then
+runs only when "Get price" succeeded.
+
+**A wire back to the normal path is followed.** It is ignored today:
+
+```
+Get price ─────────────► Update sheet ──► Send mail
+    └── error ──► Alert ───┘
+```
+
+"Update sheet" and "Send mail" then run after "Alert". If they shouldn't, remove the wire.
+
+**A loop goes on with its next round.** Today the first failure ends the run, even when it is handled:
+
+```
+Each order ── each ──► Get price ── error ──► Alert
+    └── done ──► Send report
+```
+
+The other orders are then worked through, and "Send report" runs. There is nothing to repair.
+
+**A step that handles two failures waits for both.** It runs once, when both steps are done. If one of
+them comes after a long **Wait**, the other's failure is told only then:
+
+```
+Start ──► Get price ── error ────────────────────► Alert
+  └─────► Wait 3 days ──► Get stock ── error ────────┘
+```
+
+Give each of the two its own copy of "Alert".
+
 ## Save
 
 The save button names where the version is going: **Save new version** on `main`, **Save to
