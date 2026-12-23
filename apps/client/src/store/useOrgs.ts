@@ -29,6 +29,12 @@ export function activeOrgOf(s: Pick<OrgState, "orgs" | "activeOrgId">): OrgSumma
   return s.orgs.find((o) => o.is_personal) ?? null;
 }
 
+/** The team workspace the app is scoped to, by name; null in the personal one, and until the list has loaded. */
+export function activeTeamOf(s: Pick<OrgState, "orgs" | "activeOrgId">): string | null {
+  const org = activeOrgOf(s);
+  return org && !org.is_personal ? org.name : null;
+}
+
 /** The name a workspace goes by in the app. */
 export function orgLabel(o: Pick<OrgSummary, "is_personal" | "name">): string {
   return o.is_personal ? "Personal" : o.name;

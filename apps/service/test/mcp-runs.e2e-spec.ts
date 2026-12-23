@@ -316,6 +316,20 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect((otherMember.body.steps as unknown[]).length).toBe(1);
   });
 
+  it("the runs list holds another member's run for a session and never for a key", async () => {
+    const listed = async (r: request.Test): Promise<string[]> =>
+      ((await r.expect(200)).body.runs as Array<{ id: string }>).map((run) => run.id);
+    const ofWorkflow = () => http().get(`/api/runs?workflow_id=${workflowId}`);
+
+    const session = await listed(asSessionA(ofWorkflow().set('X-Org-Id', orgId)));
+    expect(session).toEqual(expect.arrayContaining([`${userA}:${runIdA}`, `${userB}:${runIdB}`]));
+    for (const list of [ofWorkflow(), http().get('/api/runs')]) {
+      const viaKey = await listed(list.set('Authorization', `Bearer ${keyA}`));
+      expect(viaKey).toContain(`${userA}:${runIdA}`);
+      expect(viaKey.filter((id) => !id.startsWith(`${userA}:`))).toEqual([]);
+    }
+  });
+
   it('an api_key reads its OWN run in full', async () => {
     const result = await call(keyA, 'orchestr_get_run', { run_id: refA(), include_step_outputs: true });
     expect(result.isError).toBeFalsy();

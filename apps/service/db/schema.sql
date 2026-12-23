@@ -1207,10 +1207,10 @@ CREATE INDEX ix_runtime_runs_user_started ON public.runtime_runs USING btree (us
 
 
 --
--- Name: ix_runtime_runs_workflow; Type: INDEX; Schema: public; Owner: orchestr
+-- Name: ix_runtime_runs_workflow_started; Type: INDEX; Schema: public; Owner: orchestr
 --
 
-CREATE INDEX ix_runtime_runs_workflow ON public.runtime_runs USING btree (workflow_id);
+CREATE INDEX ix_runtime_runs_workflow_started ON public.runtime_runs USING btree (workflow_id, started_at DESC);
 
 
 --

@@ -315,14 +315,19 @@ export class RunsController {
     return { run_id: runId, status: 'running' };
   }
 
-  /** The caller's run history, newest first; `?workflow_id=` filters. */
+  /** The runs the caller sees, newest first; `?workflow_id=`, `?started_by=me` and `?run=<id or run_id>` filter. */
   @Scope('workflow:read')
   @Get()
   async listRuns(
     @Req() req: Request,
     @Query('limit') limit?: string,
     @Query('workflow_id') workflowId?: string,
+    @Query('started_by') startedBy?: string,
+    @Query('run') run?: string,
   ): Promise<Record<string, unknown>> {
+    if (startedBy && startedBy !== 'me') {
+      throw new HttpException({ detail: "started_by must be 'me'" }, 400);
+    }
     const parsed = limit !== undefined && limit !== '' ? Number(limit) : 50;
     if (!Number.isInteger(parsed) || parsed < 1) {
       throw new HttpException({ detail: 'limit must be a positive integer' }, 400);
@@ -331,6 +336,8 @@ export class RunsController {
       runs: await this.runs.listRuns(await this.access(req), {
         limit: parsed,
         workflowId: this.parsedWorkflowId(workflowId),
+        startedByCaller: startedBy === 'me',
+        run,
       }),
     };
   }

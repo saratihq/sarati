@@ -107,6 +107,10 @@ Where the app can say which account a connection signs in as, the connection is 
 account is connected and again when you **Test** it under **Integrations**. A step can also write to
 that account: see [Your own account](/build/data/#your-own-account).
 
+In a team workspace, everyone in it sees what a run's steps returned, a test's too. Test a step that
+reads your own mail there, and your teammates can open that mail under [**Runs**](/run/runs/). Use a
+workflow in your personal workspace for what only you should see.
+
 ## The AI Agent step needs one too
 
 An **AI Agent** step calls a model, and that model call is a connection like any other: connect

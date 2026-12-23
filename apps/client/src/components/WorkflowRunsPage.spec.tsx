@@ -1,15 +1,18 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowRunsPage from "@/components/WorkflowRunsPage";
+import { useAuth } from "@/store/useAuth";
+import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listRuns: vi.fn(),
   getRun: vi.fn(),
 }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+let search = "";
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
 vi.mock("next/link", () => ({
   default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
 }));
@@ -20,7 +23,9 @@ vi.mock("@/components/WorkflowDetail", () => ({
 const listRuns = vi.mocked(api.listRuns);
 const getRun = vi.mocked(api.getRun);
 
-const run = (over: Partial<api.RunSummary>): api.RunSummary => ({
+const ME = "u-me";
+const run = (over: Partial<api.ListedRun>): api.ListedRun => ({
+  id: `${ME}:${over.run_id ?? "r"}`,
   run_id: "r",
   workflow_id: "wf-1",
   workflow_name: "Notify the channel",
@@ -30,12 +35,124 @@ const run = (over: Partial<api.RunSummary>): api.RunSummary => ({
   duration_ms: 1000,
   error: null,
   source: "manual",
+  triggered_by: { id: ME, email: "me@example.com", name: "Me" },
   ...over,
 });
 
 describe("WorkflowRunsPage", () => {
   afterEach(() => {
     vi.useRealTimers();
+    getRun.mockReset();
+  });
+
+  describe("a team workspace's runs", () => {
+    const ada = { id: "u-ada", email: "ada@example.com", name: "Ada" };
+    const teamRuns = [
+      run({ run_id: "same", id: "u-ada:same", triggered_by: ada }),
+      run({ run_id: "same" }),
+      run({ run_id: "hook", id: "u-ada:hook", source: "webhook", status: "error", triggered_by: ada }),
+      run({ run_id: "unnamed", id: "u-bo:unnamed", triggered_by: { id: "u-bo", email: "bo@example.com", name: null } }),
+    ];
+    beforeEach(() => {
+      useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+      listRuns.mockResolvedValue({ runs: teamRuns });
+      getRun.mockImplementation((id) => Promise.resolve({ ...run({ run_id: id }), steps: [{ node_id: `step of ${id}`, status: "completed" }] }));
+      Element.prototype.scrollIntoView = vi.fn();
+    });
+    afterEach(() => {
+      search = "";
+      useAuth.setState({ user: null });
+    });
+
+    it("names the teammate who started a run, and neither you nor who set up a trigger", async () => {
+      render(<WorkflowRunsPage />);
+      const rows = await screen.findAllByRole("button", { expanded: false });
+      expect(rows.map((row) => /by (\S+?)(?=Default)/.exec(row.textContent ?? "")?.[1] ?? null)).toEqual(["Ada", null, null, "bo@example.com"]);
+    });
+
+    it("opens a teammate's run by its own handle, one row at a time where two runs share a run id", async () => {
+      render(<WorkflowRunsPage />);
+      await userEvent.setup().click((await screen.findAllByRole("button", { expanded: false }))[0]!);
+      expect(await screen.findByText("step of u-ada:same")).toBeInTheDocument();
+      expect(new Set(getRun.mock.calls.map(([id]) => id))).toEqual(new Set(["u-ada:same"]));
+      expect(screen.getAllByRole("button", { expanded: true })).toHaveLength(1);
+      expect(screen.getByText("Run ID: u-ada:same")).toBeInTheDocument();
+    });
+
+    it("shows your own run's short id, and the full id of any other person's, a trigger's included, as the API takes them", async () => {
+      render(<WorkflowRunsPage />);
+      const user = userEvent.setup();
+      const rows = await screen.findAllByRole("button", { expanded: false });
+      await user.click(rows[1]!);
+      expect(await screen.findByText("Run ID: same")).toBeInTheDocument();
+      await user.click(rows[2]!);
+      expect(await screen.findByText("Run ID: u-ada:hook")).toBeInTheDocument();
+    });
+
+    it.each(["hook", "u-ada:hook"])("a link to a teammate's run opens it, given as %s", async (linked) => {
+      search = `run=${encodeURIComponent(linked)}`;
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("step of u-ada:hook")).toBeInTheDocument();
+      expect(screen.queryByText("The run your link opens")).not.toBeInTheDocument();
+    });
+
+    it.each(["old", "u-ada:old"])("a link to a run the list doesn't hold fetches it and opens it above the list, given as %s", async (link) => {
+      search = `run=${encodeURIComponent(link)}`;
+      listRuns.mockImplementation(async (params) => ({
+        runs: params?.run === link ? [run({ run_id: "old", id: "u-ada:old", triggered_by: ada })] : teamRuns,
+      }));
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("step of u-ada:old")).toBeInTheDocument();
+      expect(screen.getByText("The run your link opens")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { expanded: false })).toHaveLength(teamRuns.length);
+    });
+
+    it("a link to a run that is gone says so, and the list stays", async () => {
+      search = "run=long-gone";
+      listRuns.mockImplementation(async (params) => ({ runs: params?.run ? [] : teamRuns }));
+      render(<WorkflowRunsPage />);
+      expect(await screen.findByText("The run your link points to is gone, or you can't open it.")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { expanded: false })).toHaveLength(teamRuns.length);
+      expect(getRun).not.toHaveBeenCalled();
+    });
+
+    describe("in the team's own workspace", () => {
+      const personal = { id: "o-me", name: "Me", is_personal: true, role: "owner" };
+      const acme = { id: "o-acme", name: "Acme", is_personal: false, role: "member" };
+      beforeEach(() => useOrgs.setState({ orgs: [personal, acme] as never, activeOrgId: acme.id }));
+      afterEach(() => useOrgs.setState({ orgs: [], activeOrgId: null }));
+
+      it("says who sees the runs, and lists only yours when asked", async () => {
+        listRuns.mockImplementation(async (params) => ({ runs: params?.startedByMe ? [teamRuns[1]!] : teamRuns }));
+        render(<WorkflowRunsPage />);
+        expect(await screen.findAllByRole("button", { expanded: false })).toHaveLength(teamRuns.length);
+        expect(screen.getByText("Everyone in Acme sees these runs and what each step returned.")).toBeInTheDocument();
+
+        await userEvent.setup().click(screen.getByRole("button", { name: "Runs I started" }));
+        expect(await screen.findAllByRole("button", { expanded: false })).toHaveLength(1);
+        expect(screen.getByRole("button", { name: "Runs I started" })).toHaveAttribute("aria-pressed", "true");
+      });
+
+      it("an answer for the filter left behind never replaces the one chosen", async () => {
+        let everyones = (_: { runs: api.ListedRun[] }) => {};
+        listRuns.mockImplementation((params) =>
+          params?.startedByMe ? Promise.resolve({ runs: [] }) : new Promise((resolve) => (everyones = resolve)),
+        );
+        render(<WorkflowRunsPage />);
+        await userEvent.setup().click(screen.getByRole("button", { name: "Runs I started" }));
+        expect(await screen.findByText("You haven't started a run of this workflow yet.")).toBeInTheDocument();
+        await act(async () => everyones({ runs: teamRuns }));
+        expect(screen.getByText("You haven't started a run of this workflow yet.")).toBeInTheDocument();
+      });
+
+      it("a personal workspace has neither the filter nor the line", async () => {
+        useOrgs.setState({ activeOrgId: null });
+        render(<WorkflowRunsPage />);
+        await screen.findAllByRole("button", { expanded: false });
+        expect(screen.queryByRole("group", { name: "Whose runs" })).not.toBeInTheDocument();
+        expect(screen.queryByText(/sees these runs/)).not.toBeInTheDocument();
+      });
+    });
   });
 
   // The editor's Run is the one control that starts a run for every trigger kind; the overview has none.
@@ -127,7 +244,7 @@ describe("WorkflowRunsPage", () => {
       ...run({ run_id: runId, status: "waiting" }),
       steps: [],
       waiting:
-        runId === "r-sleep"
+        runId === `${ME}:r-sleep`
           ? { kind: "timer", until: "2026-10-12T09:30:00.000Z" }
           : { kind: "event", until: "2026-10-09T10:00:00.000Z" },
     }));

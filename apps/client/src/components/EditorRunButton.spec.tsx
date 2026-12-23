@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import EditorRunButton from "@/components/EditorRunButton";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -60,6 +61,30 @@ async function startAndWatchOnce() {
   await user.click(screen.getByRole("button", { name: "Run" }));
   await act(() => vi.advanceTimersByTimeAsync(3100));
 }
+
+describe("EditorRunButton before a run", () => {
+  const personal = { id: "o-me", name: "Me", is_personal: true, role: "owner" };
+  const acme = { id: "o-acme", name: "Acme", is_personal: false, role: "member" };
+  const line = () => screen.queryByText("Everyone in Acme sees these runs");
+  beforeEach(() => useOrgs.setState({ orgs: [personal, acme] as never, activeOrgId: acme.id }));
+  afterEach(() => useOrgs.setState({ orgs: [], activeOrgId: null }));
+
+  it("says who will see the run of a team's workflow", () => {
+    render(<EditorRunButton />);
+    expect(line()).toBeInTheDocument();
+  });
+
+  it("says nothing in a personal workspace, or on a draft never saved, whose runs only its author sees", () => {
+    useWorkflow.setState({ workflowId: null });
+    render(<EditorRunButton />);
+    expect(line()).not.toBeInTheDocument();
+    act(() => {
+      useWorkflow.setState({ workflowId: "wf-1" });
+      useOrgs.setState({ activeOrgId: null });
+    });
+    expect(screen.queryByText(/sees these runs/)).not.toBeInTheDocument();
+  });
+});
 
 describe("EditorRunButton watching a run whose call is still open", () => {
   // The service says `error`, never `failed`: watching for the wrong word left the panel on "Running…".
