@@ -130,6 +130,7 @@ export const FEATURES = [
   'retry',
   'error-lane',
   'failure-path',
+  'unsaid-output',
   'lane-then-fatal',
   'call-workflow',
   'while',
@@ -442,7 +443,10 @@ class PlanBuilder {
         this.features.add('failure-path');
         return { source: errorPortOf(source.id), port: 0 };
       }
-      return { source: source.id, port: this.int(0, ports(source) - 1) };
+      const port = this.int(0, ports(source) - 1);
+      if (this.chance(0.9)) return { source: source.id, port };
+      this.features.add('unsaid-output');
+      return { source: source.id };
     });
   }
 }

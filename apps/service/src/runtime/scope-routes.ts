@@ -5,6 +5,10 @@ const NONE: ReadonlySet<string> = new Set();
 /** The output a step that ran left by: a router's own number, its error output, or `any` for the one output of another step. */
 type Output = number | 'any' | 'error';
 
+/** Whether a step that left by `output`, undefined for one that was skipped, did so by its normal output `port`; a document may leave a wire's number out. */
+const leaves = (output: Output | undefined, port: number | undefined): boolean =>
+  output === 'any' || (typeof output === 'number' && output === port);
+
 /**
  * Which steps of one scope run (constitution row 12): one with a live source, unless a failure cut another of its wires
  * and none of its live ones comes from a path that handles that failure. A step a live error output leads straight to always runs.
@@ -32,7 +36,7 @@ export class ScopeRoutes {
       const failing = failureOf(source);
       const from = failing ?? source;
       const output = this.leftBy.get(from);
-      if (failing === null ? output === 'any' || output === port : output === 'error') {
+      if (failing === null ? leaves(output, port) : output === 'error') {
         live = true;
         if (failing !== null) {
           handles = true;

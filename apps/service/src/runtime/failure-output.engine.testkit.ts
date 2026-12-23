@@ -1,4 +1,4 @@
-import { emptySettings, type IRNode, type WorkflowIR } from '../ir/models';
+import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import { substrate } from '../providers/durable-step.testkit';
 import type { AgentModelPort } from './agent';
@@ -147,14 +147,13 @@ export function documentOf(drawing: Drawing, setting: Setting): WorkflowIR {
     position: { x: 0, y: 0 },
     metadata: {},
   }));
-  const edges = drawing.wires.map((w, i) => ({
-    id: `e${i}`,
-    source_node_id: w.from,
-    source_port: w.port,
-    target_node_id: w.to,
-    target_port: 0,
-    port_type: w.output === 'normal' ? 'main' : w.output,
-  }));
+  const edges = drawing.wires.map((w, i) => {
+    const ends = { id: `e${i}`, source_node_id: w.from, target_node_id: w.to };
+    // As by hand: where from and where to, and nothing more.
+    if (Number.isNaN(w.port)) return ends as IREdge;
+    const type = w.output === 'normal' ? 'main' : w.output;
+    return { ...ends, source_port: w.port, target_port: 0, port_type: type };
+  });
   return {
     version: '1',
     name: 'drawing',

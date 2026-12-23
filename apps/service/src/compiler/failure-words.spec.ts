@@ -40,6 +40,9 @@ describe('the note of an error output on publishing', () => {
     ['one that leads two steps on', 'T>A; A>C; A!H; H>D', { H: '{{A.error.message}}' }],
     ['a wire no run follows, today or then', 'T>A; A>L:L; L*C; A!C; A!H', {}],
     ['a workflow no run can be made of', 'T>A; A>A; T>C; A!H', {}],
+    ['a wire that doesn’t say by which output it leaves an If', 'T>A; A>D; A!i:I; i>?>D', {}],
+    ['a step no run comes to', 'T>i:I; i>?>A; A>C; A!H', {}],
+    ['a handler no run comes to', 'T>A; A>C; A!i:I; i>?>H', {}],
   ])('says nothing of %s', (_what, shape, reads) => {
     expect(notes(shape, reads)).toEqual([]);
   });

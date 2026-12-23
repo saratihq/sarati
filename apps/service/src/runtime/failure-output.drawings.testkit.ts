@@ -26,6 +26,8 @@ const CLASSES: Record<string, string> = {
 const FAILABLE: ReadonlySet<StepKind> = new Set(['action', 'code', 'agent', 'call']);
 const LOOPS: ReadonlySet<StepKind> = new Set(['each', 'while']);
 const PORTS: Partial<Record<StepKind, number>> = { if: 2, switch: 3 };
+/** The number of a wire that says none, as one written by hand or by an agent may not: no output of an If or a Switch, and of a loop the one after it. */
+const UNSAID = Number.NaN;
 
 function rng(seed: number): () => number {
   let a = seed ^ 0x9e3779b9;
@@ -111,14 +113,15 @@ class Draft {
     this.edges = this.edges.filter((e) => !gone.has(e.s));
   }
 
-  drawing(): Drawing {
+  /** The drawing, `unsaid` choosing the wires that don't say which output they leave by. */
+  drawing(unsaid: (wire: DraftEdge) => boolean): Drawing {
     return {
       steps: this.order.map((id) => ({ id, kind: this.kinds.get(id)! })),
       wires: this.edges.map((e): Wire => ({
         from: e.s,
         to: e.t,
         output: e.type === 'main' ? 'normal' : e.type,
-        port: e.port,
+        port: e.type === 'main' && unsaid(e) ? UNSAID : e.port,
       })),
     };
   }
@@ -192,7 +195,7 @@ const MOTIFS = [
   'n5:G~n2; n2>n1; n11>n5; n12>n2; n1>n11; n7:l*n5; n5!n12',
 ];
 
-const STATEMENT = /^(\w+)(?::(\w))?(>\d+>|[>!~*])(\w+)(?::(\w))?$/;
+const STATEMENT = /^(\w+)(?::(\w))?(>(?:\d+|\?)>|[>!~*])(\w+)(?::(\w))?$/;
 
 function applyMotif(d: Draft, motif: string, glue: boolean): void {
   const statements = motif.split(';').map((s) => STATEMENT.exec(s.trim())!);
@@ -240,6 +243,13 @@ function randomGraph(d: Draft, size: number): void {
   }
 }
 
+// In every second drawing about one wire in five; chosen apart from the drawing, which stays the same for its seed.
+function saysNone(seed: number): () => boolean {
+  const r = rng(~seed);
+  const some = r() < 0.5;
+  return () => some && r() < 0.2;
+}
+
 /** The drawing a seed stands for: a known shape or a random one, sometimes with more added; `large` glues several together. */
 export function drawingFor(seed: number, large = false): Drawing {
   const r = rng(seed);
@@ -261,7 +271,8 @@ export function drawingFor(seed: number, large = false): Drawing {
   else if (roll < 0.3) d.wire(d.add('trigger'), pick(r, d.steps()), 'main');
   if (r() < 0.5) shuffle(r, d.order);
   if (r() < 0.5) shuffle(r, d.edges);
-  return d.drawing();
+  const unsaid = saysNone(seed);
+  return d.drawing(() => unsaid());
 }
 
 /** One normal output of a step, or its error output; a loop's is the one after it. */
@@ -307,17 +318,19 @@ export function soundDrawingFor(seed: number): Drawing {
   for (let k = pick(d.r, [0, 0, 1, 2]); k > 0; k--) d.wire(trigger, pick(d.r, d.steps()), 'main');
   if (d.r() < 0.5) shuffle(d.r, d.order);
   if (d.r() < 0.5) shuffle(d.r, d.edges);
-  return d.drawing();
+  const unsaid = saysNone(seed);
+  // A wire into a loop's body has to say so.
+  return d.drawing(({ s, port }) => unsaid() && !(LOOPS.has(d.kinds.get(s)!) && port === 0));
 }
 
-/** A drawing on one line: a>b normal, a>1>b its second normal output, a*b into a loop's body, a!b error, a~b tool. */
+/** A drawing on one line: a>b normal, a>1>b its second normal output, a>?>b one it doesn't say, a*b into a loop's body, a!b error, a~b tool. */
 export function sketch(drawing: Drawing): string {
   const kinds = new Map(drawing.steps.map((s) => [s.id, s.kind]));
   const op = (w: Wire): string => {
     if (w.output === 'error') return '!';
     if (w.output === 'tool') return '~';
     if (LOOPS.has(kinds.get(w.from)!) && w.port === 0) return '*';
-    return w.port === 0 ? '>' : `>${w.port}>`;
+    return w.port === 0 ? '>' : `>${Number.isNaN(w.port) ? '?' : w.port}>`;
   };
   const steps = drawing.steps.map((s) => `${s.id}:${s.kind}`).join(' ');
   return `${steps} | ${drawing.wires.map((w) => `${w.from}${op(w)}${w.to}`).join(' ')}`;

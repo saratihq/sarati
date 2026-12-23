@@ -9,6 +9,8 @@ import {
   type DagSwitchNode,
   errorPortOf,
   failureOf,
+  type Guard,
+  hasOutput,
   isScopeStart,
 } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
@@ -71,6 +73,8 @@ interface Scope {
   plan: DagPlan;
   /** Where each of its nodes stands. */
   places: ReadonlyMap<string, number>;
+  /** Those of them some run comes to. */
+  reached: Reached;
   within: { scope: Scope; loop: DagNode } | null;
 }
 
@@ -174,11 +178,28 @@ function compiledOrNull(ir: WorkflowIR): DagPlan | null {
 const isFollowed = (followed: ReadonlySet<string>, { from, to }: Wire, onError: boolean): boolean =>
   followed.has(`${onError ? errorPortOf(from) : from}>${to}`);
 
+/** The nodes of a plan that some run of it comes to, by id. */
+type Reached = ReadonlyMap<string, DagNode>;
+
+// Whether a run ever goes on by a guard: it comes to its source, and that has the output.
+function leads(reached: Reached, { source, port }: Guard): boolean {
+  const node = reached.get(failureOf(source) ?? source);
+  return node !== undefined && hasOutput(node, port);
+}
+
+function reachedIn({ nodes }: DagPlan): Reached {
+  const reached = new Map<string, DagNode>();
+  for (const node of nodes)
+    if (node.guards.length === 0 || node.guards.some((guard) => leads(reached, guard)))
+      reached.set(node.id, node);
+  return reached;
+}
+
 // The steps that handle each step's failure today, wherever they were copied to.
 function handlersIn(today: DagPlan): Map<string, Set<string>> {
   const handlers = new Map<string, Set<string>>();
   const note = (plan: DagPlan, failing: string | null): void => {
-    for (const node of plan.nodes) {
+    for (const node of reachedIn(plan).values()) {
       if (failing !== null && !isScopeStart(node.id)) {
         const known = handlers.get(failing);
         if (known) known.add(node.id);
@@ -231,7 +252,9 @@ class Flow {
   }
 
   private note(plan: DagPlan, within: Scope['within']): void {
-    const scope: Scope = { plan, places: new Map(plan.nodes.map(({ id }, at) => [id, at])), within };
+    const reached =
+      !within || within.scope.reached.has(within.loop.id) ? reachedIn(plan) : new Map<string, DagNode>();
+    const scope: Scope = { plan, places: new Map(plan.nodes.map(({ id }, at) => [id, at])), reached, within };
     this.scopes.push(scope);
     for (const node of plan.nodes) {
       if (!isScopeStart(node.id)) this.scopeOf.set(node.id, scope);
@@ -242,14 +265,19 @@ class Flow {
   /** Every wire a run follows, as `<source of its guard>><step>`. */
   wires(): Set<string> {
     return new Set(
-      this.scopes.flatMap(({ plan }) =>
-        plan.nodes.flatMap((node) => node.guards.map(({ source }) => `${source}>${node.id}`)),
+      this.scopes.flatMap((scope) =>
+        scope.plan.nodes.flatMap((node) =>
+          node.guards
+            .filter((guard) => leads(scope.reached, guard))
+            .map(({ source }) => `${source}>${node.id}`),
+        ),
       ),
     );
   }
 
+  /** The steps some run comes to. */
   steps(): string[] {
-    return [...this.scopeOf.keys()];
+    return [...this.scopeOf].filter(([id, { reached }]) => reached.has(id)).map(([id]) => id);
   }
 
   private nodeOf(id: string): DagNode | undefined {
@@ -371,11 +399,12 @@ class Flow {
   }
 
   // The steps of `scope` a way over the error output of `failing` leads to.
-  private ledToBy({ plan }: Scope, failing: string): Set<string> {
+  private ledToBy({ plan, reached }: Scope, failing: string): Set<string> {
     const led = new Set<string>();
+    const isLed = ({ source }: Guard): boolean =>
+      failureOf(source) === failing || led.has(failureOf(source) ?? source);
     for (const { id, guards } of plan.nodes)
-      if (guards.some(({ source }) => failureOf(source) === failing || led.has(failureOf(source) ?? source)))
-        led.add(id);
+      if (guards.some((guard) => isLed(guard) && leads(reached, guard))) led.add(id);
     return led;
   }
 

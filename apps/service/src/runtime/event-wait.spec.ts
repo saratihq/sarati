@@ -272,7 +272,7 @@ const nested = (n: DagNode): DagPlan[] => {
 // The frozen rule stated plainly and slowly: every assignment of the routers upstream of a pair, and liveness by recursion.
 function referenceRouted(p: DagPlan, routed = new Set<string>()): Set<string> {
   const index = new Map(p.nodes.map((n, k) => [n.id, k]));
-  const sources = (k: number): Array<{ s: number; port: number }> =>
+  const sources = (k: number): Array<{ s: number; port: number | undefined }> =>
     p.nodes[k]!.guards.flatMap((g) => {
       const s = index.get(g.source);
       return s !== undefined && s < k ? [{ s, port: g.port }] : [];
@@ -343,7 +343,8 @@ function randomPlan(
       ? []
       : Array.from({ length: 1 + Math.floor(rand() * 2) }, () => {
           const source = nodes[Math.floor(rand() * k)]!;
-          return { source: source.id, port: Math.floor(rand() * ports(source)) };
+          const port = Math.floor(rand() * ports(source));
+          return rand() < 0.1 ? { source: source.id } : { source: source.id, port };
         });
   for (let k = 0; k < size; k++) {
     const id = `n${ids.next++}`;

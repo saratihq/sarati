@@ -21,9 +21,10 @@ export interface Guard {
   source: string;
   /**
    * the upstream's output port — main = 0; IF then = 0, else = 1; a SWITCH's
-   * ports are 0..N-1 for its N cases (in order) and N for the default/fallback.
+   * ports are 0..N-1 for its N cases (in order) and N for the default/fallback. Absent where the
+   * document's wire doesn't say it: that is no output of an IF or a SWITCH.
    */
-  port: number;
+  port?: number;
 }
 
 /** Run a provider action — `ActionNode`'s payload, with the error lane as a nested `DagPlan`. */
@@ -194,6 +195,13 @@ export const scopeStart = (): DagSwitchNode => ({ kind: 'switch', id: SCOPE_STAR
 
 /** Whether a node or guard's source is {@link scopeStart}, which nobody drew. */
 export const isScopeStart = (id: string): boolean => id === SCOPE_START;
+
+/** Whether a run can go on from `node` by its output `port`: an If and a Switch have only their own, any other step has one whatever its number. */
+export function hasOutput(node: DagNode, port: number | undefined): boolean {
+  if (node.kind !== 'if' && node.kind !== 'switch') return true;
+  const last = node.kind === 'if' ? 1 : node.cases.length;
+  return port !== undefined && Number.isInteger(port) && port >= 0 && port <= last;
+}
 
 const ERROR_PORT = '#error';
 
