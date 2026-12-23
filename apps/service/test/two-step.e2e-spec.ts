@@ -380,17 +380,16 @@ describe('two-step verification (e2e, isolated DB)', () => {
     const listed = await as(session, from(app).get('/api/account/sessions')).expect(200);
     expect(listed.body.map((s: { id: string }) => s.id)).not.toContain(token.split('.')[0]);
 
-    const granted = await secondFactor(token, { totp: totpNow(secret) }).expect(200);
+    const code = totpNow(secret);
+    const granted = await secondFactor(token, { totp: code }).expect(200);
     expect(granted.headers['cache-control']).toBe('no-store');
     expect(Object.keys(granted.body).sort()).toEqual(['expires_at', 'session_expires_at', 'token', 'user']);
     expect(granted.body.user).toEqual({ id: bo.id, email: bo.email, name: bo.name });
     expect(setCookieOf(granted)).toHaveLength(1);
     expect((await me(granted.body.token as string).expect(200)).body.user.id).toBe(bo.id);
 
-    expect((await secondFactor(token, { totp: totpNow(secret) }).expect(400)).body.code).toBe(
-      'second_factor_expired',
-    );
-    const replayed = await secondFactor(stepOf(await login(bo)), { totp: totpNow(secret) }).expect(400);
+    expect((await secondFactor(token, { totp: code }).expect(400)).body.code).toBe('second_factor_expired');
+    const replayed = await secondFactor(stepOf(await login(bo)), { totp: code }).expect(400);
     expect(replayed.body).toMatchObject({ code: 'code_invalid', attempts_left: 4 });
     expect(
       (await secondFactor(`${token.split('.')[0]}.short`, { totp: '123456' }).expect(400)).body.code,
@@ -618,10 +617,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect((await change(aged).expect(403)).body.code).toBe('reauth_required');
 
     const before = await verifiedAt(aged);
-    const stamped = await reverify({ totp: totpNow(secret) }).expect(200);
+    const totp = totpNow(secret);
+    const stamped = await reverify({ totp }).expect(200);
     expect(await verifiedAt(aged)).toBeGreaterThan(before);
     expect(setCookieOf(stamped)).toHaveLength(1);
-    expect((await reverify({ totp: totpNow(secret) }).expect(400)).body.code).toBe('code_invalid');
+    expect((await reverify({ totp }).expect(400)).body.code).toBe('code_invalid');
     await reverify({ backup_code: backupCodes[0]! }).expect(200);
     await change(stamped.body.token as string).expect(200);
   });
