@@ -480,10 +480,9 @@ function DynamicOptionsField({
   );
 }
 
-/** A pickable field discovered in a step's live sample — a dot-path + a value preview. */
+/** A pickable field discovered in a step's live sample — the keys that lead to it + a value preview. */
 interface SampleField {
-  /** Path appended to the step ref to form `{{refKey.path}}`. */
-  path: string;
+  keys: string[];
   /** A short, one-line preview of the value at that path. */
   preview: string;
 }
@@ -524,19 +523,24 @@ function sampleFields(sample: unknown): SampleField[] {
   const out: SampleField[] = [];
   const MAX = 60;
   const MAX_DEPTH = 5;
-  const walk = (value: unknown, path: string, depth: number): void => {
+  const walk = (value: unknown, keys: string[]): void => {
     if (out.length >= MAX) return;
-    if (path) out.push({ path, preview: previewValue(value) });
+    if (keys.length > 0) out.push({ keys, preview: previewValue(value) });
     const isPlainObject = value !== null && typeof value === "object" && !Array.isArray(value);
-    if (isPlainObject && depth < MAX_DEPTH) {
+    if (isPlainObject && keys.length < MAX_DEPTH) {
       for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
         if (out.length >= MAX) break;
-        walk(v, path ? `${path}.${k}` : k, depth + 1);
+        walk(v, [...keys, k]);
       }
     }
   };
-  walk(sample, "", 0);
+  walk(sample, []);
   return out;
+}
+
+/** The way through `keys` as code: `.name`, or `["first name"]` for a key that isn't a plain name. */
+function codePath(keys: string[]): string {
+  return keys.map((key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)).join("");
 }
 
 /** Distinct upstream step ids referenced by `{{stepId.path}}` tokens in a step's props. */
@@ -1124,7 +1128,8 @@ function ReferenceTextInput({
                 </div>
               )}
               {upstream.map((s, i) => {
-                const fields = s.fields ?? [];
+                // `{{step.}}` is the whole output, so a key without a name can't be written here.
+                const fields = (s.fields ?? []).filter((f) => !f.keys.includes(""));
                 const label = s.isTrigger ? "Trigger payload" : s.name;
                 return (
                   <div
@@ -1154,14 +1159,14 @@ function ReferenceTextInput({
                     </button>
                     {fields.map((f) => (
                       <button
-                        key={f.path}
+                        key={codePath(f.keys)}
                         type="button"
                         role="menuitem"
-                        onClick={() => insertToken(`{{${s.refKey}.${f.path}}}`, false)}
+                        onClick={() => insertToken(`{{${s.refKey}.${f.keys.join(".")}}}`, false)}
                         className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
                         style={{ color: "var(--orchestr-ink)" }}
                       >
-                        <span className="text-[11px] font-mono truncate">.{f.path}</span>
+                        <span className="text-[11px] font-mono truncate">.{f.keys.join(".")}</span>
                         <span
                           className="text-[10px] font-mono shrink-0 truncate max-w-[110px]"
                           style={{ color: "var(--orchestr-ink-subtle)" }}
@@ -3209,8 +3214,8 @@ function IfEditor({
 function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   const [copied, setCopied] = useState<string | null>(null);
   if (upstream.length === 0) return null;
-  const tokenFor = (s: UpstreamStep, path?: string): string =>
-    (s.isTrigger ? "trigger" : `steps.${s.refKey}`) + (path ? `.${path}` : "");
+  const tokenFor = (s: UpstreamStep, keys: string[] = []): string =>
+    s.isTrigger ? `trigger${codePath(keys)}` : `steps${codePath([s.refKey, ...keys])}`;
   const copy = (token: string) => {
     void navigator.clipboard.writeText(token).then(() => {
       setCopied(token);
@@ -3248,14 +3253,14 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                 <div className="pl-2 flex flex-wrap gap-x-2">
                   {fields.map((f) => (
                     <button
-                      key={f.path}
+                      key={codePath(f.keys)}
                       type="button"
-                      onClick={() => copy(tokenFor(s, f.path))}
-                      title={`Copy ${tokenFor(s, f.path)} — ${f.preview}`}
+                      onClick={() => copy(tokenFor(s, f.keys))}
+                      title={`Copy ${tokenFor(s, f.keys)} — ${f.preview}`}
                       className="bg-transparent border-none p-0 cursor-pointer text-[9.5px] font-mono"
-                      style={{ color: copied === tokenFor(s, f.path) ? "var(--orchestr-ink)" : "var(--orchestr-ink-subtle)" }}
+                      style={{ color: copied === tokenFor(s, f.keys) ? "var(--orchestr-ink)" : "var(--orchestr-ink-subtle)" }}
                     >
-                      .{f.path}
+                      {codePath(f.keys)}
                     </button>
                   ))}
                 </div>
