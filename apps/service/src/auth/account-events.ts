@@ -1,6 +1,7 @@
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { liveAccountSql } from '../accounts/deleted-user';
+import { wholeJson } from '../common/whole-json';
 import { ACCOUNT_EVENT_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { rawMutate } from '../database/raw-query';
 import { type Sql, sqlOver } from '../database/sql-port';
@@ -32,7 +33,7 @@ export async function emitAccountEvent(
        VALUES (gen_random_uuid(), ${personalOrgIdSql('$1::uuid')}, $1, 'system', $2, 'user', $1, $3::json, now())
        RETURNING id)
      SELECT id FROM emitted`,
-    [userId, type, JSON.stringify(payload)],
+    [userId, type, wholeJson(payload)],
   );
 }
 
@@ -155,7 +156,7 @@ async function writeInDay(
                            || jsonb_build_object('count', (e.payload ->> 'count')::int + 1))::json
           WHERE e.id = $1::uuid RETURNING e.id)
        SELECT id FROM added`,
-      [today!.shared, JSON.stringify({ ...payload, last_at: at })],
+      [today!.shared, wholeJson({ ...payload, last_at: at })],
     );
     return;
   }

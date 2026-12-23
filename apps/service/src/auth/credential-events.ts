@@ -1,3 +1,4 @@
+import { wholeJson } from '../common/whole-json';
 import type { Sql } from '../database/sql-port';
 import { orLost } from './or-lost';
 
@@ -71,6 +72,6 @@ async function write(
          FROM json_array_elements($4::json) c
        RETURNING id)
      SELECT id FROM emitted`,
-    [actorType, type, kind, JSON.stringify(rows)],
+    [actorType, type, kind, wholeJson(rows)],
   );
 }

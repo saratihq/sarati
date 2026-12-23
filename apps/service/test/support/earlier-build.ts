@@ -45,6 +45,11 @@ export interface EarlierBuild {
   remove(): void;
 }
 
+/** The file `path` (from the repo root) as `release` has it. */
+export function fileIn(release: Release, path: string): string {
+  return git('show', `${release.sha}:${path}`);
+}
+
 // The store this checkout was installed from, so an earlier build installs from it whatever HOME the run is given.
 function installedStore(): string {
   const modules = readFileSync(join(REPO, 'node_modules', '.modules.yaml'), 'utf8');

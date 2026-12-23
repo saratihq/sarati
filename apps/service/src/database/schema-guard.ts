@@ -361,6 +361,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe: "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_run_steps_struck'",
   },
   {
+    migration: '077_event_text_whole.sql',
+    // Data canary: an event that holds half an emoji or a NUL means 077 never ran; it looks for just what 077 repairs.
+    probe: String.raw`SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM domain_events WHERE payload::text LIKE '%\\u%' AND payload::text ~* '(?<!\\)((?:\\\\)*)\\u(?:0000|d[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})')`,
+  },
+  {
     migration: '079_failure_emails.sql',
     probe:
       "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_failures_uncounted' AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name || '.' || column_name IN ('failure_alerts.next_email_at', 'failure_emails.settled_at', 'failure_email_opt_outs.workflow_id', 'refused_addresses.refused_at')) = 4",

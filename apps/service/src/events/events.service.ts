@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { whole } from '../common/whole-json';
 import { DomainEventEntity } from '../database/entities/domain-event.entity';
 import { newId, now } from '../database/ids';
 
@@ -33,7 +34,7 @@ export class EventsService {
       type: event.type,
       subjectType: event.subjectType ?? null,
       subjectId: event.subjectId ?? null,
-      payload: event.payload ?? null,
+      payload: whole(event.payload ?? null),
       createdAt: now(),
     });
     await em.save(DomainEventEntity, row);

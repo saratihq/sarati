@@ -713,6 +713,27 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
+  /** Constitution #29: every event's text is made whole as it is written, since an account's deletion reads into them all; the one its mark writes holds only words of the database's own. */
+  it('events are written in four places, and what a person or a provider wrote is made whole in each', () => {
+    const writers = sources().filter(
+      (f) =>
+        /\bcreate\(DomainEventEntity\b/.test(f.text) ||
+        spelledStrings(f.text).some((text) => /INSERT INTO domain_events/.test(text)),
+    );
+    const whole = writers.map((f) => [f.rel, callsTo(f.text, 'whole') + callsTo(f.text, 'wholeJson') > 0]);
+    expect(Object.fromEntries(whole)).toEqual({
+      'accounts/account-deletion.sql.ts': false,
+      'auth/account-events.ts': true,
+      'auth/credential-events.ts': true,
+      'events/events.service.ts': true,
+    });
+    const importing = sources().filter((f) => /import \{[^}]*\bDomainEventEntity\b/.test(f.text));
+    expect(importing.map((f) => f.rel).sort()).toEqual([
+      'database/database.module.ts',
+      'events/events.service.ts',
+    ]);
+  });
+
   /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkInSession` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()
