@@ -434,6 +434,30 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
   const replyOf = async (doc: Record<string, unknown>): Promise<unknown> =>
     (await answerOf(await deploy(doc))).reply;
 
+  it('a chat workflow that ends in a loop is saved with a warning, on its first save and a later one', async () => {
+    const save = (path: string, body: object) =>
+      asA(http().post(path).set('X-Org-Id', orgId).send(body)).expect(201);
+    const doc = loopingChat('chat saved with a loop', [{ id: 'step' }]);
+    const warning = expect.objectContaining({
+      code: 'chat_ends_in_loop',
+      node_id: 'loop',
+      node_name: 'Twice',
+    });
+    const deployed = await save('/api/deploy', { workflow_json: doc });
+    expect(deployed.body.warnings).toEqual([warning]);
+
+    const { workflow_id } = deployed.body as { workflow_id: string };
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+      [workflow_id],
+    );
+    const saved = await save(`/api/workflows/${workflow_id}/commit`, {
+      workflow_json: loopingChat('chat saved with a loop', [{ id: 'step', name: 'Renamed' }]),
+      base_version_id: rows[0]!.id,
+    });
+    expect(saved.body.warnings).toEqual([warning]);
+  });
+
   it('a chat workflow that ends in a loop replies with the list of its rounds', async () => {
     expect(await replyOf(loopingChat('chat that loops', [{ id: 'step' }]))).toEqual([
       { step: '[hello]' },

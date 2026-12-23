@@ -204,7 +204,7 @@ function lowerOnce(
 }
 
 /** Adjacency map source → targets, over the given edge set. */
-function successorsOf(edges: IREdge[]): Map<string, string[]> {
+export function successorsOf(edges: IREdge[]): Map<string, string[]> {
   const succ = new Map<string, string[]>();
   for (const e of edges) addTarget(succ, e);
   return succ;
@@ -217,7 +217,7 @@ function addTarget(targets: Map<string, string[]>, edge: IREdge): void {
 }
 
 /** Breadth-first reachable set from `starts` over an adjacency map (starts included). */
-function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
+export function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
   const seen = new Set<string>(starts);
   const queue = [...seen];
   while (queue.length > 0) {

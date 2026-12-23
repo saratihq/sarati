@@ -10,8 +10,13 @@ import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagPlan } from '../runtime/dag-plan';
 import { planRefusal } from '../runtime/plan-size';
+import { loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
-import { NATIVE_TRIGGER_TYPES, type UnreadListing } from '../triggers/trigger-catalog.service';
+import {
+  INCOMING_CHAT_PUBLIC,
+  NATIVE_TRIGGER_TYPES,
+  type UnreadListing,
+} from '../triggers/trigger-catalog.service';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -326,6 +331,21 @@ function planSizeProblem(plan: DagPlan): ValidationError | null {
   return refusal && { code: String(refusal.details?.code), message: refusal.message };
 }
 
+/** Each loop a chat's visitor would be answered with: they read one entry a round, not a reply. */
+function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+  if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
+  const loops = new Set(loopsThatAnswer(ir as unknown as WorkflowIR));
+  return nodes
+    .filter((node) => loops.has(node.id))
+    .map((node) => ({
+      code: 'chat_ends_in_loop',
+      node_id: node.id,
+      node_name: node.name,
+      node_type: node.node_type,
+      message: `This chat ends in the loop "${node.name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
+    }));
+}
+
 function compiled(
   ir: Record<string, unknown>,
   workflowId: string | undefined,
@@ -479,6 +499,7 @@ function gate(
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   const { plan, problem } = compiled(ir, workflowId);
   if (problem) errors.push(problem);
+  else warnings.push(...rawListReplies(ir, nodes));
 
   const report = {
     valid: errors.length === 0,

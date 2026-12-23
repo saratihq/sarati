@@ -1,5 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { isLoopBodyEdge, isLoopNode } from '../compiler/compile-ir-dag';
+import { isLoopBodyEdge, isLoopNode, reachable, successorsOf } from '../compiler/compile-ir-dag';
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
@@ -38,6 +38,14 @@ function answerOfStep(id: string, output: unknown, loops: Set<string>, endings: 
 export function answersWithRounds(ir: WorkflowIR, result: RunResult): boolean {
   const answering = answeringNodeId(ir, result);
   return ir.nodes.some((n) => n.id === answering && isLoopNode(n));
+}
+
+/** The loops {@link extractChatReply} can answer with: those nothing follows, but for a loop in another's body. */
+export function loopsThatAnswer(ir: WorkflowIR): string[] {
+  const loops = new Set(ir.nodes.filter(isLoopNode).map((n) => n.id));
+  const bodyStarts = ir.edges.filter((e) => isLoopBodyEdge(e, loops)).map((e) => e.target_node_id);
+  const inBodies = reachable(bodyStarts, successorsOf(ir.edges));
+  return terminalLeafIds(ir).filter((id) => loops.has(id) && !inBodies.has(id));
 }
 
 function answeringNodeId(ir: WorkflowIR, result: RunResult): string | null {

@@ -622,3 +622,57 @@ describe('the maximum size of a saved workflow', () => {
     expect(validateForSave(shared(300, 10), FACTS).valid).toBe(true);
   });
 });
+
+describe('a chat that ends in a loop', () => {
+  const wire = (source: string, target: string, port = 0, lane = 'main') => ({
+    id: `${source}-${port}-${lane}-${target}`,
+    source_node_id: source,
+    source_port: port,
+    target_node_id: target,
+    target_port: 0,
+    port_type: lane,
+  });
+  const trigger = (node_type = 'orchestr:chat') =>
+    node({ id: 'start', name: 'Start', node_type, parameters: {} });
+  const loop = (id: string, name: string) =>
+    node({ id, name, node_type: 'orchestr:loop', parameters: { items: '{{trigger.names}}' } });
+  const flagged = (nodes: unknown[], edges: unknown[]) => {
+    const report = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+  const body = [wire('start', 'loop'), wire('loop', 'say')];
+
+  it('is saved with a warning that names the loop', () => {
+    expect(flagged([trigger(), loop('loop', 'Each order'), node()], body)).toEqual([
+      {
+        code: 'chat_ends_in_loop',
+        node_id: 'loop',
+        node_name: 'Each order',
+        node_type: 'orchestr:loop',
+        message:
+          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a step to the loop\'s "after" output that writes the reply.',
+      },
+    ]);
+  });
+
+  it('is flagged for the outer loop alone when one is inside another', () => {
+    const nested = [wire('start', 'loop'), wire('loop', 'inner'), wire('inner', 'say')];
+    const warnings = flagged([trigger(), loop('loop', 'Outer'), loop('inner', 'Inner'), node()], nested);
+    expect(warnings.map((w) => w.node_id)).toEqual(['loop']);
+  });
+
+  it('is flagged when only an error output leads to the loop', () => {
+    const nodes = [trigger(), node({ id: 'look' }), loop('loop', 'Each'), node()];
+    const edges = [wire('start', 'look'), wire('look', 'loop', 0, 'error'), wire('loop', 'say')];
+    expect(flagged(nodes, edges).map((w) => w.node_id)).toEqual(['loop']);
+  });
+
+  it('is not flagged with a step after the loop, nor when another trigger starts it', () => {
+    const steps = [loop('loop', 'Each'), node()];
+    expect(
+      flagged([trigger(), ...steps, node({ id: 'reply' })], [...body, wire('loop', 'reply', 1)]),
+    ).toEqual([]);
+    expect(flagged([trigger('orchestr:webhook'), ...steps], body)).toEqual([]);
+  });
+});

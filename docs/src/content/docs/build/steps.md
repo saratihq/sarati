@@ -38,7 +38,7 @@ workflow's last step returned. With several endings, it is the one that finished
 
 A **Loop** with nothing after it answers with a list of what each round's last step returned, and an
 empty list when it had no rounds. To answer with something else, such as one message, add a step after
-the loop.
+the loop. Saving a chat that ends in a loop reminds you of this.
 
 When a round's last step fails and is set to *Continue*, the list holds its error in that place. Someone
 chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). An error output inside the loop ends the run, and the answer is
