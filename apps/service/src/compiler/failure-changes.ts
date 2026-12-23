@@ -75,6 +75,10 @@ interface Scope {
   places: ReadonlyMap<string, number>;
   /** Those of them some run comes to. */
   reached: Reached;
+  /** How many nodes it has, and wires between them. */
+  size: number;
+  /** The loops it stands in, outermost first. */
+  loops: readonly string[];
   within: { scope: Scope; loop: DagNode } | null;
 }
 
@@ -117,20 +121,20 @@ export class TooManyWays extends Error {
 class Effort {
   constructor(private left: number) {}
 
-  spend(steps: number): void {
-    this.left -= steps;
+  spend(looks: number): void {
+    this.left -= looks;
     if (this.left < 0) throw new TooManyWays();
   }
 }
 
 /**
- * What changes for `ir` once its error outputs are paths; null for one no run can be made of today.
- * @throws {TooManyWays} when it takes looking at more than `most` steps, one counted for each failure and each way of a run it is looked at in.
+ * What changes for `ir`, which runs as `plan` today, once its error outputs are paths; null for one no run can be made of today.
+ * @throws {TooManyWays} when it takes looking at more than `most` steps, wires and names read, each counted for each failure and each way of a run it is looked at in.
  */
-export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | null {
+export function failureChanges(ir: WorkflowIR, most: number, plan?: DagPlan): FailureChanges | null {
   const nothing: FailureChanges = { refused: null, changes: [], leftOut: [] };
   if (!ir.edges.some((edge) => edgePortType(edge) === ERROR_WIRE)) return nothing;
-  const today = compiledOrNull(ir);
+  const today = plan ?? compiledOrNull(ir);
   if (!today || today.tooLarge) return null;
   let then: DagPlan;
   try {
@@ -138,10 +142,12 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
   } catch (err) {
     return { ...nothing, refused: errorMessage(err) };
   }
-  const flow = new Flow(then, new Effort(most));
+  const effort = new Effort(most);
+  const flow = new Flow(then, effort);
   const followed = flow.wires();
   const handledToday = handlersIn(today);
-  const newWires = ignoredErrorWires(ir, today).filter(({ from, to, failing }) =>
+  const ignored = ignoredErrorWires(ir, today);
+  const newWires = ignored.filter(({ from, to, failing }) =>
     isFollowed(followed, { from, to }, from === failing),
   );
   const onError = new Set(
@@ -150,6 +156,7 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
       .map((edge) => `${edge.source_node_id}>${edge.target_node_id}`),
   );
   const changes = flow.steps().flatMap((id) => {
+    effort.spend(newWires.length);
     const handled = handledToday.get(id) ?? new Set<string>();
     const wires = newWires
       .filter(({ from, failing }) => (from === failing ? from === id : handled.has(from)))
@@ -163,7 +170,7 @@ export function failureChanges(ir: WorkflowIR, most: number): FailureChanges | n
     changes: changes.filter(
       (change) => change.ends || Object.values(change).some((v) => Array.isArray(v) && v.length > 0),
     ),
-    leftOut: leftOutOf(ir, flow, followed, ignoredErrorWires(ir, today)),
+    leftOut: leftOutOf(ir, flow, followed, ignored),
   };
 }
 
@@ -241,8 +248,10 @@ function leftOutOf(
 class Flow {
   private readonly scopes: Scope[] = [];
   private readonly scopeOf = new Map<string, Scope>();
-  private readonly read = new Map<string, ReturnType<typeof writtenIn>>();
+  private readonly read = new Map<string, ReadsByName>();
   private readonly named = new Map<string, ReadonlySet<string>>();
+  private readonly longWaits = new Map<Scope, readonly number[]>();
+  private readonly longBefore = new Map<string, readonly number[]>();
 
   constructor(
     private readonly plan: DagPlan,
@@ -254,7 +263,14 @@ class Flow {
   private note(plan: DagPlan, within: Scope['within']): void {
     const reached =
       !within || within.scope.reached.has(within.loop.id) ? reachedIn(plan) : new Map<string, DagNode>();
-    const scope: Scope = { plan, places: new Map(plan.nodes.map(({ id }, at) => [id, at])), reached, within };
+    const scope: Scope = {
+      plan,
+      places: new Map(plan.nodes.map(({ id }, at) => [id, at])),
+      reached,
+      size: sizeOf(plan),
+      loops: within ? [...within.scope.loops, within.loop.id] : [],
+      within,
+    };
     this.scopes.push(scope);
     for (const node of plan.nodes) {
       if (!isScopeStart(node.id)) this.scopeOf.set(node.id, scope);
@@ -290,30 +306,22 @@ class Flow {
     return node !== undefined && isRouter(node);
   }
 
-  /** The loops a step stands in, outermost first; undefined for a step the plan doesn't have. */
-  loopsAround(id: string): string[] | undefined {
-    const loops: string[] = [];
-    let scope = this.scopeOf.get(id);
-    if (!scope) return undefined;
-    for (; scope.within; scope = scope.within.scope) loops.unshift(scope.within.loop.id);
-    return loops;
-  }
-
   /** Why no run can follow a wire: one end alone is in a loop, or it is an error output of a step that has none; undefined for one that leads to where no run comes. */
   apart({ from, to }: Wire, onError: boolean): Omit<LeftOutWire, keyof Wire> | undefined {
     const node = this.nodeOf(from);
     if (onError && !(node && CAN_FAIL.has(node.kind))) return { why: 'no error output' };
-    const [around, into] = [this.loopsAround(from), this.loopsAround(to)];
+    const [around, into] = [from, to].map((id) => this.scopeOf.get(id)?.loops);
     if (!around || !into) return undefined;
-    const left = around.find((loop) => !into.includes(loop));
+    const left = around.find((loop, depth) => loop !== into[depth]);
     if (left) return { why: 'out of a loop', loop: left };
-    const entered = into.find((loop) => !around.includes(loop));
+    const entered = into[around.length];
     return entered === undefined ? undefined : { why: 'into a loop', loop: entered };
   }
 
   /** What follows the failure of `failing`, which the steps in `already` handle today and `wires` leads on then; null where nothing handles it, today or then. */
   after(failing: string, already: ReadonlySet<string>, wires: Wire[]): FailureChange | null {
     const scope = this.scopeOf.get(failing)!;
+    this.effort.spend(scope.size);
     const handled = scope.plan.nodes.some(({ guards }) =>
       guards.some(({ source }) => failureOf(source) === failing),
     );
@@ -380,8 +388,8 @@ class Flow {
 
   // The node of `scope` that `id` is, or is inside of.
   private standsFor(id: string, scope: Scope): string | undefined {
-    const outside = scope.within ? this.loopsAround(scope.within.loop.id)!.length + 1 : 0;
-    return [...(this.loopsAround(id) ?? []), id][outside];
+    const [around, outside] = [this.scopeOf.get(id)?.loops ?? [], scope.loops.length];
+    return outside === around.length ? id : around[outside];
   }
 
   // Where what runs after the failure of `failing` begins, were `wires` not there; `here` is what runs with them.
@@ -496,6 +504,7 @@ class Flow {
 
   private refusedTools({ id, tools }: DagAgentNode, failing: string, naming: Naming): Refusals {
     const found: Refusals = new Map();
+    this.effort.spend(tools.length);
     for (const tool of tools) {
       if (tool.kind !== 'action') continue;
       const why = this.refusal({ id: tool.name, name: tool.stepName }, [tool.props], failing, naming, id);
@@ -513,71 +522,75 @@ class Flow {
   ): FailedReading | null {
     const reader = failureReader(this.plan, reading, within);
     if (!reader) return null;
-    for (const { content, alternatives } of this.writtenIn(within, reading.id, values)) {
-      const alone = alternatives.length === 1;
-      const failed = alternatives.flatMap((one) => {
-        if ('fixed' in one) return [];
-        return reader.failedOn(one.path, whereFailed(one.path, failing, naming), alone) ?? [];
+    for (const { content, paths } of this.readBy(within, reading.id, values).get(failing) ?? []) {
+      const failed = paths.flatMap((path) => {
+        this.effort.spend(path.length);
+        return reader.failedOn(path, whereFailed(path, failing, naming), paths.length === 1) ?? [];
       });
-      if (failed.length > 0 && failed.length === alternatives.length)
-        return reader.refusal(failed, content.trim());
+      if (failed.length === paths.length) return reader.refusal(failed, content.trim());
     }
     return null;
   }
 
   // What the step `id`, or a tool of the agent `within`, reads in `values`.
-  private writtenIn(within: string, id: string, values: unknown[]): ReturnType<typeof writtenIn> {
+  private readBy(within: string, id: string, values: unknown[]): ReadsByName {
     const key = `${within}|${id}`;
-    let written = this.read.get(key);
-    if (!written) {
-      written = writtenIn(values);
-      this.read.set(key, written);
-    }
-    return written;
+    let read = this.read.get(key);
+    if (!read) this.read.set(key, (read = readsByName(values)));
+    return read;
   }
 
-  // Every name `node`, a step inside it or a tool of it reads by.
+  // Every name whose step `node`, a step inside it or a tool of it may fail for.
   private namesIn(node: DagNode): ReadonlySet<string> {
     let names = this.named.get(node.id);
     if (!names) {
       const tools = node.kind === 'agent' ? node.tools.filter((tool) => tool.kind === 'action') : [];
-      const written = [
-        ...this.writtenIn(node.id, node.id, valuesOf(node)),
-        ...tools.flatMap((tool) => this.writtenIn(node.id, tool.name, [tool.props])),
+      const all = new Set(this.readBy(node.id, node.id, valuesOf(node)).keys());
+      const more = [
+        ...tools.map((tool) => this.readBy(node.id, tool.name, [tool.props])),
+        ...childPlans(node).flatMap(({ nodes }) => nodes.map((inner) => this.namesIn(inner))),
       ];
-      names = new Set([
-        ...written.flatMap(({ alternatives }) =>
-          alternatives.flatMap((one) => ('fixed' in one ? [] : one.path.map(({ name }) => name))),
-        ),
-        ...childPlans(node).flatMap(({ nodes }) => nodes.flatMap((inner) => [...this.namesIn(inner)])),
-      ]);
-      this.named.set(node.id, names);
+      for (const inner of more) {
+        this.effort.spend(inner.size);
+        for (const name of inner.keys()) all.add(name);
+      }
+      this.named.set(node.id, (names = all));
     }
     return names;
   }
 
+  // Where in `scope` its long waits stand.
+  private longWaitsOf(scope: Scope): readonly number[] {
+    let long = this.longWaits.get(scope);
+    if (!long)
+      this.longWaits.set(scope, (long = scope.plan.nodes.flatMap((node, i) => (waitsLong(node) ? [i] : []))));
+    return long;
+  }
+
+  // Those of them that stand before `id`.
+  private longWaitsBefore(id: string, scope: Scope): readonly number[] {
+    let found = this.longBefore.get(id);
+    if (!found) {
+      const at = scope.places.get(id)!;
+      const before = this.leadingTo(scope, [at]);
+      found = this.longWaitsOf(scope).filter((i) => i !== at && before.has(i));
+      this.longBefore.set(id, found);
+    }
+    this.effort.spend(1 + found.length);
+    return found;
+  }
+
   private waitsOf(scope: Scope, failing: string, ran: ReadonlySet<string>): FailureChange['waits'] {
+    if (this.longWaitsOf(scope).length === 0) return [];
     const { nodes } = scope.plan;
-    const long = nodes.flatMap((node, i) => (waitsLong(node) ? [i] : []));
-    if (long.length === 0) return [];
-    const known = new Map<string, number[]>();
-    const longWaits = (id: string): number[] => {
-      let found = known.get(id);
-      if (!found) {
-        const at = scope.places.get(id)!;
-        const before = this.leadingTo(scope, [at]);
-        known.set(id, (found = long.filter((i) => i !== at && before.has(i))));
-      }
-      return found;
-    };
-    const mine = new Set(longWaits(failing));
+    const mine = new Set(this.longWaitsBefore(failing, scope));
     return nodes.flatMap(({ id: handler, guards }) => {
       const sources = guards.flatMap(({ source }) => failureOf(source) ?? []);
       if (!sources.includes(failing)) return [];
       return sources
         .filter((other) => ran.has(other))
         .flatMap((other) => {
-          const behind = longWaits(other).find((i) => !mine.has(i));
+          const behind = this.longWaitsBefore(other, scope).find((i) => !mine.has(i));
           return behind === undefined ? [] : [{ handler, other, behind: nodes[behind]!.id }];
         });
     });
@@ -597,18 +610,62 @@ function withoutWires(scope: Scope, failing: string, wires: readonly Wire[]): Sc
   return { ...scope, plan: { ...scope.plan, nodes } };
 }
 
+/** One reference: the paths it stands for, the first with a value being read. */
+interface Read {
+  content: string;
+  paths: ReadonlyArray<readonly PathPart[]>;
+}
+
+/** What a step reads, by each name it may fail for: one that every path of a reference names. */
+type ReadsByName = ReadonlyMap<string, readonly Read[]>;
+
+function readsByName(values: unknown[]): ReadsByName {
+  const reads = new Map<string, Read[]>();
+  for (const { content, alternatives } of writtenIn(values)) {
+    const paths = alternatives.flatMap((one) => ('fixed' in one ? [] : [one.path]));
+    if (paths.length < alternatives.length) continue;
+    const named = paths
+      .map((path) => new Set(path.map(({ name }) => name)))
+      .reduce((all, names) => new Set([...all].filter((name) => names.has(name))));
+    for (const name of named) {
+      const known = reads.get(name);
+      if (known) known.push({ content, paths });
+      else reads.set(name, [{ content, paths }]);
+    }
+  }
+  return reads;
+}
+
+const sizeOf = ({ nodes }: DagPlan): number => nodes.reduce((sum, { guards }) => sum + 1 + guards.length, 0);
+
+/** An output a router is left by on a way, after those `before`. */
+interface Choice {
+  router: string;
+  port: number;
+  before: Choice | null;
+}
+
+function portsOf(way: Choice | null): Map<string, number> {
+  const ports = new Map<string, number>();
+  for (let choice = way; choice; choice = choice.before) ports.set(choice.router, choice.port);
+  return ports;
+}
+
 /** The places of the nodes that run on each way through a scope, and whether the run ends there, where the steps in `failed` fail and so does each that `refused` stops. */
 function* runsThrough(
-  { nodes }: DagPlan,
+  plan: DagPlan,
   failed: ReadonlySet<string>,
   refused: readonly Reading[],
   effort: Effort,
 ): Generator<{ ran: number[]; ends: boolean }> {
+  const { nodes } = plan;
   const handled = new Set(nodes.flatMap(({ guards }) => guards.map(({ source }) => failureOf(source))));
-  const open: Array<ReadonlyMap<string, number>> = [new Map()];
-  for (let way = open.pop(); way; way = open.pop()) {
-    effort.spend(nodes.length);
-    const ports = new Map(way);
+  const looks = refused.reduce((sum, { fail }) => sum + fail.size, sizeOf(plan));
+  const open: Array<Choice | null> = [null];
+  for (let way = open.pop(); way !== undefined; way = open.pop()) {
+    effort.spend(looks);
+    const ports = portsOf(way);
+    let taking = way;
     const routes = new ScopeRoutes();
     // The steps that ended the run, and those behind them.
     const ended = new Set<string>();
@@ -618,8 +675,8 @@ function* runsThrough(
       const taken = ports.get(router.id);
       if (taken !== undefined) return taken;
       for (let port = outputsOf(router) - 1; port > 0; port--)
-        open.push(new Map([...ports, [router.id, port]]));
-      ports.set(router.id, 0);
+        open.push({ router: router.id, port, before: taking });
+      taking = { router: router.id, port: 0, before: taking };
       return 0;
     };
     for (const [i, node] of nodes.entries()) {

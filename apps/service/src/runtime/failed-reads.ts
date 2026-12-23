@@ -1,8 +1,12 @@
+import { cut, nameSaid } from '../common/said';
 import { isRecord } from '../common/json-util';
 import { type DagNode, type DagPlan, failureOf, isScopeStart } from './dag-plan';
 import { childPlans } from './event-wait';
 import { type LoopNames, type PathPart, stepsOnPath } from './reference-grammar';
 import { itemRound } from './run-names';
+
+/** How many of a reference's alternatives a refusal names. */
+const MOST_READS = 5;
 
 /** How a step's failure is handled: by a path of its own (`path`), or by a plan inside the step (`lane`). */
 type Handled = 'path' | 'lane';
@@ -73,7 +77,7 @@ class PlanFailures {
 
   readerFor(node: { id: string; name?: string }, within: string): FailureReader {
     const names: LoopNames = { loops: this.loops, items: this.items };
-    const nameOf = (id: string): string => this.nodeNames.get(id) ?? id;
+    const nameOf = (id: string): string => nameSaid(this.nodeNames.get(id) ?? id);
     return {
       failedOn: (path, outputs, alone) => {
         for (const part of stepsOnPath(path, names)) {
@@ -91,18 +95,23 @@ class PlanFailures {
       },
       refusal: (failed, written) => {
         if (failed.every(({ step }) => this.handled.get(step) === 'lane')) return null;
-        const by = node.name || node.id;
+        const by = nameSaid(node.name || node.id);
+        const read = cut(written);
         const reads = failed
-          .map(({ step, field }) => (field ? `"${field}" from "${nameOf(step)}"` : `"${nameOf(step)}"`))
+          .slice(0, MOST_READS)
+          .map(({ step, field }) =>
+            field ? `"${nameSaid(field)}" from "${nameOf(step)}"` : `"${nameOf(step)}"`,
+          )
+          .concat(failed.length > MOST_READS ? [`${failed.length - MOST_READS} more`] : [])
           .join(' and ');
         const instead =
           failed.length === 1
-            ? `Write {{${written} ?? ...}} to say what to use then.`
+            ? `Write {{${read} ?? ...}} to say what to use then.`
             : 'End with a fixed value, such as ?? "none", to say what to use then.';
         return {
           by,
           reads,
-          withFallback: `{{${written} ?? "none"}}`,
+          withFallback: `{{${read} ?? "none"}}`,
           message: `"${by}" reads ${reads}, which failed. ${instead}`,
         };
       },

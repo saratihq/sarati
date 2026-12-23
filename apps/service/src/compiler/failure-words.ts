@@ -1,4 +1,6 @@
+import { nameSaid } from '../common/said';
 import type { WorkflowIR } from '../ir/models';
+import type { DagPlan } from '../runtime/dag-plan';
 import {
   type FailureChange,
   failureChanges,
@@ -19,37 +21,43 @@ export type FailureLines = ReadonlyArray<readonly string[]>;
 const MOST_NAMES = 5;
 /** How many names of one kind a note says, as it is read in passing. */
 const SAID = 2;
-/** What a publish may look at while it holds its locks: under a second for the largest workflow. */
-const MOST_FOR_A_NOTE = 1_000_000;
+/** What a publish may look at while it holds its locks: a tenth of a second. A hundred steps in a row, each with an error output, take half of it. */
+const MOST_FOR_A_NOTE = 500_000;
 const MOST_FOR_THE_REPORT = 200_000_000;
 
 /** What was found of a version, or why nothing could be. */
 type Found = FailureChanges | { unjudged: string };
 
-/** One note for each error output of `ir`, those that break something first, after which a run will do something else than today; none where it does the same, or where that takes too long to say while a version goes live. */
-export function failureNotes(ir: WorkflowIR): FailureNote[] {
-  const found = judged(ir, MOST_FOR_A_NOTE);
-  if ('unjudged' in found) return [];
-  const say = new Words(ir.nodes);
-  return [...found.changes.filter(breaks), ...found.changes.filter((change) => !breaks(change))].map(
-    (change) => ({ step: change.failing, message: say.note(change, found.leftOut) }),
-  );
+/** One note for each error output of `ir`, which runs as `plan` today, those that break something first, after which a run will do something else than today; none where it does the same, or where that takes too long to say while a version goes live. */
+export function failureNotes(ir: WorkflowIR, plan?: DagPlan): FailureNote[] {
+  const notes = unlessTooMuch(() => {
+    const { changes, leftOut } = failureChanges(ir, MOST_FOR_A_NOTE, plan) ?? NOTHING;
+    const say = new Words(ir.nodes);
+    return [...changes.filter(breaks), ...changes.filter((change) => !breaks(change))].map((change) => ({
+      step: change.failing,
+      message: say.note(change, leftOut),
+    }));
+  });
+  return 'unjudged' in notes ? [] : notes;
 }
 
 /** What changes for the document of a version that runs live, `title` being what to call it. */
 export function failureLines(title: string, document: Record<string, unknown>): FailureLines {
   const isDrawing = Array.isArray(document.nodes) && Array.isArray(document.edges);
   const ir = document as unknown as WorkflowIR;
-  const found = isDrawing ? judged(ir, MOST_FOR_THE_REPORT) : { unjudged: NO_RUN };
+  const found: Found = isDrawing
+    ? unlessTooMuch(() => failureChanges(ir, MOST_FOR_THE_REPORT) ?? { unjudged: NO_RUN })
+    : { unjudged: NO_RUN };
   const say = new Words(isDrawing ? ir.nodes : []);
   return GROUPS.map(({ tell }) => tell(found, say).map((line) => `  ${title}: ${line}`));
 }
 
+const NOTHING: Pick<FailureChanges, 'changes' | 'leftOut'> = { changes: [], leftOut: [] };
 const NO_RUN = 'no run of it can start today, as it does not compile';
 
-function judged(ir: WorkflowIR, most: number): Found {
+function unlessTooMuch<T>(judged: () => T): T | { unjudged: string } {
   try {
-    return failureChanges(ir, most) ?? { unjudged: NO_RUN };
+    return judged();
   } catch (err) {
     if (err instanceof TooManyWays) return { unjudged: err.message };
     throw err;
@@ -161,7 +169,7 @@ class Words {
   private readonly named: ReadonlyMap<string, string>;
 
   constructor(nodes: WorkflowIR['nodes']) {
-    this.named = new Map(nodes.map(({ id, name }) => [id, name || id]));
+    this.named = new Map(nodes.map(({ id, name }) => [id, nameSaid(name || id)]));
   }
 
   name(id: string): string {
@@ -190,6 +198,7 @@ class Words {
   note(change: FailureChange, leftOut: readonly LeftOutWire[]): string {
     const { fail, run, loops, waits, lost } = change;
     const { said, words } = this.worst(change, leftOut);
+    const already = new Set(said);
     const changed = new Set([
       ...fail.map(({ step }) => step),
       ...run.map(({ step }) => step),
@@ -197,7 +206,7 @@ class Words {
       ...waits.map(({ handler }) => handler),
       ...lost,
     ]);
-    const more = [...changed].filter((step) => !said.includes(step)).length;
+    const more = [...changed].filter((step) => !already.has(step)).length;
     const rest = `${more} more ${more > 1 ? 'things change' : 'thing changes'} after ${this.name(change.failing)}.`;
     return [`In a coming version ${words}`, ...(more > 0 ? [rest] : [])].join(' ');
   }

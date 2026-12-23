@@ -1,3 +1,4 @@
+import { cut, nameSaid } from '../common/said';
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
 import {
   ID_SHAPE,
@@ -36,16 +37,17 @@ interface LintNode {
 function lintableNodes(irDoc: Record<string, unknown>): LintNode[] {
   const nodes = irDoc.nodes;
   if (!Array.isArray(nodes)) return [];
-  return nodes.filter(
-    (n): n is LintNode =>
-      n !== null &&
-      typeof n === 'object' &&
-      typeof (n as LintNode).id === 'string' &&
-      typeof (n as LintNode).name === 'string' &&
-      typeof (n as LintNode).node_type === 'string' &&
-      typeof (n as LintNode).parameters === 'object' &&
-      (n as LintNode).parameters !== null,
-  );
+  return nodes
+    .filter(
+      (n): n is Omit<LintNode, 'name'> & { name?: unknown } =>
+        n !== null &&
+        typeof n === 'object' &&
+        typeof (n as LintNode).id === 'string' &&
+        typeof (n as LintNode).node_type === 'string' &&
+        typeof (n as LintNode).parameters === 'object' &&
+        (n as LintNode).parameters !== null,
+    )
+    .map((n) => ({ ...n, name: nameSaid(typeof n.name === 'string' && n.name ? n.name : n.id) }));
 }
 
 /**
@@ -97,7 +99,8 @@ export function lintDataRefs(
       let warning: string | null = null;
       if (!target) {
         const then = isFallback ? 'so it never gives a value' : 'the run would fail there';
-        warning = `"${node.name}" references {{${ref}}}, but no step "${root}" exists — ${then}`;
+        // Said once for each name in it, so never whole: one reference can hold thousands.
+        warning = `"${node.name}" references {{${cut(ref)}}}, but no step "${cut(root)}" exists — ${then}`;
       } else if (isTriggerNode(target)) {
         warning = `"${node.name}" references the trigger step by id — use {{trigger.…}} instead`;
       } else if (target.id === node.id) {
@@ -132,7 +135,7 @@ function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => b
   );
   return [...written].flatMap((content) => {
     const spaced = pieces(content)
-      .map(({ text }, i) => (i > 0 && isFixed(text) ? text : text.replace(/\s*\?\?\s*/g, ' ?? ')).trim())
+      .map(({ text }, i) => (i > 0 && isFixed(text) ? text : spacedOut(text)).trim())
       .join(' ?? ');
     if (pieces(spaced).length === pieces(content).length) return [];
     const { alternatives, unreadable } = readingOf(spaced);
@@ -144,6 +147,13 @@ function lintSpacing(name: string, filled: unknown, isKnown: (root: string) => b
   });
 }
 
+// No pattern: one that begins with the spaces takes a time that grows with the square of their number.
+const spacedOut = (text: string): string =>
+  text
+    .split('??')
+    .map((part) => part.trim())
+    .join(' ?? ');
+
 /** Every reference in the values a run fills in for a step, in order. */
 export function writtenIn(values: unknown): Array<Reading & { content: string }> {
   return [...referencesIn(values)].map(({ content }) => ({ content, ...readingOf(content) }));
@@ -153,7 +163,7 @@ export function writtenIn(values: unknown): Array<Reading & { content: string }>
 function lintUnreadable(irDoc: Record<string, unknown>): string[] {
   return valuesFilledIn(irDoc).flatMap(({ node, values }) => {
     const found = writtenIn(values).flatMap(({ content, unreadable }) =>
-      unreadable ? [unreadableText(node.name || node.id, content, unreadable)] : [],
+      unreadable ? [unreadableText(nameSaid(node.name || node.id), content, unreadable)] : [],
     );
     return [...new Set(found)];
   });

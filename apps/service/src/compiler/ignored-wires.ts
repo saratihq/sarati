@@ -16,8 +16,11 @@ export interface IgnoredWire {
 export function ignoredErrorWires({ edges }: Pick<WorkflowIR, 'edges'>, plan: DagPlan): IgnoredWire[] {
   const targets = (type: string): Map<string, string[]> => {
     const bySource = new Map<string, string[]>();
-    for (const edge of edges.filter((e) => edgePortType(e) === type))
-      bySource.set(edge.source_node_id, [...(bySource.get(edge.source_node_id) ?? []), edge.target_node_id]);
+    for (const edge of edges.filter((e) => edgePortType(e) === type)) {
+      const known = bySource.get(edge.source_node_id);
+      if (known) known.push(edge.target_node_id);
+      else bySource.set(edge.source_node_id, [edge.target_node_id]);
+    }
     return bySource;
   };
   const [onError, onward] = [targets('error'), targets(MAIN_PORT_TYPE)];

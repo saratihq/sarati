@@ -24,6 +24,7 @@ function variableIn(content: string): string | null {
 
 /** What `variableIn` answers for each alternative of a reference holding `content`; none for one a run fills in without reading a variable, as its `??` can't be read. */
 function variablesOf(content: string): Array<string | null> {
+  if (!content.includes('vars')) return [];
   const names = pieces(content).map(({ text }) => variableIn(text));
   return names[0] === null && (names.includes('') || readingOf(content).unreadable) ? [] : names;
 }

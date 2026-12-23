@@ -498,6 +498,25 @@ describe('the one author-time gate', () => {
     expect(warningsOf(doc())).not.toContain('invalid_node_position');
   });
 
+  it('says so after every other warning, which a hundred of them would hide', () => {
+    const unplaced = Array.from({ length: 150 }, (_, i) => ({
+      ...node({ id: `s${i}` }),
+      position: undefined,
+    }));
+    const other = {
+      id: 'tool',
+      source_node_id: 's0',
+      source_port: 0,
+      target_node_id: 's1',
+      target_port: 0,
+      port_type: 'tool',
+    };
+    const { warnings } = validateForSave(doc({ nodes: unplaced, edges: [other] }), FACTS);
+    const codes = warnings.map(({ code }) => code);
+    expect(codes[0]).not.toBe('invalid_node_position');
+    expect(codes.slice(-2)).toEqual(['invalid_node_position', 'and_more']);
+  });
+
   /** An unknown lane is not a lane: the compiler routes main/error/tool and drops everything else. */
   it('refuses an edge on a lane the compiler cannot route, and reads an absent lane as main', () => {
     const edgeOn = (portType: unknown): Record<string, unknown> => ({

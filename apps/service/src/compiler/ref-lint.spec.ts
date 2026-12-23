@@ -65,6 +65,14 @@ describe('lintDataRefs', () => {
     expect(uses('{{trigger.Any more??}} {{trigger.What??no}}')).toEqual([]);
   });
 
+  it('reads a step saved without a name like any other, and calls it by its id', () => {
+    const nameless = { id: 'aaa', node_type: 'slack.send_message', parameters: { text: '{{ghost.x}}' } };
+    const reader = node('bbb', 'Notify', 'slack.send_message', { text: '{{aaa.text}}' });
+    expect(lintDataRefs({ nodes: [nameless, reader] })).toEqual([
+      '"aaa" references {{ghost.x}}, but no step "ghost" exists — the run would fail there',
+    ]);
+  });
+
   it('finds refs nested in arrays and objects, deduped per step+root', () => {
     const ir = doc([
       node('aaa', 'Notify', 'slack.send_message', {

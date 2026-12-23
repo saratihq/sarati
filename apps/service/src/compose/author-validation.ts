@@ -187,6 +187,18 @@ function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
   return Array.isArray(ir.edges) ? (ir.edges as Record<string, unknown>[]) : [];
 }
 
+/** Layout is presentation, not history: a run does fine without, so this never blocks, and is said after all else. */
+function withoutPosition(nodes: DocNode[]): ValidationError[] {
+  return nodes
+    .filter((node) => !hasUsablePosition(node.position))
+    .map((node) => ({
+      code: 'invalid_node_position',
+      node_id: node.id,
+      node_name: node.name,
+      message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
+    }));
+}
+
 function checkNodes(
   nodes: DocNode[],
   facts: AuthoringFacts,
@@ -212,16 +224,6 @@ function checkNodes(
         code: 'invalid_node_name',
         node_id: node.id,
         message: `Node "${node.id}" has a name that isn't text — set "name" to a string, or leave it out.`,
-      });
-    }
-
-    // Layout is presentation, not history — the engine runs such a node fine, so this never blocks.
-    if (!hasUsablePosition(node.position)) {
-      warnings.push({
-        code: 'invalid_node_position',
-        node_id: node.id,
-        node_name: node.name,
-        message: `Node "${node.id}" has no usable canvas position — set "position": {"x": <finite number>, "y": <finite number>}, or every such node stacks at the canvas origin.`,
       });
     }
 
@@ -396,7 +398,7 @@ export function runVerdict(
   if (tooLarge) return { problem: tooLarge, warnings: [] };
   const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
-  const notes = failureNotes(ir as unknown as WorkflowIR).map(({ step, message }) => ({
+  const notes = failureNotes(ir as unknown as WorkflowIR, plan).map(({ step, message }) => ({
     code: 'error_output_changes',
     message,
     node_id: step,
@@ -876,6 +878,7 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   if (wrongIdIn(ir)) {
+    warnings.push(...withoutPosition(nodes));
     const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
     return { report, plan: null, tooLarge: null, told: new Map() };
   }
@@ -903,6 +906,8 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...told.keys());
   }
+
+  warnings.push(...withoutPosition(nodes));
 
   const report = {
     valid: errors.length === 0,

@@ -1,0 +1,306 @@
+import { validateForSave } from '../compose/author-validation';
+import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
+import { failureChanges, TooManyWays } from './failure-changes';
+import { failureLines, failureNotes } from './failure-words';
+
+class Doc {
+  private readonly nodes: IRNode[] = [];
+  private readonly edges: IREdge[] = [];
+
+  constructor() {
+    this.step('t', {}, 'orchestr:webhook').metadata = { trigger: true };
+  }
+
+  step(id: string, parameters: Record<string, unknown> = {}, node_type = 'text.concat', name = id): IRNode {
+    const position = { x: 0, y: 0 };
+    const node = { id, name, node_type, type_version: 1, parameters, position, metadata: {} } as IRNode;
+    this.nodes.push(node);
+    return node;
+  }
+
+  wire(from: string, to: string, port_type = 'main', source_port = 0): void {
+    const ends = { source_node_id: from, source_port, target_node_id: to, target_port: 0 };
+    this.edges.push({ id: `e${this.edges.length}`, ...ends, port_type });
+  }
+
+  /** A step at `after` whose failure a step of its own handles, or `handler`. */
+  failing(id: string, after: string, parameters: Record<string, unknown> = {}, handler = `h${id}`): void {
+    this.step(id, parameters);
+    this.wire(after, id);
+    if (handler === `h${id}`) this.step(handler);
+    this.wire(id, handler, 'error');
+  }
+
+  get ir(): WorkflowIR {
+    const settings = { execution_order: 'v1', extra: {} };
+    const words = { version: '1', name: 'large', description: '' };
+    return {
+      ...words,
+      nodes: this.nodes,
+      edges: this.edges,
+      settings,
+      metadata: {},
+    };
+  }
+}
+
+const ids = (count: number, letter = 's'): string[] =>
+  Array.from({ length: count }, (_, i) => `${letter}${i}`);
+
+const built = (build: (doc: Doc) => void): WorkflowIR => {
+  const doc = new Doc();
+  build(doc);
+  return doc.ir;
+};
+
+const allReadAll = (count: number): WorkflowIR =>
+  built((doc) => {
+    const all = ids(count);
+    for (const id of all) {
+      const others = all.filter((other) => other !== id);
+      doc.failing(id, 't', { text: others.map((other) => `{{${other}.ok}}`).join(' ') });
+    }
+  });
+
+const onePathNamesAll = (count: number): WorkflowIR =>
+  built((doc) => {
+    const text = `{{${ids(count).join('.')}}}`;
+    for (const id of ids(count)) doc.failing(id, 't', { text });
+  });
+
+const eachAfterAllWaits = (count: number): WorkflowIR =>
+  built((doc) => {
+    doc.step('h');
+    doc.step('all');
+    for (const wait of ids(count, 'w')) {
+      doc.step(wait, { amount: 1, unit: 'days' }, 'orchestr:wait_for_duration');
+      doc.wire('t', wait);
+      doc.wire(wait, 'all');
+    }
+    for (const id of ids(count)) doc.failing(id, 'all', {}, 'h');
+  });
+
+const eachWiredToAllBefore = (count: number): WorkflowIR =>
+  built((doc) => {
+    for (const [i, id] of ids(count).entries()) {
+      doc.failing(id, 't');
+      for (const before of ids(i)) doc.wire(before, id);
+    }
+  });
+
+/** Steps side by side, and beside them a loop in which each handler is wired on to `on` steps of the normal path. */
+const wiredOnInALoop = (steps: number, on: number): WorkflowIR =>
+  built((doc) => {
+    for (const id of ids(steps)) {
+      doc.step(id);
+      doc.wire('t', id);
+    }
+    doc.step('l', { items: '{{trigger.list}}' }, 'orchestr:loop');
+    doc.wire('t', 'l');
+    doc.step('a');
+    doc.wire('l', 'a');
+    for (const id of ids(on, 'm')) {
+      doc.step(id);
+      doc.wire('a', id);
+    }
+    for (const id of ids(10, 'f')) {
+      doc.failing(id, 'l');
+      for (const to of ids(on, 'm')) doc.wire(`h${id}`, to);
+    }
+  });
+
+const waysPastALoopThatReads = (ifs: number, reading: number): WorkflowIR =>
+  built((doc) => {
+    doc.failing('f', 't');
+    let at = 't';
+    for (const id of ids(ifs, 'i')) {
+      doc.step(id, { left: '{{trigger.yes}}', op: 'truthy' }, 'orchestr:if');
+      doc.wire(at, id);
+      at = `after-${id}`;
+      doc.step(at);
+      for (const output of [0, 1]) doc.wire(id, at, 'main', output);
+    }
+    doc.step('l', { items: '{{trigger.list}}' }, 'orchestr:loop');
+    doc.wire('t', 'l');
+    for (const id of ids(reading)) {
+      doc.step(id, { text: '{{f.ok}}' });
+      doc.wire('l', id);
+    }
+  });
+
+const failingBeside = (count: number): WorkflowIR =>
+  built((doc) => {
+    doc.failing('f', 't');
+    for (const id of ids(count)) {
+      doc.step(id);
+      doc.wire('t', id);
+    }
+  });
+
+const agentWithTools = (failing: number, tools: number): WorkflowIR =>
+  built((doc) => {
+    doc.step('a', { max_steps: 5, input: '' }, 'orchestr:agent');
+    doc.wire('t', 'a');
+    for (const id of ids(failing)) doc.failing(id, 't');
+    for (const [i, tool] of ids(tools, 'tool').entries()) {
+      doc.step(tool, {
+        text:
+          i === 0
+            ? ids(failing)
+                .map((id) => `{{${id}.ok}}`)
+                .join(' ')
+            : '',
+      });
+      doc.wire('a', tool, 'tool');
+    }
+  });
+
+const deepInLoops = (loops: number, names: number): WorkflowIR =>
+  built((doc) => {
+    doc.failing('f', 't');
+    let at = 't';
+    for (const id of ids(loops, 'l')) {
+      doc.step(id, { items: '{{trigger.list}}' }, 'orchestr:loop');
+      doc.wire(at, id);
+      at = id;
+    }
+    doc.step('r', {
+      text: ids(names)
+        .map((id) => `{{${id}.ok}}`)
+        .join(''),
+    });
+    doc.wire(at, 'r');
+  });
+
+const inARow = (count: number): WorkflowIR =>
+  built((doc) =>
+    ids(count).forEach((id, i, all) => {
+      if (i === 0) doc.failing(id, 't');
+      else {
+        doc.step(id);
+        doc.wire(all[i - 1]!, id);
+      }
+    }),
+  );
+
+describe('the effort of a note', () => {
+  it.each<[string, WorkflowIR, number]>([
+    ['each step and each step beside it', inARow(100), 100 * 100],
+    ['each wire, for each failing step', eachWiredToAllBefore(40), 40 * 40 * 20],
+    ['each name of a path, for each failing step and each that reads it', onePathNamesAll(40), 40 * 40 * 40],
+    ['each wait before each other failing step, for each failing step', eachAfterAllWaits(40), 40 * 40 * 40],
+    ['each wire followed only then, for each step', wiredOnInALoop(300, 60), 300 * 10 * 60],
+    ['each step a loop fails for, on each way past it', waysPastALoopThatReads(10, 300), 1024 * 300],
+    ["each of an agent's tools, for each failing step", agentWithTools(20, 500), 20 * 500],
+    ['each name read, for each loop around it', deepInLoops(30, 500), 30 * 500],
+  ])('counts %s', (_, ir, looks) => {
+    expect(() => failureChanges(ir, looks)).toThrow(TooManyWays);
+  });
+
+  it('is little enough for a hundred steps in a row, each with an error output whose handler reads it', () => {
+    const row = built((doc) =>
+      ids(100).forEach((id, i, all) => {
+        doc.step(`told-${id}`, { text: `{{${id}.ok}}` });
+        doc.failing(id, all[i - 1] ?? 't', {}, `told-${id}`);
+      }),
+    );
+    expect(failureNotes(row)).toHaveLength(100);
+  });
+
+  it('is too much for the largest documents, which then go live without a note', () => {
+    expect(failureNotes(allReadAll(60))).toHaveLength(60);
+    for (const shape of [allReadAll, eachAfterAllWaits, onePathNamesAll])
+      expect(failureNotes(shape(300))).toEqual([]);
+  });
+});
+
+describe('what is said of a large document', () => {
+  const facts = {
+    controlTypes: new Set(['orchestr:agent', 'orchestr:if', 'orchestr:loop', 'orchestr:switch']),
+    authOf: () => 'none',
+    isTriggerType: () => false,
+    offersTrigger: () => true as const,
+    variables: new Set<string>(),
+  };
+  const oneStep = (text: string, name = 'Reads'): WorkflowIR =>
+    built((doc) => {
+      doc.step('r', { text }, 'text.concat', name);
+      doc.wire('t', 'r');
+    });
+  const saved = (ir: WorkflowIR) => validateForSave(ir as unknown as Record<string, unknown>, facts);
+  const lengthOf = (said: unknown): number => JSON.stringify(said).length;
+  const unknown = (count: number): string[] => ids(count, 'u').map((id) => `${id}.ok`);
+
+  it.each<[string, (size: number) => WorkflowIR]>([
+    ['one reference with many alternatives', (size) => oneStep(`{{${unknown(size).join(' ?? ')}}}`)],
+    [
+      'a long name on a step with many references',
+      (size) =>
+        oneStep(
+          unknown(size)
+            .map((ref) => `{{${ref}}}`)
+            .join(''),
+          'N'.repeat(size),
+        ),
+    ],
+    [
+      'a long name on a step with many variables',
+      (size) =>
+        oneStep(
+          ids(size)
+            .map((id) => `{{$vars.${id}}}`)
+            .join(''),
+          'N'.repeat(size),
+        ),
+    ],
+  ])('grows no faster than %s', (_, shape) => {
+    const [once, twice] = [1_000, 2_000].map((size) => lengthOf(saved(shape(size))));
+    expect(twice! / once!).toBeLessThan(2.2);
+  });
+
+  it.each<[string, WorkflowIR]>([
+    ['steps that fail then too', allReadAll(4)],
+    ['wires followed only then', wiredOnInALoop(2, 3)],
+    ['steps that wait then too', eachAfterAllWaits(3)],
+    ['steps that run then too', failingBeside(8)],
+    ['loops that go on then', waysPastALoopThatReads(1, 3)],
+    ["an agent's tools", agentWithTools(3, 3)],
+  ])('holds only the start of each long name in the notes and the report on %s', (_, ir) => {
+    for (const node of ir.nodes) node.name = `${node.id} ${'N'.repeat(9_000)}`;
+    const notes = failureNotes(ir).map(({ message }) => message);
+    const lines = failureLines('Large', ir as unknown as Record<string, unknown>).flat();
+    expect(notes.length).toBeGreaterThan(0);
+    expect(lines.length).toBeGreaterThan(0);
+    for (const said of [...notes, ...lines]) {
+      expect(said).toMatch(/N{70,79}…/);
+      expect(said.length).toBeLessThan(1_500);
+    }
+  });
+
+  it('names the first five of the alternatives a step reads that failed', () => {
+    const [note] = failureNotes(
+      built((doc) => {
+        doc.failing('f', 't');
+        doc.step('r', {
+          text: `{{${ids(200)
+            .map((field) => `f.${field}`)
+            .join(' ?? ')}}}`,
+        });
+        doc.wire('f', 'r');
+        doc.wire('hf', 'r');
+      }),
+    );
+    expect(note!.message).toContain('it reads "s0" from "f" and "s1" from "f"');
+    expect(note!.message).toContain('"s4" from "f" and 195 more. Give it a fallback');
+    expect(note!.message.length).toBeLessThan(600);
+  });
+
+  it('is found in no time that grows with the square of the spaces in a reference', () => {
+    const text = `{{trigger.a??trigger.b${' '.repeat(200_000)}c ?? trigger.d}}`;
+    const started = performance.now();
+    const { ref_warnings } = saved(oneStep(text));
+    // A few milliseconds, where a pattern that begins with the spaces took over 40 seconds.
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(ref_warnings.map((warning) => warning.includes('Put a space on each side of ??'))).toEqual([true]);
+  });
+});
