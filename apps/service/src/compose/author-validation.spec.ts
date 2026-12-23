@@ -2,6 +2,8 @@ import { DomainError } from '../common/domain-error';
 import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
 import type { WorkflowIR } from '../ir/models';
 import { DagInterpreter } from '../runtime/dag-interpreter';
+import type { DagPlan } from '../runtime/dag-plan';
+import { childPlans } from '../runtime/event-wait';
 import {
   assertAuthoredIrValid,
   connectionRequirements,
@@ -976,6 +978,121 @@ describe('an error output wired to a step that is not its own', () => {
   });
 });
 
+describe('a tool its agent is not given', () => {
+  const agent = (id: string, name: string) =>
+    node({
+      id,
+      name,
+      node_type: 'orchestr:agent',
+      parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+    });
+  const loop = (id: string) =>
+    node({ id, name: id, node_type: 'orchestr:loop', parameters: { items: '["a"]' } });
+  const nodes = [
+    node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} }),
+    node({ id: 'price', name: 'Get price' }),
+    node({ id: 'stock', name: 'Get stock' }),
+    node({ id: 'mail', name: 'Send mail' }),
+    node({ id: 'log', name: 'Log' }),
+    agent('agent', 'Agent'),
+    agent('other', 'Other agent'),
+    loop('each'),
+    loop('round'),
+  ];
+  const drawn = (edges: string) => {
+    const wired = wires(edges);
+    const used = new Set(wired.flatMap((wire) => [wire.source_node_id, wire.target_node_id]));
+    return doc({ nodes: nodes.filter(({ id }) => used.has(String(id))), edges: wired });
+  };
+  /** The tools the plan gives "Agent", in each place it stands in. */
+  const given = (plan: DagPlan): unknown[][] =>
+    plan.nodes.flatMap((step) => [
+      ...(step.kind === 'agent' && step.id === 'agent'
+        ? [step.tools.map((tool) => (tool.kind === 'action' ? tool.stepName : tool.name))]
+        : []),
+      ...childPlans(step).flatMap(given),
+    ]);
+  const step = 'it is a step of the flow too';
+  const inLoop = 'an agent in a loop has it as a tool too';
+
+  it.each([
+    ['on an error output', 'start>price price>mail price>agent:0:error agent>mail:0:tool', step],
+    [
+      'further on along an error output',
+      'start>price price>mail price>log:0:error log>agent agent>mail:0:tool',
+      step,
+    ],
+    ['in a loop, the step after it', 'start>each each>agent each>mail:1 agent>mail:0:tool', step],
+    ['in a loop in a loop', 'start>round round>each each>agent round>mail:1 agent>mail:0:tool', step],
+    [
+      'on an error output, the step in a loop',
+      'start>price start>each each>mail price>agent:0:error agent>mail:0:tool',
+      step,
+    ],
+    [
+      'on an error output, an agent in a loop having it',
+      'start>price start>each each>other other>mail:0:tool price>agent:0:error agent>mail:0:tool',
+      inLoop,
+    ],
+  ])('is named as it is saved: the agent %s', (_, edges, why) => {
+    const ir = drawn(edges);
+    const report = validateAuthoredIr(ir, FACTS);
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([
+      {
+        code: 'tool_not_given',
+        node_id: 'agent',
+        node_name: 'Agent',
+        node_type: 'orchestr:agent',
+        message: `"Agent" can't use "Send mail": ${why}. Give "Agent" its own copy.`,
+      },
+    ]);
+    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([[]]);
+  });
+
+  it('is named alone, beside those the agent has', () => {
+    const ir = drawn(
+      'start>price price>mail price>agent:0:error agent>log:0:tool agent>mail:0:tool agent>stock:0:tool',
+    );
+    expect(validateAuthoredIr(ir, FACTS).warnings.map((w) => w.message)).toEqual([
+      `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
+    ]);
+    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual([['Log', 'Get stock']]);
+  });
+
+  it.each([
+    ['its own', 'start>price price>log price>agent:0:error agent>mail:0:tool', 1],
+    [
+      'a step that handles the same failure too',
+      'start>price price>mail:0:error price>agent:0:error agent>mail:0:tool',
+      1,
+    ],
+    [
+      "a step that handles another step's failure",
+      'start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool',
+      1,
+    ],
+    ['its own, in a loop', 'start>each each>agent each>log:1 agent>mail:0:tool', 1],
+    [
+      "another agent's in the same loop",
+      'start>each each>agent each>other agent>mail:0:tool other>mail:0:tool',
+      1,
+    ],
+    [
+      'its own, where two failures lead to it',
+      'start>price price>stock price>agent:0:error stock>agent:0:error agent>mail:0:tool',
+      2,
+    ],
+  ])('is not named where the agent has it: %s', (_, edges, places) => {
+    const ir = drawn(edges);
+    const report = validateAuthoredIr(ir, FACTS);
+    expect([report.errors, report.warnings]).toEqual([[], []]);
+    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(
+      Array.from({ length: places }, () => ['Send mail']),
+    );
+  });
+});
+
 describe('a chat that waits longer than it is waited for', () => {
   const wait = (id: string, seconds: unknown) =>
     node({
@@ -1416,6 +1533,25 @@ describe('the warnings an edit brings', () => {
     ]);
     const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));
     expect(brought(before, { ...before, nodes: renamed })).toEqual(NOTHING);
+  });
+
+  it('are about each tool an agent is not given by itself, whatever the steps are called', () => {
+    const agent = node({
+      id: 'agent',
+      name: 'Agent',
+      node_type: 'orchestr:agent',
+      parameters: { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' },
+    });
+    const nodes = [say('pay'), say('mail'), say('log'), agent];
+    const flow = [wire('pay', 'mail'), wire('mail', 'log'), wire('pay', 'agent', 0, 'error')];
+    const toMail = wire('agent', 'mail', 0, 'tool');
+    const before = doc({ nodes, edges: [...flow, toMail] });
+    const lost = (tool: string) => expect.stringContaining(`"Agent" can't use "${tool}"`);
+    expect(brought(doc({ nodes, edges: flow }), before).warnings).toEqual([lost('mail')]);
+    const both = { ...before, edges: [...flow, wire('agent', 'log', 0, 'tool'), toMail] };
+    expect(brought(before, both).warnings).toEqual([lost('log')]);
+    const renamed = nodes.map((one) => ({ ...one, name: `new ${String(one.name)}` }));
+    expect(brought(before, { ...before, nodes: [...renamed, say('next')] })).toEqual(NOTHING);
   });
 
   it('name an ignored wire that takes the place of an ignored error wire to the same step', () => {

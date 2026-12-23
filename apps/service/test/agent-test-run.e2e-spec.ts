@@ -218,6 +218,51 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
     expect(app.get(AgentStepBus).openSessionCount).toBe(0);
   }, 20_000);
 
+  it('saves an agent on an error output whose tool is a step of the flow too, and says that a run gives it none', async () => {
+    const { nodes, ...rest } = draftAgentDoc() as { nodes: Array<{ id: string }> };
+    const wire = (from: string, to: string, port_type: string) => ({
+      id: `${from}-${to}-${port_type}`,
+      source_node_id: from,
+      source_port: 0,
+      target_node_id: to,
+      target_port: 0,
+      port_type,
+    });
+    const price = {
+      ...nodes.find(({ id }) => id === 'hook'),
+      id: 'price',
+      name: 'Get price',
+      node_type: 'orchestr:code',
+      parameters: { language: 'js', code: "throw new Error('no price today')" },
+    };
+    const save = async (next: string) => {
+      const edges = [
+        wire('hook', 'price', 'main'),
+        wire('price', next, 'main'),
+        wire('price', 'agent', 'error'),
+        wire('agent', 'tool', 'tool'),
+      ];
+      const led = nodes.filter(({ id }) => id !== 'reply' || next === 'reply');
+      const workflow_ir = { ...rest, nodes: [...led, price], edges };
+      const saved = await asA(http().post('/api/deploy').send({ workflow_json: workflow_ir })).expect(201);
+      const before = model.requests.length;
+      const run = await asA(
+        http()
+          .post('/api/runs/from-ir')
+          .send({ workflow_ir, trigger_payload: { message: 'hi' } }),
+      ).expect(201);
+      expect(run.body.outputs.agent.text).toBe('here is your answer');
+      const offered = model.requests.slice(before).map(({ tools }) => tools.map(({ name }) => name));
+      return { warnings: saved.body.warnings.map((w: { message: string }) => w.message), offered };
+    };
+
+    expect(await save('tool')).toEqual({
+      warnings: ['"agent" can\'t use "tool": it is a step of the flow too. Give "agent" its own copy.'],
+      offered: [[]],
+    });
+    expect(await save('reply')).toEqual({ warnings: [], offered: [['lookup']] });
+  }, 20_000);
+
   it('rejects a node that is not an agent (400) and an uncompilable document (400)', async () => {
     await asA(
       http().post('/api/runs/test-agent').send({ workflow_ir: draftAgentDoc(), node_id: 'reply' }),

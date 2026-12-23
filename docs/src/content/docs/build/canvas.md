@@ -86,7 +86,8 @@ the steps that should handle the failure. The error lane runs *instead of* the n
 both: steps already running finish, but no other step starts any more, on any branch.
 
 An error lane has steps of its own. A wire from it back to the normal path isn't followed, and one step
-can't handle failures both inside a loop and outside it. Saving warns you about such wires.
+can't handle failures both inside a loop and outside it. An AI Agent in an error lane or a loop can't use
+a step of the flow around it as its tool: give it a copy. Saving warns you about all of these.
 
 Where a step has none of these:
 

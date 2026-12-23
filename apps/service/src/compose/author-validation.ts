@@ -13,7 +13,15 @@ import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
-import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
+import type {
+  DagDelayNode,
+  DagForEachNode,
+  DagNode,
+  DagPlan,
+  DagWaitForEventNode,
+  DagWhileNode,
+  Guard,
+} from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
@@ -543,6 +551,49 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
   });
 }
 
+/** Each tool its agent isn't given, which no run says: where the agent is in a loop or on an error output, what a step around it or an agent of another loop has already is not among its own. */
+function toolsNotGiven(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const wires = edgesOf(ir).filter((edge) => edgePortType(edge) === AGENT_TOOL_PORT_TYPE);
+  if (wires.length === 0) return [];
+  const toolsOf = new Map<string, string[]>();
+  for (const { source_node_id: agent, target_node_id: tool } of wires)
+    toolsOf.set(String(agent), [...(toolsOf.get(String(agent)) ?? []), String(tool)]);
+  const missing = new Set<string>();
+  const look = (scope: DagPlan, taken: ReadonlySet<string>[]): void => {
+    for (const { id } of scope.nodes)
+      for (const tool of toolsOf.get(id) ?? [])
+        if (taken.some((steps) => steps.has(tool))) missing.add(`${id}>${tool}`);
+    const inLoops = scope.nodes.filter(isLoop).flatMap(({ body }) => stepsIn(body));
+    const forLoops = [...taken, new Set(scope.nodes.map(({ id }) => id))];
+    const onErrors = [...forLoops, new Set(inLoops.flatMap((id) => [id, ...(toolsOf.get(id) ?? [])]))];
+    for (const node of scope.nodes)
+      for (const child of childPlans(node)) look(child, isLoop(node) ? forLoops : onErrors);
+  };
+  look(plan, []);
+  const steps = new Set(stepsIn(plan));
+  return wires.flatMap((edge) => {
+    const [agent, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
+    if (!agent || !tool || !missing.has(`${agent.id}>${tool.id}`)) return [];
+    const why = steps.has(tool.id)
+      ? 'it is a step of the flow too'
+      : 'an agent in a loop has it as a tool too';
+    return wireWarning(
+      edge,
+      agent,
+      'tool_not_given',
+      () =>
+        `"${stepName(agent)}" can't use "${stepName(tool)}": ${why}. Give "${stepName(agent)}" its own copy.`,
+    );
+  });
+}
+
+const isLoop = (node: DagNode): node is DagForEachNode | DagWhileNode =>
+  node.kind === 'forEach' || node.kind === 'while';
+
+const stepsIn = (plan: DagPlan): string[] =>
+  plan.nodes.flatMap((node) => [node.id, ...childPlans(node).flatMap(stepsIn)]);
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -769,6 +820,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
+          ...toolsNotGiven(ir, plan, nodes),
           ...racingAnswers(ir, plan, nodes),
         ]
       : [],

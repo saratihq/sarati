@@ -134,7 +134,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
     stub.replies.set('/api/compose/apply-ops', (body) => {
       const { ir, ops, known } = body as { ir: WorkflowIR; ops: unknown[]; known?: WarnedOf };
       const facts: AuthoringFacts = {
-        controlTypes: new Set(['orchestr:wait_for_duration']),
+        controlTypes: new Set(['orchestr:wait_for_duration', 'orchestr:agent']),
         authOf: () => 'none',
         isTriggerType: () => false,
         offersTrigger: (type) => type.startsWith('orchestr:'),
@@ -158,14 +158,15 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
   });
 
   async function turn(
-    type: string,
+    start: string | WorkflowIR,
     change: object[],
     { tries = [], session }: { tries?: string[]; session?: string } = {},
   ): Promise<{ edits: SseEvent['data'][]; said: string; session: string }> {
     model.begin(change, tries);
     const token = await mintLocalSession(SECRET, 'ada');
     const message = 'Start it from the chat, and reply once finance is done';
-    const body = { message, ir: canvas(type), ...(session ? { session_id: session } : {}) };
+    const ir = typeof start === 'string' ? canvas(start) : start;
+    const body = { message, ir, ...(session ? { session_id: session } : {}) };
     const { events, end } = await readToEnd(agent.turn(token, body, AbortSignal.timeout(40_000)));
     expect(end).toBe('complete');
     const of = (name: string) => events.filter(({ event }) => event === name).map(({ data }) => data);
@@ -226,5 +227,56 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
       expect(said).toBe('Done.');
       expect(edits).toHaveLength(1);
     }
+  }, 60_000);
+
+  it('hears that an agent it drew is not given its tool, and nothing of one drawn before it came', async () => {
+    const parameters = { model: { provider: 'claude', model: 'claude-opus-4-8' }, input: 'go' };
+    const wired = (source: string, target: string, port_type: string) => ({
+      id: `${source}-${target}-${port_type}`,
+      source_node_id: source,
+      source_port: 0,
+      target_node_id: target,
+      target_port: 0,
+      port_type,
+    });
+    const drawn = (...more: object[]) =>
+      ({
+        ...canvas('orchestr:trigger'),
+        nodes: [
+          step('trigger', 'Start', 'orchestr:trigger'),
+          step('price', 'Get price', 'text.concat', { texts: ['9'], separator: '' }),
+          step('mail', 'Send mail', 'text.concat', { texts: ['9'], separator: '' }),
+          step('agent', 'Agent', 'orchestr:agent', parameters),
+        ],
+        edges: [
+          wired('trigger', 'price', 'main'),
+          wired('price', 'mail', 'main'),
+          wired('price', 'agent', 'error'),
+          ...more,
+        ],
+      }) as unknown as WorkflowIR;
+    const lost = '"Agent" can\'t use "Send mail": it is a step of the flow too. Give "Agent" its own copy.';
+
+    const asTool = { op: 'connect', source_node_id: 'agent', target_node_id: 'mail', port_type: 'tool' };
+    expect((await turn(drawn(), [asTool])).said).toBe(`Done. ${lost}`);
+
+    const before = drawn(wired('agent', 'mail', 'tool'));
+    const add = {
+      id: 'log',
+      name: 'Log',
+      node_type: 'text.concat',
+      parameters: { texts: ['x'], separator: '' },
+    };
+    const change = [
+      { op: 'add_node', node: add },
+      { op: 'connect', source_node_id: 'mail', target_node_id: 'log' },
+    ];
+    const { edits, said } = await turn(before, change);
+    expect(model.results().at(-1)).not.toContain('Saving would');
+    expect(said).toBe('Done.');
+    expect(edits).toHaveLength(1);
+    const after = edits[0]!.ir as WorkflowIR;
+    expect(after.nodes.slice(0, 4)).toEqual(before.nodes);
+    expect(after.edges.slice(0, 4)).toEqual(before.edges);
   }, 60_000);
 });
