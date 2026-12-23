@@ -71,6 +71,31 @@ describe("showChange", () => {
     expect(pair(before, after)).toEqual([old, now]);
   });
 
+  // Look-alikes are written as their codes, so a reader of this file sees which they are.
+  it.each<[string, unknown, string[]]>([
+    ["a mixed word", "p\u0430ypal", ["\u0430"]],
+    ["a mixed word after a long dash", "Pay \u2013 evil-p\u0430ypal.com", ["\u0430"]],
+    ["a mixed word in Russian text", "\u041e\u043f\u043b\u0430\u0442\u0430: p\u0430ypal.com", ["\u0430"]],
+    ["a word of look-alikes alone in a link", "https://\u0430\u0440\u0440\u04cf\u0435.com", ["\u0430", "\u0440", "\u0440", "\u04cf", "\u0435"]],
+    ["a mixed word inside a list", ["ok", "p\u0430ypal"], ["\u0430"]],
+    ["a mixed Greek word", "\u0391nna", ["\u0391"]],
+    ["one-letter words of Russian", "Спасибо за заказ, а также за доверие", []],
+    ["Russian with a Latin name in it", "Заказ с сайта Acme, а не с рынка", []],
+    ["Greek with a Latin name in it", "Το Acme και ο πελάτης", []],
+    ["a Russian word of nothing but look-alikes", "\u0422\u041e\u0412\u0410\u0420", []],
+    ["a Russian company form before a Latin name", "\u041e\u041e\u041e Acme", []],
+    ["a word of look-alikes under a Latin key", { status: "\u0441\u043e\u0440" }, []],
+    ["a word after a line break in a list", ["Acme\n\u0441 нами"], []],
+    ["a word of look-alikes after a line break in a list", ["\n\u0441\u043e\u0440"], []],
+    ["a word with an ending in Russian letters", "PDF\u043a\u0430", []],
+    ["a unit", "5 \u03bcm", []],
+  ])("names the letters that only look Latin in %s", (_, value, letters) => {
+    const named = letters.map((letter) => `<character U+${letter.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}>`);
+    for (const before of [null, "–"]) {
+      expect(pair(before, value)[1].match(/<character U\+\w+>/g) ?? []).toEqual(named);
+    }
+  });
+
   it("shows where a long text changed, not only its start", () => {
     const start = "lorem ipsum ".repeat(40);
     const [before, after] = pair(`${start}ten rows`, `${start}six rows`);

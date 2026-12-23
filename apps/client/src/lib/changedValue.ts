@@ -21,8 +21,8 @@ export interface ShownValue {
   to: number;
   /** The differing parts would look alike, so every character of them outside ASCII is named. */
   spellOut: boolean;
-  /** The other side is plain ASCII, so a letter that only looks Latin is named. */
-  nameAlike: boolean;
+  /** Where the letters are that only look Latin, each named when it is in the differing part. */
+  alike: ReadonlySet<number>;
   /** A list or an object, whose line breaks are layout; one inside its text reads `\n`. */
   isStructure: boolean;
 }
@@ -50,7 +50,6 @@ const INVISIBLE =
   /(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0]|(?! )\p{Zs}|(?<!(?!\p{Script=Latin})[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])[\u200c\u200d\ufe0e\ufe0f]/gu;
 const BREAKS = /[\n\r\t]/gu;
 const NOT_PLAIN_ASCII = /[^\x20-\x7e]/gu;
-const NOT_PLAIN_TEXT = /[^\x20-\x7e\s]/;
 const ONLY_SPACES = /^ +$/;
 const JOINED_TO_PREVIOUS = /^[\p{M}\p{Emoji_Modifier}\p{Regional_Indicator}\u200c\u200d\ufe0e\ufe0f]/u;
 
@@ -112,7 +111,7 @@ function sharedEnd(a: string, b: string, start: number): number {
 
 // Cyrillic and Greek letters, each before the Latin one it looks like.
 const ALIKE = new Map(
-  ("аa еe оo рp сc уy хx іi јj ѕs һh ԁd ԛq ԝw АA ВB ЕE КK МM НH ОO РP СC ТT УY ХX ІI ЈJ ЅS ԌG ԚQ ԜW " +
+  ("аa еe оo рp сc уy хx іi јj ѕs һh ԁd ԛq ԝw ӏl ӀI АA ВB ЕE КK МM НH ОO РP СC ТT УY ХX ІI ЈJ ЅS ԌG ԚQ ԜW " +
     "οo αa νv ρp ιi υu ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX")
     .split(" ")
     .map((pair) => [...pair] as [string, string]),
@@ -120,13 +119,25 @@ const ALIKE = new Map(
 const asLatin = (text: string): string => text.replace(/\p{L}/gu, (letter) => ALIKE.get(letter) ?? letter);
 const lookOf = (text: string): string => asLatin(text.replace(JOINERS, "").normalize("NFC"));
 
-/** The letters of another script in every word that reads as a Latin one: `а` in `pаypal`, none in `да`. */
-function alikeLetters(text: string): RegExpExecArray[] {
+const LATIN = /\p{Script=Latin}/u;
+const FOREIGN = [/\p{Script=Cyrillic}/u, /\p{Script=Greek}/u];
+
+/** The texts in what a value reads as: the strings of a list or an object, their escapes blanked, else all of it. */
+function textsIn(shown: string, isStructured: boolean): Array<{ text: string; at: number }> {
+  if (!isStructured) return [{ text: shown, at: 0 }];
+  const unescaped = shown.replace(/\\(?:u[\da-f]{4}|.)/gi, (escape) => " ".repeat(escape.length));
+  return [...unescaped.matchAll(/"[^"]*"/g)].map(({ 0: text, index }) => ({ text, at: index }));
+}
+
+/** Where a text holds letters that only look Latin, in words that read as Latin ones: `а` in `pаypal` always, a word of nothing else only beside Latin, not in capitals (`ООО Acme`), and in a text that is not plainly written in its script. */
+function alikeLetters(text: string): number[] {
+  if (!LATIN.test(text)) return [];
+  const letters = [...text.matchAll(/\p{L}/gu)].map(([letter]) => letter);
+  const written = FOREIGN.filter((script) => letters.some((letter) => script.test(letter) && !ALIKE.has(letter)));
   return [...text.matchAll(/[\p{L}\p{M}]+/gu)]
     .filter(([word]) => /^[\p{Script=Latin}\p{M}]+$/u.test(asLatin(word)))
-    .flatMap(({ 0: word, index }) =>
-      [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => Object.assign(letter, { index: index + letter.index })),
-    );
+    .filter(([word]) => LATIN.test(word) || (/\p{Ll}/u.test(word) && !written.some((script) => script.test(word))))
+    .flatMap(({ 0: word, index }) => [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => index + letter.index));
 }
 
 /** Both sides of a change as they read on screen, a list or an object on one line unless `isLaidOut`: two values that differ never read the same. */
@@ -142,15 +153,15 @@ export function showChange(
   const start = bothSet ? sharedStart(old, now) : 0;
   const end = bothSet ? sharedEnd(old, now, start) : 0;
   const spellOut = lookOf(old.slice(start, old.length - end)) === lookOf(now.slice(start, now.length - end));
-  const side = (text: string, value: unknown, other: string): ShownValue => ({
+  const side = (text: string, value: unknown): ShownValue => ({
     text,
     from: start,
     to: text.length - end,
     spellOut,
-    nameAlike: bothSet && !NOT_PLAIN_TEXT.test(other),
+    alike: new Set(textsIn(text, isStructure(value)).flatMap((one) => alikeLetters(one.text).map((index) => one.at + index))),
     isStructure: isStructure(value),
   });
-  return { before: side(old, before, now), after: side(now, after, old) };
+  return { before: side(old, before), after: side(now, after) };
 }
 
 /** The part of a long value to show first: its start, or the surroundings of what changed when that lies further in. */
@@ -174,8 +185,8 @@ export function markInvisible(shown: ShownValue, start: number, end: number, isC
   const text = shown.text.slice(start, end);
   if (isChange && ONLY_SPACES.test(text)) return [...text].map(markOf);
   const marked = [...text.matchAll(isChange ? (shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE) : BREAKS)];
-  if (isChange && shown.nameAlike && !shown.spellOut) {
-    marked.push(...alikeLetters(text));
+  if (isChange && !shown.spellOut) {
+    marked.push(...[...text.matchAll(/\p{L}/gu)].filter(({ index }) => shown.alike.has(start + index)));
     marked.sort((a, b) => a.index - b.index);
   }
   const parts: TextPart[] = [];
