@@ -463,6 +463,12 @@ cd sarati && docker compose logs sarati | grep '080 '
 
 On a five-container install it is `docker compose logs service`; running it by hand, `docker logs sarati`.
 
+#### A review's test no longer takes a run a key or an agent started
+
+**Test this branch** on the latest run now takes your newest finished one that you or a trigger started. If
+you tested with runs that an API key or a connected agent starts, paste that run's trigger data as JSON
+instead. See [Reviews](/version-control/reviews/).
+
 #### Runs that wait no longer hold up a stop
 
 **A Code step whose code throws now says so in other words:** its error starts with
