@@ -935,6 +935,8 @@ export interface DeviceSession {
   last_seen_at: string;
   expires_at: string;
   user_agent: string | null;
+  /** Its browser and system by name, or null when the service knows neither. */
+  device: string | null;
   ip: string | null;
 }
 

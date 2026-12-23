@@ -25,7 +25,8 @@ import {
 } from '../limits';
 import { confirmPaused } from '../reverification';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
-import { openedAtOf } from '../sessions/session-rows';
+import { deviceNameOf } from '../sessions/device';
+import { openedSessionOf, type OpenedSession } from '../sessions/session-rows';
 import { verifyPassword } from './password';
 
 /** A password never verified against a real hash still costs time, so a password check cannot be an account oracle. */
@@ -97,8 +98,8 @@ const SECOND_FACTOR_TURN: unique symbol = Symbol('sarati.second-factor-turn');
 /** A turn at judging one second-factor code, counted before it is judged against the account at a sign-in's step ({@link SignInFailures.takeSecondFactorTurn}), or against the signed-in session that gave it ({@link SignInFailures.takeSessionCodeTurn}); only those mint one. */
 export interface SecondFactorTurn {
   readonly userId: string;
-  /** Whether a signed-in session gave the code, so its own count pauses and never the account's. */
-  readonly inSession: boolean;
+  /** The signed-in session that gave the code, whose own count pauses and never the account's; null at a sign-in's step. */
+  readonly session: OpenedSession | null;
   /** The key its wrong codes are counted under, which a code that proves the account clears. */
   readonly key: Buffer;
   /** The codes that may still be tried before that count pauses, should this one be wrong. */
@@ -175,7 +176,7 @@ export class SignInFailures implements OnModuleDestroy {
 
   /** Whether `password`, given by the signed-in `session`, is its account's: counted against that session alone, which a right one clears; throws `confirm_paused` for the tenth wrong one within an hour, and for every one in the hour after it. */
   async checkInSession(session: SessionPrincipal, password: string): Promise<boolean> {
-    const key = await this.keyOfSession(session, 'password');
+    const { key, opened } = await this.countOfSession(session, 'password');
     const turn = await this.take(key);
     if (!turn) throw confirmPaused(await this.pausedForS(key));
     const hash = session.user.hashedPassword;
@@ -184,7 +185,7 @@ export class SignInFailures implements OnModuleDestroy {
       return true;
     }
     if (!turn.pausedUntil) return false;
-    await this.mailConfirmPaused(session.user.id, 'password');
+    await this.mailConfirmPaused(session.user.id, opened, 'password');
     throw confirmPaused(seconds(SIGN_IN_PAUSE_MS));
   }
 
@@ -207,20 +208,21 @@ export class SignInFailures implements OnModuleDestroy {
     const turn = await this.take(key);
     if (!turn) return { pausedForS: await this.pausedForS(key) };
     const pauseNotice = turn.pausedUntil && (await this.noticeOf(userId, turn.pausedUntil));
-    return this.codeTurn({ userId, inSession: false, key, pauseNotice }, turn);
+    return this.codeTurn({ userId, session: null, key, pauseNotice }, turn);
   }
 
   /** Count a second-factor code the signed-in `session` gives before it is judged, against that session alone: a turn to judge it; throws `confirm_paused` in the hour after its tenth wrong one. */
   async takeSessionCodeTurn(session: SessionPrincipal): Promise<SecondFactorTurn> {
-    const key = await this.keyOfSession(session, 'code');
+    const { key, opened } = await this.countOfSession(session, 'code');
     const turn = await this.take(key);
     if (!turn) throw confirmPaused(await this.pausedForS(key));
-    return this.codeTurn({ userId: session.user.id, inSession: true, key, pauseNotice: null }, turn);
+    return this.codeTurn({ userId: session.user.id, session: opened, key, pauseNotice: null }, turn);
   }
 
   /** Email the account of `turn`, a signed-in session's, when the wrong code it counted is the one that paused that session's confirming. */
   async sessionCodeWrong(turn: SecondFactorTurn): Promise<void> {
-    if (turn.pausesForS !== null) await this.mailConfirmPaused(turn.userId, 'code');
+    if (turn.session && turn.pausesForS !== null)
+      await this.mailConfirmPaused(turn.userId, turn.session, 'code');
   }
 
   /** Record that the second factor of `turn`'s account is paused, and email it, when the wrong code `turn` counted is the one that paused it; once a pause. */
@@ -272,7 +274,7 @@ export class SignInFailures implements OnModuleDestroy {
   }
 
   // At most once a day an account, however many of its sessions pause, so a stolen one can't spend the instance's mail.
-  private async mailConfirmPaused(userId: string, given: Given): Promise<void> {
+  private async mailConfirmPaused(userId: string, session: OpenedSession, given: Given): Promise<void> {
     const { openSignup, secretKey, frontendUrl } = this.env;
     const to = await noticeAddressOf(sqlOver(this.dataSource.manager), userId, openSignup);
     if (!to) return;
@@ -292,19 +294,34 @@ export class SignInFailures implements OnModuleDestroy {
         to,
         idempotencyKey: `confirm_paused:${userId}:${owed.at.getTime()}`,
       },
-      () => Promise.resolve(confirmPausedMail({ given, pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl })),
+      () =>
+        Promise.resolve(
+          confirmPausedMail({
+            given,
+            device: deviceNameOf(session.user_agent),
+            signedInAt: session.signed_in_at,
+            pausedAt: owed.at,
+            pausedForS: seconds(SIGN_IN_PAUSE_MS),
+            quietForS: seconds(CONFIRM_NOTICE_EVERY_MS),
+            frontendUrl,
+          }),
+        ),
     );
   }
 
   // Named by when the session was opened, which its new id keeps (constitution row 30), so its count goes with it.
-  private async keyOfSession(session: SessionPrincipal, given: Given): Promise<Buffer> {
-    const openedAt = await openedAtOf(sqlOver(this.dataSource.manager), session.sessionId);
-    if (openedAt === null) throw sessionEnded();
-    return sessionFailuresKeyOf(this.env.secretKey, `${given}.${session.user.id}.${openedAt}`);
+  private async countOfSession(
+    session: SessionPrincipal,
+    given: Given,
+  ): Promise<{ key: Buffer; opened: OpenedSession }> {
+    const opened = await openedSessionOf(sqlOver(this.dataSource.manager), session.sessionId);
+    if (!opened) throw sessionEnded();
+    const named = `${given}.${session.user.id}.${opened.opened_at}`;
+    return { key: sessionFailuresKeyOf(this.env.secretKey, named), opened };
   }
 
   private codeTurn(
-    named: Pick<SecondFactorTurn, 'userId' | 'inSession' | 'key' | 'pauseNotice'>,
+    named: Pick<SecondFactorTurn, 'userId' | 'session' | 'key' | 'pauseNotice'>,
     turn: { pausedUntil: Date | null; failures: number },
   ): SecondFactorTurn {
     return {

@@ -75,7 +75,7 @@ export function refusedProof(
   if (proof === 'off') return twoStepOff();
   if (proof === 'unreadable') return authenticatorUnreadable();
   if (turn.pausesForS !== null) {
-    return turn.inSession ? confirmPaused(turn.pausesForS) : twoStepPaused(turn.pausesForS);
+    return turn.session ? confirmPaused(turn.pausesForS) : twoStepPaused(turn.pausesForS);
   }
   return codeWrong(codesLeft);
 }

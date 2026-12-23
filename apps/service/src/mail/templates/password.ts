@@ -92,25 +92,42 @@ export function signInPausedMail(mail: { pausedForS: number; frontendUrl: string
   );
 }
 
-/** The email telling an account that one of its signed-in devices gave too many wrong passwords or codes, so that device can't confirm it's them for a while: the one sign the account gets that a session is in other hands. */
+const MOMENT = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'long',
+  timeStyle: 'short',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+});
+const DAY = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
+
+/** The email telling an account which of its signed-in devices gave too many wrong passwords or codes, and when, so it can't confirm it's them for a while: the one sign the account gets that a session is in other hands. */
 export function confirmPausedMail(mail: {
   given: 'password' | 'code';
+  /** The device by name, or null when it has none known here. */
+  device: string | null;
+  signedInAt: Date;
+  pausedAt: Date;
   pausedForS: number;
+  /** How long no further pause is emailed. */
+  quietForS: number;
   frontendUrl: string;
 }): MailContent {
   const wrong = mail.given === 'password' ? 'wrong passwords' : 'wrong two-step verification codes';
+  const since = `signed in to your Sarati account since ${DAY.format(mail.signedInAt)}`;
+  const who = mail.device ? `${mail.device}, ${since}, gave` : `A device ${since} gave`;
   return render(
     {
       subject: `Too many ${wrong} on a device signed in to your Sarati account`,
       heading: `Too many ${wrong} on one of your devices`,
       paragraphs: [
-        `Someone on a device signed in to your Sarati account gave too many ${wrong}, so that device can't confirm it's you for ${lifetime(mail.pausedForS)}. Your other devices aren't affected.`,
+        `${who} too many ${wrong} on ${MOMENT.format(mail.pausedAt)} (dates in UTC). It can't confirm it's you for ${lifetime(mail.pausedForS)}. Your other devices aren't affected.`,
+        `If this wasn't you, sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.`,
       ],
       action: {
         label: "See where you're signed in",
         url: `${base(mail.frontendUrl)}/settings/security#sessions`,
       },
-      note: "If this wasn't you, sign out every device you don't recognise. If you can't, whoever runs this Sarati can sign them all out for you.",
+      note: `If you can't, whoever runs this Sarati can sign every device out for you. For the next ${mail.quietForS / 3600} hours we won't email you if this happens again, on this device or another.`,
     },
     mail.frontendUrl,
   );

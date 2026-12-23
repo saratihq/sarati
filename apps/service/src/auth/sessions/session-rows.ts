@@ -35,14 +35,22 @@ export function acceptedSessionSql(alias: string): string {
   return `${liveSessionSql(alias)} AND ${alias}.state = 'active'`;
 }
 
-/** When the accepted session `sessionId` was opened, in microseconds: the one thing about it neither a renewal nor a new id changes; null once it has ended. */
-export async function openedAtOf(sql: Sql, sessionId: string): Promise<string | null> {
-  const [session] = await sql<{ opened_at: string }>(
-    `SELECT (extract(epoch FROM s.created_at) * 1000000)::bigint::text AS opened_at
+/** An accepted session's opening, to the microsecond in `opened_at`: the one thing about it neither a renewal nor a new id changes; and the device it was last renewed from. */
+export interface OpenedSession {
+  opened_at: string;
+  signed_in_at: Date;
+  user_agent: string | null;
+}
+
+/** How the accepted session `sessionId` was opened; null once it has ended. */
+export async function openedSessionOf(sql: Sql, sessionId: string): Promise<OpenedSession | null> {
+  const [session] = await sql<OpenedSession>(
+    `SELECT (extract(epoch FROM s.created_at) * 1000000)::bigint::text AS opened_at,
+            s.created_at AS signed_in_at, s.user_agent
        FROM auth_sessions s WHERE s.id = $1 AND ${acceptedSessionSql('s')}`,
     [sessionId],
   );
-  return session?.opened_at ?? null;
+  return session ?? null;
 }
 
 /** Hold the accepted session `sessionId` of `userId` for the caller's transaction, under a lock every ending of it and the new id {@link endOtherSessions} gives it wait for; false once it has ended. A writer that keeps a session takes it after its account's row (constitution rows 20 and 30). */

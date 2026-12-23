@@ -81,7 +81,7 @@ const SINGLE_DEFINITION = [
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
   { symbol: 'ownMailboxKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
-  { symbol: 'openedAtOf', definedIn: 'auth/sessions/session-rows.ts' },
+  { symbol: 'openedSessionOf', definedIn: 'auth/sessions/session-rows.ts' },
   // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
   { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },

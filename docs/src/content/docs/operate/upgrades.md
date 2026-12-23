@@ -373,7 +373,8 @@ Ten wrong passwords or two-step codes given on a device that's signed in — con
 changing the password, new backup codes, turning two-step off — used to pause the whole account for an
 hour, sign-in and your other devices included. Now they
 [pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong
-ones at sign-in no longer pause a device that's signed in. The account is emailed, once a day at most.
+ones at sign-in no longer pause a device that's signed in. The account is emailed which device it was
+and when, once a day at most.
 
 - **A script that confirms with a session's token** gets `429` `confirm_paused` with `retry_after_s`
   for the tenth wrong password or code within an hour, and for every one in the hour after it. That was

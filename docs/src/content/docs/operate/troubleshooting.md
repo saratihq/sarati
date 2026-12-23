@@ -1033,8 +1033,9 @@ Ten wrong passwords, or ten wrong two-step codes, were given within an hour on t
 signed in. For an hour it can't confirm it's you that way; other devices and signing in aren't
 affected. Confirm on another device, or see
 [the ways on from there](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). The
-account is emailed once a day at most — the log says `Emailed confirm_paused <user id>`. If it wasn't
-you, sign out the devices you don't recognise under **Settings → Security → Where you're signed in**.
+account is emailed which device it was and when, once a day at most — the log says
+`Emailed confirm_paused <user id>`. If it wasn't you, sign that device out under
+**Settings → Security → Where you're signed in**.
 
 ## Signing in: a two-step code "isn't right"
 

@@ -15,6 +15,8 @@ const AGED = { verifiedAgoMs: 11 * 60_000 };
 const AGED_MORE = { verifiedAgoMs: 12 * 60_000 };
 const AGED_MOST = { verifiedAgoMs: 13 * 60_000 };
 const SAME_SITE = { 'Sec-Fetch-Site': 'same-origin' };
+const MAC_CHROME =
+  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const NEW_PASSWORD = 'a-new-passphrase-nobody-guessed';
 const PASSWORDS_SUBJECT = 'Too many wrong passwords on a device signed in to your Sarati account';
 const CODES_SUBJECT =
@@ -74,6 +76,8 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
   const me = (token: string) => from(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
   const login = (who: Account, password = who.password, address = clientAddress()) =>
     from(app, address).post('/api/auth/local/login').send({ email: who.email, password });
+  const idOf = (token: string): string =>
+    (JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString()) as { sid: string }).sid;
   const outcome = (res: request.Response): Outcome => [res.status, res.body.code as string | undefined];
 
   const times = async (n: number, give: (i: number) => PromiseLike<request.Response>): Promise<Outcome[]> => {
@@ -285,6 +289,10 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
       await sessionOf(kim, AGED_MORE),
       await sessionOf(kim, AGED_MOST),
     ];
+    await db.query(
+      `UPDATE auth_sessions SET created_at = '2026-12-03T23:30:00Z', user_agent = $2 WHERE id = $1`,
+      [idOf(first), MAC_CHROME],
+    );
     await wrongPasswords(first, 9);
     await pause(300);
     expect(mailsTo(kim)).toEqual([]);
@@ -292,7 +300,10 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     aMinuteLater();
     await wrongPasswords(first, 1);
     const notice = await catcher.to(kim.email, PASSWORDS_SUBJECT);
-    expect(notice.text).toContain("that device can't confirm it's you for 60 minutes");
+    expect(notice.text).toMatch(
+      /Chrome on macOS, signed in to your Sarati account since December 3, 2026, gave too many wrong passwords on \w+ \d+, 20\d\d at \d\d:\d\d \(dates in UTC\)\. It can't confirm it's you for 60 minutes\./,
+    );
+    expect(notice.text).toContain("For the next 24 hours we won't email you if this happens again");
     expect(notice.text).toContain('/settings/security#sessions');
 
     await wrongPasswords(second, 10);
@@ -306,12 +317,17 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     expect(mailsTo(kim)).toHaveLength(2);
   });
 
-  it('are emailed as codes where codes were given, and not at all at an address that is not the account’s own', async () => {
+  it('are emailed as codes where codes were given, never in words the device sent, and not at all at an address that is not the account’s own', async () => {
     const lou = await person('lou');
     const { secret, session } = await enrol(lou);
     const wrong = wrongTotpNow(secret);
+    await db.query(`UPDATE auth_sessions SET user_agent = 'https://evil.example/click' WHERE id = $1`, [
+      idOf(session),
+    ]);
     await times(10, () => confirm(session, { totp: wrong }));
-    await catcher.to(lou.email, CODES_SUBJECT);
+    const notice = await catcher.to(lou.email, CODES_SUBJECT);
+    expect(notice.text).toContain('A device signed in to your Sarati account since');
+    expect(notice.raw).not.toContain('evil');
 
     const max = await person('max');
     await db.query(`UPDATE users SET email_verified = false WHERE id = $1`, [max.id]);

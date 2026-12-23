@@ -51,22 +51,38 @@ describe('the password emails', () => {
     expect(mail.text).toContain('Reset your password: https://sarati.example.com/forgot-password');
   });
 
+  const PAUSE = {
+    device: 'Chrome on macOS',
+    signedInAt: new Date('2026-12-03T23:30:00Z'),
+    pausedAt: new Date('2026-12-23T04:05:00Z'),
+    pausedForS: 3600,
+    quietForS: 86_400,
+    frontendUrl: FRONTEND_URL,
+  };
+
   it.each([
     ['password', 'wrong passwords'],
     ['code', 'wrong two-step verification codes'],
   ] as const)(
-    'tells an account a signed-in device gave too many wrong ones of a %s, that only it is paused, and where to end it',
+    'tells an account which signed-in device gave too many wrong ones of a %s, when, how to sign it out, and how long no other is emailed',
     (given, wrong) => {
-      const mail = confirmPausedMail({ given, pausedForS: 3600, frontendUrl: FRONTEND_URL });
+      const mail = confirmPausedMail({ ...PAUSE, given });
       expect(mail.subject).toBe(`Too many ${wrong} on a device signed in to your Sarati account`);
       expect(mail.text).toContain(
-        "that device can't confirm it's you for 60 minutes. Your other devices aren't affected.",
+        `Chrome on macOS, signed in to your Sarati account since December 3, 2026, gave too many ${wrong} on December 23, 2026 at 04:05 (dates in UTC). It can't confirm it's you for 60 minutes. Your other devices aren't affected.`,
       );
       expect(mail.text).toContain(
-        "See where you're signed in: https://sarati.example.com/settings/security#sessions",
+        `sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.\n\nSee where you're signed in: https://sarati.example.com/settings/security#sessions`,
       );
+      expect(mail.text).toContain("For the next 24 hours we won't email you if this happens again");
     },
   );
+
+  it('names no device it has no name for', () => {
+    expect(confirmPausedMail({ ...PAUSE, given: 'code', device: null }).text).toContain(
+      'A device signed in to your Sarati account since December 3, 2026 gave too many wrong',
+    );
+  });
 
   it('loads nothing remote and links only to FRONTEND_URL', () => {
     for (const mail of [
@@ -74,7 +90,7 @@ describe('the password emails', () => {
       resetUseProviderMail(FRONTEND_URL),
       passwordChangedMail({ how: 'change', frontendUrl: FRONTEND_URL }),
       signInPausedMail({ pausedForS: 3600, frontendUrl: FRONTEND_URL }),
-      confirmPausedMail({ given: 'password', pausedForS: 3600, frontendUrl: FRONTEND_URL }),
+      confirmPausedMail({ ...PAUSE, given: 'password' }),
     ]) {
       expect(mail.html).not.toMatch(/<img|<link|url\(|src=/i);
       expect(linksIn(mail.html).every((url) => url.startsWith('https://sarati.example.com/'))).toBe(true);

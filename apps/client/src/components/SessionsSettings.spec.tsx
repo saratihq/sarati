@@ -40,12 +40,13 @@ const session = (over: Partial<api.DeviceSession>): api.DeviceSession => ({
   last_seen_at: new Date(Date.now() - 3 * 60_000).toISOString(),
   expires_at: "2026-12-17T09:00:00.000Z",
   user_agent: MAC_CHROME,
+  device: "Chrome on macOS",
   ip: "203.0.113.7",
   ...over,
 });
 
 const HERE = session({ id: "s-here", current: true });
-const PHONE = session({ id: "s-phone", user_agent: IPHONE_SAFARI, method: "oidc", idp: "https://idp.example/", ip: "198.51.100.4" });
+const PHONE = session({ id: "s-phone", user_agent: IPHONE_SAFARI, device: "Safari on iPhone", method: "oidc", idp: "https://idp.example/", ip: "198.51.100.4" });
 
 beforeEach(() => {
   writeLocalSession("a-sarati-session", new Date(Date.now() + 86_400_000).toISOString());
@@ -117,7 +118,7 @@ describe("SessionsSettings", () => {
   });
 
   it("keeps focus on Sign out while it signs another device out, then hands it to the next device's", async () => {
-    const LINUX = session({ id: "s-linux", user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0" });
+    const LINUX = session({ id: "s-linux", user_agent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", device: "Firefox on Linux" });
     const signing = Promise.withResolvers<void>();
     endSession.mockReturnValueOnce(signing.promise);
     listSessions.mockResolvedValueOnce([HERE, PHONE, LINUX]).mockResolvedValueOnce([HERE, LINUX]);

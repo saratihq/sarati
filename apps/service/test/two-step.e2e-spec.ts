@@ -649,7 +649,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(pausing.headers['retry-after']).toBe('3600');
     await reverify(totpNow(secret), await sessionFor(db, pam.id, SSO_SECRET_KEY)).expect(200);
     expect((await catcher.to(pam.email, SESSION_PAUSED_SUBJECT)).text).toContain(
-      "that device can't confirm it's you for 60 minutes",
+      "It can't confirm it's you for 60 minutes",
     );
   });
 

@@ -20,6 +20,7 @@ import {
   SESSION_LIFETIME_MS,
 } from '../limits';
 import { enrolledSql } from '../two-step/second-factors';
+import { deviceNameOf } from './device';
 import {
   type AccessGrant,
   accessTo,
@@ -151,6 +152,8 @@ export interface SessionListing {
   last_seen_at: Date;
   expires_at: Date;
   user_agent: string | null;
+  /** Its browser and system by name ({@link deviceNameOf}), or null. */
+  device: string | null;
   ip: string | null;
 }
 
@@ -561,8 +564,8 @@ export class SessionStore {
   }
 
   /** The accepted sessions of `userId`, newest first, `current` marking `currentSessionId`. */
-  list(userId: string, currentSessionId: string): Promise<SessionListing[]> {
-    return rawQuery<SessionListing>(
+  async list(userId: string, currentSessionId: string): Promise<SessionListing[]> {
+    const sessions = await rawQuery<Omit<SessionListing, 'device'>>(
       this.dataSource.manager,
       `SELECT s.id, s.id = $2::uuid AS current, s.method, s.idp, s.created_at, s.last_seen_at, s.expires_at,
               s.user_agent, host(s.ip) AS ip
@@ -571,6 +574,7 @@ export class SessionStore {
         ORDER BY s.created_at DESC, s.id`,
       [userId, currentSessionId],
     );
+    return sessions.map((session) => ({ ...session, device: deviceNameOf(session.user_agent) }));
   }
 
   private gracedProof(secret: string, row: SessionRow): Date | null {
