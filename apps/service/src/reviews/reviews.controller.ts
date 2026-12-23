@@ -177,7 +177,7 @@ export class ReviewsController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'write');
-    const approval = await this.reviews.submitApproval(
+    const { approval, reviewStatus } = await this.reviews.submitApproval(
       workflowId,
       reviewId,
       principal.user.id,
@@ -191,6 +191,7 @@ export class ReviewsController {
       decision: approval.decision,
       comment: approval.comment,
       created_at: approval.createdAt?.toISOString() ?? null,
+      review_status: reviewStatus,
     };
   }
 

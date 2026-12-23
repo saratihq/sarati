@@ -1663,6 +1663,12 @@ export interface ReviewTestReadiness {
   blocked: BlockedStep[];
 }
 
+/** A request for changes that still holds a review: its reviewer's own approval clears it, or anyone's when the review's author made it. */
+export interface ChangesRequest {
+  reviewer_name: string | null;
+  is_author: boolean;
+}
+
 export interface ReviewDetail extends ReviewSummary {
   description?: string | null;
   comments: ReviewComment[];
@@ -1681,6 +1687,8 @@ export interface ReviewDetail extends ReviewSummary {
   target_protected?: boolean;
   /** Whether the approval covers the source's current head; a later commit needs approving again. */
   approval_current?: boolean;
+  /** Whose request for changes still holds the review; empty when nobody's does. */
+  changes_requested_by?: ChangesRequest[];
   /** Why an approval no longer covers the head: `moved` — the source changed since; `unversioned` — given before approvals named a version. */
   approval_stale_reason?: "moved" | "unversioned" | null;
   /** The conclusive failing test that refuses this merge right now, as the service's merge gate answers it. */
@@ -1742,14 +1750,14 @@ export async function addReviewComment(
   });
 }
 
-/** `sourceVersionId` is the source head the reviewer was shown; if the branch has moved since, it is refused with `review_moved`. */
+/** `sourceVersionId` is the source head the reviewer was shown; if the branch has moved since, it is refused with `review_moved`. `review_status` is what the decision leaves the review as. */
 export async function approveReview(
   workflowId: string,
   reviewId: string,
   decision: string,
   comment?: string,
   sourceVersionId?: string | null,
-): Promise<ReviewApproval> {
+): Promise<ReviewApproval & { review_status: string }> {
   return request(`/workflows/${workflowId}/reviews/${reviewId}/approve`, {
     method: "POST",
     body: JSON.stringify({ decision, comment, source_version_id: sourceVersionId ?? undefined }),

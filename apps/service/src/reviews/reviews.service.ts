@@ -9,6 +9,7 @@ import {
   ReviewCommentEntity,
   WorkflowReviewEntity,
   type ApprovalDecision,
+  type ReviewStatus,
 } from '../database/entities/review.entity';
 import { OrgMemberEntity } from '../database/entities/organization.entity';
 import { UserEntity } from '../database/entities/user.entity';
@@ -18,6 +19,13 @@ import { EventsService } from '../events/events.service';
 import type { MergeResolution } from '../ir/merge';
 import { BranchService, type ApprovalStanding, type MergePair } from './../workflows/branch.service';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
+import {
+  liveReviewsOf,
+  reviewStatusOf,
+  standingDecisions,
+  type LiveReview,
+  type StandingDecision,
+} from './standing-decisions';
 
 const PG_LOCK_NOT_AVAILABLE = '55P03';
 
@@ -27,9 +35,28 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 /** Machine code for a review of a branch whose every change the target already has. */
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
 
+/** Why a second review of the same branches is refused, and the way on; the code and id ride the message too, for a caller that reads only that. */
+function underWayMessage(review: LiveReview, source: string, target: string): string {
+  return `${wayOn(review, source, `The review of '${source}' into '${target}'`)}, or close it to start over. (${REVIEW_ALREADY_OPEN}: review ${review.id})`;
+}
+
+function wayOn({ status, decisions }: LiveReview, source: string, review: string): string {
+  if (status === 'approved') return `${review} is already approved. Merge that one`;
+  if (status !== 'rejected') return `${review} is already open. Use that one`;
+  const asked = decisions.filter((d) => d.decision === 'rejected');
+  const reviewers = asked.filter((d) => !d.byAuthor);
+  const names = new Intl.ListFormat('en').format(
+    (reviewers.length > 0 ? reviewers : asked).map((d) => d.reviewerName || 'Someone'),
+  );
+  if (reviewers.length === 0)
+    return `${review} is still under way: ${names} asked for changes on their own review. Fix '${source}' and get it approved`;
+  const whom = reviewers.length === 1 ? 'them' : 'each of them';
+  return `${review} is still under way: ${names} asked for changes. Fix '${source}' and have ${whom} approve it`;
+}
+
 /**
- * Reviews: one open review per (source, target) pair, status derived from approvals (any rejection is
- * sticky), merge under a FOR UPDATE NOWAIT lock, and every review id scoped to its workflow.
+ * Reviews: one review under way per (source, target) pair, status derived from the decisions that stand
+ * (constitution #15), merge under a FOR UPDATE NOWAIT lock, and every review id scoped to its workflow.
  */
 @Injectable()
 export class ReviewsService {
@@ -56,18 +83,12 @@ export class ReviewsService {
         targetBranchName,
       );
 
-      const existing = await em.findOne(WorkflowReviewEntity, {
-        where: { workflowId, sourceBranchId: source.id, targetBranchId: target.id, status: 'open' },
-      });
-      // Code and id ride the MESSAGE too: it is all the MCP surface forwards, and without them a
-      // non-interactive caller retries forever instead of reading the review it already opened.
-      if (existing) {
-        throw new DomainError(
-          `${REVIEW_ALREADY_OPEN}: an open review already exists for '${sourceBranchName}' → ` +
-            `'${targetBranchName}' — review ${existing.id}. Read that review instead of opening another.`,
-          409,
-          { code: REVIEW_ALREADY_OPEN, review_id: existing.id },
-        );
+      const [underWay] = await liveReviewsOf(em, workflowId, source.id, target.id);
+      if (underWay) {
+        throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName), 409, {
+          code: REVIEW_ALREADY_OPEN,
+          review_id: underWay.id,
+        });
       }
 
       if (await this.targetHasSource(em, source, target)) {
@@ -110,16 +131,20 @@ export class ReviewsService {
     statusFilter: string | null,
   ): Promise<Array<Record<string, unknown>>> {
     const em = this.dataSource.manager;
-    const where: Record<string, unknown> = { workflowId };
-    if (statusFilter) where.status = statusFilter;
     const reviews = await em.find(WorkflowReviewEntity, {
-      where,
+      where: { workflowId },
       order: { createdAt: 'DESC' },
     });
+    const standing = await standingDecisions(
+      em,
+      reviews.map((r) => r.id),
+    );
 
     const out: Array<Record<string, unknown>> = [];
     for (const review of reviews) {
-      out.push(await this.toSummary(review));
+      const decisions = standing.get(review.id) ?? [];
+      if (statusFilter && reviewStatusOf(review, decisions) !== statusFilter) continue;
+      out.push(await this.toSummary(review, decisions));
     }
     return out;
   }
@@ -137,7 +162,8 @@ export class ReviewsService {
   async getReviewDetail(workflowId: string, reviewId: string): Promise<Record<string, unknown>> {
     const review = await this.getReviewScoped(workflowId, reviewId);
     const em = this.dataSource.manager;
-    const summary = await this.toSummary(review);
+    const decisions = await this.decisionsOn(em, review);
+    const summary = await this.toSummary(review, decisions);
 
     const comments = await em.find(ReviewCommentEntity, {
       where: { reviewId: review.id },
@@ -161,7 +187,10 @@ export class ReviewsService {
       target_head_version_id: target?.headVersionId ?? null,
       up_to_date: source && target ? await this.targetHasSource(em, source, target) : false,
       target_protected: target?.isProtected ?? false,
-      ...(await this.approvalOf(em, review, source, target)),
+      ...(await this.approvalOf(em, review, decisions, source, target)),
+      changes_requested_by: decisions
+        .filter((d) => d.decision === 'rejected')
+        .map((d) => ({ reviewer_name: d.reviewerName, is_author: d.byAuthor })),
       merge_blocked_by_test: await this.mergeBlockedByTest(em, review),
       description: review.description,
       last_test: review.lastTest ?? null,
@@ -216,7 +245,7 @@ export class ReviewsService {
     decision: ApprovalDecision,
     comment: string | null,
     shownSourceVersionId: string | null = null,
-  ): Promise<ReviewApprovalEntity> {
+  ): Promise<{ approval: ReviewApprovalEntity; reviewStatus: ReviewStatus }> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
       // Lock the review row so concurrent decisions can't race the derived status.
@@ -257,11 +286,7 @@ export class ReviewsService {
       });
       await em.save(ReviewApprovalEntity, approval);
 
-      const approvals = await em.find(ReviewApprovalEntity, { where: { reviewId: review.id } });
-      const hasRejection = approvals.some((a) => a.decision === 'rejected');
-      const hasApproval = approvals.some((a) => a.decision === 'approved');
-      if (hasRejection) review.status = 'rejected';
-      else if (hasApproval) review.status = 'approved';
+      review.status = reviewStatusOf(review, await this.decisionsOn(em, review));
       review.updatedAt = now();
       await em.save(WorkflowReviewEntity, review);
 
@@ -273,7 +298,7 @@ export class ReviewsService {
         subjectType: 'review',
         subjectId: review.id,
       });
-      return approval;
+      return { approval, reviewStatus: review.status };
     });
   }
 
@@ -300,7 +325,10 @@ export class ReviewsService {
           const source = await em.findOne(WorkflowBranchEntity, { where: { id: review.sourceBranchId } });
           if (!target || !source) throw new DomainError('Review branches no longer exist');
 
-          if (target.isProtected && review.status !== 'approved') {
+          if (
+            target.isProtected &&
+            reviewStatusOf(review, await this.decisionsOn(em, review)) !== 'approved'
+          ) {
             throw new DomainError('Target branch is protected — review must be approved before merging');
           }
 
@@ -406,6 +434,10 @@ export class ReviewsService {
     });
   }
 
+  private async decisionsOn(em: EntityManager, review: WorkflowReviewEntity): Promise<StandingDecision[]> {
+    return (await standingDecisions(em, [review.id])).get(review.id) ?? [];
+  }
+
   /** Whether the review's last test ran on what the branches hold now; null when it was never tested. */
   private async lastTestCurrent(
     em: EntityManager,
@@ -433,13 +465,14 @@ export class ReviewsService {
   private async approvalOf(
     em: EntityManager,
     review: WorkflowReviewEntity,
+    decisions: StandingDecision[],
     source: WorkflowBranchEntity | null,
     target: WorkflowBranchEntity | null,
   ): Promise<{
     approval_current: boolean;
     approval_stale_reason: Exclude<ApprovalStanding, 'current'> | null;
   }> {
-    if (review.status !== 'approved' || !source || !target)
+    if (reviewStatusOf(review, decisions) !== 'approved' || !source || !target)
       return { approval_current: false, approval_stale_reason: null };
     const standing = await this.branches.approvalStanding(em, review.workflowId, source, target);
     return standing === 'current'
@@ -480,27 +513,27 @@ export class ReviewsService {
     return this.branches.historyContains(em, target.headVersionId, source.headVersionId);
   }
 
-  private async toSummary(review: WorkflowReviewEntity): Promise<Record<string, unknown>> {
+  private async toSummary(
+    review: WorkflowReviewEntity,
+    decisions: StandingDecision[],
+  ): Promise<Record<string, unknown>> {
     const em = this.dataSource.manager;
     const source = await em.findOne(WorkflowBranchEntity, { where: { id: review.sourceBranchId } });
     const target = await em.findOne(WorkflowBranchEntity, { where: { id: review.targetBranchId } });
     const author = await em.findOne(UserEntity, { where: { id: review.authorId } });
     const commentCount = await em.count(ReviewCommentEntity, { where: { reviewId: review.id } });
-    const approvalCount = await em.count(ReviewApprovalEntity, {
-      where: { reviewId: review.id, decision: 'approved' },
-    });
 
     return {
       id: review.id,
       title: review.title,
-      status: review.status,
+      status: reviewStatusOf(review, decisions),
       source_branch: source?.name ?? '',
       target_branch: target?.name ?? '',
       author_name: author?.name ?? null,
       created_at: review.createdAt?.toISOString() ?? null,
       updated_at: review.updatedAt?.toISOString() ?? null,
       comment_count: commentCount,
-      approval_count: approvalCount,
+      approval_count: decisions.filter((d) => d.decision === 'approved').length,
     };
   }
 }
