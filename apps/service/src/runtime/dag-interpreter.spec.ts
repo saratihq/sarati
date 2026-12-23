@@ -14,6 +14,7 @@ import { eventTopicFor } from './event-wait';
 import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { FatalStepDurable } from './fatal-step.testkit';
 import type { CalledRunsData } from './stored-data';
+import { calledLoopTooLarge } from './sub-workflow-runner';
 
 /**
  * The gating scheduler's OWN semantics, on hand-built DagPlans: run/skip gating, IF port routing,
@@ -1195,6 +1196,38 @@ describe('what a code step and a called workflow hand the run', () => {
     expect(result.outputs.c).toEqual(fromCode);
     expect(result.outputs.w).toEqual(fromCall);
     expect((result.outputs.after as { props: unknown }).props).toEqual({ fromCode: 'code', fromCall: 42 });
+  });
+});
+
+describe('a called workflow whose loop returns more than its caller may pass on', () => {
+  const calling = plan([
+    { kind: 'callWorkflow', id: 'call', workflowId: 'child', input: {}, guards: [] },
+    action('after', { got: '{{call}}' }, [guard('call')]),
+  ]);
+  const runWhere = (failure: Error) => {
+    const interpreter = new DagInterpreter(echoProvider());
+    interpreter.setSubWorkflowRunner({ run: () => Promise.reject(failure) });
+    return interpreter.run(calling, { externalUserId: 'u' });
+  };
+  // As DBOS hands a recorded refusal back on a replay.
+  const replayed = Object.assign(new Error(calledLoopTooLarge().message), {
+    details: calledLoopTooLarge().details,
+  });
+
+  it.each([
+    ['first run', calledLoopTooLarge()],
+    ['replayed', replayed],
+  ])('leaves the call without a result, says so on it, and goes on (%s)', async (_name, refusal) => {
+    const { outputs, trace } = await runWhere(refusal);
+    expect(outputs.call).toBeUndefined();
+    expect(outputs.after).toMatchObject({ ran: 'act.after' });
+    expect(trace.find((entry) => entry.node === 'call')?.warnings).toEqual([
+      'The called workflow ended in a loop whose list is too large to pass on, so this step has no result. Add a step after the loop that returns what you need.',
+    ]);
+  });
+
+  it('still ends the run on any other failure of the call', async () => {
+    await expect(runWhere(new Error('nope'))).rejects.toThrow('nope');
   });
 });
 

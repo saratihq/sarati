@@ -14,10 +14,16 @@ import { OrgsService } from '../orgs/orgs.service';
 import { RunsService } from '../runs/runs.service';
 import { MAX_SUB_WORKFLOW_DEPTH } from '../runtime/base-plan-interpreter';
 import { pausesForEvent } from '../runtime/event-wait';
-import type { SubWorkflowCall, SubWorkflowContext, SubWorkflowRunner } from '../runtime/sub-workflow-runner';
+import { stepOutputSize } from '../runtime/step-output-cap';
+import {
+  calledLoopTooLarge,
+  type SubWorkflowCall,
+  type SubWorkflowContext,
+  type SubWorkflowRunner,
+} from '../runtime/sub-workflow-runner';
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
-import { extractChatReply } from '../runtime/terminal-output';
+import { answersWithRounds, extractChatReply } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import { WorkflowToolContractService } from '../workflows/workflow-tool-contract.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
@@ -138,7 +144,11 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
 
     // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
     // never the whole scope.
-    return extractChatReply(ir, result);
+    const answer = extractChatReply(ir, result);
+    if (answersWithRounds(ir, result) && typeof stepOutputSize(answer, ctx.stepOutputMaxBytes) !== 'number') {
+      throw calledLoopTooLarge();
+    }
+    return answer;
   }
 
   /**

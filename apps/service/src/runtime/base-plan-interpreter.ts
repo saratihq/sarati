@@ -56,7 +56,7 @@ import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
-import type { SubWorkflowCall, SubWorkflowRunner } from './sub-workflow-runner';
+import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
 
 export interface RunOptions {
   /** Our end-user identity — scopes connections/accounts per tenant. */
@@ -507,13 +507,19 @@ export abstract class BasePlanInterpreter {
     const unresolved = new Set<string>();
     const input = this.filled(node.input, scope, unresolved);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
-    return leafScopeValue(
-      'callWorkflow',
-      await this.subWorkflowStep(runner, ctx, stepKey, () => ({
-        workflowId: node.workflowId,
-        input: input().props,
-      })),
-    );
+    try {
+      return leafScopeValue(
+        'callWorkflow',
+        await this.subWorkflowStep(runner, ctx, stepKey, () => ({
+          workflowId: node.workflowId,
+          input: input().props,
+        })),
+      );
+    } catch (err) {
+      if (!isCalledLoopTooLarge(err)) throw err;
+      await this.warn(ctx, stepKey, [errorMessage(err)]);
+      return undefined;
+    }
   }
 
   // One sub-workflow call as its step; `admit`, when given, runs first inside the step, so a refusal is its recorded outcome.
@@ -543,6 +549,7 @@ export abstract class BasePlanInterpreter {
         limits: ctx.limits,
         meter: ctx.meter,
         calledRunsData: ctx.calledRunsData,
+        stepOutputMaxBytes: this.stepOutputMaxBytes,
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
       return called.catch((err: unknown) => {
@@ -1033,7 +1040,7 @@ export abstract class BasePlanInterpreter {
         } catch (err) {
           if (ctx.durable.isFatal(err)) throw err;
           // §7: a tool error is fed back as its result — the model may recover within the budget.
-          const message = errorMessage(err);
+          const message = isCalledLoopTooLarge(err) ? TOOL_RESULT_LEFT_OUT : errorMessage(err);
           output = { error: { message } };
           // Its own words, for the call may never have been made; copied, as a slice keeps the whole text in memory.
           leftOut = Buffer.from(message.slice(0, 500)).toString();

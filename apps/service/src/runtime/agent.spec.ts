@@ -2,6 +2,7 @@ import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
 import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
+import { calledLoopTooLarge } from './sub-workflow-runner';
 import { TOOL_RESULT_LEFT_OUT, type AgentResult, type AgentStep, type ModelTurn } from './agent';
 import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
@@ -531,6 +532,32 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
     expect(totals).toHaveLength(2);
     expect(totals.every((total) => total === calledRunsData)).toBe(true);
     expect(calledRunsData).toEqual({ bytes: 7, cost: 7 });
+  });
+
+  it('tells the model a workflow it called did run, when the loop it ended in returned too much', async () => {
+    const doc = ir(
+      [
+        node('chat', 'orchestr:chat'),
+        node('agent', 'orchestr:agent', { max_steps: 3 }),
+        node('sub', 'orchestr:call_workflow', { workflow_id: 'wf-mailer', tool_name: 'mailer' }),
+      ],
+      [edge('chat', 'agent'), edge('agent', 'sub', 'tool')],
+    );
+    const { interpreter, plan } = runWith(
+      doc,
+      [modelTurn({ toolCalls: [{ id: 'c', name: 'mailer', input: {} }] }), modelTurn({ text: 'done' })],
+      recordingProvider([]),
+    );
+    interpreter.setSubWorkflowRunner({ run: () => Promise.reject(calledLoopTooLarge()) });
+    const result = await interpreter.run(plan, {
+      externalUserId: 'u',
+      initialScope: { trigger: { chatInput: 'x' } },
+    });
+    const { steps, text } = result.outputs.agent as AgentResult;
+    expect(text).toBe('done');
+    expect(steps.find((step) => step.kind === 'tool')?.output).toEqual({
+      error: { message: TOOL_RESULT_LEFT_OUT },
+    });
   });
 
   it('counts the partial it hands the error lane once, and hands it the refusal where the run is full', async () => {

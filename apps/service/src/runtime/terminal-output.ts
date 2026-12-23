@@ -34,6 +34,12 @@ function answerOfStep(id: string, output: unknown, loops: Set<string>, endings: 
   });
 }
 
+/** Whether {@link extractChatReply} answers with the rounds of a loop. */
+export function answersWithRounds(ir: WorkflowIR, result: RunResult): boolean {
+  const answering = answeringNodeId(ir, result);
+  return ir.nodes.some((n) => n.id === answering && isLoopNode(n));
+}
+
 function answeringNodeId(ir: WorkflowIR, result: RunResult): string | null {
   const respondNode = ir.nodes.find((n) => n.node_type === RESPOND_NODE_TYPE);
   if (respondNode && respondNode.id in result.outputs) return respondNode.id;

@@ -44,6 +44,10 @@ When a round's last step fails and is set to *Continue*, the list holds its erro
 chatting reads [only that the step failed](/build/triggers/#what-a-visitor-reads). An error output inside the loop ends the run, and the answer is
 then empty.
 
+A **Call workflow** step passes on at most 4 MB. When the list is larger, the step has no result and
+a warning says so, and the run goes on; return what you need from a step after the loop. Any other
+answer over 4 MB fails the step.
+
 ## App actions
 
 Everything else in the catalog is an action: send a message, create an issue, fetch a record.

@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import { sizeText } from './size-text';
+import { dataRefusal, heldBytes } from './stored-data';
 
 export { sizeText } from './size-text';
 export { jsonBytesExceed } from './stored-data';
@@ -20,4 +21,10 @@ export function stepOutputTooLarge(max: number): DomainError {
     422,
     { code: STEP_OUTPUT_TOO_LARGE },
   );
+}
+
+/** The bytes `value` holds as a step's output, or, where no step may return it, the error that step fails with; `max` is the most bytes, 0 for no limit. */
+export function stepOutputSize(value: unknown, max: number): number | DomainError {
+  const size = heldBytes(value, max);
+  return size === null ? stepOutputTooLarge(max) : (dataRefusal(value, max, 422) ?? size);
 }

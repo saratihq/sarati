@@ -22,6 +22,29 @@ const code = (id: string, body: string, parameters: Record<string, unknown> = {}
 const bigCode = (id: string, parameters: Record<string, unknown> = {}) =>
   code(id, `return 'x'.repeat(${BIG});`, parameters);
 
+const LOOP_TOO_LARGE =
+  'The called workflow ended in a loop whose list is too large to pass on, so this step has no result. Add a step after the loop that returns what you need.';
+/** A workflow others call, ending in three rounds of a request answered with half the cap. */
+const halfLoop = (base: string) => ({
+  ...ir(
+    [
+      irNode('trigger', 'orchestr:tool_trigger', {
+        tool_name: 'half_loop',
+        description: 'half loop',
+        inputs: [],
+      }),
+      irNode('loop', 'orchestr:loop', {
+        mode: 'while',
+        condition: { left: '{{loopRound}}', op: 'lt', right: 2 },
+        max_iterations: 5,
+      }),
+      fetchStep(base, 'half', '/half'),
+    ],
+    chain(['trigger', 'loop', 'half']),
+  ),
+  name: 'half loop',
+});
+
 /** A loopback fixture answering `/big` with about 100 KB of JSON and anything else small, counting each path's requests. */
 class BigFixture {
   private readonly hits = new Map<string, number>();
@@ -261,6 +284,35 @@ describe('step output cap (e2e, DBOS on)', () => {
     );
     expect(called.rows).toEqual([{ status: 'completed' }]);
   }, 60_000);
+
+  it('a called workflow that ends in a loop over the cap leaves its caller without a result and a warning, and the run goes on', async () => {
+    const deployed = await http()
+      .post('/api/deploy')
+      .send({ workflow_json: halfLoop(fixture.base) })
+      .expect(201);
+    const before = fixture.count('/half');
+    const res = await run(
+      'cap-loop',
+      [irNode('call', 'orchestr:call_workflow', { workflow_id: deployed.body.workflow_id }), say('after')],
+      chain(['call', 'after']),
+    );
+
+    expect(res.status).toBe(201);
+    expect(fixture.count('/half')).toBe(before + 3);
+    const { rows } = await limits.db.query(
+      `SELECT node_id, status, output, warnings FROM runtime_run_steps WHERE run_id = $1 ORDER BY node_id`,
+      [scoped('cap-loop')],
+    );
+    expect(rows).toEqual([
+      { node_id: 'after', status: 'completed', output: 'after', warnings: null },
+      { node_id: 'call', status: 'completed', output: null, warnings: [LOOP_TOO_LARGE] },
+    ]);
+    const called = await limits.db.query<{ status: string }>(
+      `SELECT status FROM runtime_runs WHERE parent_run_id = $1`,
+      [scoped('cap-loop')],
+    );
+    expect(called.rows).toEqual([{ status: 'completed' }]);
+  }, 60_000);
 });
 
 /** A refusal is the step's recorded outcome, so a restart under no cap replays it (child processes, DBOS on). */
@@ -334,6 +386,78 @@ describe('step output cap across a restart (e2e, DBOS on)', () => {
 
       expect(fixture.count('/big')).toBe(1);
       expect(await bigStep()).toEqual(refused);
+    } finally {
+      await service.crash();
+      await db.end();
+    }
+  }, 180_000);
+
+  it('a call left without its too large loop list stays so after a restart with no cap, and the workflow is not called again', async () => {
+    const databaseUrl = await createE2eDatabase(ADMIN_URL);
+    const db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    const post = async (base: string, path: string, body: unknown): Promise<Record<string, unknown>> => {
+      const res = await fetch(`${base}${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      expect(res.ok).toBe(true);
+      return (await res.json()) as Record<string, unknown>;
+    };
+    const status = async (): Promise<string | undefined> =>
+      (
+        await db.query<{ status: string }>(`SELECT status FROM runtime_runs WHERE id = $1`, [
+          scoped('looped'),
+        ])
+      ).rows[0]?.status;
+    const callStep = async () =>
+      (
+        await db.query(
+          `SELECT status, output, warnings FROM runtime_run_steps WHERE run_id = $1 AND node_id = 'call'`,
+          [scoped('looped')],
+        )
+      ).rows;
+    const asked = fixture.count('/half');
+    let service = await bootService({
+      service: THIS_SERVICE,
+      databaseUrl,
+      env: { STEP_OUTPUT_MAX_BYTES: String(CAP) },
+    });
+    try {
+      const { workflow_id } = await post(service.base, '/api/deploy', {
+        workflow_json: halfLoop(fixture.base),
+      });
+      await post(service.base, '/api/runs/async', {
+        run_id: 'looped',
+        workflow_ir: ir(
+          [
+            irNode('call', 'orchestr:call_workflow', { workflow_id }),
+            irNode('gate', 'orchestr:wait_for_event', { topic: 'gate', timeout_ms: 600_000 }),
+            say('after'),
+          ],
+          chain(['call', 'gate', 'after']),
+        ),
+      });
+      await until(async () => (await status()) === 'waiting', 'the run parked after its call', 2_400);
+      const left = [{ status: 'completed', output: null, warnings: [LOOP_TOO_LARGE] }];
+      expect(await callStep()).toEqual(left);
+      await service.crash();
+
+      service = await bootService({
+        service: THIS_SERVICE,
+        databaseUrl,
+        env: { STEP_OUTPUT_MAX_BYTES: '0' },
+      });
+      await post(service.base, '/api/runs/looped/events', { topic: 'gate', payload: {} });
+      await until(
+        async () => (await status()) === 'completed',
+        'the run completing after the restart',
+        2_400,
+      );
+
+      expect(await callStep()).toEqual(left);
+      expect(fixture.count('/half')).toBe(asked + 3);
     } finally {
       await service.crash();
       await db.end();
