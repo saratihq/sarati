@@ -25,8 +25,8 @@ import { assertHeadShown, isDecisiveTest, isNewerTest, type ShownHeads } from '.
 import { EnvPointersService } from '../workflows/env-pointers.service';
 import { VersionsReadService } from '../workflows/versions-read.service';
 import { lockWorkflowRow } from '../workflows/workflow-row-lock';
-import { type NamedReviewTest, ReviewsService } from './reviews.service';
-import { diffRunOutputs } from './run-output-diff';
+import { ReviewsService } from './reviews.service';
+import { changedSteps, diffRunOutputs } from './run-output-diff';
 import type {
   BlockedStep,
   ReviewTestReadiness,
@@ -34,6 +34,7 @@ import type {
   ReviewTestSummary,
   TestVerdict,
 } from './review-test.types';
+import type { NamedReviewTest } from './told-test';
 
 /** Who is testing, and under which environment. */
 export interface TestScope {
@@ -166,6 +167,7 @@ export class ReviewTestService {
       base.outputs && head.outputs
         ? diffRunOutputs(base.outputs, head.outputs)
         : { changed: [], added: [], removed: [] };
+    const changed = base.outputs && head.outputs ? changedSteps(base.outputs, head.outputs) : [];
     // RED only for a NEW failure — both-errored is pre-existing and must not block.
     const verdict: TestVerdict = head.status === 'error' && base.status !== 'error' ? 'red' : 'green';
 
@@ -178,6 +180,7 @@ export class ReviewTestService {
       base: sideSummary(base),
       head: sideSummary(head),
       regression,
+      changed_steps: changed,
     };
 
     await this.storeTest(workflowId, review.id, summary);

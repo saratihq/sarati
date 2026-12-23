@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { In, Not, type DataSource, type EntityManager } from 'typeorm';
 
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isIdShape, newId, now } from '../database/ids';
 import {
@@ -42,6 +43,7 @@ import {
   type StaleApproval,
   type StandingDecision,
 } from './standing-decisions';
+import { blockToldToTeam, type MergeBlockedByTest, type NamedReviewTest, testToldToTeam } from './told-test';
 
 const PG_LOCK_NOT_AVAILABLE = '55P03';
 
@@ -50,14 +52,6 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 
 /** Machine code for a review of a branch whose every change the target already has. */
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
-
-/** A finished test as it is answered, its versions named as they stand now; one that is gone has no name. */
-export interface NamedReviewTest extends ReviewTestSummary {
-  source_version: NamedVersion | null;
-  target_version: NamedVersion | null;
-  /** The steps its regression speaks of, by id, as the tested versions name them; `name_shared` where another step has the name too. */
-  steps: Record<string, { name: string; name_shared: boolean }>;
-}
 
 /** Why a second review of the same branches is refused, and the way on. */
 function underWayMessage(
@@ -213,11 +207,11 @@ export class ReviewsService {
     return review;
   }
 
-  /** One review in full, as `viewerId` sees it. */
+  /** One review in full, as `viewer` sees it: a key or agent of a team workspace is told a test's verdict, not its data. */
   async getReviewDetail(
     workflowId: string,
     reviewId: string,
-    viewerId: string,
+    viewer: Principal,
   ): Promise<Record<string, unknown>> {
     const review = await this.getReviewScoped(workflowId, reviewId);
     const em = this.dataSource.manager;
@@ -241,6 +235,9 @@ export class ReviewsService {
     ]);
 
     const mustCover = target?.isProtected && !isEnded(review) ? source : null;
+    const teamKey = isTeamKey(viewer);
+    const blocked = await this.mergeBlockedByTest(em, review);
+    const lastTest = review.lastTest ? await this.namingVersions(workflowId, review.lastTest) : null;
 
     return {
       ...summary,
@@ -253,11 +250,11 @@ export class ReviewsService {
         .map((d) => ({
           reviewer_name: d.reviewerName,
           is_author: d.byAuthor,
-          is_you: d.reviewerId === viewerId,
+          is_you: d.reviewerId === viewer.user.id,
         })),
-      merge_blocked_by_test: await this.mergeBlockedByTest(em, review),
+      merge_blocked_by_test: blocked && teamKey ? blockToldToTeam(blocked) : blocked,
       description: review.description,
-      last_test: review.lastTest ? await this.namingVersions(workflowId, review.lastTest) : null,
+      last_test: lastTest && teamKey ? testToldToTeam(lastTest) : lastTest,
       last_test_current: await this.lastTestCurrent(em, review, source, target),
       comments: comments.map((c) => ({
         id: c.id,
@@ -600,14 +597,4 @@ export class ReviewsService {
       approval_count: decisions.filter((d) => d.decision === 'approved').length,
     };
   }
-}
-
-/** Why a protected merge is refused right now; the review fields are null once that review's branch is gone. */
-interface MergeBlockedByTest {
-  review_id: string | null;
-  title: string | null;
-  source_branch: string | null;
-  target_branch: string | null;
-  error: string | null;
-  tested_at: string;
 }
