@@ -1,14 +1,18 @@
 import { Client } from 'pg';
 
+import { seeded } from '../src/runtime/random-dag-plan.testkit';
 import { withoutValues } from '../src/tracing/on/sql';
 import { ADMIN_URL } from './support/test-db';
 
 /** How many statements to try; a change to the reader wants 50,000. */
 const STATEMENTS = Number(process.env.TRACING_SQL_STATEMENTS ?? 3_000);
+/** Named by a failure, to repeat it. */
+const SEED = Number(process.env.TRACING_SQL_SEED ?? Math.floor(Math.random() * 2 ** 32));
+let random: () => number;
 
-const pick = <T>(from: readonly T[]): T => from[Math.floor(Math.random() * from.length)]!;
+const pick = <T>(from: readonly T[]): T => from[Math.floor(random() * from.length)]!;
 const times = <T>(least: number, most: number, one: () => T): T[] =>
-  Array.from({ length: least + Math.floor(Math.random() * (most - least + 1)) }, one);
+  Array.from({ length: least + Math.floor(random() * (most - least + 1)) }, one);
 
 const SIGNS = [
   ...["'", '\\', '"', '$$', '$', '$x$', '--', '/*', '*/', ' ', '\n', '1', 'E', 'é', ',', ';', '$1', 'a'],
@@ -53,20 +57,22 @@ describe('a random statement as Postgres reads it and as tracing does (e2e, real
       const db = new Client({ connectionString: ADMIN_URL });
       await db.connect();
       await db.query(`SET standard_conforming_strings = ${setting}; SET escape_string_warning = off`);
+      random = seeded(SEED);
       let read = 0;
+      let sql = '';
       try {
         for (let i = 0; i < STATEMENTS; i += 1) {
           const values = times(1, 4, () => written(off));
           const listed = values
             .map(([text]) => text + pick(['', ' AS a1', '::text']))
             .reduce((all, one) => all + pick(BETWEEN) + one);
-          const sql = `SELECT ${listed}`;
+          sql = `SELECT ${listed}`;
           const { rows } = await db.query<string[]>({ text: sql, rowMode: 'array' });
           // The test has to know the values, or it could not say that none left.
           expect(rows).toEqual([values.map(([, said]) => said)]);
 
           // Whole, and broken off anywhere, as one that fails can be.
-          const parts = times(6, 6, () => sql.slice(0, Math.random() * sql.length));
+          const parts = times(6, 6, () => sql.slice(0, random() * sql.length));
           const [sent, ...sentOfParts] = [sql, ...parts].map((part) => withoutValues(part));
           for (const [n, left] of [sent, ...sentOfParts].entries()) {
             expect({ of: [sql, ...parts][n], left }).not.toMatchObject({
@@ -77,6 +83,8 @@ describe('a random statement as Postgres reads it and as tracing does (e2e, real
           read += 1;
           expect({ sql, marks: sent.split('?').length > values.length }).toEqual({ sql, marks: true });
         }
+      } catch (cause) {
+        throw new Error(`TRACING_SQL_SEED=${SEED} repeats this, with ${JSON.stringify(sql)}`, { cause });
       } finally {
         await db.end();
       }
