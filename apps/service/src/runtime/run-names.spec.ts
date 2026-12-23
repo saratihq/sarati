@@ -217,6 +217,25 @@ describe('a step called trigger that every run reaches', () => {
   });
 });
 
+it('a run that fails at such a step says why in the words of the warning', async () => {
+  const wait = node('trigger', 'orchestr:wait_for_event', { topic: 'ok', timeout_ms: 5 });
+  for (const taken of [step('trigger'), wait]) {
+    await expect(run(planOf([start, taken], 'start>trigger'))).rejects.toThrow(
+      clashMessage({ id: 'trigger', by: null, effect: 'fails' }, (id) => id),
+    );
+  }
+  await expect(run(planOf([start, items('each'), step('item')], 'start>each each>item'))).rejects.toThrow(
+    clashMessage({ id: 'item', by: 'each', effect: 'fails' }, (id) => id),
+  );
+});
+
+it('two steps that share an id are still named as that', async () => {
+  const plan = planOf([start, step('a'), items('each'), step('b')], 'start>a a>each each>b');
+  const loop = plan.nodes.find((found) => found.kind === 'forEach')!;
+  loop.body.nodes[0]!.id = 'a';
+  await expect(run(plan)).rejects.toThrow('Duplicate node id "a" in plan');
+});
+
 it('a clash is told by name, with the way out', () => {
   const nameOf = (id: string) => ({ item: 'Fetch it', each: 'Each order' })[id] ?? id;
   const wayOut =

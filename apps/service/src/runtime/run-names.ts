@@ -74,6 +74,12 @@ export function nameClashes(plan: DagPlan): NameClash[] {
   return [...clashes.found.values()];
 }
 
+/** Why no run of `plan` gets past the step `id`, where a name the run fills in is the reason; it names steps by id, as a plan holds no names. */
+export function whyStepFails(plan: DagPlan, id: string): string | null {
+  const clash = nameClashes(plan).find((found) => found.id === id && found.effect === 'fails');
+  return clash ? clashMessage(clash, (step) => step) : null;
+}
+
 /** Whether every run of `plan` its trigger starts fails, because it always reaches a step called `trigger`; false where in doubt. */
 export function neverFinishes(plan: DagPlan): boolean {
   // An error lane can end a run well before it gets there.

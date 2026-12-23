@@ -285,10 +285,11 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
       }
       expect(await state(wfId)).toMatchObject({ live: 1, latest: 2 });
 
-      await http()
+      const run = await http()
         .post('/api/runs/from-ir')
         .send({ workflow_ir: withStepCalledTrigger(false), trigger_payload: {} })
         .expect(422);
+      expect(run.body.detail).toContain(TAKEN.replace('"Step"', '"trigger"'));
     });
 
     it('one that reaches the step only sometimes goes live by publish, restore and promote alike, each with the warning', async () => {

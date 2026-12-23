@@ -119,6 +119,8 @@ export interface RunContext {
   environmentId: string | null;
   orgId: string | null;
   planId: string;
+  /** Why the run holds data under a step's id before the step has run; null where it is not a name the run fills in. */
+  whyTaken: (id: string) => string | null;
   /** Scope key for this run's file blobs (the scoped run id, else the plan id). */
   runId: string;
   trace: TraceEntry[];
@@ -342,7 +344,8 @@ export abstract class BasePlanInterpreter {
     plan: { id: string; nodes: N[] },
     opts: RunOptions,
     schedule: (nodes: N[], scope: Record<string, unknown>, path: string, ctx: RunContext) => Promise<void>,
-    routedWaits: ReadonlySet<object> = new Set(),
+    routedWaits: ReadonlySet<object>,
+    whyTaken: RunContext['whyTaken'],
   ): Promise<RunResult> {
     const record = opts.runId && opts.recorder ? { runId: opts.runId, recorder: opts.recorder } : null;
     const subWorkflowRoot = opts.subWorkflowRoot ?? opts.runId ?? plan.id;
@@ -368,6 +371,7 @@ export abstract class BasePlanInterpreter {
       environmentId: opts.environmentId ?? null,
       orgId: opts.orgId ?? null,
       planId: plan.id,
+      whyTaken,
       runId,
       trace: [],
       stepWarnings: new StepWarnings(),
@@ -593,7 +597,7 @@ export abstract class BasePlanInterpreter {
     run: (stepKey: string) => Promise<unknown>,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
-      throw new Error(`Duplicate node id "${node.id}" in plan ${ctx.planId}`);
+      throw new Error(ctx.whyTaken(node.id) ?? `Duplicate node id "${node.id}" in plan ${ctx.planId}`);
     }
     const stepKey = `${path}${node.id}`;
     // A pinned node REPLAYS its captured output — the work never runs (no side
@@ -667,7 +671,7 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
-      throw new Error(`Duplicate node id "${node.id}" in plan ${ctx.planId}`);
+      throw new Error(ctx.whyTaken(node.id) ?? `Duplicate node id "${node.id}" in plan ${ctx.planId}`);
     }
     const stepKey = `${path}${node.id}`;
     const record = ctx.record;
