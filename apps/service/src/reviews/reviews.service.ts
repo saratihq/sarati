@@ -488,10 +488,10 @@ export class ReviewsService {
 
   private async stepsNamed(
     workflowId: string,
-    { regression, source_version_id, target_version_id }: ReviewTestSummary,
+    { regression, changed_steps = [], source_version_id, target_version_id }: ReviewTestSummary,
   ): Promise<NamedReviewTest['steps']> {
     const { changed, added, removed } = regression;
-    const ids = [...new Set([...changed.map((c) => c.node_id), ...added, ...removed])];
+    const ids = [...new Set([...changed.map((c) => c.node_id), ...changed_steps, ...added, ...removed])];
     if (ids.length === 0) return {};
     const irOf = async (versionId: string | null): Promise<WorkflowIR> => {
       const version = versionId ? await this.versionsRead.findVersionById(workflowId, versionId) : null;

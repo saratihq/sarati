@@ -5,7 +5,7 @@ import type { ReviewTestSummary, TestVerdict } from './review-test.types';
 export interface NamedReviewTest extends ReviewTestSummary {
   source_version: NamedVersion | null;
   target_version: NamedVersion | null;
-  /** The steps its regression speaks of, by id, as the tested versions name them; `name_shared` where another step has the name too. */
+  /** The steps that changed, came or went, by id, as the tested versions name them; `name_shared` where another step has the name too. */
   steps: Record<string, { name: string; name_shared: boolean }>;
 }
 
@@ -28,6 +28,7 @@ export interface TeamToldTest extends Pick<
   | 'target_version_id'
   | 'source_version'
   | 'target_version'
+  | 'steps'
 > {
   verdict: TestVerdict;
   base: Pick<NamedReviewTest['base'], 'status'>;
@@ -54,6 +55,7 @@ export function testToldToTeam(test: NamedReviewTest): TeamToldTest {
     base: { status: test.base.status },
     head: { status: test.head.status },
     regression: { changed: test.changed_steps ?? null, added, removed },
+    steps: test.steps,
     note: VERDICT_ONLY,
   };
 }

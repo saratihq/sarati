@@ -25,7 +25,7 @@ const codeWf = (steps: Record<string, string>): Record<string, unknown> => {
     description: '',
     nodes: ids.map((id) => ({
       id,
-      name: id,
+      name: `Step ${id}`,
       node_type: id === 'trigger' ? 'orchestr:trigger' : 'orchestr:code',
       type_version: 1,
       parameters: id === 'trigger' ? {} : { language: 'js', code: steps[id] },
@@ -130,6 +130,10 @@ describe('a review’s test as a team workspace’s key reads it (e2e, isolated 
     const recorded = (answer.regression as { changed: { node_id: string }[] }).changed;
     expect(recorded).toHaveLength(200);
     expect(new Set(recorded.map((change) => change.node_id))).toEqual(new Set(['a_many']));
+    const steps = Object.fromEntries(
+      ['a_many', 'c_last', 'd_gone', 'e_new'].map((id) => [id, { name: `Step ${id}`, name_shared: false }]),
+    );
+    expect(answer.steps).toEqual(steps);
 
     for (const bearer of [onlooker, everything]) {
       const read = await as(bearer, http().get(`${at}/reviews/${review}`)).expect(200);
@@ -144,6 +148,7 @@ describe('a review’s test as a team workspace’s key reads it (e2e, isolated 
         base: { status: 'completed' },
         head: { status: 'completed' },
         regression: { changed: ['a_many', 'c_last'], added: ['e_new'], removed: ['d_gone'] },
+        steps,
         note: NOTE,
       });
       expect(read.body.last_test_current).toBe(true);
