@@ -160,7 +160,7 @@ So a typo'd token still tests `active`. The first real check is the first real s
 ## Losing the key
 
 Credentials are encrypted with the install's `FERNET_KEY`. Lose that and they are unrecoverable —
-back up your `.env`. See [Install](/start/install/#back-up-env).
+back up your `.env`. See [Back up](/operate/upgrades/#back-up).
 
 ## Inbound app triggers need a public URL
 
