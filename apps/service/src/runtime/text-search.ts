@@ -1,10 +1,10 @@
-// A wanted text longer than this is looked for unit by unit.
+// `includes` compares again from almost every place once the wanted text is longer than what V8 looks back over (250 units).
 const LONG_WANTED = 200;
 
 /** Whether looking for `wanted` reads a text unit by unit, rather than skipping through it as `includes` does. */
 export const isLongSearch = (wanted: string): boolean => wanted.length > LONG_WANTED;
 
-/** Whether `text` contains `wanted`: finds the same as `includes` does. */
+/** `text.includes(wanted)`, in time that grows with the two lengths added, never multiplied. */
 export function textIncludes(text: string, wanted: string): boolean {
   if (!isLongSearch(wanted) || wanted.length > text.length) return text.includes(wanted);
   const matched = matcher(wanted);

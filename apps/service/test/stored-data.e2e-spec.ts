@@ -14,7 +14,7 @@ const say = (id: string, text: string) => irNode(id, 'text.concat', { texts: [te
 
 /** Data DBOS could not store (constitution row 28), at every way into a run but the deliveries `intake-admission` sends. */
 describe('data nested too deeply or in too many pieces (e2e, DBOS on)', () => {
-  // Answers `/deep` with data nested too deeply, and `/heavy` with too many marked values.
+  // Answers `/deep` with 300,000 lists inside one another, and `/heavy` with values the serializer marks one by one.
   const met: Array<() => void> = [];
   const shop = createServer((req, res) => {
     if (req.url === '/meet') return void met.push(() => res.end('ok'));
@@ -60,7 +60,7 @@ describe('data nested too deeply or in too many pieces (e2e, DBOS on)', () => {
     await new Promise((resolve) => shop.close(resolve));
   }, 60_000);
 
-  it('the runs API answers 400 with the reason before any run exists', async () => {
+  it('the runs API answers 400 with the reason before any run exists, for a body a million levels deep too', async () => {
     const refused = await run('deep-trigger', [say('hello', 'hi')], [], { trigger_payload: categories });
     expect([refused.status, refused.body]).toEqual([400, { detail: TOO_DEEP, code: 'data_too_deep' }]);
     for (const [payload, detail] of [
@@ -120,7 +120,7 @@ describe('data nested too deeply or in too many pieces (e2e, DBOS on)', () => {
     expect(ended.body.outputs.after).toBe('fine');
   }, 60_000);
 
-  it('a step that reads such data fails with the reason; its error output or Continue takes it', async () => {
+  it('a step that reads such data fails with the reason while the service goes on; its error output or Continue takes it', async () => {
     const failed = await run(
       'deep-step',
       [read('shop', '/deep'), say('after', 'x')],
@@ -138,6 +138,7 @@ describe('data nested too deeply or in too many pieces (e2e, DBOS on)', () => {
       [edgeOn('shop', 'tell', 1, 'error')],
     );
     expect(JSON.stringify(caught.body.outputs?.tell)).toContain(TOO_DEEP);
+    await http().get('/api/health').expect(200);
   }, 60_000);
 
   it('steps whose data adds up to more than one run may hold end the run at the step that goes over', async () => {

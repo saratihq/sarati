@@ -56,7 +56,7 @@ export const WORKSPACE_RUN_LIMIT = 'workspace_run_limit';
 /** The `code` of a step test refused because its workspace already runs its most. */
 export const WORKSPACE_TEST_LIMIT = 'workspace_test_limit';
 
-/** The step tests a workspace may run at once, however many runs it may. */
+/** The step tests a workspace may run at once, however many runs it may: a test runs in this process and holds its data there. */
 export const MAX_RUNNING_TESTS = 20;
 
 const WORKSPACE_RETRY_AFTER_SECONDS = 30;

@@ -28,9 +28,9 @@ const LEAST_COST_MAXIMUM = 8_000_000;
 const LEAST_RUN_BYTES_MAXIMUM = 32 * 1024 * 1024;
 // What a list, an object or a marked value costs beside its depth and path.
 const PIECE_COST = 16;
-// What it costs in a whole run, whose results are stored as one value.
+// What it costs in a whole run, whose results are stored as one value: there the memory each takes adds up.
 const RUN_PIECE_COST = 48;
-// Path characters, times depth, that cost as much as one level.
+// Path characters, times depth, that cost as much as one level: superjson copies a marked value's path at every level.
 const MARK_CHARS_PER_COST = 10;
 // How many of its largest steps a whole run may hold, by their cost and by their bytes.
 const RUN_COST_STEPS = 4;
@@ -100,7 +100,7 @@ function toJson(item: unknown): unknown {
   return typeof toJSON === 'function' ? (toJSON as () => unknown).call(item) : item;
 }
 
-// Whether JSON alone can't bring the value back, so that it is stored with a mark.
+// Whether superjson stores the value's whole path beside it, since JSON alone can't bring it back.
 function marked(value: unknown): boolean {
   switch (typeof value) {
     case 'undefined':
@@ -139,7 +139,7 @@ class StoredDataWalk {
 
   constructor(
     private readonly bounds: Bounds,
-    /** In how many places the run holds the value, each with its own marks. */
+    /** In how many places the run holds the value: superjson walks it once, and marks it in each. */
     private readonly places = 1,
     private readonly pieceCost = PIECE_COST,
     private readonly at: Place = { depth: 0, path: 0 },
@@ -203,7 +203,7 @@ class StoredDataWalk {
     const child = frame.object[key];
     const path = frame.path + key.length + 1;
     if (omitted(child)) {
-      // JSON leaves it out; an undefined one is still marked.
+      // JSON leaves it out; superjson still marks an undefined one.
       if (child === undefined) this.spend(0, frame.depth + this.mark(frame.depth, path));
       return;
     }
@@ -322,7 +322,9 @@ export class RunDataTotal {
   /** Refuses a called run whose trigger's data is already too much, before its first step. */
   start(): void {
     const refusal = this.calledRuns && this.refusal();
-    if (refusal) throw refusal;
+    if (!refusal) return;
+    this.release();
+    throw refusal;
   }
 
   /** Takes back all it holds, as its run ends. */
