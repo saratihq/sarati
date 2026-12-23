@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 
+import { cutText } from '../common/whole-json';
 import { aiCallBegins } from '../tracing/load';
 import { callFailure } from './provider-failure';
 import type { CatalogEntry } from './workflow-client';
@@ -126,7 +127,7 @@ export async function fillParams(
     const ask =
       attempt === 0
         ? prompt
-        : `${prompt}\n\nYour previous reply:\n${lastRaw.slice(0, 2_000)}\n\nIt was rejected:\n- ${lastErrors.join('\n- ')}\n\nFix those problems and return the corrected JSON object.`;
+        : `${prompt}\n\nYour previous reply:\n${cutText(lastRaw, 2_000)}\n\nIt was rejected:\n- ${lastErrors.join('\n- ')}\n\nFix those problems and return the corrected JSON object.`;
     lastRaw = await complete(FILLER_SYSTEM, ask);
     const parsed = parseJsonObject(lastRaw);
     if (!parsed) {

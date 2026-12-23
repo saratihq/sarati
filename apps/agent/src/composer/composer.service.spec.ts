@@ -1261,6 +1261,25 @@ describe('tool handlers (workflow-service wrappers)', () => {
     );
   });
 
+  it('cuts the summary of a failure before an emoji, never inside it', async () => {
+    const error = `${'x'.repeat(199)}😀 broke`;
+    const failed = { ok: false as const, detail: error };
+    const steps = [{ node_id: 'fetch', status: 'error', error }];
+    const { context, emitted } = makeCtx(
+      {
+        testStep: () => Promise.resolve(failed),
+        runFromIr: () => Promise.resolve(failed),
+        readRun: () => Promise.resolve({ run_id: 'r1', status: 'error', error, steps }),
+      },
+      [{ id: 'fetch', node_type: 'http.send_request' }],
+    );
+
+    await runTestStep(context, 'fetch', {});
+    await runRunDraft(context, {});
+    const bead = { node_id: 'fetch', status: 'failed', summary: 'x'.repeat(199) };
+    expect(emitted.filter((e) => e.event === 'step_result').map((e) => e.data)).toEqual([bead, bead]);
+  });
+
   it('runRunDraft failure: per-step beads from the record, failed_node_id on run_result', async () => {
     const { context, emitted } = makeCtx(
       {

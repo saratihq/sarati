@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 
+import { cutText } from '../common/whole-json';
 import { resolveDropdownParams } from './dropdown-values';
 import { fillParams, type ParamCompleteFn } from './param-filler';
 import type { PendingAnswers } from './pending-answers';
@@ -645,7 +646,7 @@ export async function runGetActionSchema(ctx: ToolContext, type: string): Promis
 function capJson(value: unknown, max = 1_800): string {
   const json = JSON.stringify(value);
   if (json === undefined) return 'null';
-  return json.length <= max ? json : `${json.slice(0, max)}… (truncated, ${json.length} chars total)`;
+  return json.length <= max ? json : `${cutText(json, max)}… (truncated, ${json.length} chars total)`;
 }
 
 /**
@@ -703,7 +704,7 @@ export async function runTestStep(
     ctx.session.fixAttempts.set(nodeId, (ctx.session.fixAttempts.get(nodeId) ?? 0) + 1);
     ctx.emit({
       event: 'step_result',
-      data: { node_id: nodeId, status: 'failed', summary: outcome.detail.slice(0, 200) },
+      data: { node_id: nodeId, status: 'failed', summary: cutText(outcome.detail, 200) },
     });
     const attempts = ctx.session.fixAttempts.get(nodeId) ?? 0;
     const strikeNote =
@@ -780,7 +781,7 @@ export async function runRunDraft(
           data: {
             node_id: step.node_id,
             status: failed ? 'failed' : 'passed',
-            ...(failed && step.error ? { summary: step.error.slice(0, 200) } : {}),
+            ...(failed && step.error ? { summary: cutText(step.error, 200) } : {}),
           },
         });
       }
@@ -839,7 +840,7 @@ function renderSamples(outputs: Record<string, unknown>): string {
   };
   const text = JSON.stringify(scrub(outputs), null, 1) ?? '{}';
   return text.length > SAMPLES_CHAR_CAP
-    ? `${text.slice(0, SAMPLES_CHAR_CAP)}\n… (truncated — big values cut, structure above is complete enough to wire refs)`
+    ? `${cutText(text, SAMPLES_CHAR_CAP)}\n… (truncated — big values cut, structure above is complete enough to wire refs)`
     : text;
 }
 
@@ -903,7 +904,7 @@ export async function runListRuns(ctx: ToolContext, limit: number): Promise<Tool
     }
     const lines = runs.map(
       (r) =>
-        `- ${r.run_id} · ${r.status}${r.started_at ? ` · ${r.started_at}` : ''}${r.error ? ` — ${r.error.slice(0, 200)}` : ''}`,
+        `- ${r.run_id} · ${r.status}${r.started_at ? ` · ${r.started_at}` : ''}${r.error ? ` — ${cutText(r.error, 200)}` : ''}`,
     );
     return { content: [{ type: 'text', text: `Runs (newest first):\n${lines.join('\n')}` }] };
   } catch (err) {
@@ -998,10 +999,10 @@ export async function runReadRun(ctx: ToolContext, runId: string): Promise<ToolR
 
 function formatRunRecord(record: RunRecord): string {
   const steps = record.steps
-    .map((s) => `  - ${s.node_id ?? '(unknown)'}: ${s.status}${s.error ? ` — ${s.error.slice(0, 300)}` : ''}`)
+    .map((s) => `  - ${s.node_id ?? '(unknown)'}: ${s.status}${s.error ? ` — ${cutText(s.error, 300)}` : ''}`)
     .join('\n');
   return [
-    `run ${record.run_id}: ${record.status}${record.error ? ` — ${record.error.slice(0, 300)}` : ''}`,
+    `run ${record.run_id}: ${record.status}${record.error ? ` — ${cutText(record.error, 300)}` : ''}`,
     steps || '  (no step records)',
   ].join('\n');
 }
@@ -1250,7 +1251,7 @@ function formatEntry(e: CatalogEntry): string {
     .map(([key, v]) => {
       const p = v as { type?: unknown; required?: unknown; description?: unknown };
       const req = p.required === true ? 'required' : 'optional';
-      const desc = typeof p.description === 'string' ? ` — ${p.description.slice(0, 120)}` : '';
+      const desc = typeof p.description === 'string' ? ` — ${cutText(p.description, 120)}` : '';
       const kind = typeof p.type === 'string' ? p.type : 'unknown';
       return `  - ${key} (${kind}, ${req})${desc}`;
     })
@@ -1258,7 +1259,7 @@ function formatEntry(e: CatalogEntry): string {
   return [
     `type: ${e.type}`,
     `name: ${e.name}${e.category ? ` [${e.category}]` : ''}`,
-    `description: ${e.description.slice(0, 240)}`,
+    `description: ${cutText(e.description, 240)}`,
     params ? `parameters:\n${params}` : 'parameters: (none)',
   ].join('\n');
 }
