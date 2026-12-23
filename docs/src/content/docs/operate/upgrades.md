@@ -458,9 +458,11 @@ that is months ago. If the workflow sends emails, those go out too.
 - **It no longer starts for mail you sent yourself,** meaning mail to others. A workflow that answers new mail
   could start itself with its own answers.
 - **Nor for mail that a Gmail filter keeps out of the inbox,** unless you choose its label in the
-  trigger. With a label chosen, all mail that gets the label counts, except what you only sent.
+  trigger. With a label chosen, all mail that arrives with the label counts, except what you only sent.
+- **Nor, without a label, for mail that is archived or deleted before the next check,** or while Sarati is down.
 - **On a Gmail connection with your own credentials,** *New email* with a label and no search text now
-  starts for all mail with that label too, except what you sent. Until now that mail also had to be in the inbox.
+  starts for all mail that arrives with that label too, except what you sent. Until now that mail also had
+  to be in the inbox.
 
 #### New task in Asana starts for new tasks only
 
