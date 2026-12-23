@@ -351,6 +351,13 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.40
+
+**An instance that sends [traces](/operate/configuration/#tracing) now also sends one of each run of a
+workflow:** its id, how long it took, and what each step does and whether it failed, never what a step
+was given or returned, nor the names of workflows and steps. Expect more entries at your receiver: one
+for each run and one for each of its steps. With no address set nothing changes and nothing is sent.
+
 ### v0.2.39
 
 #### Before you upgrade: a trigger that had stopped goes on from where it stood

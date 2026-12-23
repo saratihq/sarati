@@ -60,6 +60,7 @@ import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
+import { stepIs, tracedSteps } from '../tracing/load';
 
 export interface RunOptions {
   /** Our end-user identity — scopes connections/accounts per tenant. */
@@ -363,7 +364,7 @@ export abstract class BasePlanInterpreter {
       called ? () => 0 : startSize,
       called ? { root: subWorkflowRoot, again: opts.calledAgain === true } : undefined,
     );
-    const capped = new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes, heldRun);
+    const capped = new OutputCappedDurableStep(tracedSteps(substrate), this.stepOutputMaxBytes, heldRun);
     const ctx: RunContext = {
       durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
       externalUserId: opts.externalUserId,
@@ -542,6 +543,7 @@ export abstract class BasePlanInterpreter {
     admit?: () => Promise<void>,
   ): Promise<unknown> {
     return ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
+      stepIs('workflow');
       await admit?.();
       const called = runner.run(call(), {
         externalUserId: ctx.externalUserId,
@@ -960,11 +962,12 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
   ): Promise<unknown> {
     const input: CodeInput = { steps: scope, trigger: scope.trigger };
-    const recorded = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () =>
-      this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
+    const recorded = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () => {
+      stepIs('code');
+      return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
         this.codeRunner.run({ code: node.code, input }),
-      ),
-    );
+      );
+    });
     return leafScopeValue('code', recorded);
   }
 
@@ -1024,15 +1027,16 @@ export abstract class BasePlanInterpreter {
         messages: buffer,
         tools: offered,
       };
-      return ctx.durable.run(`${ctx.planId}:${stepKey}#${call}:model`, () =>
-        this.runWithRetry(
+      return ctx.durable.run(`${ctx.planId}:${stepKey}#${call}:model`, () => {
+        stepIs('model');
+        return this.runWithRetry(
           node.retry,
           ctx,
           count,
           () => model.call(request, this.agentModelAuth(node, ctx)),
           (err) => model.askAgainIn(err),
-        ),
-      );
+        );
+      });
     };
 
     // `max_steps` caps the rounds, so an always-tool-calling model provably terminates.

@@ -3,7 +3,31 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { PassThroughDurableStep } from '../providers/durable-step';
+import type * as Load from './load';
+
 const APPS = join(__dirname, '../../..');
+
+describe('what follows runs while tracing is off', () => {
+  it('hands on what it is given and adds nothing to what a run is started with', () => {
+    const before = process.env.OTEL_SDK_DISABLED;
+    process.env.OTEL_SDK_DISABLED = 'true';
+    let off!: typeof Load;
+    jest.isolateModules(() => (off = jest.requireActual<typeof Load>('./load')));
+    if (before === undefined) delete process.env.OTEL_SDK_DISABLED;
+    else process.env.OTEL_SDK_DISABLED = before;
+
+    expect(off.tracing).toBeNull();
+    expect(off.traceLink()).toEqual({});
+    const steps = new PassThroughDurableStep();
+    expect(off.tracedSteps(steps)).toBe(steps);
+    const failure = new Error('any');
+    expect(off.causedBy(failure, 'cause')).toBe(failure);
+    const [execute, facts] = [jest.fn(), jest.fn()];
+    expect(off.runBegins({ id: 'any', facts, isCancellation: () => false }, execute)).toBe(execute);
+    expect(facts).not.toHaveBeenCalled();
+  });
+});
 
 /** Tracing starts before Nest reads the `.env` a clone runs with. */
 describe.each(['service', 'agent'])('tracing in a clone of the %s', (app) => {

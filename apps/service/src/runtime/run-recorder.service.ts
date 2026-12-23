@@ -679,6 +679,21 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
+  /** When a run started and the workflow it is of; null when that can't be read. */
+  async runFacts(scopedRunId: string): Promise<{ startedAt: Date; workflowId: string | null } | null> {
+    try {
+      const [row] = await rawQuery<{ startedAt: Date; workflowId: string | null }>(
+        this.dataSource.manager,
+        `SELECT started_at AS "startedAt", workflow_id AS "workflowId" FROM runtime_runs WHERE id = $1`,
+        [scopedRunId],
+      );
+      return row ?? null;
+    } catch (err) {
+      this.logger.warn(`reading when run ${scopedRunId} started failed: ${errorMessage(err)}`);
+      return null;
+    }
+  }
+
   /** The outputs a run's row holds; throws when they can't be read. */
   async runOutputs(scopedRunId: string): Promise<Record<string, unknown>> {
     const [row] = await rawQuery<{ outputs: Record<string, unknown> | null }>(

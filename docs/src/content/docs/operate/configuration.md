@@ -818,17 +818,17 @@ without retrying and names where it pointed, so neither the key nor the request 
 
 ## Tracing
 
-Sarati can send an OpenTelemetry trace of each request it answers to a receiver you run or rent, such
-as Jaeger, Grafana Tempo or Axiom: which route, how long it took, which database queries were slow or
-failed, and how many tokens an answer of the AI composer used. It is off until you set an address, and
-what it sends goes to that address only.
+Sarati can send an OpenTelemetry trace of each request it answers and each run of a workflow to a
+receiver you run or rent, such as Jaeger, Grafana Tempo or Axiom: which route or which steps, how long
+each took, which database queries were slow or failed, and how many tokens an answer of the AI
+composer used. It is off until you set an address, and what it sends goes to that address only.
 
 | Variable | What it sets |
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | The receiver's address, such as `http://collector:4318`. Sarati adds `/v1/traces` to it. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The whole address for traces, used as it is. Goes before the one above. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | What the receiver wants with each delivery, usually its key: `authorization=Bearer%20<key>`. Separate several with commas. |
-| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests are traced. All of them unless set; `traceidratio` and `0.1` trace one in ten. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests and runs are traced. All of them unless set; `traceidratio` and `0.1` trace one in ten. A run is traced if the request that started it is. |
 | `OTEL_SERVICE_NAME` | The name the traces carry. Unless set, it is `sarati-agent` for the AI composer and `sarati-service` for the rest; once set, both carry yours. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing off, whatever else is set. |
 
@@ -841,16 +841,29 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
   (`/api/workflows/:workflowId/invoke`, never the address that was asked for), its status, how long it
   took, and how many database queries it made, with the time they took and how many failed. A request
   its caller broke off before the answer says so instead of a status.
+- **What is sent of a run:** its id, when it started, how long it took, how many steps it made and how
+  many of them failed, and whether it failed or was cancelled. It stands under the request that
+  started it. An id your own program chose for the run is left out unless it is a UUID.
+- **What is sent of a step:** what it does (the action by its name in the catalog, such as
+  `gmail.send_email`, or `code`, `workflow` or `model`), how long it took with its retries, and, if it
+  failed, the HTTP status the app answered or a fixed word such as `transport_timeout`. An AI Agent
+  shows each call to its model and to a tool as a step. If, Switch, Loop, waits and pinned steps aren't
+  shown. A run and those it calls show up to 500 steps between them, and count all.
 - **What is sent of a query:** its SQL with every value taken out, its time and its error code. Only
-  a request's two slowest queries from 5 ms and its first three failed ones are sent; the rest are
-  counted. Up to three more that end after the request are sent too, outside that count. SQL that
-  Sarati can't read to its end is left out.
+  the two slowest queries from 5 ms and the first three failed ones of a request, a run or a step are
+  sent; the rest are counted. Up to three more that end after it are sent too, outside that count. SQL
+  that Sarati can't read to its end is left out.
 - **What is sent of an answer of the AI composer:** which model gave it, how long it took, how many
   tokens it read and wrote, and whether it failed, with a fixed word for the reason such as
   `overloaded`, `rate_limit` or `refusal`. Its request leaves without the number of queries.
-- **What is never sent:** what you write to the composer and what it answers, names, emails, visitors'
-  addresses, web addresses, headers, keys, what a request or its answer held, the text of an error,
-  and anything about the machine.
+- **What is never sent:** what you write to the composer and what it answers, what a step was given
+  and what it returned, names, those of workflows and steps included, emails, visitors' addresses, web
+  addresses, headers, keys, what a request or its answer held, the text of an error, and anything about
+  the machine.
+- **A run that a restart cut off** is sent once, when it ends, from its first start on. Steps that were
+  done before the restart aren't sent again, and its queries are counted from the restart on. A run
+  cancelled while it waits is sent up to ten seconds later. A run the reaper ends shows its steps, but
+  usually has no entry of its own.
 - **Health checks** aren't traced, nor is a trace that a caller started carried on.
 - **What it costs:** requests and runs take about 10 to 20% more processor time. The service takes 20
   to 30 MB more memory, and the AI composer's program 30 to 40 MB. Tracing one request in ten sends a
@@ -858,6 +871,14 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
 - **A receiver that is slow or down** never holds up a request or a run. In each of the two programs
   up to 8,192 entries wait in memory, and what comes on top is dropped. The log says how many were
   lost, at most once a minute.
+
+A run names its workflow by a code in `sarati.workflow`, not by its id: whoever knows the id can call
+the workflow's webhook and its public chat. To find the workflow, put the code in place of `CODE` (on
+one container, `exec sarati psql -h 127.0.0.1` in place of `exec db psql`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT id, name FROM workflows WHERE encode(sha256(id::text::bytea), 'hex') LIKE 'CODE%'"
+```
 
 ## Container defaults differ from the source template
 

@@ -4,6 +4,7 @@ import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { ParentBasedSampler, TraceIdRatioBasedSampler, TracerProvider } from '@opentelemetry/sdk-trace';
 
+import { ids } from './ids';
 import { QuerySums, watchQueries } from './queries';
 import { watchRequests } from './requests';
 import { Sender } from './sender';
@@ -19,6 +20,7 @@ export function startTracing(
     resource: resourceFromAttributes({
       'service.name': process.env.OTEL_SERVICE_NAME?.trim() || service,
     }),
+    idGenerator: ids,
     sampler: new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(share) }),
     spanProcessors: [new QuerySums(), sender],
   });

@@ -13,6 +13,7 @@ import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
 import { planRefusal } from '../runtime/plan-size';
 import { dataRefusal, triggerRefusal } from '../runtime/stored-data';
+import { runBegins, traceLink } from '../tracing/load';
 import { DbosDurableStep, RowGatedDurableStep, RunAlreadyEnded } from './dbos-durable-step';
 import { RecoveryGuard } from './recovery-guard';
 import { RUN_PLAN_V2_WORKFLOW, RUN_PLAN_WORKFLOW, RUN_PLAN_WORKFLOWS } from './run-plan-workflow';
@@ -43,6 +44,8 @@ interface PlanWorkflowArgs {
   sharedTopicsByStep?: boolean;
   /** The per-run limits it was admitted under, so a replay never asks again; absent on a run admitted before limits existed. */
   limits?: RunLimits;
+  /** The request that started it, in the form of the W3C header of that name; absent without one, or with tracing off as it started. */
+  traceparent?: string;
 }
 
 // One run on either engine: the row gate first, before the run writes anything, then the legacy engine's recovery guard, then the plan.
@@ -59,6 +62,15 @@ async function runPlan(
   const held = activeHeld?.of(runId);
   const gated =
     runId && recorder ? new RowGatedDurableStep(substrate, () => recorder.runStatus(runId)) : null;
+  const run = runBegins(
+    {
+      id: runId ?? args.plan.id,
+      durable: { link: args.traceparent },
+      facts: async () => (runId && recorder ? recorder.runFacts(runId) : null),
+      isCancellation: (err) => (gated ?? substrate).isCancellation(err),
+    },
+    (plan: DagPlan, opts: RunOptions) => interpreter.run(plan, opts),
+  );
   const enter = async (): Promise<void> => {
     await gated?.admit();
     if (gated && guard) {
@@ -78,7 +90,7 @@ async function runPlan(
     }
     throw err;
   }
-  return interpreter.run(args.plan, {
+  return run(args.plan, {
     externalUserId: args.externalUserId,
     durable: gated ?? substrate,
     runId: args.runId,
@@ -236,6 +248,7 @@ export class DbosRuntime {
       const handle = await DBOS.startWorkflow(runPlanV2Workflow, { workflowID: opts.runId })({
         plan,
         ...opts,
+        ...traceLink(),
       });
       return { result: () => handle.getResult() };
     } catch (err) {

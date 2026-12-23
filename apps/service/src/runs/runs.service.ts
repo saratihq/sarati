@@ -40,6 +40,7 @@ import type { WorkflowIR } from '../ir/models';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
 import { AgentStepBus } from '../runtime/agent-step-bus';
+import type { RunOptions } from '../runtime/base-plan-interpreter';
 import { DagInterpreter } from '../runtime/dag-interpreter';
 import { HeldData, heldIn, type HeldRun } from '../runtime/held-data';
 import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
@@ -69,6 +70,7 @@ import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
+import { runBegins } from '../tracing/load';
 import {
   reachesRun,
   runReachSql,
@@ -709,6 +711,22 @@ export class RunsService implements OnApplicationShutdown {
     return this.recorder?.isCancelled(scoped) ?? Promise.resolve(false);
   }
 
+  // Runs a plan on this process, traced when tracing is on.
+  private followed(
+    id: string,
+    workflowId: string | null | undefined,
+    durable: PassThroughDurableStep,
+  ): (plan: DagPlan, opts: RunOptions) => Promise<RunResult> {
+    return runBegins(
+      {
+        id,
+        facts: () => Promise.resolve({ workflowId: workflowId ?? null }),
+        isCancellation: (err) => durable.isCancellation(err),
+      },
+      (plan: DagPlan, opts: RunOptions) => this.interpreter.run(plan, opts),
+    );
+  }
+
   // The run's step substrate is held so POST /runs/:id/events can resume a waitForEvent pause.
   private async runInProcess(
     plan: DagPlan,
@@ -725,7 +743,11 @@ export class RunsService implements OnApplicationShutdown {
     }
     this.waiters.set(scoped, durable);
     try {
-      return await this.interpreter.run(plan, {
+      return await this.followed(
+        scoped,
+        opts.workflowId,
+        durable,
+      )(plan, {
         limits,
         externalUserId: opts.externalUserId,
         runId: scoped,
@@ -855,7 +877,11 @@ export class RunsService implements OnApplicationShutdown {
       this.waiters.set(scoped, durable);
       try {
         if (!caller && (await this.treeEnded(opts.subWorkflowRoot))) durable.cancel();
-        return await this.interpreter.run(plan, {
+        return await this.followed(
+          scoped,
+          opts.workflowId,
+          durable,
+        )(plan, {
           externalUserId: opts.externalUserId,
           runId: scoped,
           // The child's steps land in ITS run, so a failure inside is readable instead of showing

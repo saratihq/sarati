@@ -119,6 +119,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
   `waitsRoutedByStep` answers for a plan that carries it — the field is absent on every run started
   before it existed, which keeps those runs receiving on each wait's authored topic, and changing the
   answer for a given plan moves in-flight receives, so it needs a new field.
+- The `traceparent` field of the durable workflow's checkpointed args and its W3C form
+  (`00-<trace id>-<span id>-0<0|1>`) — in every run a request started while tracing was on; a change
+  takes an in-flight run out of its request's trace.
 - The claim key `<scoped run id>|<step key>|<waiting_since ISO>` — in `dbos.notifications.message_uuid`
   of every claimed decision, and sent again until its run takes it; a different key lands a second copy.
 - The sub-workflow charge key `<scoped run id>|<step key>` — in `runtime_sub_workflow_charges.call_key` of every call an

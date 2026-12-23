@@ -11,6 +11,7 @@ import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
 
+import { loadComposioCatalog, sdkCatalogEntries } from '../../providers/sdk-actions.registry';
 import { FIELDS, filtered } from './filter';
 
 /** Every place of an entry that takes a text, each with a secret of its own. */
@@ -28,6 +29,13 @@ const PLACES = [
   'sarati.queries.count',
   'sarati.queries.ms',
   'sarati.queries.failed',
+  'sarati.kind',
+  'sarati.run.id',
+  'sarati.workflow',
+  'sarati.action',
+  'sarati.steps.count',
+  'sarati.steps.failed',
+  'sarati.cancelled',
   'gen_ai.operation.name',
   'gen_ai.provider.name',
   'gen_ai.request.model',
@@ -50,6 +58,8 @@ const PLACES = [
   'scope name',
   'scope version',
 ] as const;
+/** The id of a workflow. */
+const OPENS = 'b3e0c1de-52a4-4c07-8f6e-1d2c3b4a5968';
 const secret = (place: (typeof PLACES)[number]): string => `key-7-${PLACES.indexOf(place)}-end`;
 
 const ids = (place: (typeof PLACES)[number]): SpanContext => ({
@@ -163,6 +173,70 @@ describe('the filter, the only way out of the process', () => {
     expect(filtered(span).attributes).toEqual(fields);
   });
 
+  it('sends a run as its id, its workflow as nobody else can use it, and its steps', () => {
+    const fields = {
+      'sarati.kind': 'run',
+      'sarati.run.id': '6f1c2f0e-3a57-4b1c-9d0f-2f1f6a7f9b10',
+      'sarati.steps.count': 12,
+      'sarati.steps.failed': 1,
+    };
+    const sent = filtered(entry({ ...fields, 'sarati.workflow': OPENS }));
+    expect(sent.name).toBe('run');
+    // As `encode(sha256(id::text::bytea), 'hex')` begins in Postgres.
+    expect(sent.attributes).toEqual({ ...fields, 'sarati.workflow': '554aaeefa88c3d15' });
+  });
+
+  it('sends a step as its action, or as its kind', () => {
+    const step = { 'sarati.kind': 'action', 'sarati.action': 'gmail.send_email' };
+    expect(filtered(entry(step))).toMatchObject({ name: 'gmail.send_email', attributes: step });
+    expect(filtered(entry({ 'sarati.kind': 'code' })).name).toBe('code');
+    expect(filtered(entry({ 'sarati.kind': 'code of our customer' }))).toMatchObject({
+      name: 'entry',
+      attributes: {},
+    });
+  });
+
+  it('lets no id out that opens something, as a workflow’s does its webhook and its chat, wherever it stands', () => {
+    // All but the field for the ids of runs, which open nothing without a sign-in.
+    const fields = Object.keys(FIELDS).filter((field) => field !== 'sarati.run.id');
+    const places = [
+      Object.fromEntries(fields.map((field) => [field, OPENS])),
+      { 'http.request.method': 'POST', 'http.route': `/api/hooks/${OPENS}/production` },
+      { 'http.request.method': 'POST', 'http.route': `/api/chat/:${OPENS}` },
+      { 'db.query.text': `SELECT a FROM t WHERE id = '${OPENS}' AND b = $x$${OPENS}$x$` },
+      { 'db.query.text': `SELECT a FROM t WHERE id = ${OPENS}` },
+      { 'sarati.kind': 'action', 'sarati.action': `gmail.${OPENS}`, 'error.type': `404 ${OPENS}` },
+    ];
+    for (const place of places) {
+      const span = entry(place, (open) => {
+        open.updateName(OPENS);
+        open.setStatus({ code: SpanStatusCode.ERROR, message: `Workflow ${OPENS} not found` });
+        open.recordException(new Error(OPENS));
+      });
+      expect(sentBytes(span)).toContain(OPENS);
+      expect([place, sentBytes(filtered(span)).includes(OPENS)]).toEqual([place, false]);
+    }
+  });
+
+  it.each([
+    ['6f1c2f0e-3a57-4b1c-9d0f-2f1f6a7f9b10', true],
+    ['sub_0123456789abcdef0123456789abcdef', true],
+    ['our-customer-0123', false],
+    ['sub_our-customer', false],
+    ['x-6f1c2f0e-3a57-4b1c-9d0f-2f1f6a7f9b10', false],
+    ['6f1c2f0e-3a57-4b1c-9d0f-2f1f6a7f9b10-x', false],
+  ])('of the run id %s it is %s that it leaves', (id, leaves) => {
+    expect(filtered(entry({ 'sarati.run.id': id })).attributes).toEqual(
+      leaves ? { 'sarati.run.id': id } : {},
+    );
+  });
+
+  it('sends every action of the catalogs under its name', () => {
+    const actions = [...sdkCatalogEntries(), ...loadComposioCatalog()].map(({ type }) => String(type));
+    expect(actions.length).toBeGreaterThan(1_000);
+    expect(actions.filter((action) => FIELDS['sarati.action']!(action) !== action)).toEqual([]);
+  });
+
   it('sends an AI call as its model, tokens and failure', () => {
     const fields = {
       'gen_ai.operation.name': 'invoke_agent',
@@ -196,6 +270,8 @@ describe('the filter, the only way out of the process', () => {
     ['refusal', 'refusal'],
     ['overloaded', 'overloaded'],
     ['interrupted', 'interrupted'],
+    ['transport_timeout', 'transport_timeout'],
+    ['composio_monthly_limit', 'composio_monthly_limit'],
     ['refusal of our customer', 'error'],
     ['overloaded_key', 'error'],
   ])('sends the reason %j as %j', (reason, sent) => {

@@ -5,6 +5,8 @@ import type { AddressInfo } from 'node:net';
 /** One entry as the receiver gets it. */
 export interface SentEntry {
   name: string;
+  /** What it shares with every other entry of the same request, also in another process. */
+  trace: string;
   id: string;
   /** The entry it belongs to, empty for one that belongs to none. */
   parent: string;
@@ -12,6 +14,7 @@ export interface SentEntry {
   kind: number;
   failed: boolean;
   startNs: bigint;
+  endNs: bigint;
   attributes: Record<string, string | number | boolean>;
 }
 
@@ -79,11 +82,13 @@ export class Collector {
       .flatMap((scope) => messages(scope, 2))
       .map((span) => ({
         name: bytes(span, 5).toString(),
+        trace: bytes(span, 1).toString('hex'),
         id: bytes(span, 2).toString('hex'),
         parent: bytes(span, 4).toString('hex'),
         kind: Number(span.get(6)?.[0]),
         failed: messages(span, 15).some((status) => status.get(3)?.[0] === 2n),
         startNs: bytes(span, 7).readBigUInt64LE(),
+        endNs: bytes(span, 8).readBigUInt64LE(),
         attributes: Object.fromEntries(
           messages(span, 9).map((field) => [bytes(field, 1).toString(), valueOf(messages(field, 2)[0]!)]),
         ),

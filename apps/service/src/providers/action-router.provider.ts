@@ -36,6 +36,7 @@ import {
 import { SdkActionsProvider } from './sdk-actions.provider';
 import { monthlyLimitOf } from '../platform/composio-usage.service';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
+import { stepIs } from '../tracing/load';
 import type {
   ManagedIntegrationProvider,
   RunActionInput,
@@ -65,6 +66,7 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
   async runAction(input: RunActionInput): Promise<RunActionResult> {
     // The commit check's own gate, before any connection lookup or provider call: commit-reject ⟺ run-400.
     const appSlug = this.routableAppSlug(input.actionId);
+    stepIs('action', input.actionId);
     // The account is decided BEFORE routing, so every rail runs as the same one (#18).
     input = await this.runAs(input, appSlug);
     // Only now is the connection the step runs as decided, so only now can `{{$account…}}` be filled (#17).

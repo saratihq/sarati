@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { type SpanContext } from '@opentelemetry/api';
 import { type ReadableSpan } from '@opentelemetry/sdk-trace';
 
@@ -28,6 +30,50 @@ const FAILURES = [
 ] as const;
 export type AiFailure = (typeof FAILURES)[number] | 'error';
 
+/** The actions SDK's own words for why an app was not asked or gave no answer, where there is no HTTP status to say it. */
+export const APP_FAILURES = [
+  'invalid_input',
+  'ssrf_blocked',
+  'unresolvable_host',
+  'credential_scope',
+  'auth_missing',
+  'auth_unsupported',
+  'transport_unreachable',
+  'transport_interrupted',
+  'transport_timeout',
+  'http_error',
+  'provider_error',
+  'unsupported_body',
+  'pagination_limit',
+] as const;
+
+/** Why Sarati itself refused a step: the codes its refusals carry. */
+export const REFUSALS = [
+  'run_limit_reached',
+  'composio_monthly_limit',
+  'answer_too_large',
+  'step_input_too_large',
+  'step_output_too_large',
+  'data_too_deep',
+  'data_too_many_pieces',
+  'run_data_too_large',
+  'run_data_too_many_pieces',
+  'called_runs_data_too_large',
+  'called_loop_too_large',
+] as const;
+
+/** What an entry of ours is of: a run, or a step of one by what it does. */
+const KINDS = ['run', 'step', 'action', 'code', 'workflow', 'model'] as const;
+export type StepKind = Exclude<(typeof KINDS)[number], 'run' | 'step'>;
+
+const UUID = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
+
+/** For an id that opens something to whoever knows it, as a workflow's does its webhook and its chat: only what can't be turned back into it leaves, the start of `encode(sha256(id::text::bytea), 'hex')`. */
+const fingerprint: Rule = (value) =>
+  typeof value === 'string' && UUID.test(value)
+    ? createHash('sha256').update(value.toLowerCase()).digest('hex').slice(0, 16)
+    : undefined;
+
 /** The composer stores an answer piece by piece while this route sends it, so the sums of its queries would tell how long the answer was. A request whose route is not known leaves without them too. */
 const ANSWERS = '/api/composer/stream';
 const SUMS = ['sarati.queries.count', 'sarati.queries.ms', 'sarati.queries.failed'];
@@ -44,12 +90,23 @@ export const FIELDS: Record<string, Rule> = {
   'db.response.status_code': matching(/^[0-9A-Z]{5}$/),
   // A kind, never a message: Postgres's own code, an HTTP status or the system's name for it.
   'error.type': matching(
-    new RegExp(`^(?:[0-9A-Z]{5}|[1-5]\\d\\d|E[A-Z]{3,20}|${FAILURES.join('|')})$`),
+    new RegExp(
+      `^(?:[0-9A-Z]{5}|[1-5]\\d\\d|E[A-Z]{3,20}|${[...FAILURES, ...APP_FAILURES, ...REFUSALS].join('|')})$`,
+    ),
     'error',
   ),
   'sarati.queries.count': number,
   'sarati.queries.ms': number,
   'sarati.queries.failed': number,
+  'sarati.kind': matching(new RegExp(`^(?:${KINDS.join('|')})$`)),
+  // Every route it leads to asks for a sign-in, so it leaves as it is; one of a caller's own choosing can be any text, so only one shaped like ours does.
+  'sarati.run.id': matching(new RegExp(`${UUID.source}|^sub_[\\da-f]{32}$`)),
+  'sarati.workflow': fingerprint,
+  // An action as the catalog names it (`gmail.send_email`); a step's own id is a text somebody typed, and never gets here.
+  'sarati.action': matching(/^[a-z][a-z\d_-]{0,60}\.[a-z\d_]{1,120}$/),
+  'sarati.steps.count': number,
+  'sarati.steps.failed': number,
+  'sarati.cancelled': (value) => (value === true ? value : undefined),
   // Of a call to an AI model only which one, the tokens as its vendor counts them, and whether it failed: no text, and no number of characters or pieces.
   'gen_ai.operation.name': matching(/^(?:chat|invoke_agent)$/),
   'gen_ai.provider.name': matching(/^anthropic$/),
@@ -66,7 +123,7 @@ function nameOf(sent: Record<string, Leaves>): string {
   if (method) return [method, sent['http.route']].filter(Boolean).join(' ');
   const call = sent['gen_ai.operation.name'];
   if (call) return [call, sent['gen_ai.request.model']].filter(Boolean).join(' ');
-  return String(sent['db.operation.name'] ?? 'entry');
+  return String(sent['sarati.action'] ?? sent['sarati.kind'] ?? sent['db.operation.name'] ?? 'entry');
 }
 
 /** Without the trace state, which is a text whoever called us may have written. */
