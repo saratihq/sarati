@@ -770,7 +770,7 @@ describe('ActionRouterProvider trigger routing', () => {
         asked.push(app.calls.length - before);
       }
       expect(app.started.flat()).toEqual(ids(app.mails));
-      expect(Math.max(...asked)).toBeLessThanOrEqual(20);
+      expect(Math.max(...asked)).toBeLessThanOrEqual(17);
     });
 
     it('asks once a check while nothing arrives', async () => {
@@ -780,6 +780,23 @@ describe('ActionRouterProvider trigger routing', () => {
       for (let i = 0; i < 5; i++) await app.check();
       expect(app.calls).toHaveLength(5);
       expect(app.started.flat()).toEqual([]);
+    });
+
+    it.each([
+      ['at the same moment', 900],
+      ['over 50 seconds', 50 * SECOND],
+    ])('asks twice for 25 mails %s, and once a check when it is quiet again', async (_, over) => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('new', 25, SWITCHED_ON + 5 * SECOND, over));
+      const asked: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        const before = app.calls.length;
+        await app.check();
+        asked.push(app.calls.length - before);
+      }
+      expect(app.started.flat()).toEqual(ids(app.mails));
+      expect(asked).toEqual([2, 2, 1, 1, 1, 1]);
     });
 
     it('gets past more mail of one second than one page holds', async () => {

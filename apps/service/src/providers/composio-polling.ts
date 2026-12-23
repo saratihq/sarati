@@ -16,6 +16,8 @@ const NO_AUTH = { type: 'none' } as const;
 
 /** The most items a page asks for: more could take longer than one call to Composio may. */
 const PAGE_SIZE = 20;
+/** The pages read one after the other before the time is split: as many as one poll starts runs for. */
+const PAGES_AT_ONCE = 5;
 
 /** Polls a trigger on a MANAGED connection by the SDK's rule for items that carry a time: oldest first, at most 100 a poll, and on from there at the next. */
 export async function pollThroughComposio(
@@ -46,7 +48,7 @@ export async function pollThroughComposio(
   return { events: events.map(({ payload, key }) => ({ payload, key })), more };
 }
 
-/** The tool lists the newest first, so the time since is read in spans, each narrowed until one page holds it. */
+/** The tool lists the newest first, so what a few pages don't hold is read in spans of time, each narrowed until one page holds it. */
 async function* oldestFirst(
   spec: ComposioTriggerSpec,
   props: ConfiguredProps,
@@ -57,21 +59,24 @@ async function* oldestFirst(
   const end = Math.floor(Date.now() / 1000);
   let from = Math.floor(since / 1000);
   let span = Math.max(1, end - from);
+  let most = PAGES_AT_ONCE;
   for (;;) {
     const to = from + span < end ? from + span : undefined;
     const read = (pageToken?: string): Promise<unknown> =>
       fetchPage(spec.buildArguments(props, { from, to, size, pageToken })).catch(tooLarge);
-    let page = await read();
-    let next = spec.nextPage(page);
-    if (next && span > 1) {
-      span = Math.ceil(span / 4);
-      continue;
-    }
-    const items = spec.extractItems(page);
-    while (next) {
-      page = await read(next);
+    const items: ComposioTriggerItem[] = [];
+    let next: string | undefined;
+    let asked = 0;
+    do {
+      const page = await read(next);
       items.push(...spec.extractItems(page));
       next = spec.nextPage(page);
+      asked += 1;
+    } while (next && (asked < most || span === 1));
+    most = 1;
+    if (next) {
+      span = Math.ceil(span / 4);
+      continue;
     }
     // A time past the span is the sender's mistake: going on from there would skip what lies between.
     const last = to === undefined ? Infinity : to * 1000;
