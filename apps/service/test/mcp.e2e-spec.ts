@@ -109,6 +109,33 @@ describe('Platform MCP (e2e, real client, isolated DB)', () => {
     await client.close();
   });
 
+  it('orchestr_context names the variables a step can read, with their types and no value', async () => {
+    const environment = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
+      [orgId],
+    );
+    const add = (body: Record<string, unknown>) =>
+      request(app.getHttpServer())
+        .post('/api/variables')
+        .set('Authorization', `Bearer ${fullKey}`)
+        .send(body)
+        .expect(201);
+    const values = { [environment.rows[0]!.id]: '#value-in-production' };
+    await add({ name: 'channel', type: 'text', default_value: '#value-by-default', values });
+    await add({ name: 'amount', type: 'number', default_value: 48151623 });
+    await add({ name: 'unset', type: 'boolean' });
+
+    const client = await connect(readKey);
+    const result = await client.callTool({ name: 'orchestr_context', arguments: {} });
+    await client.close();
+    expect((result.structuredContent as { variables: unknown }).variables).toEqual([
+      { name: 'amount', type: 'number' },
+      { name: 'channel', type: 'text' },
+      { name: 'unset', type: 'boolean' },
+    ]);
+    expect(JSON.stringify(result)).not.toMatch(/#value|48151623/);
+  });
+
   it('orchestr_context only reads: a deleted staging stays deleted', async () => {
     const before = await connect(readKey);
     const listed = (await before.callTool({ name: 'orchestr_context', arguments: {} })).structuredContent as {

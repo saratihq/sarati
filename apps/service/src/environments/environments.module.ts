@@ -12,6 +12,6 @@ import { VariablesService } from './variables.service';
   imports: [AuthModule, TriggerSignalsModule],
   controllers: [EnvironmentsController, VariablesController],
   providers: [EnvironmentsService, VariablesService],
-  exports: [EnvironmentsService],
+  exports: [EnvironmentsService, VariablesService],
 })
 export class EnvironmentsModule {}

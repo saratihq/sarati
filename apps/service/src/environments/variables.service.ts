@@ -68,6 +68,15 @@ export class VariablesService {
     return this.read(this.dataSource.manager, orgId);
   }
 
+  /** The name and type of each, without its values. */
+  names(orgId: string): Promise<Pick<VariableView, 'name' | 'type'>[]> {
+    return rawQuery(
+      this.dataSource.manager,
+      `SELECT name, type FROM workspace_vars WHERE org_id = $1 ORDER BY name`,
+      [orgId],
+    );
+  }
+
   /** Adds a variable with the values given; 409 when the name is taken or the workspace has as many as it can. */
   async create(
     caller: WorkspaceCaller,
