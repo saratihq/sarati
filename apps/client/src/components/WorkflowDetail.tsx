@@ -45,16 +45,21 @@ export default function WorkflowDetail({ children }: { children: React.ReactNode
 
   useEffect(() => {
     if (!id) return;
+    let cancelled = false;
     api
       .getWorkflow(id)
       .then((wf) => {
-        setWorkflowName(wf.name);
+        if (!cancelled) setWorkflowName(wf.name);
       })
       .catch(() => {
+        if (cancelled) return;
         // Say why before bouncing — a silent dump to the dashboard reads as a broken app.
         toast.error("Workflow not found", "It may have been deleted, or you don't have access.");
         router.push("/");
       });
+    return () => {
+      cancelled = true;
+    };
   }, [id, router]);
 
   return (
