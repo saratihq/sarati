@@ -1,7 +1,7 @@
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { compileWorkflowIrDag } from './compile-ir-dag';
 import { seeded } from '../runtime/random-dag-plan.testkit';
-import { assertReadsNoVariable, varsLeftAsText, varsUsedBy } from './vars-used';
+import { varsLeftAsText, varsUsedBy } from './vars-used';
 
 const step = (
   parameters: Record<string, unknown>,
@@ -316,15 +316,5 @@ describe('which variables a workflow reads', () => {
       expect(varsUsedBy({ nodes, edges: [null, {}] })).toEqual([]);
       expect(varsLeftAsText({ nodes }).size).toBe(0);
     }
-  });
-
-  it('is refused where a workflow is called, until a called one can be given their values', () => {
-    expect(refusalOf(() => assertReadsNoVariable(doc([step({ text: v('channel') })])))).toMatchObject({
-      message:
-        '"Post to Slack" uses {{$vars.channel}}, which needs a newer Sarati. Update Sarati, or write the value into the step itself.',
-      status: 400,
-      details: { code: 'needs_newer_version', node_id: 'post' },
-    });
-    expect(() => assertReadsNoVariable(doc([step({ text: '{{trigger.x}}' })]))).not.toThrow();
   });
 });

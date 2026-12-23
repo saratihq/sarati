@@ -1,4 +1,3 @@
-import { DomainError } from '../common/domain-error';
 import type { IRNode } from '../ir/models';
 import type { VariableUse } from '../runtime/variable-rules';
 import { isCodeNode, isIfNode } from './compile-ir';
@@ -36,15 +35,4 @@ export function varsLeftAsText(ir: Doc): Map<string, string> {
     }
   }
   return left;
-}
-
-/** Refuses a workflow that reads a variable: a newer release fills it, and this one has no value to give it. */
-export function assertReadsNoVariable(ir: Doc): void {
-  const [use] = varsUsedBy(ir);
-  if (!use) return;
-  throw new DomainError(
-    `"${use.node_name}" uses {{${VARS_ROOT}.${use.name}}}, which needs a newer Sarati. Update Sarati, or write the value into the step itself.`,
-    400,
-    { code: 'needs_newer_version', node_id: use.node_id },
-  );
 }

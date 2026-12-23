@@ -515,7 +515,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     }
   });
 
-  it('(f) a sub-workflow whose version uses {{$vars…}} is an honest tool error, and nothing in it runs', async () => {
+  it("(f) a sub-workflow that reads a variable the workspace doesn't have is an honest tool error, and nothing in it runs", async () => {
     const saved = (
       await db.query<{ id: string; doc: object }>(
         `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1`,
@@ -529,7 +529,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     try {
       expect(toolStep(await runParent(echoWfId))?.output).toMatchObject({
         error: {
-          message: expect.stringMatching(/can't run: .* uses \{\{\$vars\.q\}\}, which needs a newer/),
+          message: expect.stringMatching(/can't run: this workspace has no variable "q"/),
         },
       });
     } finally {

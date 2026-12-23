@@ -56,7 +56,7 @@ import {
   headWhenLarge,
   type RunRecorder,
 } from './run-recorder.service';
-import { itemRound, whileRound, withoutVariables } from './run-names';
+import { heldVariables, itemRound, whileRound, withoutVariables } from './run-names';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
@@ -542,7 +542,7 @@ export abstract class BasePlanInterpreter {
     try {
       return leafScopeValue(
         'callWorkflow',
-        await this.subWorkflowStep(runner, ctx, stepKey, () => ({
+        await this.subWorkflowStep(runner, ctx, scope, stepKey, () => ({
           workflowId: node.workflowId,
           input: input().props,
         })),
@@ -558,6 +558,7 @@ export abstract class BasePlanInterpreter {
   private subWorkflowStep(
     runner: SubWorkflowRunner,
     ctx: RunContext,
+    scope: Record<string, unknown>,
     stepKey: string,
     call: () => SubWorkflowCall,
     admit?: () => Promise<void>,
@@ -583,6 +584,7 @@ export abstract class BasePlanInterpreter {
         limits: ctx.limits,
         meter: ctx.meter,
         calledRunsData: ctx.calledRunsData,
+        variables: heldVariables(scope),
         stepOutputMaxBytes: this.stepOutputMaxBytes,
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
@@ -1217,6 +1219,7 @@ export abstract class BasePlanInterpreter {
         return this.subWorkflowStep(
           runner,
           ctx,
+          scope,
           stepKey,
           () => target,
           () => this.chargeSubWorkflowCall(ctx, stepKey),
@@ -1229,7 +1232,7 @@ export abstract class BasePlanInterpreter {
       // env scope). `callKey` + `parentRunId` seed a deterministic sub-run id so a crash re-run
       // re-issues the SAME step idempotency keys — the SDK rail dedupes on them, but the
       // Composio rail carries none, so a non-idempotent Composio sub-step is at-least-once.
-      return this.subWorkflowStep(runner, ctx, stepKey, () => target, undefined, agentKey);
+      return this.subWorkflowStep(runner, ctx, scope, stepKey, () => target, undefined, agentKey);
     }
 
     // Action tool: its own fields are filled like any action's; the model's input goes over them as the model wrote it.

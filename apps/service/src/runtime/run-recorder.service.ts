@@ -277,7 +277,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     plan: unknown,
     meta?: RunStartMeta,
   ): Promise<void> {
-    await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null);
+    // One given variables has to be recorded: its caller's step reads them back when it runs again.
+    await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null, !meta?.vars);
   }
 
   /** Whether an earlier process began this run. Fails open: a run that waited through a restart must never end for a read that failed. */
@@ -293,6 +294,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       this.logger.warn(`reading when run ${scopedRunId} began failed: ${errorMessage(err)}`);
       return true;
     }
+  }
+
+  /** The variables a run was given, by name; null for one given none or not recorded. */
+  async variablesOf(scopedRunId: string): Promise<Record<string, VariableValue> | null> {
+    const [row] = await rawQuery<{ vars: Record<string, VariableValue> | null }>(
+      this.dataSource.manager,
+      `SELECT vars FROM runtime_runs WHERE id = $1`,
+      [scopedRunId],
+    );
+    return row?.vars ?? null;
   }
 
   /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */

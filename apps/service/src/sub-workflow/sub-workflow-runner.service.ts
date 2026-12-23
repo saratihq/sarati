@@ -5,11 +5,11 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
-import { assertReadsNoVariable } from '../compiler/vars-used';
 import { errorMessage } from '../common/error-message';
 import { isIdShape } from '../database/ids';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
+import { isValueMissing } from '../environments/run-values';
 import type { WorkflowIR } from '../ir/models';
 import { OrgsService } from '../orgs/orgs.service';
 import { RunsService } from '../runs/runs.service';
@@ -100,9 +100,8 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     let plan: DagPlan;
     try {
       plan = this.compiler.compile(ir, wf.id);
-      assertReadsNoVariable(ir);
     } catch (err) {
-      throw new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
+      throw cannotRun(wf, err);
     }
 
     // The call runs synchronously inside ONE durable step of the caller, so it can't park for a
@@ -119,7 +118,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
         `as user=${ctx.externalUserId} env=${ctx.environment ?? 'default'}` +
         (ctx.budgetCharged ? '' : ` budget_left=${ctx.budget.remaining}`),
     );
-    const result = await this.runs.runSubWorkflowNested(plan, {
+    const started = this.runs.runSubWorkflowNested(plan, {
       externalUserId: ctx.externalUserId,
       runId: childRunId(ctx.parentRunId, ctx.callKey),
       workflowId: wf.id,
@@ -142,6 +141,10 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
       limits: ctx.limits,
       meter: ctx.meter,
       calledRunsData: ctx.calledRunsData,
+      variables: { callers: ctx.variables, orgId: wf.orgId },
+    });
+    const result = await started.catch((err: unknown) => {
+      throw isValueMissing(err) ? cannotRun(wf, err) : err;
     });
 
     // The tool result is the terminal-node output, by the SAME rule the chat intake uses —
@@ -180,6 +183,10 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
   private async personalOrgOf(em: EntityManager, userId: string): Promise<string | null> {
     return isIdShape(userId) ? ((await this.orgs.personalOrgOf(em, userId))?.id ?? null) : null;
   }
+}
+
+function cannotRun(wf: WorkflowEntity, err: unknown): DomainError {
+  return new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
 }
 
 /**

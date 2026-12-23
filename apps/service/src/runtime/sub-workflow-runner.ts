@@ -2,6 +2,7 @@ import { DomainError } from '../common/domain-error';
 import type { RunLimits } from '../entitlements/run-limits';
 import type { RunMeter } from './run-meter';
 import type { CalledRunsData } from './stored-data';
+import type { VariableValue } from './variable-rules';
 
 /**
  * The seam that runs one workflow inside another — shared by BOTH callers: an AI agent
@@ -57,6 +58,8 @@ export interface SubWorkflowContext {
   meter: RunMeter | null;
   /** What the run tree's called runs hold together, which the child adds to while it runs. */
   calledRunsData: CalledRunsData;
+  /** The variables the caller holds, by name, which the child gets too when it reads one or calls a workflow itself. */
+  variables: Record<string, VariableValue>;
   /** The most bytes the calling step may return; 0 for no limit. */
   stepOutputMaxBytes: number;
 }

@@ -2,6 +2,7 @@ import { isRecord } from '../common/json-util';
 import { type DagForEachNode, type DagNode, type DagPlan, type DagWhileNode, isScopeStart } from './dag-plan';
 import { childPlans, planAncestors } from './event-wait';
 import { MAX_PLAN_STEPS } from './plan-size';
+import type { VariableValue } from './variable-rules';
 
 /** The name every run keeps its trigger's data under, beside each step's output under the step's id. */
 export const TRIGGER_NAME = 'trigger';
@@ -23,6 +24,26 @@ export function withVariables(
   values: Record<string, unknown>,
 ): Record<string, unknown> {
   return { ...withoutVariables(scope ?? {}), [VARS_NAME]: values };
+}
+
+/** The variables a run holds, by name; none when it was given none. */
+export function heldVariables(scope: Record<string, unknown>): Record<string, VariableValue> {
+  const held = Object.hasOwn(scope, VARS_NAME) ? scope[VARS_NAME] : null;
+  return isRecord(held) ? (held as Record<string, VariableValue>) : {};
+}
+
+/** Whether a called run of `plan` is given its caller's variables: it reads one, or calls a workflow that they are passed on to. */
+export function takesVariables(plan: DagPlan): boolean {
+  return plan.vars !== undefined || callsWorkflow(plan);
+}
+
+function callsWorkflow(plan: DagPlan): boolean {
+  return plan.nodes.some(
+    (node) =>
+      node.kind === 'callWorkflow' ||
+      (node.kind === 'agent' && node.tools.some((tool) => tool.kind === 'workflow')) ||
+      childPlans(node).some(callsWorkflow),
+  );
 }
 
 const DEFAULT_ITEM_VAR = 'item';

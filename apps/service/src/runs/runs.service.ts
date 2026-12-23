@@ -74,7 +74,7 @@ import {
   truncatedValueOf,
   withRunLock,
 } from '../runtime/run-recorder.service';
-import { withoutVariables, withVariables } from '../runtime/run-names';
+import { takesVariables, withoutVariables, withVariables } from '../runtime/run-names';
 import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
@@ -634,9 +634,23 @@ export class RunsService implements OnApplicationShutdown {
     uses: readonly VariableUse[],
     orgId: string | null | undefined,
   ): Promise<Record<string, unknown>> {
-    if (uses.length === 0) return sample;
+    if (uses.length === 0) return withoutVariables(sample);
     const place = placeOf({ orgId });
     return withVariables(sample, valuesFor(uses, place, await this.readValues(place)));
+  }
+
+  // The variables a called run starts with: its caller's, and for one it reads that its caller lacks the value an earlier attempt of the call got, else the one of now.
+  private async calledRunVariables(
+    scoped: string,
+    uses: readonly VariableUse[],
+    callers: Record<string, VariableValue>,
+    place: ValuePlace,
+  ): Promise<Record<string, VariableValue>> {
+    const lacking = uses.filter(({ name }) => !Object.hasOwn(callers, name));
+    if (lacking.length === 0) return callers;
+    const kept = (await this.recorder?.variablesOf(scoped)) ?? {};
+    const read = new Map([...(await this.readValues(place)), ...Object.entries(kept)]);
+    return { ...callers, ...valuesFor(lacking, place, read) };
   }
 
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
@@ -964,9 +978,14 @@ export class RunsService implements OnApplicationShutdown {
       meter: RunMeter | null;
       /** What the run tree's called runs hold together, which the child adds to. */
       calledRunsData: CalledRunsData;
+      /** The variables the caller holds, and the workspace of the CHILD's workflow, which has the ones it lacks. */
+      variables: { callers: Record<string, VariableValue>; orgId: string | null };
     },
   ): Promise<RunResult> {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
+    const { callers, orgId } = opts.variables;
+    const uses = plan.vars ?? [];
+    const variables = await this.calledRunVariables(scoped, uses, callers, placeOf({ ...opts, orgId }));
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
     const calledAgain = await this.recorder?.begunEarlier(scoped);
@@ -980,6 +999,7 @@ export class RunsService implements OnApplicationShutdown {
       parentRunId: opts.parentRunId,
       parentStepKey: opts.parentStepKey,
       orgId: opts.orgId ?? null,
+      vars: plan.vars ? Object.fromEntries(uses.map(({ name }) => [name, variables[name]!])) : null,
     });
     const caller = this.waiters.get(opts.parentRunId);
     const run = async (durable: PassThroughDurableStep): Promise<RunResult> => {
@@ -997,7 +1017,9 @@ export class RunsService implements OnApplicationShutdown {
           // only as whatever the call returned to the caller.
           recorder: this.recorder,
           durable,
-          initialScope: opts.initialScope,
+          initialScope: takesVariables(plan)
+            ? withVariables(opts.initialScope, variables)
+            : opts.initialScope,
           environment: opts.environment,
           environmentId: opts.environmentId,
           orgId: opts.orgId,

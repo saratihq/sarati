@@ -94,14 +94,17 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
   const get = (t: Team, path: string, token = owner.session): request.Test =>
     as(token, t.org, http().get(path));
 
-  const team = async (): Promise<Team> => {
-    const org = (await app.get(OrgManagementService).createOrg(owner.id, `Values ${++n}`)).id;
-    await addMember(db, org, member.id, 'member');
+  const envsOf = async (org: string): Promise<Record<string, string>> => {
     const { rows } = await db.query<{ id: string; name: string }>(
       `SELECT id, name FROM environments WHERE org_id = $1`,
       [org],
     );
-    return { org, env: Object.fromEntries(rows.map(({ id, name }) => [name, id])) };
+    return Object.fromEntries(rows.map(({ id, name }) => [name, id]));
+  };
+  const team = async (): Promise<Team> => {
+    const org = (await app.get(OrgManagementService).createOrg(owner.id, `Values ${++n}`)).id;
+    await addMember(db, org, member.id, 'member');
+    return { org, env: await envsOf(org) };
   };
 
   /** The team's variable `channel`, with a value under Default and one in each environment named. */
@@ -559,19 +562,121 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       await poll();
       expect((await ended(wf)).map((r) => r.error)).toEqual([NOT_SET('production')]);
     });
+  });
 
-    it('still refuses to call a workflow that uses one', async () => {
-      const child = await liveWithout(t, says('orchestr:tool_trigger', TOOL));
+  describe('a workflow a step calls', () => {
+    const called = { texts: ['{{$vars.channel}}', '{{$vars.footer}}'], separator: ' ' };
+    const callable = (tool_name: string, step: ReturnType<typeof irNode>) => ({
+      ...ir(
+        [{ ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } }, step],
+        [irEdge('trigger', step.id)],
+      ),
+      name: tool_name,
+    });
+    const call = (workflow_id: string) =>
+      irNode('call', 'orchestr:call_workflow', { workflow_id, input: {} });
+    const footer = (t: Team, value: string): request.Test =>
+      as(owner.session, t.org, http().patch('/api/variables/footer')).send({
+        default_value: `${value} test`,
+        values: { [t.env.production!]: value },
+      });
+
+    /** `channel` and `footer` under Default and in production, and a live workflow that says both. */
+    const saysBoth = async (t: Team): Promise<string> => {
+      await channel(t, { byDefault: '#test', production: '#sales' });
+      await post(t, '/api/variables', { name: 'footer', type: 'text' }).expect(201);
+      await footer(t, 'Regards').expect(200);
+      return deploy(t, callable('leaf', irNode('both', 'text.concat', called)));
+    };
+
+    it("gets its caller's variables, through one that reads none as well, and the value of now for one its caller lacks", async () => {
+      const t = await team();
+      const leaf = await saysBoth(t);
+      const between = await deploy(t, callable('between', call(leaf)));
+      const caller = await deploy(
+        t,
+        ir(
+          [
+            irNode('trigger', 'orchestr:webhook', {}),
+            irNode('approve', 'orchestr:wait_for_event', { topic: 'ok' }),
+            irNode('say', 'text.concat', SAYS),
+            call(between),
+          ],
+          [irEdge('trigger', 'approve'), irEdge('approve', 'say'), irEdge('say', 'call')],
+        ),
+      );
+      await http().post(`/api/hooks/${caller}/production`).send({}).expect(202);
+      const [waiting] = await eventually(
+        'the run to wait',
+        () => runsOf(caller),
+        ([run]) => run?.status === 'waiting',
+      );
+      await setValue(t, { values: { [t.env.production!]: '#later' } }).expect(200);
+      await footer(t, 'Yours').expect(200);
+      const event = { topic: 'ok', payload: {} };
+      await post(t, `/api/runs/${encodeURIComponent(waiting!.id)}/events`, event).expect(200);
+
+      const [run] = await ended(caller);
+      expect(run).toMatchObject({ status: 'completed', vars: { channel: '#sales' } });
+      expect(run!.outputs).toMatchObject({ say: 'to #sales', call: '#sales Yours' });
+      expect((await ended(between))[0]).toMatchObject({ vars: null, outputs: { call: '#sales Yours' } });
+      const [last] = await ended(leaf);
+      expect(last).toMatchObject({ environment: 'production', vars: { channel: '#sales', footer: 'Yours' } });
+      for (const { outputs } of [run!, (await ended(between))[0]!, last!]) {
+        expect(outputs).not.toHaveProperty(['vars$']);
+      }
+      const detail = await get(t, `/api/runs/${encodeURIComponent(last!.id)}`).expect(200);
+      expect(detail.body.variables).toEqual({ channel: '#sales', footer: 'Yours' });
+    });
+
+    it("gets Default's from the editor and from a test of the step, whatever the sample brings, though its version is production's", async () => {
+      // A test of a step finds the workflows of the personal workspace.
+      const t = { org: owner.personalOrg, env: await envsOf(owner.personalOrg) };
+      const leaf = await saysBoth(t);
+      const caller = ir([irNode('trigger', 'orchestr:webhook', {}), call(leaf)], [irEdge('trigger', 'call')]);
+      const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller }).expect(201);
+      expect(ran.body.outputs).toMatchObject({ call: '#test Regards test' });
+      const step = await post(t, '/api/runs/test-step', {
+        node: { ...call(leaf), name: 'call' },
+        sample_scope: { trigger: {}, vars$: { channel: '#made-up' } },
+      }).expect(201);
+      expect(step.body.outputs).toEqual({ trigger: {}, call: '#test Regards test' });
+    });
+
+    it("is no run where a variable it reads isn't set: the step that calls it fails and names it", async () => {
+      const t = await team();
+      const leaf = await saysBoth(t);
+      await as(owner.session, t.org, http().patch('/api/variables/footer'))
+        .send({ default_value: null })
+        .expect(200);
+      const between = await deploy(t, callable('between', call(leaf)));
+      const why = `Sub-workflow "leaf" can't run: Default has no value for the variable "footer", which "both" uses`;
       const caller = ir(
-        [
-          irNode('trigger', 'orchestr:webhook', {}),
-          irNode('call', 'orchestr:call_workflow', { workflow_id: child, input: {} }),
-        ],
+        [irNode('trigger', 'orchestr:webhook', {}), call(between)],
         [irEdge('trigger', 'call')],
       );
       const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
       expect(ran.status).toBeGreaterThanOrEqual(400);
-      expect(JSON.stringify(ran.body)).toContain('needs a newer Sarati');
+      expect(ran.body.detail).toContain(why);
+      expect(ran.body).not.toHaveProperty('variables');
+      expect(await runsOf(leaf)).toEqual([]);
+      expect((await ended(between)).map((run) => run.error)).toEqual([expect.stringContaining(why)]);
+    });
+
+    it('starts no step when the variables it is given can not be recorded', async () => {
+      const t = await team();
+      const leaf = await saysBoth(t);
+      const caller = ir([irNode('trigger', 'orchestr:webhook', {}), call(leaf)], [irEdge('trigger', 'call')]);
+      await db.query(
+        `ALTER TABLE runtime_runs ADD CONSTRAINT no_called_runs CHECK (source <> 'sub_workflow') NOT VALID`,
+      );
+      try {
+        const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
+        expect(ran.status).toBeGreaterThanOrEqual(400);
+        expect(JSON.stringify(ran.body)).toContain('no_called_runs');
+      } finally {
+        await db.query(`ALTER TABLE runtime_runs DROP CONSTRAINT no_called_runs`);
+      }
     });
   });
 
@@ -827,5 +932,59 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
       expect(done.outputs).toMatchObject({ say: `to ${channel}` });
       expect(done.outputs).not.toHaveProperty(['vars$']);
     }
+  }, 120_000);
+
+  it('gives a called run whose step is run again after a crash the values it had, and the next one the new', async () => {
+    const leaf = {
+      ...ir(
+        [
+          { ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } },
+          irNode('nap', 'orchestr:wait_for_duration', { amount: 4 / 60, unit: 'minutes' }),
+          irNode('say', 'text.concat', { texts: ['to ', '{{$vars.where}}'], separator: '' }),
+        ],
+        [irEdge('trigger', 'nap'), irEdge('nap', 'say')],
+      ),
+      name: 'naps',
+    };
+    const { environments } = (await send('GET', '/api/environments')) as {
+      environments: Array<{ id: string; name: string }>;
+    };
+    const production = environments.find(({ name }) => name === 'production')!.id;
+    await send('POST', '/api/variables', {
+      name: 'where',
+      type: 'text',
+      default_value: '#before',
+      values: { [production]: '#live' },
+    });
+    const { workflow_id } = await send('POST', '/api/deploy', { workflow_json: leaf });
+    const caller = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        irNode('call', 'orchestr:call_workflow', { workflow_id, input: {} }),
+      ],
+      [irEdge('trigger', 'call')],
+    );
+    const napping = async (): Promise<boolean> =>
+      (
+        await db.query(
+          `SELECT 1 FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id WHERE r.workflow_id = $1`,
+          [workflow_id],
+        )
+      ).rows.length > 0;
+    await send('POST', '/api/runs/async', { workflow_ir: caller, run_id: 'cut-off' });
+    for (let i = 0; i < 100 && !(await napping()); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(await napping()).toBe(true);
+    await service!.crash();
+    await db.query(`UPDATE workspace_vars SET default_value = '"#after"' WHERE name = 'where'`);
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    expect((await run('cut-off', 'completed')).outputs).toMatchObject({ call: 'to #before' });
+
+    await send('POST', '/api/runs/async', { workflow_ir: caller, run_id: 'next' });
+    expect((await run('next', 'completed')).outputs).toMatchObject({ call: 'to #after' });
+    const { rows } = await db.query<{ vars: unknown }>(
+      `SELECT vars FROM runtime_runs WHERE workflow_id = $1 ORDER BY started_at`,
+      [workflow_id],
+    );
+    expect(rows.map((row) => row.vars)).toEqual([{ where: '#before' }, { where: '#after' }]);
   }, 120_000);
 });
