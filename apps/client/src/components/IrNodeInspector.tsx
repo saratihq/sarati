@@ -257,6 +257,22 @@ function partsOfJson(text: string) {
   return { names: names.join(), bare };
 }
 
+/** What to do about the first reference that keeps `text` from being JSON, for want of quotes around it or a `\` before those inside; null where more than that is wrong. */
+function howToQuote(text: string): { advice: string; addsQuotes: boolean } | null {
+  const found: { advice: string; addsQuotes: boolean }[] = [];
+  let inQuotes = false;
+  const mended = text.replace(/\{\{[^}]+\}\}|\\.|"/g, (part) => {
+    if (part === '"') inQuotes = !inQuotes;
+    if (!part.startsWith("{{")) return part;
+    const inside = readJson(`"${part}"`) ? part : JSON.stringify(part).slice(1, -1);
+    const instead = inQuotes ? inside : `"${inside}"`;
+    if (instead !== part) found.push({ advice: inside === part ? `Put quotes around ${part}` : `Write ${part} as ${instead}`, addsQuotes: !inQuotes });
+    return instead;
+  });
+  // A number can't be a name, so a reference that stands for one is no matter of quotes.
+  return (jsonIn(text.replace(REFERENCE, "0")) && jsonIn(mended) && found[0]) || null;
+}
+
 /** The first whole number in `bare` that has other digits once it is read as a number. */
 function numberThatChanges(bare: string): string | undefined {
   const digits = (n: string) => n.replace(/\.|e.*$/g, "").replace(/0+$/, "");
@@ -275,9 +291,9 @@ function noListIn(items: string): string | null {
   if (first && text.replace(first, "").replace(/\s/g, "") === "[]") {
     return `Not a list yet, so a run fails here. Remove the brackets to go through ${first}.`;
   }
-  const [unquoted] = partsOfJson(text).bare.match(REFERENCE) ?? [];
-  return unquoted && Array.isArray(jsonIn(text.replace(REFERENCE, "0")))
-    ? `Put quotes around ${unquoted}, or this isn't a list and a run fails here.`
+  const quote = text.startsWith("[") ? howToQuote(text) : null;
+  return quote
+    ? `${quote.advice}, or this isn't a list and a run fails here.`
     : 'Not a list yet, so a run fails here. Write one as ["ana", "ben"], or pick one with the { } button.';
 }
 
@@ -286,14 +302,14 @@ function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text:
   const asText = typeof value === "string";
   if (asText && !STARTS_LIKE_JSON.test(value)) return null;
   const json = asText ? jsonIn(value) : null;
+  const quote = asText && !json ? howToQuote(value) : null;
   const { names, bare } = partsOfJson(asText ? value : text);
-  const [unquoted] = bare.match(REFERENCE) ?? [];
   const [inName] = names.match(REFERENCE) ?? [];
   const long = asText && !json ? undefined : numberThatChanges(bare);
   const says = [
     asText &&
-      (unquoted && jsonIn(value.replace(REFERENCE, "0"))
-        ? `Put quotes around ${unquoted}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.`
+      (quote
+        ? `${quote.advice}, or the step gets all of this as text, not as JSON.${quote.addsQuotes ? " In quotes, a number stays a number." : ""}`
         : json
           ? "The step gets this as text, not as JSON."
           : "Not valid JSON yet, so the step gets this as text."),
@@ -627,17 +643,20 @@ const PREVIEW_MAX = 80;
 /**
  * Client-side twin of the runtime's string interpolation, for the field preview. Returns null when
  * there is nothing to preview: no refs, or a reserved `{{$…}}` ref the runtime owns — an account
- * reference previews as the step's own account when this editor knows it.
+ * reference previews as the step's own account when this editor knows it. In a text that is `spelledOut`
+ * JSON, a reference is what its escapes stand for.
  */
 function resolveRefsPreview(
   value: string,
   samples: Record<string, unknown>,
   account?: AccountIdentity | null,
+  spelledOut = false,
 ): RefPreview | null {
   if (value.search(REFERENCE) === -1) return null;
   let reserved = false;
   const missing = new Set<string>();
-  const out = value.replace(REFERENCE, (_m, ref: string) => {
+  const out = value.replace(REFERENCE, (_m, written: string) => {
+    const ref = spelledOut ? String(readJson(`"${written}"`)?.value ?? written) : written;
     if (isAccountRef(ref)) {
       const known = accountRefValue(ref, account);
       if (known === null) reserved = true;
@@ -1222,6 +1241,7 @@ function ReferenceTextInput({
   onTriggerSample,
   multiline = false,
   json = false,
+  spelledOut = false,
   account = null,
   suggestMe = false,
 }: {
@@ -1235,6 +1255,8 @@ function ReferenceTextInput({
   multiline?: boolean;
   /** The field takes JSON: in a text that is some, what the list inserts is escaped to stand between its quotes. */
   json?: boolean;
+  /** `value` is JSON spelled out, which a run reads as the JSON it is. */
+  spelledOut?: boolean;
   /** The account the step runs as, when known — offered as "Me". */
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
@@ -1306,7 +1328,7 @@ function ReferenceTextInput({
 
   const me = accountFields(account);
   const myEmail = me.find((f) => f.field === "email");
-  const preview = resolveRefsPreview(value, samples, account);
+  const preview = resolveRefsPreview(value, samples, account, spelledOut);
   return (
     <div className="flex flex-col gap-0.5">
     <div className={`flex gap-1 ${multiline ? "items-start" : "items-center"}`}>
@@ -3661,6 +3683,7 @@ function LoopEditor({
               onChange={onItemsChange}
               ariaLabel="items"
               json
+              spelledOut={jsonIn(items.trim()) !== null}
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -4824,6 +4847,7 @@ export default function IrNodeInspector({
         onTriggerSample={onTriggerSample}
         multiline={multiline}
         json={fieldKindFor(key) === "json"}
+        spelledOut={typeof params[key] === "object"}
         account={stepAccount}
         suggestMe={isEmailRecipientField(key)}
       />

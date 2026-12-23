@@ -275,6 +275,12 @@ describe("IrNodeInspector: a field that is emptied", () => {
     ["a list that lacks them", "[{{trigger.n}}, 2]", QUOTES],
     ["an object that isn't finished", '{"n": "{{trigger.n}}"', NOT_YET],
     ["one that lacks more than quotes", '{"n": Hi {{trigger.n}}}', NOT_YET],
+    ["one with a reference for a name, which isn't filled in", '{"a": 1, {{trigger.k}}: 2}', NOT_YET],
+    ["one with a reference right after a number", '{"n": 1{{trigger.n}}}', NOT_YET],
+    ["one whose ?? text has a } in it, which ends the reference", '{"n": {{trigger.n ?? "a}b"}}}', NOT_YET],
+    ["a ?? number without quotes around", '{"n": {{trigger.n ?? 0}}}', QUOTES.replace("trigger.n", "trigger.n ?? 0")],
+    ["a ?? text that lacks only the quotes around", '{"n": {{trigger.n ?? \\"none\\"}}}', QUOTES.replace("trigger.n", 'trigger.n ?? \\"none\\"')],
+    ["a finished one with a ?? text", '{"n": "{{trigger.n ?? \\"none\\"}}"}', null],
     ["a finished one", '{"n": "{{trigger.n}}"}', null],
     ["one expression", "{{trigger.n}}", null],
     ["the start of one", "{", null],
@@ -285,6 +291,25 @@ describe("IrNodeInspector: a field that is emptied", () => {
     await screen.findByRole("button", { name: "Use a fixed value for field" });
     fireEvent.change(await field(), { target: { value: typed } });
     expect(textHint()).toBe(said);
+  });
+
+  it.each([
+    ["without quotes around", '{"n": {{trigger.n ?? "none"}}}', '"{{trigger.n ?? \\"none\\"}}"', true, { n: '{{trigger.n ?? "none"}}' }],
+    ["in the middle of a text", '{"n": "To {{trigger.n ?? "none"}}!"}', '{{trigger.n ?? \\"none\\"}}', false, { n: 'To {{trigger.n ?? "none"}}!' }],
+    ["after one that is right", '["{{trigger.a}}", {{trigger.n ?? ""}}]', '"{{trigger.n ?? \\"\\"}}"', true, ["{{trigger.a}}", '{{trigger.n ?? ""}}']],
+    ["with a backslash in it", '[{{trigger.n ?? "C:\\new"}}]', '"{{trigger.n ?? \\"C:\\\\new\\"}}"', true, ['{{trigger.n ?? "C:\\new"}}']],
+  ])("that holds a ?? text %s says what to write, and that works when pasted", async (_, typed, instead, addsQuotes, becomes) => {
+    open("JSON", "{{trigger.h}}");
+    act(afterATrigger);
+    await screen.findByRole("button", { name: "Use a fixed value for field" });
+    fireEvent.change(await field(), { target: { value: typed } });
+    const reference = /\{\{trigger\.n[^}]+\}\}/.exec(typed)![0];
+    expect(textHint()).toBe(
+      `Write ${reference} as ${instead}, or the step gets all of this as text, not as JSON.${addsQuotes ? " In quotes, a number stays a number." : ""}`,
+    );
+    fireEvent.change(await field(), { target: { value: typed.replace(reference, () => instead) } });
+    expect(sent()).toEqual({ other: "kept", field: becomes });
+    expect(textHint()).toBeNull();
   });
 
   it.each([
