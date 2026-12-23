@@ -50,7 +50,12 @@ import { eventTopicFor } from './event-wait';
 import { assertAnswerableTopic, WAKE_POLL_MS } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
-import { headWhenLarge, type RunRecorder } from './run-recorder.service';
+import {
+  type AfterFailedTry,
+  type FailedTries,
+  headWhenLarge,
+  type RunRecorder,
+} from './run-recorder.service';
 import { itemRound, whileRound } from './run-names';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
@@ -234,6 +239,14 @@ export interface ExecutableCallWorkflow {
   workflowId: string;
   input: Record<string, unknown>;
   onError?: 'continue';
+}
+
+/** What a step keeps of its tries, so that they count over a restart. */
+interface StepTries {
+  /** Those that failed before the service last ended in the middle of the step. */
+  before(): Promise<FailedTries | null>;
+  count(tries: number): Promise<void>;
+  failed(tries: number, then: AfterFailedTry): Promise<void>;
 }
 
 /** The per-node failure-policy fields shared by every leaf (action, code, agent, call-workflow). */
@@ -945,7 +958,7 @@ export abstract class BasePlanInterpreter {
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await this.inStep(ctx, stepKey, async () => {
       const filled = input();
-      return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
+      return this.runWithRetry(node.retry, ctx, this.triesOf(stepKey, ctx), () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: node.actionId,
@@ -982,7 +995,7 @@ export abstract class BasePlanInterpreter {
     const input: CodeInput = { steps: scope, trigger: scope.trigger };
     const recorded = await this.inStep(ctx, stepKey, () => {
       stepIs('code');
-      return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
+      return this.runWithRetry(node.retry, ctx, this.triesOf(stepKey, ctx), () =>
         this.codeRunner.run({ code: node.code, input }),
       );
     });
@@ -1038,6 +1051,7 @@ export abstract class BasePlanInterpreter {
         attempts = before + tries;
         return this.recordAttempts(ctx, stepKey, attempts);
       };
+      const tries: StepTries = { before: () => Promise.resolve(null), count, failed: count };
       const request = {
         provider: node.model.provider,
         model: node.model.model,
@@ -1050,7 +1064,7 @@ export abstract class BasePlanInterpreter {
         return this.runWithRetry(
           node.retry,
           ctx,
-          count,
+          tries,
           () => model.call(request, this.agentModelAuth(node, ctx)),
           (err) => model.askAgainIn(err),
         );
@@ -1264,33 +1278,42 @@ export abstract class BasePlanInterpreter {
 
   /**
    * Run `attempt` under the retry policy: up to `maxAttempts` tries with in-process back-off, or the longer
-   * wait `askAgainIn` answers for a failure; null ends the tries. `count` hears how many went out.
-   * A crash re-runs the whole step body from attempt 1 (back-off is not crash-durable).
+   * wait `askAgainIn` answers for a failure; null ends the tries. `kept` hears how many went out, and goes on
+   * from those that failed before a restart: a try cut off is made again, and a step with none left fails as it did.
    */
   private async runWithRetry<T>(
     retry: { maxAttempts: number; backoffMs: number } | undefined,
     ctx: RunContext,
-    count: (tries: number) => Promise<void>,
+    kept: StepTries,
     attempt: () => Promise<T>,
     askAgainIn: (err: unknown) => number | null = () => 0,
   ): Promise<T> {
     const maxAttempts = retry?.maxAttempts ?? 1;
     const backoffMs = retry?.backoffMs ?? 0;
-    for (let tries = 1; ; tries++) {
+    const before = maxAttempts > 1 ? await kept.before() : null;
+    if (before && before.error !== null) throw new Error(before.error);
+    if (before) await this.waitForNextTry(before.waitMs, ctx);
+    for (let tries = Math.min((before?.tries ?? 0) + 1, maxAttempts); ; tries++) {
       try {
         const result = await attempt();
-        if (tries > 1) await count(tries);
+        if (tries > 1) await kept.count(tries);
         return result;
       } catch (err) {
-        const asked = tries < maxAttempts ? askAgainIn(err) : null;
-        // An input too large is as large on the next try.
-        if (asked === null || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
-          if (maxAttempts > 1) await count(tries);
+        // A run that ends says nothing about the step.
+        if (ctx.durable.isFatal(err)) {
+          if (maxAttempts > 1) await kept.count(tries);
           throw err;
         }
+        // An input too large is as large on the next try.
+        const asked = tries < maxAttempts && !isTooLargeToRead(err) ? askAgainIn(err) : null;
+        if (asked === null) {
+          if (maxAttempts > 1) await kept.failed(tries, { error: errorMessage(err) });
+          throw err;
+        }
+        const againInMs = Math.max(backoffMs, Math.min(asked, RETRY_WAIT_MAX_MS));
         // Counted before the wait, so a cancel that ends the retries still leaves how many went out.
-        await count(tries);
-        await this.waitForNextTry(Math.max(backoffMs, Math.min(asked, RETRY_WAIT_MAX_MS)), ctx);
+        await kept.failed(tries, { againInMs });
+        await this.waitForNextTry(againInMs, ctx);
       }
     }
   }
@@ -1321,8 +1344,13 @@ export abstract class BasePlanInterpreter {
     }
   }
 
-  private attemptsOf(stepKey: string, ctx: RunContext): (tries: number) => Promise<void> {
-    return (tries) => this.recordAttempts(ctx, stepKey, tries);
+  private triesOf(stepKey: string, ctx: RunContext): StepTries {
+    return {
+      before: async () => (await ctx.record?.recorder.failedTries(ctx.record.runId, stepKey)) ?? null,
+      count: (tries) => this.recordAttempts(ctx, stepKey, tries),
+      failed: async (tries, then) =>
+        ctx.record?.recorder.stepTryFailed(ctx.record.runId, stepKey, tries, then),
+    };
   }
 
   private async recordAttempts(ctx: RunContext, stepKey: string, attempts: number): Promise<void> {

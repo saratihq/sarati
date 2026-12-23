@@ -27,6 +27,7 @@ async function running(node: DagNode, strikes: number) {
   const recorder = {
     ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepContinued: none },
     ...{ stepAttempts: none, stepWarnings: none, isStopped: () => Promise.resolve(false) },
+    failedTries: () => Promise.resolve(null),
     stepStrikes: (_run: string, step: string) => (step === node.id ? strikes : 0),
   } as unknown as RunRecorder;
   const plan: DagPlan = { id: 'p', nodes: [node] };

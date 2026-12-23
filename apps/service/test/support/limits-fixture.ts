@@ -65,6 +65,11 @@ export class HitFixture {
     this.failing.add(path);
   }
 
+  /** Answer requests on `path` with a 200 again. */
+  mend(path: string): void {
+    this.failing.delete(path);
+  }
+
   /** Answer every request held on `path`, and every later one at once. */
   release(path: string): void {
     this.holding.delete(path);

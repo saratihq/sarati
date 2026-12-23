@@ -22,7 +22,7 @@ import { DagInterpreter } from '../runtime/dag-interpreter';
 import type { DagNode, DagPlan } from '../runtime/dag-plan';
 import { fuzzValue, seeded, type FuzzActionProps, type FuzzPlan } from '../runtime/random-dag-plan.testkit';
 import { MODEL_TURN, type RecordedOp, type RecordedStep } from '../runtime/recovery-exposure';
-import type { RunRecorder } from '../runtime/run-recorder.service';
+import type { AfterFailedTry, FailedTries, RunRecorder } from '../runtime/run-recorder.service';
 import type { SubWorkflowContext, SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import { isTimerWait } from '../runtime/timer-wait';
 import { RowGatedDurableStep } from './dbos-durable-step';
@@ -497,6 +497,7 @@ class FuzzRecorder implements RunRecorder {
   /** The step rows written so far, by step key. */
   readonly rows = new Map<string, RecordedStep>();
   private readonly startedAt = new Map<string, number>();
+  private readonly failed = new Map<string, FailedTries>();
   budgetRefusals = 0;
   /** Step writes issued once the run's terminal write was. */
   writesAfterEnd = 0;
@@ -629,6 +630,15 @@ class FuzzRecorder implements RunRecorder {
 
   stepAttempts(): Promise<void> {
     return this.stepWrite();
+  }
+
+  async stepTryFailed(_runId: string, stepKey: string, tries: number, then: AfterFailedTry): Promise<void> {
+    await this.stepWrite();
+    this.failed.set(stepKey, { tries, waitMs: 0, error: 'error' in then ? then.error : null });
+  }
+
+  failedTries(_runId: string, stepKey: string): Promise<FailedTries | null> {
+    return Promise.resolve(this.failed.get(stepKey) ?? null);
   }
 
   stepStrikes(): number {

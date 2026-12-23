@@ -156,6 +156,16 @@ export interface RunStartMeta {
   orgId?: string | null;
 }
 
+/** What follows a failed try of a step. */
+export type AfterFailedTry = { againInMs: number } | { error: string };
+
+/** The tries of a step that failed so far: how many, how long its next one still waits, and the error if it was the last. */
+export interface FailedTries {
+  tries: number;
+  waitMs: number;
+  error: string | null;
+}
+
 /** The interpreter's run-history seam, free of Nest/TypeORM; `stepWaiting`/`stepResumed` bracket each parked wait. */
 export interface RunRecorder {
   runStarted(
@@ -177,6 +187,10 @@ export interface RunRecorder {
   stepContinued(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
+  /** Record a failed try of a step: how long until its next one, or its error where it has none left. */
+  stepTryFailed(scopedRunId: string, stepKey: string, tries: number, then: AfterFailedTry): Promise<void>;
+  /** The tries of a step that failed before the service last ended in the middle of it, or null: its attempts begin anew. */
+  failedTries(scopedRunId: string, stepKey: string): Promise<FailedTries | null>;
   /** How often the service ended without being told to while the step was running. */
   stepStrikes(scopedRunId: string, stepKey: string): number;
   /** A part of the step ended, an agent's model turn or tool call: its strikes are counted anew. */
@@ -409,11 +423,14 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   ): Promise<void> {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
+    // A row still running was cut off: its failed tries count on, and an error on it is its last try's.
     await this.write('stepStarted', scopedRunId, [
-      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
+      `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
        VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
-       DO UPDATE SET status = 'running', error = NULL, pinned = $6, continued = false, attempts = 1, begun_in = $7`,
+       DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = $7,
+                     error = CASE WHEN s.status = 'running' THEN s.error END,
+                     failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END`,
       [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
     ]);
   }
@@ -464,6 +481,35 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps SET attempts = $3 WHERE run_id = $1 AND step_key = $2`,
       [scopedRunId, stepKey, attempts],
     ]);
+  }
+
+  async stepTryFailed(
+    scopedRunId: string,
+    stepKey: string,
+    tries: number,
+    then: AfterFailedTry,
+  ): Promise<void> {
+    const [againInMs, error] = 'error' in then ? [null, then.error] : [then.againInMs, null];
+    await this.write('stepTryFailed', scopedRunId, [
+      `UPDATE runtime_run_steps
+          SET attempts = $3, failed_tries = $3, next_try_at = now() + $4 * interval '1 millisecond', error = $5
+        WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey, tries, againInMs, error],
+    ]);
+  }
+
+  async failedTries(scopedRunId: string, stepKey: string): Promise<FailedTries | null> {
+    const rows = await this.write<Array<FailedTries & { attempts: number }>>('failedTries', scopedRunId, [
+      `SELECT failed_tries AS tries, error, attempts,
+              GREATEST(0, COALESCE(EXTRACT(epoch FROM next_try_at - now()) * 1000, 0))::int AS "waitMs"
+         FROM runtime_run_steps WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey],
+    ]);
+    const row = rows?.[0];
+    if (row && row.tries > 0) return row;
+    // Run again though it had ended, as when the workflow it is in starts over; a replay doesn't come here.
+    if (row && row.attempts > 1) await this.stepAttempts(scopedRunId, stepKey, 1);
+    return null;
   }
 
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {

@@ -432,8 +432,8 @@ it stops, the service finishes the steps it is working on and begins no others, 
 where it was at the next start, except for what the stop cuts off:
 
 - **A step that needs more than the 8 seconds** runs again at the next start, as before. The log names it.
-- **A step that waits for its next retry** isn't waited for. It runs again at the next start and gets all its
-  tries anew, so it can make more calls than you set.
+- **A step that waits for its next retry** isn't waited for. It goes on at the next start with the tries it has
+  left: a step's tries now count over a restart too.
 - **A workflow that a run was calling** starts over from its first step, if the call takes longer than the stop
   waits.
 
