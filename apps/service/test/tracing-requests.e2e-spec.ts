@@ -1,3 +1,5 @@
+import { connect } from 'node:net';
+
 import { Client } from 'pg';
 
 import { Collector, type SentEntry } from './support/collector';
@@ -195,6 +197,44 @@ describe('what tracing sends of the requests a service answers (e2e, spawned ser
     expect(of('POST /api/orgs')).toEqual([[undefined, true]]);
     expect(of('GET /api/chat/:workflowId/:env/events')).toEqual([[200, undefined]]);
     expect(of('POST /api/auth/local/register')).toEqual([[201, undefined]]);
+  }, 120_000);
+
+  it('one broken off during its upload as that, and one refused before the end of it with the status its caller read', async () => {
+    await boot();
+    /** Sends the beginning of an upload, then hangs up; what the caller read until then. */
+    const beginUpload = async (contentType: string, until: string | undefined): Promise<string> => {
+      const { hostname, port } = new URL(service!.base);
+      const socket = connect(Number(port), hostname);
+      let read = '';
+      socket.setEncoding('latin1').on('data', (text: string) => (read += text));
+      const head = [
+        'POST /api/orgs HTTP/1.1',
+        'host: any',
+        `content-type: ${contentType}`,
+        'content-length: 900',
+      ];
+      socket.write(`${head.join('\r\n')}\r\n\r\n{"name":`);
+      if (until) while (!read.includes(until)) await new Promise((r) => setTimeout(r, 20));
+      else await new Promise((r) => setTimeout(r, 300));
+      socket.destroy();
+      await new Promise((r) => setTimeout(r, 300));
+      return read;
+    };
+    expect(await beginUpload('application/json', undefined)).toBe('');
+    expect(await beginUpload('application/json; charset=any', '\r\n\r\n')).toMatch(/^HTTP\/1\.1 415 /);
+    await service!.terminate();
+
+    // No route: the body is read before one is looked for.
+    const sent = collector.entries().filter(({ name }) => name === 'POST');
+    expect(
+      sent.map(({ attributes }) => [
+        attributes['http.response.status_code'],
+        attributes['sarati.broken_off'],
+      ]),
+    ).toEqual([
+      [undefined, true],
+      [415, undefined],
+    ]);
   }, 120_000);
 
   it('only the share of them asked for', async () => {
