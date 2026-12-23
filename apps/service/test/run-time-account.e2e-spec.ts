@@ -280,7 +280,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
         node_name: STEP,
         app: 'gmail',
         reason: 'empty_slot',
-        message: expect.stringMatching(/^production has no gmail account assigned/),
+        message: expect.stringMatching(/^production has no Gmail account yet, so /),
       }),
     ]);
 
@@ -288,7 +288,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     const before = await reviewRuns();
     const refused = await testBranch({ environment_id: production }).expect(428);
     expect(refused.body.detail).toBe(
-      `production has no gmail account assigned, so "${STEP}" can't run there — assign one under Integrations → Environments, or test on Default (your connections)`,
+      `production has no Gmail account yet, so this version can't run there. Pick one of yours under Integrations → Environments. Or test on Default (your connections).`,
     );
     expect(refused.body.code).toBe('environment_slots_empty');
     expect(await reviewRuns()).toBe(before);
@@ -365,7 +365,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
 
   it('with a second Gmail account on Default it fails naming the step — never a guess', async () => {
     await gmail(me, 'tok-second');
-    const expected = `Step "${STEP}" has no gmail account chosen and you have 2 active gmail accounts — pick one on the step`;
+    const expected = `Step "${STEP}" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step`;
     expect((await readiness()).blocked).toEqual([
       { node_id: 'send_report', node_name: STEP, app: 'gmail', reason: 'several', message: expected },
     ]);
@@ -435,7 +435,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     expect((await readiness()).blocked).toEqual([expect.objectContaining({ reason: 'stale' })]);
     const stale = await testBranch().expect(201);
     expect(stale.body.head.error).toContain(
-      `Step "${STEP}" runs as a gmail account that no longer exists or isn't yours — pick one of your gmail accounts on the step`,
+      `Step "${STEP}" runs as a Gmail account that no longer exists or isn't yours — pick one of your Gmail accounts on the step`,
     );
     expect(stale.body.head.error).not.toContain(second.id);
     expect(sent).toEqual([]);
@@ -447,7 +447,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
       .post(`/api/workflows/${wf}/commit`)
       .send({ workflow_json: withEmailStep(pending.id), branch: 'add-email' })
       .expect(201);
-    const expected = `Step "${STEP}" runs as a gmail account that isn't active — pick another of your gmail accounts on the step`;
+    const expected = `Step "${STEP}" runs as a Gmail account that isn't active — pick another of your Gmail accounts on the step`;
 
     expect((await readiness()).blocked).toEqual([
       { node_id: 'send_report', node_name: STEP, app: 'gmail', reason: 'inactive', message: expected },
@@ -559,7 +559,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
       ],
     };
     const expected =
-      'Step "Send the report" has no gmail account chosen and you have 2 active gmail accounts — pick one on the step';
+      'Step "Send the report" has no Gmail account chosen and you have 2 active Gmail accounts — pick one on the step';
 
     const canvas = await http().post('/api/connections/run-as').send({ workflow_json: withTool }).expect(200);
     expect(canvas.body.steps).toEqual([

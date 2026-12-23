@@ -1,4 +1,5 @@
 import { isTriggerNode } from '../../compiler/compile-ir';
+import type { EnvironmentPlace } from '../../connections/environment-place';
 import { decideBySlot, type RunAsDecision, type SlotAccount } from '../../connections/run-as-account';
 import type { IRNode } from '../../ir/models';
 import { composioTriggerSpec } from '../../providers/composio-trigger.registry';
@@ -96,11 +97,10 @@ export interface TriggerSlotDecision {
 /** THE judgement of each app trigger among `nodes` by its environment's slot for its app (#11, by #18's slot half), each slot read once through `readSlot`. */
 export function decideTriggerSlots(
   nodes: readonly TriggerNode[],
-  environment: string,
+  placeOf: () => Promise<EnvironmentPlace>,
   readSlot: (app: string) => Promise<SlotAccount | null>,
 ): Promise<TriggerSlotDecision[]> {
   const reads = new Map<string, Promise<SlotAccount | null>>();
-  const nameOf = (): Promise<string> => Promise.resolve(environment);
   return Promise.all(
     nodes.flatMap((node) => {
       const slot = triggerSlotOf(node);
@@ -114,7 +114,11 @@ export function decideTriggerSlots(
           name,
           slot,
           account,
-          decision: await decideBySlot({ name, ...slot, connectionId: null }, account, nameOf),
+          decision: await decideBySlot(
+            { name, ...slot, connectionId: null, isTrigger: true },
+            account,
+            placeOf,
+          ),
         })),
       ];
     }),

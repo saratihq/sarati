@@ -205,7 +205,7 @@ describe('{{$account…}} in the action router', () => {
     const { router, runOurs } = build({});
     await expect(
       router.runAction(send({ to: '{{$account.email}}' }, { auth: undefined, stepName: 'Mail me' })),
-    ).rejects.toThrow('Step "Mail me" has no gmail account to run as — connect one');
+    ).rejects.toThrow('Step "Mail me" has no Gmail account to run as — connect one');
     expect(runOurs).not.toHaveBeenCalled();
   });
 

@@ -1381,7 +1381,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       if (!errRow || errRow.status === 'running') await new Promise((r) => setTimeout(r, 50));
     }
     expect(errRow?.status).toBe('error');
-    expect(errRow?.error).toMatch(/^staging has no slack account assigned/);
+    expect(errRow?.error).toMatch(/^staging has no Slack account yet, so /);
   }, 30_000);
 
   it('delete org: owner-only; personal + non-empty refused; an empty org is removed', async () => {

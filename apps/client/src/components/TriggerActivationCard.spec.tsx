@@ -6,13 +6,13 @@ import TriggerActivationCard from "@/components/TriggerActivationCard";
 const nodes = [{ id: "watch", node_type: "slack.new_channel", metadata: { trigger: true } }];
 
 const REFUSAL =
-  "production has no slack account assigned, so \"When a channel is created\" can't run there — an owner assigns one under Integrations → Environments";
+  "production has no Slack account yet, so this trigger starts no runs. An owner or admin of the workspace picks one of their own under Integrations → Environments.";
 
 const HELD_POLL =
-  "production's slack account isn't active, so \"When a channel is created\" is held: it isn't polled, and picks up from where it stopped once the account is active again — the account's owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments";
+  "The Slack account for production no longer works, so this trigger starts no runs. An owner or admin of the workspace connects Slack again and picks that account under Integrations → Environments.";
 
 const HELD_WEBHOOK =
-  "production's stripe account isn't active, so \"When a customer signs up\" is held: what stripe sends still starts runs, and nothing is changed at stripe until the account is active again — the account's owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments";
+  "The Stripe account for production no longer works. New events still start runs, but Sarati can't change this trigger until that is fixed. An owner or admin of the workspace connects Stripe again and picks that account under Integrations → Environments.";
 
 const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHealth => ({
   environment: "production",

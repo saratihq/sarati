@@ -228,61 +228,78 @@ function triggerDoc(
   };
 }
 
+// An app and its account as a message writes them.
+const appNamed = (appSlug: string): string =>
+  ({ clickup: 'ClickUp', github: 'GitHub' })[appSlug] ?? appSlug.charAt(0).toUpperCase() + appSlug.slice(1);
+const anAccount = (appSlug: string): string =>
+  `${/^[aeiou]/.test(appSlug) ? 'an' : 'a'} ${appNamed(appSlug)} account`;
+const PUT_RIGHT = (act: string): string =>
+  `An owner or admin of the workspace ${act} under Integrations → Environments.`;
+const AGAIN = (appSlug: string): string =>
+  PUT_RIGHT(`connects ${appNamed(appSlug)} again and picks that account`);
+
 const REFUSED: Record<
   Fault,
-  { code: string; reason: string; promote: (env: string, app: string, name: string) => string }
+  { code: string; reason: string; promote: (env: string, app: string) => string }
 > = {
   empty: {
     code: 'environment_slots_empty',
     reason: 'empty_slot',
-    promote: (env, app, name) =>
-      `${env} has no ${app} account assigned, so "${name}" can't run there — assign one under Integrations → Environments before promoting here`,
+    promote: (env, app) =>
+      `${env} has no ${appNamed(app)} account yet, so this version can't run there. ${PUT_RIGHT('picks one of their own')}`,
   },
   inactive: {
     code: 'environment_slots_inactive',
     reason: 'inactive_slot',
-    promote: (env, app, name) =>
-      `${env}'s ${app} account isn't active, so "${name}" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments before promoting here`,
+    promote: (env, app) =>
+      `The ${appNamed(app)} account for ${env} no longer works, so this version can't run there. ${AGAIN(app)}`,
   },
   wrong_app: {
     code: 'environment_slots_unfit',
     reason: 'wrong_app_slot',
-    promote: (env, app, name) =>
-      `${env}'s ${app} account is for another app, so "${name}" can't run there — reassign it under Integrations → Environments before promoting here`,
+    promote: (env, app) =>
+      `The ${appNamed(app)} account for ${env} is for another app, so this version can't run there. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
   },
 };
 
-const LAST_ERROR: Record<Fault, (env: string, app: string, name: string, held: string) => string> = {
-  empty: (env, app, name) =>
-    `${env} has no ${app} account assigned, so "${name}" can't run there — an owner assigns one under Integrations → Environments`,
-  inactive: (env, app, name) =>
-    `${env}'s ${app} account isn't active, so "${name}" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments`,
-  wrong_app: (env, app, name, held) =>
-    `${env}'s ${app} account is for ${held}, so "${name}" can't run there — an owner assigns ${/^[aeiou]/.test(app) ? 'an' : 'a'} ${app} account under Integrations → Environments`,
+const LAST_ERROR: Record<Fault, (env: string, app: string, held?: string) => string> = {
+  empty: (env, app) =>
+    `${env} has no ${appNamed(app)} account yet, so this trigger starts no runs. ${PUT_RIGHT('picks one of their own')}`,
+  inactive: (env, app) =>
+    `The ${appNamed(app)} account for ${env} no longer works, so this trigger starts no runs. ${AGAIN(app)}`,
+  wrong_app: (env, app, held = '') =>
+    `The ${appNamed(app)} account for ${env} is for ${appNamed(held)}, so this trigger starts no runs. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
 };
 
-// The words a step that runs only on a one-click account is refused in, by the same rule.
-const NEEDS_MANAGED = (env: string, app: string, name: string): string =>
-  `${env}'s ${app} account uses its own credentials, and "${name}" runs only on a one-click (managed) one, so it can't run there — an owner assigns a one-click ${app} account under Integrations → Environments`;
+// The words a trigger that runs only on a one-click account is refused in, by the same rule.
+const NEEDS_MANAGED = (env: string, app: string): string =>
+  `The ${appNamed(app)} account for ${env} uses its own credentials, and this trigger runs only on a one-click (managed) one, so it starts no runs. ${PUT_RIGHT(`picks a one-click ${appNamed(app)} account of their own`)}`;
 
 // The words a trigger signing in on the SDK's direct rail is refused in when its slot holds a one-click account.
-const NEEDS_OWN = (env: string, app: string, name: string): string =>
-  `${env}'s ${app} account is one-click (managed), and "${name}" runs only on one that uses its own credentials, so it can't run there — an owner assigns ${/^[aeiou]/.test(app) ? 'an' : 'a'} ${app} account that uses its own credentials under Integrations → Environments`;
+const OWN_CREDENTIALS = (app: string): string =>
+  PUT_RIGHT(`picks ${anAccount(app)} of their own that uses its own credentials`);
+const NEEDS_OWN = (env: string, app: string): string =>
+  `The ${appNamed(app)} account for ${env} is one-click (managed), and this trigger runs only on one that uses its own credentials, so it starts no runs. ${OWN_CREDENTIALS(app)}`;
 
-// The words a live trigger held while its account isn't active says: a poll waits, what a webhook's or subscription's app sends still runs, and with a change to it waiting neither runs.
-const FIRES = (appSlug: string): string =>
-  `what ${appSlug} sends still starts runs, and nothing is changed at ${appSlug} until the account is active again`;
+// The words a live trigger held while its account isn't active says: a poll waits, what a webhook's app sends still runs, Composio may have paused a subscription, and with a change to it waiting neither runs.
+const FIRES = ". New events still start runs, but Sarati can't change this trigger until that is fixed";
 const MOVES = (appSlug: string): string =>
-  `its move to the service's new public URL waits until the account is active again, and meanwhile what ${appSlug} sends to the old one still starts runs while that URL still reaches the service`;
-const HELD_AS = (env: string, appSlug: string, name: string, meanwhile = FIRES(appSlug)): string =>
-  `${env}'s ${appSlug} account isn't active, so "${name}" is held: ${meanwhile} — the account's owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments`;
-const HELD = (env: string, rail: Rail, changeWaits = false): string => {
-  const { app: appSlug, name } = TRIGGERS[rail];
-  const resumes = "it isn't polled, and picks up from where it stopped once the account is active again";
-  const waits = `a change to it waits, so it starts no run until the account is active again, and then starts afresh, without what happened at ${appSlug} meanwhile`;
-  if (changeWaits) return HELD_AS(env, appSlug, name, waits);
-  return rail === 'polling' ? HELD_AS(env, appSlug, name, resumes) : HELD_AS(env, appSlug, name);
+  `, so this trigger's move to Sarati's new address waits. What ${appNamed(appSlug)} sends to the old one still starts runs while that address works`;
+const HELD_AS = (env: string, appSlug: string, meanwhile = FIRES): string =>
+  `The ${appNamed(appSlug)} account for ${env} no longer works${meanwhile}. ${AGAIN(appSlug)}`;
+const MEANWHILE: Record<Rail, string> = {
+  webhook: FIRES,
+  composio: ', so new events may not start runs',
+  polling: ', so this trigger starts no runs',
 };
+const HELD = (env: string, rail: Rail, changeWaits = false): string =>
+  HELD_AS(
+    env,
+    TRIGGERS[rail].app,
+    changeWaits
+      ? ', so a change to this trigger waits, and the trigger starts no runs meanwhile'
+      : MEANWHILE[rail],
+  );
 
 interface ActivationRow {
   id: string;
@@ -953,7 +970,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: expected.promote('staging', appSlug, name),
+        detail: expected.promote('staging', appSlug),
         code: expected.code,
         environment: 'staging',
         apps: [appSlug],
@@ -965,7 +982,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           http().post(`/api/workflows/${wf}/${door}`).set('X-Org-Id', org).send({ version_number: 1 }),
         ).expect(428);
         expect(refused.body).toMatchObject({
-          detail: expected.promote('production', appSlug, name),
+          detail: expected.promote('production', appSlug),
           code: expected.code,
           triggers: [refusedNode],
         });
@@ -998,7 +1015,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     const { wf } = await deploy(org, { ...triggerDoc(nodeType, name, props), name: 'Long step name' });
 
     const stored = await activation(wf, production);
-    expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug, name, '').slice(0, 1_000));
+    expect(stored.last_error).toBe(LAST_ERROR.empty('production', appSlug).slice(0, 1_000));
     const updated = async (): Promise<unknown> =>
       (await db.query(`SELECT updated_at FROM runtime_trigger_activations WHERE id = $1`, [stored.id]))
         .rows[0];
@@ -1013,7 +1030,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       const { app: appSlug, name, nodeType, props } = TRIGGERS[rail];
       const { org, production } = await workspace(`reconcile ${rail} ${fault}`);
       await breakSlot(rail, fault, [production]);
-      const refusal = LAST_ERROR[fault]('production', appSlug, name, otherApp(rail));
+      const refusal = LAST_ERROR[fault]('production', appSlug, otherApp(rail));
       const before = standUps();
       const { wf, created } = await deploy(org, triggerDoc(nodeType, name, props));
       expect(created).toMatchObject({ is_live: true, activated: false, activation_error: refusal });
@@ -1220,7 +1237,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       }
       expect(tokens.grants()).toBe(1);
       expect(written).toContain(
-        `This ${appSlug} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+        `This ${appNamed(appSlug)} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
       );
       await eventually(async () =>
         expect(await activation(wf, production)).toMatchObject({
@@ -1264,7 +1281,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await eventually(async () =>
       expect(await activation(wf, production)).toMatchObject({
         held: true,
-        last_error: HELD_AS('production', 'clickup', name),
+        last_error: HELD_AS('production', 'clickup'),
       }),
     );
     expect(await shownOn(org, wf, production)).toMatchObject({ held_back_by_slot: true, listening: true });
@@ -1277,7 +1294,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   it.each(RAILS)(
     'a live %s trigger whose slot moves to another account that is not active is torn down and held back, as an emptied slot tears one down',
     async (rail) => {
-      const { app: appSlug, name } = TRIGGERS[rail];
+      const { app: appSlug } = TRIGGERS[rail];
       const { org, production, account, wf, live } = await liveTrigger(rail, 'moved');
       const [calledUp, calledDown] = [standUps(), teardowns()];
 
@@ -1291,7 +1308,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         connection_id: null,
         held: false,
         composio_trigger_instance_id: null,
-        last_error: LAST_ERROR.inactive('production', appSlug, name, ''),
+        last_error: LAST_ERROR.inactive('production', appSlug),
         materialized: { connection: null },
       });
       expect(await storeOf(live.id)).toEqual({});
@@ -1358,7 +1375,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   );
 
   it('a held webhook whose intake URL a new public base URL moves still starts a run for each delivery that reaches the service at its old URL, saying its move waits and reading as held, and moves once the account is active again', async () => {
-    const { app: appSlug, name } = TRIGGERS.webhook;
+    const { app: appSlug } = TRIGGERS.webhook;
     const { org, production, account, wf, live } = await liveTrigger('webhook', 'base moves');
     const store = await storeOf(live.id);
     const hook = (store['webhook.registration'] as { registration: { subscriptionId: string } }).registration
@@ -1378,7 +1395,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     env.publicBaseUrl = 'https://new-tunnel.example.com';
     try {
       await reconcile(wf);
-      const moving = HELD_AS('production', appSlug, name, MOVES(appSlug));
+      const moving = HELD_AS('production', appSlug, MOVES(appSlug));
       expect(await activation(wf, production)).toEqual({ ...live, held: true, last_error: moving });
       expect(await webhookUrlOf(live.id)).toBe(registeredAt);
       expect(await storeOf(live.id)).toEqual(store);
@@ -1512,7 +1529,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await reconcile(wf);
 
       // Nothing was live to hold, so it waits as a new stand-up does, saying it can't run there.
-      const refusal = LAST_ERROR.inactive('production', appSlug, name, '');
+      const refusal = LAST_ERROR.inactive('production', appSlug);
       expect(await activation(wf, production)).toMatchObject({
         id: failed.id,
         connection_id: null,
@@ -1722,11 +1739,11 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   it.each(['held', 'held back', 'released'] as const)(
     'a Composio delivery that read its row before its trigger was %s leaves the reason that change wrote, or records its own failed fire',
     async (change) => {
-      const { app: appSlug, name } = TRIGGERS.composio;
+      const { app: appSlug } = TRIGGERS.composio;
       const { production, account, wf, live } = await liveTrigger('composio', `read before ${change}`);
       const written = {
         held: HELD('production', 'composio'),
-        'held back': LAST_ERROR.empty('production', appSlug, name, ''),
+        'held back': LAST_ERROR.empty('production', appSlug),
         released: null,
       }[change];
       if (change === 'released') {
@@ -2118,20 +2135,20 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await asA(http().delete(`/api/environments/${staging}/slots/${appSlug}`).set('X-Org-Id', org)).expect(
         200,
       );
-      await heldSaying(LAST_ERROR.empty(renamed, appSlug, name, ''), null);
+      await heldSaying(LAST_ERROR.empty(renamed, appSlug), null);
 
       const expired = await fitting(rail);
       await setStatus(expired, 'expired');
       await assignSlot(org, staging, appSlug, expired);
-      await heldSaying(LAST_ERROR.inactive(renamed, appSlug, name, ''), null);
+      await heldSaying(LAST_ERROR.inactive(renamed, appSlug), null);
 
       await putSlot(staging, appSlug, await tokenConnection(otherApp(rail)));
-      await heldSaying(LAST_ERROR.wrong_app(renamed, appSlug, name, otherApp(rail)), null);
+      await heldSaying(LAST_ERROR.wrong_app(renamed, appSlug, otherApp(rail)), null);
 
       await asA(
         http().patch(`/api/environments/${staging}`).set('X-Org-Id', org).send({ name: 'qa' }),
       ).expect(200);
-      await heldSaying(LAST_ERROR.wrong_app('qa', appSlug, name, otherApp(rail)), null);
+      await heldSaying(LAST_ERROR.wrong_app('qa', appSlug, otherApp(rail)), null);
 
       expect(standUps()).toBe(calledUp);
     },
@@ -2140,14 +2157,12 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
   it.each(RAILS)(
     'a live %s trigger whose slot is given an account of the wrong kind is torn down with the account it was stood up with, and stands up again once the slot serves it',
     async (rail) => {
-      const { app: appSlug, name } = TRIGGERS[rail];
+      const { app: appSlug } = TRIGGERS[rail];
       const { org, production, account, wf, live } = await liveTrigger(rail, 'wrong kind');
       const store = await storeOf(live.id);
       const [calledUp, calledDown] = [standUps(), teardowns()];
       const refusal =
-        rail === 'composio'
-          ? NEEDS_MANAGED('production', appSlug, name)
-          : NEEDS_OWN('production', appSlug, name);
+        rail === 'composio' ? NEEDS_MANAGED('production', appSlug) : NEEDS_OWN('production', appSlug);
 
       const wrongKind =
         rail === 'composio' ? await tokenConnection(appSlug) : await oneClickConnection(appSlug);
@@ -2236,8 +2251,6 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     expect(await activation(pushes, staging)).toMatchObject({ connection_id: code, last_error: null });
     const rename = (to: string): request.Test =>
       asA(http().patch(`/api/environments/${staging}`).set('X-Org-Id', org).send({ name: to }));
-    const fix =
-      'tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments';
     // Named as a promote's 428 names a trigger under `triggers`.
     const entry = (wf: string, workflowName: string): Record<string, unknown> => ({
       workflow_id: wf,
@@ -2255,7 +2268,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await setStatus(code, 'expired');
     const three = await rename('qa').expect(409);
     expect(three.body).toMatchObject({
-      detail: `Renaming 'staging' would leave 3 webhooks registered at their old URLs, which serve nothing, because the accounts they were registered with aren't active: "${name}" in "Billing" (stripe account Billing), "On push" in "Pushes" (github account Code), "${name}" in "Refunds" (stripe account Billing) — before renaming, each account's owner ${fix}`,
+      detail: `Renaming 'staging' would leave 3 webhooks registered at their old URLs, which serve nothing, because the accounts they were registered with no longer work: "${name}" in "Billing" (Stripe account Billing), "On push" in "Pushes" (GitHub account Code), "${name}" in "Refunds" (Stripe account Billing). ${PUT_RIGHT('connects them again and picks those accounts')} Then it can be renamed.`,
       held_webhooks: [
         entry(billing.wf, 'Billing'),
         {
@@ -2276,7 +2289,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     await asA(http().delete(`/api/workflows/${pushes}`).set('X-Org-Id', org)).expect(200);
     const both = await rename('qa').expect(409);
     expect(both.body).toMatchObject({
-      detail: `Renaming 'staging' would leave 2 webhooks registered at their old URLs, which serve nothing, because the stripe account they were registered with (Billing) isn't active: "${name}" in "Billing", "${name}" in "Refunds" — before renaming, its owner ${fix}`,
+      detail: `Renaming 'staging' would leave 2 webhooks registered at their old URLs, which serve nothing, because the Stripe account they were registered with (Billing) no longer works: "${name}" in "Billing", "${name}" in "Refunds". ${AGAIN('stripe')} Then it can be renamed.`,
       held_webhooks: [entry(billing.wf, 'Billing'), entry(refunds.wf, 'Refunds')],
     });
 
@@ -2289,7 +2302,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     ]);
     const one = await rename('qa').expect(409);
     expect(one.body).toMatchObject({
-      detail: `Renaming 'staging' would leave "${name}" in "Billing" registered at its old URL, which serves nothing, because the stripe account it was registered with (Billing) isn't active — before renaming, its owner ${fix}`,
+      detail: `Renaming 'staging' would leave "${name}" in "Billing" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Billing) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
       held_webhooks: [entry(billing.wf, 'Billing')],
     });
     expect((await db.query(`SELECT name FROM environments WHERE id = $1`, [staging])).rows).toEqual([
@@ -2374,7 +2387,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ name: 'qa', ...(confirmed ? { confirm_url_changes: confirmed } : {}) }),
       );
     const refusal = {
-      detail: `Renaming 'staging' would leave "${name}" in "Charges" registered at its old URL, which serves nothing, because the stripe account it was registered with (Payments) isn't active — before renaming, its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments`,
+      detail: `Renaming 'staging' would leave "${name}" in "Charges" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Payments) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
       held_webhooks: [
         {
           workflow_id: charges,
@@ -2444,7 +2457,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       } else if (fault === 'wrong_app') {
         await putSlot(production, appSlug, await tokenConnection(other));
       }
-      const refusal = LAST_ERROR[fault]('production', appSlug, name, other);
+      const refusal = LAST_ERROR[fault]('production', appSlug, other);
       const { wf } = await deploy(org, triggerDoc(nodeType, name, {}));
       const held = await activation(wf, production);
       expect(held).toMatchObject({ connection_id: null, last_error: refusal, last_polled_at: null });
@@ -2485,7 +2498,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       const steps = appSlug === 'slack' ? [remind] : [];
       const before = standUps();
       const { wf, v1, created } = await deploy(org, triggerDoc(nodeType, name, {}, steps));
-      const refusal = NEEDS_MANAGED('production', appSlug, name);
+      const refusal = NEEDS_MANAGED('production', appSlug);
       expect(created).toMatchObject({ activated: false, activation_error: refusal });
       expect(await activation(wf, production)).toMatchObject({ connection_id: null, last_error: refusal });
 
@@ -2507,9 +2520,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: `staging's ${appSlug} account uses its own credentials, and ${names} only on a one-click (managed) one, so ${
-          steps.length > 0 ? 'they' : 'it'
-        } can't run there — reassign it under Integrations → Environments before promoting here`,
+        detail: `The ${appNamed(appSlug)} account for staging uses its own credentials, and ${names} only on a one-click (managed) one, so this version can't run there. ${PUT_RIGHT(`picks a one-click ${appNamed(appSlug)} account of their own`)}`,
         code: 'environment_slots_unfit',
         environment: 'staging',
         triggers: [refusedTrigger],
@@ -2543,7 +2554,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await putSlot(staging, appSlug, oneClick);
       const before = standUps();
       const { wf, v1, created } = await deploy(org, triggerDoc(nodeType, name, props));
-      const refusal = NEEDS_OWN('production', appSlug, name);
+      const refusal = NEEDS_OWN('production', appSlug);
       expect(created).toMatchObject({ activated: false, activation_error: refusal });
       expect(await activation(wf, production)).toMatchObject({ connection_id: null, last_error: refusal });
       expect(await shownOn(org, wf, production)).toMatchObject({
@@ -2565,7 +2576,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: `staging's ${appSlug} account is one-click (managed), and "${name}" runs only on one that uses its own credentials, so it can't run there — reassign it under Integrations → Environments before promoting here`,
+        detail: `The ${appNamed(appSlug)} account for staging is one-click (managed), and "${name}" runs only on one that uses its own credentials, so this version can't run there. ${OWN_CREDENTIALS(appSlug)}`,
         code: 'environment_slots_unfit',
         environment: 'staging',
         triggers: [refusedTrigger],
@@ -2674,7 +2685,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
         expect(await activation(wf, production)).toMatchObject({
           connection_id: null,
-          last_error: LAST_ERROR.inactive('production', appSlug, name, ''),
+          last_error: LAST_ERROR.inactive('production', appSlug),
         });
 
         await testedWorking(account!);
@@ -2692,7 +2703,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     it.each(RAILS)(
       'deleting the account a live %s trigger listens as tears it down and says its slot is empty',
       async (rail) => {
-        const { app: appSlug, name } = TRIGGERS[rail];
+        const { app: appSlug } = TRIGGERS[rail];
         const { production, account, wf } = await liveTrigger(rail, 'deleted');
 
         await asA(http().delete(`/api/connections/${account}?force=true`)).expect(200);
@@ -2701,7 +2712,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
             connection_id: null,
             held: false,
             composio_trigger_instance_id: null,
-            last_error: LAST_ERROR.empty('production', appSlug, name, ''),
+            last_error: LAST_ERROR.empty('production', appSlug),
           }),
         );
       },
@@ -2733,7 +2744,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           connection_id: null,
           held: false,
           composio_trigger_instance_id: null,
-          last_error: LAST_ERROR.empty(env, TRIGGERS.composio.app, TRIGGERS.composio.name, ''),
+          last_error: LAST_ERROR.empty(env, TRIGGERS.composio.app),
         }),
       );
 
@@ -2901,7 +2912,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     });
 
     it('a delete that cannot read what listens as the account once it commits still answers that it deleted it, and logs that it reconciled nothing', async () => {
-      const { app: appSlug, name } = TRIGGERS.polling;
+      const { app: appSlug } = TRIGGERS.polling;
       const { production, account, wf } = await liveTrigger('polling', 'listeners unread');
       const query = EntityManager.prototype.query;
       const unread = jest.spyOn(EntityManager.prototype, 'query').mockImplementation(function (
@@ -2929,7 +2940,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       await reconcile(wf);
       expect(await activation(wf, production)).toMatchObject({
         connection_id: null,
-        last_error: LAST_ERROR.empty('production', appSlug, name, ''),
+        last_error: LAST_ERROR.empty('production', appSlug),
       });
     });
 
@@ -3216,7 +3227,7 @@ describe('a service that starts judges each trigger listening as a slot by its a
       const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
       expect(await activation(wf, production)).toMatchObject({
         connection_id: null,
-        last_error: LAST_ERROR.inactive('production', appSlug, name, ''),
+        last_error: LAST_ERROR.inactive('production', appSlug),
       });
 
       await restart(() => setStatus(account!, 'active'));

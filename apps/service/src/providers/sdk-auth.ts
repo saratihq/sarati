@@ -55,7 +55,7 @@ async function lostAccount(ctx: SdkAuthContext, lost: LostAccount): Promise<Doma
     ctx.decided && ctx.connections
       ? await lostAccountMessage(lost, ctx.decided.step, ctx.decided.where, ctx.connections)
       : typeof lost === 'object'
-        ? `This account ${lost.lacks} — ${lost.fix}, or pick another one`
+        ? `This account ${lost.lacks} — reconnect it with ${lost.needs}, or pick another one`
         : LOST[lost];
   return new DomainError(message, lost === 'removed' ? 404 : 422);
 }

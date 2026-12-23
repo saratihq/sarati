@@ -164,7 +164,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wfId}/promote`).send({ environment: 'staging', version_id: versionId }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging has no claude or slack account assigned, so "agent" and "post" can\'t run there — assign them under Integrations → Environments before promoting here',
+      "staging has no Claude or Slack account yet, so this version can't run there. Pick one of yours for each under Integrations → Environments.",
     );
     expect(refused.body.apps).toEqual(['claude', 'slack']);
   });
@@ -187,7 +187,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wfId}/promote`).send({ environment: 'staging', version_id: versionId }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging has no claude account assigned, so "agent" can\'t run there — assign one under Integrations → Environments before promoting here',
+      "staging has no Claude account yet, so this version can't run there. Pick one of yours under Integrations → Environments.",
     );
   });
 
@@ -224,7 +224,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging has no gmail account assigned, so "Email me the report" can\'t run there — assign one under Integrations → Environments before promoting here',
+      "staging has no Gmail account yet, so this version can't run there. Pick one of yours under Integrations → Environments.",
     );
     expect(refused.body.code).toBe('environment_slots_empty');
 
@@ -240,7 +240,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(inactive.body.detail).toBe(
-      "staging's gmail account isn't active, so \"Email me the report\" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments before promoting here",
+      "The Gmail account for staging no longer works, so this version can't run there. Connect Gmail again and pick that account under Integrations → Environments.",
     );
     expect(inactive.body.code).toBe('environment_slots_inactive');
 
@@ -262,7 +262,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging\'s gmail account is for another app, so "Email me the report" can\'t run there — reassign it under Integrations → Environments before promoting here',
+      "The Gmail account for staging is for another app, so this version can't run there. Pick a Gmail account of yours under Integrations → Environments.",
     );
     expect(refused.body.code).toBe('environment_slots_unfit');
     expect(refused.body.steps).toEqual([
@@ -301,7 +301,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging\'s slack account uses its own credentials, and "Remind me" runs only on a one-click (managed) one, so it can\'t run there — reassign it under Integrations → Environments before promoting here',
+      'The Slack account for staging uses its own credentials, and "Remind me" runs only on a one-click (managed) one, so this version can\'t run there. Pick a one-click Slack account of yours under Integrations → Environments.',
     );
     expect(refused.body.code).toBe('environment_slots_unfit');
 
@@ -368,7 +368,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       http().post(`/api/workflows/${wf}/promote`).send({ environment: 'staging', version_id: v1 }),
     ).expect(428);
     expect(refused.body.detail).toBe(
-      'staging has no gmail account assigned, so "New email" can\'t run there — assign one under Integrations → Environments before promoting here',
+      "staging has no Gmail account yet, so this version can't run there. Pick one of yours under Integrations → Environments.",
     );
     expect(refused.body).toMatchObject({
       code: 'environment_slots_empty',

@@ -21,15 +21,15 @@ export function credentialGap(scheme: AuthScheme): CredentialGap {
   return scheme.type === 'basic'
     ? {
         lacks: 'has no username and password',
-        fix: 'reconnect it with an email or username plus an API token or password',
+        needs: 'an email or username plus an API token or password',
       }
-    : { lacks: 'has no API key or token', fix: 'reconnect it with one' };
+    : { lacks: 'has no API key or token', needs: 'one' };
 }
 
 /** {@link credentialGap} as one clause. */
 export function unusableCredential(scheme: AuthScheme): string {
   const gap = credentialGap(scheme);
-  return `${gap.lacks} — ${gap.fix}`;
+  return `${gap.lacks} — reconnect it with ${gap.needs}`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

@@ -870,7 +870,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     expect(stripeEndpoints.has(endpoint)).toBe(false);
     expect(await registration(id)).toBeNull();
     expect((await activation(wfId)).last_error).toBe(
-      'production has no stripe account assigned, so "When it happens" can\'t run there — an owner assigns one under Integrations → Environments',
+      'production has no Stripe account yet, so this trigger starts no runs. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
     );
   });
 
@@ -1574,7 +1574,7 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
       expect.stringMatching(/can never be deleted.*delete it there/),
     ]);
     expect((await activation(wfId)).last_error).toBe(
-      'production has no stripe account assigned, so "When it happens" can\'t run there — an owner assigns one under Integrations → Environments',
+      'production has no Stripe account yet, so this trigger starts no runs. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
     );
   });
 

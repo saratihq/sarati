@@ -202,7 +202,7 @@ describe('AgentModelCallProvider', () => {
     [
       'under an environment, by its current name',
       { environmentId: 'env-1', environment: 'staging-before-rename' },
-      "staging's Claude account isn't active, so \"Think it over\" can't run there — its owner tests it under Integrations once it works again, or an owner reassigns the slot under Integrations → Environments",
+      'The Claude account for staging no longer works, so "Think it over" can\'t run there. An owner or admin of the workspace connects Claude again and picks that account under Integrations → Environments.',
     ],
   ])(
     'an account lost after the decision is worded as the decision would (%s)',
@@ -222,7 +222,7 @@ describe('AgentModelCallProvider', () => {
           status: 'active',
           managed: true,
         }),
-        environmentNameOf: jest.fn().mockResolvedValue('staging'),
+        environmentPlaceOf: jest.fn().mockResolvedValue({ name: 'staging', personal: false }),
       } as unknown as ConnectionsService;
       const provider = new AgentModelCallProvider(store, undefined, ...managed());
 

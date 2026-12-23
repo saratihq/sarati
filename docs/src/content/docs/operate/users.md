@@ -862,7 +862,7 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 - is the last owner of a workspace that has other members — they make another member an owner
   first;
 - owns connections a workspace's environments use — they remove them, or an owner or admin
-  reconnects or reassigns those slots;
+  reconnects or picks other accounts there;
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,

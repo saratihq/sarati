@@ -351,7 +351,7 @@ With them set:
   everyone. Every request the account sends to an app counts once, charged before it is sent to the
   person whose connected account it runs as — a step, a test, an AI Agent's tool call, an account
   check on connect, a dropdown in the step inspector, each page of a listing and each retry. A step
-  that runs as an [environment's slot](/run/environments/) is charged to the slot account's owner.
+  that runs as an [environment's account](/run/environments/) is charged to that account's owner.
   An [API key](/agents/api-keys/#scopes) spends it outside a run only if it has `connection:write`.
   Settings shows each person their count and when it resets: midnight UTC on the first of the month.
   Past the limit a step fails naming the limit and the reset date

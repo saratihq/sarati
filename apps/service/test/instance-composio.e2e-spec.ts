@@ -867,7 +867,7 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
     expect(run.body).toMatchObject({
       reason: 'stale',
       detail:
-        'Step "Step" runs as a trello account that no longer exists or isn\'t yours — pick one of your trello accounts on the step',
+        'Step "Step" runs as a Trello account that no longer exists or isn\'t yours — pick one of your Trello accounts on the step',
     });
     await as(b, http().get(`/api/connections/${theirs}/status`)).expect(404);
     await as(b, http().post(`/api/connections/${theirs}/test`)).expect(404);

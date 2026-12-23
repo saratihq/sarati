@@ -11,7 +11,9 @@ import { runBounded } from '../../common/bounded';
 import { withDeadline } from '../../common/deadline';
 import { errorMessage } from '../../common/error-message';
 import { ConnectionsService } from '../../connections/connections.service';
-import { heldTriggerMessage, type WhileHeld } from '../../connections/run-as-account';
+import { appName } from '../../connections/app-name';
+import { heldTriggerText, type WhileHeld } from '../../connections/environment-account-texts';
+import type { EnvironmentPlace } from '../../connections/environment-place';
 import type { EnvConfig } from '../../config/env.config';
 import { newId, now } from '../../database/ids';
 import { rawMutate, rawQuery } from '../../database/raw-query';
@@ -84,6 +86,8 @@ const SELFHEAL_CONCURRENCY = 5;
 interface PointerRow {
   environment_id: string;
   environment: string;
+  /** Whether the environment is a personal workspace's. */
+  personal: boolean;
   version_id: string;
 }
 
@@ -168,9 +172,10 @@ export class TriggerReconcilerService {
     // The env's name comes from its row, as the intake resolves it, never from the pointer's copy of it.
     const pointers = await rawQuery<PointerRow>(
       em,
-      `SELECT p.environment_id, e.name AS environment, p.version_id
+      `SELECT p.environment_id, e.name AS environment, p.version_id, o.is_personal AS personal
          FROM workflow_env_pointers p
          JOIN environments e ON e.id = p.environment_id
+         JOIN organizations o ON o.id = e.org_id
         WHERE p.workflow_id = $1`,
       [workflowId],
     );
@@ -188,7 +193,10 @@ export class TriggerReconcilerService {
     const actual = actualRows.map((r) => actualOf(r));
 
     // The pure derive is synchronous, so slots must be resolved up front.
-    const slots = await this.resolveSlots(pointerInputs, envNameById);
+    const placeById = new Map(
+      pointers.map((p) => [p.environment_id, { name: p.environment, personal: p.personal }]),
+    );
+    const slots = await this.resolveSlots(pointerInputs, placeById);
     const desired = deriveDesiredActivations({
       workflowId,
       pointers: pointerInputs,
@@ -952,16 +960,19 @@ export class TriggerReconcilerService {
   /** Each trigger node's slot under each env pointer, judged by the run-as slot rule (#18). */
   private async resolveSlots(
     pointers: EnvPointerInput[],
-    envNameById: Map<string, string>,
+    placeById: ReadonlyMap<string, EnvironmentPlace>,
   ): Promise<SlotReads> {
     const decisions: SlotReads = new Map();
     for (const pointer of pointers) {
-      const environment = envNameById.get(pointer.environmentId) ?? 'This environment';
-      const decided = await decideTriggerSlots(pointer.ir.nodes, environment, (app) =>
-        this.connections.resolveSlotConnection(pointer.environmentId, app),
+      const place = placeById.get(pointer.environmentId);
+      if (!place) throw new Error(`No environment ${pointer.environmentId} read for its pointer`);
+      const decided = await decideTriggerSlots(
+        pointer.ir.nodes,
+        () => Promise.resolve(place),
+        (app) => this.connections.resolveSlotConnection(pointer.environmentId, app),
       );
       for (const read of decided) {
-        decisions.set(triggerKey(pointer.environmentId, read.nodeId), { ...read, environment });
+        decisions.set(triggerKey(pointer.environmentId, read.nodeId), { ...read, place });
       }
     }
     return decisions;
@@ -1030,7 +1041,7 @@ function webhookLabel(webhook: RegisteredWebhook): string {
 
 // A trigger's slot as one reconcile reads it, under the environment's current name.
 interface SlotRead extends TriggerSlotDecision {
-  environment: string;
+  place: EnvironmentPlace;
 }
 
 type SlotReads = Map<string, SlotRead>;
@@ -1082,15 +1093,16 @@ function slotReason(
     throw new Error(`No slot decision for trigger node ${desired.key.triggerNodeId}`);
   }
   if (held === null) return storedReason(read.decision.message);
-  return storedReason(
-    heldTriggerMessage(read.environment, { name: read.name, app: read.slot.app }, whileHeld(held, desired)),
-  );
+  return storedReason(heldTriggerText(read.place, appName(read.slot.app), whileHeld(held, desired)));
 }
 
-// A held trigger fires or resumes only while the version its pointer names holds it as it is live, a webhook at the intake served for it.
+// A held trigger fires or polls again only while the version its pointer names holds it as it is live, a webhook at the intake served for it.
 function whileHeld(row: RuntimeTriggerActivationEntity, desired: DesiredActivation): WhileHeld {
-  if (!holdsTrigger(row, desired)) return 'waits';
-  if (!firesWhileHeld(liveOf(row).kind)) return 'resumes';
+  if (!holdsTrigger(row, desired)) return 'changes';
+  const { kind } = liveOf(row);
+  if (!firesWhileHeld(kind)) return 'polls';
+  // Composio pauses a trigger whose account has expired.
+  if (kind === 'composio_subscription') return 'may_fire';
   return row.webhookUrl === desired.webhookUrl ? 'fires' : 'moves';
 }
 

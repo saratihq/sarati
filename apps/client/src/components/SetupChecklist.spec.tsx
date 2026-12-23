@@ -42,7 +42,7 @@ const readiness = (version: number, refusal: EnvironmentReadiness["refusal"]): E
 });
 const refused = (gaps: { steps?: envApi.SlotGap[]; triggers?: envApi.SlotGap[] }): EnvironmentReadiness["refusal"] => ({
   code: "environment_slots_empty",
-  detail: "production has no account assigned",
+  detail: "production has no Slack account yet, so this version can't run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.",
   environment: "production",
   apps: [...(gaps.triggers ?? []), ...(gaps.steps ?? [])].map((g) => g.app),
   steps: gaps.steps ?? [],

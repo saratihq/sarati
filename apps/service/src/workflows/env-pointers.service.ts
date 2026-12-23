@@ -365,7 +365,7 @@ export class EnvPointersService {
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
   ): Promise<EnvSlotGaps> {
-    if (typeof env === 'string') return { triggers: [], steps: [] };
+    if (typeof env === 'string') return { triggers: [], steps: [], place: null };
     return envSlotGaps(version.workflowIr ?? version.workflowJson, env, this.connections.accountsOn(em));
   }
 

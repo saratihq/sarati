@@ -5,7 +5,10 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { type Principal, reachesOrg } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { accountLabel, storedAccount } from '../connections/account-identity';
-import { providersServing, REVIVES_SLOT } from '../connections/run-as-account';
+import { appName } from '../connections/app-name';
+import { accountRemedy } from '../connections/environment-account-texts';
+import { environmentPlace, type EnvironmentPlace } from '../connections/environment-place';
+import { providersServing } from '../connections/run-as-account';
 import { isIdShape } from '../database/ids';
 import { isUniqueViolation } from '../database/pg-errors';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -350,7 +353,7 @@ export class EnvironmentsService {
       if (!conn || conn.userId !== callerUserId) throw notFound;
       if (!providersServing(app).includes(conn.provider)) {
         throw new DomainError(
-          `That account is for ${conn.provider}, not ${app} — assign a ${app} account to this slot`,
+          `That account is for ${appName(conn.provider)}, not ${appName(app)} — pick one for ${appName(app)}`,
           422,
         );
       }
@@ -398,7 +401,7 @@ export class EnvironmentsService {
         [env.id, app],
       );
       if (removed === 0) {
-        throw new DomainError(`No '${app}' slot assignment in the ${env.name} environment`, 404);
+        throw new DomainError(`${env.name} has no ${appName(app)} account to remove`, 404);
       }
     });
     // Emptying a slot can strand a connection-needing activation — reconcile.
@@ -440,7 +443,8 @@ export class EnvironmentsService {
       connection_id: r.connection_id,
       account_label: labelOf(r),
     }));
-    throw new DomainError(heldWebhooksMessage(env.name, held), 409, { held_webhooks: held });
+    const place = (await environmentPlace(em, env.id)) ?? { name: env.name, personal: false };
+    throw new DomainError(heldWebhooksMessage(place, held), 409, { held_webhooks: held });
   }
 
   private async assertUrlChangesConfirmed(
@@ -569,18 +573,24 @@ function labelOf(connection: { display_name: string | null; account: unknown; pr
   return connection.display_name ?? (account ? accountLabel(account) : connection.provider);
 }
 
-function heldWebhooksMessage(environment: string, held: HeldWebhook[]): string {
+function heldWebhooksMessage(place: EnvironmentPlace, held: HeldWebhook[]): string {
+  return `${heldWebhooksFact(place.name, held)}. ${accountRemedy(place, [
+    { kind: 'ended', apps: [...new Set(held.map((w) => appName(w.app)))] },
+  ])} Then it can be renamed.`;
+}
+
+function heldWebhooksFact(environment: string, held: HeldWebhook[]): string {
   const [only] = held;
   if (held.length === 1 && only) {
-    return `Renaming '${environment}' would leave "${only.node_name}" in "${only.workflow_name}" registered at its old URL, which serves nothing, because the ${only.app} account it was registered with (${only.account_label}) isn't active — before renaming, its owner ${REVIVES_SLOT}`;
+    return `Renaming '${environment}' would leave "${only.node_name}" in "${only.workflow_name}" registered at its old URL, which serves nothing, because the ${appName(only.app)} account it was registered with (${only.account_label}) no longer works`;
   }
   const leaves = `Renaming '${environment}' would leave ${held.length} webhooks registered at their old URLs, which serve nothing`;
   if (only && held.every((w) => w.connection_id === only.connection_id)) {
     const named = held.map((w) => `"${w.node_name}" in "${w.workflow_name}"`);
-    return `${leaves}, because the ${only.app} account they were registered with (${only.account_label}) isn't active: ${named.join(', ')} — before renaming, its owner ${REVIVES_SLOT}`;
+    return `${leaves}, because the ${appName(only.app)} account they were registered with (${only.account_label}) no longer works: ${named.join(', ')}`;
   }
   const named = held.map(
-    (w) => `"${w.node_name}" in "${w.workflow_name}" (${w.app} account ${w.account_label})`,
+    (w) => `"${w.node_name}" in "${w.workflow_name}" (${appName(w.app)} account ${w.account_label})`,
   );
-  return `${leaves}, because the accounts they were registered with aren't active: ${named.join(', ')} — before renaming, each account's owner ${REVIVES_SLOT}`;
+  return `${leaves}, because the accounts they were registered with no longer work: ${named.join(', ')}`;
 }

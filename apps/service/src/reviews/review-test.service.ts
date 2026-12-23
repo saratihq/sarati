@@ -17,7 +17,12 @@ import { ReviewTestResultEntity } from '../database/entities/review-test-result.
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { now } from '../database/ids';
-import { type NamedEnvironment, slotRefusalError, stepsRefusedIn } from '../environments/env-slot-preflight';
+import {
+  type NamedEnvironment,
+  placeOf,
+  slotRefusalError,
+  stepsRefusedIn,
+} from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
 import { starterOf } from '../runs/run-access';
@@ -143,7 +148,8 @@ export class ReviewTestService {
     if (environment) {
       const refused = await stepsRefusedIn(headIr, environment, this.connections);
       if (refused.length > 0) {
-        throw slotRefusalError(environment, refused, ', or test on Default (your connections)');
+        const place = await placeOf(environment, this.connections);
+        throw slotRefusalError(place, refused, [], 'Or test on Default (your connections).');
       }
     }
     const payload =

@@ -57,14 +57,15 @@ to the branch, press **Show the changes** on the card first. It checks the workf
 with an API key, this check takes `connection:read` as well as `workflow:read`, since it reads your
 accounts. A refused AI Agent tool is handed back to its agent as the tool's result, so the agent may
 carry on without it. An environment with no account for one of those apps, whose account can't run
-the step, or whose account for it isn't active, is refused outright rather than run:
+the step, or whose account for it no longer works, is refused outright rather than run:
 
-> production has no gmail account assigned, so "Email me the report" can't run there — assign one
-> under Integrations → Environments, or test on Default (your connections)
+> production has no Gmail account yet, so this version can't run there. An owner or admin of the
+> workspace picks one of their own under Integrations → Environments. Or test on Default (your
+> connections).
 
-> production's gmail account isn't active, so "Email me the report" can't run there — its owner
-> tests it under Integrations once it works again, or an owner reassigns the slot under Integrations →
-> Environments, or test on Default (your connections)
+> The Gmail account for production no longer works, so this version can't run there. An owner or admin
+> of the workspace connects Gmail again and picks that account under Integrations → Environments. Or
+> test on Default (your connections).
 
 **From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
 opened the review, nothing runs, and the card reloads with the new changes.
