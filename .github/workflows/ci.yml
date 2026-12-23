@@ -12,9 +12,23 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check:
+  # `pnpm check` in three parts side by side, each on a machine and a Postgres of its own.
+  gate:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      # A red part must not cancel the others: their failures are wanted in the same run.
+      fail-fast: false
+      matrix:
+        include:
+          - part: all but e2e
+            run: pnpm check:but-e2e
+          # Jest gives every suite to exactly one shard, by a hash of its path.
+          - part: e2e 1/2
+            run: pnpm --filter @sarati/service test:e2e --shard=1/2
+          - part: e2e 2/2
+            run: pnpm --filter @sarati/service test:e2e --shard=2/2
     services:
       postgres:
         image: postgres:16-alpine
@@ -48,9 +62,22 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # One gate for the whole workspace: lint, format, types, the open-core boundary
+      # Together one gate for the whole workspace: lint, format, types, the open-core boundary
       # (core must never import apps/service/src/ee), unit and e2e for every package.
-      - run: pnpm check
+      - run: ${{ matrix.run }}
+
+  # The name the branch rules require. GitHub counts a skipped required check as passed, so this
+  # one always runs, and a part that failed, was cancelled or never ran turns it red.
+  check:
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          GATE: ${{ needs.gate.result }}
+        run: |
+          test "$GATE" = success || { echo "::error::a part of the gate did not succeed (together: '$GATE')"; exit 1; }
 
   # Proves the stack still comes up, which a per-image build cannot: the compose file, the
   # proxy routing and the shared SECRET_KEY between service and agent are only exercised together.
