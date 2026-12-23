@@ -87,6 +87,16 @@ beforeEach(() => {
 });
 
 describe("ActivityFeed review card", () => {
+  it("shows a review's whole title, and wraps the line under it, at every width", async () => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+
+    const title = await screen.findByText("lane → main", { selector: ".font-semibold" });
+    expect(title).toHaveClass("min-w-0", "wrap-anywhere");
+    expect(title).not.toHaveClass("truncate");
+    expect(screen.getByText("by Ada").parentElement).toHaveClass("flex-wrap", "wrap-anywhere");
+  });
+
   it("reads whether a review is still open from the same answer as its merge gate", async () => {
     // The list still says open; the detail — the gate's own answer — says it was closed since.
     vi.mocked(api.getReview).mockResolvedValue({

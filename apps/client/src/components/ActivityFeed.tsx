@@ -349,21 +349,21 @@ function ReviewFeedCard({
 
   return (
     <div id={`feed-review-${review.id}`} className="rounded-xl p-4" style={CARD_STYLE}>
-      <div className="flex items-center gap-2">
+      <div className="flex items-baseline gap-2">
         <span
           className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase shrink-0"
           style={{ background: pill.bg, color: pill.text }}
         >
           {pill.label}
         </span>
-        <span className="text-[13px] font-semibold flex-1 truncate" style={{ color: "var(--orchestr-ink)" }}>
+        <span className="text-[13px] font-semibold flex-1 min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>
           {review.title}
         </span>
         <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {timeAgo(review.created_at)}
         </span>
       </div>
-      <div className="flex items-center gap-2.5 mt-1 text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 mt-1 text-[11px] wrap-anywhere" style={{ color: "var(--orchestr-ink-muted)" }}>
         <span>
           {review.source_branch} &rarr; {review.target_branch}
         </span>
