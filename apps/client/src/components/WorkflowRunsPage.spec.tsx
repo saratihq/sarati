@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -43,6 +43,7 @@ describe("WorkflowRunsPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     getRun.mockReset();
+    useAuth.setState({ user: null });
   });
 
   describe("a team workspace's runs", () => {
@@ -61,7 +62,6 @@ describe("WorkflowRunsPage", () => {
     });
     afterEach(() => {
       search = "";
-      useAuth.setState({ user: null });
     });
 
     it("names the teammate who started a run, and neither you nor who set up a trigger", async () => {
@@ -183,6 +183,40 @@ describe("WorkflowRunsPage", () => {
     expect(screen.getByText("Completed")).toBeInTheDocument();
     expect(screen.queryByText("error")).not.toBeInTheDocument();
     expect(screen.queryByText("cancelled")).not.toBeInTheDocument();
+  });
+
+  // jsdom lays nothing out: these are the classes that stack a row where its eight columns would be cut off.
+  it("below 768 px a run is two lines with its error under them, and nothing it holds is cut off", async () => {
+    useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+    listRuns.mockResolvedValue({
+      runs: [
+        run({
+          run_id: "r-failed",
+          status: "error",
+          error: "Slack doesn't know #ordres",
+          version_number: 12,
+          duration_ms: 1400,
+          triggered_by: { id: "u-ada", email: "ada@example.com", name: "Ada" },
+        }),
+        run({ run_id: "r-going", status: "running", duration_ms: null, finished_at: null }),
+      ],
+    });
+    render(<WorkflowRunsPage />);
+
+    const [failed, going] = await screen.findAllByRole("button", { expanded: false });
+    expect(failed).toHaveClass("flex", "flex-wrap", "md:grid");
+    expect(screen.getByText("Status").parentElement).toHaveClass("hidden", "md:grid");
+
+    const second = within(failed!).getByText("v12").parentElement;
+    expect(second).toHaveClass("order-2", "basis-full", "flex-wrap", "md:contents");
+    expect(second).toHaveTextContent("manualby AdaDefaultv12");
+    for (const badge of ["manual", "Default"]) expect(within(failed!).getByText(badge).parentElement).toHaveClass("max-md:flex");
+    expect(second).not.toContainElement(within(failed!).getByText("1.4s"));
+    expect(within(failed!).getByText("Slack doesn't know #ordres")).toHaveClass("order-3", "basis-full", "md:order-none");
+    expect(failed!.querySelector("svg")).toHaveClass("order-1", "md:order-none");
+
+    for (const absent of within(going!).getAllByText("—")) expect(absent).toHaveClass("max-md:hidden");
+    expect(within(failed!).getByText("1.4s")).not.toHaveClass("max-md:hidden");
   });
 
   it("a dry run is listed as one, never as a run that completed", async () => {
