@@ -168,6 +168,11 @@ function modified(node: { id: string; name: string }, change: FieldChange): IRDi
   });
 }
 
+/** A step's account; an empty one is none. */
+function accountOf({ credentials }: IRNode): IRNode['credentials'] {
+  return credentials && Object.keys(credentials).length > 0 ? credentials : null;
+}
+
 /** Every change from one version of a step to another, its new name first. */
 export function nodeChanges(before: IRNode, after: IRNode): IRDiffEntry[] {
   const renamed =
@@ -186,13 +191,13 @@ export function nodeChanges(before: IRNode, after: IRNode): IRDiffEntry[] {
         ];
   const whole = (
     [
-      ['credentials', deepEqual(before.credentials ?? {}, after.credentials ?? {})],
-      ['position', deepEqual(before.position, after.position)],
-      ['node_type', before.node_type === after.node_type],
-      ['type_version', before.type_version === after.type_version],
+      ['credentials', accountOf(before), accountOf(after)],
+      ['position', before.position, after.position],
+      ['node_type', before.node_type, after.node_type],
+      ['type_version', before.type_version, after.type_version],
     ] as const
-  ).flatMap(([key, same]) =>
-    same ? [] : [{ keys: [key], old_value: before[key] ?? null, new_value: after[key] ?? null }],
+  ).flatMap(([key, old, now]) =>
+    deepEqual(old, now) ? [] : [{ keys: [key], old_value: old, new_value: now }],
   );
   const changes = [
     ...diffRecords(before.parameters, after.parameters, ['parameters']),

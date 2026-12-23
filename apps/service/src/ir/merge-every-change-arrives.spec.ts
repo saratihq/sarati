@@ -1,5 +1,5 @@
 import { applyDiff, computeDiff, pathOf } from './diff';
-import { deepEqual, type WorkflowIR } from './models';
+import { deepEqual, type IRNode, type WorkflowIR } from './models';
 import { threeWayMerge, type ConflictEntry, type MergeResult } from './merge';
 
 /**
@@ -315,6 +315,22 @@ describe('one field of a step, as people write it', () => {
         ]);
         expect(dataOf(merged)).toStrictEqual(value);
       }
+    },
+  );
+
+  const NO_ACCOUNT: Array<IRNode['credentials'] | undefined> = [null, {}, undefined];
+  it.each(NO_ACCOUNT.flatMap((source) => NO_ACCOUNT.map((target) => [source, target])))(
+    'an account removed on both sides goes without asking, stored as %j and %j',
+    (source, target) => {
+      const withAccount = (credentials?: IRNode['credentials']): WorkflowIR => {
+        const ir = withData();
+        ir.nodes[0]!.credentials = credentials;
+        return ir;
+      };
+      const base = withAccount({ slack: { id: 'c1' } });
+      const { conflicts, merged } = threeWayMerge(base, withAccount(source), withAccount(target));
+      expect(conflicts).toEqual([]);
+      expect(merged!.nodes[0]!.credentials).toBeNull();
     },
   );
 
