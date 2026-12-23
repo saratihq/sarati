@@ -865,6 +865,18 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
     const until = async (done: () => boolean): Promise<void> => {
       while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
     };
+    /** Holds a renewal back until `count` callers have asked for one; returns what lets go of it. */
+    const renewOnceAskedBy = (count: number): (() => void) => {
+      type Renewing = Record<'renew' | 'refreshAndPersist', (...args: unknown[]) => Promise<unknown>>;
+      const service: Renewing = app.get(ConnectionsService);
+      const redeem = service.refreshAndPersist.bind(service);
+      const asked = jest.spyOn(service, 'renew');
+      const held = jest.spyOn(service, 'refreshAndPersist').mockImplementation(async (...args) => {
+        await until(() => asked.mock.calls.length >= count);
+        return redeem(...args);
+      });
+      return () => [asked, held].forEach((spy) => spy.mockRestore());
+    };
     /** Another service's renewal of `id`, as it leaves the row: `access-elsewhere`, for an hour. */
     const renewElsewhere = async (id: string): Promise<void> => {
       const encryption = app.get(EncryptionService);
@@ -983,8 +995,13 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       const id = await mintConnection('auth-code-expired');
       refreshReply = reply;
       const before = refreshGrants;
-      const both = await Promise.allSettled([step(id), step(id)]);
-      expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      const release = renewOnceAskedBy(2);
+      try {
+        const both = await Promise.allSettled([step(id), step(id)]);
+        expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      } finally {
+        release();
+      }
       expect(refreshGrants).toBe(before + 1);
       expect(await listedRow(id)).toMatchObject(left);
     });
