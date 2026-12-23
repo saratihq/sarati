@@ -7,16 +7,18 @@ const LONGEST_SENT = 2_000;
 
 const WORD = '[A-Za-z_][\\w$]*';
 const ESCAPED = "'[^'\\\\]*(?:(?:\\\\[\\s\\S]|'')[^'\\\\]*)*'";
+/** Without a backslash: with `standard_conforming_strings` off Postgres reads it as one in an escaped text, and it can be what is left of one that was never closed. */
+const PLAIN = "'[^'\\\\]*(?:''[^'\\\\]*)*'";
 const LINE_COMMENT = '--[^\\n\\r]*';
 /** What may stand between two parts of one text: a line break, with spaces and line comments around it. */
-const BREAK = `(?:[ \\t]|${LINE_COMMENT})*[\\n\\r](?:[ \\t\\n\\r]|${LINE_COMMENT}[\\n\\r])*`;
+const BREAK = `[ \\t]*(?:${LINE_COMMENT})?[\\n\\r](?:[ \\t\\n\\r]|${LINE_COMMENT}[\\n\\r])*`;
 
-/** The next piece of a statement, as Postgres reads it from left to right. Nothing matches what is not listed or not closed. */
+/** The next piece of a statement, as Postgres reads it from left to right. Nothing matches what is not listed or not closed, and nothing in two ways: a repeated part that did would try them all. */
 const PIECE = new RegExp(
   [
     `(?<comment>${LINE_COMMENT})`,
     // E'…', whose further parts on the next lines escape as it does and have to be closed too; '…'; $$…$$ and $tag$…$tag$; numbers.
-    `(?<value>[eE]${ESCAPED}(?:${BREAK}${ESCAPED})*(?!${BREAK}')|'[^']*(?:''[^']*)*'|\\$(?<tag>(?:[A-Za-z_]\\w*)?)\\$[\\s\\S]*?\\$\\k<tag>\\$|\\.?\\d[\\w.]*)`,
+    `(?<value>[eE]${ESCAPED}(?:${BREAK}${ESCAPED})*(?!${BREAK}')|${PLAIN}|\\$(?<tag>(?:[A-Za-z_]\\w*)?)\\$[\\s\\S]*?\\$\\k<tag>\\$|\\.?\\d[\\w.]*)`,
     `(?<kept>(?![eE]')${WORD}|"${WORD}"|\\$\\d+|/(?!\\*)|[ \\t\\n\\r(),;.:*+<>=~!@#%^&|?[\\]-])`,
   ].join('|'),
   'y',

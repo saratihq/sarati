@@ -4,7 +4,6 @@ describe('a statement without its values', () => {
   it.each([
     ['a text', `SELECT id FROM users WHERE email = 'SECRET'`, 'SELECT id FROM users WHERE email = ?'],
     ['a text with a quote in it', `SELECT 'it''s SECRET', a`, 'SELECT ?, a'],
-    ['a text that ends in a backslash', `SELECT 'C:\\', b, 'SECRET'`, 'SELECT ?, b, ?'],
     ['an escaped text', `SELECT E'it\\'s SECRET', a`, 'SELECT ?, a'],
     ['an escaped text, small e', `SELECT e'\\\\', b, 'SECRET'`, 'SELECT ?, b, ?'],
     ['an escaped text over two lines', `SELECT E'a'\n  'it\\'s SECRET', b`, 'SELECT ?, b'],
@@ -13,7 +12,7 @@ describe('a statement without its values', () => {
       `SELECT E'a' -- it's\n 'it\\'s SECRET', b`,
       'SELECT ?, b',
     ],
-    ['a word that ends in e before a text', `SELECT date'2026\\', b, 'SECRET'`, 'SELECT date?, b, ?'],
+    ['a word that ends in e before a text', `SELECT date'2026', b, 'SECRET'`, 'SELECT date?, b, ?'],
     ['dollar quoting', `SELECT $$it's SECRET$$, a`, 'SELECT ?, a'],
     ['dollar quoting with a tag', `SELECT $a$one $$ 'SECRET $b$ $a$, c`, 'SELECT ?, c'],
     ['a text with two dollars in it', `SELECT '$$', a, 'SECRET', '$$'`, 'SELECT ?, a, ?, ?'],
@@ -29,6 +28,11 @@ describe('a statement without its values', () => {
   it.each([
     ['a text that is not closed', `SELECT a, 'SECRET`],
     ['an escaped text that is not closed', `SELECT a, E'SECRET\\'`],
+    ['an escaped text with a doubled quote that is not closed', `SELECT E'a''b\\', SECRET`],
+    [
+      'a text with a backslash, which an old setting of Postgres reads as an escaped one',
+      `SELECT 'a\\', SECRET -- '`,
+    ],
     ['a further part of an escaped text that is not closed', `SELECT E'a'\n'\\'SECRET`],
     ['dollar quoting that is not closed', `SELECT a, $x$SECRET $y$`],
     ['double quotes that are not closed', `SELECT a, "SECRET`],
@@ -50,6 +54,22 @@ describe('a statement without its values', () => {
   it('keeps names, parameters and what makes it readable', () => {
     const sql = `UPDATE "runtime_runs" AS r2 SET size1 = $1, a$b = $12 / 2\n   WHERE r2."orgId" = ANY($2::uuid[]) AND data->>$3 IS NOT NULL`;
     expect(withoutValues(sql)).toBe(sql.replace(/\s+/g, ' ').replace('/ 2', '/ ?'));
+  });
+
+  it.each([
+    ['dashes', '-'],
+    ['blanks', ' '],
+    ['empty comments', '--\n'],
+    ['line breaks', '\n'],
+    ['quotes', `'`],
+    ['further parts', `\n'a'`],
+    ['doubled quotes and line breaks', `''\n`],
+  ])('is read at once however many %s follow an escaped text', (_what, part) => {
+    for (const end of ['', `'`, ' x']) {
+      const began = performance.now();
+      withoutValues(`SELECT E'a'${part.repeat(19_000 / part.length)}${end}`);
+      expect(performance.now() - began).toBeLessThan(500);
+    }
   });
 
   it('is sent only so far', () => {
