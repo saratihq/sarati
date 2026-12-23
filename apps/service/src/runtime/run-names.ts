@@ -10,7 +10,7 @@ export const TRIGGER_NAME = 'trigger';
 /** The name every run keeps its workflow's variables under — persisted in plans and in runs in progress. No step and no loop's item can have it. */
 export const VARS_NAME = 'vars$';
 
-/** What a run holds without its variables, which never leave it; `scope` itself when it has none. */
+/** What a run holds without its variables, which are no part of its outputs; `scope` itself when it has none. */
 export function withoutVariables(scope: Record<string, unknown>): Record<string, unknown> {
   if (!Object.hasOwn(scope, VARS_NAME)) return scope;
   const rest = { ...scope };

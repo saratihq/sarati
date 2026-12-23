@@ -169,7 +169,9 @@ function OptionRow({
 /** Why the merge refused a card's choice, brought into view when it appears. */
 function WhyRefused({ reason }: { reason: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => ref.current?.scrollIntoView?.({ block: "center" }), []);
+  useEffect(() => {
+    ref.current?.scrollIntoView({ block: "center" });
+  }, []);
   return (
     <div ref={ref} role="alert" className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
       <AlertTriangle size={12} className="shrink-0" /> <span className="min-w-0 break-words">{reason}</span>
@@ -422,7 +424,7 @@ export default function ConflictResolver({
       const msg = e instanceof ApiError || e instanceof Error ? e.message : "Couldn't complete the merge.";
       const offending = refusedConflict(e, conflicts);
       if (offending >= 0) {
-        setDecision(offending, { ...decisions[offending], error: msg });
+        setDecisions((all) => all.map((d, i) => (i === offending ? { ...d, error: msg } : d)));
       } else {
         setFormError(msg);
       }

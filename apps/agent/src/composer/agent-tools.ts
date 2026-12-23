@@ -262,7 +262,7 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
 
   const listVariables = tool(
     'list_variables',
-    "The workspace's variables: each one's name, its type and where it is set, never its value. Check BEFORE " +
+    "The workspace's variables: each one's name, its type and where it is set, not its value. Check BEFORE " +
       "writing {{$vars.name}} into a step: a workflow that uses a name not listed here can't run.",
     {},
     () => runListVariables(ctx),
@@ -963,7 +963,8 @@ export async function runListVariables(ctx: ToolContext): Promise<ToolResult> {
       `Variables:\n${lines.join('\n')}\n\n` +
       'A step holds the reference, and each run fills in the value of the environment it runs in; a test here ' +
       'uses the value under Default. A run, and going live in an environment, is refused while a variable the ' +
-      `workflow uses is not set there. You can't see or change the values. ${ADD_A_VARIABLE}`;
+      'workflow uses is not set there. This list leaves the values out; the result of a step can hold one. ' +
+      `You can't change them. ${ADD_A_VARIABLE}`;
     return { content: [{ type: 'text', text }] };
   } catch (err) {
     return toolError(err);

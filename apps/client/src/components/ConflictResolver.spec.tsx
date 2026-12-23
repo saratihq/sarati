@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ApiError, type ConflictInfo, type MergeResultResponse } from "@/api/client";
@@ -264,6 +264,28 @@ describe("ConflictResolver", () => {
       } finally {
         Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
       }
+    });
+
+    it("keeps what was chosen and written on its card while the merge ran", async () => {
+      const merging = Promise.withResolvers<MergeResultResponse>();
+      const { onResolve } = setup([send, sendEmail], vi.fn(() => merging.promise));
+      for (const theirs of screen.getAllByRole("radio", { name: /Use theirs/ })) await userEvent.click(theirs);
+      await userEvent.click(completeButton());
+
+      const card = within(screen.getByRole("radiogroup", { name: "Resolve Send email · name" }));
+      await userEvent.click(card.getByRole("radio", { name: /Edit/ }));
+      fireEvent.change(card.getByLabelText("Custom value (JSON)"), { target: { value: '"mine"' } });
+      const refusal = new ApiError("Not that one.", 422, "resolution_refused", { conflict: { node_id: "send_email", field_path: "name" } });
+      await act(async () => merging.reject(refusal));
+
+      expect(screen.getByRole("alert")).toHaveTextContent("Not that one.");
+      expect(card.getByRole("radio", { name: /Edit/ }).getAttribute("aria-checked")).toBe("true");
+      expect(card.getByLabelText("Custom value (JSON)")).toHaveValue('"mine"');
+      await userEvent.click(completeButton());
+      expect(onResolve).toHaveBeenLastCalledWith([
+        { node_id: "send", field_path: "parameters.to", choice: "source" },
+        { node_id: "send_email", field_path: "name", choice: "custom", value: "mine" },
+      ]);
     });
 
     it("says at the foot what is about the merged workflow, though it names a step that has a card", async () => {

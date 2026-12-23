@@ -1289,6 +1289,7 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
   let db: Client;
   let databaseUrl: string;
   let service: ServiceProcess | undefined;
+  const READS = 'return { all: { ...$vars } };';
 
   const send = async (method: string, path: string, body?: unknown): Promise<Record<string, unknown>> => {
     const res = await fetch(`${service!.base}${path}`, {
@@ -1325,10 +1326,17 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
     const doc = ir(
       [
         irNode('trigger', 'orchestr:webhook', {}),
+        irNode('early', 'orchestr:code', { code: READS }),
         irNode('approve', 'orchestr:wait_for_event', { topic: 'ok', timeout_minutes: 10 }),
         irNode('say', 'text.concat', SAYS),
+        irNode('late', 'orchestr:code', { code: READS }),
       ],
-      [irEdge('trigger', 'approve'), irEdge('approve', 'say')],
+      [
+        irEdge('trigger', 'early'),
+        irEdge('early', 'approve'),
+        irEdge('approve', 'say'),
+        irEdge('say', 'late'),
+      ],
     );
     await send('POST', '/api/variables', { name: 'channel', type: 'text', default_value: '#before' });
     await send('POST', '/api/runs/async', { workflow_ir: doc, run_id: 'first' });
@@ -1346,9 +1354,39 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
       await send('POST', `/api/runs/${id}/events`, { topic: 'ok', payload: {} });
       const done = await run(id, 'completed');
       expect(done.variables).toEqual({ channel });
-      expect(done.outputs).toMatchObject({ say: `to ${channel}` });
+      const read = { all: { channel } };
+      expect(done.outputs).toMatchObject({ early: read, say: `to ${channel}`, late: read });
       expect(done.outputs).not.toHaveProperty(['vars$']);
     }
+  }, 120_000);
+
+  it('gives a Code step a crash cut off the values its run had, though they were changed before it runs again', async () => {
+    const busy = `const until = Date.now() + 3_000; while (Date.now() < until); ${READS}`;
+    const doc = ir(
+      [irNode('trigger', 'orchestr:webhook', {}), irNode('code', 'orchestr:code', { code: busy })],
+      [irEdge('trigger', 'code')],
+    );
+    await send('PATCH', '/api/variables/channel', { default_value: '#cut' });
+    await send('POST', '/api/runs/async', { workflow_ir: doc, run_id: 'code-cut-off' });
+    const statusOfCode = async (): Promise<string | undefined> =>
+      (
+        await db.query<{ status: string }>(
+          `SELECT s.status FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id
+           WHERE r.run_id LIKE '%code-cut-off' AND s.step_key = 'code'`,
+        )
+      ).rows[0]?.status;
+    for (let i = 0; i < 300 && (await statusOfCode()) !== 'running'; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await send('PATCH', '/api/variables/channel', { default_value: '#later' });
+    expect(await statusOfCode()).toBe('running');
+    await service!.crash();
+    expect(await statusOfCode()).toBe('running');
+
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    const done = await run('code-cut-off', 'completed');
+    expect(done.variables).toEqual({ channel: '#cut' });
+    expect(done.outputs).toMatchObject({ code: { all: { channel: '#cut' } } });
   }, 120_000);
 
   it('gives a called run whose step is run again after a crash the values it had, and the next one the new', async () => {

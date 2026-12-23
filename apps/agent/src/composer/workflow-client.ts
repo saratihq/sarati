@@ -321,7 +321,7 @@ export class WorkflowServiceClient {
     }));
   }
 
-  /** The workspace's variables: name, type and where each is set. The values stay out: the composer never sees one. */
+  /** The workspace's variables: name, type and where each is set. The values stay out: the composer sees one only in the result of a step that holds it. */
   async listVariables(caller: CallerContext): Promise<ComposerVariable[]> {
     const [variables, environments] = await Promise.all([
       this.request('GET', '/api/variables', caller),
@@ -507,7 +507,7 @@ interface HeldVariable {
   values: Record<string, unknown>;
 }
 
-/** One of the workspace's variables, as the composer sees it: where it is set, never what to. */
+/** One of the workspace's variables, as the composer's list has it: where it is set, not what to. */
 export interface ComposerVariable {
   name: string;
   type: string;

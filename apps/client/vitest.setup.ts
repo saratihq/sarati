@@ -39,6 +39,11 @@ Node.prototype.removeChild = function <T extends Node>(this: Node, child: T): T 
   return removeChild.call(this, child) as T;
 };
 
+// Chromium's scroll calls answer with a promise, which React calls as a clean-up if an effect hands it back; jsdom answers nothing.
+const scrolled = () => Promise.resolve();
+Element.prototype.scrollIntoView = scrolled;
+for (const target of [Element.prototype, window]) Object.assign(target, { scroll: scrolled, scrollTo: scrolled, scrollBy: scrolled });
+
 // `globals` is off, so RTL's own auto-cleanup never registers.
 afterEach(cleanup);
 

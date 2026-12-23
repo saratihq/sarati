@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import type { StepAccount } from "@/api/client";
@@ -339,10 +339,6 @@ describe("ComposerBar: keyboard focus", () => {
     ["bar", false],
   ])("rings its whole box when its field takes the keyboard, the field itself drawing none (%s)", async (_, panel) => {
     composerStatus.mockResolvedValue({ available: true });
-    Element.prototype.scrollTo = vi.fn();
-    onTestFinished(() => {
-      delete (Element.prototype as Partial<Element>).scrollTo;
-    });
     render(<ComposerBar panel={panel} />);
     const field = await screen.findByRole("textbox", { name: "Composer message" });
     const box = field.closest("form")!;
