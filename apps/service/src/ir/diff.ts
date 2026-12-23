@@ -4,6 +4,7 @@ import {
   deepEqual,
   edgePortType,
   emptySettings,
+  MAIN_PORT_TYPE,
   type IREdge,
   type IRNode,
   type Position,
@@ -231,6 +232,14 @@ export function nodeDump(node: IRNode): Record<string, unknown> {
   };
 }
 
+/** A connection as a person knows it, by its two steps, and by where it leaves the first when that isn't its first output. */
+function nameOfEdge(edge: IREdge, steps: ReadonlyMap<string, IRNode>): string {
+  const nameOf = (id: string): string => steps.get(id)?.name || id;
+  const output = edge.source_port ? ` (output ${edge.source_port + 1})` : '';
+  const lane = edge.port_type === MAIN_PORT_TYPE ? output : ` (${edge.port_type})`;
+  return `${nameOf(edge.source_node_id)}${lane} → ${nameOf(edge.target_node_id)}`;
+}
+
 function edgeDump(edge: IREdge): Record<string, unknown> {
   return {
     id: edge.id,
@@ -424,6 +433,7 @@ export function computeDiff(
     for (const change of nodeChanges(oldNodes.get(nid)!, newNodes.get(nid)!)) entries.push(change);
   }
 
+  const steps = new Map([...oldNodes, ...newNodes]);
   const oldEdges = new Map(normalizedEdges(oldIr).map((e) => [JSON.stringify(edgeKey(e)), e]));
   const newEdges = new Map(normalizedEdges(newIr).map((e) => [JSON.stringify(edgeKey(e)), e]));
 
@@ -432,7 +442,12 @@ export function computeDiff(
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of addedKeys) {
     entries.push(
-      entry({ operation: IRDiffOperation.ADD_EDGE, target_id: edge.id, new_value: edgeDump(edge) }),
+      entry({
+        operation: IRDiffOperation.ADD_EDGE,
+        target_id: edge.id,
+        target_name: nameOfEdge(edge, steps),
+        new_value: edgeDump(edge),
+      }),
     );
   }
 
@@ -441,7 +456,12 @@ export function computeDiff(
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of removedKeys) {
     entries.push(
-      entry({ operation: IRDiffOperation.REMOVE_EDGE, target_id: edge.id, old_value: edgeDump(edge) }),
+      entry({
+        operation: IRDiffOperation.REMOVE_EDGE,
+        target_id: edge.id,
+        target_name: nameOfEdge(edge, steps),
+        old_value: edgeDump(edge),
+      }),
     );
   }
 

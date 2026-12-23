@@ -23,7 +23,7 @@ import { computeDiff } from '../ir/diff';
 import { threeWayMerge, type ConflictEntry, type MergeResolution, type MergeResult } from '../ir/merge';
 import type { WorkflowIR } from '../ir/models';
 import type { ReviewTestSummary } from '../reviews/review-test.types';
-import { changesAskedFor, liveReviewsOf } from '../reviews/standing-decisions';
+import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { lockWorkflowForWrite } from './workflow-row-lock';
@@ -39,6 +39,8 @@ export interface MergeDecision {
   shown?: ShownHeads;
   /** The caller holds an API key, so a refusal names the fields to send; a person is told to reload their page. */
   byApiKey?: boolean;
+  /** What a refusal tells the caller to do again. */
+  act?: 'merge' | 'update';
 }
 
 export interface BranchMergeOutcome {
@@ -413,10 +415,9 @@ export class BranchService {
       .filter((review) => review.status === 'approved')
       .flatMap((review) => review.decisions);
     if (approvals.length === 0) return null;
-    if (source.headVersionId && approvals.some((a) => a.sourceVersionId === source.headVersionId)) {
-      return 'current';
-    }
-    return approvals.some((a) => a.sourceVersionId !== null) ? 'moved' : 'unversioned';
+    const stale = approvals.map((a) => staleness(a.sourceVersionId, source.headVersionId));
+    if (stale.includes(null)) return 'current';
+    return stale.includes('moved') ? 'moved' : 'unversioned';
   }
 
   /** The failing test that would refuse merging `source` into `target` now — what the review card shows. */
@@ -603,14 +604,14 @@ export class BranchService {
     decision: MergeDecision = {},
   ): Promise<BranchMergeOutcome> {
     assertPicksNameHeads(decision);
-    const { resolutions, shown = {} } = decision;
+    const { resolutions, shown = {}, act = 'merge' } = decision;
     const { source, target } = await this.lockBranchPair(em, workflowId, sourceBranchName, targetBranchName);
     if (!source.headVersionId || !target.headVersionId) {
       throw new DomainError('Both branches must have at least one commit');
     }
     // Read under the branches' locks, so a commit that got in first is refused, never merged unseen.
-    assertHeadShown(source, shown.source, { loaded: 'it', act: 'merge' });
-    assertHeadShown(target, shown.target, { loaded: 'it', act: 'merge' });
+    assertHeadShown(source, shown.source, { loaded: 'it', act });
+    assertHeadShown(target, shown.target, { loaded: 'it', act });
     const heads = { source: source.headVersionId, target: target.headVersionId };
     // Held before the gate reads them: approve and close lock a review without its branches (#11).
     const reviews = await em
@@ -842,9 +843,8 @@ const PICK_VERSIONS_TO_SEND =
 const PICKS_FROM_AN_OLD_PAGE =
   'Nothing was merged: this page is from before Sarati was updated. Reload it, then make your choices again.';
 
-/** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
+/** What the approvals of a pair of branches cover: the source's head, or why not. */
 export type ApprovalStanding = 'current' | StaleApproval;
-export type StaleApproval = 'moved' | 'unversioned';
 
 /** The refusal code when another review of the same branches still asks for changes. */
 export const CHANGES_REQUESTED = 'changes_requested';

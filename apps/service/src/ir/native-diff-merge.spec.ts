@@ -192,6 +192,30 @@ describe('computeDiff (native) — edge identity', () => {
     expect(added.entries[0]!.new_value).toMatchObject({ source_node_id: 'x', target_node_id: 'y' });
   });
 
+  it.each<[string, Parameters<typeof edge>[2], string]>([
+    ['its first output', {}, 'Check stock → Notify'],
+    ['another output', { port: 1 }, 'Check stock (output 2) → Notify'],
+    ['its error lane', { portType: 'error' }, 'Check stock (error) → Notify'],
+  ])("a connection from %s is named by its two steps' names, added or removed", (_, opts, name) => {
+    const nodes = [
+      node('n1', 'orchestr:if', {}, 'Check stock'),
+      node('n2', 'slack.send_message', {}, 'Notify'),
+    ];
+    const [without, wired] = [ir(nodes), ir(nodes, [edge('n1', 'n2', opts)])];
+    expect(computeDiff(without, wired).entries.map((e) => e.target_name)).toEqual([name]);
+    expect(computeDiff(wired, without).entries.map((e) => e.target_name)).toEqual([name]);
+  });
+
+  it('a connection reads by the names its steps have now, and by an id where a step has no name', () => {
+    const before = ir([node('n1', 'text.concat', {}, 'Old name'), node('n2', 'text.concat', {}, '')]);
+    const after = ir(
+      [node('n1', 'text.concat', {}, 'New name'), node('n2', 'text.concat', {}, '')],
+      [edge('n1', 'n2')],
+    );
+    const added = findEntry(computeDiff(before, after), (e) => e.operation === 'add_edge')!;
+    expect(added.target_name).toBe('New name → n2');
+  });
+
   it('a main edge and an error edge between the SAME nodes are structurally DISTINCT (port_type in the key, invariant 12)', () => {
     // before: only a main edge x→y. after: main edge unchanged, PLUS an error edge x→y.
     const before = ir([node('x', 'http.send_request'), node('y', 'slack.send_message')], [edge('x', 'y')]);

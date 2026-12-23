@@ -127,8 +127,9 @@ export class ReviewsController {
     @Param('workflowId') workflowId: string,
     @Param('reviewId') reviewId: string,
   ): Promise<Record<string, unknown>> {
+    const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'read');
-    return this.reviews.getReviewDetail(workflowId, reviewId);
+    return this.reviews.getReviewDetail(workflowId, reviewId, principal.user.id);
   }
 
   @Scope('workflow:write')

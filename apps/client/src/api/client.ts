@@ -1788,7 +1788,15 @@ export interface ReviewSummary {
   updated_at?: string | null;
   comment_count: number;
   approval_count: number;
+  /** Whether the target branch is protected — only then must an approval cover the source's head, and can a test block the merge. */
+  target_protected?: boolean;
+  /** Whether the approval covers the source's current head; a later commit needs approving again. */
+  approval_current?: boolean;
+  /** Why an approval no longer covers the head: `moved` — the source changed since; `unversioned` — given before approvals named a version. */
+  approval_stale_reason?: StaleApproval | null;
 }
+
+type StaleApproval = "moved" | "unversioned";
 
 export interface ReviewComment {
   id: string;
@@ -1804,6 +1812,8 @@ export interface ReviewApproval {
   decision: string;
   comment?: string | null;
   created_at?: string | null;
+  /** Why it no longer counts: out of date, `replaced` by a later decision, or `left` — its maker can't decide reviews here any more. */
+  lapsed?: StaleApproval | "replaced" | "left" | null;
 }
 
 // ─── Pre-merge "Test this branch" ───
@@ -1866,6 +1876,8 @@ export interface ReviewTestReadiness {
 export interface ChangesRequest {
   reviewer_name: string | null;
   is_author: boolean;
+  /** Whether it is the person asking. */
+  is_you: boolean;
 }
 
 export interface ReviewDetail extends ReviewSummary {
@@ -1882,14 +1894,8 @@ export interface ReviewDetail extends ReviewSummary {
   target_head_version_id?: string | null;
   /** True when the target already has every change on the source: nothing is left to review. */
   up_to_date?: boolean;
-  /** Whether the target branch is protected — only then can a test block the merge. */
-  target_protected?: boolean;
-  /** Whether the approval covers the source's current head; a later commit needs approving again. */
-  approval_current?: boolean;
   /** Whose request for changes still holds the review; empty when nobody's does. */
   changes_requested_by?: ChangesRequest[];
-  /** Why an approval no longer covers the head: `moved` — the source changed since; `unversioned` — given before approvals named a version. */
-  approval_stale_reason?: "moved" | "unversioned" | null;
   /** The conclusive failing test that refuses this merge right now, as the service's merge gate answers it. */
   merge_blocked_by_test?: {
     /** The review it ran from, and its branches — null once that review's branch has been deleted. */

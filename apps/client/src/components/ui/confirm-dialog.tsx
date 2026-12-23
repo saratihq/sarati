@@ -47,6 +47,8 @@ interface ConfirmDialogProps {
   cancelLabel?: string | null;
   /** Solid-danger confirm CTA, else brand blue; focus lands on a field inside that took it, else on Cancel, else on the dialog, so Enter alone never destroys. Implied when nameEcho is set. */
   destructive?: boolean;
+  /** Focus lands on Cancel without the danger colour, for what is meant but can't be undone. */
+  landOnCancel?: boolean;
   /** Holds the confirm CTA off, e.g. while what it sends is still being typed or sent. */
   confirmDisabled?: boolean;
   /** Optional third way out (e.g. "Discard my changes"), rendered left of the CTA pair. */
@@ -86,6 +88,7 @@ function ConfirmDialogBody({
   confirmIcon,
   cancelLabel = "Cancel",
   destructive = false,
+  landOnCancel = false,
   confirmDisabled = false,
   alt,
   onConfirm,
@@ -108,6 +111,7 @@ function ConfirmDialogBody({
   const [openedIn] = useState(() => opener?.closest<HTMLElement>(OPENED_IN) ?? null);
 
   const isDestructive = destructive || Boolean(nameEcho);
+  const keepsOffConfirm = isDestructive || landOnCancel;
   const confirmBlocked = confirmDisabled || (Boolean(nameEcho) && !echoMatches(echo));
 
   const handBack = useEffectEvent(() => {
@@ -119,7 +123,7 @@ function ConfirmDialogBody({
   const land = useEffectEvent(() => {
     // Kept from the first run: StrictMode's rehearsal hands focus back before running it again.
     landed.current ??=
-      insideOf(dialogRef.current) ?? (isDestructive ? (cancelRef.current ?? dialogRef.current) : null) ?? (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current);
+      insideOf(dialogRef.current) ?? (keepsOffConfirm ? (cancelRef.current ?? dialogRef.current) : null) ?? (confirmRef.current?.disabled ? dialogRef.current : confirmRef.current);
     landed.current?.focus(landed.current === dialogRef.current ? undefined : RING);
   });
 
@@ -131,8 +135,8 @@ function ConfirmDialogBody({
   useEffect(() => {
     const focused = document.activeElement;
     if (confirmBlocked && (focused === confirmRef.current || focused === document.body)) dialogRef.current?.focus();
-    if (!confirmBlocked && !isDestructive && focused === dialogRef.current) confirmRef.current?.focus(RING);
-  }, [confirmBlocked, isDestructive]);
+    if (!confirmBlocked && !keepsOffConfirm && focused === dialogRef.current) confirmRef.current?.focus(RING);
+  }, [confirmBlocked, keepsOffConfirm]);
   const confirm = () => {
     if (!confirmBlocked && !busy) onConfirm(echo);
   };

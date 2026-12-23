@@ -48,6 +48,26 @@ describe("DiffView", () => {
     expect(screen.getByText("modify node")).toBeInTheDocument();
   });
 
+  it("shows a connection as the two steps it joins, with no data under it", async () => {
+    const edge = { id: "e1", source: "stock", target: "notify", source_handle: "false" };
+    const connection = { path: null, old_value: null, new_value: edge, target_id: "e1", target_name: "Check stock (output 2) → Notify" };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ ...connection, operation: "add_edge" }),
+          entry({ ...connection, operation: "remove_edge", target_id: "e2", target_name: "Check stock → Email", old_value: edge, new_value: null }),
+        ],
+      }),
+    );
+    const { container } = renderDiff();
+    expect(await screen.findByText("Check stock (output 2) → Notify")).toBeInTheDocument();
+    expect(screen.getByText("Check stock → Email")).toBeInTheDocument();
+    expect(screen.getByText("add connection")).toBeInTheDocument();
+    expect(screen.getByText("remove connection")).toBeInTheDocument();
+    expect(container).toHaveTextContent("2 changes");
+    expect(container).not.toHaveTextContent(/source|e1|e2|not set/);
+  });
+
   it("tells a number from the same digits as text", async () => {
     getVersionDiff.mockResolvedValue(response({ entries: [entry({ old_value: 1, new_value: "1" })] }));
     renderDiff();

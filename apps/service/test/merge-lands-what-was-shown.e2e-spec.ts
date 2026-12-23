@@ -150,7 +150,10 @@ describe('a merge of versions that have moved since (e2e, isolated DB, mock auth
       const refused = await merging;
       expect(refused.status).toBe(409);
       expect(refused.body.code).toBe(REVIEW_MOVED);
-      expect(refused.body.detail).toContain(`'${branch}' has changed since you loaded it`);
+      const again = DOORS.indexOf(door) < 2 ? 'merge' : 'update';
+      expect(refused.body.detail).toBe(
+        `'${branch}' has changed since you loaded it — look over the new changes, then ${again} again`,
+      );
       expect(await m.headOf(branch)).toMatchObject({ version_id: landed.id });
       expect((await m.headOf('main')).texts).toEqual(
         branch === 'main' ? ['base', 'unseen'] : ['base', 'base'],

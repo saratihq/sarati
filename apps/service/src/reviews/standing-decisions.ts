@@ -3,6 +3,7 @@ import { In, Not, type EntityManager } from 'typeorm';
 import {
   ENDED_REVIEW_STATUSES,
   WorkflowReviewEntity,
+  type ReviewApprovalEntity,
   type ReviewStatus,
 } from '../database/entities/review.entity';
 import { rawQuery } from '../database/raw-query';
@@ -13,6 +14,8 @@ export const REVIEWER_ROLES = rolesThatMay('write');
 
 /** A reviewer's decision that still counts on a review. */
 export interface StandingDecision {
+  approvalId: string;
+  reviewerId: string;
   decision: 'approved' | 'rejected';
   reviewerName: string | null;
   /** Whether the review's own author made it. */
@@ -39,7 +42,9 @@ export async function standingDecisions(
   reviewIds: string[],
 ): Promise<Map<string, StandingDecision[]>> {
   const rows = await rawQuery<{
+    id: string;
     review_id: string;
+    reviewer_id: string;
     decision: StandingDecision['decision'];
     reviewer_name: string | null;
     by_author: boolean;
@@ -48,7 +53,7 @@ export async function standingDecisions(
     em,
     `WITH latest AS (
        SELECT DISTINCT ON (a.review_id, a.reviewer_id)
-              a.review_id, a.decision, a.source_version_id, a.created_at,
+              a.id, a.review_id, a.reviewer_id, a.decision, a.source_version_id, a.created_at,
               u.name AS reviewer_name, a.reviewer_id = r.author_id AS by_author
          FROM review_approvals a
          JOIN workflow_reviews r ON r.id = a.review_id
@@ -62,7 +67,7 @@ export async function standingDecisions(
                         AND m.role = ANY($3::text[])))))
         ORDER BY a.review_id, a.reviewer_id, a.created_at DESC NULLS LAST, (a.decision = 'rejected') DESC
      )
-     SELECT review_id, decision, source_version_id, reviewer_name, by_author
+     SELECT id, review_id, reviewer_id, decision, source_version_id, reviewer_name, by_author
        FROM latest own
       WHERE NOT (own.by_author AND own.decision = 'rejected' AND EXISTS (
               SELECT 1 FROM latest other
@@ -74,6 +79,8 @@ export async function standingDecisions(
   const standing = new Map<string, StandingDecision[]>(reviewIds.map((id) => [id, []]));
   for (const row of rows) {
     standing.get(row.review_id)?.push({
+      approvalId: row.id,
+      reviewerId: row.reviewer_id,
       decision: row.decision,
       reviewerName: row.reviewer_name,
       byAuthor: row.by_author,
@@ -83,12 +90,51 @@ export async function standingDecisions(
   return standing;
 }
 
+/** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
+export type StaleApproval = 'moved' | 'unversioned';
+
+/** Why an approval given on `sourceVersionId` doesn't cover a source whose head is `headVersionId`; null when it does. */
+export function staleness(
+  sourceVersionId: string | null,
+  headVersionId: string | null,
+): StaleApproval | null {
+  if (sourceVersionId === null) return 'unversioned';
+  return sourceVersionId === headVersionId ? null : 'moved';
+}
+
+/** Why a decision no longer counts: stale, `replaced` by a later one, or `left`: its maker may no longer decide here. */
+export type Lapse = StaleApproval | 'replaced' | 'left';
+
+/** Why the `at`-th of a review's decisions, oldest first, counts no more; null while it does. `source` is given where an approval has to cover its head. */
+export function lapseOf(
+  decisions: ReadonlyArray<Pick<ReviewApprovalEntity, 'id' | 'reviewerId' | 'decision' | 'sourceVersionId'>>,
+  at: number,
+  standing: readonly StandingDecision[],
+  authorId: string,
+  source: { headVersionId: string | null } | null,
+): Lapse | null {
+  const { id, reviewerId, decision, sourceVersionId } = decisions[at]!;
+  if (decision === 'commented') return null;
+  if (standing.some((d) => d.approvalId === id)) {
+    return decision === 'approved' && source ? staleness(sourceVersionId, source.headVersionId) : null;
+  }
+  const isReplaced =
+    standing.some((d) => d.reviewerId === reviewerId) ||
+    (reviewerId === authorId &&
+      decisions.slice(at + 1).some((d) => d.decision === 'approved' && d.reviewerId !== authorId));
+  return isReplaced ? 'replaced' : 'left';
+}
+
+/** Whether a review was merged or closed, which keeps the decisions it ended with. */
+export const isEnded = ({ status }: Pick<WorkflowReviewEntity, 'status'>): boolean =>
+  (ENDED_REVIEW_STATUSES as readonly ReviewStatus[]).includes(status);
+
 /** What its standing decisions make a review: rejected while one asks for changes, else approved once one approves; an ended review stays as it ended. */
 export function reviewStatusOf(
   review: Pick<WorkflowReviewEntity, 'status'>,
   standing: readonly StandingDecision[],
 ): ReviewStatus {
-  if ((ENDED_REVIEW_STATUSES as readonly ReviewStatus[]).includes(review.status)) return review.status;
+  if (isEnded(review)) return review.status;
   if (standing.some((d) => d.decision === 'rejected')) return 'rejected';
   return standing.some((d) => d.decision === 'approved') ? 'approved' : 'open';
 }

@@ -108,7 +108,7 @@ export class MergeOrchestrationService {
           branchName,
           userId,
           facts,
-          decision,
+          { ...decision, act: 'update' },
         );
         if (!result.success) return conflictsBody(result);
         return result.mergedVersionId === null

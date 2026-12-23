@@ -111,4 +111,19 @@ describe("BranchSelector", () => {
     expect(onBranchChange).not.toHaveBeenCalled();
     expect(screen.getByPlaceholderText("branch-name")).toBeInTheDocument();
   });
+
+  it("explains what a branch is below its button, only off the default branch and while its menu is closed", async () => {
+    listBranches.mockResolvedValue({ workflow_id: "wf-1", branches: [branch("trunk", { is_default: true }), branch("lane")] });
+    const user = userEvent.setup();
+    const { rerender } = render(<BranchSelector workflowId="wf-1" currentBranch="lane" onBranchChange={vi.fn()} />);
+    const hint = await screen.findByRole("tooltip");
+    expect(hint).toHaveClass("top-full");
+    expect(hint).not.toHaveClass("hidden");
+
+    await user.click(screen.getByRole("button", { name: /lane/ }));
+    expect(screen.getByText(/A separate line of versions/)).toHaveClass("hidden");
+    await user.keyboard("{Escape}");
+    rerender(<BranchSelector workflowId="wf-1" currentBranch="trunk" onBranchChange={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/A separate line of versions/)).toHaveClass("hidden"));
+  });
 });

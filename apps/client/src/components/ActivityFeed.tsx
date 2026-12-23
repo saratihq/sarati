@@ -31,6 +31,7 @@ import { timeAgo } from "@/lib/format";
 import { getTagColor, isProtectedEnv } from "@/lib/envPresentation";
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
+import { FOCUS_ROWS } from "@/lib/useKeepFocus";
 import ConflictResolver from "./ConflictResolver";
 import DiffView from "./DiffView";
 import { SaratiLoader } from "./SaratiLogo";
@@ -54,6 +55,12 @@ const APPROVAL_STYLES: Record<string, { label: string; text: string }> = {
   commented: { label: "commented", text: "var(--orchestr-ink-muted)" },
 };
 
+const LAPSED_BECAUSE: Record<NonNullable<ReviewApproval["lapsed"]>, string> = {
+  moved: "the branch has changed since",
+  unversioned: "it was given before approvals covered one exact version",
+  replaced: "a later decision took its place",
+  left: "they can't decide reviews here any more",
+};
 
 function mergedDetail(source: string, target: string, result: MergeResultResponse): string {
   return result.cleaned_up
@@ -85,15 +92,19 @@ function cardLinkProps(href: string, label: string, navigate: (to: string) => vo
   } as const;
 }
 
-/** Who still holds a review by asking for changes, and what clears it; null when nobody does. */
+/** Who still holds a review by asking for changes, first the person reading it, and what clears it; null when nobody does. */
 function changesRequestedText(requests: ChangesRequest[]): string | null {
-  const reviewers = requests.filter((r) => !r.is_author).map((r) => r.reviewer_name || "Someone");
-  if (reviewers.length > 1) {
-    return `${reviewers.slice(0, -1).join(", ")} and ${reviewers.at(-1)} asked for changes — each clears theirs by approving.`;
-  }
-  if (reviewers.length === 1) return `${reviewers[0]} asked for changes — their approval clears it.`;
   if (requests.length === 0) return null;
-  return `${requests[0].reviewer_name || "The author"} asked for changes on their own review — the next approval clears it.`;
+  const reviewers = requests.filter((r) => !r.is_author).sort((a, b) => Number(b.is_you) - Number(a.is_you));
+  const names = reviewers.map((r) => (r.is_you ? "You" : r.reviewer_name || "Someone"));
+  if (names.length > 1) {
+    return `${names.slice(0, -1).join(", ")} and ${names.at(-1)} asked for changes — each clears theirs by approving.`;
+  }
+  const [{ is_you: isYou, reviewer_name: name }] = reviewers.length === 1 ? reviewers : requests;
+  if (reviewers.length === 1) return `${names[0]} asked for changes — ${isYou ? "your" : "their"} approval clears it.`;
+  return isYou
+    ? "You asked for changes on your own review — the next approval clears it."
+    : `${name || "The author"} asked for changes on their own review — the next approval clears it.`;
 }
 
 function itemTime(iso: string | null | undefined): number {
@@ -133,24 +144,28 @@ interface ConfirmOptions {
   confirmLabel?: string;
   /** Solid-danger confirm CTA (pointer removals). */
   destructive?: boolean;
+  /** Focus opens on Cancel, so pressing Enter twice confirms nothing. */
+  landOnCancel?: boolean;
   /** Where focus goes on close, when the control that opened it is gone. */
   returnFocusTo?: () => HTMLElement | null | undefined;
 }
 
-// One reviewer verdict line — who approved / requested changes, plus their note.
+// One reviewer verdict line — who approved / requested changes, plus their note; one that no longer counts has no colour and says why.
 function ApprovalRow({ approval }: { approval: ReviewApproval }) {
-  const style = APPROVAL_STYLES[approval.decision] || APPROVAL_STYLES.commented;
+  const { label, text } = APPROVAL_STYLES[approval.decision] || APPROVAL_STYLES.commented;
+  const color = approval.lapsed ? "var(--orchestr-ink-subtle)" : text;
   const Icon = approval.decision === "rejected" ? X : Check;
   return (
     <div className="flex items-start gap-2 text-[12px]">
-      <Icon size={13} className="mt-0.5 shrink-0" style={{ color: style.text }} />
+      <Icon size={13} className="mt-0.5 shrink-0" style={{ color }} />
       <div className="min-w-0">
         <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
           {approval.reviewer_name || "Someone"}
         </span>{" "}
-        <span style={{ color: style.text }}>{style.label}</span>
+        <span style={{ color }}>{label}</span>
         <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {timeAgo(approval.created_at)}
+          {approval.lapsed && ` · no longer counts: ${LAPSED_BECAUSE[approval.lapsed]}`}
         </span>
         {approval.comment && (
           <div className="mt-0.5 whitespace-pre-wrap break-words" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -188,13 +203,13 @@ interface ReviewFeedCardProps {
   busy: boolean;
   /** Named environments for the pre-merge test's env picker. */
   environments: EnvironmentSummary[] | null;
-  /** `shownVersionId` is the source head the card showed, so a branch that moved since is refused rather than approved unseen. */
+  /** `shownVersionId` is the source head the card showed, so a branch that moved since is refused rather than approved unseen; answers whether it was recorded. */
   onApproval: (
     review: ReviewSummary,
     decision: "approved" | "rejected",
     comment: string | undefined,
     shownVersionId: string | null,
-  ) => void;
+  ) => Promise<boolean>;
   onMergeRequest: (review: ReviewSummary, shown: ShownVersions) => void;
   updateOffer: UpdateOffer | null;
   onUpdate: (offer: UpdateOffer) => void;
@@ -206,23 +221,11 @@ interface ReviewFeedCardProps {
   refreshKey: number;
 }
 
-function UpdateButton({
-  size,
-  offer,
-  busy,
-  onUpdate,
-}: {
-  size: "xs" | "sm";
-  offer: UpdateOffer;
-  busy: boolean;
-  onUpdate: (offer: UpdateOffer) => void;
-}) {
+function UpdateLabel({ offer }: { offer: UpdateOffer }) {
   return (
-    <Button size={size} variant="secondary" className="max-w-full" disabled={busy} onClick={() => onUpdate(offer)}>
-      <span className="truncate">
-        Update {offer.source} from {offer.target}
-      </span>
-    </Button>
+    <span className="truncate">
+      Update {offer.source} from {offer.target}
+    </span>
   );
 }
 
@@ -307,13 +310,16 @@ function ReviewFeedCard({
     };
   }, [expanded, workflowId, review.id, review.updated_at, testEpoch, refreshKey]);
 
-  // The detail refetches whenever the list's summary moves, so it is never older than the list — and it answered the gate.
-  const status = detail?.status ?? review.status;
-  const statusStyle = STATUS_STYLES[status] || STATUS_STYLES.open;
+  // Open, the card refetches its detail with the list, and the detail answered the gate; folded, only the list is kept up to date.
+  const standing = (expanded && detail) || review;
+  const { status } = standing;
   const actionable = status !== "merged" && status !== "closed";
   const nothingToReview = actionable && detail?.up_to_date === true;
   // A protected merge needs an approval of the source's current version; an older one is stale.
-  const approvalStale = status === "approved" && detail?.target_protected === true && detail.approval_current === false;
+  const approvalStale = status === "approved" && standing.target_protected === true && standing.approval_current === false;
+  const pill = approvalStale
+    ? { label: "approval out of date", bg: "var(--orchestr-warning-tint)", text: "var(--orchestr-warning)" }
+    : { label: status, ...(STATUS_STYLES[status] || STATUS_STYLES.open) };
   const canMerge = !nothingToReview && status === "approved" && !approvalStale;
   const changesRequested = changesRequestedText(detail?.changes_requested_by ?? []);
   // Comments/approvals are rejected server-side once a review is merged/closed.
@@ -336,9 +342,9 @@ function ReviewFeedCard({
     }
   };
 
-  const submitApproval = (decision: "approved" | "rejected") => {
-    onApproval(review, decision, note.trim() || undefined, detail?.source_head_version_id ?? null);
-    setNote("");
+  const submitApproval = async (decision: "approved" | "rejected") => {
+    const recorded = await onApproval(review, decision, note.trim() || undefined, detail?.source_head_version_id ?? null);
+    if (recorded) setNote("");
   };
 
   return (
@@ -346,9 +352,9 @@ function ReviewFeedCard({
       <div className="flex items-center gap-2">
         <span
           className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase shrink-0"
-          style={{ background: statusStyle.bg, color: statusStyle.text }}
+          style={{ background: pill.bg, color: pill.text }}
         >
-          {status}
+          {pill.label}
         </span>
         <span className="text-[13px] font-semibold flex-1 truncate" style={{ color: "var(--orchestr-ink)" }}>
           {review.title}
@@ -366,7 +372,10 @@ function ReviewFeedCard({
           {commentCount} comment{commentCount !== 1 ? "s" : ""}
         </span>
         {review.approval_count > 0 && (
-          <span className="inline-flex items-center gap-1" style={{ color: "var(--orchestr-success)" }}>
+          <span
+            className="inline-flex items-center gap-1"
+            style={{ color: approvalStale ? "var(--orchestr-ink-subtle)" : "var(--orchestr-success)" }}
+          >
             <Check size={11} />
             {review.approval_count} approval{review.approval_count !== 1 ? "s" : ""}
           </span>
@@ -557,40 +566,44 @@ function ReviewFeedCard({
                     <Button
                       variant="success"
                       size="sm"
-                      onClick={() => submitApproval("approved")}
+                      onClick={() => void submitApproval("approved")}
                       disabled={busy || !detail}
+                      focusableWhenDisabled={busy}
                     >
                       Approve
                     </Button>
                     <Button
                       variant="destructive"
                       size="sm"
-                      onClick={() => submitApproval("rejected")}
+                      onClick={() => void submitApproval("rejected")}
                       disabled={busy || !detail}
+                      focusableWhenDisabled={busy}
                     >
                       Request changes
                     </Button>
-                    {canMerge && !updateOffer && (
+                    {/* One button for both, so focus stays on it when a refused merge offers the update instead. */}
+                    {canMerge && (
                       <Button
                         variant="secondary"
                         size="sm"
+                        className="max-w-full"
                         onClick={() =>
-                          onMergeRequest(review, {
-                            source: detail?.source_head_version_id,
-                            target: detail?.target_head_version_id,
-                          })
+                          updateOffer
+                            ? onUpdate(updateOffer)
+                            : onMergeRequest(review, {
+                                source: detail?.source_head_version_id,
+                                target: detail?.target_head_version_id,
+                              })
                         }
                         disabled={busy || !detail}
+                        focusableWhenDisabled={busy}
                       >
-                        Merge
+                        {updateOffer ? <UpdateLabel offer={updateOffer} /> : "Merge"}
                       </Button>
-                    )}
-                    {canMerge && updateOffer && (
-                      <UpdateButton size="sm" offer={updateOffer} busy={busy} onUpdate={onUpdate} />
                     )}
                   </>
                 )}
-                <Button variant="ghost" size="sm" onClick={() => onCloseReview(review)} disabled={busy}>
+                <Button variant="ghost" size="sm" onClick={() => onCloseReview(review)} disabled={busy} focusableWhenDisabled>
                   Close
                 </Button>
               </div>
@@ -642,7 +655,7 @@ export default function ActivityFeed({
   const [envPointers, setEnvPointers] = useState<EnvPointer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [updateOffer, setUpdateOffer] = useState<UpdateOffer | null>(null);
-  const mergeRefusal = useRef<number | null>(null);
+  const refusalToast = useRef<number | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   // When this branch was forked (branch row created_at) — null on main/unknown.
   const [branchedAt, setBranchedAt] = useState<string | null>(null);
@@ -822,17 +835,38 @@ export default function ActivityFeed({
     setPendingPromote({ environment, version });
   };
 
+  const dismissRefusal = () => {
+    if (refusalToast.current !== null) toast.dismiss(refusalToast.current);
+    refusalToast.current = null;
+  };
+
+  /** Says why a press was refused, at the top of the feed and where the person is looking, and loads the state it was refused for. */
+  const sayRefused = (title: string, e: unknown): string => {
+    const reason = e instanceof Error ? e.message : "Something went wrong. Please try again.";
+    dismissRefusal();
+    setError(reason);
+    refusalToast.current = toast.error(title, reason);
+    onChanged();
+    return reason;
+  };
+
+  /** A new press: what the last one was refused for no longer stands. */
+  const startPress = () => {
+    dismissRefusal();
+    setError(null);
+  };
+
   // Un-promote; removing prod means the workflow goes dark, so the confirm says so.
   const handleRemovePointer = (env: EnvironmentSummary, v: WorkflowVersionSummary) => {
     setPromoteMenuId(null);
     const doRemove = async () => {
-      setError(null);
+      startPress();
       try {
         await removeEnvPointer(workflowId, env.id);
         toast.success(`Removed from ${env.name}`, `No version is promoted to ${env.name} now.`);
         onChanged();
       } catch (e) {
-        setError(e instanceof Error ? e.message : `Failed to remove from ${env.name}`);
+        sayRefused(`Couldn't remove it from ${env.name}`, e);
       }
     };
     showConfirm(
@@ -850,7 +884,6 @@ export default function ActivityFeed({
     );
   };
 
-
   const hasMoved = (e: unknown) => e instanceof api.ApiError && e.code === "review_moved";
 
   // Every merge path opens this same resolver on conflicts, and lands the picks only on the versions they were made on.
@@ -861,9 +894,10 @@ export default function ActivityFeed({
     resolve: (shown: ShownVersions, resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
     updated?: string,
   ) => {
+    const refusedTitle = updated ? "Couldn't update the branch" : "Couldn't merge";
     if (!conflicts || conflicts.length === 0) {
       // A conflicts status with no conflict list is a service contract violation — fail loudly.
-      setError("Merge reported conflicts but returned none to resolve. Please retry.");
+      sayRefused(refusedTitle, new Error("The merge reported conflicts but returned none to resolve. Please retry."));
       return;
     }
     const onResolve = async (resolutions: MergeResolution[]) => {
@@ -871,11 +905,8 @@ export default function ActivityFeed({
         return await resolve({ source: source_version_id, target: target_version_id }, resolutions);
       } catch (e) {
         if (hasMoved(e)) {
-          const msg = (e as Error).message;
           setResolver(null);
-          setError(msg);
-          toast.error(updated ? "Couldn't update the branch" : "Couldn't merge", msg);
-          onChanged();
+          sayRefused(refusedTitle, e);
         }
         throw e;
       }
@@ -889,6 +920,8 @@ export default function ActivityFeed({
     warnSaved(ctx?.updated ? "Updated, with a warning" : "Merged, with a warning", result.warnings);
     if (ctx?.updated) {
       toast.success("Branch updated", ctx.updated);
+      setUpdateOffer(null);
+      setError(null);
       onChanged();
       return;
     }
@@ -904,9 +937,9 @@ export default function ActivityFeed({
     decision: "approved" | "rejected",
     comment: string | undefined,
     shownVersionId: string | null,
-  ) => {
+  ): Promise<boolean> => {
     setBusy(true);
-    setError(null);
+    startPress();
     try {
       const recorded = await api.approveReview(workflowId, review.id, decision, comment, shownVersionId);
       setUpdateOffer(null);
@@ -914,10 +947,10 @@ export default function ActivityFeed({
       else if (recorded.review_status === "approved") toast.success("Review approved");
       else toast.info("Your approval is recorded", "The review still has changes requested.");
       onChanged();
+      return true;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to submit approval");
-      // The card reloads so the reviewer sees what landed since.
-      if (hasMoved(e)) onChanged();
+      sayRefused(decision === "approved" ? "Couldn't approve" : "Couldn't request changes", e);
+      return false;
     } finally {
       setBusy(false);
     }
@@ -925,7 +958,7 @@ export default function ActivityFeed({
 
   const handleMerge = async (review: ReviewSummary, shown: ShownVersions) => {
     setBusy(true);
-    setError(null);
+    startPress();
     setUpdateOffer(null);
     try {
       const result = await api.mergeReview(workflowId, review.id, shown);
@@ -939,12 +972,8 @@ export default function ActivityFeed({
         );
       }
     } catch (e) {
-      // Toast as well as banner: the top banner can be scrolled off when merging from deep in the feed.
-      const msg = e instanceof Error ? e.message : "Failed to merge review";
-      setError(msg);
-      offerUpdateOn(e, { source: review.source_branch, target: review.target_branch, reviewId: review.id, refusal: msg });
-      mergeRefusal.current = toast.error("Couldn't merge", msg);
-      if (hasMoved(e)) onChanged();
+      const refusal = sayRefused("Couldn't merge", e);
+      offerUpdateOn(e, { source: review.source_branch, target: review.target_branch, reviewId: review.id, refusal });
     } finally {
       setBusy(false);
     }
@@ -953,7 +982,7 @@ export default function ActivityFeed({
   // Branch merge: the cleanup path into main without a review; same resolver on conflicts.
   const handleMergeBranch = async () => {
     setBusy(true);
-    setError(null);
+    startPress();
     setUpdateOffer(null);
     try {
       const result = await api.mergeBranch(workflowId, branch, "main", { source: newestVersion(versions ?? [])?.id });
@@ -967,10 +996,8 @@ export default function ActivityFeed({
         );
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : "Failed to merge branch";
-      setError(msg);
-      offerUpdateOn(e, { source: branch, target: "main", reviewId: null, refusal: msg });
-      if (hasMoved(e)) onChanged();
+      const refusal = sayRefused("Couldn't merge", e);
+      offerUpdateOn(e, { source: branch, target: "main", reviewId: null, refusal });
     } finally {
       setBusy(false);
     }
@@ -984,14 +1011,11 @@ export default function ActivityFeed({
 
   // The branch takes the target's changes and resolves the conflicts here, where a review and a test see them.
   const handleUpdateFrom = async ({ source, target }: UpdateOffer) => {
-    // The refusal this update answers is obsolete, and it would sit over the resolver's footer.
-    if (mergeRefusal.current !== null) toast.dismiss(mergeRefusal.current);
-    mergeRefusal.current = null;
+    // The refusal's toast would sit over the resolver's footer; the offer itself stays until the update lands.
+    dismissRefusal();
     setBusy(true);
     try {
       const result = await api.updateBranch(workflowId, source, target);
-      setUpdateOffer(null);
-      setError(null);
       const next = `"${source}" has "${target}"'s changes — test it again and get it approved before merging`;
       if (result.status === "conflicts") {
         openResolver(
@@ -1006,12 +1030,13 @@ export default function ActivityFeed({
         );
         return;
       }
+      setUpdateOffer(null);
+      setError(null);
       toast.success(result.status === "up_to_date" ? "Already up to date" : "Branch updated", next);
       warnSaved("Updated, with a warning", result.warnings);
       onChanged();
     } catch (e) {
-      setUpdateOffer(null);
-      setError(e instanceof Error ? e.message : "Failed to update the branch");
+      sayRefused("Couldn't update the branch", e);
     } finally {
       setBusy(false);
     }
@@ -1022,10 +1047,11 @@ export default function ActivityFeed({
       {
         title: "Merge into main?",
         message: branchProtected
-          ? `"${branch}" merges into "main" as new versions. "${branch}" is protected, so it is kept.`
-          : `"${branch}" merges into "main" as new versions. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
+          ? `"${branch}" merges into "main" as one new version. "${branch}" is protected, so it is kept.`
+          : `"${branch}" merges into "main" as one new version. Then "${branch}" is deleted along with its reviews — unless a review of it into "main" is still under way; that review is marked merged and the branch is kept.`,
         consequence: "Merges cannot be undone — recovery means manually reverting on main.",
         confirmLabel: "Merge",
+        landOnCancel: true,
       },
       () => void handleMergeBranch(),
     );
@@ -1035,9 +1061,10 @@ export default function ActivityFeed({
     showConfirm(
       {
         title: "Merge this review?",
-        message: `"${review.source_branch}" merges into "${review.target_branch}" as new versions.`,
+        message: `"${review.source_branch}" merges into "${review.target_branch}" as one new version.`,
         consequence: "Merges cannot be undone — recovery means manually reverting on the target branch.",
         confirmLabel: "Merge",
+        landOnCancel: true,
       },
       () => handleMerge(review, shown),
     );
@@ -1057,13 +1084,13 @@ export default function ActivityFeed({
 
   const handleCloseReview = async (review: ReviewSummary) => {
     setBusy(true);
-    setError(null);
+    startPress();
     try {
       await api.closeReview(workflowId, review.id);
       toast.success("Review closed");
       onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to close review");
+      sayRefused("Couldn't close the review", e);
     } finally {
       setBusy(false);
     }
@@ -1088,7 +1115,7 @@ export default function ActivityFeed({
   const handleCreateReview = async () => {
     if (!formTitle.trim()) return;
     setSubmitting(true);
-    setError(null);
+    startPress();
     try {
       await api.createReview(workflowId, {
         source_branch: branch,
@@ -1102,7 +1129,7 @@ export default function ActivityFeed({
       setFormDesc("");
       onChanged();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to create review");
+      sayRefused("Couldn't create the review", e);
     } finally {
       setSubmitting(false);
     }
@@ -1390,6 +1417,7 @@ export default function ActivityFeed({
         message={confirm?.message ?? ""}
         consequence={confirm?.consequence}
         destructive={confirm?.destructive}
+        landOnCancel={confirm?.landOnCancel}
         confirmLabel={confirm?.confirmLabel ?? "Confirm"}
         returnFocusTo={confirm?.returnFocusTo}
         onConfirm={() => {
@@ -1410,7 +1438,16 @@ export default function ActivityFeed({
         >
           <span>{error}</span>
           {updateOffer?.reviewId === null && (
-            <UpdateButton size="xs" offer={updateOffer} busy={busy} onUpdate={(offer) => void handleUpdateFrom(offer)} />
+            <Button
+              size="xs"
+              variant="secondary"
+              className="max-w-full"
+              disabled={busy}
+              focusableWhenDisabled
+              onClick={() => void handleUpdateFrom(updateOffer)}
+            >
+              <UpdateLabel offer={updateOffer} />
+            </Button>
           )}
         </div>
       )}
@@ -1479,6 +1516,7 @@ export default function ActivityFeed({
                   size="sm"
                   onClick={handleCreateReview}
                   disabled={submitting || !formTitle.trim()}
+                  focusableWhenDisabled={submitting}
                 >
                   {submitting ? "Creating..." : "Create review"}
                 </Button>
@@ -1499,7 +1537,7 @@ export default function ActivityFeed({
                 New review
               </Button>
               <Tooltip content={GLOSSARY.merge}>
-                <Button variant="ghost" size="sm" onClick={handleMergeBranchRequest} disabled={busy || nothingNew}>
+                <Button variant="ghost" size="sm" onClick={handleMergeBranchRequest} disabled={busy || nothingNew} focusableWhenDisabled={busy}>
                   <GitMerge size={13} />
                   Merge into main
                 </Button>
@@ -1530,7 +1568,7 @@ export default function ActivityFeed({
           </div>
         )
       ) : (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5" {...{ [FOCUS_ROWS]: "" }}>
           {items.map((item) =>
             item.kind === "version" ? (
               item.version.is_fork_point ? (

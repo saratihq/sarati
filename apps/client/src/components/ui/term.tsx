@@ -9,7 +9,7 @@ export const GLOSSARY = {
   sync: "Copies the live deployment back into Sarati as a new version. (The opposite direction of deploying.)",
   deploy: "Pushes this version live to the environment. The deployment keeps the same webhook URLs.",
   engine: "Where an automation runs — Sarati's own runtime.",
-  merge: "Applies a branch's changes onto the target branch as new versions.",
+  merge: "Applies a branch's changes onto the target branch as one new version.",
   save: "Records your edits as a new version. It does NOT change what runs — Publish does that.",
   publish: "Makes a version live. Runs and triggers start using it immediately. This is the release step.",
   restore: "Rolls the live version back to an earlier one — instantly, without creating a new version.",

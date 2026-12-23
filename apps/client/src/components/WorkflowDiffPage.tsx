@@ -16,15 +16,15 @@ import { buildNodeDiffDetail, buildUnifiedGraph, summarizeDiff, type NodeDiffDet
 
 function VersionLabel({ version, branchName }: { version: WorkflowVersionSummary; branchName?: string }) {
   return (
-    <div className="flex items-center gap-2">
-      <span className="text-[12px] font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
+    <div className="flex items-center gap-2 min-w-0">
+      <span className="text-[12px] font-mono truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
         {branchName ?? version.branch_name ?? "main"}
       </span>
       <span className="text-[14px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
         v{version.version_number}
       </span>
       {version.commit_message && (
-        <span className="text-[11px] truncate max-w-[200px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+        <span className="hidden sm:inline text-[11px] min-w-0 truncate max-w-[200px]" style={{ color: "var(--orchestr-ink-muted)" }}>
           {version.commit_message}
         </span>
       )}
@@ -401,12 +401,12 @@ export default function WorkflowDiffPage() {
           display: isCrossBranch ? "none" : undefined,
         }}
       >
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
             Base
           </span>
           <select
-            className="text-[12px] px-2 py-1 rounded bg-transparent"
+            className="text-[12px] px-2 py-1 rounded bg-transparent min-w-0"
             style={{
               border: "1px solid var(--orchestr-line)",
               color: "var(--orchestr-ink)",
@@ -423,12 +423,12 @@ export default function WorkflowDiffPage() {
           </select>
           {baseVersion && <VersionLabel version={baseVersion} branchName={baseBranch} />}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
             Head
           </span>
           <select
-            className="text-[12px] px-2 py-1 rounded bg-transparent"
+            className="text-[12px] px-2 py-1 rounded bg-transparent min-w-0"
             style={{
               border: "1px solid var(--orchestr-line)",
               color: "var(--orchestr-ink)",
