@@ -59,6 +59,43 @@ describe("ComposerBar reattach", () => {
   });
 });
 
+describe("ComposerBar sending a message", () => {
+  it.each([[true], [false]])("keeps the focus where it was pressed from while it is answered, from Send too (panel: %s)", async (panel) => {
+    composerStatus.mockResolvedValue({ available: true });
+    Element.prototype.scrollTo = vi.fn();
+    const answered = Promise.withResolvers<void>();
+    composerStream.mockImplementation(async function* () {
+      await answered.promise;
+    });
+    render(<ComposerBar workflowId="wf-1" panel={panel} />);
+    const message = await screen.findByLabelText("Composer message");
+    const send = screen.getByRole("button", { name: "Send" });
+
+    await userEvent.type(message, "Count the loaves{Enter}");
+    expect(message).toHaveFocus();
+    await userEvent.keyboard("and more{Enter}");
+    expect(message).toHaveValue("");
+    await act(async () => answered.resolve());
+
+    await userEvent.type(message, "Now the rolls");
+    act(() => send.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(composerStream).toHaveBeenCalledTimes(2);
+    expect(send).toHaveFocus();
+  });
+
+  it("lets go of the field under a finger, whose keyboard would cover the answer", async () => {
+    composerStatus.mockResolvedValue({ available: true });
+    Element.prototype.scrollTo = vi.fn();
+    vi.stubGlobal("matchMedia", (media: string) => ({ matches: media === "(pointer: coarse)" }));
+    render(<ComposerBar workflowId="wf-1" panel />);
+
+    await userEvent.type(await screen.findByLabelText("Composer message"), "Count the loaves{Enter}");
+    expect(composerStream).toHaveBeenCalledTimes(1);
+    expect(document.body).toHaveFocus();
+  });
+});
+
 describe("ComposerBar save offer", () => {
   const offerFor = async (role: "member" | "owner"): Promise<string> => {
     composerStatus.mockResolvedValue({ available: true });

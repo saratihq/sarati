@@ -164,6 +164,21 @@ describe("FlowCanvas in the editor", () => {
   });
 });
 
+describe("FlowCanvas by keyboard on a comparison", () => {
+  it.each(["Enter", " "])("opens the step in focus on %j as a click does, and neither moves nor removes one", (key) => {
+    const open = vi.fn();
+    const { container } = render(<FlowCanvas preparsedNodes={[step("mail", "Send email", { status: "modified-new" })]} preparsedEdges={[]} onNodeKeyOpen={open} />);
+    const card = container.querySelector<HTMLElement>(".react-flow__node")!;
+    expect(card).toHaveAccessibleDescription("On a changed step, press Enter or Space to see what changed.");
+
+    fireEvent.keyDown(card, { key: "ArrowRight" });
+    fireEvent.keyDown(card, { key: "Delete" });
+    expect(container.querySelector(".react-flow__node.selected")).toBeNull();
+    fireEvent.keyDown(card, { key });
+    expect(open).toHaveBeenCalledExactlyOnceWith("mail");
+  });
+});
+
 describe("FlowCanvas when it opens", () => {
   beforeEach(() => {
     vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {

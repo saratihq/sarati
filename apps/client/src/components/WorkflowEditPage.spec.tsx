@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
+import { leaveFocusTo } from "@/lib/focusReturn";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { toast } from "@/lib/toast";
 import { windowOf } from "@/lib/windowWidth.testing";
@@ -122,6 +123,21 @@ beforeEach(() => {
         parameters: { to: { type: "STRING", required: true } },
       },
     ],
+  });
+});
+
+describe("WorkflowEditPage opened by a new workflow's first Save", () => {
+  it.each([true, false])("has the focus on its own Save only then (%s)", async (afterSave) => {
+    const { rerender } = render(<button>Save</button>);
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    if (afterSave) leaveFocusTo();
+
+    rerender(<WorkflowEditPage />);
+    expect(document.activeElement).toBe(afterSave ? await screen.findByRole("button", { name: "Save new version" }) : document.body);
+    rerender(<p>Elsewhere</p>);
+    rerender(<WorkflowEditPage />);
+    expect(document.body).toHaveFocus();
+    await waitFor(() => expect(api.runAsAccounts).toHaveBeenCalled());
   });
 });
 

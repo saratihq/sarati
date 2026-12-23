@@ -43,6 +43,9 @@ const STEP_KEYS = {
   "node.a11yDescription.keyboardDisabled":
     "Press Enter or Space to open this step's settings, the arrow keys to move it, Delete to remove it.",
 };
+const CHANGED_STEP_KEYS = {
+  "node.a11yDescription.keyboardDisabled": "On a changed step, press Enter or Space to see what changed.",
+};
 
 // Tool-binding eligibility (invariant #14) — must stay in lockstep with the compiler's
 // tool-edge peel, so an invalid wiring can't be drawn rather than being rejected at compile.
@@ -949,7 +952,7 @@ function FlowCanvasInner({
         maxZoom={2}
         onMove={handleMove}
         onNodeClick={handleNodeClick}
-        ariaLabelConfig={onNodeKeyOpen ? STEP_KEYS : undefined}
+        ariaLabelConfig={onNodeKeyOpen && (editable ? STEP_KEYS : CHANGED_STEP_KEYS)}
         onNodeDragStart={canDrag ? handleNodeDragStart : undefined}
         onNodeDragStop={canDrag ? handleNodeDragStop : undefined}
         onConnect={editable ? handleConnect : undefined}

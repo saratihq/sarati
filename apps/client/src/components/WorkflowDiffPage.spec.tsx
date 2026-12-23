@@ -17,12 +17,13 @@ type CanvasProps = {
   preparsedNodes: UnifiedNode[];
   highlightedNodeId: string | null;
   onNodeClick: (key: string) => void;
+  onNodeKeyOpen: (key: string) => void;
   opensOn?: UnifiedNode;
   syncedViewport: { x: number } | null;
   onViewportChange: (viewport: { x: number; y: number; zoom: number }) => void;
 };
 vi.mock("@/components/FlowCanvas", () => ({
-  default: ({ preparsedNodes, highlightedNodeId, onNodeClick, opensOn, syncedViewport, onViewportChange }: CanvasProps) => (
+  default: ({ preparsedNodes, highlightedNodeId, onNodeClick, onNodeKeyOpen, opensOn, syncedViewport, onViewportChange }: CanvasProps) => (
     <ul
       aria-label="canvas"
       data-opens-on={opensOn?.name}
@@ -31,7 +32,7 @@ vi.mock("@/components/FlowCanvas", () => ({
     >
       {preparsedNodes.map((n) => (
         <li key={n.key} aria-current={n.key === highlightedNodeId}>
-          <button onClick={() => onNodeClick(n.key)}>{`${n.key} ${n.name} ${n.status}`}</button>
+          <button onClick={() => onNodeClick(n.key)} onKeyDown={() => onNodeKeyOpen(n.key)}>{`${n.key} ${n.name} ${n.status}`}</button>
         </li>
       ))}
     </ul>
@@ -224,6 +225,14 @@ describe("WorkflowDiffPage with two steps of one name", () => {
     expect(drawer).toHaveTextContent("ben");
     expect(drawer).not.toHaveTextContent("ana");
     expect(lit()).toEqual([["mail_2 Send email modified-old"], ["mail_2 Send email modified-new"]]);
+  });
+
+  it.each([0, 1])("opens a changed step by its key too, on side %i", async (side) => {
+    const steps = [step("mail_1", "Send email")];
+    compare(steps, steps, [{ operation: "modify_node", target_id: "mail_1", target_name: "Send email", path: "parameters.to", new_value: "ana" }]);
+    fireEvent.keyDown((await screen.findAllByRole("button", { name: /mail_1 Send email modified/ }))[side], { key: "Enter" });
+
+    expect(screen.getByRole("dialog", { name: "Diff for Send email" })).toHaveTextContent("ana");
   });
 
   it("lights a renamed step on both sides, though the new version has it under another id", async () => {

@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Target, ChevronDown, ChevronRight } from "lucide-react";
 import { DIFF_COLORS } from "@/lib/constants";
 import { kindAt } from "@/lib/changedValue";
 import type { NodeDiffDetail, NodeParamChange } from "@/lib/diffHelpers";
+import { focusContainer, rememberOpener } from "@/lib/focusReturn";
+import { useDialogKeys } from "@/lib/useDialogKeys";
 import { fieldInWords, stepTypeLabel, typeInWords } from "@/lib/stepType";
 import ChangedValue from "./ChangedValue";
 import NodeIcon from "./NodeIcon";
@@ -101,20 +103,22 @@ function Section({ label, changes, defaultOpen }: { label: string; changes: Node
   );
 }
 
-export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNode }: ParamDiffDrawerProps) {
-  // Close on Esc — standard right-drawer pattern.
+export default function ParamDiffDrawer({ detail, ...props }: ParamDiffDrawerProps) {
+  // Its body mounts as it opens, when what has the focus is what opened it.
+  return detail && <Drawer detail={detail} {...props} />;
+}
+
+function Drawer({ detail, nodeType, onClose, onJumpToNode }: ParamDiffDrawerProps & { detail: NodeDiffDetail }) {
+  const panel = useRef<HTMLElement>(null);
+  const [focusOpener] = useState(rememberOpener);
+  useDialogKeys(panel, onClose);
   useEffect(() => {
-    if (!detail) return;
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [detail, onClose]);
+    if (panel.current) focusContainer(panel.current);
+    return () => focusOpener();
+  }, [focusOpener]);
 
   const grouped = useMemo(() => {
     const map = new Map<NodeParamChange["section"], NodeParamChange[]>();
-    if (!detail) return map;
     for (const change of detail.changes) {
       if (!map.has(change.section)) map.set(change.section, []);
       map.get(change.section)!.push(change);
@@ -124,7 +128,6 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
 
   // Summary counters at the top of the drawer.
   const counts = useMemo(() => {
-    if (!detail) return { added: 0, removed: 0, modified: 0 };
     let added = 0;
     let removed = 0;
     let modified = 0;
@@ -135,8 +138,6 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
     }
     return { added, removed, modified };
   }, [detail]);
-
-  if (!detail) return null;
 
   return (
     <>
@@ -150,8 +151,10 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
       />
       {/* Drawer panel */}
       <aside
+        ref={panel}
         className="fixed top-0 right-0 z-[300] flex flex-col"
         style={{
+          outlineOffset: -2,
           width: "min(420px, 100vw)",
           height: "100vh",
           background: "var(--orchestr-surface-card)",
@@ -159,6 +162,7 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
           boxShadow: "-20px 0 50px rgba(0,0,0,0.4)",
         }}
         role="dialog"
+        aria-modal="true"
         aria-label={`Diff for ${detail.name}`}
       >
         {/* Header — sticky */}

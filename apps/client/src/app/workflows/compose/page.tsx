@@ -12,6 +12,7 @@ import InlineRename from "@/components/InlineRename";
 import MissingFields from "@/components/MissingFields";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
+import { leaveFocusTo } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
@@ -219,6 +220,7 @@ function ComposeNewWorkflow() {
     const created = useWorkflow.getState().workflowId;
     if (created) {
       adoptSessionForWorkflow(created); // the conversation follows the workflow
+      leaveFocusTo();
       router.replace(editorUrl(created, useWorkflow.getState().templateSlug));
     } else {
       manualNav.current = false; // deploy failed — the composer path stays armed
@@ -275,7 +277,13 @@ function ComposeNewWorkflow() {
           {hasSteps && missing.length > 0 && !error && (
             <MissingFields missing={missing} onOpen={openStep} />
           )}
-          <Button size="sm" onClick={() => void handleCreate()} disabled={!canCreate}>
+          <Button
+            size="sm"
+            onClick={() => void handleCreate()}
+            disabled={!canCreate}
+            focusableWhenDisabled={isLoading || createdId !== null}
+            pending={isLoading}
+          >
             <Rocket size={13} />
             {saveLabel(isLoading, fromTemplate)}
           </Button>

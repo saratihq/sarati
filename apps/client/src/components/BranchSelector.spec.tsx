@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -42,6 +42,27 @@ describe("BranchSelector", () => {
     expect(createBranch).toHaveBeenCalledWith("wf-1", "fewer-stories");
     expect(screen.queryByPlaceholderText("branch-name")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New branch" })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["a branch made", "{Tab}{Tab}{Enter}lane{Enter}"],
+    ["a branch picked", "{Enter}"],
+    ["Escape", "{Escape}"],
+  ])("gives the focus back to its button after %s", async (_, keys) => {
+    createBranch.mockResolvedValue(branch("lane"));
+    const user = userEvent.setup();
+    render(<BranchSelector workflowId="wf-1" currentBranch="main" onBranchChange={vi.fn()} />);
+    const button = screen.getByRole("button", { name: "main" });
+    act(() => button.focus());
+    await user.keyboard("{Enter}");
+    await screen.findByText("default");
+    await user.tab();
+
+    await user.keyboard(keys);
+
+    await waitFor(() => expect(screen.queryByText("default")).not.toBeInTheDocument());
+    expect(createBranch).toHaveBeenCalledTimes(keys.includes("lane") ? 1 : 0);
+    expect(button).toHaveFocus();
   });
 
   it("tells the page its branches changed once protecting one succeeds, so open reviews re-read the merge gate", async () => {

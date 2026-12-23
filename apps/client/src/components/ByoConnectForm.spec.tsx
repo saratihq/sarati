@@ -138,6 +138,33 @@ describe("ByoConnectForm, once a key is saved", () => {
     return onConnected;
   }
 
+  it("saves it on Enter in the field once something is in it, and keeps the focus there", async () => {
+    render(<ByoConnectForm apps={[HUBSPOT]} envProviders={new Set()} connections={[]} settled={new Set()} onConnected={vi.fn()} />);
+    await userEvent.click(screen.getByTestId("byo-app-hubspot"));
+    await userEvent.keyboard("{Enter}");
+    expect(createTokenConnection).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("made-up-key{Enter}");
+    expect(await screen.findByRole("status")).toHaveTextContent("Connected HubSpot");
+    expect(createTokenConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ provider: "hubspot" }));
+    expect(screen.getByTestId("byo-token")).toHaveFocus();
+  });
+
+  it("keeps the focus on Connect while it is checked and once its field is empty again, and takes no second press", async () => {
+    const answer = Promise.withResolvers<ConnectionTestResult>();
+    await connect(() => answer.promise);
+    const button = await screen.findByRole("button", { name: "Connecting…" });
+    expect(button).toHaveFocus();
+    await userEvent.click(button);
+    await act(async () => answer.resolve({ ok: true, status: "active" }));
+    const again = screen.getByRole("button", { name: "Connect" });
+    // jsdom keeps the focus on a natively disabled button, a browser does not.
+    expect(again).toBeEnabled();
+    expect(again).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(createTokenConnection).toHaveBeenCalledTimes(1);
+  });
+
   it("lists it at once, and calls it connected only once its check found nothing", async () => {
     const answer = Promise.withResolvers<ConnectionTestResult>();
     const onConnected = await connect(() => answer.promise);
@@ -147,7 +174,7 @@ describe("ByoConnectForm, once a key is saved", () => {
     await act(async () => answer.resolve({ ok: true, status: "active", detail: "The app accepts this key." }));
     expect(screen.getByRole("status")).toHaveTextContent(/^Connected HubSpot$/);
     expect(screen.getByTestId("byo-token")).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("aria-disabled", "true");
     expect(toasts()).toEqual([]);
   });
 

@@ -98,6 +98,27 @@ describe("ConnectionsDialog: apps that failed to load", () => {
   });
 });
 
+describe("ConnectionsDialog: a one-click app", () => {
+  it("keeps the focus on its tile while the sign-in is open, and opens no second one", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    listManagedApps.mockResolvedValue({ apps: [{ slug: "slack", name: "Slack" }] } as never);
+    loadByoApps.mockResolvedValue([]);
+    const answer = Promise.withResolvers<string | null>();
+    vi.mocked(managed.connectAppWithFeedback).mockReturnValue(answer.promise);
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+    const tile = await screen.findByRole("button", { name: "Connect Slack" });
+    act(() => tile.focus());
+
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(managed.connectAppWithFeedback).toHaveBeenCalledTimes(1);
+    expect(tile).toHaveFocus();
+    expect(tile).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer.resolve(null));
+    expect(tile).toHaveFocus();
+    expect(tile).toHaveAttribute("aria-disabled", "false");
+  });
+});
+
 describe("ConnectionsDialog: a connected account that has expired", () => {
   it("wraps where it has no room, a long name too, with what belongs together on one line", async () => {
     vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
@@ -319,7 +340,7 @@ describe("ConnectionsDialog: several tries in one form", () => {
     expect(said()).toEqual(["Connected Airtable"]);
     expect(keys()).toEqual(["good"]);
     expect(field()).toHaveValue("");
-    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Connect" })).toHaveAttribute("aria-disabled", "true");
     expect(toasts()).toEqual([]);
   });
 

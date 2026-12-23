@@ -525,6 +525,7 @@ export default function WorkflowDiffPage() {
                   syncedViewport={sharedViewport}
                   onViewportChange={handleViewportChange}
                   onNodeClick={handleNodeClick}
+                  onNodeKeyOpen={handleNodeClick}
                   opensOn={opensOn}
                   fill
                 />
@@ -548,6 +549,7 @@ export default function WorkflowDiffPage() {
                   syncedViewport={sharedViewport}
                   onViewportChange={handleViewportChange}
                   onNodeClick={handleNodeClick}
+                  onNodeKeyOpen={handleNodeClick}
                   opensOn={opensOn}
                   fill
                 />

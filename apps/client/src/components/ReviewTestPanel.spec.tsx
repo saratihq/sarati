@@ -510,6 +510,22 @@ describe("ReviewTestPanel tests what the card shows", () => {
     expect(testReviewBranch).toHaveBeenCalledExactlyOnceWith("wf", "rev", onCard, {});
   });
 
+  it("keeps the focus on the button while the test runs, and takes no second press", async () => {
+    const answer = Promise.withResolvers<api.ReviewTestSummary>();
+    testReviewBranch.mockReturnValue(answer.promise);
+    render(panel());
+    act(() => screen.getByRole("button", { name: "Test this branch" }).focus());
+    press();
+    confirm();
+
+    const running = await screen.findByRole("button", { name: "Running test…" });
+    expect(running).toHaveFocus();
+    fireEvent.click(running);
+    expect(screen.queryByRole("button", { name: "Run test" })).not.toBeInTheDocument();
+    await act(async () => answer.resolve(summary([])));
+    expect(screen.getByRole("button", { name: "Test this branch" })).toHaveFocus();
+  });
+
   it("holds the test until the card has the versions it would run", async () => {
     const { rerender } = render(panel({ shown: null }));
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();

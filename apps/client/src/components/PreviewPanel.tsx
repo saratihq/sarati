@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref, type RefObject } from "react";
 import { Undo2, Redo2 } from "lucide-react";
 import type { NodeTypeEntry } from "@/api/client";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useCanvasHistory } from "@/lib/useCanvasHistory";
 import { useCanvasClipboard } from "@/lib/useCanvasClipboard";
 import { focusContainer } from "@/lib/focusReturn";
+import { useKeepFocus } from "@/lib/useKeepFocus";
 import { Button } from "@/components/ui/button";
 import ConnectCaptureBanner from "./ConnectCaptureBanner";
 import FlowCanvas from "./FlowCanvas";
@@ -49,6 +50,16 @@ function HistoryButtons({
       >
         <Redo2 size={15} />
       </Button>
+    </div>
+  );
+}
+
+// `nokey`: React Flow's own keys, Delete above all, never act on the step from in here.
+function FloatingPanel({ panel, label, children }: { panel: RefObject<HTMLDivElement | null>; label: string; children: ReactNode }) {
+  useKeepFocus(panel);
+  return (
+    <div ref={panel} role="region" aria-label={label} className="nokey absolute top-0 right-0 h-full flex z-20 rounded-xl">
+      {children}
     </div>
   );
 }
@@ -347,13 +358,7 @@ export default function PreviewPanel({
           selectNonce={selectRequest.nonce}
         />
         {slotOpen && (
-          // `nokey`: React Flow's own keys, Delete above all, never act on the step from in here.
-          <div
-            ref={panelRef}
-            role="region"
-            aria-label={irActiveSelection ? "Step settings" : "Step catalog"}
-            className="nokey absolute top-0 right-0 h-full flex z-20 rounded-xl"
-          >
+          <FloatingPanel panel={panelRef} label={irActiveSelection ? "Step settings" : "Step catalog"}>
             {irActiveSelection ? (
               <IrNodeInspector
                 key={irActiveSelection}
@@ -367,7 +372,7 @@ export default function PreviewPanel({
                 onClose={closeSlot}
               />
             )}
-          </div>
+          </FloatingPanel>
         )}
       </div>
     </div>

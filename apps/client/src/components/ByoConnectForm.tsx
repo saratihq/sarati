@@ -453,7 +453,7 @@ function AppCredentialForm({
 
       {/* apiKey / custom / a personal token: one secret field */}
       {(scheme.type === "apiKey" || scheme.type === "custom" || oauthWay === "token") && (
-        <>
+        <CredentialForm onSubmit={saveToken}>
           <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
             <Input
               type="password"
@@ -462,6 +462,7 @@ function AppCredentialForm({
               onChange={(e) => setToken(e.target.value)}
               placeholder={personalToken ? "Paste your token" : "Paste your key"}
               aria-describedby={personalToken ? "byo-token-hint" : undefined}
+              autoComplete="off"
               data-testid="byo-token"
             />
           </Field>
@@ -481,21 +482,16 @@ function AppCredentialForm({
           {outcome}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
-            <Button
-              variant="ai"
-              size="sm"
-              disabled={!credential || busy}
-              onClick={() => void saveToken()}
-            >
+            <Button type="submit" variant="ai" size="sm" disabled={!credential} focusableWhenDisabled pending={busy}>
               {busy ? savingLabel : saveLabel}
             </Button>
           </div>
-        </>
+        </CredentialForm>
       )}
 
       {/* basic: username + password */}
       {scheme.type === "basic" && (
-        <>
+        <CredentialForm onSubmit={saveToken}>
           <Field label="Username">
             <Input
               autoFocus
@@ -514,6 +510,7 @@ function AppCredentialForm({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               aria-describedby={scheme.passwordHint ? "byo-password-hint" : undefined}
+              autoComplete="off"
               data-testid="byo-password"
             />
           </Field>
@@ -523,16 +520,11 @@ function AppCredentialForm({
           {outcome}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
-            <Button
-              variant="ai"
-              size="sm"
-              disabled={!credential || busy}
-              onClick={() => void saveToken()}
-            >
+            <Button type="submit" variant="ai" size="sm" disabled={!credential} focusableWhenDisabled pending={busy}>
               {busy ? savingLabel : saveLabel}
             </Button>
           </div>
-        </>
+        </CredentialForm>
       )}
 
       {/* oauth2: our app (if configured) and/or the user's own client */}
@@ -548,7 +540,7 @@ function AppCredentialForm({
               <Button
                 variant="ai"
                 size="sm"
-                disabled={busy}
+                pending={busy}
                 onClick={() => void startOAuth({ same_app_as: replaces.id })}
               >
                 {busy ? "Connecting…" : "Sign in again"}
@@ -559,7 +551,7 @@ function AppCredentialForm({
             <Button
               variant="ai"
               size="sm"
-              disabled={busy}
+              pending={busy}
               onClick={() => void startOAuth()}
               data-testid="byo-oauth-managed"
             >
@@ -567,7 +559,7 @@ function AppCredentialForm({
             </Button>
           )}
           {oauthWay === "own-app" && (
-            <div className="flex flex-col gap-3 pt-1">
+            <CredentialForm onSubmit={() => startOAuth(own)}>
               {kept?.client_id ? (
                 <Hint>The client secret is never shown, so enter it again.</Hint>
               ) : !hasEnvProvider && (
@@ -593,6 +585,7 @@ function AppCredentialForm({
                   onChange={(e) =>
                     setOwn({ ...own, client_secret: e.target.value })
                   }
+                  autoComplete="off"
                   data-testid="byo-client-secret"
                 />
               </Field>
@@ -624,17 +617,11 @@ function AppCredentialForm({
                 />
               </Field>
               <div className="flex justify-end">
-                <Button
-                  variant="ai"
-                  size="sm"
-                  disabled={!ownClientValid || busy}
-                  onClick={() => void startOAuth(own)}
-                  data-testid="byo-oauth-own"
-                >
+                <Button type="submit" variant="ai" size="sm" disabled={!ownClientValid} focusableWhenDisabled pending={busy} data-testid="byo-oauth-own">
                   {busy ? "Connecting…" : "Connect"}
                 </Button>
               </div>
-            </div>
+            </CredentialForm>
           )}
           {oauthWays
             .filter((way) => way !== oauthWay)
@@ -679,6 +666,20 @@ function OutcomeNote({ kind, title, text }: Outcome) {
         </p>
       )}
     </div>
+  );
+}
+
+function CredentialForm({ onSubmit, children }: { onSubmit: () => Promise<void>; children: ReactNode }) {
+  return (
+    <form
+      className="flex flex-col gap-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onSubmit();
+      }}
+    >
+      {children}
+    </form>
   );
 }
 

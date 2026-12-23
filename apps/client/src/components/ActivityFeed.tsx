@@ -604,7 +604,9 @@ function ReviewFeedCard({
                       variant="secondary"
                       size="sm"
                       onClick={() => void handlePostComment()}
-                      disabled={postingComment || !commentBody.trim()}
+                      disabled={!commentBody.trim()}
+                      focusableWhenDisabled
+                      pending={postingComment}
                     >
                       {postingComment ? "Posting..." : "Comment"}
                     </Button>
@@ -1591,7 +1593,14 @@ export default function ActivityFeed({
       {!isMain && (
         <div className="mb-4">
           {creating ? (
-            <div className="rounded-xl p-4 space-y-2" style={CARD_STYLE}>
+            <form
+              className="rounded-xl p-4 space-y-2"
+              style={CARD_STYLE}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleCreateReview();
+              }}
+            >
               <div className="text-[11px] font-semibold" style={{ color: "var(--orchestr-ink-muted)" }}>
                 {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                     containing an HTML entity (swc #11568). */}
@@ -1631,9 +1640,9 @@ export default function ActivityFeed({
               />
               <div className="flex items-center gap-2">
                 <Button
+                  type="submit"
                   variant="secondary"
                   size="sm"
-                  onClick={handleCreateReview}
                   disabled={submitting || !formTitle.trim()}
                   focusableWhenDisabled={submitting}
                 >
@@ -1648,7 +1657,7 @@ export default function ActivityFeed({
                   </span>
                 )}
               </div>
-            </div>
+            </form>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <Button variant="ghost" size="sm" onClick={() => setCreating(true)} disabled={nothingNew}>

@@ -9,6 +9,7 @@ import { useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 import { Button } from "@/components/ui/button";
 import { ResumeDraftModal } from "@/components/ResumeDraftModal";
 import { BranchMovedDialog } from "@/components/BranchMovedDialog";
+import { takeFocusOver } from "@/lib/focusReturn";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useDraftAutosave } from "@/lib/useDraftAutosave";
 import { useSessionUserId } from "@/lib/useSessionUserId";
@@ -187,6 +188,9 @@ export default function WorkflowEditPage() {
     setUnchanged({ text, doc: useWorkflow.getState().workflowJson });
   };
 
+  const saveButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => takeFocusOver(saveButton.current), []);
+
   const [commitMessage, setCommitMessage] = useState("");
   const handleSave = async () => {
     if (missing.length > 0) {
@@ -318,6 +322,7 @@ export default function WorkflowEditPage() {
             <MissingFields missing={missing} onOpen={openStep} />
           )}
           <Button
+            ref={saveButton}
             size="sm"
             onClick={handleSave}
             disabled={!dirty || missing.length > 0 || branchProtected}

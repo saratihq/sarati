@@ -9,6 +9,7 @@ import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
+import { takeFocusOver } from "@/lib/focusReturn";
 import { windowOf } from "@/lib/windowWidth.testing";
 import { useComposer } from "@/store/useComposer";
 import { useOrgs } from "@/store/useOrgs";
@@ -230,6 +231,23 @@ describe("the compose page once its workflow exists", () => {
     expect(storedDrafts()).toHaveLength(1);
     return view;
   };
+
+  it("keeps the focus on Save while it is sent, and hands it on to the editor", async () => {
+    const answer = Promise.withResolvers<api.DeployResult>();
+    vi.mocked(api.deployWorkflow).mockReturnValue(answer.promise);
+    const view = await openWithWork();
+    act(() => screen.getByRole("button", { name: "Save" }).focus());
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(screen.getByRole("button", { name: "Saving…" })).toHaveFocus();
+    await act(async () => answer.resolve({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true }));
+    await waitFor(() => expect(replace).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "Save" })).toHaveFocus();
+    expect(api.deployWorkflow).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+    render(<button ref={takeFocusOver}>Save new version</button>);
+    expect(screen.getByRole("button", { name: "Save new version" })).toHaveFocus();
+  });
 
   it("leaves no draft of it behind, which would make a second one", async () => {
     vi.mocked(api.deployWorkflow).mockResolvedValue({ workflow_id: "wf-9", workflow_url: "", name: "Digest", version_number: 1, activated: true });

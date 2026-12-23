@@ -389,7 +389,7 @@ export default function ReviewTestPanel({
 
   // Paste mode needs a non-empty payload; Latest run reuses the workflow's last trigger.
   const pasteEmpty = payloadSource === "paste" && payloadText.trim() === "";
-  const runDisabled = running || pasteEmpty || slotRefuses || !shown;
+  const runDisabled = pasteEmpty || slotRefuses || !shown;
 
   const buildBody = (): { environment_id?: string; trigger_payload?: unknown } | null => {
     const body: { environment_id?: string; trigger_payload?: unknown } = {};
@@ -551,7 +551,7 @@ export default function ReviewTestPanel({
           )}
 
           <div className="flex items-center gap-2.5">
-            <Button variant="ai" size="sm" onClick={handleTestClick} disabled={runDisabled}>
+            <Button variant="ai" size="sm" onClick={handleTestClick} disabled={runDisabled} focusableWhenDisabled={running} pending={running}>
               {running ? "Running test…" : "Test this branch"}
             </Button>
             {pasteEmpty && !running && (

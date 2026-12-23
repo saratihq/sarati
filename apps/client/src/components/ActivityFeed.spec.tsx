@@ -1,5 +1,5 @@
 import { useRef, type ReactNode } from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -20,6 +20,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   mergeBranch: vi.fn(),
   updateBranch: vi.fn(),
   approveReview: vi.fn(),
+  createReview: vi.fn(),
+  addReviewComment: vi.fn(),
   mergeReview: vi.fn(),
   closeReview: vi.fn(),
   testReviewBranch: vi.fn(),
@@ -140,6 +142,24 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("closed")).toBeInTheDocument();
     expect(screen.queryByText(/no longer blocks merging/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Test this branch" })).not.toBeInTheDocument();
+  });
+});
+
+describe("ActivityFeed's comment box", () => {
+  it("keeps the focus on Comment while it posts and once it has", async () => {
+    vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
+    const answer = Promise.withResolvers<api.ReviewComment>();
+    vi.mocked(api.addReviewComment).mockReturnValue(answer.promise);
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+    await userEvent.type(await screen.findByPlaceholderText("Leave a comment"), "Looks good");
+    await userEvent.tab();
+    await userEvent.keyboard("{Enter}{Enter}");
+
+    expect(screen.getByRole("button", { name: "Posting..." })).toHaveFocus();
+    await act(async () => answer.resolve({ id: "c1", body: "Looks good", author_name: "Maya", created_at: "2026-10-08T10:00:00.000Z" } as api.ReviewComment));
+    expect(screen.getByRole("button", { name: "Comment" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(api.addReviewComment).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -296,6 +316,18 @@ describe("ActivityFeed on a branch", () => {
   it("with a change main lacks offers both", async () => {
     await open([{ ...laneVersions.versions[0], branch_name: "my lane" }, forkPoint]);
     expect(offers()).toEqual([false, false]);
+  });
+
+  it("makes the review on Enter in its title, once it has one", async () => {
+    vi.mocked(api.createReview).mockResolvedValue(review);
+    await open([{ ...laneVersions.versions[0], branch_name: "my lane" }, forkPoint]);
+    await userEvent.click(screen.getByRole("button", { name: "New review" }));
+    await userEvent.keyboard("{Enter}");
+    expect(api.createReview).not.toHaveBeenCalled();
+
+    await userEvent.keyboard("Fewer stories{Enter}");
+    expect(api.createReview).toHaveBeenCalledExactlyOnceWith("wf", expect.objectContaining({ source_branch: "my lane", title: "Fewer stories" }));
+    await waitFor(() => expect(screen.queryByLabelText("Title")).not.toBeInTheDocument());
   });
 
   it("with a version of its own opens that one, so where it started has no button", async () => {
