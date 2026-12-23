@@ -372,6 +372,33 @@ waits for a query left behind. If you run it by hand, the `docker run` line now 
 seconds to stop (`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop
 it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
 
+#### New email in Outlook watches the inbox only
+
+- **If a workflow needs mail from another folder, choose that folder after the upgrade.** Until you do, that
+  mail starts no more runs. Choose it in the trigger's *Folder* field and publish; in an environment other
+  than production, promote it too. Only mail that comes from then on starts a run.
+- **See which ones that could be.** This lists every live workflow that starts with *New email* in Outlook and
+  has no folder chosen, before the upgrade and after it. (On one container, use
+  `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id WHERE a.trigger_type = 'outlook.new_email' AND COALESCE(a.props->>'folder', '') = '' ORDER BY w.name, e.name"
+  ```
+
+- **Sent mail, drafts and mail in other folders start nothing any more,** nor does mail that a rule in Outlook
+  moves out of the inbox before the next check. A mail you move soon after it came no longer starts a second
+  run.
+- **In a folder you choose,** mail counts when it is put there within five minutes after it came, as a rule in
+  Outlook does. Mail you move there later starts nothing.
+
+#### Triggers find what their app lists late
+
+- **Up to five minutes late** instead of two, in Google Drive, Notion, Outlook and on a Gmail connection with
+  your own credentials. The first check after the upgrade still looks two minutes back, so nothing older starts.
+- **On a Gmail connection with your own credentials,** *New email* with a label and no search text now also
+  starts for mail you send to yourself. What you send to others still starts nothing.
+
 #### Runs that wait no longer hold up a stop
 
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
