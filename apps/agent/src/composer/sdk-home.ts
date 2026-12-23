@@ -53,6 +53,7 @@ export const isolatedSdk = (
     CLAUDE_CONFIG_DIR: sdkHome,
     TMPDIR: process.env.TMPDIR,
     ANTHROPIC_API_KEY: anthropicApiKey,
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL || undefined,
     MCP_TIMEOUT: '30000',
     // Covers the ask_user pause: the in-process tool call blocks for up to QUESTION_TIMEOUT_MS.
     MCP_TOOL_TIMEOUT: '360000',

@@ -469,6 +469,11 @@ On a five-container install it is `docker compose logs service`; running it by h
 you tested with runs that an API key or a connected agent starts, paste that run's trigger data as JSON
 instead. See [Reviews](/version-control/reviews/).
 
+#### The AI composer follows `ANTHROPIC_BASE_URL`
+
+A line of that name in your `.env` did nothing for the composer's conversations. Now they go to the address it
+names, with the composer's key. Take the line out if they should go to Anthropic.
+
 #### Runs that wait no longer hold up a stop
 
 **A Code step whose code throws now says so in other words:** its error starts with

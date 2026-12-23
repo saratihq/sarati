@@ -315,6 +315,7 @@ describe('ComposerService.stream', () => {
     const subprocessEnv = seenOptions[0]!.env as Record<string, string | undefined>;
     expect(Object.keys(subprocessEnv).sort()).toEqual([
       'ANTHROPIC_API_KEY',
+      'ANTHROPIC_BASE_URL',
       'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC',
       'CLAUDE_CONFIG_DIR',
       'HOME',

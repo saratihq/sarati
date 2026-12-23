@@ -77,6 +77,10 @@ MAX_REQUEST_BODY_BYTES=2097152
 
 # The Claude model the AI composer calls — change it when your Anthropic key cannot use this one.
 COMPOSER_MODEL=claude-opus-4-8
+
+# Where the AI composer reaches Claude, when that is your own gateway: everything written to the
+# composer, and its key, goes there. Empty is Anthropic itself. AI steps in a workflow don't use it.
+ANTHROPIC_BASE_URL=
 ```
 
 ## Run limits
