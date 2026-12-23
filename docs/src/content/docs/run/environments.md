@@ -78,7 +78,7 @@ account, production hits the real one, and the workflow document never contains 
 step runs as its environment's account whether or not it names one of its own. Sharing a workflow
 therefore never shares a credential.
 
-A version that can't run at all, because its steps form a circle or it is [too
+**From v0.2.38 on**, a version that can't run at all, because its steps form a circle or it is [too
 large](/operate/configuration/#workflow-size), is refused with the reason, and nothing goes live.
 
 An environment's slot for an app takes only an account for that app — assigning another app's is

@@ -54,9 +54,9 @@ Each person may run a set number of **app actions** a month on it, shown in Sett
 the count starts again (midnight UTC on the first). Every request a one-click account sends to its
 app counts once, against the account's owner: a step, a test or dry run, an AI Agent's tool call, the
 account check when you connect, a dropdown loading in the step inspector, each page of a long
-listing. A number, list or fixed choice left empty counts as not set, so a step that requires it
-fails before anything is sent and costs none; empty text is sent as it is, since some apps read it
-as "clear this". Once they are used up, steps on one-click accounts fail naming the limit and the
+listing. From v0.2.38 on, a number, list or fixed choice left empty counts as not set, so a step that
+requires it fails before anything is sent and costs none; empty text is sent as it is, since some apps
+read it as "clear this". Once they are used up, steps on one-click accounts fail naming the limit and the
 reset date until the month turns, and a dropdown in the step inspector says so under its text field;
 bring-your-own connections and steps that need no account carry on.
 
