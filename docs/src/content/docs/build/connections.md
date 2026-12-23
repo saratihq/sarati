@@ -197,7 +197,7 @@ For your own OAuth app, Sarati still has the client ID and secret, so you only s
 refuses them, choose **Change your OAuth app's details**. The secret is never shown, so enter it again there.
 
 - **If the app refuses the new key,** Sarati doesn't keep it, and the old connection stays as it was.
-- **Once the new one works,** the old one is removed.
+- **Once the new one works,** the old one is removed, and the new one has its name.
 - **Both stay, and Sarati says so,** if the old one works again by then, if an environment still uses it, or if
   the app gave no clear answer about the new key.
 

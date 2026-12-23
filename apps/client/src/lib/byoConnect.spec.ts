@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthScheme, NodeTypeEntry } from "@/api/client";
-import { loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
+import { connectByoOAuth, loadByoApps, shapeDirectCredential } from "@/lib/byoConnect";
 
-const { listNodeTypes } = vi.hoisted(() => ({ listNodeTypes: vi.fn() }));
-vi.mock("@/api/client", () => ({ listNodeTypes }));
+const { listNodeTypes, startIntegrationOAuth } = vi.hoisted(() => ({ listNodeTypes: vi.fn(), startIntegrationOAuth: vi.fn() }));
+vi.mock("@/api/client", () => ({ listNodeTypes, startIntegrationOAuth }));
 
 const apiKey: AuthScheme = { type: "apiKey", in: "header", name: "Authorization", prefix: "Bearer" };
 
@@ -83,5 +83,25 @@ describe("loadByoApps", () => {
     listNodeTypes.mockResolvedValue({ node_types: [] });
     await loadByoApps();
     expect(listNodeTypes).toHaveBeenCalledWith("orchestr");
+  });
+});
+
+describe("connectByoOAuth", () => {
+  const post = (data: unknown, origin = window.location.origin) =>
+    window.dispatchEvent(new MessageEvent("message", { data, origin }));
+
+  it("answers with the connection its popup made, and hears no other page", async () => {
+    const popup = { closed: false, close: vi.fn(), focus: vi.fn(), location: { href: "" } };
+    vi.spyOn(window, "open").mockReturnValue(popup as never);
+    startIntegrationOAuth.mockResolvedValue({ authorize_url: "https://asana.example.com/authorize", state: "s" });
+    const listening = vi.spyOn(window, "addEventListener");
+    const outcome = connectByoOAuth("asana");
+    await vi.waitFor(() => expect(listening).toHaveBeenCalledWith("message", expect.any(Function)));
+
+    post({ type: "orchestr-oauth", ok: true, connection: { id: "theirs" } }, "https://elsewhere.example.com");
+    post({ type: "something-else", ok: true, connection: { id: "other" } });
+    post({ type: "orchestr-oauth", ok: true, connection: { id: "new" } });
+    await expect(outcome).resolves.toEqual({ ok: true, connection: { id: "new" } });
+    expect(popup.close).toHaveBeenCalledOnce();
   });
 });

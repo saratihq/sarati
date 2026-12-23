@@ -322,17 +322,14 @@ function AppCredentialForm({
     if (entered === last.entered) clear();
   }
 
-  const connected = async (connection?: Connection) => {
-    const stays = old && old.id !== connection?.id ? await retireReplaced(old) : null;
+  /** `heir` where nobody was asked for a name: the new connection's id, to be named after the one it replaces. */
+  const connected = async (connection: Connection, heir?: string) => {
+    const stays = old && old.id !== connection.id ? await retireReplaced(old, heir) : null;
     const title = `Connected ${app.name}`;
     const outcome: Outcome = stays
       ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: old?.id }
       : { kind: "success", title };
-    if (connection) remember({ connection, entered, works: true, outcome });
-    else {
-      setLast(null);
-      say(outcome);
-    }
+    remember({ connection, entered, works: true, outcome });
     clear();
     onReplaced();
   };
@@ -386,7 +383,7 @@ function AppCredentialForm({
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
-        await connected();
+        await connected(outcome.connection, outcome.connection.id);
         onConnected();
       } else if (outcome.reason === "blocked") {
         say({ kind: "error", title: "Sign-in popup was blocked", text: "Allow popups for this site, then try again." });

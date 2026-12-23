@@ -433,17 +433,22 @@ describe("ConnectionsDialog: several tries in one form", () => {
 
   it("lets a sign-in take the place of a refused token too", async () => {
     const { user, connect } = await open("asana");
-    vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true });
+    vi.mocked(byo.connectByoOAuth).mockImplementation(async (provider) => {
+      const connection = { id: "signed-in", provider, display_name: null, auth_type: "oauth2", status: "active" } as const;
+      list = [...list, { ...connection, key: "a sign-in" }];
+      return { ok: true, connection };
+    });
+    await user.type(screen.getByLabelText("Name (optional)"), "Work");
     await connect("wrong");
     await user.click(screen.getByRole("button", { name: "Sign in with Asana instead" }));
     await user.click(screen.getByRole("button", { name: "Connect with Asana" }));
-    await waitFor(() => expect(said()).toEqual(["Connected Asana"]));
-    expect(keys()).toEqual([]);
+    await waitFor(() => expect(said()).toEqual(["Connected Asana as Work"]));
+    expect(keys()).toEqual(["a sign-in"]);
 
     // The refused one is gone, so the next token stands for itself.
     await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
     await connect("wrong");
-    expect(keys()).toEqual(["wrong"]);
+    expect(keys()).toEqual(["a sign-in", "wrong"]);
     expect(said()[0]).toBe("Asana is saved, but doesn't work");
   });
 
@@ -516,6 +521,10 @@ describe("ConnectionsDialog: Reconnect", () => {
       return { id: "new" } as never;
     });
     vi.mocked(api.testConnection).mockResolvedValue({ ok: true, status: "active" });
+    vi.mocked(api.renameConnection).mockImplementation(async (id, display_name) => {
+      list = list.map((c) => (c.id === id ? { ...c, display_name } : c));
+      return list.find((c) => c.id === id)!;
+    });
     vi.mocked(envApi.deleteConnection).mockImplementation(async (id) => {
       list = list.filter((c) => c.id !== id);
     });
@@ -662,6 +671,14 @@ describe("ConnectionsDialog: Reconnect", () => {
     expect(said()).toEqual(["Connected HubSpot as Sales"]);
   });
 
+  it("leaves the new one the name entered for it, or none", async () => {
+    const { user } = await reconnect({});
+    await user.clear(screen.getByLabelText("Name (optional)"));
+    await save(user);
+    expect(list.map(({ id, display_name }) => [id, display_name])).toEqual([["new", null]]);
+  });
+
+  const NEW = { id: "new", provider: "asana", display_name: null, auth_type: "oauth2", status: "active" } as const;
   const OWN = {
     client_id: "my-own-app",
     auth_url: "https://asana.example.com/authorize",
@@ -675,7 +692,7 @@ describe("ConnectionsDialog: Reconnect", () => {
 
     beforeEach(() => {
       vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
-      vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true });
+      vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true, connection: NEW });
     });
 
     it("asks nothing again for the person's own app, and says which one that is", async () => {
@@ -796,7 +813,7 @@ describe("ConnectionsDialog: Reconnect", () => {
       vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
       signedIn = () => undefined;
       const connected = (provider: string) => {
-        list = [...list, { id: "new", provider, display_name: null, auth_type: "oauth2", status: "active" }];
+        list = [...list, { ...NEW, provider }];
         signedIn();
       };
       vi.mocked(managed.connectAppWithFeedback).mockImplementation(async (app) => {
@@ -805,7 +822,7 @@ describe("ConnectionsDialog: Reconnect", () => {
       });
       vi.mocked(byo.connectByoOAuth).mockImplementation(async (app) => {
         connected(app);
-        return { ok: true };
+        return { ok: true, connection: NEW };
       });
     });
 
@@ -817,12 +834,51 @@ describe("ConnectionsDialog: Reconnect", () => {
       expect(screen.queryByText(new RegExp(STAYS))).not.toBeInTheDocument();
     });
 
+    const names = () => list.map(({ id, display_name }) => [id, display_name]);
+
+    it.each(signIns)("$by, gives the new one the name of the old one it removed", async ({ old, app, sign }) => {
+      // Renamed while the sign-in was open: the name it has now counts.
+      signedIn = () => (list = list.map((c) => (c.id === "old" ? { ...c, display_name: "Sales EU" } : c)));
+      const { user } = await reconnect(old);
+      await sign(user);
+      await waitFor(() => expect(names()).toEqual([["new", "Sales EU"]]));
+      expect(await screen.findByText("Sales EU", { selector: "[title], span" })).toBeVisible();
+      if (app === "Asana") expect(said()).toEqual(["Connected Asana as Sales EU"]);
+    });
+
+    it.each(signIns)("$by, gives the new one the name of an old one removed meanwhile", async ({ old, sign }) => {
+      signedIn = () => (list = list.filter(({ id }) => id !== "old"));
+      const { user } = await reconnect(old);
+      await sign(user);
+      await waitFor(() => expect(names()).toEqual([["new", "Sales"]]));
+    });
+
+    it.each(signIns)("$by, names nothing after an old one without a name", async ({ old, sign }) => {
+      const { user } = await reconnect({ ...old, display_name: null });
+      await sign(user);
+      await waitFor(() => expect(names()).toEqual([["new", null]]));
+      expect(api.renameConnection).not.toHaveBeenCalled();
+    });
+
+    it.each(signIns)("$by, says so where the name can't be passed on", async ({ old, sign }) => {
+      vi.mocked(api.renameConnection).mockRejectedValue(new Error("offline"));
+      const { user } = await reconnect(old);
+      await sign(user);
+      await waitFor(() =>
+        expect(toasts()).toEqual([
+          ["warning", "The new connection isn't named “Sales” yet", "The old one is gone. Give the new one its name under Connected."],
+        ]),
+      );
+      expect(names()).toEqual([["new", null]]);
+    });
+
     it.each(signIns)("$by, keeps the old one that works by then, and says there are both", async ({ old, app, sign }) => {
       signedIn = oldWorks;
       const { user } = await reconnect(old);
       await sign(user);
       await waitFor(() => expect(stays(app)).toBe(BOTH));
-      expect(ids()).toEqual(["old", "new"]);
+      // Two of one name couldn't be told apart.
+      expect(names()).toEqual([["old", "Sales"], ["new", null]]);
     });
 
     it.each(signIns)("$by, names the environment that still uses the old one", async ({ old, app, sign }) => {

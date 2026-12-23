@@ -74,7 +74,7 @@ export function shapeDirectCredential(
 const OAUTH_TIMEOUT_MS = 3 * 60 * 1_000;
 
 export type ByoOAuthOutcome =
-  | { ok: true }
+  | { ok: true; connection: api.Connection }
   | {
       ok: false;
       reason: "blocked" | "start-failed" | "cancelled" | "timeout";
@@ -121,13 +121,14 @@ export async function connectByoOAuth(
         type?: string;
         ok?: boolean;
         error?: string;
+        connection?: api.Connection;
       } | null;
       if (!data || data.type !== "orchestr-oauth") return;
       cleanup();
       popup.close();
       resolve(
-        data.ok
-          ? { ok: true }
+        data.ok && data.connection
+          ? { ok: true, connection: data.connection }
           : { ok: false, reason: "cancelled", message: data.error },
       );
     };

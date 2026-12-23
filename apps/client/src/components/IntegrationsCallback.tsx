@@ -9,18 +9,19 @@ import { SaratiLoader } from "@/components/SaratiLogo";
 
 // When the BYO connect form opened this as a popup there is a `window.opener`: post the result and
 // close, so the surface underneath stays put. Full-page redirects fall through to the in-page UI.
-function notifyOpener(ok: boolean, error?: string): boolean {
+function notifyOpener(result: { ok: true; connection: api.Connection } | { ok: false; error: string }): boolean {
   if (typeof window === "undefined") return false;
   const opener = window.opener as Window | null;
   if (!opener || opener.closed) return false;
   try {
-    opener.postMessage({ type: "orchestr-oauth", ok, error }, window.location.origin);
+    opener.postMessage({ type: "orchestr-oauth", ...result }, window.location.origin);
     window.close();
     return true;
   } catch {
     return false;
   }
 }
+
 /** OAuth landing for BYO connections (?code=&state=); managed/Composio popups never hit this route. */
 export default function IntegrationsCallback() {
   const searchParams = useSearchParams();
@@ -44,7 +45,7 @@ export default function IntegrationsCallback() {
 
   // Provider declined (no code): in a popup tell the opener, otherwise the in-page error UI handles it.
   useEffect(() => {
-    if (!hasParams) notifyOpener(false, error || "OAuth failed");
+    if (!hasParams) notifyOpener({ ok: false, error: error || "OAuth failed" });
   }, [hasParams, error]);
 
   useEffect(() => {
@@ -55,7 +56,7 @@ export default function IntegrationsCallback() {
     api
       .completeIntegrationOAuth(code, state)
       .then(({ connection }) => {
-        if (notifyOpener(true)) return;
+        if (notifyOpener({ ok: true, connection })) return;
         setLabel(connection.display_name || connection.provider);
         setStatus("success");
         toast.success("Integration connected", connection.display_name || connection.provider);
@@ -63,7 +64,7 @@ export default function IntegrationsCallback() {
       })
       .catch((e) => {
         const message = e instanceof Error ? e.message : "OAuth failed";
-        if (notifyOpener(false, message)) return;
+        if (notifyOpener({ ok: false, error: message })) return;
         setStatus("error");
         setError(message);
       });
