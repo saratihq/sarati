@@ -737,6 +737,18 @@ describe('invite mail (e2e)', () => {
         'message',
       ],
       [
+        'a recipient while the relay is over its peak',
+        {
+          refuseRecipient: () => ({
+            code: 450,
+            message: '4.2.1 Peak SMTP relay limit exceeded for customer',
+          }),
+        },
+        MailThrottled,
+        'Email could not be sent yet: the mail server answered 450 4.2.1',
+        'unclear',
+      ],
+      [
         'the message itself',
         { refuseMessage: { code: 554, message: '5.7.1 Message rejected as spam' } },
         MailRecipientRefused,
@@ -812,6 +824,9 @@ describe('invite mail (e2e)', () => {
       ['5.1.8 Sender address rejected', 'recipient', 'recipient', 'unclear'],
       ['Sender verify failed', 'recipient', 'recipient', 'unclear'],
       ['5.4.5 Daily user sending limit exceeded', 'message', 'message', 'unclear'],
+      ['5.2.252 SendAsDenied', 'message', 'message', 'unclear'],
+      ['5.2.2 Submission quota exceeded', 'message', 'message', 'unclear'],
+      ['5.2.3 Message too long', 'message', 'message', 'unclear'],
     ])('reads 550 %s to the %s as a refused %s, about: %s', async (answer, at, refused, concerns) => {
       const refusal = { code: 550, message: answer };
       const catcher = await startMailCatcher(

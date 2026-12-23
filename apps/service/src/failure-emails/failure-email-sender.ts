@@ -99,6 +99,8 @@ interface Pass {
   doubt: Trouble | null;
   /** The one asked again because another got through after it. */
   asksAgain: string | null;
+  /** The ids of those tried in it. */
+  tried: string[];
 }
 
 /** One try of one email, and what it says. */
@@ -140,9 +142,9 @@ export class FailureEmailSender {
   async send(signal: AbortSignal, maxMs: number): Promise<void> {
     const until = Date.now() + maxMs;
     await this.dropOld();
-    const pass: Pass = { doubt: null, asksAgain: null };
+    const pass: Pass = { doubt: null, asksAgain: null, tried: [] };
     while (!signal.aborted && !this.providerPaused && Date.now() < until) {
-      const next = await this.nextWaiting();
+      const next = await this.nextWaiting(pass);
       if (!next || next.tried) {
         const claim = await this.claim();
         if (claim === 'claimed' || claim === 'nobody') continue;
@@ -176,8 +178,8 @@ export class FailureEmailSender {
     await this.dataSource.query(`DELETE FROM failure_alerts`);
   }
 
-  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them.
-  private async nextWaiting(): Promise<Waiting | null> {
+  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them, and where a stop came between the two, only once the maker may be asked again. One that counts no failed run is a later release's, about a trigger, left when this one was gone back to.
+  private async nextWaiting({ tried }: Pass): Promise<Waiting | null> {
     const [row] = await rawQuery<{
       id: string;
       recipient_id: string;
@@ -200,12 +202,14 @@ export class FailureEmailSender {
                         AND (m.settled_at IS NULL OR m.tries = 0 OR m.created_at = e.created_at)) AS beside_maker,
               e.alert_id, e.number, w.id AS workflow_id, w.user_id, w.org_id
          FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id JOIN workflows w ON w.id = a.workflow_id
-        WHERE ${waits('e')} AND ${MAY_TRY}
+        WHERE COALESCE(e.failures, a.failures) > 0 AND ${waits('e')} AND ${MAY_TRY}
+          AND NOT EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id
+                             AND ${waits('m')} AND m.tried_at > now() - interval '5 minutes' AND m.id <> ALL($2::uuid[]))
         ORDER BY COALESCE((SELECT m.tried_at FROM failure_emails m
                             WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id AND ${waits('m')}
                             ORDER BY m.created_at LIMIT 1), e.tried_at) NULLS FIRST,
                  e.created_at, e.user_id IS DISTINCT FROM w.user_id, e.id LIMIT 1`,
-      [new Date(this.answeredAt)],
+      [new Date(this.answeredAt), tried],
     );
     if (!row) return null;
     return {
@@ -346,6 +350,7 @@ export class FailureEmailSender {
     if (!recipient) return waiting.mayHaveGone ? this.close(id) : this.toldNobody(waiting, false);
     const attempt = await this.begin(waiting);
     if (!attempt) return;
+    pass.tried.push(id);
     try {
       const content = await this.compose(waiting.id, recipient, attempt);
       await this.mailer.send(

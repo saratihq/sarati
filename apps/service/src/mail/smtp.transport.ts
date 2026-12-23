@@ -25,8 +25,8 @@ const TLS_LABELS: Record<SmtpTls, string> = {
   'starttls-if-offered': 'STARTTLS when offered',
 };
 
-// It says the mailbox or its domain is unknown or moved, or takes no mail. Any other reply may be to a sender, a spent limit or a rule that stops every message.
-const NAMES_THE_MAILBOX = /^\d{3}[ -][45]\.(?:1\.(?:1|2|3|6|10)|2\.\d{1,3})\b/;
+// It says the mailbox or its domain is unknown or moved, or takes no mail. Any other reply may be to a sender, a spent limit or a rule that stops every message: Microsoft's 5.2.2 and Google's 4.2.1 are to a sender's own limit too.
+const NAMES_THE_MAILBOX = /^\d{3}[ -](?:[45]\.1\.(?:1|2|3|6|10)|5\.2\.1|4\.2\.[02])\b/;
 
 function replyOf(err: NodemailerError): string | null {
   if (!err.responseCode) return null;

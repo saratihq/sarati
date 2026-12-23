@@ -928,16 +928,30 @@ describe('failure emails (e2e)', () => {
           .expect(200)
       ).body.sent_as as string | null;
 
-    it('to everybody for four days marks nobody and uses up no email: once it ends the maker alone hears, and hears daily', async () => {
-      const { owner, second, maker, flow } = await team();
-      await against(refusing(550, 'Sender verify failed'), () => hourly(24 * 4, flow));
-      expect(await alertOf(flow)).toMatchObject({ emails: 0 });
-      expect(await everyFiveMinutes(10, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
-      await everyFiveMinutes(30);
-      expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
-      expect(mailTo(maker)[0]!.text).not.toContain('once a week');
-      expect(await Promise.all([maker, owner, second].map(marked))).toEqual([false, false, false]);
-    }, 60_000);
+    it.each<[string, MailCatcherOptions]>([
+      ['Exim, the sender not verified', refusing(550, 'Sender verify failed')],
+      [
+        'Microsoft 365, the sender not the mailbox signed in as',
+        { refuseMessage: { code: 554, message: '5.2.252 SendAsDenied; no-reply@e2e.local not allowed' } },
+      ],
+      [
+        'Microsoft 365, the sender’s own limit used up',
+        { refuseMessage: { code: 550, message: '5.2.2 Submission quota exceeded' } },
+      ],
+    ])(
+      'to everybody for four days marks nobody and uses up no email: once it ends the maker alone hears, and hears daily (%s)',
+      async (_what, behaviour) => {
+        const { owner, second, maker, flow } = await team();
+        await against(behaviour, () => hourly(24 * 4, flow));
+        expect(await alertOf(flow)).toMatchObject({ emails: 0 });
+        expect(await everyFiveMinutes(10, () => mailTo(maker).length > 0)).toBeLessThanOrEqual(5);
+        await everyFiveMinutes(30);
+        expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+        expect(mailTo(maker)[0]!.text).not.toContain('once a week');
+        expect(await Promise.all([maker, owner, second].map(marked))).toEqual([false, false, false]);
+      },
+      60_000,
+    );
 
     it('to everybody for nearly a day asks the owners too, once, and where it ends then the maker alone hears', async () => {
       const { owner, second, maker, flow } = await team();
@@ -951,6 +965,28 @@ describe('failure emails (e2e)', () => {
       refused.clear();
       await everyFiveMinutes(60);
       expect(failedTo(maker, owner, second)).toEqual([1, 0, 0]);
+    });
+
+    it('to everybody for nearly a day, put right with a restart minutes after the last try: the owners wait for the maker, who alone hears', async () => {
+      const { owner, second, maker, org, flow } = await team();
+      const third = await person('third');
+      await addMember(db, org, third.id, 'owner');
+      const everybody = [maker, owner, second, third];
+      for (const who of everybody) refused.set(who.email, RELAY);
+      await fail(flow);
+      await pass();
+      await later(23 * HOUR + MINUTE);
+      await pass();
+      expect((await Promise.all(everybody.map(emailRows))).flat()).toHaveLength(4);
+      refused.clear();
+      Object.assign(sender(), { providerPausedUntil: 0, answeredAt: 0 });
+      for (let minute = 1; minute < 5; minute++) {
+        await later(MINUTE);
+        await pass();
+        expect(failedTo(...everybody)).toEqual([0, 0, 0, 0]);
+      }
+      await everyFiveMinutes(60);
+      expect(failedTo(...everybody)).toEqual([1, 0, 0, 0]);
     });
 
     it('to the maker alone, asks the owners after a day, whose email then marks the maker’s address, and daily from then on', async () => {
@@ -1558,6 +1594,27 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(maker)).toEqual(['“Nameless step” failed in production']);
       expect(mailTo(maker)[0]!.text).not.toContain('at the step');
     }, 60_000);
+
+    it('one a later release left behind that counts no failed run, as about a trigger, is never sent and holds nobody up', async () => {
+      const [maker, other] = [await person('later-release'), await person('beside-it')];
+      const flow = await flowOf(maker.id, maker.personalOrg);
+      // As migration 083 leaves the table, which a release going back keeps.
+      for (const column of ['first_failed_at', 'last_failed_at', 'last_run_id'])
+        await db.query(`ALTER TABLE failure_alerts ALTER COLUMN ${column} DROP NOT NULL`);
+      await db.query(
+        `WITH alert AS (
+           INSERT INTO failure_alerts (workflow_id, environment_id, failures) VALUES ($1, $2, 0) RETURNING id)
+         INSERT INTO failure_emails (alert_id, user_id, number) SELECT id, $3, 1 FROM alert`,
+        [flow.id, flow.environment, maker.id],
+      );
+      await fail(await flowOf(other.id, other.personalOrg));
+      await pass();
+      expect([mailTo(maker).length, mailTo(other).length]).toEqual([0, 1]);
+      expect(await emailRows(maker)).toMatchObject([{ tries: 0 }]);
+      await later(25 * HOUR);
+      await pass();
+      expect(await emailRows(maker)).toEqual([]);
+    });
 
     it('one that can’t be written holds nobody up', async () => {
       const [broken, fine] = [await person('unwritten'), await person('written')];
