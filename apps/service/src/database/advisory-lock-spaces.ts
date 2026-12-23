@@ -26,3 +26,6 @@ export const EXAMPLE_LOCK_SPACE = 7308;
 
 /** The variable lock's space: one key per workspace, so its variables are added in turn and each counts the ones added before it. */
 export const VARIABLE_LOCK_SPACE = 7309;
+
+/** The connected account lock's space: one key per Composio account, shared while a trigger is set up on it and recorded, held alone while one there is deleted, so no delete takes a trigger just set up. */
+export const COMPOSIO_ACCOUNT_LOCK_SPACE = 7311;

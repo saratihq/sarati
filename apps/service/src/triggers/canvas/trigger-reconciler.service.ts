@@ -3,8 +3,8 @@ import { randomBytes } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { Pool } from 'pg';
-import { In, Not } from 'typeorm';
+import type { Pool, PoolClient } from 'pg';
+import { In } from 'typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { runBounded } from '../../common/bounded';
@@ -42,6 +42,7 @@ import { failureOf } from '../activation-failure';
 import { failedAt, type Failure, type FaultMoment, faultOf, WORKED } from '../activation-fault';
 import { withActivationLock } from '../activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore } from '../activation-store';
+import { heldByLiveActivation, whileNoneIsDeleted, whileNoneIsSetUp } from '../composio-account-lock';
 import {
   legacyRegistrationOf,
   type RegisteredWebhook,
@@ -86,6 +87,13 @@ export const WEBHOOK_DELETE_WAIT_MS = Symbol('WEBHOOK_DELETE_WAIT_MS');
 
 /** Cap the self-heal re-subscribe fan-out so one slow Composio upsert can't stall the whole sweep. */
 const SELFHEAL_CONCURRENCY = 5;
+
+/** One connected account at Composio, null once Sarati has it no more, its project's scope, and the database connection that holds the account's lock. */
+interface OnComposioAccount {
+  scope: PlatformKeyScope;
+  connectedAccountId: string | null;
+  connection: PoolClient;
+}
 
 /** One env pointer as reconcile reads it: which version answers, in which env (id + name). */
 interface PointerRow {
@@ -266,7 +274,7 @@ export class TriggerReconcilerService {
       targets.push({ id: row.id, desired: d });
     }
     await runBounded(targets, SELFHEAL_CONCURRENCY, ({ id, desired: d }) =>
-      withActivationLock(this.pool, id, () => this.standUp(id, d)).catch((err) =>
+      withActivationLock(this.pool, id, (connection) => this.standUp(id, d, connection)).catch((err) =>
         this.logApplyError('selfheal', d.key, err),
       ),
     );
@@ -391,14 +399,14 @@ export class TriggerReconcilerService {
       materialized: standsUp ? null : materializedOf(desired),
     });
     if (heldBack) Object.assign(row, failedAt(row, slotFailure(desired, slots, null, false)));
-    await withActivationLock(this.pool, id, async () => {
+    await withActivationLock(this.pool, id, async (connection) => {
       const created = await this.dataSource.transaction(async (em) => {
         await lockWorkflowForPointerMove(em, desired.key.workflowId);
         if (!(await pointerStillServes(em, desired.key))) return false;
         await em.save(RuntimeTriggerActivationEntity, row);
         return true;
       });
-      if (created && standsUp) await this.standUp(id, desired);
+      if (created && standsUp) await this.standUp(id, desired, connection);
     });
   }
 
@@ -412,7 +420,7 @@ export class TriggerReconcilerService {
     const live = liveOf(row);
     const held = isHeld(desired, slots);
     const heldBack = heldBackBySlot({ ...desired, held });
-    await withActivationLock(this.pool, row.id, async () => {
+    await withActivationLock(this.pool, row.id, async (connection) => {
       // As its last check left it, which may have ended since the plan was read.
       const { lastError, fault, lastPolledAt } =
         (await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: { id: row.id } })) ??
@@ -422,12 +430,12 @@ export class TriggerReconcilerService {
       await this.dataSource.manager.save(RuntimeTriggerActivationEntity, row);
       // A 'keep' leaves the cursor/subscription untouched, and a held row asks nothing of its app; a 'reset' tears down what is live and starts from now.
       if (update.cursorAction === 'keep' || held) return;
-      await this.teardown(row, live, envName);
+      await this.teardown(row, live, envName, connection);
       if (desired.paused || heldBack) {
         await this.recordMaterialized(row.id, desired);
         return;
       }
-      await this.standUp(row.id, desired);
+      await this.standUp(row.id, desired, connection);
     });
   }
 
@@ -435,15 +443,19 @@ export class TriggerReconcilerService {
     row: RuntimeTriggerActivationEntity,
     envName: Map<string, string>,
   ): Promise<void> {
-    await withActivationLock(this.pool, row.id, async () => {
-      await this.teardown(row, liveOf(row), envName);
+    await withActivationLock(this.pool, row.id, async (connection) => {
+      await this.teardown(row, liveOf(row), envName, connection);
       await this.dataSource.manager.delete(RuntimeTriggerActivationEntity, { id: row.id }); // store cascades
     });
   }
 
-  private async standUp(activationId: string, desired: DesiredActivation): Promise<void> {
+  private async standUp(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     try {
-      await this.materialize(activationId, desired);
+      await this.materialize(activationId, desired, connection);
     } catch (err) {
       // The operator gets the error as thrown; the row carries the copy the user reads.
       this.logger.warn(`activation ${activationId}: ${errorMessage(err)}`);
@@ -470,8 +482,12 @@ export class TriggerReconcilerService {
 
   // ─── provider materialization / teardown (per kind) ───
 
-  /** Stand up the live side-effect for an activation; throws so the caller records the failure. */
-  private async materialize(activationId: string, desired: DesiredActivation): Promise<void> {
+  /** Stand up the live side-effect for an activation, whose lock `connection` holds; throws so the caller records the failure. */
+  private async materialize(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     const store = new DbActivationStore(this.dataSource, activationId);
     switch (desired.kind) {
       case 'schedule':
@@ -502,7 +518,7 @@ export class TriggerReconcilerService {
         });
         return;
       case 'composio_subscription':
-        await this.subscribeComposio(activationId, desired);
+        await this.subscribeComposio(activationId, desired, connection);
         return;
       case 'webhook':
         return; // the per-(workflow,env) URL IS the deployment — nothing to stand up
@@ -516,6 +532,7 @@ export class TriggerReconcilerService {
     row: RuntimeTriggerActivationEntity,
     live: MaterializedActivation,
     envName: Map<string, string>,
+    connection: PoolClient,
   ): Promise<void> {
     const store = new DbActivationStore(this.dataSource, row.id);
     await this.unregisterWebhook(row, live, store, envName);
@@ -529,7 +546,7 @@ export class TriggerReconcilerService {
         store,
       });
     } else if (live.kind === 'composio_subscription') {
-      await this.unsubscribeComposio(row.id, row.workflowId);
+      await this.unsubscribeComposio(row, live, connection);
     }
     await store.clear();
   }
@@ -854,8 +871,13 @@ export class TriggerReconcilerService {
   /**
    * Subscribe a Composio trigger INSTANCE for this activation and persist its id
    * on the row — the intake maps deliveries back through it and teardown deletes it.
+   * Both under the account's lock, so a delete under way there lands before the upsert.
    */
-  private async subscribeComposio(activationId: string, desired: DesiredActivation): Promise<void> {
+  private async subscribeComposio(
+    activationId: string,
+    desired: DesiredActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     const scope = await this.platformKeys.scopeForWorkflow(desired.key.workflowId);
     if (!scope || !(await this.composioTriggers.isConfigured(scope))) {
       throw new DomainError(
@@ -870,7 +892,8 @@ export class TriggerReconcilerService {
     }
     const ref = await this.connections.managedRef(conn.ownerUserId, conn.connectionId);
     if (!ref) throw new DomainError(`Connection ${conn.connectionId} not found`);
-    if (ref.authType !== 'managed' || !ref.connectedAccountId) {
+    const { connectedAccountId } = ref;
+    if (ref.authType !== 'managed' || !connectedAccountId) {
       throw new DomainError(
         'This trigger needs a managed connection — a bring-your-own connection has no Composio subscription rail',
       );
@@ -883,18 +906,22 @@ export class TriggerReconcilerService {
     const slug = this.composioTriggers.slugForPublicType(desired.triggerType);
     if (!slug) throw new DomainError(`Malformed Composio trigger type "${desired.triggerType}"`);
 
-    const instanceId = await this.composioTriggers.createTriggerInstance(scope, {
-      slug,
-      connectedAccountId: ref.connectedAccountId,
-      userId: conn.ownerUserId,
-      triggerConfig: desired.props,
+    const { instanceId, affected } = await whileNoneIsDeleted(connection, connectedAccountId, async () => {
+      const instanceId = await this.composioTriggers.createTriggerInstance(scope, {
+        slug,
+        connectedAccountId,
+        userId: conn.ownerUserId,
+        triggerConfig: desired.props,
+      });
+      const { affected } = await this.dataSource.manager.update(
+        RuntimeTriggerActivationEntity,
+        { id: activationId },
+        { composioTriggerInstanceId: instanceId },
+      );
+      return { instanceId, affected };
     });
-    const { affected } = await this.dataSource.manager.update(
-      RuntimeTriggerActivationEntity,
-      { id: activationId },
-      { composioTriggerInstanceId: instanceId },
-    );
-    await this.compensateIfOrphaned(scope, activationId, instanceId, affected ?? 0);
+    const at = { scope, connectedAccountId, connection };
+    await this.compensateIfOrphaned(at, activationId, instanceId, affected ?? 0);
   }
 
   /**
@@ -903,7 +930,7 @@ export class TriggerReconcilerService {
    * dedupes on account+slug+config, so deleting a referenced instance breaks the sibling).
    */
   private async compensateIfOrphaned(
-    scope: PlatformKeyScope,
+    at: OnComposioAccount,
     activationId: string,
     instanceId: string,
     affected: number,
@@ -924,13 +951,21 @@ export class TriggerReconcilerService {
         { composioTriggerInstanceId: null },
       );
     }
-    const otherLiveHolders = await this.dataSource.manager.count(RuntimeTriggerActivationEntity, {
-      where: { composioTriggerInstanceId: instanceId, paused: false, id: Not(activationId) },
-    });
-    if (otherLiveHolders > 0) return; // a live sibling still needs this shared instance
-    await this.composioTriggers
-      .deleteTriggerInstance(scope, instanceId)
-      .catch((err) => this.logger.warn(`compensating delete of ${instanceId} failed: ${errorMessage(err)}`));
+    await this.deleteUnlessHeld(at, instanceId).catch((err) =>
+      this.logger.warn(`compensating delete of ${instanceId} failed: ${errorMessage(err)}`),
+    );
+  }
+
+  /** Delete `instanceId` at Composio under its account's lock unless a live activation holds it by now. An account no longer connected has nobody setting up on it. */
+  private async deleteUnlessHeld(
+    { scope, connectedAccountId, connection }: OnComposioAccount,
+    instanceId: string,
+  ): Promise<void> {
+    const remove = async (): Promise<void> => {
+      if (await heldByLiveActivation(this.dataSource.manager, instanceId)) return;
+      await this.composioTriggers.deleteTriggerInstance(scope, instanceId);
+    };
+    await (connectedAccountId ? whileNoneIsSetUp(connection, connectedAccountId, remove) : remove());
   }
 
   /**
@@ -938,10 +973,14 @@ export class TriggerReconcilerService {
    * share a `ti_…`, so delete the instance only when no other activation references it;
    * always clear this row's id (non-null means "holds a live subscription").
    */
-  private async unsubscribeComposio(activationId: string, workflowId: string): Promise<void> {
+  private async unsubscribeComposio(
+    { id: activationId, workflowId }: RuntimeTriggerActivationEntity,
+    live: MaterializedActivation,
+    connection: PoolClient,
+  ): Promise<void> {
     // The refcount decision must be ATOMIC across co-subscribers, or two concurrent
     // teardowns each count the other and both skip the delete → the instance leaks. The
-    // Composio DELETE stays outside the tx (no network under a lock).
+    // Composio DELETE stays outside the tx (no network under a row lock).
     const instanceToDelete = await this.dataSource.transaction(async (em) => {
       const row = await em.findOne(RuntimeTriggerActivationEntity, { where: { id: activationId } });
       const instanceId = row?.composioTriggerInstanceId ?? null;
@@ -968,13 +1007,15 @@ export class TriggerReconcilerService {
     // Without the owning scope's key we cannot delete it, and we do not try — the reaper
     // reports it instead. Dropping our reference above already stopped it firing here.
     if (scope && (await this.composioTriggers.isConfigured(scope))) {
-      await this.composioTriggers
-        .deleteTriggerInstance(scope, instanceToDelete)
-        .catch((err) =>
-          this.logger.warn(
-            `delete of ${instanceToDelete} failed, left to the orphan reaper: ${errorMessage(err)}`,
-          ),
-        );
+      const ref =
+        live.connection &&
+        (await this.connections.managedRef(live.connection.ownerUserId, live.connection.connectionId));
+      const at = { scope, connectedAccountId: ref?.connectedAccountId ?? null, connection };
+      await this.deleteUnlessHeld(at, instanceToDelete).catch((err) =>
+        this.logger.warn(
+          `delete of ${instanceToDelete} failed, left to the orphan reaper: ${errorMessage(err)}`,
+        ),
+      );
     }
   }
 

@@ -2,13 +2,15 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
-import { Client } from 'pg';
+import { Client, type Pool, type PoolClient } from 'pg';
 import request from 'supertest';
 
 import { ComposioProvider, ComposioRequestError } from '../src/connections/composio.provider';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { ACTIVATION_LOCK_SPACE, COMPOSIO_ACCOUNT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
+import { PG_POOL } from '../src/database/tokens';
 import { ComposioTriggerProvider } from '../src/providers/composio-trigger.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggerSignalsService } from '../src/triggers/trigger-signals.service';
@@ -16,6 +18,7 @@ import { TriggersService } from '../src/triggers/triggers.service';
 import { listComposioTriggers } from './support/composio-trigger-listing';
 import { listenOnLoopback } from './support/listen';
 import { seedPlatformKeyEverywhere } from './support/platform-keys';
+import { rateMinute } from './support/rate-minute';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -526,6 +529,269 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       expect(deleteSpy).not.toHaveBeenCalledWith(expect.any(Object), 'ti_referenced');
       expect(deleteSpy).not.toHaveBeenCalledWith(expect.any(Object), 'ti_elsewhere');
       expect(deleteSpy).not.toHaveBeenCalledWith(expect.any(Object), 'ti_unattributed');
+    });
+  });
+
+  // Composio answers one id for one account, trigger and settings, so a delete can name what somebody is just setting up.
+  describe('a delete at Composio and a trigger being set up on the same account take turns', () => {
+    const ACCOUNT = 'ca_turns';
+    const SAME = `ti_${ACCOUNT}_same`;
+    /** What Composio holds: each instance's account. */
+    const held = new Map<string, string>();
+    const calls: string[] = [];
+    let spies: jest.SpyInstance[] = [];
+    let keeper = '';
+    let nextMinute = (): void => undefined;
+
+    interface Gate {
+      reached: () => number;
+      open: () => void;
+      passed: () => Promise<void>;
+    }
+    const openGate: Gate = { reached: () => 0, open: () => undefined, passed: () => Promise.resolve() };
+    const closedGate = (): Gate => {
+      let count = 0;
+      let open = (): void => undefined;
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      const passed = (): Promise<void> => {
+        count += 1;
+        return opened;
+      };
+      return { reached: () => count, open, passed };
+    };
+    let deleteGate = openGate;
+    let setUpGate = openGate;
+
+    const until = async (what: string, met: () => boolean | Promise<boolean>): Promise<void> => {
+      for (
+        const start = Date.now();
+        Date.now() - start < 8_000;
+        await new Promise((r) => setTimeout(r, 20))
+      ) {
+        if (await met()) return;
+      }
+      throw new Error(`not within 8 s: ${what}`);
+    };
+    const locks = async (space: number, granted: boolean): Promise<Array<{ pid: number }>> =>
+      (
+        await db.query<{ pid: number }>(
+          `SELECT l.pid FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+            WHERE d.datname = current_database() AND l.locktype = 'advisory'
+              AND l.classid = $1 AND l.granted = $2`,
+          [space, granted],
+        )
+      ).rows;
+    const cleanUp = (signal?: AbortSignal): Promise<void> =>
+      app.get(TriggersService).reapOrphanedComposioSubscriptions(signal);
+    const publish = (pipeline: string): Promise<string> => deploy(composioTriggerDoc({ pipeline }));
+    const listensOn = async (wf: string): Promise<string | null | undefined> =>
+      (
+        await db.query<{ id: string | null }>(
+          `SELECT composio_trigger_instance_id AS id FROM runtime_trigger_activations WHERE workflow_id = $1`,
+          [wf],
+        )
+      ).rows[0]?.id;
+    /** Somebody's publish is at the account's lock, or, were there none, past it and at Composio. */
+    const publishIsWaitingOrThrough = (): Promise<void> =>
+      until(
+        'the publish at the lock or at Composio',
+        async () =>
+          calls.some((call) => call.startsWith('set up')) ||
+          (await locks(COMPOSIO_ACCOUNT_LOCK_SPACE, false)).length > 0,
+      );
+
+    beforeAll(async () => {
+      nextMinute = rateMinute(app);
+      const connections = app.get(ConnectionsService);
+      const composio = app.get(ComposioTriggerProvider);
+      nextMinute();
+      const connection = await connections.createManaged(userId, 'acmecrm', ACCOUNT);
+      await db.query(`UPDATE connections SET status = 'active' WHERE id = $1`, [connection.id]);
+      keeper = await deploy(manualDoc('keeps the project listed'));
+      await seedComposioActivation(keeper, 'ti_kept', 'sub');
+      spies = [
+        jest.spyOn(connections, 'resolveSlotConnection').mockResolvedValue({
+          id: connection.id,
+          ownerUserId: userId,
+          status: 'active',
+          provider: 'acmecrm',
+          managed: true,
+        }),
+        jest
+          .spyOn(connections, 'heldComposioAccounts')
+          .mockImplementation(() => Promise.resolve(new Set(held.values()))),
+        jest
+          .spyOn(composio, 'listActiveInstances')
+          .mockImplementation(() =>
+            Promise.resolve([...held].map(([id, connectedAccountId]) => ({ id, connectedAccountId }))),
+          ),
+        jest.spyOn(composio, 'createTriggerInstance').mockImplementation(async (_scope, params) => {
+          const id = `ti_${params.connectedAccountId}_${String(params.triggerConfig.pipeline)}`;
+          calls.push(`set up ${id}`);
+          await setUpGate.passed();
+          held.set(id, params.connectedAccountId);
+          return id;
+        }),
+        jest.spyOn(composio, 'deleteTriggerInstance').mockImplementation(async (_scope, id) => {
+          calls.push(`delete ${id}`);
+          await deleteGate.passed();
+          held.delete(id);
+        }),
+      ];
+    });
+    beforeEach(async () => {
+      await db.query(`DELETE FROM runtime_trigger_activations WHERE workflow_id <> $1`, [keeper]);
+      nextMinute();
+      held.clear();
+      await cleanUp(); // forgets the left-overs the test before has shown it
+      calls.length = 0;
+      deleteGate = openGate;
+      setUpGate = openGate;
+    });
+    afterEach(() => {
+      deleteGate.open();
+      setUpGate.open();
+    });
+    afterAll(() => spies.forEach((spy) => spy.mockRestore()));
+
+    it('a publish of the trigger the clean-up is deleting waits for that one delete, then sets it up, and it is there', async () => {
+      const next = `ti_${ACCOUNT}_next`;
+      held.set(SAME, ACCOUNT).set(next, ACCOUNT);
+      await cleanUp();
+      deleteGate = closedGate();
+      const cleaning = cleanUp();
+      await until('the delete at Composio', () => deleteGate.reached() === 1);
+
+      const published = publish('same');
+      await publishIsWaitingOrThrough();
+      deleteGate.open();
+      await cleaning;
+      const wf = await published;
+
+      expect(await listensOn(wf)).toBe(SAME);
+      expect([...held.keys()]).toEqual([next, SAME]);
+      expect(calls).toEqual([`delete ${SAME}`, `set up ${SAME}`]);
+    });
+
+    it('a publish of the trigger another workflow is just giving up waits for that delete too', async () => {
+      const before = await publish('same');
+      calls.length = 0;
+      deleteGate = closedGate();
+      await db.query(`DELETE FROM workflow_env_pointers WHERE workflow_id = $1`, [before]);
+      const givingUp = reconciler().reconcile(before);
+      await until('the delete at Composio', () => deleteGate.reached() === 1);
+
+      const published = publish('same');
+      await publishIsWaitingOrThrough();
+      deleteGate.open();
+      await givingUp;
+      const wf = await published;
+
+      expect(await listensOn(wf)).toBe(SAME);
+      expect([...held.keys()]).toEqual([SAME]);
+      expect(calls).toEqual([`delete ${SAME}`, `set up ${SAME}`]);
+    });
+
+    it('the clean-up leaves an account somebody is publishing on for its next pass, waiting for nobody', async () => {
+      const other = `ti_${ACCOUNT}_other`;
+      held.set(SAME, ACCOUNT).set(other, ACCOUNT);
+      await cleanUp();
+      setUpGate = closedGate();
+      const published = publish('same');
+      await until('the publish at Composio', () => setUpGate.reached() === 1);
+      const [activation, account] = await Promise.all([
+        locks(ACTIVATION_LOCK_SPACE, true),
+        locks(COMPOSIO_ACCOUNT_LOCK_SPACE, true),
+      ]);
+      expect(account).toHaveLength(1);
+      expect(activation).toEqual(account); // both on the publish's one connection
+
+      await cleanUp();
+      expect(calls).toEqual([`set up ${SAME}`]);
+
+      setUpGate.open();
+      const wf = await published;
+      expect(await listensOn(wf)).toBe(SAME);
+      await cleanUp();
+      expect(calls).toEqual([`set up ${SAME}`, `delete ${other}`]);
+      expect([...held.keys()]).toEqual([SAME]);
+    });
+
+    it('the clean-up asks again before each delete whether a live workflow holds the trigger by now', async () => {
+      const first = `ti_${ACCOUNT}_first`;
+      held.set(first, ACCOUNT).set(SAME, ACCOUNT);
+      await cleanUp();
+      deleteGate = closedGate();
+      const cleaning = cleanUp();
+      await until('the first delete at Composio', () => deleteGate.reached() === 1);
+      await seedComposioActivation(await deploy(manualDoc('took it meanwhile')), SAME, 'sub');
+      deleteGate.open();
+      await cleaning;
+
+      expect(calls).toEqual([`delete ${first}`]);
+      expect([...held.keys()]).toEqual([SAME]);
+    });
+
+    it('a stop lets the clean-up finish the delete it is at, and start no other', async () => {
+      const left = `ti_${ACCOUNT}_left`;
+      held.set(SAME, ACCOUNT).set(left, ACCOUNT);
+      await cleanUp();
+      deleteGate = closedGate();
+      const stop = new AbortController();
+      const cleaning = cleanUp(stop.signal);
+      await until('the first delete at Composio', () => deleteGate.reached() === 1);
+      stop.abort();
+      deleteGate.open();
+      await cleaning;
+      expect([...held.keys()]).toEqual([left]);
+    });
+
+    it('two publishes on one account are at Composio at once', async () => {
+      setUpGate = closedGate();
+      const published = [publish('one'), publish('two')];
+      await until('both at Composio', () => setUpGate.reached() === 2);
+      expect(await locks(COMPOSIO_ACCOUNT_LOCK_SPACE, false)).toEqual([]);
+      setUpGate.open();
+      expect(await Promise.all((await Promise.all(published)).map(listensOn))).toEqual([
+        `ti_${ACCOUNT}_one`,
+        `ti_${ACCOUNT}_two`,
+      ]);
+    });
+
+    it('five deletes at once, on five accounts, hold one database connection, and ask it one thing at a time', async () => {
+      for (let i = 0; i < 6; i += 1) held.set(`ti_${i}`, `ca_${i}`);
+      await cleanUp();
+      deleteGate = closedGate();
+      const pool = app.get<Pool>(PG_POOL);
+      const connections: jest.SpyInstance[] = [];
+      let asked = 0;
+      let askedAtOnce = 0;
+      const listen = (client: PoolClient): void => {
+        const connection = client as unknown as { query(...question: unknown[]): Promise<unknown> };
+        const query = connection.query.bind(connection);
+        const asking = jest.spyOn(connection, 'query').mockImplementation((...question) => {
+          asked += 1;
+          askedAtOnce = Math.max(askedAtOnce, asked);
+          return query(...question).finally(() => (asked -= 1));
+        });
+        connections.push(asking);
+      };
+      pool.on('acquire', listen);
+      const cleaning = cleanUp();
+      await until('five deletes at Composio', () => deleteGate.reached() === 5);
+      const holders = (await locks(COMPOSIO_ACCOUNT_LOCK_SPACE, true)).map(({ pid }) => pid);
+      expect(holders).toHaveLength(5);
+      expect(new Set(holders).size).toBe(1);
+      expect(pool.totalCount - pool.idleCount).toBe(1);
+
+      deleteGate.open();
+      await cleaning;
+      pool.off('acquire', listen);
+      for (const connection of connections) connection.mockRestore();
+      expect(held.size).toBe(0);
+      expect(connections).toHaveLength(1);
+      expect(askedAtOnce).toBe(1);
+      expect(await locks(COMPOSIO_ACCOUNT_LOCK_SPACE, true)).toEqual([]);
     });
   });
 });

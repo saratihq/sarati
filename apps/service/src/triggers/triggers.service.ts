@@ -39,7 +39,8 @@ import {
   type RefusedCall,
   troubleOf,
 } from './activation-health';
-import { ifActivationUnlocked } from './activation-lock';
+import { ifActivationUnlocked, onLockConnection } from './activation-lock';
+import { heldByLiveActivation, ifNoneIsSetUp, inTurn, type LockConnection } from './composio-account-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore, HeldWritesStore } from './activation-store';
 import { actualOf, holdsTrigger, triggerOf } from './canvas/activation-row';
 import { type ActivationKind, applyFinished, triggerPropsOf } from './canvas/trigger-activation';
@@ -637,7 +638,7 @@ export class TriggersService implements OnModuleInit {
     // Orphan reaper — throttled to the sweep cadence, never throws.
     if (!signal?.aborted && Date.now() - this.lastComposioReapAt >= COMPOSIO_REAP_INTERVAL_MS) {
       this.lastComposioReapAt = Date.now();
-      await this.reapOrphanedComposioSubscriptions().catch((err) =>
+      await this.reapOrphanedComposioSubscriptions(signal).catch((err) =>
         this.logger.warn(`composio orphan reaper failed: ${errorMessage(err)}`),
       );
     }
@@ -670,15 +671,15 @@ export class TriggersService implements OnModuleInit {
   /**
    * Delete every live Composio trigger instance on an account this install connected that no live activation
    * references; another install's, or a person's own code's, is spared only on an account this install didn't connect.
-   * TWO-STRIKE grace is required: only reap an instance seen orphaned on the previous pass
-   * too, so an in-flight subscribe (instance created, row not yet committed) is never killed.
+   * TWO-STRIKE grace: only an instance seen orphaned on the previous pass too is reaped, under its account's
+   * lock, so none is that somebody is just setting up. Once `signal` aborts it starts no other delete.
    */
-  async reapOrphanedComposioSubscriptions(): Promise<void> {
+  async reapOrphanedComposioSubscriptions(signal?: AbortSignal): Promise<void> {
     // Once per Composio PROJECT: each is addressed by its own key, and we never try to delete
     // an instance we do not hold the key for.
     this.nextComposioOrphanCandidates = new Set();
     for (const scope of await this.composioProjects()) {
-      await this.reapScope(scope);
+      await this.reapScope(scope, signal);
     }
     this.composioOrphanCandidates = this.nextComposioOrphanCandidates;
   }
@@ -699,7 +700,7 @@ export class TriggersService implements OnModuleInit {
     return [...byProject.values()];
   }
 
-  private async reapScope(scope: PlatformKeyScope): Promise<void> {
+  private async reapScope(scope: PlatformKeyScope, signal: AbortSignal | undefined): Promise<void> {
     const live = await this.composioTriggers.listActiveInstances(scope);
     if (live.length === 0) return;
     const held = await this.connections.heldComposioAccounts();
@@ -715,18 +716,51 @@ export class TriggersService implements OnModuleInit {
     const orphans = ours.filter((id) => !referenced.has(id));
     const priorCandidates = this.composioOrphanCandidates;
     for (const id of orphans) this.nextComposioOrphanCandidates.add(id);
-    const toReap = orphans.filter((id) => priorCandidates.has(id));
-    if (toReap.length === 0) return;
+    const toReap = new Set(orphans.filter((id) => priorCandidates.has(id)));
+    if (toReap.size === 0) return;
+    const byAccount = new Map<string, string[]>();
+    for (const { id, connectedAccountId: account } of live) {
+      if (account === null || !toReap.has(id)) continue;
+      const ids = byAccount.get(account);
+      if (ids) ids.push(id);
+      else byAccount.set(account, [id]);
+    }
     let reaped = 0;
-    await runBounded(toReap, COMPOSIO_REAP_CONCURRENCY, async (id) => {
+    // One database connection holds every account's lock, however many deletes are at Composio.
+    await onLockConnection(this.pool, 'The clean-up of Composio triggers', (connection) => {
+      const shared = inTurn(connection);
+      return runBounded([...byAccount], COMPOSIO_REAP_CONCURRENCY, async ([account, ids]) => {
+        const deleted = await this.reapOnAccount(scope, account, ids, shared, signal);
+        reaped += deleted;
+      });
+    });
+    if (reaped > 0) this.logger.log(`composio orphan reaper: deleted ${reaped} orphaned trigger instance(s)`);
+  }
+
+  /** Delete the orphans `ids` of one Composio account in turn, letting go of it in between, and answer how many; an account somebody is setting up on is left for the next pass. Never throws. */
+  private async reapOnAccount(
+    scope: PlatformKeyScope,
+    account: string,
+    ids: readonly string[],
+    connection: LockConnection,
+    signal: AbortSignal | undefined,
+  ): Promise<number> {
+    let reaped = 0;
+    for (const id of ids) {
+      if (signal?.aborted) break;
       try {
-        await this.composioTriggers.deleteTriggerInstance(scope, id);
-        reaped += 1;
+        const deleted = await ifNoneIsSetUp(connection, account, async () => {
+          if (await heldByLiveActivation(this.dataSource.manager, id)) return false;
+          await this.composioTriggers.deleteTriggerInstance(scope, id);
+          return true;
+        });
+        if (deleted === null) break;
+        if (deleted) reaped += 1;
       } catch (err) {
         this.logger.warn(`composio orphan reaper: delete ${id} failed: ${errorMessage(err)}`);
       }
-    });
-    if (reaped > 0) this.logger.log(`composio orphan reaper: deleted ${reaped} orphaned trigger instance(s)`);
+    }
+    return reaped;
   }
 
   /** Fire one due activation (schedule/polling), answering how many runs it admitted. Compile/resolve failures land on its `last_error`. */
