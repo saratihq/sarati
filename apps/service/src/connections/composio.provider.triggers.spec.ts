@@ -170,9 +170,9 @@ describe('ComposioProvider — trigger instances (v3, fetch mocked)', () => {
       { id: 'ti_bbb', connectedAccountId: 'ca_2' },
     ]);
     const [url1] = mockFetch.mock.calls[0] as [string, { method: string }];
-    expect(url1).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=100');
+    expect(url1).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=50');
     const [url2] = mockFetch.mock.calls[1] as [string];
-    expect(url2).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=100&cursor=C2');
+    expect(url2).toBe('https://backend.composio.dev/api/v3/trigger_instances/active?limit=50&cursor=C2');
   });
 
   it('listActiveTriggerInstances reads the id under alternate keys but REQUIRES the ti_ prefix', async () => {

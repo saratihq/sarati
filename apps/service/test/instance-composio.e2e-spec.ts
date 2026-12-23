@@ -839,21 +839,57 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
         { id: 'ti_orphan', connected_account_id: conn['b.zendesk']!.account },
         { id: 'ti_foreign', connected_account_id: 'ca_another_install' },
       );
-      const listings = () =>
-        fixture.arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active'));
-      const deletes = () =>
-        fixture.arrivals.filter((x) => x.call.startsWith('DELETE /api/v3/trigger_instances/'));
-      const listed = listings().length;
+      const listed = fixture.listings().length;
       const triggers = app.get(TriggersService);
 
       await triggers.reapOrphanedComposioSubscriptions();
-      expect(listings().length).toBe(listed + 1);
-      expect(deletes()).toEqual([]);
+      expect(fixture.listings().length).toBe(listed + 1);
+      expect(fixture.deletes()).toEqual([]);
       await triggers.reapOrphanedComposioSubscriptions();
-      expect(listings().length).toBe(listed + 2);
-      expect(deletes().map((x) => [x.call, x.key])).toEqual([
+      expect(fixture.listings().length).toBe(listed + 2);
+      expect(fixture.deletes().map((x) => [x.call, x.key])).toEqual([
         ['DELETE /api/v3/trigger_instances/manage/ti_orphan', INSTANCE_KEY],
       ]);
+      fixture.active.length = 0;
+    });
+
+    it('the reaper reads every page of Composio’s list: of the second it removes the orphan, and neither the one in use nor the one on another install’s account', async () => {
+      await bound(a, shared.id, 'ti_page_two_held', conn['a.zendesk']!);
+      const foreign = Array.from({ length: 50 }, (_, i) => ({
+        id: `ti_foreign_${i}`,
+        connected_account_id: 'ca_another_install',
+      }));
+      fixture.active.splice(
+        0,
+        fixture.active.length,
+        ...foreign,
+        { id: 'ti_page_two_held', connected_account_id: conn['a.zendesk']!.account },
+        { id: 'ti_page_two_orphan', connected_account_id: conn['b.zendesk']!.account },
+        { id: 'ti_page_two_foreign', connected_account_id: 'ca_another_install' },
+      );
+      const listed = fixture.listings().length;
+      const deleted = fixture.deletes().length;
+      const triggers = app.get(TriggersService);
+
+      await triggers.reapOrphanedComposioSubscriptions();
+      await triggers.reapOrphanedComposioSubscriptions();
+
+      const pages = [
+        'GET /api/v3/trigger_instances/active?limit=50',
+        'GET /api/v3/trigger_instances/active?limit=50&cursor=50',
+      ];
+      expect(
+        fixture
+          .listings()
+          .slice(listed)
+          .map((x) => x.call),
+      ).toEqual([...pages, ...pages]);
+      expect(
+        fixture
+          .deletes()
+          .slice(deleted)
+          .map((x) => x.call),
+      ).toEqual(['DELETE /api/v3/trigger_instances/manage/ti_page_two_orphan']);
       fixture.active.length = 0;
     });
   });
@@ -1062,20 +1098,17 @@ describe('an instance without its own Composio account behaves as before (e2e, i
       { id: 'ti_own_live', connected_account_id: trello.account },
       { id: 'ti_own_orphan', connected_account_id: trello.account },
     );
-    const listings = () =>
-      fixture.arrivals.filter((x) => x.call.startsWith('GET /api/v3/trigger_instances/active'));
-    const deletes = () =>
-      fixture.arrivals.filter((x) => x.call.startsWith('DELETE /api/v3/trigger_instances/'));
-    const listed = listings().length;
+    const listed = fixture.listings().length;
     const triggers = app.get(TriggersService);
     await triggers.reapOrphanedComposioSubscriptions();
     await triggers.reapOrphanedComposioSubscriptions();
     expect(
-      listings()
+      fixture
+        .listings()
         .slice(listed)
         .map((x) => x.key),
     ).toEqual(['ak_own_a', 'ak_own_a']);
-    expect(deletes().map((x) => [x.call, x.key])).toEqual([
+    expect(fixture.deletes().map((x) => [x.call, x.key])).toEqual([
       ['DELETE /api/v3/trigger_instances/manage/ti_own_orphan', 'ak_own_a'],
     ]);
     fixture.active.length = 0;
