@@ -361,7 +361,7 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
         const res = await testStep(failing);
         expect({ status: res.status, detail: res.body.detail }).toEqual({
           status: 400,
-          detail: 'Code node threw: no',
+          detail: 'The code stopped with an error: no',
         });
       }
     }, 60_000);

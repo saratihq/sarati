@@ -438,6 +438,10 @@ If a connection says *The provider declined to renew access*, press **Test** onc
 
 #### Runs that wait no longer hold up a stop
 
+**A Code step whose code throws now says so in other words:** its error starts with
+`The code stopped with an error:` where it was `Code node threw:`. Runs that failed before keep the old
+words, so a workflow or a script that looks for them should look for both.
+
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
 or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it. While
 it stops, the service finishes the steps it is working on and begins no others, and every run goes on

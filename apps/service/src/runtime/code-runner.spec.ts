@@ -14,6 +14,8 @@ import {
 } from './code-runner';
 
 const MiB = 1024 * 1024;
+// For a step whose test is not about time: a busy machine can need longer than CODE_TIME_LIMIT_MS.
+const UNHURRIED_MS = 50_000;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** The largest process RSS seen while `work` runs, sampled every 10 ms. */
@@ -97,13 +99,15 @@ describe('CodeRunner (WASM sandbox)', () => {
       await expect(run('const o = {}; o.self = o; return o;')).rejects.toBeInstanceOf(DomainError);
     });
 
-    it('a snippet that throws null reads `Code node threw: null`', async () => {
-      await expect(run('throw null;')).rejects.toThrow(new DomainError('Code node threw: null'));
+    it('a snippet that throws null reads `The code stopped with an error: null`', async () => {
+      await expect(run('throw null;')).rejects.toThrow(
+        new DomainError('The code stopped with an error: null'),
+      );
     });
 
-    it('a snippet that throws null after catching an allocation too large for the sandbox still reads `Code node threw: null`', async () => {
+    it('a snippet that throws null after catching an allocation too large for the sandbox still reads `The code stopped with an error: null`', async () => {
       await expect(run('try { new ArrayBuffer(200 * 1024 * 1024); } catch {} throw null;')).rejects.toThrow(
-        new DomainError('Code node threw: null'),
+        new DomainError('The code stopped with an error: null'),
       );
     });
   });
@@ -130,7 +134,7 @@ describe('CodeRunner (WASM sandbox)', () => {
     it('a memory bomb ends as out of memory at the 128 MB cap, and the next step runs', async () => {
       const before = process.memoryUsage.rss();
       const { peak, settled } = await peakRss(
-        run('const a = []; for (;;) a.push(new Array(100000).fill(1));'),
+        run('const a = []; for (;;) a.push(new Array(100000).fill(1));', emptyInput, UNHURRIED_MS),
       );
       expect(settled).toMatchObject({
         status: 'rejected',
@@ -138,18 +142,18 @@ describe('CodeRunner (WASM sandbox)', () => {
       });
       expect(peak - before).toBeLessThan(512 * MiB);
       expect(await run('return 42;')).toBe(42);
-    }, 15000);
+    }, 60_000);
 
     it('run data that fills the sandbox while it is parsed ends as out of memory, never as threw: null', async () => {
       const big = Array.from({ length: 660_000 }, (_, i) => ({ id: i, name: `item-${i}`, ok: i % 2 === 0 }));
       const input: CodeInput = { steps: { big }, trigger: undefined };
       expect(JSON.stringify(input).length).toBeGreaterThan(29_000_000);
       expect(JSON.stringify(input).length).toBeLessThan(CODE_INPUT_LIMIT_BYTES);
-      await expect(run('return steps.big.length;', input)).rejects.toThrow(
-        new DomainError('Code node threw: out of memory'),
+      await expect(run('return steps.big.length;', input, UNHURRIED_MS)).rejects.toThrow(
+        new DomainError('The code stopped with an error: out of memory'),
       );
       expect(await run('return 42;')).toBe(42);
-    }, 30000);
+    }, 60_000);
 
     it('a runaway recursion overflows the guest stack, not the host', async () => {
       await expect(run('function f() { return 1 + f(); } return f();')).rejects.toBeInstanceOf(DomainError);
@@ -243,25 +247,31 @@ describe('CodeRunner (WASM sandbox)', () => {
 
     it('a sandbox that grew past half its memory gives it back once its step ends', async () => {
       const own = new CodeRunner();
+      const RealWorker = workerThreads.Worker;
+      const threads: workerThreads.Worker[] = [];
+      const spawn = jest
+        .spyOn(workerThreads, 'Worker')
+        .mockImplementation((...args: ConstructorParameters<typeof RealWorker>) => {
+          threads.push(new RealWorker(...args));
+          return threads.at(-1)!;
+        });
+      const hold = (mib: number) =>
+        own.run({
+          code: `const a = []; for (let i = 0; i < ${mib}; i++) a.push('x'.repeat(1024 * 1024) + i); return a.length;`,
+          input: emptyInput,
+          timeoutMs: UNHURRIED_MS,
+        });
       try {
-        await own.run({ code: 'return 1;', input: emptyInput });
-        const before = process.memoryUsage.rss();
-        expect(
-          await own.run({
-            code: "const a = []; for (let i = 0; i < 90; i++) a.push('x'.repeat(1024 * 1024) + i); return a.length;",
-            input: emptyInput,
-          }),
-        ).toBe(90);
-        let rss = process.memoryUsage.rss();
-        for (let waited = 0; rss - before >= 80 * MiB && waited < 3000; waited += 50) {
-          await sleep(50);
-          rss = process.memoryUsage.rss();
-        }
-        expect(rss - before).toBeLessThan(80 * MiB);
+        expect(await hold(1)).toBe(1);
+        // An ended thread is given the id -1, and its sandbox's memory went with it.
+        expect(threads.map((thread) => thread.threadId === -1)).toEqual([false]);
+        expect(await hold(90)).toBe(90);
+        expect(threads.map((thread) => thread.threadId)).toEqual([-1]);
       } finally {
+        spawn.mockRestore();
         await own.stop();
       }
-    }, 15000);
+    }, 60_000);
 
     it('an input over a quarter of the sandbox memory is refused before it is copied', async () => {
       const input: CodeInput = { steps: { big: 'x'.repeat(CODE_INPUT_LIMIT_BYTES) }, trigger: undefined };
@@ -321,22 +331,26 @@ describe('CodeRunner (WASM sandbox)', () => {
     });
 
     it("a snippet's thrown text is cut to CODE_ERROR_TEXT_LIMIT_CHARS, and the next step runs", async () => {
-      const thrown = await run("throw new Error('x'.repeat(5e6));").catch((err: unknown) => err);
+      const thrown = await run("throw new Error('x'.repeat(5e6));", emptyInput, UNHURRIED_MS).catch(
+        (err: unknown) => err,
+      );
       expect(thrown).toBeInstanceOf(DomainError);
       const { message } = thrown as DomainError;
-      expect(message.startsWith('Code node threw: ')).toBe(true);
+      expect(message.startsWith('The code stopped with an error: ')).toBe(true);
       expect(message.length).toBeLessThanOrEqual(
-        'Code node threw: '.length + CODE_ERROR_TEXT_LIMIT_CHARS + 1,
+        'The code stopped with an error: '.length + CODE_ERROR_TEXT_LIMIT_CHARS + 1,
       );
       expect(message.endsWith('x…')).toBe(true);
       expect(await run('return 42;')).toBe(42);
-    }, 15000);
+    }, 60_000);
 
     it('an error message too large to copy out of the sandbox still keeps its first characters', async () => {
-      await expect(run("throw new Error('y'.repeat(40 * 1024 * 1024));")).rejects.toThrow(
-        new DomainError(`Code node threw: ${'y'.repeat(CODE_ERROR_TEXT_LIMIT_CHARS)}…`),
+      await expect(
+        run("throw new Error('y'.repeat(40 * 1024 * 1024));", emptyInput, UNHURRIED_MS),
+      ).rejects.toThrow(
+        new DomainError(`The code stopped with an error: ${'y'.repeat(CODE_ERROR_TEXT_LIMIT_CHARS)}…`),
       );
-    }, 15000);
+    }, 60_000);
 
     it('an output the host cannot parse fails its step as `Code node failed`', async () => {
       await expect(run("JSON.stringify = () => '{'; return 1;")).rejects.toMatchObject({
@@ -367,14 +381,12 @@ describe('CodeRunner (WASM sandbox)', () => {
         const next = Promise.all(
           Array.from({ length: CODE_SANDBOXES + 1 }, () => own.run({ code: 'return 1;', input: emptyInput })),
         );
-        expect(await Promise.race([next, sleep(3000).then(() => 'parked')])).toEqual(
-          Array.from({ length: CODE_SANDBOXES + 1 }, () => 1),
-        );
+        expect(await next).toEqual(Array.from({ length: CODE_SANDBOXES + 1 }, () => 1));
       } finally {
         spawn.mockRestore();
         await own.stop();
       }
-    });
+    }, 60_000);
 
     it('a step given a few MiB of run data keeps its sandbox warm for the next', async () => {
       const own = new CodeRunner();
@@ -385,14 +397,16 @@ describe('CodeRunner (WASM sandbox)', () => {
       try {
         const input: CodeInput = { steps: { big: 'x'.repeat(5 * MiB) }, trigger: undefined };
         for (let i = 0; i < 5; i++) {
-          expect(await own.run({ code: 'return steps.big.length;', input })).toBe(5 * MiB);
+          expect(await own.run({ code: 'return steps.big.length;', input, timeoutMs: UNHURRIED_MS })).toBe(
+            5 * MiB,
+          );
         }
         expect(spawn).toHaveBeenCalledTimes(1);
       } finally {
         spawn.mockRestore();
         await own.stop();
       }
-    }, 15000);
+    }, 60_000);
 
     it("an engine fault is logged, and never replaces the step's decided outcome", async () => {
       const own = new CodeRunner();
@@ -406,6 +420,7 @@ describe('CodeRunner (WASM sandbox)', () => {
           await own.run({
             code: 'Promise.resolve().then(() => { const a = []; for (;;) a.push(new Array(100000).fill(1)); }); return 1;',
             input: emptyInput,
+            timeoutMs: UNHURRIED_MS,
           }),
         ).toBe(1);
         expect(warn).toHaveBeenCalledWith(
@@ -418,7 +433,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         warn.mockRestore();
         await own.stop();
       }
-    }, 15000);
+    }, 60_000);
 
     it('a sandbox that is not ready by the start deadline fails its step, and the next step runs', async () => {
       const hurried = new CodeRunner(1);

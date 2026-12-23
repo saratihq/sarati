@@ -146,7 +146,7 @@ class Sandbox {
       if (drained.error) {
         const message = this.messageOf(context, drained.error);
         drained.error.dispose();
-        return { outcome: { error: `Code node threw: ${message}` }, fault: message };
+        return { outcome: { error: `The code stopped with an error: ${message}` }, fault: message };
       }
       const state = context.getPromiseState(promise);
       if (state.type === 'fulfilled') {
@@ -157,7 +157,7 @@ class Sandbox {
       if (state.type === 'rejected') {
         const message = this.messageOf(context, state.error);
         state.error.dispose();
-        return { outcome: { error: `Code node threw: ${message}` } };
+        return { outcome: { error: `The code stopped with an error: ${message}` } };
       }
       return {};
     } finally {
