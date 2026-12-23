@@ -205,6 +205,17 @@ describe("Layout: the account menu", () => {
     await vi.waitFor(() => expect(trigger).toHaveFocus());
   });
 
+  it("says the organizations are on their way until they are there, instead of showing none", async () => {
+    const list = Promise.withResolvers<Awaited<ReturnType<typeof api.listOrgs>>>();
+    vi.mocked(api.listOrgs).mockReturnValue(list.promise);
+    const { menu } = await openByKeyboard(userEvent.setup());
+    expect(within(menu).getByText("Loading your organizations…")).toBeInTheDocument();
+
+    list.resolve({ orgs: [PERSONAL] });
+    expect(await within(menu).findByRole("menuitemradio", { name: "Personal" })).toBeInTheDocument();
+    expect(within(menu).queryByText("Loading your organizations…")).toBeNull();
+  });
+
   it("switches to the organization you choose", async () => {
     withOrganizations();
     const switchOrg = vi.spyOn(useOrgs.getState(), "switchOrg").mockImplementation(() => {});

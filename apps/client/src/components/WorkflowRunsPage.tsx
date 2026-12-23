@@ -20,7 +20,7 @@ import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
-import { activeTeamOf, useOrgs } from "@/store/useOrgs";
+import { useWorkspace } from "@/store/useOrgs";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { ChipGroup, type Chip } from "./ui/chip-group";
@@ -460,7 +460,7 @@ export default function WorkflowRunsPage() {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
-  const team = useOrgs(activeTeamOf);
+  const workspace = useWorkspace();
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
@@ -574,13 +574,13 @@ export default function WorkflowRunsPage() {
               auto-refreshing…
             </span>
           )}
-          {team && (
+          {workspace.kind === "team" && (
             <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
           )}
         </div>
-        {team && (
+        {workspace.kind === "team" && (
           <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {`Everyone in ${team} sees these runs and what each step returned.`}
+            {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
           </p>
         )}
       </div>

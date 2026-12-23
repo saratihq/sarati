@@ -326,6 +326,24 @@ describe("keepToOneAccount", () => {
     expect(loaded).toEqual([]);
   });
 
+  it("loads a page the Back button brings back again once it was left for another workspace", () => {
+    api.setActiveOrgId(api.getActiveOrgId());
+    shown(true);
+    expect(loaded).toEqual([]);
+    api.setActiveOrgId("org-2");
+    shown(false);
+    expect(loaded).toEqual([]);
+    shown(true);
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], false]);
+  });
+
+  it("loads such a page once, not twice, when its account has left too", () => {
+    api.setActiveOrgId("org-3");
+    hold(YANN);
+    shown(true);
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], true]);
+  });
+
   it("loads a page the Back button brings back again once its account has left, somebody else here or nobody", () => {
     shown(true);
     hold(YANN);

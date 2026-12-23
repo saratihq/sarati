@@ -6,7 +6,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { Boxes, Layers, Plus, Search, Zap } from "lucide-react";
 import { useWorkflow } from "@/store/useWorkflow";
 import { useNodeIcons } from "@/store/useNodeIcons";
-import { useOrgs, activeOrgOf } from "@/store/useOrgs";
+import { useWorkspace } from "@/store/useOrgs";
 import WorkflowCard from "@/components/WorkflowCard";
 import TemplatesSection from "@/components/TemplatesSection";
 import { SaratiLoader } from "@/components/SaratiLogo";
@@ -146,7 +146,7 @@ export default function Dashboard() {
   const [filter, setFilter] = useState<Filter>("all");
 
   // Non-personal orgs get a marker in the heading: workflows there are shared with the whole org.
-  const activeOrg = useOrgs(activeOrgOf);
+  const workspace = useWorkspace();
 
   // Before the first paint, so an earlier failure never flashes.
   useLayoutEffect(() => {
@@ -199,13 +199,21 @@ export default function Dashboard() {
             style={{ color: "var(--orchestr-ink)" }}
           >
             Workflows
-            {activeOrg && !activeOrg.is_personal && (
+            {workspace.kind === "team" && (
               <span
                 className="font-normal text-[15px]"
                 style={{ color: "var(--orchestr-ink-muted)" }}
               >
                 {" "}
-                · {activeOrg.name}
+                ·{" "}
+                {workspace.name ?? (
+                  <span
+                    role="status"
+                    aria-label="Loading your team's name"
+                    className="inline-block align-middle h-3 w-20 rounded animate-pulse"
+                    style={{ background: "var(--orchestr-accent-tint)" }}
+                  />
+                )}
               </span>
             )}
           </h2>

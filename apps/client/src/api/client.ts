@@ -27,12 +27,22 @@ export function getActiveOrgId(): string | null {
   return activeOrgId;
 }
 
+const activeOrgListeners = new Set<(id: string | null) => void>();
+
+/** Hear of every change to the workspace requests go to; answers how to stop. */
+export function onActiveOrgChange(listener: (id: string | null) => void): () => void {
+  activeOrgListeners.add(listener);
+  return () => void activeOrgListeners.delete(listener);
+}
+
 export function setActiveOrgId(id: string | null): void {
+  const changed = getActiveOrgId() !== id;
   if (typeof window !== "undefined") {
     if (id) window.localStorage.setItem(ACTIVE_ORG_KEY, id);
     else window.localStorage.removeItem(ACTIVE_ORG_KEY);
   }
   activeOrgId = id;
+  if (changed) activeOrgListeners.forEach((listener) => listener(id));
 }
 
 /** The bearer token for this request: this browser's session, renewed when it is about to lapse, or null when signed out. */

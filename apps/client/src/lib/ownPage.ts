@@ -1,4 +1,4 @@
-import { setActiveOrgId, type LocalSessionGrant } from "@/api/client";
+import { onActiveOrgChange, setActiveOrgId, type LocalSessionGrant } from "@/api/client";
 import { signedOutKey } from "@/lib/drafts";
 import { localSessionUserId } from "@/lib/localSession";
 import { safeReturnTo } from "@/lib/returnTo";
@@ -24,7 +24,7 @@ let left = false;
 /** Whether this page loads again because the person it was loaded for has left this browser. */
 export const itsPersonLeft = (): boolean => left;
 
-/** Keep this page to the account it was loaded for: it loads again, once, when another has signed in from another tab, as soon as this one is told, looked at or used; when its own signs out on purpose in one, never when a session just ends; and when the Back button brings it back after its own has left. Answers how to stop. */
+/** Keep this page to the account it was loaded for: it loads again, once, when another has signed in from another tab, as soon as this one is told, looked at or used; when its own signs out on purpose in one, never when a session just ends; and when the Back button brings it back after its own has left, or switched to another workspace. Answers how to stop. */
 export function keepToOneAccount(): () => void {
   const loadedFor = localSessionUserId();
   let last = loadedFor;
@@ -47,10 +47,13 @@ export function keepToOneAccount(): () => void {
   };
   // Told once the service has ended that session, so it never waits for the cookie to agree.
   const signedOutElsewhere = () => follow(null);
+  let switched = false;
   const shownAgain = (e: PageTransitionEvent) => {
-    if (e.persisted) follow(localSessionUserId());
+    if (!e.persisted) return;
+    follow(localSessionUserId());
+    if (switched && !left) window.location.reload();
   };
-  const stops = [onSessionsChanged(signedInElsewhere)];
+  const stops = [onSessionsChanged(signedInElsewhere), onActiveOrgChange(() => (switched = true))];
   if (loadedFor) stops.push(onChange(signedOutKey(loadedFor), signedOutElsewhere));
   window.addEventListener("focus", look);
   document.addEventListener("visibilitychange", look);

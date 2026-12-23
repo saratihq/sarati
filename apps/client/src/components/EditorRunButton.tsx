@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { CircleDashed, Play, X } from "lucide-react";
 import * as api from "@/api/client";
-import { activeTeamOf, useOrgs } from "@/store/useOrgs";
+import { useWorkspace } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 import { runPinsFor, useStepSamples } from "@/store/useStepSamples";
 import { Button } from "@/components/ui/button";
@@ -52,7 +52,7 @@ const DRY_VIEW_META: Record<RunView["status"], { label: string; color: string }>
 export default function EditorRunButton() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowId = useWorkflow((s) => s.workflowId);
-  const team = useOrgs(activeTeamOf);
+  const workspace = useWorkspace();
 
   // Same per-node gate as Save: a draft missing a required field would run for real and fail obscurely.
   const missing = useMissingRequired(workflowJson);
@@ -138,9 +138,9 @@ export default function EditorRunButton() {
   return (
     <div className="relative shrink-0 flex items-center gap-2">
       {/* A draft never saved is in no workspace's list. */}
-      {team && workflowId && (
+      {workspace.kind === "team" && workflowId && (
         <span className="hidden xl:block max-w-[260px] truncate text-[11px] mr-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          {`Everyone in ${team} sees these runs`}
+          {`Everyone in ${workspace.name ?? "your team"} sees these runs`}
         </span>
       )}
       <Button

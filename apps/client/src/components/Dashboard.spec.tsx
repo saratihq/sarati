@@ -6,6 +6,7 @@ import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import Dashboard from "@/components/Dashboard";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -54,6 +55,29 @@ describe("Dashboard on a fresh install", () => {
 
     expect(await screen.findByText("Build it on the canvas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New workflow" })).toHaveAttribute("data-variant", "ai");
+  });
+});
+
+describe("Dashboard's heading", () => {
+  const heading = () => screen.getByRole("heading", { name: /^Workflows/ });
+  const naming = () => screen.queryByRole("status", { name: "Loading your team's name" });
+  afterEach(() => useOrgs.setState({ orgs: [], activeOrgId: null }));
+
+  it("says a team's name is on its way, never that this is your own workspace, until the list says it", () => {
+    useOrgs.setState({ orgs: [], activeOrgId: "o-acme" });
+    render(<Dashboard />);
+    expect(heading()).toHaveTextContent(/^Workflows ·$/);
+    expect(naming()).toBeInTheDocument();
+
+    act(() => useOrgs.setState({ orgs: [{ id: "o-acme", name: "Acme", is_personal: false, role: "member" }] }));
+    expect(heading()).toHaveTextContent(/^Workflows · Acme$/);
+    expect(naming()).toBeNull();
+  });
+
+  it("names nothing in your own workspace", () => {
+    render(<Dashboard />);
+    expect(heading()).toHaveTextContent(/^Workflows$/);
+    expect(naming()).toBeNull();
   });
 });
 

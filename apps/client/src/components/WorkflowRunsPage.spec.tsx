@@ -133,6 +133,14 @@ describe("WorkflowRunsPage", () => {
         expect(screen.getByRole("button", { name: "Runs I started" })).toHaveAttribute("aria-pressed", "true");
       });
 
+      it("still says a team sees them, and offers only yours, while the team's name isn't known", async () => {
+        useOrgs.setState({ orgs: [] });
+        listRuns.mockResolvedValue({ runs: teamRuns });
+        render(<WorkflowRunsPage />);
+        expect(await screen.findByText("Everyone in your team sees these runs and what each step returned.")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Runs I started" })).toBeInTheDocument();
+      });
+
       it("an answer for the filter left behind never replaces the one chosen", async () => {
         let everyones = (_: { runs: api.ListedRun[] }) => {};
         listRuns.mockImplementation((params) =>

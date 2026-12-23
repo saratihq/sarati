@@ -74,6 +74,12 @@ describe("EditorRunButton before a run", () => {
     expect(line()).toBeInTheDocument();
   });
 
+  it("still says a team will see it while the team's name isn't known", () => {
+    useOrgs.setState({ orgs: [] });
+    render(<EditorRunButton />);
+    expect(screen.getByText("Everyone in your team sees these runs")).toBeInTheDocument();
+  });
+
   it("says nothing in a personal workspace, or on a draft never saved, whose runs only its author sees", () => {
     useWorkflow.setState({ workflowId: null });
     render(<EditorRunButton />);
