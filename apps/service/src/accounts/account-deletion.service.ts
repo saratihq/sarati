@@ -4,7 +4,6 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
-import { CREDENTIAL_EVENTS } from '../auth/credential-events';
 import { endCredentialsIn } from '../auth/membership-credentials';
 import { assertRecentlyVerified, recentlyVerified } from '../auth/reverification';
 import { DomainError } from '../common/domain-error';
@@ -30,6 +29,7 @@ import {
   judgeDeletion,
   markDeletion,
   namesActor,
+  namesCredential,
   NAMES_LEFT,
   namesMaker,
   namesStarter,
@@ -75,10 +75,6 @@ interface Tombstone {
 const NAMES_A_MAKER = `((r.author_id = $1 AND ${namesMaker('r')})
   OR EXISTS (SELECT 1 FROM review_comments c
               WHERE c.review_id = r.id AND c.author_id = $1 AND ${namesMaker('c')}))`;
-
-/** SQL true for an event `alias` of {@link CREDENTIAL_EVENTS}, as `types`, that says which key or agent of the account `user` it is about. */
-const aboutCredential = (alias: string, user: string, types: string): string =>
-  `(${alias}.type = ANY(${types}::text[]) AND ${alias}.payload ->> 'user_id' = ${user}::text AND ${alias}.subject_id IS NOT NULL)`;
 
 const gone = (err: unknown): boolean => err instanceof DomainError && err.status === 404;
 
@@ -562,9 +558,9 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
         tx,
         `SELECT id FROM organizations WHERE id IN (
            SELECT e.org_id FROM domain_events e WHERE e.actor_user_id = $1 AND ${namesActor('e')}
-           UNION SELECT e.org_id FROM domain_events e WHERE ${aboutCredential('e', '$1', '$2')})
+           UNION SELECT e.org_id FROM domain_events e WHERE ${namesCredential('e', '$1')})
          ORDER BY id FOR KEY SHARE`,
-        [account.id, CREDENTIAL_EVENTS],
+        [account.id],
       );
       const ids = orgs.map((org) => org.id);
       await rawMutate(
@@ -572,8 +568,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
         `UPDATE domain_events e SET subject_id = NULL, payload = (
            SELECT json_object_agg(kv.k, CASE WHEN kv.k NOT IN ('name', 'client_id') THEN kv.v END)
              FROM json_each(e.payload) AS kv(k, v))
-          WHERE e.org_id = ANY($2::uuid[]) AND ${aboutCredential('e', '$1', '$3')}`,
-        [account.id, ids, CREDENTIAL_EVENTS],
+          WHERE e.org_id = ANY($2::uuid[]) AND ${namesCredential('e', '$1')}`,
+        [account.id, ids],
       );
       await rawMutate(
         tx,

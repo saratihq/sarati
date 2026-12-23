@@ -6,7 +6,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { deletionFinished } from '../src/accounts/account-deletion.sql';
+import { deletionFinished, NAMES_LEFT } from '../src/accounts/account-deletion.sql';
 import { recordCredentialMade, recordCredentialsEnded } from '../src/auth/credential-events';
 import { TEAM_SCOPES } from '../src/auth/scopes';
 import { sqlOverClient } from '../src/database/sql-port';
@@ -463,6 +463,21 @@ describe('history says which key or agent acted for a person (e2e, real MCP clie
       { type: 'api_key.revoked', subject_id: null, name: null, reason: 'membership_ended' },
     ]);
     for (const trace of ['Slipped in 7742', key.id]) expect(await columnsHolding(db, trace)).toEqual([]);
+  });
+
+  it('the question every pass asks of the events goes by their two indexes, never by reading them all', async () => {
+    await db.query('BEGIN');
+    try {
+      await db.query('SET LOCAL enable_seqscan = off');
+      const { rows } = await db.query<Record<'QUERY PLAN', string>>(
+        `EXPLAIN SELECT 1 FROM users u WHERE ${NAMES_LEFT.events('u.id')}`,
+      );
+      const plan = rows.map((row) => row['QUERY PLAN']).join('\n');
+      expect(plan).toContain('ix_domain_events_named_actor');
+      expect(plan).toContain('ix_domain_events_named_credential');
+    } finally {
+      await db.query('ROLLBACK');
+    }
   });
 
   it('a deletion doesn’t wait for a run that is busy: it is unfinished until the next pass takes the name off it', async () => {

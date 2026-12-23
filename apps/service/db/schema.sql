@@ -1148,6 +1148,13 @@ CREATE INDEX ix_domain_events_named_actor ON public.domain_events USING btree (a
 
 
 --
+-- Name: ix_domain_events_named_credential; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_named_credential ON public.domain_events USING btree (((payload ->> 'user_id'::text))) WHERE (((type)::text = ANY ((ARRAY['agent.connected'::character varying, 'agent.disconnected'::character varying, 'api_key.created'::character varying, 'api_key.revoked'::character varying])::text[])) AND (subject_id IS NOT NULL));
+
+
+--
 -- Name: ix_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: orchestr
 --
 

@@ -1,7 +1,7 @@
 -- 081 — who made a version, a review and a comment: a person, or the key or agent that acted for them, by the name it
 -- had then and, for an agent, its client id. Empty on a row from before this, whose maker nobody recorded. A run keeps
 -- the name of the key or agent that started it beside the kind and id 080 gave it, since an agent's row goes when it is
--- disconnected. Deleting an account takes off everything that says which key or agent it was, found through the four
+-- disconnected. Deleting an account takes off everything that says which key or agent it was, found through the five
 -- indexes. Made only while missing, so a re-run takes no lock and changes nothing.
 
 DO $$
@@ -47,5 +47,9 @@ BEGIN
         ON public.runtime_runs USING btree (user_id) WHERE started_by_kind <> 'person' AND started_by_id <> user_id;
     CREATE INDEX IF NOT EXISTS ix_domain_events_named_actor
         ON public.domain_events USING btree (actor_user_id) WHERE (payload ->> 'credential_id') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS ix_domain_events_named_credential
+        ON public.domain_events USING btree ((payload ->> 'user_id'))
+        WHERE type IN ('agent.connected', 'agent.disconnected', 'api_key.created', 'api_key.revoked')
+          AND subject_id IS NOT NULL;
   END IF;
 END $$;
