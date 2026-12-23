@@ -116,9 +116,9 @@ In the client, if the dev server reports "Module not found" for a dependency tha
 pnpm check    # every package: lint, format, types, the open-core boundary, unit and e2e
 ```
 
-One command is the whole gate, and it is the same command CI is configured to run. **Run it green
-yourself before every merge** — locally is where a failure is cheap to read, and a green check on a
-branch you never ran is not evidence.
+One command is the whole gate, and it runs the same commands CI runs, there in three jobs side by
+side. **Run it green yourself before every merge** — locally is where a failure is cheap to read,
+and a green check on a branch you never ran is not evidence.
 
 Run it from the root, so it covers all three apps rather than the one you happen to be standing in.
 In the client that means `lint` and unit tests plus a production `build`, since the Next build is a
