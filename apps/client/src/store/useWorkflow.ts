@@ -10,6 +10,7 @@ import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
 import { newestVersion } from "@/lib/branchChanges";
+import { referToCopies } from "@/lib/copiedReferences";
 import { defaultParamsFromSchema } from "@/lib/constants";
 import type {
   ExtractionResult,
@@ -1010,6 +1011,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         position: { x: (pos.x ?? 0) + PASTE_OFFSET, y: (pos.y ?? 0) + PASTE_OFFSET },
       };
     });
+    const { nodes: pasted, unsure } = referToCopies(cloned, idMap, s.workflowJson!);
     // An edge survives only when BOTH endpoints were copied, so a clone starts detached.
     const clonedEdges = edges
       .filter(
@@ -1031,7 +1033,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     // New node/edge objects are brand new, so both mirrors can share them.
     const append = (doc: Record<string, unknown>): Record<string, unknown> => ({
       ...doc,
-      nodes: [...irGraph.getIrNodes(doc), ...cloned],
+      nodes: [...irGraph.getIrNodes(doc), ...pasted],
       edges: [...irGraph.getIrEdges(doc), ...clonedEdges],
     });
     const nextJson = append(s.workflowJson!);
@@ -1042,6 +1044,12 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       nodeCount: irGraph.getIrNodes(nextJson).length,
       connectionsCount: irGraph.countIrEdges(nextJson),
     });
+    if (unsure.length > 0) {
+      toast.warning(
+        `Check the code of the pasted ${unsure.map((name) => `"${name}"`).join(", ")}`,
+        'It may still read a step you copied, not the copy. Only steps written as steps.step_id or steps["step_id"] are changed for you.',
+      );
+    }
     return cloned.map((n) => n.id as string);
   },
 
