@@ -154,6 +154,9 @@ function AppPicker({
   );
 }
 
+/** How an OAuth app is connected: through the operator's app, with a token made in it, or through the person's own app. */
+type OAuthWay = "sign-in" | "token" | "own-app";
+
 /** The per-app credential form, rendered from the app's auth scheme. */
 function AppCredentialForm({
   app,
@@ -173,10 +176,21 @@ function AppCredentialForm({
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  // Own-client is expanded by default with no env provider and no token to paste, since it is then the only path.
-  const [useOwnClient, setUseOwnClient] = useState(
-    scheme.type === "oauth2" && !hasEnvProvider && !personalToken,
-  );
+  // One way at a time, the easiest first; the others are links.
+  const oauthWays: OAuthWay[] =
+    scheme.type === "oauth2"
+      ? [
+          ...(hasEnvProvider ? (["sign-in"] as const) : []),
+          ...(personalToken ? (["token"] as const) : []),
+          "own-app",
+        ]
+      : [];
+  const [oauthWay, setOauthWay] = useState(oauthWays[0]);
+  const wayLabels: Record<OAuthWay, string> = {
+    "sign-in": `Sign in with ${app.name} instead`,
+    token: "Paste a token instead",
+    "own-app": "Use your own OAuth app →",
+  };
   const [own, setOwn] = useState<ByoOAuthClient>(() => ({
     client_id: "",
     client_secret: "",
@@ -281,7 +295,7 @@ function AppCredentialForm({
       </div>
 
       {/* apiKey / custom / a personal token: one secret field */}
-      {(scheme.type === "apiKey" || scheme.type === "custom" || (personalToken && !useOwnClient)) && (
+      {(scheme.type === "apiKey" || scheme.type === "custom" || oauthWay === "token") && (
         <>
           <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
             <Input
@@ -365,33 +379,18 @@ function AppCredentialForm({
       {/* oauth2: our app (if configured) and/or the user's own client */}
       {scheme.type === "oauth2" && (
         <>
-          {(hasEnvProvider || personalToken) && (
-            <div className="flex flex-col gap-2">
-              {hasEnvProvider && (
-                <Button
-                  variant="ai"
-                  size="sm"
-                  disabled={busy}
-                  onClick={() => void startOAuth()}
-                  data-testid="byo-oauth-managed"
-                >
-                  {busy ? "Connecting…" : `Connect with ${app.name}`}
-                </Button>
-              )}
-              <button
-                onClick={() => setUseOwnClient((v) => !v)}
-                className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
-                style={{ color: "var(--orchestr-accent)" }}
-              >
-                {!useOwnClient
-                  ? "Use your own OAuth app →"
-                  : personalToken
-                    ? "Paste a token instead"
-                    : "Hide own OAuth app"}
-              </button>
-            </div>
+          {oauthWay === "sign-in" && (
+            <Button
+              variant="ai"
+              size="sm"
+              disabled={busy}
+              onClick={() => void startOAuth()}
+              data-testid="byo-oauth-managed"
+            >
+              {busy ? "Connecting…" : `Connect with ${app.name}`}
+            </Button>
           )}
-          {useOwnClient && (
+          {oauthWay === "own-app" && (
             <div className="flex flex-col gap-3 pt-1">
               {!hasEnvProvider && (
                 <Hint>
@@ -459,6 +458,18 @@ function AppCredentialForm({
               </div>
             </div>
           )}
+          {oauthWays
+            .filter((way) => way !== oauthWay)
+            .map((way) => (
+              <button
+                key={way}
+                onClick={() => setOauthWay(way)}
+                className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
+                style={{ color: "var(--orchestr-accent)" }}
+              >
+                {wayLabels[way]}
+              </button>
+            ))}
         </>
       )}
 

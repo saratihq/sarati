@@ -13,8 +13,8 @@ vi.mock("@/api/client", () => ({ createTokenConnection, testConnection }));
 
 const ZENDESK_USERNAME = "{email}/token — your Zendesk email followed by /token, e.g. me@acme.com/token";
 
-async function openForm(app: ByoApp): Promise<void> {
-  render(<ByoConnectForm apps={[app]} envProviders={new Set()} onConnected={vi.fn()} />);
+async function openForm(app: ByoApp, envProviders: string[] = []): Promise<void> {
+  render(<ByoConnectForm apps={[app]} envProviders={new Set(envProviders)} onConnected={vi.fn()} />);
   await userEvent.click(screen.getByTestId(`byo-app-${app.slug}`));
 }
 
@@ -59,6 +59,24 @@ describe("ByoConnectForm, a token made in the app", () => {
       credential: { value: "made-up-token" },
       display_name: undefined,
     });
+  });
+
+  it("stands behind the sign-in where the operator has set one up, one Connect at a time", async () => {
+    await openForm(app("asana", "Asana"), ["asana"]);
+    const connects = () => screen.getAllByRole("button", { name: /^Connect/ }).map((button) => button.textContent);
+    expect(connects()).toEqual(["Connect with Asana"]);
+    expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    expect(screen.getByTestId("byo-token")).toBeVisible();
+    expect(connects()).toEqual(["Connect"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Use your own OAuth app →" }));
+    expect(screen.getByTestId("byo-client-id")).toBeVisible();
+    expect(connects()).toEqual(["Connect"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sign in with Asana instead" }));
+    expect(connects()).toEqual(["Connect with Asana"]);
   });
 
   it("gives way to your own OAuth app and comes back, one Connect at a time", async () => {
