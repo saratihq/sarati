@@ -22,6 +22,8 @@ interface HealthView {
   held: Scope;
   /** Where its last check failed, so it starts nothing until one works. */
   failing: Scope;
+  /** Where its last check found more than the workspace may run at once. */
+  waiting: Scope;
   errors: string[];
 }
 
@@ -56,17 +58,19 @@ function healthView(health: TriggerActivationHealth[] | null): HealthView | null
   const running = active.filter((h) => !h.held_back_by_slot);
   const failed = running.filter((h) => h.last_error);
   // An app's event that couldn't start a run says nothing of the next one, so only a trigger we check is failing.
-  const failing = scopeOf(failed.filter((h) => h.listening && POLLED_KINDS.has(h.kind)), active);
+  const checks = failed.filter((h) => h.listening && POLLED_KINDS.has(h.kind));
+  const failing = scopeOf(checks.filter((h) => h.status !== "at_run_limit"), active);
+  const waiting = scopeOf(checks.filter((h) => h.status === "at_run_limit"), active);
   const multiEnv = new Set(active.map((h) => h.environment)).size > 1;
   const errors = failed.map((h) => `Trigger error: ${multiEnv ? `${h.environment}: ` : ""}${h.last_error}`);
-  return { checked: lastSign(running), heldBack, notListening, held, failing, errors };
+  return { checked: lastSign(running), heldBack, notListening, held, failing, waiting, errors };
 }
 
 function scoped(text: string, scope: Scope): string {
   return scope.everywhere ? text : `${text} in ${scope.environments.join(", ")}`;
 }
 
-// Live, not listening, held by its environment's account or failing in some or every environment, or not live yet.
+// Live, not listening, held by its environment's account, failing or waiting for runs to finish in some or every environment, or not live yet.
 function statusOf(
   manual: boolean,
   liveVersion: number | null,
@@ -85,6 +89,9 @@ function statusOf(
   }
   if (runtime && runtime.failing.environments.length > 0) {
     return { dot: "var(--orchestr-warning)", text: scoped("Live, but its trigger is failing", runtime.failing) };
+  }
+  if (runtime && runtime.waiting.environments.length > 0) {
+    return { dot: "var(--orchestr-warning)", text: scoped("Live, waiting for other runs to finish", runtime.waiting) };
   }
   return {
     dot: "var(--orchestr-success)",
@@ -191,6 +198,11 @@ export default function TriggerActivationCard({
           {runtime.failing.environments.length > 0 && (
             <span className="text-[11px] leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
               {scoped("No runs start", runtime.failing)} until a check works.
+            </span>
+          )}
+          {runtime.waiting.environments.length > 0 && (
+            <span className="text-[11px] leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
+              {scoped("What is waiting", runtime.waiting)} starts by itself once there is room.
             </span>
           )}
         </div>

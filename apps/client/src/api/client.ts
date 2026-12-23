@@ -2673,7 +2673,8 @@ export interface TriggerActivationHealth {
   held_back_by_slot: boolean;
   /** Whether it takes events now: not while paused, held back or its last stand-up unfinished, and while held only a webhook or subscription the version its environment points at still holds as it is live, a webhook registered at the intake served for it, which a delivery reaches by path alone. */
   listening: boolean;
-  status: "paused" | "error" | "ok" | "idle";
+  /** `at_run_limit`: its last events wait for the workspace's runs to finish. */
+  status: "paused" | "error" | "at_run_limit" | "ok" | "idle";
   last_polled_at: string | null;
   last_error: string | null;
   updated_at: string | null;

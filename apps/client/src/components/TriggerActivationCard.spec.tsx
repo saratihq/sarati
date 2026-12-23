@@ -158,6 +158,15 @@ describe("TriggerActivationCard", () => {
       expect(screen.getByText("Trigger error: qa: Slack answered 401")).toBeTruthy();
     });
 
+    it("says it waits, not that nothing starts, while its workspace runs as many as it may", () => {
+      card([activation({ ...failed, status: "at_run_limit", last_error: "This workspace already has 3 runs running" })]);
+
+      expect(dot("Live, waiting for other runs to finish")).toBe("var(--orchestr-warning)");
+      expect(screen.getByText("Trigger error: This workspace already has 3 runs running")).toBeTruthy();
+      expect(screen.getByText("What is waiting starts by itself once there is room.")).toBeTruthy();
+      expect(screen.queryByText(/failing|No runs start/)).toBeNull();
+    });
+
     it("leaves an app's event that couldn't start a run live, since the next one may", () => {
       card([activation({ ...failed, kind: "composio_subscription", last_error: "This version can't run" })]);
 

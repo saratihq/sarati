@@ -194,6 +194,10 @@ When a check of a polled trigger or a schedule fails, the overview reads **Live,
 failing** and gives the error. No runs start until a check works. That check clears the error by
 itself and picks up from where the trigger stopped.
 
+When a check finds more than the workspace may [run at once](/operate/configuration/#run-limits), it
+reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is
+room, at one of the next checks.
+
 ## Localhost and inbound triggers
 
 A webhook is a push. A service on the internet cannot reach `http://localhost`.

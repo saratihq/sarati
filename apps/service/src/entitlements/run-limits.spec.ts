@@ -13,6 +13,7 @@ import {
   RUN_LOOP_ROUNDS,
   RUN_STEPS,
   recordedRunLimit,
+  recordedWorkspaceRunLimit,
   stepLimitReached,
   whileLimitReached,
   WORKSPACE_RUNNING_RUNS,
@@ -154,6 +155,16 @@ describe('run limits: the one definition site', () => {
       expect(recordedRunLimit(other, limits)).toBeNull();
     }
   });
+
+  it.each([WORKSPACE_RUNNING_RUNS, WORKSPACE_UNFINISHED_RUNS] as const)(
+    'knows a recorded refusal at %s by its words, and no other error',
+    (metric) => {
+      expect(recordedWorkspaceRunLimit(workspaceRunLimit(metric, 3).message)).toBe(true);
+      for (const other of ['HTTP 401 invalid credentials', stepLimitReached(6).message]) {
+        expect(recordedWorkspaceRunLimit(other)).toBe(false);
+      }
+    },
+  );
 
   it('knows a per-run refusal by its code wherever it came from, and a workspace refusal for what it is', () => {
     const refusal = stepLimitReached(5);
