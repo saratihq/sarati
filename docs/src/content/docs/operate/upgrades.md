@@ -166,6 +166,9 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.39 or earlier**, first take the [variables](#variables) out of your live workflows.
+v0.2.38 and earlier don't fill them in: a step sends the text `{{$vars.channel}}` itself.
+
 **Going back to v0.2.38** undoes what [v0.2.39 changed](#v0239).
 
 - **Let a large import finish first,** until its last runs have started. v0.2.38 reads less in one check
@@ -382,6 +385,31 @@ database could stay down after it was killed, until you restarted the container.
 waits for a query left behind. If you run it by hand, the `docker run` line now gives the container 30
 seconds to stop (`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop
 it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
+
+#### Variables
+
+A workspace can now have variables: one name, with a different value in each environment, which a step
+reads as `{{$vars.name}}`. Nothing changes until somebody adds one.
+
+**Before you go back, take the variables out of every live workflow.** Write the value into the step
+itself and publish. Another environment has its own value: save a version with that one and promote it
+there. If you leave a variable in:
+
+- **On v0.2.38 and earlier the step sends the text as it stands.** The run doesn't fail, and somebody
+  gets a mail that says *to {{$vars.channel}}!*.
+- **On v0.2.39 no new run of that workflow starts.** A webhook's sender is told why, and a schedule's
+  trigger shows it.
+- **A Code step that reads `$vars` fails** on all of them.
+
+This lists the live workflows that use one. (On one container, use `exec sarati psql -h 127.0.0.1` in
+place of `exec db psql`; running it by hand, `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, p.environment FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id WHERE coalesce(v.workflow_ir, v.workflow_json)::text LIKE '%\$vars%' ORDER BY 1, 2"
+```
+
+A run already under way finishes there with the values it was given. The variables stay, and workflows
+that use them run again once you come back.
 
 #### New email in Outlook watches the inbox only
 
