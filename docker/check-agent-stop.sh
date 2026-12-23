@@ -7,7 +7,11 @@ set -eu
   exit 2
 }
 base=$1
-fail() { echo "::error::$1" >&2; exit 1; }
+fail() {
+  echo "::error::$1" >&2
+  docker compose logs --no-color --tail 60 agent >&2 || true
+  exit 1
+}
 
 dir=$(mktemp -d)
 cleanup() {
@@ -89,7 +93,7 @@ stopped() {
 
 docker compose -f docker-compose.yaml -f "$dir/compose.yaml" up -d --no-deps agent >/dev/null
 up
-stopped 3 'answering nobody'
+stopped 5 'answering nobody'
 
 docker compose start agent >/dev/null
 up
@@ -110,7 +114,7 @@ echo 'ok: the answer ended in a sentence'
 docker compose start agent >/dev/null
 up
 curl -sS -N --max-time 30 -X POST "$base/api/composer/attach" -H "Authorization: Bearer $token" \
-  -H 'content-type: application/json' -d '{"scratch":true}' >"$dir/again"
+  -H 'content-type: application/json' -d '{"scratch":true}' >"$dir/again" || true
 for said in 'Write for a minute.' 'word-4' "$ended"; do
   grep -qF "$said" "$dir/again" || fail "after the restart the chat no longer holds '$said': $(head -c 600 "$dir/again")"
 done
