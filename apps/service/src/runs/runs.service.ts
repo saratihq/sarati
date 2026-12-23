@@ -213,6 +213,7 @@ interface InboxRow {
   workflow_name: string | null;
   step_key: string;
   node_id: string;
+  step_name: string | null;
   waiting_topic: string;
   delivery_topic: string | null;
   claimed_at: Date | null;
@@ -247,6 +248,7 @@ function inboxEntries(rows: InboxRow[]): Array<Record<string, unknown>> {
         workflow_name: first.workflow_name,
         step_key: alone ? first.step_key : null,
         node_id: alone ? first.node_id : null,
+        step_name: alone ? first.step_name : null,
         waits: members.length,
         topic: first.waiting_topic,
         waiting_since: first.waiting_since?.toISOString() ?? null,
@@ -1699,7 +1701,7 @@ export class RunsService implements OnApplicationShutdown {
     }
     const rows: InboxRow[] = await this.dataSource.query(
       `SELECT r.id, r.run_id, r.workflow_id, w.name AS workflow_name, s.step_key, s.node_id, s.waiting_topic,
-              s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
+              r.plan -> 'step_names' ->> s.node_id AS step_name, s.delivery_topic, s.claimed_at, s.waiting_since, s.waiting_timeout_at,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
          FROM runtime_run_steps s
          JOIN runtime_runs r ON r.id = s.run_id

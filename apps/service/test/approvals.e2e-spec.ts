@@ -208,7 +208,9 @@ describe('runs history + approvals (e2e, isolated DB, mock auth)', () => {
       run_id: 'appr-1',
       workflow_id: wfId,
       workflow_name: 'panel workflow',
+      step_key: 'approval',
       node_id: 'approval',
+      step_name: 'Approval',
       topic: 'approve',
     });
     expect(waiting.waiting_since).toBeTruthy();

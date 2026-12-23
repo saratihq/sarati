@@ -2379,6 +2379,8 @@ export interface WaitingRun {
   /** The parked step to send as `step_key`; null when several waits share one receive, answered by topic alone. */
   step_key: string | null;
   node_id: string | null;
+  /** That step's name; null for a run recorded without one. */
+  step_name?: string | null;
   /** How many waits this entry stands for — more than one when they share a receive, and only one of them takes the decision. */
   waits: number;
   topic: string;
