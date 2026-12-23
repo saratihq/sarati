@@ -259,10 +259,24 @@ function numberThatChanges(bare: string): string | undefined {
   return bare.match(/-?\d[\d.eE+-]*/g)?.find((n) => /^-?\d{16,}$/.test(n) && digits(n) !== digits(String(Number(n))));
 }
 
+// A text that starts like an object or a list, and not with a reference.
+const STARTS_LIKE_JSON = /^\s*(\[|\{\s*[^{\s])/;
+
+/** Why a Loop can't go through what its Items hold, while they are neither a written list nor exactly one reference; null when it can, or they are empty. */
+function noListIn(items: string): string | null {
+  const text = items.trim();
+  const [first] = text.match(REFERENCE) ?? [];
+  if (text === "" || first === text || Array.isArray(jsonIn(text))) return null;
+  const [unquoted] = partsOfJson(text).bare.match(REFERENCE) ?? [];
+  return unquoted && Array.isArray(jsonIn(text.replace(REFERENCE, "0")))
+    ? `Put quotes around ${unquoted}, or this isn't a list and a run fails here.`
+    : 'Not a list yet, so a run fails here. Write one as ["ana", "ben"], or pick one with the { } button.';
+}
+
 /** Under a JSON field that shows `text`: what the step gets where that isn't what it looks like, and the way out. */
 function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text: string; onUse: (json: object) => void; ariaLabel: string }) {
   const asText = typeof value === "string";
-  if (asText && !/^\s*(\[|\{\s*[^{\s])/.test(value)) return null;
+  if (asText && !STARTS_LIKE_JSON.test(value)) return null;
   const json = asText ? jsonIn(value) : null;
   const { names, bare } = partsOfJson(asText ? value : text);
   const [unquoted] = bare.match(REFERENCE) ?? [];
@@ -947,6 +961,7 @@ function ReferenceTextInput({
   samples,
   onTriggerSample,
   multiline = false,
+  json = false,
   account = null,
   suggestMe = false,
 }: {
@@ -958,6 +973,8 @@ function ReferenceTextInput({
   onTriggerSample: (payload: unknown) => void;
   /** Long-text props: a textarea, because an `<input>` strips the newlines out of the value. */
   multiline?: boolean;
+  /** The field takes JSON: in a text that is some, what the list inserts is escaped to stand between its quotes. */
+  json?: boolean;
   /** The account the step runs as, when known — offered as "Me". */
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
@@ -1013,9 +1030,10 @@ function ReferenceTextInput({
   }, [menu, backToField]);
 
   // `caretInside` parks the caret before the closing `}}`, so `.field` appends cleanly.
-  const insertToken = (token: string, caretInside: boolean) => {
+  const insertToken = (reference: string, caretInside: boolean) => {
     const el = inputRef.current;
     const cur = value ?? "";
+    const token = json && STARTS_LIKE_JSON.test(cur) ? JSON.stringify(reference).slice(1, -1) : reference;
     const start = el?.selectionStart ?? cur.length;
     const end = el?.selectionEnd ?? cur.length;
     caretRef.current = caretInside ? start + token.length - 2 : start + token.length;
@@ -3455,6 +3473,7 @@ function LoopEditor({
 }) {
   // The engine drops `right` for truthy/falsy, exactly as in the IF/Switch editors.
   const noRight = opDropsRight(condition.op);
+  const problem = noListIn(items);
   // The cap is the infinite-loop guard; the service rejects anything that isn't a whole number ≥ 1.
   const capInvalid = !(
     typeof maxIterations === "number" && Number.isInteger(maxIterations) && maxIterations >= 1
@@ -3498,6 +3517,7 @@ function LoopEditor({
               value={items}
               onChange={onItemsChange}
               ariaLabel="items"
+              json
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -3507,9 +3527,16 @@ function LoopEditor({
                 Required
               </p>
             )}
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              An expression resolving to an array, e.g. <span className="font-mono">{`{{fetch_rows.rows}}`}</span>.
-            </p>
+            {problem ? (
+              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }} data-testid="loop-items-problem">
+                {problem}
+              </p>
+            ) : (
+              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                A list from an earlier step, such as <span className="font-mono">{`{{fetch_rows.rows}}`}</span>, or one you
+                write as <span className="font-mono">{`["ana", "ben"]`}</span>.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -4652,6 +4679,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
         samples={samples}
         onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
         multiline={multiline}
+        json={fieldKindFor(key) === "json"}
         account={stepAccount}
         suggestMe={isEmailRecipientField(key)}
       />
