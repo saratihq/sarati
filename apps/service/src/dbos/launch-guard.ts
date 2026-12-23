@@ -79,7 +79,7 @@ export class LaunchGuard {
 
   /** Marks this start as one that has not lasted yet, then ends the runs there is no room for. */
   async beforeLaunch(): Promise<void> {
-    const failed = await this.ends.begin();
+    const failed = await this.ends.begin(LOCK_TIMEOUT_MS);
     this.marked = true;
     const pool = new Pool({
       connectionString: this.systemUrl,
@@ -132,12 +132,12 @@ export class LaunchGuard {
     }
   }
 
-  /** This start failed for `err`: the next one counts it only when loading a run can have been why. */
+  /** This start failed for `err`: the next one counts it, and what was running, only when loading a run can have been why. */
   async failed(err: unknown): Promise<void> {
     if (fromLoadingARun(err)) return;
     let late: NodeJS.Timeout | undefined;
     const enough = new Promise<void>((resolve) => (late = setTimeout(resolve, SAY_FAILED_MS)));
-    await Promise.race([this.lasted(), enough]);
+    await Promise.race([this.toldToStop(), enough]);
     clearTimeout(late);
   }
 

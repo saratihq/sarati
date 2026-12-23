@@ -19,7 +19,7 @@ import {
 import { MAX_PLAN_BYTES } from './plan-size';
 import { jsonBytesExceed } from './stored-data';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
-import { UncleanEnds } from './unclean-ends';
+import { type StepAt, UncleanEnds } from './unclean-ends';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
@@ -191,8 +191,10 @@ export interface RunRecorder {
   stepTryFailed(scopedRunId: string, stepKey: string, tries: number, then: AfterFailedTry): Promise<void>;
   /** The tries of a step that failed before the service last ended in the middle of it, or null: its attempts begin anew. */
   failedTries(scopedRunId: string, stepKey: string): Promise<FailedTries | null>;
-  /** How often the service ended without being told to while the step was running. */
-  stepStrikes(scopedRunId: string, stepKey: string): number;
+  /** The step's next try begins: it no longer waits for it. */
+  stepTryBegins(scopedRunId: string, stepKey: string): Promise<void>;
+  /** Why the step isn't run, the service having ended too often without being told to while it was running, or null. */
+  stepRefusal(at: StepAt): Promise<string | null>;
   /** A part of the step ended, an agent's model turn or tool call: its strikes are counted anew. */
   stepMovedOn(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record a step's non-fatal honesty warnings (e.g. a `{{ref}}` that resolved to nothing); never fails it. */
@@ -423,20 +425,21 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   ): Promise<void> {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
-    // A row still running was cut off: its failed tries count on, and an error on it is its last try's.
+    // A row still running was cut off: its failed tries count on, an error on it is its last try's, and it waits on for its next, but for an agent, whose turn begins anew.
     await this.write('stepStarted', scopedRunId, [
       `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
        VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
        DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = $7,
                      error = CASE WHEN s.status = 'running' THEN s.error END,
-                     failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END`,
+                     failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
+                     next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,
       [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
     ]);
   }
 
-  stepStrikes(scopedRunId: string, stepKey: string): number {
-    return this.ends.strikes(scopedRunId, stepKey);
+  stepRefusal(at: StepAt): Promise<string | null> {
+    return this.ends.refusal(at);
   }
 
   stepMovedOn(scopedRunId: string, stepKey: string): Promise<void> {
@@ -495,6 +498,13 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           SET attempts = $3, failed_tries = $3, next_try_at = now() + $4 * interval '1 millisecond', error = $5
         WHERE run_id = $1 AND step_key = $2`,
       [scopedRunId, stepKey, tries, againInMs, error],
+    ]);
+  }
+
+  async stepTryBegins(scopedRunId: string, stepKey: string): Promise<void> {
+    await this.write('stepTryBegins', scopedRunId, [
+      `UPDATE runtime_run_steps SET next_try_at = NULL WHERE run_id = $1 AND step_key = $2`,
+      [scopedRunId, stepKey],
     ]);
   }
 

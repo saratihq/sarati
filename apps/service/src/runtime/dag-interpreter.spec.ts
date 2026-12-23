@@ -1063,7 +1063,8 @@ describe('a fatal error is never absorbed', () => {
         stepAttempts: () => Promise.resolve(),
         stepTryFailed: () => Promise.resolve(),
         failedTries: () => Promise.resolve(null),
-        stepStrikes: () => 0,
+        stepTryBegins: () => Promise.resolve(),
+        stepRefusal: () => Promise.resolve(null),
         stepContinued: () => Promise.resolve(),
         stepWarnings: () => Promise.resolve(),
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
@@ -1096,7 +1097,8 @@ describe('a fatal error is never absorbed', () => {
       const none = (): Promise<void> => Promise.resolve();
       const recorder = {
         ...{ runStarted: none, runFinished: none, runUnwoundByCancel: none, stepStarted: none },
-        ...{ stepFinished: none, stepTryFailed: none, failedTries: none, stepStrikes: () => 0, isStopped },
+        ...{ stepFinished: none, stepTryFailed: none, failedTries: none, isStopped },
+        ...{ stepRefusal: () => Promise.resolve(null), stepTryBegins: none },
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
       const ended = new DagInterpreter(provider)
         .run(plan([action('boom', {}, [], { retry: { maxAttempts: 3, backoffMs: 60_000 } })]), {
@@ -1532,7 +1534,8 @@ describe.each(['action', 'code'] as const)('the tries of a step that a restart c
     const recorder = {
       ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepAttempts: none },
       stepContinued: none,
-      ...{ stepStrikes: () => 0, isStopped: () => Promise.resolve(false) },
+      ...{ stepRefusal: () => Promise.resolve(null), isStopped: () => Promise.resolve(false) },
+      stepTryBegins: none,
       failedTries: () => Promise.resolve(before),
       stepTryFailed: (_run: string, _step: string, n: number, then: AfterFailedTry) =>
         Promise.resolve(void failed.push([n, then])),

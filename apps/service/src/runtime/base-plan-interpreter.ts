@@ -62,7 +62,6 @@ import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
-import { givenUpText, STRIKES_MAX } from './unclean-ends';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
@@ -106,6 +105,8 @@ export interface RunOptions {
   subWorkflowRoot?: string;
   /** The runs between the run tree's root and this one, this one last; empty for the root. */
   subWorkflowLineage?: readonly string[];
+  /** The called workflow this run is of; absent at a top level. */
+  calledWorkflowId?: string;
   /** Each error lane's steps are keyed under its source, so two copies of one handler never share a key; off only on the legacy engine. Default true. */
   ownErrorLanePaths?: boolean;
   /** The per-run limits the run was admitted under; absent for a run admitted before limits existed, which runs without them. */
@@ -154,6 +155,8 @@ export interface RunContext {
   subWorkflowRoot: string;
   /** The runs between the root and this one, this one last; empty for the root. */
   subWorkflowLineage: readonly string[];
+  /** The called workflow this run is of; null at a top level. */
+  calledWorkflowId: string | null;
   /** Whether an error lane runs under `<path><source id>#error/` rather than its source's own path. */
   ownErrorLanePaths: boolean;
   /** What this run's conditions may still read, counted in glue: a called run counts its own. */
@@ -246,6 +249,8 @@ interface StepTries {
   /** Those that failed before the service last ended in the middle of the step. */
   before(): Promise<FailedTries | null>;
   count(tries: number): Promise<void>;
+  /** A try after the first begins. */
+  begins(): Promise<void>;
   failed(tries: number, then: AfterFailedTry): Promise<void>;
 }
 
@@ -402,6 +407,7 @@ export abstract class BasePlanInterpreter {
       budgetCharged: opts.budgetCharged === true,
       subWorkflowRoot,
       subWorkflowLineage: opts.subWorkflowLineage ?? [],
+      calledWorkflowId: opts.calledWorkflowId ?? null,
       ownErrorLanePaths: opts.ownErrorLanePaths !== false,
       conditions: new RunConditions(this.stepOutputMaxBytes > 0 ? undefined : Infinity),
       limits,
@@ -889,8 +895,13 @@ export abstract class BasePlanInterpreter {
     return ctx.durable.run(`${ctx.planId}:${opKey}`, async () => {
       if (!ctx.record) return body();
       const { runId, recorder } = ctx.record;
-      const strikes = recorder.stepStrikes(runId, agentKey ?? opKey);
-      if (strikes >= STRIKES_MAX) throw new Error(givenUpText(strikes));
+      const refused = await recorder.stepRefusal({
+        runId,
+        stepKey: agentKey ?? opKey,
+        root: ctx.subWorkflowRoot,
+        workflow: ctx.calledWorkflowId,
+      });
+      if (refused !== null) throw new Error(refused);
       try {
         return await body();
       } finally {
@@ -1051,7 +1062,15 @@ export abstract class BasePlanInterpreter {
         attempts = before + tries;
         return this.recordAttempts(ctx, stepKey, attempts);
       };
-      const tries: StepTries = { before: () => Promise.resolve(null), count, failed: count };
+      const kept = this.triesOf(stepKey, ctx);
+      const tries: StepTries = {
+        ...{ before: () => Promise.resolve(null), begins: () => kept.begins(), count },
+        failed: (n, then) => {
+          if ('error' in then) return count(n);
+          attempts = before + n;
+          return kept.failed(attempts, then);
+        },
+      };
       const request = {
         provider: node.model.provider,
         model: node.model.model,
@@ -1294,6 +1313,7 @@ export abstract class BasePlanInterpreter {
     if (before && before.error !== null) throw new Error(before.error);
     if (before) await this.waitForNextTry(before.waitMs, ctx);
     for (let tries = Math.min((before?.tries ?? 0) + 1, maxAttempts); ; tries++) {
+      if (tries > 1) await kept.begins();
       try {
         const result = await attempt();
         if (tries > 1) await kept.count(tries);
@@ -1348,6 +1368,7 @@ export abstract class BasePlanInterpreter {
     return {
       before: async () => (await ctx.record?.recorder.failedTries(ctx.record.runId, stepKey)) ?? null,
       count: (tries) => this.recordAttempts(ctx, stepKey, tries),
+      begins: async () => ctx.record?.recorder.stepTryBegins(ctx.record.runId, stepKey),
       failed: async (tries, then) =>
         ctx.record?.recorder.stepTryFailed(ctx.record.runId, stepKey, tries, then),
     };

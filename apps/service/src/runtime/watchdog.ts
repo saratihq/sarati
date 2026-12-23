@@ -21,9 +21,9 @@ export interface WatchdogData {
 /**
  * Ends the process by SIGKILL once it has not moved for `looks` looks of a thread of its own, `everyMs` apart: nothing
  * else ends a frozen service, and only one that ended is started again. The longest it stands still at work, while the
- * largest result a run may hold is stored, is 3 to 6 looks on a fast machine, so 60 leave room for one ten times slower.
+ * largest result a run may hold is stored, is 3 to 6 looks on a fast machine, so 180 leave room for a slow and busy one.
  */
-export function startWatchdog({ everyMs = 1_000, looks = 60 } = {}): void {
+export function startWatchdog({ everyMs = 1_000, looks = 180 } = {}): void {
   // Under a debugger it stands still on purpose.
   if (debugged()) return;
   const beats = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);

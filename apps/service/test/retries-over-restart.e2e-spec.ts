@@ -11,6 +11,7 @@ interface StepRow {
   error: string | null;
   attempts: number;
   failed_tries: number;
+  strikes: number;
 }
 
 /** The service, a process of its own with DBOS on, stopped and ended while a step of it is between or in its tries. */
@@ -57,7 +58,7 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
 
   const stepsOf = async (runId: string): Promise<Record<string, Omit<StepRow, 'step_key'>>> => {
     const { rows } = await db.query<StepRow>(
-      `SELECT s.step_key, s.status, s.error, s.attempts, s.failed_tries
+      `SELECT s.step_key, s.status, s.error, s.attempts, s.failed_tries, s.strikes
          FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id WHERE r.id = $1 OR r.parent_run_id = $1`,
       [`${MOCK_USER_ID}:${runId}`],
     );
@@ -127,6 +128,28 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
     const spent = { status: 'error', attempts: 3 };
     expect(await stepsOf('loops')).toMatchObject({ 'loop#0/asks': spent, 'loop#1/asks': spent });
     expect(await stepsOf('calls')).toMatchObject({ inner: spent });
+  }, 180_000);
+
+  it('are all made though the service goes down again and again while the step waits for its next, and one at work then counts', async () => {
+    fixture.fail('/between');
+    await start('between', [tries('between', 3, 45_000)]);
+    await failed('between', 'between', 1);
+    fixture.mend('/between');
+    fixture.hold('/between');
+    for (let down = 1; down <= 3; down++) {
+      await service.crash();
+      await boot();
+    }
+    expect(fixture.count('/between')).toBe(1);
+    expect(await stepsOf('between')).toMatchObject({ between: { status: 'running', strikes: 0 } });
+    await until(() => Promise.resolve(fixture.count('/between') === 2), 'the second try', 2_400);
+    await service.crash();
+    await boot();
+    await fixture.untilHit('/between', 3);
+    expect(await stepsOf('between')).toMatchObject({ between: { status: 'running', strikes: 1 } });
+    fixture.release('/between');
+    await completes('between');
+    expect(await stepsOf('between')).toMatchObject({ between: { status: 'completed', attempts: 2 } });
   }, 180_000);
 
   it('are made again when cut off, so a step on its last one still makes it', async () => {

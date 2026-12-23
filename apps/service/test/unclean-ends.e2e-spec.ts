@@ -1,12 +1,18 @@
+import { createServer, type AddressInfo } from 'node:net';
+
 import { Client } from 'pg';
 
 import { ir, irNode } from './support/golden-docs';
 import { callStep, chain, edgeOn, HitFixture, MOCK_USER_ID, until } from './support/limits-fixture';
-import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { bootService, startService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase, withDatabase } from './support/test-db';
 
 const GIVEN_UP =
   'The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.';
+const GIVEN_UP_AGAIN =
+  'The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. Another step may have been the cause.';
+const NOT_STARTED =
+  'The service stopped unexpectedly while this step was running in 3 earlier rounds, so it is not started again in this run. Another step may have been the cause.';
 
 interface StepRow {
   step_key: string;
@@ -132,6 +138,7 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await start('calls', [works], []);
     await start('rests', [rests], []);
     await parked('beside');
+    await until(async () => (await stepsOf('rests')).nap !== undefined, 'the called run asleep');
 
     for (let down = 1; down <= 3; down++) {
       await Promise.all(['/bad', '/round-2', '/inner'].map((path) => fixture.untilHit(path, down)));
@@ -202,6 +209,188 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await becomes('long', 'completed');
   }, 240_000);
 
+  it('gets no strike from a stop that something else holds up', async () => {
+    fixture.hold('/held-up');
+    const leaver = '00000000-0000-4000-8000-0000000000de';
+    await db.query(
+      `INSERT INTO users (id, email, name, deleted_at) VALUES ($1, 'leaver@example.com', 'Leaver', now())`,
+      [leaver],
+    );
+    await db.query('BEGIN');
+    // Each start goes on with an account's deletion, and a stop waits up to 8 s for that before it comes to DBOS.
+    await db.query(`SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, [leaver]);
+    try {
+      await service.crash();
+      await boot();
+      await start('held-up', [callStep(fixture.base, 'held-up')], []);
+      await fixture.untilHit('/held-up', 1);
+      const waiting = async () =>
+        (
+          await db.query(
+            `SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+          )
+        ).rows.length > 0;
+      await until(waiting, 'the deletion held up');
+      process.kill(service.pid, 'SIGTERM');
+      const marked = async () =>
+        (await db.query<{ marked: boolean }>(`SELECT told_to_stop = starts AS marked FROM instance_state`))
+          .rows[0]!.marked;
+      await until(marked, 'the start told to stop', 160);
+      await service.crash();
+    } finally {
+      await db.query('ROLLBACK');
+      await db.query(`DELETE FROM users WHERE id = $1`, [leaver]);
+    }
+    await boot();
+    await fixture.untilHit('/held-up', 2);
+    expect(await stepsOf('held-up')).toMatchObject({ 'held-up': { status: 'running', strikes: 0 } });
+    fixture.release('/held-up');
+    await becomes('held-up', 'completed');
+  }, 240_000);
+
+  it('gets no strike from starts that fail on their own, though they ran it', async () => {
+    fixture.hold('/port');
+    await start('port', [callStep(fixture.base, 'port')], []);
+    await fixture.untilHit('/port', 1);
+    await service.terminate();
+    const inUse = createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => inUse.listen(0, '127.0.0.1', resolve));
+    const { port } = inUse.address() as AddressInfo;
+    const ranIt = async () =>
+      (
+        await db.query<{ ran: boolean }>(
+          `SELECT s.begun_in = i.starts AS ran FROM runtime_run_steps s, instance_state i WHERE s.step_key = 'port'`,
+        )
+      ).rows[0]!.ran;
+    try {
+      // One can end before it gets to the step.
+      for (let ran = 0, failed = 0; ran < 3; ran += Number(await ranIt()), failed++) {
+        expect(failed).toBeLessThan(12);
+        const failing = startService({ service: THIS_SERVICE, databaseUrl, port });
+        await expect(failing.answered).rejects.toThrow('the service exited as it booted');
+        expect(failing.log()).toContain('EADDRINUSE');
+      }
+    } finally {
+      await new Promise((resolve) => inUse.close(resolve));
+    }
+    const tried = fixture.count('/port');
+    await boot();
+    await fixture.untilHit('/port', tried + 1);
+    expect(await stepsOf('port')).toMatchObject({ port: { status: 'running', strikes: 0 } });
+    fixture.release('/port');
+    await becomes('port', 'completed');
+  }, 240_000);
+
+  it('gets no strike while a lock is held on the steps, which keeps no start waiting', async () => {
+    fixture.hold('/locked');
+    await start('locked', [callStep(fixture.base, 'locked')], []);
+    await fixture.untilHit('/locked', 1);
+    const number = async () =>
+      Number((await db.query<{ starts: string }>(`SELECT starts FROM instance_state`)).rows[0]!.starts);
+    const before = await number();
+    await service.crash();
+    await db.query('BEGIN');
+    // As a CREATE INDEX holds.
+    await db.query('LOCK TABLE runtime_run_steps IN SHARE MODE');
+    try {
+      const since = Date.now();
+      await boot();
+      expect(Date.now() - since).toBeLessThan(20_000);
+      await service.logged(
+        /Couldn't count the steps that were running when the service ended: [^"]*lock timeout/,
+      );
+      expect(await number()).toBe(before + 1);
+    } finally {
+      await db.query('ROLLBACK');
+    }
+    await fixture.untilHit('/locked', 2);
+    expect(await stepsOf('locked')).toMatchObject({ locked: { status: 'running', strikes: 0 } });
+    await service.crash();
+    await boot();
+    await fixture.untilHit('/locked', 3);
+    expect(await stepsOf('locked')).toMatchObject({ locked: { status: 'running', strikes: 1 } });
+    fixture.release('/locked');
+    await becomes('locked', 'completed');
+  }, 240_000);
+
+  it('is given up at its first strike once an earlier round of it was, and not started once three were, in a loop, in the calls of a workflow and in a loop inside one', async () => {
+    const loop = (rounds: number) =>
+      irNode('loop', 'orchestr:loop', {
+        mode: 'while',
+        condition: { left: '{{loopRound}}', op: 'lt', right: rounds - 1 },
+        max_iterations: rounds,
+      });
+    const goesOn = (step: ReturnType<typeof irNode>) => ({
+      ...step,
+      parameters: { ...step.parameters, onError: 'continue' },
+    });
+    const asks = (path: string) =>
+      goesOn(irNode('asks', 'http.send_request', { method: 'GET', url: `${fixture.base}/${path}` }));
+    const rounds = [0, 1, 2, 3, 4, 5];
+    // The first round of the loop inside the called workflow is a good one, which each start runs again.
+    for (const round of rounds) fixture.hold(`/plain-${round}`);
+    for (const round of rounds.slice(1)) fixture.hold(`/within-${round}`);
+    ['/called', '/last'].forEach((path) => fixture.hold(path));
+
+    const inside = irNode('trigger', 'orchestr:tool_trigger', {
+      ...{ tool_name: 'within', description: 'within', inputs: [] },
+    });
+    const within = ir(
+      [inside, loop(6), asks('within-{{loopRound}}'), callStep(fixture.base, 'last')],
+      [...chain(['trigger', 'loop', 'asks']), edgeOn('loop', 'last', 1)],
+    );
+    const { workflow_id } = await post('/api/deploy', { workflow_json: { ...within, name: 'within' } });
+    await start('within', [irNode('call', 'orchestr:call_workflow', { workflow_id })], []);
+    const called = goesOn(await callable('one-step', [callStep(fixture.base, 'called')]));
+    await start('calls-each-round', [loop(6), called], chain(['loop', 'call']));
+    await start('plain', [loop(6), asks('plain-{{loopRound}}')], chain(['loop', 'asks']));
+
+    // Three crashes in the first round that is guilty, then one in each of the next two.
+    const guilty = [0, 0, 0, 1, 2];
+    for (const [down, round] of guilty.entries()) {
+      const nth = round === 0 ? down + 1 : 1;
+      await fixture.untilHit(`/plain-${round}`, nth);
+      await fixture.untilHit(`/within-${round + 1}`, nth);
+      await fixture.untilHit('/called', down + 1);
+      await service.crash();
+      await boot();
+    }
+    await becomes('plain', 'completed');
+    await becomes('calls-each-round', 'completed');
+    await fixture.untilHit('/last', 1);
+
+    const sent = (path: string) => rounds.map((round) => fixture.count(`/${path}-${round}`));
+    expect(sent('plain')).toEqual([3, 1, 1, 0, 0, 0]);
+    expect(sent('within')).toEqual([6, 3, 1, 1, 0, 0]);
+    expect(fixture.count('/called')).toBe(5);
+    const plain = await stepsOf('plain');
+    expect(rounds.map((round) => plain[`loop#${round}/asks`]!.error)).toEqual([
+      ...[GIVEN_UP, GIVEN_UP_AGAIN, GIVEN_UP_AGAIN],
+      ...[NOT_STARTED, NOT_STARTED, NOT_STARTED],
+    ]);
+    const insideOnes = async () => {
+      const steps = await stepsOf('within');
+      return rounds.map((round) => steps[`loop#${round}/asks`]!.error);
+    };
+    const ended = [null, GIVEN_UP, GIVEN_UP_AGAIN, GIVEN_UP_AGAIN, NOT_STARTED, NOT_STARTED];
+    expect(await insideOnes()).toEqual(ended);
+
+    // The called workflow starts over at the next start, and its rounds end as they had.
+    await service.terminate();
+    await boot();
+    await fixture.untilHit('/last', 2);
+    expect(await insideOnes()).toEqual(ended);
+    expect(sent('within')).toEqual([7, 3, 1, 1, 0, 0]);
+    fixture.release('/last');
+    await becomes('within', 'completed');
+
+    // Another run counts anew.
+    for (const round of rounds) fixture.release(`/plain-${round}`);
+    await start('plain-again', [loop(6), asks('plain-{{loopRound}}')], chain(['loop', 'asks']));
+    await becomes('plain-again', 'completed');
+    expect(sent('plain')).toEqual([4, 2, 2, 1, 1, 1]);
+  }, 300_000);
+
   it('goes on after any number of starts while it waits, and so does a run an earlier version gave up for them, but never one whose row has ended', async () => {
     const waits = [approval, callStep(fixture.base, 'approved')];
     for (const runId of ['often', 'given-up', 'ended']) {
@@ -246,16 +435,25 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
       input: 'go',
     });
     await start('agent', [agent, callStep(fixture.base, 'tool')], [edgeOn('agent', 'tool', 0, 'tool')]);
-    for (let down = 1; down <= 2; down++) {
+    // As when it waits for its model's next try: the start after that begins its turn anew, and it waits no more.
+    await fixture.untilHit('/tool', 1);
+    await db.query(`UPDATE runtime_run_steps SET next_try_at = now() + interval '1 hour' WHERE run_id = $1`, [
+      `${MOCK_USER_ID}:agent`,
+    ]);
+    await service.crash();
+    await boot('tool-every-turn');
+    await fixture.untilHit('/tool', 2);
+    expect(await stepsOf('agent')).toMatchObject({ agent: { strikes: 0 } });
+    for (let down = 2; down <= 3; down++) {
       await fixture.untilHit('/tool', down);
       await service.crash();
       await boot('tool-every-turn');
     }
-    await fixture.untilHit('/tool', 3);
+    await fixture.untilHit('/tool', 4);
     expect(await stepsOf('agent')).toMatchObject({ agent: { strikes: 2 } });
     fixture.release('/tool');
     fixture.hold('/tool');
-    for (let down = 4; down <= 6; down++) {
+    for (let down = 5; down <= 7; down++) {
       await fixture.untilHit('/tool', down);
       await service.crash();
       await boot('tool-every-turn');
@@ -265,7 +463,7 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     expect(await stepsOf('agent')).toMatchObject({
       agent: { status: 'error', error: GIVEN_UP, strikes: 3 },
     });
-    expect(fixture.count('/tool')).toBe(6);
+    expect(fixture.count('/tool')).toBe(7);
 
     // A workflow it calls: the step inside is given up, not the agent, which is told and may call again.
     fixture.hold('/asked');

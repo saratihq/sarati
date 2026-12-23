@@ -901,6 +901,7 @@ export class RunsService implements OnApplicationShutdown {
           budgetCharged: opts.budgetCharged,
           subWorkflowRoot: opts.subWorkflowRoot,
           subWorkflowLineage: [...opts.lineage, scoped],
+          calledWorkflowId: opts.workflowId,
           limits: opts.limits,
           ...(opts.meter ? { meter: opts.meter } : {}),
           calledRunsData: opts.calledRunsData,

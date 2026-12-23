@@ -8,6 +8,7 @@ import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
 import type { RunResult } from './run-plan';
+import type { AfterFailedTry } from './run-recorder.service';
 import { DeterminismError, PassThroughDurableStep } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
@@ -514,15 +515,19 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       const call = model.call.bind(model);
       const tools: ActionCall[] = [];
       const [attempts, waits]: [number[], number[]] = [[], []];
+      const tries: string[] = [];
       let made = 0;
       model.call = (req, auth) =>
         busy.includes(++made) ? Promise.reject(new Error(`busy ${made}`)) : call(req, auth);
       const none = (): Promise<void> => Promise.resolve();
       const recorder = {
         ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepWarnings: none },
-        ...{ stepStrikes: () => 0, stepMovedOn: none },
+        ...{ stepRefusal: () => Promise.resolve(null), stepMovedOn: none },
         isStopped: () => Promise.resolve(false),
         stepAttempts: (_run: string, _step: string, n: number) => Promise.resolve(void attempts.push(n)),
+        stepTryFailed: (_run: string, _step: string, n: number, then: AfterFailedTry) =>
+          Promise.resolve(void (attempts.push(n), tries.push(Object.keys(then)[0]!))),
+        stepTryBegins: (_run: string, step: string) => Promise.resolve(void tries.push(`${step} begins`)),
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
       class Waits extends PassThroughDurableStep {
         override waitInStep(ms: number): Promise<void> {
@@ -543,7 +548,7 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
           (err: Error) => err.message,
         );
       const sent = tools.filter((tool) => tool.actionId === 'slack.send_message').length;
-      return { ended, made, sent, attempts, waited: waits.reduce((sum, ms) => sum + ms, 0) };
+      return { ended, made, sent, attempts, tries, waited: waits.reduce((sum, ms) => sum + ms, 0) };
     };
 
     it('makes only the model call that failed again: the tool it had used is not run a second time', async () => {
@@ -561,6 +566,12 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
 
     it('fails with the last error once a call is out of tries', async () => {
       expect(await runs({ retry }, [2, 3, 4])).toMatchObject({ ended: 'busy 4', made: 4, sent: 1 });
+    });
+
+    it('waits for its next try on its own row, until that begins', async () => {
+      const { tries, attempts } = await runs({ retry }, [1, 2]);
+      expect(tries).toEqual(['againInMs', 'agent begins', 'againInMs', 'agent begins']);
+      expect(attempts).toEqual([1, 2, 3]);
     });
 
     it('fails at once on a failure that asking again can not help', async () => {
@@ -1058,7 +1069,7 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
       stepStarted: () => Promise.resolve(),
       stepFinished: () => Promise.resolve(),
       stepAttempts: () => Promise.resolve(),
-      stepStrikes: () => 0,
+      stepRefusal: () => Promise.resolve(null),
       stepMovedOn: () => Promise.resolve(),
       stepContinued: () => Promise.resolve(),
       stepWarnings: (_runId: string, stepKey: string, warnings: string[]) => {

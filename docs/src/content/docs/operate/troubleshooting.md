@@ -374,6 +374,12 @@ data, or data that is nested less.
 
 *The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
 
+In a loop, a later round can say one of these instead:
+
+*The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. Another step may have been the cause.*
+
+*The service stopped unexpectedly while this step was running in 3 earlier rounds, so it is not started again in this run. Another step may have been the cause.*
+
 The service went down three times without being told to, and this step was at work each time. The service's
 log has a line at that start, `The service ended without being told to 3 times or more while these step(s) were running`,
 which names every such step. If it names one, that one is most likely the cause: have it fetch or build
@@ -381,8 +387,8 @@ less at a time, or give the service more memory, then run the workflow again. If
 one of them may be, so look first at the one that handles the most data.
 [A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down) says what counts.
 
-A last line from `Watchdog`, `The service has been frozen for 60 looks`, says it ended itself because it
-had stood still for about a minute.
+A last line from `Watchdog`, `The service has been frozen for 180 looks`, says it ended itself because it
+had stood still for about three minutes.
 
 ## A run reads "…so it can't be resumed safely — run it again."
 

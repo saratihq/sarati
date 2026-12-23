@@ -99,15 +99,24 @@ No intervention, no retry by hand. The run picks up and finishes.
 A step can end the whole service, for example by asking for more data than the server has memory for. The
 service starts again and runs the step again. If it has gone down three times while the same step was
 running, the step isn't tried a fourth time. It fails with this message, which an error output or
-*Continue* catches, and everything beside it goes on:
+*Continue* catches, and the runs beside it go on:
 
 *The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
 
-A step that waits, for an approval or on a **Wait** step, is never given up this way, and a restart or an
-upgrade doesn't count. In a workflow another one calls, only the step inside it counts. An **AI Agent**'s
-count starts again each time the model has answered or a tool has returned.
+A step that was running beside it all three times fails with it, since the service can't tell the two
+apart. A short step does too, if it begins each time together with one that ends the service at once.
 
-A service that stands still for about a minute, without answering anything, ends itself so that it is
+In a loop, each round runs the same step again. Once one round of it has been given up, a later round is
+given up the first time the service stops while it runs. After three rounds, no further one is started in
+that run: each fails with a message that says so. So one step ends the service five times at most in one
+run, and the next run of the workflow counts from the beginning.
+
+A step that waits, for an approval, on a **Wait** step or for its next try, is never given up this way. A
+restart, an upgrade and a start that fails, because the port is in use for example, don't count. In a
+workflow another one calls, only the step inside it counts. An **AI Agent**'s count starts again each time
+the model has answered or a tool has returned.
+
+A service that stands still for about three minutes, without answering anything, ends itself so that it is
 started again. What it was running then counts in the same way.
 
 A run stays on the version it started with. Promoting a new version does not move work already in

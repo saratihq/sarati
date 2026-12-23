@@ -182,7 +182,7 @@ describe('DbosRuntime, held to the launch', () => {
     ).onApplicationBootstrap();
 
     const stopped = runtime();
-    await new DbosLifecycle(
+    new DbosLifecycle(
       config({ dbosEnabled: true }),
       stopped,
       jobs,
@@ -211,7 +211,7 @@ describe('DbosRuntime, held to the launch', () => {
       new ShutdownDeadline(),
     );
     await lifecycle.onApplicationBootstrap();
-    await lifecycle.onModuleDestroy();
+    lifecycle.onModuleDestroy();
 
     for (const { call } of callEach(runtime)) await call;
     expect(dbosCalled()).toBeGreaterThanOrEqual(METHODS.length);

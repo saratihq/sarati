@@ -62,9 +62,8 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
   }
 
   // A stop that comes before the launch fails every call still waiting for it, so nothing waits on DBOS past the stop.
-  async onModuleDestroy(): Promise<void> {
+  onModuleDestroy(): void {
     this.runtime.notLaunched(new ShuttingDown());
-    await this.launchGuard?.toldToStop();
   }
 
   // Right before the launch, and before the count below, which loads the start of each run it judges.

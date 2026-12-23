@@ -418,6 +418,7 @@ CREATE TABLE public.runtime_run_steps (
     decided_at timestamp with time zone,
     begun_in bigint,
     strikes integer DEFAULT 0 NOT NULL,
+    given_up boolean DEFAULT false NOT NULL,
     failed_tries integer DEFAULT 0 NOT NULL,
     next_try_at timestamp with time zone
 );

@@ -29,13 +29,14 @@ const config = { get: () => env } as unknown as ConfigService<{ env: EnvConfig }
 function instance(): { starts: number; toldToStop: number | null; dataSource: DataSource } {
   const row = { starts: 0, toldToStop: null as number | null, dataSource: {} as DataSource };
   const query = (sql: string): Promise<unknown> => {
-    if (sql.includes('RETURNING')) return Promise.resolve([{ starts: '7', failed: row.starts++, struck: 0 }]);
+    if (sql.includes('RETURNING starts')) return Promise.resolve([{ starts: '7', failed: row.starts++ }]);
     if (sql.includes('strikes')) return Promise.resolve([]);
     if (sql.includes('told_to_stop')) row.toldToStop = 7;
-    else row.starts = 0;
+    else if (sql.includes('unsettled_starts = 0')) row.starts = 0;
     return Promise.resolve([[], 1]);
   };
-  row.dataSource = { query, manager: { query } } as unknown as DataSource;
+  const transaction = (work: (em: { query: typeof query }) => Promise<unknown>) => work({ query });
+  row.dataSource = { query, manager: { query }, transaction } as unknown as DataSource;
   return row;
 }
 
@@ -71,12 +72,13 @@ describe('LaunchGuard, on whether a start lasted', () => {
     expect(row).toMatchObject({ starts: 0, toldToStop: 7 });
   });
 
-  it('counts a start that failed for a reason of its own as none, but not one that loading a run can have failed', async () => {
+  it('counts a start that failed for a reason of its own as none and as told to stop, but not one that loading a run can have failed', async () => {
     const failing = async (err: unknown): Promise<number> => {
       const row = instance();
       const guard = guardOn(row.dataSource);
       await guard.beforeLaunch();
       await guard.failed(err);
+      expect(row.toldToStop).toBe(row.starts === 0 ? 7 : null);
       return row.starts;
     };
     const coded = (err: Error, code: string): Error => Object.assign(err, { code });
