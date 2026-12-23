@@ -79,6 +79,13 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
       [step('mail')],
     ],
     [
+      'a step with a long name, by the start of it',
+      ['hook>check check>mail', { mail: 'M'.repeat(200) }],
+      ['hook>check check>mail', { ...edited, mail: 'M'.repeat(200) }],
+      ['hook mail', { mail: 'M'.repeat(200) }],
+      [step('mail', [], `${'M'.repeat(79)}…`)],
+    ],
+    [
       'a step the other side connected to it',
       ['hook>check'],
       ['hook>check check>mail'],

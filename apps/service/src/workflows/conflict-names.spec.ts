@@ -40,4 +40,15 @@ describe('withSharedNames', () => {
       withSharedNames([conflict('a', 'Send'), conflict('a', 'Post')], sides).map((c) => c.name_shared),
     ).toEqual([true, false]);
   });
+
+  it('marks two steps whose long names begin alike, since only their start is shown', () => {
+    const [long, said] = ['N'.repeat(200), `${'N'.repeat(79)}…`];
+    const sides = {
+      source: side({ a: `${long}1`, b: 'Log' }),
+      target: side({ a: `${long}1`, c: `${long}2` }),
+    };
+    expect(
+      withSharedNames([conflict('a', said), conflict('b', 'Log')], sides).map((c) => c.name_shared),
+    ).toEqual([true, false]);
+  });
 });

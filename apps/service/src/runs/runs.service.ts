@@ -8,7 +8,7 @@ import { LessThan, type DataSource, type EntityManager, type FindOptionsSelect }
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
-import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
+import { nodeIdProblem, sizeProblem, validateAuthoredIr, wrongIdIn } from '../compose/author-validation';
 import { withoutErrorOutputs } from '../compiler/compile-ir-dag';
 import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
@@ -1145,7 +1145,7 @@ export class RunsService implements OnApplicationShutdown {
     if (!this.catalog) throw new Error('no catalog to check the document against');
     let problem: string | null | undefined;
     if ('ir' in source) {
-      await this.assertRunnableSize(source.ir, opts);
+      await this.assertRunnable(source.ir, opts);
       const ir = source.ir as unknown as Record<string, unknown>;
       const at = opts.workflowId
         ? { workflowId: opts.workflowId }
@@ -1158,11 +1158,13 @@ export class RunsService implements OnApplicationShutdown {
     if (problem) throw new Error(problem);
   }
 
-  /** The maximum size of a save, for a document a caller sends to run: over it, only what one of the workflow's branches already holds runs. */
-  private async assertRunnableSize(
+  /** What holds for every document a caller sends to run, before it is compiled: its steps have ids, and it is within the maximum size of a save or is what one of the workflow's branches already holds. */
+  private async assertRunnable(
     ir: WorkflowIR,
     at: { workflowId?: string | null; activeOrgId?: string | null; orgId?: string | null },
   ): Promise<void> {
+    const wrongId = wrongIdIn(ir);
+    if (wrongId) throw new Error(wrongId);
     const tooLarge = sizeProblem(ir);
     if (!tooLarge) return;
     const saved = at.workflowId
@@ -1283,7 +1285,7 @@ export class RunsService implements OnApplicationShutdown {
 
     let plan: DagPlan;
     try {
-      await this.assertRunnableSize(ir, {});
+      await this.assertRunnable(ir, {});
       plan = this.compiler.compile(ir);
     } catch (err) {
       throw new DomainError(`Step can't run: ${errorMessage(err)}`, 400);
@@ -1317,7 +1319,7 @@ export class RunsService implements OnApplicationShutdown {
   ): Promise<RunResult> {
     let plan: DagPlan;
     try {
-      await this.assertRunnableSize(ir, opts);
+      await this.assertRunnable(ir, opts);
       plan = this.compiler.compile(ir);
       // Its one step is run without the rest, so how often the others share an error path is no matter.
       if (plan.tooLarge) plan = this.compiler.compile(withoutErrorOutputs(ir));

@@ -1594,6 +1594,27 @@ describe('what a report says of a large document', () => {
     expect(sizeOf(warnings)).toBeLessThan(100_000);
   });
 
+  it.each([
+    ['a step it reads', '{{$node["Say"].json.x}}'],
+    ['a variable', '{{$vars.gone}}'],
+  ])('says only that an id is no id, whatever reads %s', (_, text) => {
+    const id = 'a'.repeat(5_000);
+    const texts = Array.from({ length: 1_000 }, (_one, i) => text.replace('gone', `gone${i}`));
+    const ir = doc({
+      nodes: [node({ id, name: 'Say' }), node({ id: 'b'.repeat(5_000), name: '', parameters: { texts } })],
+    });
+    const report = validateForSave(ir, FACTS);
+    expect(report.errors.map(({ code }) => code)).toEqual(['invalid_node_id', 'invalid_node_id']);
+    expect(sizeOf(report)).toBeLessThan(50_000);
+    expect(sizeOf(verdictSince(warnedOf(ir, FACTS), ir, FACTS))).toBeLessThan(50_000);
+  });
+
+  it('compiles nothing whose steps have an id that is none', () => {
+    const uncompiled = { id: 'each', name: 'Each', node_type: 'orchestr:loop', parameters: { mode: 'none' } };
+    expect(codesOf(doc({ nodes: [node(uncompiled)] }))).toEqual(['invalid_workflow_structure']);
+    expect(codesOf(doc({ nodes: [node(uncompiled), node({ id: 'not one' })] }))).toEqual(['invalid_node_id']);
+  });
+
   it('counts the whole of a name in what a run has to keep', () => {
     const named = (length: number) => doc({ nodes: [node({ name: 'N'.repeat(length) })] });
     expect(validateForSave(named(4_000_000), FACTS).valid).toBe(true);

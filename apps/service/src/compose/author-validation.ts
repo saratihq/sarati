@@ -8,6 +8,7 @@ import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { cut, nameSaid } from '../common/said';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
@@ -17,7 +18,6 @@ import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
-import { cut, nameSaid } from '../runtime/step-warnings';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
@@ -35,6 +35,15 @@ export function nodeIdProblem(id: string): string | null {
   return NODE_ID_RE.test(id)
     ? null
     : `Node id "${id}" is invalid — use a short identifier (letters, digits, _ or -, max 60 chars).`;
+}
+
+/** Why a document can't be compiled: the first id of a step that is none, which a plan would repeat at every place that reads the step; null when all are. */
+export function wrongIdIn(ir: { nodes?: unknown }): string | null {
+  for (const { id } of nodesOf(ir)) {
+    const problem = nodeIdProblem(id);
+    if (problem) return problem;
+  }
+  return null;
 }
 
 /** The minimum a node must show to be categorised: its type, plus the app-trigger marker. */
@@ -787,6 +796,10 @@ function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflow
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
+  if (wrongIdIn(ir)) {
+    const report = { valid: false, errors, warnings, ref_warnings: [], unconfigured_connections: [] };
+    return { report, plan: null, tooLarge: null, told: new Map() };
+  }
   const outcome = compiled(document, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;

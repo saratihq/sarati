@@ -489,6 +489,24 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
     await test(200).expect(201);
   });
 
+  it.each(['not one', 'a'.repeat(61)])(
+    'a step whose id is "%s" is tested neither alone nor as an agent',
+    async (id) => {
+      const wrong = 'is invalid — use a short identifier';
+      const [start, step] = row(2).nodes as Step[];
+      const alone = await post('/api/runs/test-step', { node: { ...step, id }, sample_scope: {} }).expect(
+        400,
+      );
+      expect(alone.body.detail).toContain(wrong);
+      const agent = { ...step, id: 'agent', node_type: 'orchestr:agent', parameters: {} };
+      const document = { ...row(2), nodes: [start, agent, { ...step, id }], edges: [] };
+      const asAgent = await post('/api/runs/test-agent', { workflow_ir: document, node_id: 'agent' }).expect(
+        400,
+      );
+      expect(asAgent.body.detail).toContain(wrong);
+    },
+  );
+
   it('a plan sent to run holds the same number of steps', async () => {
     const plan = (count: number) => ({
       id: 'plan',

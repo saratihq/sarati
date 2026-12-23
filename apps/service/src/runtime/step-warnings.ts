@@ -1,13 +1,6 @@
+import { cut } from '../common/said';
+
 const MAX_WARNINGS_PER_STEP = 20;
-const MAX_WARNING_CHARS = 200;
-const MAX_NAME_CHARS = 80;
-
-/** `text`, or as much of its start as `max` characters hold, never half a character. */
-export const cut = (text: string, max = MAX_WARNING_CHARS): string =>
-  text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
-
-/** The start of a step's name, as words about the step say it. */
-export const nameSaid = (name: string): string => cut(name, MAX_NAME_CHARS);
 
 /** The non-fatal warnings of a run's steps: the first of each step's, cut short, and how many more it had. */
 export class StepWarnings {
