@@ -145,13 +145,13 @@ describe("JoinPage: a service that doesn't answer a signed-in person about the i
 
     expect(await screen.findByRole("heading", { name: title })).toHaveFocus();
     expect(screen.getByText(subtitle)).toBeInTheDocument();
-    expect(useTitle.getState().title).toContain(title);
+    await waitFor(() => expect(useTitle.getState().title).toContain(title));
     if (subtitle !== SILENT) expect(screen.queryByText(SILENT)).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(said);
     expect(screen.queryByText(/fresh link/)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Join Acme?" })).toHaveFocus();
-    expect(useTitle.getState().title).toContain("Join organization");
+    await waitFor(() => expect(useTitle.getState().title).toContain("Join organization"));
   });
 
   it("asks again rather than calling the invite dead when it can't tell whether a spent one's reader is a member", async () => {
@@ -327,7 +327,7 @@ describe("JoinPage: a signed-in account", () => {
     render(<JoinPage />);
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Join Acme?" })).toHaveFocus();
-    expect(useTitle.getState().title).toContain("Join organization");
+    await waitFor(() => expect(useTitle.getState().title).toContain("Join organization"));
     await userEvent.click(screen.getByRole("button", { name: "Join Acme" }));
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Join Acme?" })).toHaveFocus();
