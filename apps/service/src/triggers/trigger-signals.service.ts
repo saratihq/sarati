@@ -3,7 +3,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { withDeadline } from '../common/deadline';
 import { errorMessage } from '../common/error-message';
 import { ShutdownDeadline, untilStopping } from '../common/shutdown-deadline';
-import { JobSender } from '../jobs/jobs.module';
+import { JobRegistry, JobSender } from '../jobs/jobs.module';
 import type { ActivationHealth } from './activation-health';
 
 /** pg-boss queue that reconciles ONE workflow's trigger activations (payload: `{ workflowId }`), at most one job per workflow waiting. */
@@ -25,7 +25,7 @@ export type HealthReader = (workflowIds: string[]) => Promise<Map<string, Activa
 /**
  * The pointer/slot-move → reconcile SIGNAL seam: the signal carries only a workflow
  * id, and the reconcile recomputes that workflow's whole desired set. MUST stay dependency-light
- * (JobSender and the stop's deadline only) — workflows/environments depend on it, so importing the trigger layer would
+ * (the jobs module and the stop's deadline only) — workflows/environments depend on it, so importing the trigger layer would
  * be a module cycle. With pg-boss off it runs inline via a handler registered at boot.
  */
 @Injectable()
@@ -39,6 +39,7 @@ export class TriggerSignalsService {
 
   constructor(
     private readonly jobs: JobSender,
+    private readonly registry: JobRegistry,
     private readonly deadline: ShutdownDeadline,
   ) {}
 
@@ -61,30 +62,34 @@ export class TriggerSignalsService {
   /**
    * Reconcile `workflowId` after a pointer move and answer how its triggers in that environment (null: an org-less
    * workflow, which has none) stand, or null while that isn't known: a set-up that takes longer, or is still going as
-   * the service stops, goes on, and one that fails outright, or comes while many are waited for, is queued. Never throws.
+   * the service stops, goes on, and one that fails outright, or comes while many are waited for or once the service
+   * stops, is queued. Never throws.
    */
   async settle(workflowId: string, environmentId: string | null): Promise<ActivationHealth[] | null> {
     const { inline } = this;
-    if (!inline || this.settling >= INLINE_CONCURRENCY) {
+    if (!inline || this.settling >= INLINE_CONCURRENCY || this.deadline.signal.aborted) {
       await this.enqueue(workflowId);
       return null;
     }
     this.settling += 1;
-    const reconciled = inline(workflowId)
-      .finally(() => {
-        this.settling -= 1;
-      })
-      .then(
-        () => true,
-        async (err: unknown) => {
-          this.logger.warn(`reconcile of ${workflowId} failed: ${errorMessage(err)}`);
-          await this.enqueue(workflowId);
-          return false;
-        },
-      );
+    const reconciled = this.registry.track(
+      RECONCILE_QUEUE,
+      inline(workflowId)
+        .finally(() => {
+          this.settling -= 1;
+        })
+        .then(
+          () => true,
+          async (err: unknown) => {
+            this.logger.warn(`reconcile of ${workflowId} failed: ${errorMessage(err)}`);
+            await this.enqueue(workflowId);
+            return false;
+          },
+        ),
+    );
     try {
       const late = () => new Error('its triggers are still being set up');
-      if (!(await untilStopping(withDeadline(reconciled, SETTLE_MS, late), this.deadline.signal)))
+      if (!(await withDeadline(untilStopping(reconciled, this.deadline.signal), SETTLE_MS, late)))
         return null;
       const health = (await this.healthOf([workflowId])).get(workflowId) ?? [];
       return health.filter((entry) => entry.environment_id === environmentId);
@@ -101,7 +106,7 @@ export class TriggerSignalsService {
   async reconcileNow(workflowId: string): Promise<void> {
     if (!this.inline) return this.enqueue(workflowId);
     try {
-      await this.inline(workflowId);
+      await this.registry.track(RECONCILE_QUEUE, this.inline(workflowId));
     } catch (err) {
       // The row's `last_error` is what the caller reports; this line is for the operator.
       this.logger.warn(`reconcile of ${workflowId} failed: ${errorMessage(err)}`);
@@ -129,7 +134,7 @@ export class TriggerSignalsService {
     for (let next = this.nextWaiting(); inline && next >= 0; next = this.nextWaiting()) {
       const [workflowId] = this.waiting.splice(next, 1) as [string];
       this.running.add(workflowId);
-      void inline(workflowId)
+      const reconciled = inline(workflowId)
         .catch((err: unknown) =>
           this.logger.warn(`inline reconcile of ${workflowId} failed: ${errorMessage(err)}`),
         )
@@ -137,12 +142,13 @@ export class TriggerSignalsService {
           this.running.delete(workflowId);
           this.drain();
         });
+      void this.registry.track(RECONCILE_QUEUE, reconciled);
     }
   }
 
-  // A workflow being reconciled keeps its one waiting entry until that reconcile ends, as the queue keeps one job.
+  // A workflow being reconciled keeps its one waiting entry until that reconcile ends, as the queue keeps one job. A stop starts none: the next boot finds what is missing.
   private nextWaiting(): number {
-    if (this.running.size >= INLINE_CONCURRENCY) return -1;
+    if (this.running.size >= INLINE_CONCURRENCY || this.deadline.signal.aborted) return -1;
     return this.waiting.findIndex((workflowId) => !this.running.has(workflowId));
   }
 }

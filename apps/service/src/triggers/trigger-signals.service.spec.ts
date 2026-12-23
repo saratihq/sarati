@@ -1,5 +1,5 @@
 import { ShutdownDeadline } from '../common/shutdown-deadline';
-import type { JobSender } from '../jobs/jobs.module';
+import { JobRegistry, type JobSender } from '../jobs/jobs.module';
 import type { ActivationHealth } from './activation-health';
 import { TriggerSignalsService } from './trigger-signals.service';
 
@@ -13,11 +13,13 @@ describe('TriggerSignalsService.settle', () => {
   );
   let signals: TriggerSignalsService;
   let deadline: ShutdownDeadline;
+  let registry: JobRegistry;
 
   beforeEach(() => {
     jest.clearAllMocks();
     deadline = new ShutdownDeadline();
-    signals = new TriggerSignalsService({ send } as unknown as JobSender, deadline);
+    registry = new JobRegistry(null, deadline);
+    signals = new TriggerSignalsService({ send } as unknown as JobSender, registry, deadline);
     signals.registerHealth(reader);
   });
   afterEach(() => jest.useRealTimers());
@@ -59,6 +61,35 @@ describe('TriggerSignalsService.settle', () => {
     deadline.remainingMs();
     expect(await settled).toBeNull();
     expect(reader).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { way: 'a publish', start: () => signals.settle('wf', 'env-production') },
+    { way: 'a create or a delete', start: () => signals.reconcileNow('wf') },
+    { way: 'the queue, with pg-boss off', start: () => signals.enqueue('wf') },
+  ])('has a stop wait for a set-up under way: $way', async ({ start }) => {
+    send.mockResolvedValueOnce(false);
+    let finish = (): void => undefined;
+    signals.registerInline(() => new Promise((resolve) => (finish = resolve)));
+    void start();
+    await new Promise((resolve) => setImmediate(resolve));
+    let waited = false;
+    const stop = registry.beforeApplicationShutdown().then(() => (waited = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(waited).toBe(false);
+    finish();
+    await stop;
+  });
+
+  it('starts no set-up once the service stops: it is queued, or with pg-boss off left to the next boot', async () => {
+    const inline = jest.fn(() => Promise.resolve());
+    signals.registerInline(inline);
+    deadline.remainingMs();
+    expect(await signals.settle('wf', 'env-production')).toBeNull();
+    expect(send).toHaveBeenCalledTimes(1);
+    send.mockResolvedValueOnce(false);
+    expect(await signals.settle('wf', 'env-production')).toBeNull();
+    expect(inline).not.toHaveBeenCalled();
   });
 
   it('knows the environment by its id, so by any name it is given meanwhile', async () => {

@@ -83,7 +83,7 @@ export class JobRegistry implements BeforeApplicationShutdown {
   private readonly queues = new Set<string>();
   private readonly unattached: Array<() => Promise<void>> = [];
   private started = false;
-  private readonly inFlight = new Map<Promise<void>, string>();
+  private readonly inFlight = new Map<Promise<unknown>, string>();
 
   constructor(
     @Inject(PG_BOSS) private readonly boss: PgBoss | null,
@@ -115,17 +115,25 @@ export class JobRegistry implements BeforeApplicationShutdown {
     for (const attach of this.unattached.splice(0)) await attach();
   }
 
-  /** The handlers running, each job's hand-back among them. */
-  pending(): Promise<void>[] {
+  /** The handlers running, each job's hand-back and the {@link track}ed work among them. */
+  pending(): Promise<unknown>[] {
     return [...this.inFlight.keys()];
+  }
+
+  /** Has a stop wait for `work`, named as the queue it would run on, as for a job in flight, pg-boss on or off; answers `work` itself. */
+  track<T>(name: string, work: Promise<T>): Promise<T> {
+    this.inFlight.set(work, name);
+    const forget = (): void => {
+      this.inFlight.delete(work);
+    };
+    void work.then(forget, forget);
+    return work;
   }
 
   /** Stops every worker fetching and waits, until the shutdown deadline, for its handlers running; before HTTP closes, so sends still land. */
   async beforeApplicationShutdown(): Promise<void> {
-    const boss = this.boss;
-    if (!boss) return;
     const ms = this.deadline.remainingMs();
-    for (const queue of this.queues) await boss.offWork(queue);
+    for (const queue of this.queues) await this.boss?.offWork(queue);
     if (this.inFlight.size === 0) return;
     this.logger.log(
       `Shutting down: waiting up to ${ms} ms for ${this.inFlight.size} job(s) in flight: ${this.running()}`,
@@ -154,13 +162,7 @@ export class JobRegistry implements BeforeApplicationShutdown {
     handler: JobHandler<T>,
   ): Promise<void> {
     const stopping = this.deadline.signal;
-    const running = stopping.aborted ? this.handBack(boss, jobs) : handler(jobs, stopping);
-    this.inFlight.set(running, name);
-    const forget = (): void => {
-      this.inFlight.delete(running);
-    };
-    void running.then(forget, forget);
-    return running;
+    return this.track(name, stopping.aborted ? this.handBack(boss, jobs) : handler(jobs, stopping));
   }
 
   // A job fetched as the stop began goes back to its queue as a copy, and the one fetched completes, spending no retry.
@@ -224,10 +226,12 @@ export class JobsLifecycle implements OnModuleInit, OnApplicationShutdown {
     this.logger.log('pg-boss started (schema: pgboss)');
   }
 
-  /** Stops pg-boss once, however often asked: it waits, until the stop's deadline and no longer, for every job and hand-back still running, fails each one still running then for pg-boss to retry, and closes its database once no fetch, job or hand-back is left. */
+  /** Stops pg-boss once, however often asked, or with it off only waits for the work tracked: it waits, until the stop's deadline and no longer, for every job and hand-back still running, fails each one still running then for pg-boss to retry, and closes its database once no fetch, job or hand-back is left. */
   stop(): Promise<void> {
-    if (!this.boss || !this.db) return Promise.resolve();
-    this.stopped ??= this.stopNow(this.boss, this.db);
+    this.stopped ??=
+      this.boss && this.db
+        ? this.stopNow(this.boss, this.db)
+        : this.quiet(() => this.registry.pending(), this.deadline).then(() => undefined);
     return this.stopped;
   }
 
