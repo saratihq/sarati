@@ -14,7 +14,8 @@ export interface ValuePlace {
 /** Every variable of a workspace with its value in one place, null where it is not set there. */
 export type PlacedValues = ReadonlyMap<string, VariableValue | null>;
 
-const MISSING = 'variables_not_set';
+/** The code of a refusal, or of a warning, for a variable not set where a workflow runs. */
+export const VARIABLES_NOT_SET = 'variables_not_set';
 const MOST_NAMED = 3;
 
 /** The workspace's variables with their values in `place`; an environment's own only, never Default's instead. */
@@ -42,9 +43,25 @@ export function valuesFor(
   return Object.fromEntries(uses.map(({ name }) => [name, held.get(name)!]));
 }
 
-/** Whether `err` refuses a run because a variable it uses has no value where it runs. */
+/** Refuses a version that reads `uses` where one is not set, and holds their names FOR SHARE until the caller commits: a clear or a delete of one waits, and finds the version live. */
+export async function holdValues(
+  em: EntityManager,
+  uses: readonly VariableUse[],
+  place: ValuePlace,
+): Promise<void> {
+  if (uses.length === 0) return;
+  await rawQuery(
+    em,
+    `SELECT 1 FROM workspace_vars WHERE org_id = $1 AND name = ANY($2) ORDER BY name FOR SHARE`,
+    [place.orgId, uses.map(({ name }) => name)],
+  );
+  // Read once they are held, so a change that was under way is seen.
+  valuesFor(uses, place, await valuesAt(em, place));
+}
+
+/** Whether `err` refuses a run or a version because a variable it uses has no value where it runs. */
 export function isValueMissing(err: unknown): err is DomainError {
-  return err instanceof DomainError && err.details?.code === MISSING;
+  return err instanceof DomainError && err.details?.code === VARIABLES_NOT_SET;
 }
 
 /** The names of all the variables a workspace has: the one a workflow is in, or `orgId`. */
@@ -68,7 +85,10 @@ function valuesMissing(missing: VariableUse[], place: ValuePlace, held: PlacedVa
     ...(unknown.length > 0 ? [`this workspace has no ${named(unknown)}`] : []),
     ...(unset.length > 0 ? [`${place.environment ?? 'Default'} has no value for the ${named(unset)}`] : []),
   ];
-  return new DomainError(why.join('; '), 409, { code: MISSING, variables: byName.map(({ name }) => name) });
+  return new DomainError(why.join('; '), 409, {
+    code: VARIABLES_NOT_SET,
+    variables: byName.map(({ name }) => name),
+  });
 }
 
 function named(uses: VariableUse[]): string {

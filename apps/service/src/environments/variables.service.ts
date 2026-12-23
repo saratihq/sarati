@@ -17,6 +17,7 @@ import {
   type VariableValue,
 } from '../runtime/variable-rules';
 import { forgetRecordedValues, VALUE_CHANGED } from './recorded-values';
+import { assertNotInUse } from './variable-in-use';
 import type { WorkspaceCaller } from './workspace-caller';
 
 /** One variable and its values. */
@@ -96,23 +97,27 @@ export class VariablesService {
     });
   }
 
-  /** Changes a variable's values, each one named and no other. */
+  /** Changes a variable's values, each one named and no other; one that a version live there reads can't be taken away. */
   async change(caller: WorkspaceCaller, name: string, changes: ValueChanges): Promise<VariableView> {
     const { orgId } = caller;
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
       const places = await this.lockPlaces(em, orgId, changes);
       const variable = await this.lockVariable(em, orgId, name);
-      return this.apply(em, caller, variable, admitted(variable.type, places, changes));
+      const wanted = admitted(variable.type, places, changes);
+      const cleared = wanted.flatMap(({ place, to }) => (to === null && place.id !== null ? [place.id] : []));
+      if (cleared.length > 0) await assertNotInUse(em, orgId, name, new Set(cleared));
+      return this.apply(em, caller, variable, wanted);
     });
   }
 
-  /** Deletes a variable, and its values from the records of their changes. */
+  /** Deletes a variable no live version reads, and its values from the records of their changes. */
   async remove(caller: WorkspaceCaller, name: string): Promise<void> {
     const { orgId, userId, kind } = caller;
     await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
       await this.lockVariable(em, orgId, name);
+      await assertNotInUse(em, orgId, name);
       await forgetRecordedValues(em, orgId, name);
       await em.query(`DELETE FROM workspace_vars WHERE org_id = $1 AND name = $2`, [orgId, name]);
       await this.events.emit(em, {

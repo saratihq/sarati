@@ -20,6 +20,7 @@ import { type Account, addMember, insertAccount } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { ir, irEdge, irNode } from './support/golden-docs';
 import { listenOnLoopback } from './support/listen';
+import { bounded, lockProbes } from './support/lock-probes';
 import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -81,6 +82,10 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     env: Record<string, string>;
   }
 
+  const probes = lockProbes(
+    () => app,
+    () => db,
+  );
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (token: string, org: string, r: request.Test): request.Test =>
     r.set('Authorization', `Bearer ${token}`).set('X-Org-Id', org);
@@ -113,6 +118,20 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
   };
   const setValue = (t: Team, value: object): request.Test =>
     as(owner.session, t.org, http().patch('/api/variables/channel')).send(value);
+
+  /** Takes the value of `channel` in production away as nothing in the service does while a live version reads it. */
+  const loseValue = async (t: Team): Promise<void> => {
+    await db.query(
+      `DELETE FROM workspace_var_values WHERE org_id = $1 AND name = 'channel' AND environment_id = $2`,
+      [t.org, t.env.production],
+    );
+  };
+  const liveWithout = async (t: Team, doc: object): Promise<string> => {
+    await setValue(t, { values: { [t.env.production!]: '#gone' } }).expect(200);
+    const wf = await deploy(t, doc);
+    await loseValue(t);
+    return wf;
+  };
 
   const deploy = async (t: Team, doc: object): Promise<string> =>
     (await post(t, '/api/deploy', { workflow_json: doc }).expect(201)).body.workflow_id as string;
@@ -363,7 +382,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     });
 
     it("refuses a webhook's run before any step, recorded once with the reason, which its sender is not told", async () => {
-      const wf = await deploy(t, says('orchestr:webhook'));
+      const wf = await liveWithout(t, says('orchestr:webhook'));
       const refused = await http().post(`/api/hooks/${wf}/production`).send({}).expect(422);
       expect(JSON.stringify(refused.body)).not.toMatch(/channel|say|value/);
       const [run, ...more] = await ended(wf);
@@ -387,7 +406,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     });
 
     it("tells a chat's visitor that it failed and not why, and records why", async () => {
-      const wf = await deploy(t, says('orchestr:chat'));
+      const wf = await liveWithout(t, says('orchestr:chat'));
       const answer = await http().post(`/api/chat/${wf}/production`).send({ chatInput: 'hi' });
       expect(answer.status).toBeGreaterThanOrEqual(400);
       expect(JSON.stringify(answer.body)).not.toMatch(/channel|value/);
@@ -396,7 +415,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
 
     it('leaves one failed run of a polled event and goes on: the next event is seen, and the first never again', async () => {
       feed = [{ id: 'primed' }];
-      const wf = await deploy(t, says('http.new_item', { url: FEED_URL }));
+      const wf = await liveWithout(t, says('http.new_item', { url: FEED_URL }));
       await poll();
       feed = [{ id: 'primed' }, { id: 'one' }];
       await poll();
@@ -411,7 +430,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
         ['error', null],
         ['completed', { channel: '#sales' }],
       ]);
-      await setValue(t, { values: { [t.env.production!]: null } }).expect(200);
+      await loseValue(t);
     });
 
     it('tells an agent the name that is missing and no value, and gives a key that can only call none of the run', async () => {
@@ -422,7 +441,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       }).expect(201);
       const doc = says('orchestr:tool_trigger', TOOL);
       doc.nodes[1] = irNode('say', 'text.concat', { ...SAYS, texts: ['{{$vars.team}} {{$vars.channel}}'] });
-      const wf = await deploy(t, doc);
+      const wf = await liveWithout(t, doc);
       const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:invoke'] });
       const failed = await callTool(key, 'say_where', { who: 'ada' });
       expect(failed.isError).toBe(true);
@@ -529,7 +548,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
 
     it('fails the admission when the refusal can not be recorded, so that the event comes again', async () => {
       feed = [{ id: 'primed' }];
-      const wf = await deploy(t, says('http.new_item', { url: FEED_URL }));
+      const wf = await liveWithout(t, says('http.new_item', { url: FEED_URL }));
       await poll();
       feed = [{ id: 'primed' }, { id: 'one' }];
       await db.query(
@@ -542,7 +561,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
     });
 
     it('still refuses to call a workflow that uses one', async () => {
-      const child = await deploy(t, says('orchestr:tool_trigger', TOOL));
+      const child = await liveWithout(t, says('orchestr:tool_trigger', TOOL));
       const caller = ir(
         [
           irNode('trigger', 'orchestr:webhook', {}),
@@ -553,6 +572,128 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
       expect(ran.status).toBeGreaterThanOrEqual(400);
       expect(JSON.stringify(ran.body)).toContain('needs a newer Sarati');
+    });
+  });
+
+  describe('a version going live as a value it reads is taken away', () => {
+    type Sent = Promise<request.Response>;
+    interface Door {
+      goLive: (t: Team, wf: string) => Sent;
+      /** What the version's way in answers where the value is gone. */
+      refused: { status: number; body: object };
+    }
+    const promoting: Door = {
+      goLive: async (t, wf) => {
+        const { rows } = await db.query<{ id: string }>(
+          `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+          [wf],
+        );
+        const body = { environment_id: t.env.production, version_id: rows[0]!.id };
+        return post(t, `/api/workflows/${wf}/promote`, body).then((res) => res);
+      },
+      refused: { status: 409, body: { code: 'variables_not_set' } },
+    };
+    const creating: Door = {
+      goLive: (t) => post(t, '/api/deploy', { workflow_json: says('orchestr:webhook') }).then((res) => res),
+      refused: { status: 201, body: { is_live: false } },
+    };
+    const clear = (t: Team): Sent =>
+      setValue(t, { values: { [t.env.production!]: null } }).then((res) => res);
+    const remove = (t: Team): Sent =>
+      as(owner.session, t.org, http().delete('/api/variables/channel')).then((res) => res);
+
+    const liveIn = async (t: Team): Promise<number> =>
+      (
+        await db.query(
+          `SELECT 1 FROM workflow_env_pointers p JOIN workflows w ON w.id = p.workflow_id WHERE w.org_id = $1`,
+          [t.org],
+        )
+      ).rows.length;
+    const ready = async (): Promise<{ t: Team; wf: string }> => {
+      const t = await team();
+      await channel(t, { production: '#sales' });
+      const made = await post(t, '/api/deploy', { workflow_json: says('orchestr:webhook'), live: false });
+      return { t, wf: made.body.workflow_id as string };
+    };
+
+    const pairs: Array<[string, Door, string, (t: Team) => Sent, RegExp]> = [
+      ['a promote', promoting, 'its clear', clear, /^\s*DELETE FROM workspace_var_values /],
+      ['a promote', promoting, 'its delete', remove, /^\s*DELETE FROM workspace_vars /],
+      ['a new workflow', creating, 'its clear', clear, /^\s*DELETE FROM workspace_var_values /],
+      ['a new workflow', creating, 'its delete', remove, /^\s*DELETE FROM workspace_vars /],
+    ];
+
+    it.each(pairs)('%s first and is refused', async (_way, { goLive }, _what, take) => {
+      const { t, wf } = await ready();
+      const hold = bounded(probes.holdQuery(/ FROM workspace_vars .* FOR SHARE/, 'after'), 'going live');
+      try {
+        const went = goLive(t, wf);
+        await hold.arrived;
+        const taken = take(t);
+        await probes.lockWaiters(1, { until: taken });
+        hold.release();
+        expect((await went).status).toBe(201);
+        expect(await taken).toMatchObject({ status: 409, body: { code: 'variable_in_use' } });
+      } finally {
+        hold.restore();
+      }
+      expect(await liveIn(t)).toBe(1);
+      expect((await get(t, '/api/variables')).body.variables).toMatchObject([
+        { values: { [t.env.production!]: '#sales' } },
+      ]);
+    });
+
+    it.each(pairs)('%s after %s%s waits and is refused', async (_way, door, _what, take, statement) => {
+      const { t, wf } = await ready();
+      const hold = bounded(probes.holdQuery(statement, 'after'), 'taking the value away');
+      try {
+        const taken = take(t);
+        await hold.arrived;
+        const went = door.goLive(t, wf);
+        await probes.lockWaiters(1, { until: went });
+        hold.release();
+        expect((await taken).status).toBe(200);
+        expect(await went).toMatchObject(door.refused);
+      } finally {
+        hold.restore();
+      }
+      expect(await liveIn(t)).toBe(0);
+    });
+  });
+
+  describe('who uses a variable', () => {
+    it('is each live version whose step reads it, and none that only has the word, or that no environment runs', async () => {
+      const t = await team();
+      await channel(t, { production: '#sales', staging: '#test' });
+      const word = ir(
+        [
+          { ...irNode('trigger', 'orchestr:webhook', {}), metadata: { trigger: true } },
+          irNode('channel', 'text.concat', { texts: ['the channel'], separator: '' }),
+          irNode('look', 'orchestr:code', { language: 'js', code: 'return "{{$vars.channel}}";' }),
+        ],
+        [irEdge('trigger', 'channel'), irEdge('channel', 'look')],
+      );
+      await deploy(t, { ...word, name: 'the word' });
+      const draft = { workflow_json: { ...says('orchestr:webhook'), name: 'a draft' }, live: false };
+      await post(t, '/api/deploy', draft).expect(201);
+      await setValue(t, { values: { [t.env.production!]: null } }).expect(200);
+      await setValue(t, { values: { [t.env.production!]: '#sales' } }).expect(200);
+
+      const names = ['Alerts', 'Billing', 'Chats', 'Digest', 'Errands'];
+      const made: string[] = [];
+      for (const name of names) made.push(await deploy(t, { ...says('orchestr:webhook'), name }));
+      await promote(t, made[1]!, 'staging');
+      // As before environments had rows: what runs is known by the workflow alone, or by the environment's name.
+      await db.query(`DELETE FROM workflow_env_pointers WHERE workflow_id = $1`, [made[0]]);
+      await db.query(`UPDATE workflow_env_pointers SET environment_id = NULL WHERE workflow_id = $1`, [
+        made[1],
+      ]);
+      const refused = await as(owner.session, t.org, http().delete('/api/variables/channel')).expect(409);
+      expect(refused.body.detail).toBe(
+        'The variable "channel" is in use: "Alerts" in production, "Billing" in production, "Billing" in staging and 3 more. First make a version live there that doesn\'t use it',
+      );
+      const used = refused.body.used_by as Array<{ workflow_name: string }>;
+      expect(used.map((by) => by.workflow_name)).toEqual(['Alerts', 'Billing', ...names.slice(1)]);
     });
   });
 
