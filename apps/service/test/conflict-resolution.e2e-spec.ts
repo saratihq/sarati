@@ -128,14 +128,20 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
     };
 
     return {
-      merge: async (door: (typeof DOORS)[number], resolutions?: Doc[]): Promise<Doc> =>
-        (
-          await (
-            door === 'the review'
-              ? http().post(`${url}/reviews/${review}/merge`).send({ resolutions })
-              : http().post(`${url}/branches/lane/merge`).send({ target_branch: 'main', resolutions })
-          ).expect(201)
-        ).body,
+      merge: async (door: (typeof DOORS)[number], resolutions?: Doc[]): Promise<Doc> => {
+        const picks = {
+          source_version_id: (await stateOf('lane')).version,
+          target_version_id: (await stateOf('main')).version,
+          resolutions,
+        };
+        const merged =
+          door === 'the review'
+            ? http().post(`${url}/reviews/${review}/merge`).send(picks)
+            : http()
+                .post(`${url}/branches/lane/merge`)
+                .send({ target_branch: 'main', ...picks });
+        return (await merged.expect(201)).body;
+      },
       reviewStatus: async (): Promise<string> =>
         (await http().get(`${url}/reviews/${review}`).expect(200)).body.status,
       main: () => stateOf('main'),

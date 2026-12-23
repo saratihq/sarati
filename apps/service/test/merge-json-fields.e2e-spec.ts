@@ -142,17 +142,23 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
       .send({ decision: 'approved', source_version_id: (await head('lane')).version_id })
       .expect(201);
 
-    const attempt = (door: Door, resolutions?: Doc[]): request.Test =>
+    const attempt = (door: Door, picks: Doc = {}): request.Test =>
       door === 'the review'
-        ? as(author, http().post(`${review}/merge`)).send({ resolutions })
-        : as(author, http().post(`${wf}/branches/lane/merge`)).send({ target_branch: 'main', resolutions });
+        ? as(author, http().post(`${review}/merge`)).send(picks)
+        : as(author, http().post(`${wf}/branches/lane/merge`)).send({ target_branch: 'main', ...picks });
+    const pick = async (resolutions: Doc[]): Promise<Doc> => ({
+      source_version_id: (await head('lane')).version_id,
+      target_version_id: (await head('main')).version_id,
+      resolutions,
+    });
 
     return {
       head,
       save,
       attempt,
+      pick,
       merge: async (door: Door, resolutions?: Doc[]): Promise<Doc> =>
-        (await attempt(door, resolutions).expect(201)).body,
+        (await attempt(door, resolutions && (await pick(resolutions))).expect(201)).body,
       changes: async (from: string, to: string): Promise<Doc[]> =>
         (
           await as(author, http().get(`${wf}/diff`))
@@ -230,6 +236,20 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
       },
     );
 
+    it('picks an API key sends without their versions are refused, and it is told what to send', async () => {
+      const main = { x: 2, y: 1 };
+      const review = await underReview(withData({ x: 1, y: 1 }), withData('text'), withData(main));
+      const resolutions = [{ node_id: 'send', field_path: 'parameters.data', choice: 'source' }];
+      const refused = await review.attempt(door, { resolutions }).expect(400);
+      expect(refused.body).toMatchObject({
+        code: 'merge_versions_required',
+        detail:
+          'Picks on conflicts need source_version_id and target_version_id, the versions they were made on: ' +
+          'send both, as the answer that listed the conflicts gives them.',
+      });
+      expect(dataOf(await review.head('main'))).toStrictEqual(main);
+    });
+
     it('an approval given before main changed the same field does not land on a protected main', async () => {
       const main = { x: 2, y: 1 };
       const review = await underReview(withData({ x: 1, y: 1 }), withData('text'), withData(main), true);
@@ -241,7 +261,9 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
     it('a custom answer without a value is refused and removes nothing; with one it lands', async () => {
       const review = await underReview(withData({ x: 1 }), withData({ x: 2 }), withData({ x: 3 }));
       const custom = { node_id: 'send', field_path: 'parameters.data.x', choice: 'custom' };
-      expect((await review.attempt(door, [custom]).expect(400)).body.detail).toContain('has no value');
+      expect((await review.attempt(door, await review.pick([custom])).expect(400)).body.detail).toContain(
+        'has no value',
+      );
       expect(dataOf(await review.head('main'))).toStrictEqual({ x: 3 });
       expect((await review.merge(door, [{ ...custom, value: null }])).status).toBe('merged');
       expect(dataOf(await review.head('main'))).toStrictEqual({ x: null });

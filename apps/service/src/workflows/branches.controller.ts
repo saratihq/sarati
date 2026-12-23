@@ -145,7 +145,7 @@ export class BranchesController {
       branchName,
       body.target_branch,
       principal.user.id,
-      mergeDecisionOf(body),
+      mergeDecisionOf(body, principal),
     );
   }
 
@@ -166,7 +166,7 @@ export class BranchesController {
       branchName,
       body.from_branch,
       principal.user.id,
-      mergeDecisionOf(body),
+      mergeDecisionOf(body, principal),
     );
   }
 

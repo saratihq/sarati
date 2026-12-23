@@ -142,7 +142,8 @@ Over the API, `POST /api/workflows/<id>/reviews/<review>/merge` and
 send `source_version_id` and `target_version_id`: the review answers them as `source_head_version_id`
 and `target_head_version_id`, and a merge that stops on conflicts answers both beside them. A branch
 that has moved on gets `409` with the code `review_moved`. Without them, whatever the branches hold
-at that moment is merged.
+at that moment is merged. What you picked on conflicts, sent as `resolutions`, always needs both:
+without them the merge is refused with `400` and the code `merge_versions_required`.
 
 A merge is checked as a save is. When the merged workflow is one a save would refuse — a step whose
 action is no longer in the catalog, a Code step in a language the sandbox does not run, a trigger

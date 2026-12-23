@@ -222,13 +222,17 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
       .expect(201);
 
     // Take main's changes into lane, resolving the one conflict there.
-    const update = await http()
-      .post(`/api/workflows/${wf}/branches/lane/update`)
-      .send({
-        from_branch: 'main',
-        resolutions: [{ node_id: 'send', field_path: 'parameters.subject', choice: 'custom', value: 'both' }],
-      })
-      .expect(201);
+    const take = (picks: object) =>
+      http()
+        .post(`/api/workflows/${wf}/branches/lane/update`)
+        .send({ from_branch: 'main', ...picks })
+        .expect(201);
+    const { source_version_id, target_version_id } = (await take({})).body;
+    const update = await take({
+      source_version_id,
+      target_version_id,
+      resolutions: [{ node_id: 'send', field_path: 'parameters.subject', choice: 'custom', value: 'both' }],
+    });
     expect(update.body.status).toBe('merged');
 
     // Merging back finds main's head as the common ancestor through lane's merge parent: nothing left to resolve.
@@ -427,13 +431,17 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
       .post(`/api/workflows/${wf}/commit`)
       .send({ workflow_json: withExtra('from main', 'trigger'), branch: 'main' })
       .expect(201);
-    const merge = (value: unknown) =>
+    const mergeWith = (picks: object) =>
       http()
         .post(`/api/workflows/${wf}/branches/lane/merge`)
-        .send({
-          target_branch: 'main',
-          resolutions: [{ node_id: 'extra', field_path: null, choice: 'custom', value }],
-        });
+        .send({ target_branch: 'main', ...picks });
+    const { source_version_id, target_version_id } = (await mergeWith({}).expect(201)).body;
+    const merge = (value: unknown) =>
+      mergeWith({
+        source_version_id,
+        target_version_id,
+        resolutions: [{ node_id: 'extra', field_path: null, choice: 'custom', value }],
+      });
 
     const refused = await merge({}).expect(400);
     expect(refused.body.detail).toBe(

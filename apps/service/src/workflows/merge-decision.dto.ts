@@ -1,6 +1,7 @@
 import { Type } from 'class-transformer';
 import { Allow, IsArray, IsIn, IsOptional, IsString, IsUUID, ValidateNested } from 'class-validator';
 
+import type { Principal } from '../auth/principal';
 import type { MergeResolution, ResolutionChoice } from '../ir/merge';
 import type { MergeDecision } from './branch.service';
 
@@ -27,7 +28,7 @@ export class MergeResolutionDto implements MergeResolution {
 
 /** What every merge door takes from its caller. */
 export class MergeDecisionDto {
-  /** In-app resolver decisions; when present the merge completes past conflicts. */
+  /** Picks on conflicts, with which the merge completes past them; both versions they were made on must come with them. */
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
@@ -45,7 +46,8 @@ export class MergeDecisionDto {
   target_version_id?: string;
 }
 
-export const mergeDecisionOf = (body: MergeDecisionDto): MergeDecision => ({
+export const mergeDecisionOf = (body: MergeDecisionDto, principal: Principal): MergeDecision => ({
   resolutions: body.resolutions,
   shown: { source: body.source_version_id, target: body.target_version_id },
+  byApiKey: principal.kind === 'api_key',
 });

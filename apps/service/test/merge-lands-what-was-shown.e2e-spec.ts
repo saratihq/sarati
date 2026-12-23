@@ -6,7 +6,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { REVIEW_MOVED } from '../src/workflows/branch.service';
+import { MERGE_VERSIONS_REQUIRED, REVIEW_MOVED } from '../src/workflows/branch.service';
 import { listenOnLoopback } from './support/listen';
 import { lockProbes } from './support/lock-probes';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -175,6 +175,24 @@ describe('a merge of versions that have moved since (e2e, isolated DB, mock auth
       const source_version_id = (await m.headOf('lane')).version_id;
       expect((await m.merge(door, { ...pick, source_version_id }).expect(201)).body.status).toBe('merged');
       expect((await m.headOf('main')).texts).toEqual(['unseen', 'base']);
+    });
+
+    it('tells someone whose page sends picks without their versions to reload it', async () => {
+      const m = await shown();
+      await m.commit('main', doc('main')).expect(201);
+      const resolutions = [{ node_id: 'a', field_path: 'parameters.texts', choice: 'source' }];
+      const refused = await m.merge(door, { resolutions }).expect(400);
+      expect(refused.body).toMatchObject({
+        code: MERGE_VERSIONS_REQUIRED,
+        detail:
+          'Nothing was merged: this page is from before Sarati was updated. Reload it, then make your choices again.',
+      });
+      expect((await m.headOf('main')).texts).toEqual(['main', 'base']);
+    });
+
+    it('takes an empty list of picks as none', async () => {
+      const m = await shown();
+      expect((await m.merge(door, { resolutions: [] }).expect(201)).body.status).toBe('merged');
     });
 
     it('refuses a version that is no version id, rather than leaving it unchecked', async () => {

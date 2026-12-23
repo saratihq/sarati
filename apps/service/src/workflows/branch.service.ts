@@ -37,6 +37,8 @@ export interface ShownHeads {
 export interface MergeDecision {
   resolutions?: MergeResolution[];
   shown?: ShownHeads;
+  /** The caller holds an API key, so a refusal names the fields to send; a person is told to reload their page. */
+  byApiKey?: boolean;
 }
 
 export interface BranchMergeOutcome {
@@ -80,6 +82,14 @@ export function assertHeadShown(
     409,
     { code: REVIEW_MOVED },
   );
+}
+
+/** Refuses picks that don't say which versions they were made on: they would land on changes their maker never saw. */
+function assertPicksNameHeads({ resolutions, shown, byApiKey }: MergeDecision): void {
+  if (!resolutions?.length || (shown?.source && shown.target)) return;
+  throw new DomainError(byApiKey ? PICK_VERSIONS_TO_SEND : PICKS_FROM_AN_OLD_PAGE, 400, {
+    code: MERGE_VERSIONS_REQUIRED,
+  });
 }
 
 /** A branch's inherited starting point, carrying the version's number in ITS OWN branch's numbering. */
@@ -590,8 +600,10 @@ export class BranchService {
     targetBranchName: string,
     userId: string | null,
     facts: MergeFacts,
-    { resolutions, shown = {} }: MergeDecision = {},
+    decision: MergeDecision = {},
   ): Promise<BranchMergeOutcome> {
+    assertPicksNameHeads(decision);
+    const { resolutions, shown = {} } = decision;
     const { source, target } = await this.lockBranchPair(em, workflowId, sourceBranchName, targetBranchName);
     if (!source.headVersionId || !target.headVersionId) {
       throw new DomainError('Both branches must have at least one commit');
@@ -819,6 +831,16 @@ export const APPROVAL_STALE = 'approval_stale';
 
 /** Machine code for a decision made on a version its branch has moved on from. */
 export const REVIEW_MOVED = 'review_moved';
+
+/** Machine code for picks on conflicts sent without both versions they were made on. */
+export const MERGE_VERSIONS_REQUIRED = 'merge_versions_required';
+
+const PICK_VERSIONS_TO_SEND =
+  'Picks on conflicts need source_version_id and target_version_id, the versions they were made on: ' +
+  'send both, as the answer that listed the conflicts gives them.';
+
+const PICKS_FROM_AN_OLD_PAGE =
+  'Nothing was merged: this page is from before Sarati was updated. Reload it, then make your choices again.';
 
 /** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
 export type ApprovalStanding = 'current' | StaleApproval;

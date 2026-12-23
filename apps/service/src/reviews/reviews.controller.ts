@@ -199,7 +199,7 @@ export class ReviewsController {
       workflowId,
       reviewId,
       principal.user.id,
-      mergeDecisionOf(body),
+      mergeDecisionOf(body, principal),
     );
     if (result.status === 'conflicts') return { ...result, merged_version_id: null, cleaned_up: null };
     return {
