@@ -168,6 +168,27 @@ describe('review pre-merge test — "Test this branch" (e2e, isolated DB, mock a
     expect(res.body.head.error).toContain('boom');
   }, 30_000);
 
+  it('keeps an output shortened in the middle of an emoji, and an error that ends in half of one, as text every query can read', async () => {
+    const kept: string[] = [];
+    for (const [name, code] of [
+      ['long', "return { msg: 'x'.repeat(511) + '😀 and more' };"],
+      ['half', "throw new Error('cut \\ud83d');"],
+    ] as const) {
+      await branchWithCode(name, code);
+      const reviewId = await createReview(name, name);
+      await test(reviewId).expect(201);
+      const { rows } = await db.query<{ last_test: object; summary: object }>(
+        `SELECT r.last_test::jsonb AS last_test, t.summary::jsonb AS summary
+           FROM workflow_reviews r JOIN review_test_results t ON t.review_id = r.id WHERE r.id = $1`,
+        [reviewId],
+      );
+      expect(rows[0]!.summary).toEqual(rows[0]!.last_test);
+      kept.push(JSON.stringify(rows[0]!.last_test));
+    }
+    expect(kept[0]).toContain('x�…');
+    expect(kept[1]).toContain('cut �');
+  }, 30_000);
+
   it('links a review-test run even when a side FAILS at run (regression: review_id was lost)', async () => {
     // A side that fails before producing output must STILL persist its review-linked run. A stored
     // branch head always compiles (P1.3 gates that at commit), so the failing side is a run-time throw.

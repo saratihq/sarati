@@ -45,7 +45,19 @@ const TEXTS: Array<[string, string, string]> = [
 describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoji as it came (e2e)`, () => {
   let db: Client;
   let url = '';
-  const events = TEXTS.map(() => randomUUID());
+  const [workflow, review, events] = [randomUUID(), randomUUID(), TEXTS.map(() => randomUUID())];
+  const cut = 'cut \ud83d';
+  const tested = {
+    verdict: 'red',
+    tested_at: '2026-12-20T10:00:00.000Z',
+    source_version_id: randomUUID(),
+    target_version_id: randomUUID(),
+    base: { run_id: 'before', status: 'completed', error: null },
+    head: { run_id: 'after', status: 'error', error: cut },
+    regression: { changed: [{ node_id: 'code', path: 'msg', before: 'whole 😀', after: cut }] },
+  };
+  const whole = { ...tested, head: { ...tested.head, error: 'cut �' } };
+  whole.regression = { changed: [{ ...tested.regression.changed[0]!, after: 'cut �' }] };
 
   const upgrade = () =>
     promisify(execFile)(process.execPath, ['scripts/migrate-db.mjs'], {
@@ -53,7 +65,12 @@ describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoj
       env: { PATH: process.env.PATH, DATABASE_URL: url },
     });
   const versionsOfRows = async (): Promise<unknown[]> =>
-    (await db.query(`SELECT id, xmin::text FROM domain_events ORDER BY id`)).rows;
+    (
+      await db.query(
+        `SELECT id::text, xmin::text FROM domain_events UNION ALL SELECT id::text, xmin::text FROM workflow_reviews
+         UNION ALL SELECT id::text, xmin::text FROM review_test_results ORDER BY 1`,
+      )
+    ).rows;
 
   beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), 'sarati-schema-'));
@@ -69,6 +86,36 @@ describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoj
         [events[i], what, text],
       );
     }
+    const [author, source, target] = [randomUUID(), randomUUID(), randomUUID()];
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'cut@e2e.local', 'Cut', now(), now())`,
+      [author],
+    );
+    await db.query(
+      `INSERT INTO workflows (id, name, created_at, updated_at) VALUES ($1, 'wf', now(), now())`,
+      [workflow],
+    );
+    await db.query(
+      `INSERT INTO workflow_branches (id, workflow_id, name) VALUES ($1, $3, 'lane'), ($2, $3, 'main')`,
+      [source, target, workflow],
+    );
+    await db.query(
+      `INSERT INTO workflow_reviews (id, workflow_id, source_branch_id, target_branch_id, title, author_id, last_test)
+       VALUES ($1, $2, $3, $4, 'r', $5, $6::json)`,
+      [review, workflow, source, target, author, JSON.stringify(tested)],
+    );
+    await db.query(
+      `INSERT INTO review_test_results (id, workflow_id, review_id, source_version_id, target_version_id, verdict, decisive, tested_at, summary)
+       VALUES (gen_random_uuid(), $1, $2, $3, $4, 'red', true, $5, $6::json)`,
+      [
+        workflow,
+        review,
+        tested.source_version_id,
+        tested.target_version_id,
+        tested.tested_at,
+        JSON.stringify(tested),
+      ],
+    );
   }, 60_000);
 
   afterAll(() => db.end());
@@ -84,6 +131,11 @@ describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoj
     expect(Object.fromEntries(rows.map((row) => [row.type, row.text]))).toEqual(
       Object.fromEntries(TEXTS.map(([what, , repaired]) => [what, repaired])),
     );
+    const stored = await db.query(
+      `SELECT r.last_test::jsonb AS last_test, t.summary::jsonb AS summary, r.last_test -> 'head' ->> 'run_id' AS run_id
+         FROM workflow_reviews r JOIN review_test_results t ON t.review_id = r.id`,
+    );
+    expect(stored.rows).toEqual([{ last_test: whole, summary: whole, run_id: 'after' }]);
     await db.query(`SELECT payload::jsonb FROM domain_events`);
 
     const before = await versionsOfRows();
@@ -98,5 +150,13 @@ describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoj
     );
     const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(migration)!;
     expect(CANARY).toContain(`'${first}${second}'`);
+  });
+
+  it('027 and 077 look for the same', () => {
+    const pattern = (file: string): string =>
+      /broken CONSTANT text := [^;]+;/.exec(
+        readFileSync(join(THIS_SERVICE, 'db', 'migrations', file), 'utf8'),
+      )![0];
+    expect(pattern('027_review_test_results.sql')).toBe(pattern('077_event_text_whole.sql'));
   });
 });

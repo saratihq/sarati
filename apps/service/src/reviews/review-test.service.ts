@@ -7,6 +7,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { whole } from '../common/whole-json';
 import { ShuttingDown } from '../common/shutdown-deadline';
 import { ConnectionsService } from '../connections/connections.service';
 import { planRunAs } from '../connections/run-as-account';
@@ -188,7 +189,8 @@ export class ReviewTestService {
   }
 
   /** Keep a finished test by its versions — even once its review is gone — and show it there if newest. */
-  async storeTest(workflowId: string, reviewId: string, summary: ReviewTestSummary): Promise<void> {
+  async storeTest(workflowId: string, reviewId: string, tested: ReviewTestSummary): Promise<void> {
+    const summary = whole(tested);
     await this.dataSource.transaction(async (em) => {
       if (!(await lockWorkflowRow(em, workflowId))) return;
       const review = await em.findOne(WorkflowReviewEntity, {
