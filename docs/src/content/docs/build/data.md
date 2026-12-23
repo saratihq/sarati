@@ -21,6 +21,19 @@ The trigger is `trigger`:
 {{trigger.body.email}}
 ```
 
+An item of a list is read by its number, counted from 0:
+
+```
+{{fetch_rows.rows.0.name}}
+```
+
+A field reads each dot as a step down, so a key with a dot in its own name, such as `user.name`, is
+read in a [**Code**](/build/steps/) step:
+
+```js
+return steps.fetch_rows["user.name"];
+```
+
 A step's id is shown under its name in the inspector — for example `fetch_top_stories`. It is the
 step's identity and does not change when you rename the step.
 
