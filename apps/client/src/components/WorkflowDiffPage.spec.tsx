@@ -57,6 +57,21 @@ describe("WorkflowDiffPage", () => {
     expect(within(header).getByRole("button", { name: "Back to workflow" })).toBeInTheDocument();
     expect(within(header).getByRole("combobox", { name: "Branch" })).toHaveValue("main");
   });
+
+  it("gives what is compared a row of its own under the bar while the screen is narrow, where long names wrap", async () => {
+    nav.search = "from_branch=main&to_branch=feature_raise_the_limit&base=1&head=2";
+    render(<WorkflowDiffPage />);
+
+    const [inBar, below] = await screen.findAllByText("feature_raise_the_limit");
+    expect(screen.getByRole("banner")).toContainElement(inBar);
+    expect(inBar.closest(".hidden")).toHaveClass("lg:contents");
+    expect(screen.getByRole("banner")).not.toContainElement(below);
+    const row = below.closest(".lg\\:hidden");
+    expect(row).toHaveClass("flex-wrap");
+    await waitFor(() => expect(row).toHaveTextContent("No changes"));
+    expect(below.parentElement).toHaveClass("max-lg:wrap-anywhere", "max-lg:flex-wrap");
+    expect(below.parentElement!.parentElement).toHaveClass("max-lg:min-w-0");
+  });
 });
 
 describe("WorkflowDiffPage with two steps of one name", () => {

@@ -310,6 +310,59 @@ export default function WorkflowDiffPage() {
     );
   }
 
+  const compared = (
+    <>
+      <div className="lg:ml-2 flex items-center gap-2 max-lg:min-w-0">
+        {isCrossBranch ? (
+          <span className="text-[11px] flex items-center gap-1.5 max-lg:flex-wrap max-lg:wrap-anywhere" style={{ color: "var(--orchestr-ink-muted)" }}>
+            <span style={{ color: "var(--orchestr-ink)" }}>{baseBranch}</span>
+            <span style={{ color: "var(--orchestr-ink-subtle)" }}>←</span>
+            <span style={{ color: "var(--orchestr-ink)" }}>{headBranch}</span>
+          </span>
+        ) : (
+          <select
+            aria-label="Branch"
+            className="text-[12px] px-2 py-1 rounded bg-transparent max-lg:min-w-0"
+            style={{
+              border: "1px solid var(--orchestr-line)",
+              color: "var(--orchestr-ink)",
+            }}
+            value={branchName}
+            onChange={(e) => handleBranchChange(e.target.value)}
+          >
+            {branches.map((b) => (
+              <option key={b.id} value={b.name} style={{ background: "var(--orchestr-surface-card)" }}>
+                {b.name}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      <div className="lg:ml-auto flex items-center gap-2 max-lg:flex-wrap">
+        {summary && (
+          <>
+            <CountChip value={summary.added} label="added" color={DIFF_COLORS.added} />
+            <CountChip value={summary.removed} label="removed" color={DIFF_COLORS.removed} />
+            <CountChip value={summary.modified} label="modified" color={DIFF_COLORS.modifiedNew} />
+            {(summary.edgeAdded > 0 || summary.edgeRemoved > 0) && (
+              <CountChip value={summary.edgeAdded + summary.edgeRemoved} label="edges" color={DIFF_COLORS.accent} />
+            )}
+            {summary.added === 0 &&
+              summary.removed === 0 &&
+              summary.modified === 0 &&
+              summary.edgeAdded === 0 &&
+              summary.edgeRemoved === 0 && (
+                <span className="text-[12px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  No changes
+                </span>
+              )}
+          </>
+        )}
+      </div>
+    </>
+  );
+
   return (
     <div className="min-h-screen flex flex-col" style={{ background: "var(--orchestr-surface)" }}>
       <PageHeader
@@ -317,55 +370,15 @@ export default function WorkflowDiffPage() {
         backLabel="Back to workflow"
         onBack={backToOverview}
       >
-        <div className="ml-2 flex items-center gap-2">
-          {isCrossBranch ? (
-            <span className="text-[11px] flex items-center gap-1.5" style={{ color: "var(--orchestr-ink-muted)" }}>
-              <span style={{ color: "var(--orchestr-ink)" }}>{baseBranch}</span>
-              <span style={{ color: "var(--orchestr-ink-subtle)" }}>←</span>
-              <span style={{ color: "var(--orchestr-ink)" }}>{headBranch}</span>
-            </span>
-          ) : (
-            <select
-              aria-label="Branch"
-              className="text-[12px] px-2 py-1 rounded bg-transparent"
-              style={{
-                border: "1px solid var(--orchestr-line)",
-                color: "var(--orchestr-ink)",
-              }}
-              value={branchName}
-              onChange={(e) => handleBranchChange(e.target.value)}
-            >
-              {branches.map((b) => (
-                <option key={b.id} value={b.name} style={{ background: "var(--orchestr-surface-card)" }}>
-                  {b.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <div className="ml-auto flex items-center gap-2">
-          {summary && (
-            <>
-              <CountChip value={summary.added} label="added" color={DIFF_COLORS.added} />
-              <CountChip value={summary.removed} label="removed" color={DIFF_COLORS.removed} />
-              <CountChip value={summary.modified} label="modified" color={DIFF_COLORS.modifiedNew} />
-              {(summary.edgeAdded > 0 || summary.edgeRemoved > 0) && (
-                <CountChip value={summary.edgeAdded + summary.edgeRemoved} label="edges" color={DIFF_COLORS.accent} />
-              )}
-              {summary.added === 0 &&
-                summary.removed === 0 &&
-                summary.modified === 0 &&
-                summary.edgeAdded === 0 &&
-                summary.edgeRemoved === 0 && (
-                  <span className="text-[12px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                    No changes
-                  </span>
-                )}
-            </>
-          )}
-        </div>
+        <div className="hidden lg:contents">{compared}</div>
       </PageHeader>
+      {/* The bar has no room for them on a narrow screen. */}
+      <div
+        className="lg:hidden px-6 py-2 flex flex-wrap items-center gap-x-4 gap-y-2"
+        style={{ borderBottom: "1px solid var(--orchestr-line)" }}
+      >
+        {compared}
+      </div>
 
       {/* Version picker strip — base left, head right, mirroring the canvas layout. */}
       <div
