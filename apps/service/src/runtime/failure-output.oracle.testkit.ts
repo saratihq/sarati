@@ -57,8 +57,10 @@ export interface Fault {
 
 class Reading {
   readonly kind = new Map<string, StepKind>();
-  /** Wires between steps that lead somewhere; a trigger's say only where a run begins. */
+  /** Wires between steps that lead somewhere. */
   readonly ways: Wire[];
+  /** A trigger's wires, which say where a run begins. */
+  readonly begins: Wire[];
   readonly toolWires: Wire[];
   readonly tools: ReadonlySet<string>;
   /** What each loop's body output leads to. */
@@ -67,6 +69,7 @@ class Reading {
   constructor(readonly drawing: Drawing) {
     for (const step of drawing.steps) this.kind.set(step.id, step.kind);
     const between = drawing.wires.filter((w) => this.kind.get(w.from) !== 'trigger');
+    this.begins = drawing.wires.filter((w) => this.kind.get(w.from) === 'trigger');
     this.ways = between.filter((w) => w.output !== 'tool');
     this.toolWires = between.filter((w) => w.output === 'tool' && this.kind.get(w.from) === 'agent');
     this.tools = new Set(this.toolWires.map((w) => w.to));
@@ -91,6 +94,25 @@ class Reading {
     const around = [...this.bodies].filter(([loop, body]) => loop !== step && body.has(step));
     around.sort(([, a], [, b]) => a.size - b.size);
     return around[0]?.[0] ?? null;
+  }
+
+  /** A step's wires from other steps; the wire that starts a round comes from the loop around it. */
+  into(step: string): Wire[] {
+    return this.ways.filter((w) => w.to === step && !this.startsRound(w));
+  }
+
+  /** The first wires into the steps of a loop's body, or outside loops the trigger's: a step only error outputs lead to has none. */
+  firstWires(loop: string | null): Wire[] {
+    const own = [...this.kind.keys()].filter(
+      (id) => this.kind.get(id) !== 'trigger' && this.loopOf(id) === loop,
+    );
+    const ordinary = new Set(own.filter((id) => this.into(id).length === 0));
+    for (const id of ordinary)
+      for (const w of this.ways)
+        if (w.from === id && w.output === 'normal' && !this.startsRound(w)) ordinary.add(w.to);
+    const first =
+      loop === null ? this.begins : this.ways.filter((w) => w.from === loop && this.startsRound(w));
+    return first.filter((w) => ordinary.has(w.to));
   }
 
   leadsTo(from: string, to: string): boolean {
@@ -151,16 +173,19 @@ interface Carried {
   failures: ReadonlySet<string>;
 }
 const NOTHING: Carried = { live: false, failures: new Set() };
+/** What a first wire carries: it is live in every run, or every round, and no failure led to it. */
+const ALWAYS: Carried = { live: true, failures: new Set() };
 
 /** One round of a loop's body, or everything outside loops. A failure is carried no further than this. False when it ended the run. */
 function tellRound(read: Reading, world: World, loop: string | null, place: string, story: Story): boolean {
   const here = [...read.kind].filter(
     ([id, kind]) => kind !== 'trigger' && !read.tools.has(id) && read.loopOf(id) === loop,
   );
-  const carried = new Map<Wire, Carried>();
+  const first = read.firstWires(loop);
+  const carried = new Map<Wire, Carried>(first.map((w) => [w, ALWAYS]));
   const waiting = new Set(here.map(([id]) => id));
   let ended = false;
-  const into = (id: string): Wire[] => read.ways.filter((w) => w.to === id && !read.startsRound(w));
+  const into = (id: string): Wire[] => [...read.into(id), ...first.filter((w) => w.to === id)];
   for (;;) {
     const id = [...waiting].find((step) => into(step).every((w) => carried.has(w)));
     if (id === undefined) return !ended && waiting.size === 0;

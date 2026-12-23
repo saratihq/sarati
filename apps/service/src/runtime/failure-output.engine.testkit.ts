@@ -182,6 +182,7 @@ export async function seenIn(drawing: Drawing, setting: Setting): Promise<Seen> 
     receive: () => Promise.resolve({ approved: true }),
   });
   const model: AgentModelPort = {
+    askAgainIn: () => null,
     call: ({ messages, tools }) =>
       Promise.resolve({
         text: 'done',

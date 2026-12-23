@@ -304,6 +304,7 @@ export function soundDrawingFor(seed: number): Drawing {
   const entered = new Set(d.edges.map((e) => e.t));
   const trigger = d.add('trigger');
   for (const id of d.steps()) if (!entered.has(id)) d.wire(trigger, id, 'main');
+  for (let k = pick(d.r, [0, 0, 1, 2]); k > 0; k--) d.wire(trigger, pick(d.r, d.steps()), 'main');
   if (d.r() < 0.5) shuffle(d.r, d.order);
   if (d.r() < 0.5) shuffle(d.r, d.edges);
   return d.drawing();

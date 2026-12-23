@@ -23,6 +23,7 @@ const SEEDS = 20_000;
 const NOT_YET: ReadonlySet<string> = new Set([
   'a handler that leads back into the flow',
   'the same, leading back',
+  'a step wired from the trigger, with the failure led back',
   'a step wired to an error output runs, whatever else failed',
   'a handler that fails, with a handler of its own',
   'the other rounds of a loop, and the steps after it',
@@ -122,6 +123,19 @@ const EXAMPLES: Example[] = [
   ['a skipped step passes the failure on', 'T>a; T>d; a>b; b>c; d>c; a!h', 'a', 'a d h', 'b:a c:a'],
   ['a handler that fails, with a handler of its own', 'T>a; a>b; a!h; h!k; k>b', 'a h', 'a b h k', ''],
   ['a step wired from the trigger and from an error output', 'T>a; T>h; a!h', '', 'a', 'h:'],
+  ['the same, a step further on', 'T>a; T>k; a!h; h>k', '', 'a', 'h: k:'],
+  ['a step wired from the trigger and from behind an If', 'T>i:I; i>1>b; T>b', '', 'i b', ''],
+  ['the same, a step further on', 'T>i:I; i>1>a; a>b; T>b; b>c', '', 'i b c', 'a:'],
+  ['a step wired from the trigger and from one that failed', 'T>a; a>b; T>b; a!h', 'a', 'a h', 'b:a'],
+  ['a step wired from the trigger, with the failure led back', 'T>a; a>b; T>b; a!h; h>b', 'a', 'a b h', ''],
+  [
+    'a step a loop leads to itself and through an If',
+    'T>L:L; L*i:I; i>1>x; L*x; x>y',
+    '',
+    'L L#0/i L#0/x L#0/y L#1/i L#1/x L#1/y',
+    '',
+  ],
+  ['a step an error output leads to itself and through an If', 'T>a; a!i:I; i>1>x; a!x', 'a', 'a i x', ''],
   [
     'the other rounds of a loop, and the steps after it',
     'T>L:L; L*x; x>y; x!h; L>1>m',
