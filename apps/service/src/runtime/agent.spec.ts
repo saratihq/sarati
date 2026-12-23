@@ -34,7 +34,7 @@ function recordingProvider(
       return Promise.resolve({ output: onCall(input.actionId) });
     },
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }

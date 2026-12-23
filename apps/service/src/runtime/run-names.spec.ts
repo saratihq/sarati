@@ -16,7 +16,7 @@ const provider: ManagedIntegrationProvider = {
       ? Promise.reject(new Error('it broke'))
       : Promise.resolve({ output: { of: 'step', ...props } }),
   enableTrigger: () => Promise.resolve(),
-  pollTrigger: () => Promise.resolve([]),
+  pollTrigger: () => Promise.resolve({ events: [], more: false }),
   disableTrigger: () => Promise.resolve(),
 };
 

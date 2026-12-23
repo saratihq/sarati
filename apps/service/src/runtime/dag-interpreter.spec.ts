@@ -32,7 +32,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -964,7 +964,7 @@ describe('DagInterpreter (gating scheduler)', () => {
           : Promise.resolve({ output: { onCall: calls } });
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const result = await new DagInterpreter(flaky).run(
@@ -993,7 +993,7 @@ describe('a fatal error is never absorbed', () => {
         : Promise.resolve({ output: { ran: input.actionId } });
     },
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
   const lane: DagPlan = { id: 'dag#doomed:error', nodes: [action('handler')] };
@@ -1498,7 +1498,7 @@ describe('a failure and a success that land together', () => {
         return { output: { ran: input.actionId } };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const nodes = [...order.map((id) => action(id)), action('after', {}, [guard('passes')])];

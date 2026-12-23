@@ -117,7 +117,7 @@ describe('trigger activation health (e2e, mocked provider)', () => {
     provider = app.get<ManagedIntegrationProvider>(MANAGED_INTEGRATION_PROVIDER);
     jest.spyOn(provider, 'enableTrigger').mockResolvedValue(undefined);
     jest.spyOn(provider, 'disableTrigger').mockResolvedValue(undefined);
-    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue([]);
+    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue({ events: [], more: false });
 
     orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });

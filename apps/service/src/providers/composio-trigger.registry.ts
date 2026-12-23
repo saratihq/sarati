@@ -10,10 +10,19 @@ import type { ConfiguredProps } from './managed-integration-provider';
  * `COMPOSIO_DIRECT_APPS` (unit-enforced). Pure module — the router owns store access, Composio calls, and cursor semantics.
  */
 
-/** Store key of the TIMEBASED poll cursor (epoch ms); the router advances it to the newest seen event. */
+/** Store key of the TIMEBASED poll cursor (epoch ms): the time of the newest item read. */
 export const POLL_CURSOR_KEY = 'lastPoll';
 
-/** One fetched candidate: its event time (dedupe key) + the payload the plan sees. */
+/** The items one tool call asks for: those created from `from` on and before `to`, in whole seconds. */
+export interface ComposioPage {
+  from: number;
+  to?: number;
+  size: number;
+  /** What {@link ComposioTriggerSpec.nextPage} gave for the page before. */
+  pageToken?: string;
+}
+
+/** One fetched candidate: its event time + the payload the plan sees. */
 export interface ComposioTriggerItem {
   epochMilliSeconds: number;
   payload: unknown;
@@ -38,10 +47,12 @@ export interface ComposioTriggerSpec {
   toolSlug: string;
   /** The Composio-subscribed trigger for the same events, by its type and the name the picker shows, named where this one is not served. */
   subscribedInstead: { type: string; name: string };
-  /** Tool arguments for one poll, from the trigger's props + the current cursor. */
-  buildArguments(props: ConfiguredProps, lastPollEpochMs: number): Record<string, unknown>;
-  /** Items out of the tool's `data` envelope, sorted OLDEST FIRST so events fire chronologically. */
+  /** Tool arguments for one page, from the trigger's props; the answer may hold items from just outside its span too. */
+  buildArguments(props: ConfiguredProps, page: ComposioPage): Record<string, unknown>;
+  /** Items out of the tool's `data` envelope, in any order. */
   extractItems(data: unknown): ComposioTriggerItem[];
+  /** The token of the page after this one, if there is one. */
+  nextPage(data: unknown): string | undefined;
 }
 
 const logger = new Logger('ComposioTriggerRegistry');
@@ -55,8 +66,8 @@ function labelNameOf(label: unknown): string | null {
   return null;
 }
 
-/** The provider's exact query grammar: from/to/subject/label/category + after:<seconds>. */
-function gmailQuery(props: ConfiguredProps, lastPollEpochMs: number): string {
+/** The provider's exact query grammar: from/to/subject/label/category + after:<seconds> + before:<seconds>. */
+function gmailQuery(props: ConfiguredProps, { from, to }: ComposioPage): string {
   const parts: string[] = [];
   if (typeof props.from === 'string' && props.from) parts.push(`from:(${props.from})`);
   if (typeof props.to === 'string' && props.to) parts.push(`to:(${props.to})`);
@@ -64,8 +75,9 @@ function gmailQuery(props: ConfiguredProps, lastPollEpochMs: number): string {
   const label = labelNameOf(props.label);
   if (label) parts.push(`label:${label}`);
   if (typeof props.category === 'string' && props.category) parts.push(`category:${props.category}`);
-  const afterSeconds = Math.floor(lastPollEpochMs / 1000);
-  if (afterSeconds > 0) parts.push(`after:${afterSeconds}`);
+  // Gmail doesn't say whether these seconds belong to the span, so both ends lie one further out.
+  parts.push(`after:${from - 1}`);
+  if (to !== undefined) parts.push(`before:${to + 1}`);
   return parts.join(' ');
 }
 
@@ -96,7 +108,6 @@ function gmailItems(data: unknown): ComposioTriggerItem[] {
     }
     items.push({ epochMilliSeconds: epoch, payload: message, key: id ?? JSON.stringify(message) });
   }
-  items.sort((a, b) => a.epochMilliSeconds - b.epochMilliSeconds); // fire oldest first
   return items;
 }
 
@@ -133,15 +144,14 @@ const GMAIL_NEW_EMAIL: ComposioTriggerSpec = {
   },
   toolSlug: 'GMAIL_FETCH_EMAILS',
   subscribedInstead: { type: 'gmail.gmail_new_gmail_message', name: 'New Gmail Message Received Trigger' },
-  buildArguments: (props, lastPollEpochMs) => {
-    const query = gmailQuery(props, lastPollEpochMs);
-    return {
-      ...(query ? { query } : {}),
-      // No cursor yet → sample a small window on the first poll.
-      max_results: lastPollEpochMs === 0 ? 5 : 20,
-    };
-  },
+  buildArguments: (props, page) => ({
+    query: gmailQuery(props, page),
+    max_results: page.size,
+    ...(page.pageToken ? { page_token: page.pageToken } : {}),
+  }),
   extractItems: gmailItems,
+  nextPage: (data) =>
+    isRecord(data) && typeof data.nextPageToken === 'string' ? data.nextPageToken || undefined : undefined,
 };
 
 const REGISTRY: ReadonlyMap<string, ComposioTriggerSpec> = new Map([

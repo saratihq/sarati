@@ -11,8 +11,7 @@ describe('composio-trigger.registry — gmail.gmail_new_email_received', () => {
     expect([...composioTriggerTypes()]).toEqual(['gmail.gmail_new_email_received']);
   });
 
-  it('builds the Gmail query grammar from the trigger props + cursor', () => {
-    const cursor = 1_780_000_000_123; // ms — after: floors to seconds
+  it('builds the Gmail query grammar from the trigger props + the span, a second wider at both ends', () => {
     const args = spec.buildArguments(
       {
         from: 'boss@corp.com',
@@ -21,29 +20,29 @@ describe('composio-trigger.registry — gmail.gmail_new_email_received', () => {
         label: { name: 'Work' }, // the dropdown value is an object
         category: 'primary',
       },
-      cursor,
+      { from: 1_780_000_000, to: 1_780_000_060, size: 20, pageToken: 'second' },
     );
     expect(args).toEqual({
       query:
-        'from:(boss@corp.com) to:(me@corp.com) subject:(invoice) label:Work category:primary after:1780000000',
+        'from:(boss@corp.com) to:(me@corp.com) subject:(invoice) label:Work category:primary after:1779999999 before:1780000061',
       max_results: 20,
+      page_token: 'second',
     });
   });
 
   it('accepts a bare-string label and skips empty props', () => {
-    const args = spec.buildArguments({ subject: 'x', label: 'Inbox', from: '' }, 1_000_000);
-    expect(args.query).toBe('subject:(x) label:Inbox after:1000');
+    const args = spec.buildArguments({ subject: 'x', label: 'Inbox', from: '' }, { from: 1000, size: 20 });
+    expect(args).toEqual({ query: 'subject:(x) label:Inbox after:999', max_results: 20 });
   });
 
-  it('a cursor-less poll has no after: and samples a small window', () => {
-    expect(spec.buildArguments({}, 0)).toEqual({ max_results: 5 }); // no empty query key
-    expect(spec.buildArguments({ subject: 'x' }, 0)).toEqual({
-      query: 'subject:(x)',
-      max_results: 5,
-    });
+  it('reads the token of the next page, which an answer without one leaves out or empty', () => {
+    expect(spec.nextPage({ messages: [], nextPageToken: '0123' })).toBe('0123');
+    expect(spec.nextPage({ messages: [], nextPageToken: '' })).toBeUndefined();
+    expect(spec.nextPage({ messages: [], nextPageToken: null })).toBeUndefined();
+    expect(spec.nextPage(null)).toBeUndefined();
   });
 
-  it('extracts items oldest-first regardless of fetch order (Composio scrambles it), each keyed by its message id', () => {
+  it('extracts each item with its time, keyed by its message id', () => {
     const items = spec.extractItems({
       messages: [
         { messageId: 'b', messageTimestamp: '2026-07-12T15:35:20Z' },
@@ -51,9 +50,9 @@ describe('composio-trigger.registry — gmail.gmail_new_email_received', () => {
         { messageId: 'a', messageTimestamp: '2026-07-12T15:10:21Z' },
       ],
     });
-    expect(items.map((i) => (i.payload as { messageId: string }).messageId)).toEqual(['c', 'a', 'b']);
-    expect(items.map((i) => i.key)).toEqual(['c', 'a', 'b']);
-    expect(items[0]!.epochMilliSeconds).toBe(Date.parse('2026-07-12T14:50:06Z'));
+    expect(items.map((i) => (i.payload as { messageId: string }).messageId)).toEqual(['b', 'c', 'a']);
+    expect(items.map((i) => i.key)).toEqual(['b', 'c', 'a']);
+    expect(items[1]!.epochMilliSeconds).toBe(Date.parse('2026-07-12T14:50:06Z'));
   });
 
   it('falls back to a raw internalDate epoch and skips unparseable messages, keying one with no id by its content', () => {

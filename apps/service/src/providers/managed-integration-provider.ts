@@ -85,7 +85,7 @@ export interface ManagedIntegrationProvider {
   /** Start a trigger: seeds the dedup cursor so only post-enable events fire. */
   enableTrigger(input: TriggerInput): Promise<void>;
   /** One poll: returns only NEW events since the cursor. */
-  pollTrigger(input: TriggerInput): Promise<TriggerEvent[]>;
+  pollTrigger(input: TriggerInput): Promise<PolledEvents>;
   /** Stop a trigger (best-effort cleanup). */
   disableTrigger(input: TriggerInput): Promise<void>;
 }

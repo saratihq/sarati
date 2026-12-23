@@ -21,7 +21,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -38,7 +38,7 @@ function flakyProvider(succeedOnCall: number): ManagedIntegrationProvider {
         : Promise.resolve({ output: { onCall: calls } });
     },
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -62,7 +62,7 @@ function gauge(delayMs: number): { provider: ManagedIntegrationProvider; max: ()
         return { output: { ran: input.actionId } };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     },
   };
@@ -286,7 +286,7 @@ describe('DagInterpreter slice 5 — concurrent error handling', () => {
         return { output: { done: true } };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     // boom + slow are independent roots — both launch at limit 8.
@@ -312,7 +312,7 @@ describe('DagInterpreter slice 5 — concurrent error handling', () => {
         return { output: { ran: input.actionId, props: input.props } }; // the lane handler
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const lane: DagPlan = { id: 'lane', nodes: [action('handler', { m: '{{boom.error.message}}' }, [])] };

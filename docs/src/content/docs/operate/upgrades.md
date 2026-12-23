@@ -409,19 +409,37 @@ settings, what is never sent, and what it costs.
 
 **Not released yet.** What follows comes with v0.2.39, and some other pages here already describe it.
 
-#### A trigger no longer stops for good after a large import
+#### Before you upgrade: a trigger that had stopped goes on from where it stood
 
 **New record** (Salesforce), **New contact** (HubSpot) and **New conversation** (Intercom) could stop
-starting runs after a large import, while the overview still showed them as working.
+for good after a large import, for example of more than 200 Salesforce records within two seconds.
+They started no more runs, while Sarati still showed them as working. After the upgrade such a
+trigger goes on: it starts a run for everything created since, oldest first and 100 a minute, even if
+that is months ago. If the workflow sends emails, those go out too.
 
-- **A trigger that had stopped goes on from there after the upgrade.** It starts a run for everything
-  created since, 100 a minute and oldest first, even if that is months ago.
-- **To skip what it missed,** publish a version with another trigger before you upgrade, and the
-  version you want after it: a new trigger only looks at what is created from then on.
+- **See which ones that could be.** This lists every workflow on one of the three, with the time its
+  trigger last moved: when the newest item it started a run for was created. If your app holds newer
+  items than that, the trigger had stopped. Without a time, it hasn't checked its app yet. (On one
+  container, use `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+  `docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`.)
 
-#### One check of a trigger starts at most 100 runs
+  ```bash
+  cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT w.name AS workflow, e.name AS environment, a.trigger_type, CASE WHEN s.value #>> '{}' ~ '^[0-9]{10,13}([.][0-9]+)?$' THEN to_timestamp(left(s.value #>> '{}', 10)::numeric) END AS last_moved FROM runtime_trigger_activations a JOIN workflows w ON w.id = a.workflow_id JOIN environments e ON e.id = a.environment_id LEFT JOIN runtime_activation_store s ON s.activation_id = a.id AND s.key = 'cursor' WHERE a.trigger_type IN ('salesforce.new_record', 'hubspot.new_contact', 'intercom.new_conversation') ORDER BY last_moved"
+  ```
 
-The rest start at the next checks, a minute apart, and none is left out.
+- **To skip what a trigger missed,** publish a version with another trigger before you upgrade, for
+  example a schedule, and publish the version you want after it. A new trigger only looks at what is
+  created from then on.
+
+#### Many new items at once start a run each, 100 a check
+
+- **They no longer go missing.** A trigger that checks an app could leave some of them out, for example
+  *New Email* on a managed Gmail connection when more than 20 came in a minute.
+- **One check starts at most 100 runs,** for the oldest items first. The rest start at the next
+  checks, a minute apart.
+- **Publishing asks the app once.** Airtable, Mailchimp, Google Calendar, Gmail, Google Drive, Notion
+  and Outlook now look at what is there when their trigger goes live and start nothing for it. Before,
+  something created in the two minutes before could start a run.
 
 ### v0.2.38
 

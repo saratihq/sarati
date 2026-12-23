@@ -8,12 +8,20 @@ export interface ComposioArrival {
   body: Record<string, unknown>;
 }
 
+export interface ComposioMail {
+  id: string;
+  at: number;
+  text?: string;
+}
+
 /** A Composio stand-in on 127.0.0.1 that records every request and answers as Composio's v3 API does. */
 export interface ComposioFixture {
   origin: string;
   arrivals: ComposioArrival[];
   /** The live trigger instances `GET /trigger_instances/active` lists. */
   active: Array<{ id: string; connected_account_id: string }>;
+  /** The mailbox `GMAIL_FETCH_EMAILS` searches by time, a page at a time and the newest first. */
+  mails: ComposioMail[];
   /** Tool executions, typed and proxied, in arrival order. */
   executions: () => ComposioArrival[];
   close: () => Promise<void>;
@@ -53,10 +61,28 @@ function proxied(body: Record<string, unknown>): unknown {
   return null;
 }
 
+function mailPage(mails: ComposioMail[], args: Record<string, unknown>): unknown {
+  const bound = (name: string, otherwise: number): number =>
+    Number(new RegExp(`${name}:(\\d+)`).exec(String(args.query))?.[1] ?? otherwise);
+  const [after, before] = [bound('after', 0), bound('before', Infinity)];
+  const listed = mails
+    .filter(({ at }) => Math.floor(at / 1000) > after && Math.floor(at / 1000) < before)
+    .sort((a, b) => b.at - a.at);
+  const from = Number(args.page_token ?? 0);
+  const next = from + Number(args.max_results);
+  return {
+    messages: listed.slice(from, next).map((mail) => ({
+      messageId: mail.id,
+      messageTimestamp: new Date(mail.at).toISOString(),
+      messageText: mail.text ?? '',
+    })),
+    ...(next < listed.length ? { nextPageToken: String(next) } : {}),
+  };
+}
+
 function typed(slug: string): unknown {
   if (slug === 'SLACK_FETCH_TEAM_INFO') return { team: { id: 'T1', name: 'Acme' } };
   if (slug === 'GMAIL_GET_PROFILE') return { emailAddress: 'someone@e2e.local' };
-  if (slug === 'GMAIL_FETCH_EMAILS') return { messages: [] };
   return { via: slug };
 }
 
@@ -64,6 +90,7 @@ function typed(slug: string): unknown {
 export async function startComposioFixture(): Promise<ComposioFixture> {
   const arrivals: ComposioArrival[] = [];
   const active: ComposioFixture['active'] = [];
+  const mails: ComposioMail[] = [];
   let linked = 0;
 
   const answer = (call: string, body: Record<string, unknown>, res: ServerResponse): void => {
@@ -103,7 +130,12 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
       const data = proxied(body);
       json(200, { data: data ?? { error: 'not found' }, status: data === null ? 404 : 200, headers: {} });
     } else if (method === 'POST' && execute) {
-      json(200, { successful: true, data: typed(execute[1]!), error: null });
+      const slug = execute[1]!;
+      const data =
+        slug === 'GMAIL_FETCH_EMAILS'
+          ? mailPage(mails, body.arguments as Record<string, unknown>)
+          : typed(slug);
+      json(200, { successful: true, data, error: null });
     } else if (method === 'GET' && path === '/api/v3/tools') {
       json(200, { items: [], next_cursor: null });
     } else if (method === 'GET' && path === '/api/v3/triggers_types') {
@@ -131,6 +163,7 @@ export async function startComposioFixture(): Promise<ComposioFixture> {
     origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     arrivals,
     active,
+    mails,
     executions: () => arrivals.filter((a) => a.call.startsWith('POST /api/v3/tools/execute/')),
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };

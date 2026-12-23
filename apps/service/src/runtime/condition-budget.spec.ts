@@ -262,7 +262,7 @@ describe('all conditions of one run', () => {
         return { output: await answer(actionId) };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const interpreter = new DagInterpreter(

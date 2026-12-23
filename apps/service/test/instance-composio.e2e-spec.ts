@@ -1094,7 +1094,7 @@ describe('an instance without its own Composio account behaves as before (e2e, i
     expect(await triggerTypes(a)).toContain(HAND_POLLED_GMAIL);
     const gmail = await connect(a, 'gmail');
     const before = fixture.executions().length;
-    await expect(pollGmail(a, gmail.id)).resolves.toEqual([]);
+    await expect(pollGmail(a, gmail.id)).resolves.toEqual({ events: [], more: false });
     expect(
       fixture
         .executions()

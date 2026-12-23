@@ -840,14 +840,13 @@ export class TriggersService {
         store,
       });
     }
-    const events = await this.lifecycle.pollTrigger({
+    return this.lifecycle.pollTrigger({
       externalUserId,
       triggerId: row.triggerType,
       props: row.props ?? {},
       auth: row.connectionId ? { connectionId: row.connectionId } : undefined,
       store,
     });
-    return { events, more: false };
   }
 
   /** A schedule activation's due tick — over the activation store (the canvas schedule). */

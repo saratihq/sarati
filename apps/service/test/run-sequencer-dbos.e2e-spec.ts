@@ -252,8 +252,8 @@ class TrialBodies implements ManagedIntegrationProvider {
     return Promise.resolve();
   }
 
-  pollTrigger(): Promise<never[]> {
-    return Promise.resolve([]);
+  pollTrigger(): Promise<{ events: never[]; more: boolean }> {
+    return Promise.resolve({ events: [], more: false });
   }
 
   disableTrigger(): Promise<void> {

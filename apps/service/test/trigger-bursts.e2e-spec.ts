@@ -13,8 +13,10 @@ import { HeldWritesStore } from '../src/triggers/activation-store';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
 import { insertApiKey } from './support/api-keys';
+import { type ComposioFixture, startComposioFixture } from './support/composio-fixture';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
+import { seedPlatformKeyEverywhere } from './support/platform-keys';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 interface Contact {
@@ -51,15 +53,15 @@ const hubspot: FetchLike = (_input, init) => {
   });
 };
 
-const DOC = {
+const docOf = (name: string, triggerType: string, item: string) => ({
   version: '1.0',
-  name: 'greet new contacts',
+  name,
   description: '',
   nodes: [
     {
       id: 'trigger',
-      name: 'When a contact is created',
-      node_type: 'hubspot.new_contact',
+      name: 'When something is new',
+      node_type: triggerType,
       type_version: 1,
       parameters: {},
       position: { x: 0, y: 0 },
@@ -70,7 +72,7 @@ const DOC = {
       name: 'Greet',
       node_type: 'text.concat',
       type_version: 1,
-      parameters: { texts: ['hello ', '{{trigger.id}}'], separator: '' },
+      parameters: { texts: ['hello ', `{{trigger.${item}}}`], separator: '' },
       position: { x: 300, y: 0 },
       metadata: {},
     },
@@ -87,12 +89,13 @@ const DOC = {
   ],
   settings: { execution_order: 'v1', extra: {} },
   metadata: {},
-};
+});
 
-describe('a trigger after an import (e2e, stubbed HubSpot)', () => {
+describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => {
   let app: INestApplication;
   let db: Client;
-  let workflowId = '';
+  let composio: ComposioFixture;
+  let contactsFlow = '';
 
   const user = randomUUID();
   const org = randomUUID();
@@ -118,6 +121,9 @@ describe('a trigger after an import (e2e, stubbed HubSpot)', () => {
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    process.env.STEP_OUTPUT_MAX_BYTES = '65536'; // so that an answer may hold about 1.3 MB
+    composio = await startComposioFixture();
+    process.env.COMPOSIO_BASE_URL = composio.origin;
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_POLLING_FETCH)
@@ -127,37 +133,55 @@ describe('a trigger after an import (e2e, stubbed HubSpot)', () => {
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
+    await seedPlatformKeyEverywhere(app, 'composio_api_key', 'burst-key');
 
     const connection = await call(
       http()
         .post('/api/connections')
         .send({ provider: 'hubspot', credential: { value: 'token-e2e' } }),
     ).expect(201);
+    contacts = [{ id: 'before', createdAt: Date.now() - 5_000 }];
+    contactsFlow = await goLive('hubspot', connection.body.id as string, 'hubspot.new_contact', 'id');
+  }, 60_000);
+
+  async function goLive(
+    appSlug: string,
+    connectionId: string,
+    triggerType: string,
+    item: string,
+  ): Promise<string> {
     const env = await db.query<{ id: string }>(
       `SELECT id FROM environments WHERE org_id = $1 AND lower(name) = 'production'`,
       [org],
     );
     await call(
       http()
-        .put(`/api/environments/${env.rows[0]!.id}/slots/hubspot`)
-        .send({ connection_id: connection.body.id }),
+        .put(`/api/environments/${env.rows[0]!.id}/slots/${appSlug}`)
+        .send({ connection_id: connectionId }),
     ).expect(200);
-    contacts = [{ id: 'before', createdAt: Date.now() - 5_000 }];
-    const deployed = await call(http().post('/api/deploy').send({ workflow_json: DOC })).expect(201);
-    workflowId = deployed.body.workflow_id as string;
-    await app.get(TriggerReconcilerService).reconcile(workflowId);
-  }, 60_000);
+    const deployed = await call(
+      http()
+        .post('/api/deploy')
+        .send({ workflow_json: docOf(`greet from ${appSlug}`, triggerType, item) }),
+    ).expect(201);
+    const id = deployed.body.workflow_id as string;
+    await app.get(TriggerReconcilerService).reconcile(id);
+    return id;
+  }
 
   afterAll(async () => {
     await app.close();
+    await composio.close();
     await db.end();
     process.env.DATABASE_URL = ADMIN_URL;
+    delete process.env.STEP_OUTPUT_MAX_BYTES;
+    delete process.env.COMPOSIO_BASE_URL;
   });
 
   afterEach(() => jest.restoreAllMocks());
 
-  /** The contacts whose run finished, in the order their runs started. */
-  async function greeted(): Promise<string[]> {
+  /** The items whose run finished, in the order their runs started. */
+  async function greeted(workflowId = contactsFlow): Promise<string[]> {
     const runs = async (where: string): Promise<{ greeting: string }[]> =>
       (
         await db.query<{ greeting: string }>(
@@ -172,7 +196,7 @@ describe('a trigger after an import (e2e, stubbed HubSpot)', () => {
     return (await runs('')).map(({ greeting }) => greeting.replace('hello ', ''));
   }
 
-  async function lastError(): Promise<string | null> {
+  async function lastError(workflowId = contactsFlow): Promise<string | null> {
     const rows = await db.query<{ last_error: string | null }>(
       `SELECT last_error FROM runtime_trigger_activations WHERE workflow_id = $1`,
       [workflowId],
@@ -213,5 +237,35 @@ describe('a trigger after an import (e2e, stubbed HubSpot)', () => {
     for (let i = 0; i < 3; i += 1) await poll();
     const now = (await greeted()).filter((id) => !already.has(id));
     expect(now.sort()).toEqual(['late', ...list.map((c) => c.id)]);
+  }, 120_000);
+
+  it('starts one run for each mail of a managed Gmail connection too, also where an answer is too large', async () => {
+    const link = await call(http().post('/api/connections/managed/link').send({ app: 'gmail' })).expect(201);
+    const connectionId = link.body.connection_id as string;
+    await call(http().get(`/api/connections/${connectionId}/status`)).expect(200, { status: 'active' });
+    composio.mails.push({ id: 'before', at: Date.now() - 1_000 });
+    const mailFlow = await goLive('gmail', connectionId, 'gmail.gmail_new_email_received', 'messageId');
+
+    const from = Date.now() + 1;
+    const list = Array.from({ length: 130 }, (_, i) => ({
+      id: `mail${String(i).padStart(3, '0')}`,
+      at: from + i,
+      // 20 of these are over the limit, 10 are not.
+      text: 'x'.repeat(100_000),
+    }));
+    composio.mails.push(...list);
+    const counts = [];
+    for (let i = 0; i < 3; i += 1) {
+      await poll();
+      counts.push((await greeted(mailFlow)).length);
+    }
+    expect(await lastError(mailFlow)).toBeNull();
+    expect(counts).toEqual([100, 130, 130]);
+    expect((await greeted(mailFlow)).sort()).toEqual(list.map((mail) => mail.id));
+    const sizes = composio
+      .executions()
+      .filter(({ call: path }) => path.endsWith('GMAIL_FETCH_EMAILS'))
+      .map(({ body }) => (body.arguments as { max_results: number }).max_results);
+    expect(new Set(sizes)).toEqual(new Set([20, 10]));
   }, 120_000);
 });

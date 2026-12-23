@@ -1049,7 +1049,7 @@ describe('domain invariants (the constitution)', () => {
           ? Promise.reject(new Error('kaboom'))
           : Promise.resolve({ output: 'ran' }),
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     })
       .run(plan, { externalUserId: 'u' })
@@ -1508,7 +1508,7 @@ describe('domain invariants (the constitution)', () => {
       key: 'mock',
       runAction: (input: { actionId: string }) => Promise.resolve({ output: { ran: input.actionId } }),
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     return new DagInterpreter(provider, undefined, undefined, undefined, model)

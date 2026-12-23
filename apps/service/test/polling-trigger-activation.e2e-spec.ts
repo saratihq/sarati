@@ -106,7 +106,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
     provider = app.get<ManagedIntegrationProvider>(MANAGED_INTEGRATION_PROVIDER);
     enableSpy = jest.spyOn(provider, 'enableTrigger').mockResolvedValue(undefined);
     jest.spyOn(provider, 'disableTrigger').mockResolvedValue(undefined);
-    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue([]);
+    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue({ events: [], more: false });
 
     orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
@@ -197,7 +197,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
   });
 
   it('a poll turn with a NEW event fires a real run of the live version', async () => {
-    pollSpy.mockResolvedValueOnce([{ payload: { title: 'hello from the feed' } }]);
+    pollSpy.mockResolvedValueOnce({ events: [{ payload: { title: 'hello from the feed' } }], more: false });
 
     await app.get(TriggersService).runActivationPollCycle();
 
@@ -215,7 +215,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
 
   it('a poll turn with NO new events fires nothing (and the activation stays clean)', async () => {
     const before = await latestTriggerRunId();
-    pollSpy.mockResolvedValueOnce([]);
+    pollSpy.mockResolvedValueOnce({ events: [], more: false });
 
     await app.get(TriggersService).runActivationPollCycle();
 
