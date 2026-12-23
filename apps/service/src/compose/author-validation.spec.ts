@@ -1170,7 +1170,37 @@ describe('a wire from an output its step does not have', () => {
   it('is not named when it is no wire of the flow, or leads to a step that is gone, which is said already', () => {
     const ir = wired('orchestr:switch', 3);
     const [edge] = ir.edges as Record<string, unknown>[];
-    expect(warned({ ...ir, edges: [{ ...edge, port_type: 'tool' }] })).toEqual([]);
+    expect(warned({ ...ir, edges: [{ ...edge, port_type: 'tool' }] })).not.toContainEqual(
+      expect.stringContaining('from output'),
+    );
     expect(warned({ ...ir, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
+  });
+
+  const asTool = (ir: Record<string, unknown>) => ({
+    ...ir,
+    edges: (ir.edges as Record<string, unknown>[]).map((edge) => ({ ...edge, port_type: 'tool' })),
+  });
+
+  it.each([...Object.keys(sources), 'orchestr:trigger'])(
+    'of %s is named when it is a tool wire, and a run goes on as if it were not there',
+    async (type) => {
+      const ir = asTool(wired(type, 0));
+      expect(warned(ir)).toEqual([
+        'The tool wire from "Route" to "Tell sales" isn\'t followed: only an AI Agent has tools, so a run goes on as if it weren\'t there.',
+      ]);
+      expect(compileWorkflowIrDag(ir as unknown as WorkflowIR)).toEqual(
+        compileWorkflowIrDag({ ...ir, edges: [] } as unknown as WorkflowIR),
+      );
+      expect(await followed(ir)).toBe(true);
+    },
+  );
+
+  it('is not named when an agent has the tool, or the tool wire leads to a step that is gone', () => {
+    const agent = asTool(wired('orchestr:agent', 0, { prompt: 'Tell them' }));
+    expect(warned(agent)).toEqual([]);
+    const [edge] = asTool(wired('orchestr:if', 0)).edges;
+    expect(warned({ ...agent, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
+    const gone = { ...wired('orchestr:if', 0), edges: [{ ...edge, target_node_id: 'gone' }] };
+    expect(warned(gone)).toEqual([]);
   });
 });

@@ -481,5 +481,28 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
         spam: ['finance'],
       });
     });
+
+    it('include no tool: one asked for from a step that is no agent is refused, and one saved long ago is warned about and not run', async () => {
+      const tool = { source_node_id: 'one', target_node_id: 'two', port_type: 'tool' };
+      const { workflow_ir } = await editing({ nodes: [], edges: [] }, [say('one'), say('two')]);
+      const refused = await call('orchestr_edit_workflow', {
+        workflow_ir,
+        ops: [{ op: 'connect', ...tool }],
+      });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent?.error).toBe(
+        'ops[0] connect: only an agent has tools — "one" (text.concat) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "two" after it',
+      );
+
+      const old = { ...workflow_ir, edges: [{ id: 'e', source_port: 0, target_port: 0, ...tool }] };
+      const saved = await ok('orchestr_create_workflow', { name: 'Old', workflow_ir: old });
+      expect((saved.warnings as { message: string }[]).map((w) => w.message)).toEqual([
+        'The tool wire from "Tell one" to "Tell two" isn\'t followed: only an AI Agent has tools, so a run goes on as if it weren\'t there.',
+      ]);
+      const ways = await taken(saved.workflow_id, ['any']);
+      expect(ways.any!.sort()).toEqual(['one', 'two']);
+      const mended = await editing(old, [{ op: 'disconnect', ...tool }]);
+      expect(mended.workflow_ir.edges).toEqual([]);
+    });
   });
 });

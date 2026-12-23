@@ -6,6 +6,7 @@ import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
 import {
   admitsTrigger,
   type AuthoringFacts,
+  hasTools,
   isToolEligibleTarget,
   MAX_WORKFLOW_STEPS,
   NODE_ID_RE,
@@ -368,6 +369,11 @@ function applyConnect(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'connect' }>)
       );
     }
     port = 0;
+  }
+  if (portType === 'tool' && !hasTools(source)) {
+    throw new ApplyOpsError(
+      `connect: only an agent has tools — "${op.source_node_id}" (${source.node_type}) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "${op.target_node_id}" after it`,
+    );
   }
   // Reject an ineligible tool edge at author time rather than letting it 422 at compile.
   if (portType === 'tool' && !isToolEligibleTarget(target)) {

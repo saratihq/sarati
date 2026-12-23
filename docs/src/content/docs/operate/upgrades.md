@@ -358,6 +358,10 @@ workflow:** its id, how long it took, and what each step does and whether it fai
 was given or returned, nor the names of workflows and steps. Expect more entries at your receiver: one
 for each run and one for each of its steps. With no address set nothing changes and nothing is sent.
 
+Saving now warns of a tool wire from a step that is no **AI Agent**. No run ever followed one, and the
+step it leads to runs as if the wire weren't there. The composer and connected agents can no longer
+draw one.
+
 ### v0.2.39
 
 #### Before you upgrade: a trigger that had stopped goes on from where it stood

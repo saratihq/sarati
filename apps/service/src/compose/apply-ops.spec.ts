@@ -696,6 +696,26 @@ describe('applyOps', () => {
       ).toThrow(/tool edge's target must be an action/);
     });
 
+    it.each(['orchestr:trigger', 'http.send_request'])(
+      'REJECTS a tool edge from %s, which is no agent, and still takes a saved one away',
+      (type) => {
+        const pair = applyOps(
+          null,
+          ops(
+            { op: 'add_node', node: { id: 'from', node_type: type } },
+            { op: 'add_node', node: { id: 'notify', node_type: 'slack.send_channel_message' } },
+          ),
+          new Set([...AGENT_ALLOWED, type]),
+        );
+        const wire = { source_node_id: 'from', target_node_id: 'notify', port_type: 'tool' as const };
+        expect(() => applyOps(pair, ops({ op: 'connect', ...wire }), AGENT_ALLOWED)).toThrow(
+          `connect: only an agent has tools — "from" (${type}) is not an orchestr:agent; start the tool edge from one, or leave port_type out to run "notify" after it`,
+        );
+        const saved = { ...pair, edges: [{ id: 'e', source_port: 0, target_port: 0, ...wire }] };
+        expect(applyOps(saved, ops({ op: 'disconnect', ...wire }), AGENT_ALLOWED).edges).toEqual([]);
+      },
+    );
+
     // Tool-eligibility keys off the EXACT orchestr:* control type, never a substring: an app
     // action merely CONTAINING "if"/"set"/"merge"/"code" is still an action the agent can call.
     const bindsAsTool = (targetType: string) =>

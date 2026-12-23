@@ -1,5 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { DomainError } from '../common/domain-error';
@@ -51,6 +51,11 @@ export function getNodeCategory(nodeType: string, metadata?: Record<string, unkn
   }
   if (nodeType === 'orchestr:code') return 'transform';
   return 'action';
+}
+
+/** Can a `port_type:'tool'` edge leave this step (invariant #14)? */
+export function hasTools(node: { node_type: string }): boolean {
+  return node.node_type === 'orchestr:agent';
 }
 
 /** Can a `port_type:'tool'` edge bind this target as an agent tool (invariant #14)? */
@@ -479,6 +484,22 @@ function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): Valid
   });
 }
 
+/** Each tool wire from a step that is no agent; a run goes on as if it weren't there. */
+function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  return edgesOf(ir).flatMap((edge) => {
+    const source = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    if (!source || !target || edgePortType(edge) !== AGENT_TOOL_PORT_TYPE || hasTools(source)) return [];
+    return warnAt(
+      [source],
+      'wire_not_followed',
+      () =>
+        `The tool wire from "${stepName(source)}" to "${stepName(target)}" isn't followed: only an AI Agent has tools, so a run goes on as if it weren't there.`,
+    );
+  });
+}
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -680,7 +701,7 @@ function gate(
     warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
-    warnings.push(...wiresFromNoOutput(ir, nodes));
+    warnings.push(...wiresFromNoOutput(ir, nodes), ...toolWiresWithoutAgent(ir, nodes));
   }
 
   const report = {
