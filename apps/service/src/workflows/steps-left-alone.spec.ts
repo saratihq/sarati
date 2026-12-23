@@ -1,6 +1,7 @@
-import { threeWayMerge, type LedStep, type MergeResolution } from '../ir/merge';
+import { threeWayMerge, type MergeResolution } from '../ir/merge';
 import type { IREdge, WorkflowIR } from '../ir/models';
-import { withStepsLeftAlone } from './steps-left-alone';
+import { conflictsBody } from './merge-conflicts-body';
+import { type LedStep, stepsLeftAlone } from './steps-left-alone';
 
 /** A workflow from its connections: `a>b` on the main lane, `a!b` on the error lane, `a` a step on its own. */
 function flow(connections: string, names: Record<string, string> = {}): WorkflowIR {
@@ -40,21 +41,14 @@ function flow(connections: string, names: Record<string, string> = {}): Workflow
 
 type Side = [connections: string, names?: Record<string, string>];
 
-function leftAlone(
-  before: Side,
-  edits: Side,
-  deletes: Side,
-  resolutions?: MergeResolution[],
-): Record<string, LedStep[]> {
+function leftAlone(before: Side, edits: Side, deletes: Side, resolutions?: MergeResolution[]): LedStep[] {
   const answers = [
     [edits, deletes],
     [deletes, edits],
   ].map(([source, target]) => {
     const sides = { ancestor: flow(...before), source: flow(...source!), target: flow(...target!) };
     const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target, resolutions);
-    return Object.fromEntries(
-      withStepsLeftAlone(conflicts, sides, resolutions).map((c) => [c.node_id, c.leads_to ?? []]),
-    );
+    return stepsLeftAlone(conflicts, sides, resolutions);
   });
   expect(answers[1]).toEqual(answers[0]);
   return answers[0]!;
@@ -62,12 +56,12 @@ function leftAlone(
 
 const step = (
   id: string,
-  also_from: string[] = [],
+  from: string[] = ['check'],
   node_name = id.toUpperCase(),
   unless_picked: LedStep['unless_picked'] = [],
-): LedStep => ({ node_id: id, node_name, also_from, unless_picked });
+): LedStep => ({ node_id: id, node_name, from, unless_picked });
 
-describe('withStepsLeftAlone: what accepting a deletion leaves with nothing before it', () => {
+describe('stepsLeftAlone: what accepting a deletion leaves with nothing before it', () => {
   const edited = { check: 'Check stock' };
 
   it.each<[string, Side, Side, Side, LedStep[]]>([
@@ -83,7 +77,7 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
       ['hook>check check>mail', { mail: 'M'.repeat(200) }],
       ['hook>check check>mail', { ...edited, mail: 'M'.repeat(200) }],
       ['hook mail', { mail: 'M'.repeat(200) }],
-      [step('mail', [], `${'M'.repeat(79)}…`)],
+      [step('mail', ['check'], `${'M'.repeat(79)}…`)],
     ],
     [
       'a step the other side connected to it',
@@ -146,26 +140,25 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
       ['hook>check check>mail'],
       ['hook>check check>mail', { ...edited }],
       ['hook mail', { mail: 'Tell Maya' }],
-      [step('mail', [], 'Tell Maya')],
+      [step('mail', ['check'], 'Tell Maya')],
     ],
   ])('names %s', (_, before, edits, deletes, expected) => {
-    expect(leftAlone(before, edits, deletes)).toEqual({ check: expected });
+    expect(leftAlone(before, edits, deletes)).toEqual(expected);
   });
 
-  it('says which other deletion has to be accepted too', () => {
+  it('says a step once, with every deletion that has to be accepted for it', () => {
     const before = 'hook>check hook>stock check>mail stock>mail';
-    expect(leftAlone([before], [before, { check: 'Check', stock: 'Stock' }], ['hook mail'])).toEqual({
-      check: [step('mail', ['stock'])],
-      stock: [step('mail', ['check'])],
-    });
+    expect(leftAlone([before], [before, { check: 'Check', stock: 'Stock' }], ['hook mail'])).toEqual([
+      step('mail', ['check', 'stock']),
+    ]);
   });
 
   it('names nothing a step already answered with keep still leads to', () => {
     const before = 'hook>check hook>stock check>mail stock>mail';
     const kept: MergeResolution[] = [{ node_id: 'stock', field_path: null, choice: 'keep' }];
-    expect(leftAlone([before], [before, { check: 'Check', stock: 'Stock' }], ['hook mail'], kept)).toEqual({
-      check: [],
-    });
+    expect(leftAlone([before], [before, { check: 'Check', stock: 'Stock' }], ['hook mail'], kept)).toEqual(
+      [],
+    );
   });
 
   describe('where both branches added a step under one id', () => {
@@ -176,7 +169,7 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
     const answer = (deletes: Side, resolutions?: MergeResolution[]): LedStep[] => {
       const sides = { ancestor: flow(...before!), source: flow(...edits!), target: flow(...deletes) };
       const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target, resolutions);
-      return withStepsLeftAlone(conflicts, sides, resolutions).find((c) => c.node_id === 'check')!.leads_to!;
+      return stepsLeftAlone(conflicts, sides, resolutions);
     };
     const mail = (choice: 'source' | 'target'): MergeResolution[] => [
       { node_id: 'mail', field_path: null, choice },
@@ -185,15 +178,14 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
     it('counts a connection only while the version of the side it comes from is picked', () => {
       const deletes: Side = ['hook>mail', { mail: 'Mail Ana' }];
       const picks = [{ node_id: 'mail', side: 'target' as const }];
-      expect(answer(deletes)).toEqual([step('mail', [], 'Mail Ben', picks)]);
+      expect(answer(deletes)).toEqual([step('mail', ['check'], 'Mail Ben', picks)]);
       expect(answer(deletes, mail('target'))).toEqual([]);
-      expect(answer(deletes, mail('source'))).toEqual([step('mail', [], 'Mail Ben')]);
+      expect(answer(deletes, mail('source'))).toEqual([step('mail', ['check'], 'Mail Ben')]);
 
       const swapped = { ancestor: flow(...before!), source: flow(...deletes), target: flow(...edits!) };
       const { conflicts } = threeWayMerge(swapped.ancestor, swapped.source, swapped.target);
-      const deletion = withStepsLeftAlone(conflicts, swapped).find((c) => c.node_id === 'check')!;
-      expect(deletion.leads_to).toEqual([
-        step('mail', [], 'Mail Ben', [{ node_id: 'mail', side: 'source' }]),
+      expect(stepsLeftAlone(conflicts, swapped)).toEqual([
+        step('mail', ['check'], 'Mail Ben', [{ node_id: 'mail', side: 'source' }]),
       ]);
     });
 
@@ -204,8 +196,9 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
         target: flow('hook>log log>mail', { log: 'Log B' }),
       };
       const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target);
-      const deletion = withStepsLeftAlone(conflicts, sides).find((c) => c.node_id === 'check')!;
-      expect(deletion.leads_to).toEqual([step('mail', [], 'MAIL', [{ node_id: 'log', side: 'target' }])]);
+      expect(stepsLeftAlone(conflicts, sides)).toEqual([
+        step('mail', ['check'], 'MAIL', [{ node_id: 'log', side: 'target' }]),
+      ]);
     });
 
     it('names nothing when either version has something before it', () => {
@@ -216,15 +209,15 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
         target: flow('hook>log log>mail', { mail: 'Mail Ana' }),
       };
       const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target);
-      expect(withStepsLeftAlone(conflicts, sides).find((c) => c.node_id === 'check')!.leads_to).toEqual([]);
+      expect(stepsLeftAlone(conflicts, sides)).toEqual([]);
     });
   });
 
   it('names nothing when only a trigger is deleted: what it led to ran on every start before', () => {
-    expect(leftAlone(['hook>mail'], ['hook>mail', { hook: 'Orders' }], ['mail'])).toEqual({ hook: [] });
+    expect(leftAlone(['hook>mail'], ['hook>mail', { hook: 'Orders' }], ['mail'])).toEqual([]);
   });
 
-  it('leaves other conflicts as they are', () => {
+  it('names nothing where no deletion is asked about', () => {
     const sides = {
       ancestor: flow('hook>check'),
       source: flow('hook>check', { check: 'A' }),
@@ -232,7 +225,40 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
     };
     const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target);
     expect(conflicts.length).toBeGreaterThan(0);
-    expect(withStepsLeftAlone(conflicts, sides)).toBe(conflicts);
+    expect(stepsLeftAlone(conflicts, sides)).toEqual([]);
+  });
+
+  it('grows with the number of conflicts, not with its square', () => {
+    const sizeOf = (count: number): number => {
+      const ids = Array.from({ length: count }, (_, i) => `step_${i}_0123456789abcdef0123456789`);
+      const after = ['mail', 'log', 'post', 'note', 'tell', 'send', 'save', 'done'];
+      // Every other one is deleted by one branch; the rest both branches add, only one of them wired on.
+      const wires = (of: string[]): string[] =>
+        of.flatMap((id) => [`hook>${id}`, ...after.map((to) => `${id}>${to}`)]);
+      const named = (of: string[], tag: string): Record<string, string> =>
+        Object.fromEntries(of.map((id) => [id, tag]));
+      const [deleted, added] = [ids.filter((_, i) => i % 2 === 0), ids.filter((_, i) => i % 2 === 1)];
+      const sides = {
+        ancestor: flow(wires(deleted).join(' ')),
+        source: flow([...wires(deleted), ...wires(added)].join(' '), named(ids, 'Mine')),
+        target: flow(
+          ['hook', ...after, ...added.map((id) => `hook>${id}`)].join(' '),
+          named(added, 'Theirs'),
+        ),
+      };
+      const { conflicts } = threeWayMerge(sides.ancestor, sides.source, sides.target);
+      const leftAlone = stepsLeftAlone(conflicts, sides);
+      expect(conflicts).toHaveLength(count);
+      expect(leftAlone.map((s) => [s.from.length, s.unless_picked.length])).toEqual(
+        after.map(() => [count / 2, count / 2]),
+      );
+      const heads = { source: 's', target: 't' };
+      const outcome = { success: false, mergedVersionId: null, reviews: [], warnings: [] };
+      return JSON.stringify(conflictsBody({ ...outcome, conflicts, leftAlone, heads })).length;
+    };
+    const size = sizeOf(990);
+    expect(size).toBeLessThan(2_000_000);
+    expect(size / sizeOf(330)).toBeLessThan(3.1);
   });
 
   it('names on random workflows exactly the steps the merge then leaves with nothing before them', () => {
@@ -269,7 +295,7 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
         return { ...at, choice, ...(choice === 'custom' && { value: c.source_value }) };
       });
       const given = next(2) === 0 ? [] : answers.filter(() => next(3) === 0);
-      const conflicts = withStepsLeftAlone(merge(given).conflicts, sides, given);
+      const { conflicts } = merge(given);
       const deletions = conflicts.filter((c) => c.kind === 'edit_delete').map((c) => c.node_id);
       if (deletions.length === 0) continue;
       const choiceOn = new Map(answers.map((r) => [r.node_id, r.choice]));
@@ -279,12 +305,10 @@ describe('withStepsLeftAlone: what accepting a deletion leaves with nothing befo
       );
       const wasAlone = new Set(alone(merge(keepAll).merged!));
       const left = alone(merge(answers).merged!).filter((id) => !wasAlone.has(id));
-      const said = conflicts
-        .filter((c) => c.kind === 'edit_delete' && isDeleted(c.node_id))
-        .flatMap((c) => c.leads_to!)
-        .filter((s) => !isDeleted(s.node_id) && s.also_from.every(isDeleted))
+      const said = stepsLeftAlone(conflicts, sides, given)
+        .filter((s) => !isDeleted(s.node_id) && s.from.every(isDeleted))
         .filter((s) => !s.unless_picked.some((p) => [p.side, 'custom'].includes(choiceOn.get(p.node_id)!)));
-      expect([...new Set(said.map((s) => s.node_id))].sort()).toEqual(left.sort());
+      expect(said.map((s) => s.node_id).sort()).toEqual(left.sort());
       named += left.length;
       bySide += said.filter((s) => s.unless_picked.length > 0).length;
     }

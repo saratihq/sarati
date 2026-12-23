@@ -5,33 +5,21 @@ import { withSharedNames } from './conflict-names';
 const side = (names: Record<string, string>): WorkflowIR =>
   ({ nodes: Object.entries(names).map(([id, name]) => ({ id, name })), edges: [] }) as unknown as WorkflowIR;
 
-const conflict = (node_id: string, node_name: string, leads_to?: ConflictEntry['leads_to']): ConflictEntry =>
-  ({ node_id, node_name, kind: 'edit_delete', field_path: null, leads_to }) as ConflictEntry;
+const conflict = (node_id: string, node_name: string): ConflictEntry =>
+  ({ node_id, node_name, kind: 'edit_delete', field_path: null }) as ConflictEntry;
 
 describe('withSharedNames', () => {
-  const led = (node_id: string, node_name: string) => ({
-    node_id,
-    node_name,
-    also_from: [],
-    unless_picked: [],
-  });
-
-  it('marks a step whose name another step of either branch has, in a conflict and in what comes after one', () => {
+  it('marks a step whose name another step of either branch has, and keeps the rest of what is said of it', () => {
     const sides = {
       source: side({ a: 'Send', b: 'Log', c: 'Wait' }),
       target: side({ a: 'Send', d: 'Log', c: 'Wait' }),
     };
-    const [send, log] = withSharedNames(
-      [conflict('a', 'Send', [led('b', 'Log'), led('c', 'Wait')]), conflict('b', 'Log')],
-      sides,
-    );
-    expect([send!.name_shared, ...send!.leads_to!.map((step) => step.name_shared)]).toEqual([
-      false,
-      true,
-      false,
+    const said = [conflict('a', 'Send'), conflict('b', 'Log'), conflict('c', 'Wait')];
+    expect(withSharedNames(said, sides)).toEqual([
+      { ...said[0], name_shared: false },
+      { ...said[1], name_shared: true },
+      { ...said[2], name_shared: false },
     ]);
-    expect(log).toMatchObject({ name_shared: true });
-    expect(log).not.toHaveProperty('leads_to', expect.anything());
   });
 
   it('goes by the name shown, which a branch may since have given to another step', () => {

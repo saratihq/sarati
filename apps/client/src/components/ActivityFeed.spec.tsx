@@ -822,6 +822,15 @@ describe("ActivityFeed merges what it showed", () => {
     ]);
   });
 
+  it("shows a deletion's conflict with the step the answer says it leaves alone", async () => {
+    const deletion = { ...conflict, node_id: "check", node_name: "Check", kind: "edit_delete" as const, field_path: null, deleted_on: "source" as const };
+    const mail = { node_id: "mail", node_name: "Tell Maya", from: ["check"], unless_picked: [] };
+    vi.mocked(api.mergeReview).mockResolvedValueOnce({ ...conflicts, conflicts: [deletion], steps_left_alone: [mail] });
+    const { user } = show("main");
+    await press(user, "Merge");
+    expect(await screen.findByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent('"Tell Maya" then has nothing before it and runs on every start.');
+  });
+
   it("a branch's merge sends its newest version on the page, then the ones its conflicts were read from", async () => {
     vi.mocked(api.mergeBranch).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
     const { user } = show("lane");

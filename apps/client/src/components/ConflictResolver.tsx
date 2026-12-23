@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react";
-import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice } from "@/api/client";
+import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice, StepLeftAlone } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
@@ -18,6 +18,7 @@ import StepId from "./StepId";
 
 interface ConflictResolverProps {
   conflicts: ConflictInfo[];
+  stepsLeftAlone?: StepLeftAlone[];
   sourceBranch: string;
   targetBranch: string;
   /** Re-POST the merge endpoint with the resolutions; resolves with the outcome. */
@@ -68,8 +69,10 @@ function refusedConflict(e: unknown, conflicts: ConflictInfo[]): number {
   return about ? conflicts.findIndex((c) => c.node_id === about.node_id && c.field_path === about.field_path) : -1;
 }
 
-/** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
-function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
+const NO_STEPS: StepLeftAlone[] = [];
+
+/** For each deletion, the steps that accepting it leaves with nothing before them, given what is picked on the others. */
+function namesLeftAlone(steps: StepLeftAlone[], conflicts: ConflictInfo[], decisions: Decision[]): Map<string, string[]> {
   // A step's own choice, not one on a field of it.
   const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
   const isDeleted = (id: string) => choiceOn.get(id) === "delete";
@@ -77,9 +80,19 @@ function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decision
     const choice = choiceOn.get(node_id);
     return choice !== undefined && choice !== side && choice !== "custom";
   };
-  return (deletion.leads_to ?? [])
-    .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
-    .map((step) => `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`);
+  const names = new Map<string, string[]>();
+  for (const step of steps) {
+    if (isDeleted(step.node_id) || !step.unless_picked.every(isOtherPicked)) continue;
+    const others = step.from.filter((id) => !isDeleted(id));
+    if (others.length > 1) continue;
+    const name = `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`;
+    for (const id of others.length === 1 ? others : step.from) {
+      const said = names.get(id);
+      if (said) said.push(name);
+      else names.set(id, [name]);
+    }
+  }
+  return names;
 }
 
 function ValueBlock({
@@ -353,6 +366,7 @@ function ConflictCard({
 
 export default function ConflictResolver({
   conflicts,
+  stepsLeftAlone = NO_STEPS,
   sourceBranch,
   targetBranch,
   onResolve,
@@ -394,6 +408,7 @@ export default function ConflictResolver({
     [decisions, conflicts],
   );
   const allResolved = resolvedCount === conflicts.length;
+  const leftAlone = useMemo(() => namesLeftAlone(stepsLeftAlone, conflicts, decisions), [stepsLeftAlone, conflicts, decisions]);
 
   const complete = async () => {
     setFormError(null);
@@ -496,7 +511,7 @@ export default function ConflictResolver({
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
-              leftAlone={leftAloneBy(c, conflicts, decisions)}
+              leftAlone={leftAlone.get(c.node_id) ?? []}
               onChange={(next) => setDecision(i, next)}
             />
           ))}

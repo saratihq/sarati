@@ -1,8 +1,25 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { nameSaid } from '../common/said';
 import { edgeKey } from '../ir/diff';
-import type { ConflictEntry, LedStep, MergeResolution, ResolutionChoice, SidePick } from '../ir/merge';
+import type { ConflictEntry, MergeResolution, ResolutionChoice } from '../ir/merge';
 import { nodeById, type WorkflowIR } from '../ir/models';
+
+/** A step that only deletions asked about lead to, said once however many do; with all of them accepted it runs on every start. */
+export interface LedStep {
+  node_id: string;
+  node_name: string;
+  name_shared?: boolean;
+  /** The deletions that lead to it: it keeps something before it while one of them is not accepted. */
+  from: string[];
+  /** Picks that keep something before it, each on its own: the version of `node_id`, a step both branches added, that this side gave it, or one written by hand. */
+  unless_picked: SidePick[];
+}
+
+/** One side's version of a step both branches added; the connections that side gave the step come with it. */
+export interface SidePick {
+  node_id: string;
+  side: 'source' | 'target';
+}
 
 type Sides = { ancestor: WorkflowIR; source: WorkflowIR; target: WorkflowIR };
 
@@ -18,32 +35,27 @@ interface Held<T> {
   only: SidePick['side'] | null;
 }
 
-/** The conflicts, each deletion among them with the steps that accepting it can leave with nothing before them. */
-export function withStepsLeftAlone(
+/** The steps that accepting the deletions among `conflicts` can leave with nothing before them. */
+export function stepsLeftAlone(
   conflicts: ConflictEntry[],
   sides: Sides,
   resolutions: MergeResolution[] = [],
-): ConflictEntry[] {
+): LedStep[] {
   const asked = new Set(conflicts.filter((c) => c.kind === 'edit_delete').map((c) => c.node_id));
-  if (asked.size === 0) return conflicts;
+  if (asked.size === 0) return [];
   const kept = resolutions.filter((r) => r.choice === 'keep').map((r) => r.node_id);
-  const ledTo = new Map<string, LedStep[]>([...asked].map((id) => [id, []]));
   const twice = addedTwice(conflicts, sides, resolutions);
   const ways = waysIn(sides, new Set([...asked, ...kept]), twice);
-  for (const [step, { before, picks }] of ways) {
+  return [...ways].flatMap(([step, { before, picks }]): LedStep[] => {
     const from = [...before];
     // What only a trigger leads to runs on every start already.
-    if (!from.every((id) => asked.has(id)) || from.every((id) => isTrigger(id, sides))) continue;
+    if (!from.every((id) => asked.has(id)) || from.every((id) => isTrigger(id, sides))) return [];
     const unless_picked = [...picks.values()];
     // Whichever version of one step is picked, something leads here.
-    if (new Set(unless_picked.map((pick) => pick.node_id)).size < unless_picked.length) continue;
+    if (new Set(unless_picked.map((pick) => pick.node_id)).size < unless_picked.length) return [];
     const node_name = nameSaid(nameOf(step, sides, twice.get(step) ?? otherSideOf(picks, step)));
-    for (const id of from) {
-      const also_from = from.filter((other) => other !== id);
-      ledTo.get(id)!.push({ node_id: step, node_name, also_from, unless_picked });
-    }
-  }
-  return conflicts.map((c) => (c.kind === 'edit_delete' ? { ...c, leads_to: ledTo.get(c.node_id) } : c));
+    return [{ node_id: step, node_name, from, unless_picked }];
+  });
 }
 
 /** The steps both branches added, each its own way, with the version already picked, or undefined while it is asked about. */

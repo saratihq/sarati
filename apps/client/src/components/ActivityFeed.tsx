@@ -17,6 +17,7 @@ import type {
   ReviewSummary,
   ReviewTestSummary,
   ShownVersions,
+  StepLeftAlone,
   WorkflowVersionSummary,
 } from "@/api/client";
 import { listEnvironments, removeEnvPointer } from "@/api/environments";
@@ -778,6 +779,7 @@ export default function ActivityFeed({
   // Active conflict-resolution modal; `onResolve` re-POSTs the merge endpoint with the resolutions.
   const [resolver, setResolver] = useState<{
     conflicts: ConflictInfo[];
+    stepsLeftAlone?: StepLeftAlone[];
     source: string;
     target: string;
     onResolve: (resolutions: MergeResolution[]) => Promise<MergeResultResponse>;
@@ -1008,7 +1010,7 @@ export default function ActivityFeed({
   const openResolver = (
     source: string,
     target: string,
-    { conflicts, source_version_id, target_version_id }: MergeConflicts,
+    { conflicts, steps_left_alone, source_version_id, target_version_id }: MergeConflicts,
     resolve: (shown: ShownVersions, resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
     reviewId: string | null,
     updated?: string,
@@ -1030,7 +1032,7 @@ export default function ActivityFeed({
         throw e;
       }
     };
-    setResolver({ source, target, conflicts, onResolve, reviewId, updated });
+    setResolver({ source, target, conflicts, stepsLeftAlone: steps_left_alone, onResolve, reviewId, updated });
   };
 
   const handleResolverMerged = (result: MergeResultResponse) => {
@@ -1747,6 +1749,7 @@ export default function ActivityFeed({
       {resolver && (
         <ConflictResolver
           conflicts={resolver.conflicts}
+          stepsLeftAlone={resolver.stepsLeftAlone}
           sourceBranch={resolver.source}
           targetBranch={resolver.target}
           onResolve={resolver.onResolve}

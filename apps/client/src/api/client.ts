@@ -1643,20 +1643,21 @@ export interface ConflictInfo {
   field_path: string | null;
   /** edit_delete only: which side deleted the node. */
   deleted_on?: "source" | "target";
-  /** edit_delete only: the steps that only deletions asked about lead to; without any of those a step runs on every start. */
-  leads_to?: Array<{
-    node_id: string;
-    node_name: string;
-    name_shared?: boolean;
-    /** The others that lead to it, by node id. */
-    also_from: string[];
-    /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
-    unless_picked: Array<{ node_id: string; side: "source" | "target" }>;
-  }>;
   /** Left out where that side has no such key; null means null. */
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
+}
+
+/** A step that only deletions asked about lead to; once all of those are accepted it runs on every start. */
+export interface StepLeftAlone {
+  node_id: string;
+  node_name: string;
+  name_shared?: boolean;
+  /** The deletions that lead to it, by node id. */
+  from: string[];
+  /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
+  unless_picked: Array<{ node_id: string; side: "source" | "target" }>;
 }
 
 /** What a merge refused for one of its resolutions says about itself; without `conflict`, it is about the whole merge. */
@@ -1686,9 +1687,10 @@ const shownBody = (shown: ShownVersions) => ({
   target_version_id: shown.target ?? undefined,
 });
 
-/** What a merge that stopped on conflicts carries: the conflicts, and the versions they were read from. */
+/** What a merge that stopped on conflicts carries: the conflicts, the steps their deletions can leave alone, and the versions they were read from. */
 export interface MergeConflicts {
   conflicts?: ConflictInfo[];
+  steps_left_alone?: StepLeftAlone[];
   source_version_id?: string;
   target_version_id?: string;
 }

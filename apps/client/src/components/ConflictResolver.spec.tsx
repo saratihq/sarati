@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, type ConflictInfo, type MergeResultResponse } from "@/api/client";
+import { ApiError, type ConflictInfo, type MergeResultResponse, type StepLeftAlone } from "@/api/client";
 import ConflictResolver from "@/components/ConflictResolver";
 
 const fieldConflict = (over: Partial<ConflictInfo> = {}): ConflictInfo =>
@@ -20,12 +20,13 @@ const fieldConflict = (over: Partial<ConflictInfo> = {}): ConflictInfo =>
 
 const merged: MergeResultResponse = { status: "merged", merged_version_id: "v9" } as MergeResultResponse;
 
-function setup(conflicts: ConflictInfo[], onResolve = vi.fn().mockResolvedValue(merged)) {
+function setup(conflicts: ConflictInfo[], onResolve = vi.fn().mockResolvedValue(merged), stepsLeftAlone?: StepLeftAlone[]) {
   const onMerged = vi.fn();
   const onCancel = vi.fn();
   render(
     <ConflictResolver
       conflicts={conflicts}
+      stepsLeftAlone={stepsLeftAlone}
       sourceBranch="lane"
       targetBranch="main"
       onResolve={onResolve}
@@ -158,31 +159,47 @@ describe("ConflictResolver", () => {
   });
 
   describe("names the steps a deletion leaves with nothing before them", () => {
-    const deletion = (id: string, leads_to: ConflictInfo["leads_to"]) =>
-      fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source", leads_to });
-    const led = (id: string, also_from: string[] = [], unless_picked: Array<{ node_id: string; side: "source" | "target" }> = []) => ({ node_id: id, node_name: `Tell ${id}`, also_from, unless_picked });
+    const deletion = (id: string) => fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source" });
+    const led = (id: string, from: string[], unless_picked: StepLeftAlone["unless_picked"] = []): StepLeftAlone => ({ node_id: id, node_name: `Tell ${id}`, from, unless_picked });
+    const open = (conflicts: ConflictInfo[], steps?: StepLeftAlone[]) => setup(conflicts, undefined, steps);
     const accept = (at = 0) => screen.getAllByRole("radio", { name: /Accept the deletion/ })[at];
 
     it("before the person picks, one or several", () => {
-      setup([deletion("check", [led("maya")]), deletion("stock", [led("ben"), led("ana")])]);
+      open([deletion("check"), deletion("stock")], [led("maya", ["check"]), led("ben", ["stock"]), led("ana", ["stock"])]);
       expect(accept(0)).toHaveTextContent('connections. "Tell maya" then has nothing before it and runs on every start.');
       expect(accept(1)).toHaveTextContent('connections. "Tell ben" and "Tell ana" then have nothing before them and run on every start.');
     });
 
     it("on one deletion once the other that led to the same step is accepted, and no longer when that one is kept", async () => {
-      setup([deletion("check", [led("maya", ["stock"])]), deletion("stock", [led("maya", ["check"])])]);
+      open([deletion("check"), deletion("stock")], [led("maya", ["check", "stock"])]);
       expect(accept(0)).not.toHaveTextContent("Tell maya");
       expect(accept(1)).not.toHaveTextContent("Tell maya");
 
       await userEvent.click(accept(0));
       expect(accept(1)).toHaveTextContent('"Tell maya" then has nothing before it');
+      expect(accept(0)).not.toHaveTextContent("Tell maya");
       await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited step/ })[0]);
       expect(accept(1)).not.toHaveTextContent("Tell maya");
     });
 
+    it("on every deletion that led to it once all of them are accepted", async () => {
+      open([deletion("check"), deletion("stock"), deletion("price")], [led("maya", ["check", "stock", "price"])]);
+      await userEvent.click(accept(0));
+      for (const at of [0, 1, 2]) expect(accept(at)).not.toHaveTextContent("Tell maya");
+      await userEvent.click(accept(1));
+      expect(accept(2)).toHaveTextContent('"Tell maya" then has nothing before it');
+      await userEvent.click(accept(2));
+      for (const at of [0, 1, 2]) expect(accept(at)).toHaveTextContent('"Tell maya" then has nothing before it');
+    });
+
+    it("none where the service names none", () => {
+      open([deletion("check")]);
+      expect(accept()).toHaveTextContent(/The step goes, with its connections\.$/);
+    });
+
     it("on a step both branches added only while the version without anything else before it is picked", async () => {
       const mail = fieldConflict({ node_id: "mail", node_name: "mail", field_path: null, source_value: { name: "Mail Ben", node_type: "a.b" }, target_value: { name: "Mail Ana", node_type: "a.b" } });
-      setup([deletion("check", [led("mail", [], [{ node_id: "mail", side: "target" }])]), mail]);
+      open([deletion("check"), mail], [led("mail", ["check"], [{ node_id: "mail", side: "target" }])]);
       expect(accept()).not.toHaveTextContent("Tell mail");
       await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
       expect(accept()).toHaveTextContent('"Tell mail" then has nothing before it');
@@ -191,7 +208,7 @@ describe("ConflictResolver", () => {
     });
 
     it("not a step whose own deletion is accepted", async () => {
-      setup([deletion("check", [led("stock")]), deletion("stock", [])]);
+      open([deletion("check"), deletion("stock")], [led("stock", ["check"])]);
       expect(accept(0)).toHaveTextContent("Tell stock");
       await userEvent.click(accept(1));
       expect(accept(0)).not.toHaveTextContent("Tell stock");
@@ -200,12 +217,13 @@ describe("ConflictResolver", () => {
 
   it("says which step a card and the note are about where two have one name, and only there", () => {
     const mail = (id: string, over: Partial<ConflictInfo>) => fieldConflict({ node_id: id, node_name: "Send email", name_shared: true, ...over });
-    const next = { node_id: "mail_3", node_name: "Send email", name_shared: true, also_from: [], unless_picked: [] };
-    setup([
+    const next = { node_id: "mail_3", node_name: "Send email", name_shared: true, from: ["mail_2"], unless_picked: [] };
+    const conflicts = [
       mail("mail_1", { field_path: "parameters.to" }),
-      mail("mail_2", { kind: "edit_delete", field_path: null, deleted_on: "source", leads_to: [next] }),
+      mail("mail_2", { kind: "edit_delete", field_path: null, deleted_on: "source" }),
       fieldConflict(),
-    ]);
+    ];
+    setup(conflicts, undefined, [next]);
     expect(screen.getAllByRole("radiogroup").map((group) => group.getAttribute("aria-label"))).toEqual([
       "Resolve Send email (mail_1) · to",
       "Resolve Send email (mail_2)",

@@ -29,7 +29,7 @@ import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '.
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { withSharedNames } from './conflict-names';
-import { withStepsLeftAlone } from './steps-left-alone';
+import { type LedStep, stepsLeftAlone } from './steps-left-alone';
 import { historyOf, versionsBrought, type BroughtVersion } from './version-history';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 /** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
@@ -55,6 +55,8 @@ export interface BranchMergeOutcome {
   /** Null on success means the target already had every change on the source, so nothing was minted. */
   mergedVersionId: string | null;
   conflicts: ConflictEntry[];
+  /** What accepting the deletions among the conflicts can leave with nothing before it. */
+  leftAlone: LedStep[];
   /** The pair's reviews not yet merged or closed, held FOR UPDATE since before the protection gate read them. */
   reviews: WorkflowReviewEntity[];
   /** The author gate's warnings about the merged document; none when nothing was minted. */
@@ -175,7 +177,7 @@ export class BranchService {
     sourceHeadId: string,
     targetHeadId: string,
     resolutions?: MergeResolution[],
-  ): Promise<{ result: MergeResult; targetIr: WorkflowIR } | null> {
+  ): Promise<{ result: MergeResult; leftAlone: LedStep[]; targetIr: WorkflowIR } | null> {
     const ancestor = await this.findCommonAncestor(em, sourceHeadId, targetHeadId);
     const sourceHead = await em.findOne(WorkflowVersionEntity, { where: { id: sourceHeadId } });
     const targetHead = await em.findOne(WorkflowVersionEntity, { where: { id: targetHeadId } });
@@ -187,10 +189,8 @@ export class BranchService {
     const result = threeWayMerge(ancestorIr, sourceIr, targetIr, resolutions);
     const sides = { ancestor: ancestorIr, source: sourceIr, target: targetIr };
     return {
-      result: {
-        ...result,
-        conflicts: withSharedNames(withStepsLeftAlone(result.conflicts, sides, resolutions), sides),
-      },
+      result: { ...result, conflicts: withSharedNames(result.conflicts, sides) },
+      leftAlone: withSharedNames(stepsLeftAlone(result.conflicts, sides, resolutions), sides),
       targetIr,
     };
   }
@@ -722,12 +722,20 @@ export class BranchService {
     }
 
     if (await this.historyContains(em, target.headVersionId, source.headVersionId)) {
-      return { success: true, heads, mergedVersionId: null, conflicts: [], reviews, warnings: [] };
+      return {
+        success: true,
+        heads,
+        mergedVersionId: null,
+        conflicts: [],
+        leftAlone: [],
+        reviews,
+        warnings: [],
+      };
     }
 
     const merge = await this.mergeHeads(em, source.headVersionId, target.headVersionId, resolutions);
     if (!merge) throw new DomainError('Could not load branch head versions');
-    const { result, targetIr } = merge;
+    const { result, leftAlone, targetIr } = merge;
     if (!result.success || !result.merged) {
       if (target.isProtected) throw protectedMergeConflicts(source, targetBranchName);
       return {
@@ -735,6 +743,7 @@ export class BranchService {
         heads,
         mergedVersionId: null,
         conflicts: result.conflicts,
+        leftAlone,
         reviews,
         warnings: [],
       };
@@ -793,7 +802,15 @@ export class BranchService {
       }),
     });
 
-    return { success: true, heads, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
+    return {
+      success: true,
+      heads,
+      mergedVersionId: mergeVersion.id,
+      conflicts: [],
+      leftAlone: [],
+      reviews,
+      warnings,
+    };
   }
 
   /**
