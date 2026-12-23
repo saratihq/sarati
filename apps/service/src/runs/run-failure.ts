@@ -1,3 +1,5 @@
+import { DomainError } from '../common/domain-error';
+
 /** The structured payload a failed run's error carries, so the failure is debuggable without a second lookup. */
 export interface RunFailureDetails {
   /** The run's handle — `GET /api/runs/:run_id` reads the same run with its step outputs. */
@@ -17,4 +19,14 @@ export function failedNodeIdOf(steps: ReadonlyArray<Record<string, unknown>>): s
     (s) => s.status === 'error' && s.continued !== true && s.error !== NOT_RESUMED_STEP_ERROR,
   );
   return typeof failed?.node_id === 'string' ? failed.node_id : null;
+}
+
+/** What a failed run's error may carry to a caller who may run a workflow but not read its runs. */
+const TOLD_WITHOUT_READING = ['run_id', 'code', 'limit', 'max', 'retry_after_s'];
+
+/** A failed run's error for that caller: the same message and status, without its steps. Any other error is as it was. */
+export function withoutStepLog(err: unknown): unknown {
+  if (!(err instanceof DomainError) || err.details?.run_id === undefined) return err;
+  const told = Object.entries(err.details).filter(([key]) => TOLD_WITHOUT_READING.includes(key));
+  return new DomainError(err.message, err.status, Object.fromEntries(told));
 }
