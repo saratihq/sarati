@@ -2431,6 +2431,59 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     expect(stripeEndpoints.has(hook)).toBe(false);
   });
 
+  it('a rename refused for a webhook whose account no longer works goes once another account is picked, which registers that webhook anew', async () => {
+    const { app: appSlug, name, nodeType, props } = TRIGGERS.webhook;
+    const { org, staging } = await workspace('rename replaced');
+    const lost = await fitting('webhook');
+    await db.query(`UPDATE connections SET display_name = 'Lost' WHERE id = $1`, [lost]);
+    await assignSlot(org, staging, appSlug, lost);
+    const { wf, v1 } = await deploy(org, { ...triggerDoc(nodeType, name, props), name: 'Orders' });
+    await asA(
+      http()
+        .post(`/api/workflows/${wf}/promote`)
+        .set('X-Org-Id', org)
+        .send({ environment: 'staging', version_id: v1 }),
+    ).expect(201);
+    await reconcile(wf);
+    const registered = async (): Promise<{
+      webhookUrl: string;
+      registration: { subscriptionId: string };
+    }> =>
+      (await storeOf((await activation(wf, staging)).id))['webhook.registration'] as {
+        webhookUrl: string;
+        registration: { subscriptionId: string };
+      };
+    const { subscriptionId: oldHook } = (await registered()).registration;
+    const rename = (): request.Test =>
+      asA(http().patch(`/api/environments/${staging}`).set('X-Org-Id', org).send({ name: 'qa' }));
+
+    await setStatus(lost, 'expired');
+    expect((await rename().expect(409)).body.detail).toBe(
+      `Renaming 'staging' would leave "${name}" in "Orders" registered at its old URL, which serves nothing, because the Stripe account it was registered with (Lost) no longer works. ${AGAIN('stripe')} Then it can be renamed.`,
+    );
+
+    const picked = await fitting('webhook');
+    await assignSlot(org, staging, appSlug, picked);
+    await reconcile(wf);
+    expect(await activation(wf, staging)).toMatchObject({
+      connection_id: picked,
+      held: false,
+      last_error: null,
+    });
+    await rename().expect(200);
+    await reconcile(wf);
+
+    const moved = await registered();
+    expect(moved.webhookUrl).toMatch(new RegExp(`/api/hooks/${wf}/qa$`));
+    expect(moved.registration.subscriptionId).not.toBe(oldHook);
+    expect(await pendingDeletes(wf)).toEqual([
+      { hook: oldHook, last_error: "the account it was registered with isn't active" },
+    ]);
+    expect(
+      await deliver('webhook', wf, await activation(wf, staging), 'D_REPLACED', 'customer.created', 'qa'),
+    ).toMatchObject({ fired: 1 });
+  });
+
   const POLLED = [
     { nodeType: 'slack.new_channel', app: 'slack', name: 'When a channel is created', other: 'github' },
     {
