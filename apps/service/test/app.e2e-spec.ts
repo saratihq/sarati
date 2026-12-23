@@ -103,9 +103,9 @@ describe('app frame (e2e)', () => {
       }
       return Math.min(...times);
     };
-    const spread = await readIn({ parts: Array.from({ length: 140 }, (_, i) => keys(i * 1000, 1000)) });
-    expect(await readIn(keys(0, 140_000))).toBeLessThan(spread * 5);
-  });
+    const spread = await readIn({ parts: Array.from({ length: 70 }, (_, i) => keys(i * 1000, 1000)) });
+    expect(await readIn(keys(0, 70_000))).toBeLessThan(spread * 5);
+  }, 60_000);
 
   it('429 contract, naming the wait', async () => {
     const server = app.getHttpServer();

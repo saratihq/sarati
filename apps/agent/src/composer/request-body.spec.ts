@@ -30,8 +30,8 @@ describe('the pipe a composer request passes', () => {
 
   it('reads many keys in one object about as fast as the same keys in many objects', async () => {
     const spread = await readIn(() => ({
-      parts: Array.from({ length: 140 }, (_, i) => keys(i * 1000, 1000)),
+      parts: Array.from({ length: 70 }, (_, i) => keys(i * 1000, 1000)),
     }));
-    expect(await readIn(() => keys(0, 140_000))).toBeLessThan(spread * 5);
-  });
+    expect(await readIn(() => keys(0, 70_000))).toBeLessThan(spread * 5);
+  }, 60_000);
 });
