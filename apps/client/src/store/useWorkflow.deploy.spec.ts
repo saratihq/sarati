@@ -7,10 +7,13 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   deployWorkflow: vi.fn(),
   commitVersion: vi.fn(),
+  listVersions: vi.fn(),
+  composeMerge: vi.fn(),
 }));
 
 const deployWorkflow = vi.mocked(api.deployWorkflow);
 const commitVersion = vi.mocked(api.commitVersion);
+const listVersions = vi.mocked(api.listVersions);
 
 const result = (over: Partial<api.DeployResult> = {}): api.DeployResult => ({
   workflow_id: "wf-1",
@@ -103,6 +106,61 @@ describe("deploy: what the service flagged about the document it saved", () => {
 
     expect(await useWorkflow.getState().saveDeployedEdits()).toMatchObject({ kind: "committed" });
     expect(warnings()).toMatchObject([{ title: "Saved, with a warning", description: unchecked.message }]);
+  });
+});
+
+describe("what a save said that lasts until it is closed", () => {
+  const flagged = (message: string): api.SaveWarning => ({ code: "x", message });
+  const lasting = () => useToasts.getState().toasts.filter((t) => t.kind !== "success").map((t) => t.description);
+  const save = (over: Partial<api.WorkflowVersionSummary> | Error, branch = "main", workflowId = "wf-1") => {
+    useWorkflow.setState({ workflowId, workflowJson: { nodes: [{ id: "start" }], edges: [] }, lastGeneratedJson: { nodes: [], edges: [] }, editBranch: branch, baseVersionId: "v1" });
+    if (over instanceof Error) commitVersion.mockRejectedValue(over);
+    else commitVersion.mockResolvedValue({ id: "v2", version_number: 2, ...over } as api.WorkflowVersionSummary);
+    return useWorkflow.getState().saveDeployedEdits();
+  };
+
+  it("goes once a later save of the same branch goes through", async () => {
+    deployWorkflow.mockResolvedValue(result({ warnings: [flagged("from creating it")] }));
+    await useWorkflow.getState().deploy();
+    expect(lasting()).toEqual(["from creating it"]);
+    await save({ warnings: [flagged("two last steps")], ref_warnings: ["{{gone.x}}"] });
+    expect(lasting()).toEqual(["{{gone.x}}", "two last steps"]);
+    await save(new Error("no connection"));
+    expect(lasting()).toEqual(["{{gone.x}}", "two last steps", "no connection"]);
+    await save({});
+    expect(lasting()).toEqual([]);
+  });
+
+  it("goes for a save that failed after the editor was left, too", async () => {
+    const failed = save(new Error("no connection"));
+    useWorkflow.getState().reset();
+    expect(await failed).toEqual({ kind: "left" });
+    expect(lasting()).toEqual([expect.stringMatching(/^no connection\./)]);
+    await save({});
+    expect(lasting()).toEqual([]);
+  });
+
+  it("goes once the edits are on top of the latest version", async () => {
+    const newest = { id: "v5", version_number: 5, workflow_json: { nodes: [], edges: [] } } as unknown as api.WorkflowVersionSummary;
+    listVersions.mockRejectedValueOnce(new Error("no connection")).mockResolvedValue({ workflow_id: "wf-1", versions: [newest] });
+    vi.mocked(api.composeMerge).mockResolvedValue({ merged: { nodes: [], edges: [] }, conflicts: [] } as unknown as Awaited<ReturnType<typeof api.composeMerge>>);
+    useWorkflow.setState({
+      workflowId: "wf-1", editBranch: "main", workflowJson: { nodes: [], edges: [] }, lastGeneratedJson: { nodes: [], edges: [] },
+      branchMoved: { currentHeadVersionId: "v5", currentHeadVersionNumber: 5, baseVersionId: "v1" },
+    });
+    await useWorkflow.getState().rebaseOntoHead();
+    expect(lasting()).toEqual(["no connection"]);
+    await useWorkflow.getState().rebaseOntoHead();
+    expect(listVersions).toHaveBeenCalledTimes(2);
+    expect(lasting()).toEqual([]);
+  });
+
+  it("stays when the save was of another branch or workflow, or found nothing new", async () => {
+    await save({ warnings: [flagged("still true")] });
+    await save({}, "lane");
+    await save({}, "main", "wf-2");
+    await save({ no_changes: true, workflow_json: { nodes: [], edges: [] } });
+    expect(lasting()).toEqual(["still true"]);
   });
 });
 
