@@ -397,11 +397,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     output: unknown,
     error: string | null,
   ): Promise<void> {
+    // A replay finishes each step again: its first end stays.
     const finished = await this.write<
       [Array<{ kind: string; waiting_topic: string | null; claimed: boolean }>, number]
     >('stepFinished', scopedRunId, [
       `UPDATE runtime_run_steps
-          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = now()
+          SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now())
         WHERE run_id = $1 AND step_key = $2
         RETURNING kind, waiting_topic, claimed_at IS NOT NULL AS claimed`,
       [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), error],
