@@ -25,14 +25,35 @@ Each entry is badged:
 | AI Agent | A durable tool-calling agent. |
 | Call workflow | Calls another workflow, and can be bound as an agent's tool. That workflow can't have a **Wait for event** step. |
 
-A **Code** step reads an earlier step as `steps.fetch_rows` and the trigger as `trigger`. Click a name under
-**Data in scope** to copy it as it has to be written, such as `steps.fetch_rows["first name"]`.
-
 Each step may return at most 4 MB of data, and a Code step at most 1 MB. Files a step makes are
 stored separately, up to 25 MB each, and do not count; they are deleted with their run, see
 [How long runs are kept](/run/runs/#how-long-runs-are-kept). A step returning more fails, and an
 error output or *Continue* catches it like any other failure. Return less by selecting the fields you
 need, filtering, or fetching a page at a time — see [Limits](/run/runs/#limits).
+
+## Writing code
+
+A **Code** step runs JavaScript, or TypeScript whose types are removed without being checked. You write
+the inside of a function:
+
+```js
+const { amount, currency } = steps.invoice;
+if (!currency) throw new Error("The invoice names no currency");
+return { label: `${amount} ${currency}` };
+```
+
+- **What it reads.** `steps.invoice` is what the step with the id `invoice` returned, and `trigger` is
+  what started the run. Inside a loop over a list, `steps.item` is the round's element. Above the code,
+  **What your code can read** lists the steps before it; click one to copy it as it has to be written,
+  such as `steps.fetch_rows["first name"]`. All of it is a copy: changing it changes nothing outside the
+  step.
+- **What it hands on.** Later steps read what you `return`, here as `{{convert.label}}` when the step's id
+  is `convert`. It travels as JSON, so a date arrives as text. Code that returns nothing hands on `null`.
+- **What it can't do.** There is no network, no files and no packages: `fetch`, `require` and `import`
+  don't work, and neither do `setTimeout` and `console`. Fetch data in a step before it, and press **Test
+  this step** to see what your code returns. `await` works.
+- **When it fails.** An error you throw fails the step with its message. So does running longer than
+  5 seconds, needing more than 128 MB, the data it reads included, or returning more than 1 MB.
 
 ## A loop's list
 

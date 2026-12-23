@@ -29,6 +29,7 @@ import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
+import { DOCS_URL } from "./HeaderLinks";
 import { Button } from "./ui/button";
 import { useTypeahead } from "./ui/menu";
 import { SaratiLoader } from "./SaratiLogo";
@@ -3408,7 +3409,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   return (
     <div data-testid="code-upstream-refs">
       <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
-        Data in scope
+        What your code can read
       </label>
       <div
         className="rounded-lg px-2 py-1.5 space-y-1"
@@ -3458,11 +3459,15 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
         })}
       </div>
       <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-        Click to copy a reference, then paste it into the snippet.
+        Click one to copy it.
       </p>
     </div>
   );
 }
+
+/** What a Code step does, for people; the catalog's own description is written for agents. */
+const CODE_SUMMARY = "Runs your code on what the steps before it gave, and hands on what you return.";
+const DOCS_CODE = `${DOCS_URL}/build/steps/#writing-code`;
 
 function CodeNodeEditor({
   nodeId,
@@ -3561,11 +3566,12 @@ function CodeNodeEditor({
         className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
         style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
       >
-        Write an (async) function body. Read an earlier step as{" "}
-        <span className="font-mono">steps.&lt;stepId&gt;.body.&lt;field&gt;</span>{" "}and the firing event as{" "}
-        <span className="font-mono">trigger</span>; <span className="font-mono">await</span> is allowed.{" "}
-        <span className="font-mono">return</span>{" "}a value — it becomes this step&apos;s output, read
-        downstream as <span className="font-mono">{`{{${nodeId}.path}}`}</span>.
+        Later steps read what you <span className="font-mono">return</span> as{" "}
+        <span className="font-mono">{`{{${nodeId}.…}}`}</span>. <span className="font-mono">await</span> works. No network, no
+        files, 5 seconds at most.{" "}
+        <a href={DOCS_CODE} target="_blank" rel="noreferrer noopener" className="underline" style={{ color: "var(--orchestr-ink)" }}>
+          More about code
+        </a>
       </p>
     </div>
   );
@@ -5155,7 +5161,7 @@ export default function IrNodeInspector({
             className="text-[11px] m-0 p-2 rounded-lg leading-relaxed"
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
           >
-            {schema.description}
+            {isCode ? CODE_SUMMARY : schema.description}
           </p>
         )}
         {nodeIsTrigger(node) && (
@@ -5374,7 +5380,7 @@ export default function IrNodeInspector({
           </p>
         )}
         {/* Only explained when the {} button is actually on screen, i.e. when earlier steps exist. */}
-        {!isBroken && upstream.length > 0 && (
+        {!isBroken && !isCode && upstream.length > 0 && (
           <p className="text-[10px] mt-2 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
             {/* Explicit {" "} required: SWC drops the boundary space in a multi-line JSX run
                 containing an HTML entity (swc #11568). */}

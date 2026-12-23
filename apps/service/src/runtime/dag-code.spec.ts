@@ -1,4 +1,5 @@
 import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import type { ManagedIntegrationProvider } from '../providers/managed-integration-provider';
 import type { RunOptions } from './base-plan-interpreter';
@@ -67,6 +68,15 @@ describe('code node execution (live sandbox)', () => {
     );
     expect(outputs.shape).toEqual({ label: 'test.fetch', doubled: 42 });
     expect(outputs.use).toEqual({ ran: 'test.use', props: { note: 'test.fetch-42' } });
+  });
+
+  it('runs the snippet the catalog gives as its example, on the output of the step it names', async () => {
+    const catalog = CONTROL_NODE_SCHEMAS.find(({ type }) => type === 'orchestr:code');
+    const example = /`(return [^`]+;)`/.exec(catalog?.parameters.code?.description ?? '')?.[1];
+    const { outputs } = await run(
+      ir([code('calc', 'return { a: 2, b: 3 };'), code('sum', example ?? '')], [edge('calc', 'sum')]),
+    );
+    expect(outputs.sum).toEqual({ total: 5 });
   });
 
   it('reads the trigger payload and awaits an async snippet', async () => {
