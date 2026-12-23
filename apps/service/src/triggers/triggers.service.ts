@@ -280,6 +280,7 @@ export class TriggersService implements OnModuleInit {
           workflowId: wf.id,
           workflowVersionId: resolved.versionId,
           source: 'trigger',
+          startedBy: null,
           chatChannelKey,
           activeOrgId: wf.orgId,
           ...(resolved.environmentId
@@ -813,6 +814,7 @@ export class TriggersService implements OnModuleInit {
         workflowId: wf.id,
         workflowVersionId: versionId,
         source: 'trigger',
+        startedBy: null,
         environment: env.name,
         environmentId: env.id,
         orgId: wf.orgId,
@@ -1051,6 +1053,7 @@ export class TriggersService implements OnModuleInit {
       workflowId: wf.id,
       workflowVersionId: resolved.versionId,
       source: 'webhook',
+      startedBy: null,
       ...(resolved.environmentId
         ? { environment: resolved.environment, environmentId: resolved.environmentId, orgId: wf.orgId }
         : {}),

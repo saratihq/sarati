@@ -5,6 +5,7 @@ import { principalScopes } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
 import { scopeSatisfied } from '../../auth/scopes';
 import { DomainError } from '../../common/domain-error';
+import { starterOf } from '../../runs/run-access';
 import { CANNOT_POLL_NOTE, mayReadRuns } from '../../runs/run-read-access';
 import { RunsService } from '../../runs/runs.service';
 import type { RunHandle, RunOutcome, RunResult } from '../../runtime/run-plan';
@@ -132,6 +133,7 @@ export class TestWorkflowTool implements McpTool {
         dryRun,
         awaitMs: args.await_ms ?? DEFAULT_AWAIT_MS,
         authored: args.workflow_ir !== undefined,
+        startedBy: starterOf(ctx.principal),
       }),
     );
 

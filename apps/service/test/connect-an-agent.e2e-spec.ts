@@ -289,7 +289,7 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
       const under = { orgId: eve.personalOrg, environment, environmentId };
       return app
         .get(RunsService)
-        .runFromIr(caller, { externalUserId: eve.id, ...under })
+        .runFromIr(caller, { externalUserId: eve.id, startedBy: null, ...under })
         .then(
           () => null,
           (err: Error) => err.message,

@@ -364,6 +364,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
     try {
       await app.get(RunsService).runFromIr(document, {
         externalUserId: me,
+        startedBy: null,
         activeOrgId: org,
         orgId: org,
         runId: randomUUID(),

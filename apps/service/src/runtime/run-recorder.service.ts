@@ -23,7 +23,12 @@ import { jsonBytesExceed } from './stored-data';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
-import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
+import type {
+  RunSource,
+  RunStarterKind,
+  RuntimeRunStatus,
+  RuntimeStepKind,
+} from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
 const MAX_STORED_JSON_CHARS = 16_000;
@@ -92,6 +97,12 @@ function workspaceSql(workflowParam: string, orgParam: string): string {
   return `COALESCE((SELECT org_id FROM workflows WHERE id = ${workflowParam}), ${orgParam})`;
 }
 
+// SQL for who started a run: a called run's caller's, read in the insert, so a call made again after a crash records the same.
+function starterSql(column: 'started_by_kind' | 'started_by_id', param: string): string {
+  return `CASE WHEN $13::varchar IS NULL THEN ${param}
+                    ELSE (SELECT caller.${column} FROM runtime_runs caller WHERE caller.id = $13) END`;
+}
+
 /** SQL test that `alias` (a runtime_run_steps row) holds an open wait — parked, and the step not finished. */
 export function parkedStep(alias: string): string {
   return `${alias}.waiting_topic IS NOT NULL AND ${alias}.finished_at IS NULL`;
@@ -135,6 +146,12 @@ export function truncatedValueOf(stored: unknown): TruncatedValue | null {
   return shaped ? (marker as TruncatedValue) : null;
 }
 
+/** Who or what started a run: a person signed in, or the key or agent's connection that acted for them. */
+export interface RunStarter {
+  kind: RunStarterKind;
+  id: string;
+}
+
 /** Provenance a run record carries beyond the plan itself. */
 export interface RunStartMeta {
   /** The workflow this run executes (manual from-ir / workflow-bound trigger fires). */
@@ -159,6 +176,8 @@ export interface RunStartMeta {
   orgId?: string | null;
   /** The variables the run was given, by name; none for one that uses none. */
   vars?: Record<string, VariableValue> | null;
+  /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
+  startedBy?: RunStarter | null;
 }
 
 /** What follows a failed try of a step. */
@@ -398,12 +417,13 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb))
+               ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
+               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')})
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -413,7 +433,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               review_id = EXCLUDED.review_id, dry_run = EXCLUDED.dry_run,
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
               org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL,
-              vars = EXCLUDED.vars
+              vars = EXCLUDED.vars,
+              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -438,6 +459,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           REFUSED_RUN_ERROR_PREFIX,
           limits ? JSON.stringify(limits) : null,
           meta?.vars ? JSON.stringify(meta.vars) : null,
+          meta?.startedBy?.kind ?? null,
+          meta?.startedBy?.id ?? null,
         ],
       ],
       failOpen,

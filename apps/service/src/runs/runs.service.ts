@@ -72,6 +72,7 @@ import {
   RunRecorderService,
   stepNameIn,
   type RunAdmission,
+  type RunStarter,
   type RunStartMeta,
   truncatedValueOf,
   withRunLock,
@@ -156,6 +157,8 @@ export interface RunDispatchOptions {
   chatChannelKey?: string | null;
   /** A document the caller wrote, which faces the author-time gate a commit does before it compiles. */
   authored?: boolean;
+  /** Who or what started it, null for a trigger's; every way in has to say. */
+  startedBy: RunStarter | null;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -594,6 +597,7 @@ export class RunsService implements OnApplicationShutdown {
         reviewId: opts.reviewId ?? null,
         dryRun: opts.dryRun ?? false,
         orgId: workspaces[i] ?? null,
+        startedBy: opts.startedBy,
       };
       const scopedRunId = this.scopedRunId(opts.externalUserId, runId);
       return { opts, admission: { scopedRunId, runId, userId: opts.externalUserId, plan, meta, limits } };
@@ -1207,6 +1211,7 @@ export class RunsService implements OnApplicationShutdown {
           reviewId: opts.reviewId ?? null,
           dryRun: opts.dryRun ?? false,
           orgId: opts.orgId ?? opts.activeOrgId ?? null,
+          startedBy: opts.startedBy,
         },
       );
       throw new DomainError(message, 400, {

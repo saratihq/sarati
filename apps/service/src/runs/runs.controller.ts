@@ -21,7 +21,7 @@ import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { WorkflowIR } from '../ir/models';
 import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
-import { runAccessOf, type RunAccess } from './run-access';
+import { runAccessOf, starterOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
 import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
@@ -227,6 +227,7 @@ export class RunsController {
       source,
       initialScope: body.trigger_payload ? { trigger: body.trigger_payload } : undefined,
       authored: true,
+      startedBy: starterOf(principal),
     };
   }
 
@@ -243,6 +244,7 @@ export class RunsController {
       source: 'api',
       dryRun: body.dry_run,
       authored: true,
+      startedBy: starterOf(principal),
     });
   }
 

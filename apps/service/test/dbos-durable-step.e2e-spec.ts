@@ -174,7 +174,7 @@ describe('DBOS durable execution (Phase 1b)', () => {
     const runId = `scoped-${randomBytes(4).toString('hex')}`;
 
     const before = requestCount;
-    await runs.run(plan(), { externalUserId: 'alice', runId });
+    await runs.run(plan(), { externalUserId: 'alice', runId, startedBy: null });
     expect(requestCount).toBe(before + 1);
 
     // Alice can poll her run; the same id under Bob resolves NOTHING (no IDOR).
@@ -189,7 +189,7 @@ describe('DBOS durable execution (Phase 1b)', () => {
     expect((await runs.getRun(runId, access('bob'))).status).toBe('not_found');
 
     // Bob reusing Alice's run_id executes FRESH — no cross-user idempotency collision.
-    await runs.run(plan(), { externalUserId: 'bob', runId });
+    await runs.run(plan(), { externalUserId: 'bob', runId, startedBy: null });
     expect(requestCount).toBe(before + 2);
   }, 30_000);
 

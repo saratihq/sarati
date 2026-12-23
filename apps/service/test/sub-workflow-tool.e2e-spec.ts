@@ -667,6 +667,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
         environmentId: prodEnvId,
         orgId,
         source: 'manual',
+        startedBy: null,
         initialScope: { trigger: {} },
       });
 

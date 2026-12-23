@@ -1,6 +1,14 @@
 import { isOrgPinned, type Principal } from '../auth/principal';
 import type { RunSource } from '../database/entities/runtime-run.entity';
+import type { RunStarter } from '../runtime/run-recorder.service';
 import type { PolicyService } from '../policy/policy.service';
+
+/** What a run this caller starts is recorded as started by. */
+export function starterOf(principal: Principal): RunStarter {
+  return principal.kind === 'user'
+    ? { kind: 'person', id: principal.user.id }
+    : { kind: principal.holder === 'agent' ? 'agent' : 'api_key', id: principal.id };
+}
 
 /** How far a caller may reach into run history: always their own runs, org-wide only for an interactive session. */
 export interface RunAccess {

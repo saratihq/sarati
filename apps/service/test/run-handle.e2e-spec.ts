@@ -285,7 +285,7 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
 
     const { runId } = await runs.startRun(
       { ir: slowIr() as unknown as WorkflowIR },
-      { externalUserId: 'u', initialScope: { trigger: { who: 'ada' } } },
+      { externalUserId: 'u', startedBy: null, initialScope: { trigger: { who: 'ada' } } },
     );
 
     expect(started).toHaveLength(1);
@@ -297,9 +297,7 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
     await expect(
       runs.startRun(
         { ir: ir('uncompilable', [node('mystery', 'mystery', {})]) as unknown as WorkflowIR },
-        {
-          externalUserId: 'u',
-        },
+        { externalUserId: 'u', startedBy: null },
       ),
     ).rejects.toMatchObject({ status: 400, details: { code: 'compile_failed' } });
   });

@@ -19,6 +19,7 @@ import { now } from '../database/ids';
 import { type NamedEnvironment, slotRefusalError, stepsRefusedIn } from '../environments/env-slot-preflight';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
+import { starterOf } from '../runs/run-access';
 import { isRunCancelled, RunsService } from '../runs/runs.service';
 import { assertHeadShown, isDecisiveTest, isNewerTest, type ShownHeads } from '../workflows/branch.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
@@ -270,6 +271,7 @@ export class ReviewTestService {
           environmentId: environment?.id ?? null,
           orgId: wf.orgId,
           initialScope: payload !== undefined ? { trigger: payload } : undefined,
+          startedBy: starterOf(opts.principal),
         },
       })),
     );

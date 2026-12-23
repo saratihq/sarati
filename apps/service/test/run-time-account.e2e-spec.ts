@@ -595,7 +595,9 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
       ],
     });
     const dispatch = (plan: DagPlan) =>
-      app.get(RunsService).runExecutable(plan, { externalUserId: me, initialScope: { trigger: {} } });
+      app
+        .get(RunsService)
+        .runExecutable(plan, { externalUserId: me, startedBy: null, initialScope: { trigger: {} } });
 
     modelKeys.length = 0;
     await dispatch(think());
@@ -625,6 +627,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     const dispatch = (plan: DagPlan) =>
       app.get(RunsService).runExecutable(plan, {
         externalUserId: me,
+        startedBy: null,
         environment: 'production',
         environmentId: production,
         initialScope: { trigger: {} },

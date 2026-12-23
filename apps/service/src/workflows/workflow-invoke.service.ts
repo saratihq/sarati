@@ -8,6 +8,7 @@ import type { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
+import { starterOf } from '../runs/run-access';
 import { withoutStepLog } from '../runs/run-failure';
 import { CANNOT_POLL_NOTE, mayReadRuns } from '../runs/run-read-access';
 import { RunsService } from '../runs/runs.service';
@@ -90,6 +91,7 @@ export class WorkflowInvokeService {
       workflowVersionId: target.versionId,
       source: 'mcp',
       initialScope: { trigger: args },
+      startedBy: starterOf(principal),
       ...(target.environmentId
         ? { environment: target.environment, environmentId: target.environmentId, orgId: wf.orgId }
         : {}),

@@ -838,7 +838,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       { node_type: 'orchestr:trigger' },
       `${base}/ok`,
     ) as unknown as WorkflowIR;
-    const starting = runs.startRun({ ir }, { externalUserId: MOCK_USER_ID, runId });
+    const starting = runs.startRun({ ir }, { externalUserId: MOCK_USER_ID, runId, startedBy: null });
     await inserts.waiting();
     let admittedAtDbosStop: boolean | undefined;
     whenDbosStops(() => {
@@ -875,7 +875,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     jest.spyOn(runs, 'onApplicationShutdown').mockImplementation(async () => {
       const stopping = stop();
       refused = await runs
-        .startRun({ ir }, { externalUserId: MOCK_USER_ID, runId })
+        .startRun({ ir }, { externalUserId: MOCK_USER_ID, runId, startedBy: null })
         .catch((err: unknown) => err);
       return stopping;
     });
@@ -1073,7 +1073,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       `${base}/ok`,
     ) as unknown as WorkflowIR;
     const starting = runs
-      .startRun({ ir }, { externalUserId: MOCK_USER_ID, runId })
+      .startRun({ ir }, { externalUserId: MOCK_USER_ID, runId, startedBy: null })
       .catch((err: unknown) => err);
     const scoped = `${MOCK_USER_ID}:${runId}`;
     await eventually(

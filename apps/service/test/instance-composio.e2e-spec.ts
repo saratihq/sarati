@@ -671,6 +671,7 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
 
     const run = await app.get(RunsService).run(plan('trello.add_boards', { name: 'Ops board' }), {
       externalUserId: b.id,
+      startedBy: null,
       environment: 'production',
       environmentId: production,
       orgId: shared.id,
