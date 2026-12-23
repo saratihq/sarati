@@ -1,8 +1,10 @@
 "use client";
 
-import { BookOpen, Bug, CircleHelp } from "lucide-react";
+import { BookOpen, Bug, CircleHelp, Play } from "lucide-react";
 import { GithubMark } from "@/components/ProviderMarks";
-import { Menu, MenuLink } from "@/components/ui/menu";
+import { SaratiLoader } from "@/components/SaratiLogo";
+import { Menu, MenuItem, MenuLink } from "@/components/ui/menu";
+import { useOpenExample } from "@/lib/useOpenExample";
 
 /** THE quiet outline pill of the header: as tall as its icon buttons, never the page's primary. */
 export const HEADER_PILL =
@@ -34,20 +36,26 @@ export function GitHubStarLink() {
   );
 }
 
-/** The header's Help: the documentation, and where to report a problem. */
+/** The header's Help: the example, the documentation, and where to report a problem. */
 export function HelpMenu() {
+  const example = useOpenExample();
   return (
     <Menu
       trigger={
         <button
           type="button"
           aria-label="Help"
+          aria-busy={example.opening}
           className="flex items-center justify-center w-7 h-7 rounded-md p-0 border-none bg-transparent cursor-pointer transition-colors text-[var(--orchestr-ink-muted)] hover:bg-[var(--orchestr-accent-tint)] data-[state=open]:bg-[var(--orchestr-accent-tint)] data-[state=open]:text-[var(--orchestr-ink)]"
         >
-          <CircleHelp size={15} aria-hidden />
+          {example.opening ? <SaratiLoader size={15} ariaLabel="Opening the example" /> : <CircleHelp size={15} aria-hidden />}
         </button>
       }
     >
+      <MenuItem onSelect={example.open}>
+        <Play size={13} aria-hidden />
+        Open the example
+      </MenuItem>
       <MenuLink href={DOCS_URL} label="Documentation" icon={<BookOpen size={13} />} />
       <MenuLink href={REPORT_PROBLEM_URL} label="Report a problem" icon={<Bug size={13} />} />
     </Menu>

@@ -202,6 +202,8 @@ interface WorkflowState {
   editFromVersion: number | null;
   /** The version production runs for the workflow open in the editor; null until it is published. */
   editLiveVersion: number | null;
+  /** The workflow being edited is the example, not a copy of it. */
+  editIsExample: boolean;
   /** Optimistic-concurrency base: the head version this doc was last synced from. */
   baseVersionId: string | null;
   /** Set on a 409 `branch_moved`; drives BranchMovedDialog — we never silently retry or overwrite. */
@@ -621,6 +623,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
   editBranchProtected: false,
   editFromVersion: null,
   editLiveVersion: null,
+  editIsExample: false,
   baseVersionId: null,
   branchMoved: null,
   dirty: false,
@@ -725,6 +728,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       editBranch: "main",
       editBranchProtected: false,
       editLiveVersion: null,
+      editIsExample: false,
       baseVersionId: null,
       branchMoved: null,
       dirty: false,
@@ -1339,6 +1343,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         editBranch: branch,
         editFromVersion: fromVersion ?? null,
         editLiveVersion: detail.live_version ?? null,
+        editIsExample: detail.source === "example",
         // Always the branch head, even on continue-from-vN: the head is what a commit races against.
         baseVersionId: newest?.id ?? null,
         branchMoved: null,

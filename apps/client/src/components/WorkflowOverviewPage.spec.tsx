@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -13,7 +13,14 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/components/WorkflowDetail", () => ({
   useWorkflowContext: () => ({ workflowId: "wf-1", workflowName: "Digest", setWorkflowName: vi.fn() }),
 }));
-vi.mock("@/components/ActivityFeed", () => ({ default: () => <p>Activity</p> }));
+vi.mock("@/components/ActivityFeed", () => ({
+  default: ({ onMerged }: { onMerged: (target: string) => void }) => (
+    <>
+      <p>Activity</p>
+      <button onClick={() => onMerged("main")}>Merge it</button>
+    </>
+  ),
+}));
 vi.mock("@/components/BranchSelector", () => ({ default: () => null }));
 vi.mock("@/components/ConnectionHealthBanner", () => ({ default: () => null }));
 vi.mock("@/components/EnvironmentsRail", () => ({ default: () => null }));
@@ -25,11 +32,13 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getWorkflow: vi.fn(),
   listBranches: vi.fn(),
   listTriggerActivations: vi.fn(),
+  listReviews: vi.fn(),
   publishWorkflow: vi.fn(),
 }));
 
-const workflow = (live: number | null) =>
+const workflow = (live: number | null, source = "composer") =>
   ({
+    source,
     id: "wf-1",
     name: "Digest",
     live_version: live,
@@ -68,5 +77,34 @@ describe("WorkflowOverviewPage: publishing by keyboard", () => {
     expect(screen.queryByRole("button", { name: "Publish v2" })).not.toBeInTheDocument();
     expect(document.body).not.toHaveFocus();
     expect(screen.getByText("Activity").closest("[tabindex]")).toHaveFocus();
+  });
+});
+
+describe("WorkflowOverviewPage on the example", () => {
+  const strip = () => screen.queryByRole("region", { name: "Example" });
+  const reviewIs = (status: string) =>
+    vi.mocked(api.listReviews).mockResolvedValue({
+      reviews: [{ id: "r1", status }],
+    } as Awaited<ReturnType<typeof api.listReviews>>);
+
+  it("says how to finish the review, and once it is merged what Production still runs", async () => {
+    vi.mocked(api.getWorkflow).mockResolvedValue(workflow(1, "example"));
+    reviewIs("open");
+    render(<WorkflowOverviewPage />);
+    await waitFor(() => expect(strip()).toHaveTextContent("Check the change, approve it, then merge."));
+    expect(strip()!.parentElement).toHaveClass("sticky", "top-0", "empty:hidden");
+
+    reviewIs("merged");
+    await userEvent.click(screen.getByRole("button", { name: "Merge it" }));
+    await waitFor(() => expect(strip()).toHaveTextContent("Merged. Production still runs version 1 until you publish."));
+  });
+
+  it("says nothing on any other workflow, a copy of the example included", async () => {
+    reviewIs("open");
+    render(<WorkflowOverviewPage />);
+    await screen.findByRole("button", { name: "Publish v2" });
+
+    expect(api.listReviews).not.toHaveBeenCalled();
+    expect(strip()).toBeNull();
   });
 });

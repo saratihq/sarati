@@ -396,7 +396,7 @@ function ReviewFeedCard({
   };
 
   return (
-    <div id={`feed-review-${review.id}`} className="rounded-xl p-4" style={CARD_STYLE}>
+    <div id={`feed-review-${review.id}`} className="rounded-xl p-4 scroll-mt-16" style={CARD_STYLE}>
       <div className="flex items-baseline gap-2">
         <span
           className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase shrink-0"
@@ -794,7 +794,10 @@ export default function ActivityFeed({
           ? `feed-version-${initialVersion}`
           : null;
     if (!targetId) return;
-    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const card = document.getElementById(targetId);
+    // Centred, a tall card would open with its title out of sight.
+    const block = card && card.offsetHeight > window.innerHeight / 2 ? "start" : "center";
+    card?.scrollIntoView({ behavior: "smooth", block });
   }, [loading, initialReviewId, initialVersion]);
 
   // One confirm dialog for merges, closing a review and removing an environment's pointer.

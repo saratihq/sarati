@@ -1309,6 +1309,8 @@ export interface WorkflowDetailResponse {
   name: string;
   /** The workspace the workflow belongs to, which need not be the active one; null for one made before workspaces. */
   org_id?: string | null;
+  /** How it came to be; `example` for the one "Open the example" makes. */
+  source?: string;
   active: boolean;
   nodes: Record<string, unknown>[];
   edges: Record<string, unknown>[];

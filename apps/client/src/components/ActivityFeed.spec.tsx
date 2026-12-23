@@ -98,6 +98,18 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("by Ada").parentElement).toHaveClass("flex-wrap", "wrap-anywhere");
   });
 
+  it.each([
+    ["a short card in the middle", 100, "center"],
+    ["a tall card at its title", 700, "start"],
+  ])("opens a linked review with %s", async (_, height, block) => {
+    const measured = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(height);
+    vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+
+    await vi.waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ behavior: "smooth", block }));
+    measured.mockRestore();
+  });
+
   it("reads whether a review is still open from the same answer as its merge gate", async () => {
     // The list still says open; the detail — the gate's own answer — says it was closed since.
     vi.mocked(api.getReview).mockResolvedValue({

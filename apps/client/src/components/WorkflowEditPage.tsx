@@ -24,6 +24,7 @@ import ComposerPanelHeader from "./ComposerPanelHeader";
 import ComposerOpener, { BESIDE_OPENER } from "./ComposerOpener";
 import MissingFields from "./MissingFields";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
+import ExampleStrip from "@/components/ExampleStrip";
 import SetupChecklist from "./SetupChecklist";
 
 /** Standalone editor for a live workflow — loads a branch head, saves a new version, autosaves to a per-user draft. */
@@ -70,6 +71,7 @@ export default function WorkflowEditPage() {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const workflowName = useWorkflow((s) => s.workflowName);
   const liveVersion = useWorkflow((s) => s.editLiveVersion);
+  const isExample = useWorkflow((s) => s.editIsExample);
   const dirty = useWorkflow((s) => s.dirty);
   const isLoading = useWorkflow((s) => s.isLoading);
   // Namespace drafts per user; the profile store isn't loaded on this route, so
@@ -132,8 +134,7 @@ export default function WorkflowEditPage() {
     };
   }, [id, branch, opened, loadForEdit, reset]);
 
-  const backToOverview = () =>
-    router.push(`/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`);
+  const overview = `/workflows/${id}/overview${onMain ? "" : `?branch=${encodeURIComponent(branch)}`}`;
 
   // A stored draft is never written over before the person answers "Resume your draft?".
   const keepsDraft = dirty && state === "ready" && resumeDraft === null;
@@ -221,11 +222,11 @@ export default function WorkflowEditPage() {
     setResumeDraft(null);
   };
 
-  // Back never asks: flush the draft synchronously (the debounce may not have
+  // Leaving never asks: flush the draft synchronously (the debounce may not have
   // fired) and confirm with a toast.
-  const handleBack = () => {
+  const leaveFor = (href: string) => {
     if (keepsDraft && draft.flush()) toast.success("Draft saved");
-    backToOverview();
+    router.push(href);
   };
 
   return (
@@ -242,7 +243,7 @@ export default function WorkflowEditPage() {
           size="icon-sm"
           aria-label="Back to workflow"
           title="Back to workflow"
-          onClick={handleBack}
+          onClick={() => leaveFor(overview)}
         >
           <ArrowLeft size={15} />
         </Button>
@@ -347,6 +348,14 @@ export default function WorkflowEditPage() {
         />
       )}
 
+      {state === "ready" && isExample && onMain && !effectiveFromVersion && id && (
+        <ExampleStrip
+          workflowId={id}
+          className="px-6 border-b"
+          onReview={(reviewId) => leaveFor(`/workflows/${id}/overview?review=${reviewId}`)}
+        />
+      )}
+
       {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
       {composerHere && workflowJson ? (
         <div className="relative flex-1 min-h-0 flex">
@@ -392,7 +401,7 @@ export default function WorkflowEditPage() {
               <p className="text-[13px] m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
                 Couldn't open this workflow for editing.
               </p>
-              <Button variant="secondary" size="sm" onClick={backToOverview}>
+              <Button variant="secondary" size="sm" onClick={() => router.push(overview)}>
                 Back to overview
               </Button>
             </div>

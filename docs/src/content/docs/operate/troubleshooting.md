@@ -479,7 +479,8 @@ log: free some space first.
 ## The composer is not there
 
 Without an Anthropic key the composer is absent, not broken: **New workflow** opens a bare canvas and
-the editor has no Composer panel. An empty dashboard says which of the two reasons it is.
+the editor has no Composer panel. An organization's empty dashboard says which of the two reasons it
+is; in your personal workspace, look for a missing key first.
 
 **"AI composer needs an Anthropic API key — add one under Settings"** — the workspace you are in has
 no key. In an organization an owner or admin adds one under **Provider keys** on its page in Settings; in your

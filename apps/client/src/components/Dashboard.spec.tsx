@@ -6,10 +6,12 @@ import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
 import Dashboard from "@/components/Dashboard";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
+import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("@/api/agent", async (importOriginal) => ({
   ...(await importOriginal<typeof agent>()),
   composerStatus: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("@/api/agent", async (importOriginal) => ({
 vi.mock("@/api/templates", async (importOriginal) => ({
   ...(await importOriginal<typeof templatesApi>()),
   listTemplates: vi.fn(),
+  openExample: vi.fn(),
 }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -34,7 +37,7 @@ const page = (names: string[], total = names.length) => ({
   offset: 0,
   limit: 50,
 });
-const emptyState = () => screen.queryByText("Build your first workflow");
+const emptyState = () => screen.queryByRole("heading", { name: "See a change before it ships" });
 const failure = () => screen.queryByRole("alert");
 const retry = () => screen.getByRole("button", { name: "Retry" });
 
@@ -42,19 +45,85 @@ const unloaded = useWorkflow.getInitialState();
 
 beforeEach(() => {
   useWorkflow.setState(unloaded, true);
+  useOrgs.setState({ orgs: [], loaded: false, activeOrgId: null });
   refreshComposerAvailability();
   composerStatus.mockResolvedValue({ available: true });
   listWorkflows.mockResolvedValue(page([]));
   listTemplates.mockResolvedValue({ templates: [] });
 });
 
-describe("Dashboard on a fresh install", () => {
-  it("keeps the first action brand blue when the instance has no composer", async () => {
+describe("Dashboard of an empty personal workspace", () => {
+  const example = () => screen.getByRole("button", { name: "Open the example" });
+
+  it("offers the example first and a workflow of your own second, with nothing about the composer", async () => {
+    composerStatus.mockResolvedValue({ available: false, reason: "anthropic_api_key_missing" });
+    render(<Dashboard />);
+
+    await waitFor(() => expect(emptyState()).toBeInTheDocument());
+    expect(screen.getByText("Run a small example, then review the change waiting for you.")).toBeInTheDocument();
+    expect(example()).toHaveAttribute("data-variant", "ai");
+    expect(screen.getAllByRole("button").filter((b) => b.getAttribute("data-variant") === "ai")).toHaveLength(1);
+    expect(screen.queryByText(/API key|composer/i)).toBeNull();
+  });
+
+  it("asks for the example once however often it is pressed, says it is opening, and goes to its editor", async () => {
+    const answer = Promise.withResolvers<{ workflow_id: string }>();
+    vi.mocked(templatesApi.openExample).mockReturnValue(answer.promise);
+    render(<Dashboard />);
+    await waitFor(() => expect(emptyState()).toBeInTheDocument());
+    await userEvent.dblClick(example());
+
+    expect(screen.getByRole("button", { name: "Opening…" })).toHaveAttribute("aria-disabled", "true");
+    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
+    expect(templatesApi.openExample).toHaveBeenCalledTimes(1);
+    expect(push.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
+  });
+
+  it("says why it couldn't be opened, and can be asked again", async () => {
+    const failed = vi.spyOn(toast, "error");
+    vi.mocked(templatesApi.openExample).mockRejectedValueOnce(new Error("The service is busy"));
+    render(<Dashboard />);
+    await waitFor(() => expect(emptyState()).toBeInTheDocument());
+    await userEvent.click(example());
+
+    await waitFor(() => expect(failed.mock.calls).toEqual([["Couldn't open the example", "The service is busy"]]));
+    expect(example()).toBeEnabled();
+    expect(push).not.toHaveBeenCalled();
+  });
+});
+
+describe("Dashboard of an empty team workspace", () => {
+  beforeEach(() => {
+    const team: api.OrgSummary = { id: "org-a", name: "Acme", is_personal: false, role: "owner" };
+    useOrgs.setState({ orgs: [team], loaded: true, activeOrgId: team.id });
+  });
+
+  it("offers a new workflow and no example", async () => {
     composerStatus.mockResolvedValue({ available: false, reason: "anthropic_api_key_missing" });
     render(<Dashboard />);
 
     expect(await screen.findByText("Build it on the canvas")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "New workflow" })).toHaveAttribute("data-variant", "ai");
+    expect(screen.queryByRole("button", { name: "Open the example" })).toBeNull();
+  });
+
+  it("offers no example while its workspaces are still loading", async () => {
+    useOrgs.setState({ orgs: [], loaded: false });
+    render(<Dashboard />);
+
+    expect(await screen.findByText("Build your first workflow")).toBeInTheDocument();
+    expect(emptyState()).toBeNull();
+  });
+});
+
+describe("Dashboard cards", () => {
+  it("label the example, and a copy of it like any other workflow", async () => {
+    const { workflows, ...rest } = page(["Example: invoice", "Copy of it"]);
+    listWorkflows.mockResolvedValue({ ...rest, workflows: [{ ...workflows[0]!, source: "example" }, { ...workflows[1]!, source: "composer" }] });
+    render(<Dashboard />);
+
+    expect(await screen.findByText("Copy of it")).toBeInTheDocument();
+    expect(screen.getAllByText("Example")).toHaveLength(1);
   });
 });
 
@@ -93,7 +162,7 @@ describe("Dashboard when its list fails to load", () => {
 
     await userEvent.click(retry());
 
-    expect(await screen.findByText("Build your first workflow")).toBeInTheDocument();
+    await waitFor(() => expect(emptyState()).toBeInTheDocument());
     expect(failure()).toBeNull();
   });
 
@@ -105,7 +174,7 @@ describe("Dashboard when its list fails to load", () => {
     expect(screen.getByText("Loading workflows...")).toBeInTheDocument();
     expect(emptyState()).toBeNull();
     answer();
-    expect(await screen.findByText("Build your first workflow")).toBeInTheDocument();
+    await waitFor(() => expect(emptyState()).toBeInTheDocument());
   });
 
   it("keeps the workflows on screen when a refresh fails, through a Retry that hands focus to them", async () => {

@@ -10,6 +10,7 @@ import { toast } from "@/lib/toast";
 import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
+const push = vi.fn();
 vi.mock("./SetupChecklist", () => ({
   default: ({ slug, onDismiss }: { slug: string; onDismiss: () => void }) => (
     <button onClick={onDismiss}>Setup for {slug}</button>
@@ -17,7 +18,7 @@ vi.mock("./SetupChecklist", () => ({
 }));
 vi.mock("next/navigation", () => ({
   useParams: () => ({ id: "wf-1" }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push, replace: vi.fn() }),
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
@@ -44,6 +45,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   composeMerge: vi.fn(),
   listNodeTypes: vi.fn(),
   runAsAccounts: vi.fn(),
+  listReviews: vi.fn(),
 }));
 
 const step = (to: string) => ({
@@ -653,6 +655,44 @@ describe("WorkflowEditPage on a workflow never published", () => {
     expect(
       await screen.findByText("Editing a draft · saves commit a new version, and it runs on its own once published"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("WorkflowEditPage on the example", () => {
+  const strip = () => screen.queryByRole("region", { name: "Example" });
+  const opened = async (source: string) => {
+    vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1, source } as Awaited<ReturnType<typeof api.getWorkflow>>);
+    vi.mocked(api.listReviews).mockResolvedValue({
+      reviews: [{ id: "r1", status: "open", title: "Add Swiss francs" }],
+    } as Awaited<ReturnType<typeof api.listReviews>>);
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf-1",
+      versions: [{ id: "v1", version_number: 1, workflow_json: docOf("a@example.test") }],
+    } as Awaited<ReturnType<typeof api.listVersions>>);
+    render(<WorkflowEditPage />);
+    await screen.findByRole("button", { name: /Rename/ }); // there only once the workflow is open
+  };
+
+  it("points at the review waiting, and keeps unsaved edits as a draft on the way there", async () => {
+    await opened("example");
+    await waitFor(() => expect(strip()).toBeInTheDocument());
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "new@example.test" } }));
+    await userEvent.click(screen.getByRole("button", { name: "Review the change" }));
+
+    expect(push).toHaveBeenCalledWith("/workflows/wf-1/overview?review=r1");
+    expect(storedDraft()).toMatchObject({ ir: docOf("new@example.test") });
+  });
+
+  it.each([
+    ["an ordinary workflow, a copy of the example included", "composer", ""],
+    ["a branch of the example", "example", "?branch=add-swiss-francs"],
+    ["an older version of the example", "example", "?v=1"],
+  ])("says nothing on %s", async (_, source, address) => {
+    search = address;
+    await opened(source);
+
+    expect(api.listReviews).not.toHaveBeenCalled();
+    expect(strip()).toBeNull();
   });
 });
 

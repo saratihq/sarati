@@ -21,6 +21,7 @@ import ActivityFeed from "./ActivityFeed";
 import BranchSelector from "./BranchSelector";
 import ConnectionHealthBanner from "./ConnectionHealthBanner";
 import EnvironmentsRail from "./EnvironmentsRail";
+import ExampleStrip from "./ExampleStrip";
 import PublishDialog from "./PublishDialog";
 import TriggerActivationCard from "./TriggerActivationCard";
 
@@ -64,6 +65,7 @@ export default function WorkflowOverviewPage() {
 
   // Save ≠ Live: what production runs against main's head, which the Publish affordance keys off.
   const [release, setRelease] = useState<ReleaseState | null>(null);
+  const [isExample, setIsExample] = useState(false);
   // The displayed version's step nodes, for the connection-health banner.
   const [docNodes, setDocNodes] = useState<Record<string, unknown>[] | null>(
     null,
@@ -80,6 +82,7 @@ export default function WorkflowOverviewPage() {
   if (workflowId !== lastReleaseWf) {
     setLastReleaseWf(workflowId);
     setRelease(null);
+    setIsExample(false);
     setDocNodes(null);
     setTriggerHealth(null);
   }
@@ -102,6 +105,7 @@ export default function WorkflowOverviewPage() {
             branchList?.branches.find((b) => b.is_default)?.head_version_id ??
             null,
         });
+        setIsExample(wf.source === "example");
         setDocNodes(Array.isArray(wf.nodes) ? wf.nodes : null);
       })
       .catch(() => {
@@ -148,6 +152,11 @@ export default function WorkflowOverviewPage() {
 
   return (
     <div ref={page}>
+      {isExample && (
+        <div className="sticky top-0 z-20 -mt-2 mb-4 py-2 empty:hidden" style={{ background: "var(--orchestr-surface)" }}>
+          <ExampleStrip workflowId={workflowId} refreshKey={refreshKey} className="px-4 border rounded-xl" />
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-6">
         <h2 className="text-[18px] font-semibold text-[color:var(--orchestr-ink)] m-0">
           Overview

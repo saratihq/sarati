@@ -3,13 +3,19 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
+import { openExample } from "@/api/templates";
 import Layout from "@/components/Layout";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { useAuth } from "@/store/useAuth";
 import { useOrgs } from "@/store/useOrgs";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: vi.fn() }) }));
+const push = vi.fn();
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push, replace: vi.fn() }) }));
+vi.mock("@/api/templates", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/templates")>()),
+  openExample: vi.fn(),
+}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listOrgs: vi.fn(),
@@ -274,7 +280,7 @@ describe("Layout: the header's links", () => {
     expect(star).toHaveAttribute("rel", "noreferrer noopener");
   });
 
-  it("opens Help by keyboard onto the documentation, then Report a problem, each in a new tab", async () => {
+  it("opens Help by keyboard onto the example, then the documentation and Report a problem, each in a new tab", async () => {
     const user = userEvent.setup();
     const help = within(header()).getByRole("button", { name: "Help" });
     act(() => help.focus());
@@ -282,16 +288,38 @@ describe("Layout: the header's links", () => {
 
     const menu = await screen.findByRole("menu", { name: "Help" });
     const items = within(menu).getAllByRole("menuitem");
-    expect(items.map((item) => item.textContent)).toEqual(["Documentation (opens in a new tab)", "Report a problem (opens in a new tab)"]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Open the example",
+      "Documentation (opens in a new tab)",
+      "Report a problem (opens in a new tab)",
+    ]);
     expect(items[0]).toHaveFocus();
-    expect(items[0]).toHaveAttribute("href", "https://docs.sarati.io");
-    expect(items[1]).toHaveAttribute("href", "https://github.com/saratihq/sarati/issues/new");
-    for (const item of items) expect(item).toHaveAttribute("target", "_blank");
+    expect(items[1]).toHaveAttribute("href", "https://docs.sarati.io");
+    expect(items[2]).toHaveAttribute("href", "https://github.com/saratihq/sarati/issues/new");
+    for (const link of items.slice(1)) expect(link).toHaveAttribute("target", "_blank");
     await user.keyboard("{ArrowDown}");
     expect(items[1]).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(help).toHaveFocus();
+  });
+
+  it("opens the example from Help, which says so until it is there", async () => {
+    const answer = Promise.withResolvers<{ workflow_id: string }>();
+    vi.mocked(openExample).mockReturnValue(answer.promise);
+    const user = userEvent.setup();
+    const help = within(header()).getByRole("button", { name: "Help" });
+    act(() => help.focus());
+    await user.keyboard("{Enter}");
+    await user.keyboard("{Enter}");
+
+    expect(help).toHaveAttribute("aria-busy", "true");
+    await user.click(help);
+    await user.click(await screen.findByRole("menuitem", { name: "Open the example" }));
+    expect(openExample).toHaveBeenCalledTimes(1);
+    await act(async () => answer.resolve({ workflow_id: "wf-example" }));
+    expect(push.mock.calls).toEqual([["/workflows/wf-example/edit"]]);
+    expect(help).toHaveAttribute("aria-busy", "false");
   });
 
   it("opens Connect an agent by keyboard, outside the blurred header that would hold its overlay, and hands focus back to it on Escape", async () => {

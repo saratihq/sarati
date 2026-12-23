@@ -10,6 +10,10 @@ Follow it on [your own install](/start/install/) or on [try.sarati.io](https://t
 free demo. The demo supplies no AI model (AI steps need your own provider key), allows 50 app actions
 a month on one-click connections, and keeps no backups. This guide needs none of the three.
 
+**From v0.2.40 on**, you can see where this leads first: while your personal workspace is empty, its
+dashboard offers **Open the example**, a small workflow with a change waiting in review. Run it, click
+**Review the change**, approve it and merge it. It is under **Help** as well, wherever you are.
+
 ## 1. Create your account
 
 - **Your own install:** open <http://localhost:8080>. The first account is the owner; everyone after
