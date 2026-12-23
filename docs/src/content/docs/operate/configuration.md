@@ -871,6 +871,8 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
 - **A receiver that is slow or down** never holds up a request or a run. In each of the two programs
   up to 8,192 entries wait in memory, and what comes on top is dropped. The log says how many were
   lost, at most once a minute.
+- **A program that is killed** instead of stopped, by a power cut or by running out of memory, sends
+  nothing of its last seconds, and the log doesn't say so.
 
 A run names its workflow by a code in `sarati.workflow`, not by its id: whoever knows the id can call
 the workflow's webhook and its public chat. To find the workflow, put the code in place of `CODE` (on
