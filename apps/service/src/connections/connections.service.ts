@@ -143,6 +143,8 @@ export interface ConnectionChoice {
   status: string;
   /** The instance a BYO OAuth connection authorizes against — the disambiguator for self-hosted apps. */
   host?: string;
+  /** What its person named it, where asked for; absent when they didn't, or named it by an email address. */
+  label?: string;
 }
 
 /** One page of {@link ConnectionChoice}s. */
@@ -509,7 +511,7 @@ export class ConnectionsService implements RunAsAccounts {
    */
   async listChoices(
     userId: string,
-    opts: { query?: string; limit: number; offset: number },
+    opts: { query?: string; limit: number; offset: number; labelled?: boolean },
   ): Promise<ConnectionChoicePage> {
     const query = opts.query?.trim();
     const rows = await this.dataSource.manager.find(ConnectionEntity, {
@@ -523,7 +525,12 @@ export class ConnectionsService implements RunAsAccounts {
       take: opts.limit + 1,
     });
     return {
-      items: rows.slice(0, opts.limit).map((row) => this.toChoice(row)),
+      items: rows.slice(0, opts.limit).map((row) => ({
+        ...this.toChoice(row),
+        ...(opts.labelled && row.displayName && !row.displayName.includes('@')
+          ? { label: row.displayName }
+          : {}),
+      })),
       hasMore: rows.length > opts.limit,
     };
   }

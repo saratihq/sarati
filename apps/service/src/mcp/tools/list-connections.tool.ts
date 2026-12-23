@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 
+import { isTeamKey } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
 import { ConnectionsService } from '../../connections/connections.service';
 import type { McpCallContext, McpTool } from '../mcp-tool';
@@ -27,6 +28,10 @@ const Output = z.object({
       /** `active` is runnable; `pending`/`expired`/`failed` need the owner to finish or redo the connect flow. */
       status: z.string(),
       host: z.string().optional(),
+      label: z
+        .string()
+        .optional()
+        .describe('In a team workspace: what the person named this account, to tell two of one app apart.'),
     }),
   ),
   next_cursor: z.string().nullable(),
@@ -58,6 +63,7 @@ export class ListConnectionsTool implements McpTool {
       ...(query ? { query } : {}),
       limit,
       offset,
+      labelled: isTeamKey(ctx.principal),
     });
     return {
       connections: page.items,

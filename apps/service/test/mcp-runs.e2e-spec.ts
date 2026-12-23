@@ -170,7 +170,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'agent', $3, $4, $5::json, now()),
               (gen_random_uuid(), $1, $2, 'wf-read', $6, $7, $8::json, now()),
-              (gen_random_uuid(), $1, $9, 'home', $10, $11, '["workflow:read"]', now())`,
+              (gen_random_uuid(), $1, $9, 'home', $10, $11, '["workflow:read","connection:read"]', now())`,
       [
         userA,
         orgId,
@@ -202,7 +202,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
                                 created_at, status, org_id, environment)
        VALUES ($1, $6, 'slack', 'Owner A slack', 'managed', $2, NULL, now(), 'active', NULL, NULL),
               ($3, $6, 'gitlab', NULL, 'oauth2', $4, $5, now() - interval '1 minute', 'active', NULL, NULL),
-              ($7, $6, 'My Custom App', NULL, 'token', $8, NULL, now() - interval '2 minutes', 'failed', NULL, NULL)`,
+              ($7, $6, 'My Custom App', 'owner-a@mcp.local', 'token', $8, NULL, now() - interval '2 minutes', 'failed', NULL, NULL)`,
       [
         connManaged,
         enc(JSON.stringify({ connected_account_id: MANAGED_ACCOUNT_ID })),
@@ -588,7 +588,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   // ── orchestr_list_connections: ids and status, never credential material ──
 
   it('lists only the caller’s own connections as authoring references, with no credential material', async () => {
-    const result = await call(keyA, 'orchestr_list_connections', { limit: 50 });
+    const result = await call(homeKey, 'orchestr_list_connections', { limit: 50 });
     expect(result.isError).toBeFalsy();
     const connections = (result.structuredContent as { connections: Array<Record<string, unknown>> })
       .connections;
@@ -633,6 +633,22 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     expect(serialized).not.toContain(connCluster);
     expect(serialized).not.toContain('Owner A slack');
     expect(serialized).not.toContain('owner-a@mcp.local');
+  });
+
+  it('tells a team workspace’s key what its person named each account besides, unless that is an email address', async () => {
+    const listed = async (key: string): Promise<Record<string, unknown>[]> =>
+      (
+        (await call(key, 'orchestr_list_connections', { limit: 50 })).structuredContent as {
+          connections: Record<string, unknown>[];
+        }
+      ).connections;
+    const labels: Record<string, string> = { [connManaged]: 'Owner A slack' };
+    expect(await listed(keyA)).toEqual(
+      (await listed(homeKey)).map((c) => ({
+        ...c,
+        ...(labels[c.id as string] ? { label: labels[c.id as string] } : {}),
+      })),
+    );
   });
 
   it('pages with limit + an opaque cursor, and refuses a cursor it did not issue', async () => {
