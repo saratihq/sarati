@@ -13,8 +13,8 @@ helps, context for reviewers.
 It appears in the workflow's activity feed alongside the versions, showing `source → target`,
 comment count and approvals.
 
-Two branches have one review at a time. While it is open, approved or waiting on requested changes,
-opening another is refused, and the message says what the first one needs:
+**From v0.2.38 on**, two branches have one review at a time. While it is open, approved or waiting on
+requested changes, opening another is refused, and the message says what the first one needs:
 
 > The review of 'your-branch' into 'main' is still under way: Maya asked for changes. Fix 'your-branch'
 > and have them approve it, or close it to start over.
@@ -91,7 +91,8 @@ An untested review says so — *"This review was never tested."*
 
 ## Approve
 
-Approve, or request changes. Each reviewer's latest decision is the one that counts:
+Approve, or request changes. **From v0.2.38 on**, each reviewer's latest decision is the one that
+counts:
 
 - A request for changes holds until **the same person** approves. Nobody else's approval clears it, and
   the card names who asked.
