@@ -903,6 +903,21 @@ function TriggerCatch({
   );
 }
 
+const PICKER = { width: 300, height: 300, gap: 4, margin: 8 };
+
+/** Where the picker of a button at `at` opens: below it, or above where that has more room, and never past the window's edge. */
+function pickerPlace(at: DOMRect): CSSProperties {
+  const below = window.innerHeight - at.bottom - PICKER.gap - PICKER.margin;
+  const above = at.top - PICKER.gap - PICKER.margin;
+  const up = below < PICKER.height && above > below;
+  return {
+    left: Math.max(PICKER.margin, Math.min(at.right, window.innerWidth - PICKER.margin) - PICKER.width),
+    width: PICKER.width,
+    maxHeight: Math.min(PICKER.height, up ? above : below),
+    ...(up ? { bottom: window.innerHeight - at.top + PICKER.gap } : { top: at.bottom + PICKER.gap }),
+  };
+}
+
 /** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
 function ReferenceTextInput({
   value,
@@ -930,8 +945,9 @@ function ReferenceTextInput({
 }) {
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<number | null>(null);
-  const [menu, setMenu] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [menu, setMenu] = useState<CSSProperties | null>(null);
 
   // The value round-trips through the store, so the caret can only be restored after it re-renders.
   useLayoutEffect(() => {
@@ -947,21 +963,30 @@ function ReferenceTextInput({
     inputRef.current?.focus();
   }, []);
 
-  // Escape is claimed in capture so the panel behind stays open; a scroll/resize invalidates the fixed anchor.
+  // Keys are claimed in capture so the panel behind stays open; the list closes once its button may have moved from beside it.
   useEffect(() => {
     if (!menu) return;
-    const close = () => setMenu(null);
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus({ preventScroll: true });
+    const close = () => {
+      setMenu(null);
+      btnRef.current?.focus({ preventScroll: true });
+    };
+    const onScroll = (e: Event) => {
+      if ((e.target as Node).contains(btnRef.current)) close();
+    };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      const stops = [...(menuRef.current?.querySelectorAll("button:enabled, textarea") ?? [])];
+      const leaves = e.key === "Tab" && document.activeElement === stops.at(e.shiftKey ? 0 : -1);
+      if (e.key !== "Escape" && !leaves) return;
       e.preventDefault();
       backToField();
     };
     window.addEventListener("keydown", onKey, true);
-    window.addEventListener("scroll", close, true);
+    window.addEventListener("scroll", onScroll, true);
     window.addEventListener("resize", close);
     return () => {
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", onScroll, true);
       window.removeEventListener("resize", close);
     };
   }, [menu, backToField]);
@@ -978,11 +1003,7 @@ function ReferenceTextInput({
   };
 
   const openMenu = () => {
-    const r = btnRef.current?.getBoundingClientRect();
-    if (!r) return;
-    const width = 300;
-    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
-    setMenu({ top: r.bottom + 4, left, width });
+    if (btnRef.current) setMenu(pickerPlace(btnRef.current.getBoundingClientRect()));
   };
 
   const me = accountFields(account);
@@ -1037,14 +1058,12 @@ function ReferenceTextInput({
           <>
             <div className="fixed inset-0 z-40" onClick={backToField} />
             <div
+              ref={menuRef}
               role="menu"
               aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
-              className="fixed z-50 rounded-xl py-1.5 overflow-y-auto"
+              className="fixed z-50 rounded-xl py-1.5 overflow-y-auto overscroll-contain"
               style={{
-                top: menu.top,
-                left: menu.left,
-                width: menu.width,
-                maxHeight: 300,
+                ...menu,
                 background: "var(--orchestr-surface-card)",
                 border: "1px solid var(--orchestr-line)",
                 boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
