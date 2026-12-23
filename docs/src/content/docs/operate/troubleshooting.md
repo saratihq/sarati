@@ -1027,6 +1027,15 @@ devices already signed in, Google, GitHub and single sign-on keep working meanwh
 A password found in a data breach is refused with its own message instead: the person is emailed a
 code to choose a new one, or, without email, an owner sets one from the server.
 
+## "Confirming it's you is paused"
+
+Ten wrong passwords, or ten wrong two-step codes, were given within an hour on this device, which is
+signed in. For an hour it can't confirm it's you that way; other devices and signing in aren't
+affected. Confirm on another device, or see
+[the ways on from there](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). The
+account is emailed once a day at most — the log says `Emailed confirm_paused <user id>`. If it wasn't
+you, sign out the devices you don't recognise under **Settings → Security → Where you're signed in**.
+
 ## Signing in: a two-step code "isn't right"
 
 - **The clocks.** A code from the authenticator app is taken 30 seconds either side of the server's
@@ -1036,7 +1045,7 @@ code to choose a new one, or, without email, an owner sets one from the server.
 - **Each sign-in takes 5 codes,** then asks to sign in again; ten wrong codes for one account within
   an hour pause its codes for an hour, even the right one, and the screen says how long to wait. The
   account is emailed — the log says `Emailed two_step_paused <user id>`. A password reset doesn't
-  lift it; see [Too many wrong codes](/operate/users/#too-many-wrong-codes).
+  lift it, and the screen says so; see [Too many wrong codes](/operate/users/#too-many-wrong-codes).
 - **"Your authenticator can't be checked here"**: `FERNET_KEY` changed or was lost since two-step
   was turned on, so the app's key can't be read. Backup codes still work: sign in with one, turn
   two-step off with another and set it up again — or

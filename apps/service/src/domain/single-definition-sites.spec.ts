@@ -73,14 +73,15 @@ const SINGLE_DEFINITION = [
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/stored-data.ts' },
   { symbol: 'dataRefusal', definedIn: 'runtime/stored-data.ts' },
-  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, and which count an account's own password checks run under.
+  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, which count of sign-in at its address it forgets, and what a session's own count is named by.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'mintAccess', definedIn: 'auth/sessions/access-token.ts' },
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
-  { symbol: 'accountFailureKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
+  { symbol: 'ownMailboxKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
+  { symbol: 'openedAtOf', definedIn: 'auth/sessions/session-rows.ts' },
   // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
   { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },
@@ -699,7 +700,7 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
-  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkAccount` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
+  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkInSession` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()
       .filter((f) => callsTo(f.text, 'verifyPassword') > 0)

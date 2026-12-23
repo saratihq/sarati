@@ -197,10 +197,10 @@ runaway script never locks its owner out of the browser.
 
 - **All of one person's keys and agents together** get twice each number.
 - **Settings only a signed-in person can use,** such as sessions, keys and two-step verification,
-  count per sign-in, so using up a stolen session's requests doesn't use up its owner's. Ten
-  wrong passwords in an hour, from any session, still [pause the right one
-  too](/operate/users/#too-many-wrong-passwords). Confirming it's you, and changing a password or an
-  email address, count per address as well.
+  count per sign-in, so a stolen session can't use up the tries its owner needs to end it. Ten wrong
+  passwords or codes there in an hour [pause that device
+  alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). Confirming it's you, and
+  changing a password or an email address, count per address as well.
 - **Requests that aren't signed in count per address:** sign-in, five attempts a minute, sign-up,
   webhooks and chat. The sign-in screen itself may be opened 300 times a minute from one address, so
   an office doesn't use it up.
@@ -479,7 +479,8 @@ no password and single sign-on connected, even beside Google or GitHub, is sent,
 code, how to sign in there. A password reset or change, and a pause after too many wrong
 passwords, are each emailed to the account, with a link to reset the password, and so is connecting
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
-new backup codes and a pause after too many wrong codes, at an address the account holds confirmed,
+new backup codes and a pause after too many wrong codes, or after too many wrong passwords or codes
+on a device that's signed in, at an address the account holds confirmed,
 or through an invite while no other account holds it confirmed. None
 of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
@@ -488,7 +489,8 @@ of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key
 `method_connected:<identity id>`, `method_disconnected:<identity id>`,
 `email_change_code:<challenge id>:<send>`, `email_changed:<challenge id>`,
 `two_step_enabled:<random id>`, `two_step_disabled:<random id>`,
-`backup_codes_regenerated:<random id>` or `two_step_paused:<user id>:<paused until>`, so a request
+`backup_codes_regenerated:<random id>`, `two_step_paused:<user id>:<paused until>` or
+`confirm_paused:<user id>:<time>`, so a request
 it sees twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When

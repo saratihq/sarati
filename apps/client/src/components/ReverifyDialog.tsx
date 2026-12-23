@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import * as api from "@/api/client";
 import { codeOf } from "@/components/EmailedCode";
@@ -10,7 +11,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { InlineError } from "@/components/ui/inline-error";
 import { ProviderButtons } from "@/components/ProviderButtons";
 import { ProviderMark } from "@/components/ProviderMarks";
-import { codeRefusalOf, ownerAsk, type AuthErrorCopy } from "@/lib/authErrors";
+import { authErrorOf, codeRefusalOf, ownerAsk, type AuthErrorCopy } from "@/lib/authErrors";
 import { beginProviderFlow, type FlowBack } from "@/lib/providerFlow";
 import { canEmailReset, offerResetEmail, resetHrefFor } from "@/lib/resetEmail";
 import { factorOf, factorReady, type FactorDraft } from "@/lib/secondFactor";
@@ -37,7 +38,7 @@ type Otherwise = { via: "reset"; email: string } | { via: "owner"; ask: string }
 interface Ways {
   password: boolean;
   providers: api.SignInProvider[];
-  /** Where neither confirms it: an emailed reset, or an owner's help. */
+  /** Where neither confirms it, or its password is forgotten: an emailed reset, or an owner's help. */
   otherwise: Otherwise;
 }
 
@@ -66,6 +67,14 @@ const CANT_CONFIRM = "This sign-in can't confirm it's you in place.";
 function otherwiseCopy(otherwise: Otherwise): string {
   if (otherwise.via === "reset") return `${CANT_CONFIRM} We can email you a code to set your password instead.`;
   return `${CANT_CONFIRM} Ask an owner of this Sarati to ${otherwise.ask}.`;
+}
+
+/** Why a password didn't confirm it's you. */
+function passwordRefusalOf(err: unknown): string {
+  const code = codeOf(err);
+  if (code === "invalid_credentials") return "That isn't your password.";
+  if (err instanceof api.ApiError && err.status === 429) return authErrorOf(err).body;
+  return err instanceof Error ? err.message : "Couldn't confirm it's you";
 }
 
 const CODE_ID = "reverify-code";
@@ -152,13 +161,7 @@ function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusT
         setLoad({ kind: "loading" });
         return void read();
       }
-      setError(
-        e instanceof api.ApiError && e.code === "invalid_credentials"
-          ? "That isn't your password, or password checks are paused for an hour after too many wrong tries."
-          : e instanceof Error
-            ? e.message
-            : "Couldn't confirm it's you",
-      );
+      setError(passwordRefusalOf(e));
     }
   };
 
@@ -180,6 +183,9 @@ function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusT
   const listed = ways?.password ? ways.providers : others;
   const otherwise = ways !== null && !ways.password && first === undefined ? ways.otherwise : null;
   const resets = otherwise?.via === "reset";
+  const forgotten = ways?.password ? ways.otherwise : null;
+  // A password refused where no reset can be emailed and no provider confirms it leaves only an owner's help.
+  const stuckAsk = error !== null && forgotten?.via === "owner" && first === undefined ? forgotten.ask : null;
   const confirm = () => {
     if (otherwise?.via === "reset") {
       offerResetEmail(otherwise.email);
@@ -252,12 +258,8 @@ function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusT
           />
         )}
         {ways?.password && (
-          <div>
-            <label
-              htmlFor="reverify-password"
-              className="block text-xs mb-1.5 font-medium"
-              style={{ color: "var(--orchestr-ink-muted)" }}
-            >
+          <div className="grid grid-cols-[1fr_auto] items-center gap-y-1.5">
+            <label htmlFor="reverify-password" className="text-xs font-medium" style={{ color: "var(--orchestr-ink-muted)" }}>
               Password
             </label>
             <input
@@ -274,13 +276,28 @@ function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusT
               autoFocus
               aria-invalid={error !== null}
               aria-describedby={error ? "reverify-error" : undefined}
-              className="w-full py-2 px-3 rounded-lg text-sm outline-none"
+              className="col-span-2 row-start-2 w-full py-2 px-3 rounded-lg text-sm outline-none"
               style={{
                 background: "var(--orchestr-accent-tint)",
                 border: "1px solid var(--orchestr-line)",
                 color: "var(--orchestr-ink)",
               }}
             />
+            {forgotten?.via === "reset" && (
+              <Link
+                href={resetHrefFor(returnTo)}
+                aria-disabled={busy || undefined}
+                onClick={(e) => {
+                  // What this guards runs once the password in flight is right, so it isn't left meanwhile.
+                  if (busy) return e.preventDefault();
+                  offerResetEmail(forgotten.email);
+                }}
+                className="col-start-2 row-start-1 text-xs hover:underline underline-offset-2"
+                style={{ color: "var(--orchestr-ink-muted)" }}
+              >
+                Forgot password?
+              </Link>
+            )}
           </div>
         )}
         {listed.length > 0 && (
@@ -302,6 +319,11 @@ function ReverifyBody({ why, returnTo, back, onConfirmed, onCancel, returnFocusT
         {error && (
           <p id="reverify-error" role="alert" className="text-xs m-0" style={{ color: "var(--orchestr-danger)" }}>
             {error}
+          </p>
+        )}
+        {stuckAsk && (
+          <p className="text-xs m-0" style={{ color: "var(--orchestr-ink-muted)" }}>
+            {`Forgotten it? Ask an owner of this Sarati to ${stuckAsk}.`}
           </p>
         )}
       </div>

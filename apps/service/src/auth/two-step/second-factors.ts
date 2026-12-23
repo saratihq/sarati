@@ -73,7 +73,7 @@ export async function factorReadiness(
   return 'totp' in factor && seal.open(row.secret_enc) === null ? 'unreadable' : 'ready';
 }
 
-/** Judge `factor` for the account `turn` counted it against, in the caller's transaction: an authenticator code proves a step later than the last one proven, and a backup code is spent, each in one statement under its row, so each proves once; a code that proves it clears the account's count. The one judge of a second factor (constitution row 33). */
+/** Judge `factor` for the account `turn` counted it against, in the caller's transaction: an authenticator code proves a step later than the last one proven, and a backup code is spent, each in one statement under its row, so each proves once; a code that proves it clears the count its turn was taken from. The one judge of a second factor (constitution row 33). */
 export async function proveSecondFactor(
   sql: Sql,
   turn: SecondFactorTurn,
@@ -138,14 +138,17 @@ async function lockAccount(
   return { email: account.email, mailTo: noticeTo(account.email, account.owns_address), kept };
 }
 
-async function deleteFactors(sql: Sql, userId: string): Promise<{ wasOn: boolean }> {
+// Its count of wrong codes at sign-in goes too, so a new authenticator never starts paused.
+async function deleteFactors(sql: Sql, userId: string, secretKey: string): Promise<{ wasOn: boolean }> {
   const deleted = await sql(
     `WITH codes AS (DELETE FROM user_backup_codes WHERE user_id = $1),
           factor AS (DELETE FROM user_totp WHERE user_id = $1 AND confirmed_at IS NOT NULL RETURNING 1)
      SELECT 1 FROM factor`,
     [userId],
   );
-  return { wasOn: deleted.length > 0 };
+  if (deleted.length === 0) return { wasOn: false };
+  await clearSignInFailures(sql, secondFactorKeyOf(secretKey, userId));
+  return { wasOn: true };
 }
 
 async function writeBackupCodes(sql: Sql, userId: string): Promise<string[]> {
@@ -254,17 +257,17 @@ export async function regenerateBackupCodes(
   return { done: backupCodes, mailTo: account.mailTo };
 }
 
-/** Turn two-step off for `userId`, in the caller's transaction, under the admission lock and its row, as it stands there: while it is on, once `proving`'s factor, counted by its turn, proves it — its authenticator and backup codes deleted, and its count with them; while a set-up is begun and no factor is given, that set-up discarded. */
+/** Turn two-step off for `userId`, in the caller's transaction, under the admission lock and its row, as it stands there: while it is on, once `proving`'s factor, counted by its turn, proves it — its authenticator and backup codes deleted, and its count at sign-in with them; while a set-up is begun and no factor is given, that set-up discarded. */
 export async function turnOffTwoStep(
   sql: Sql,
   userId: string,
   seal: SecretSeal,
   proving: { turn: SecondFactorTurn; factor: SecondFactor } | null,
-  openSignup: boolean,
+  env: { secretKey: string; openSignup: boolean },
 ): Promise<
   Written<'turned_off'> | 'set_up_discarded' | 'needs_factor' | Exclude<Proof, 'proven'> | Unwritten
 > {
-  const account = await lockAccount(sql, userId, openSignup);
+  const account = await lockAccount(sql, userId, env.openSignup);
   if (!account) return 'account_deleted';
   const [held] = await sql<{ confirmed: boolean }>(
     `SELECT confirmed_at IS NOT NULL AS confirmed FROM user_totp WHERE user_id = $1`,
@@ -282,7 +285,7 @@ export async function turnOffTwoStep(
   if (!proving) return 'needs_factor';
   const proof = await proveSecondFactor(sql, proving.turn, proving.factor, seal);
   if (proof !== 'proven') return proof;
-  await deleteFactors(sql, userId);
+  await deleteFactors(sql, userId, env.secretKey);
   await emitAccountEvent(sql, userId, 'user.two_step_disabled', { via: 'user' });
   return { done: 'turned_off', mailTo: account.mailTo };
 }
@@ -296,9 +299,8 @@ export async function resetTwoStepByOperator(
 ): Promise<Written<{ sessionsEnded: number }> | 'already_off' | 'account_deleted'> {
   const account = await lockAccount(sql, userId, openSignup);
   if (!account) return 'account_deleted';
-  if (!(await deleteFactors(sql, userId)).wasOn) return 'already_off';
+  if (!(await deleteFactors(sql, userId, secretKey)).wasOn) return 'already_off';
   const sessionsEnded = await revokeSessions(sql, userId, 'operator');
-  await clearSignInFailures(sql, secondFactorKeyOf(secretKey, userId));
   await emitAccountEvent(sql, userId, 'user.two_step_disabled', { via: 'operator' });
   return { done: { sessionsEnded }, mailTo: account.mailTo };
 }

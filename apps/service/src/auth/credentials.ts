@@ -4,7 +4,7 @@ import type { Sql } from '../database/sql-port';
 import { emitAccountEvent } from './account-events';
 import { endPasswordResets } from './email-challenges';
 import { BREACH_RECHECK_AFTER_MS } from './limits';
-import { accountFailureKeyOf, clearSignInFailures } from './local/sign-in-failures';
+import { clearSignInFailures, ownMailboxKeyOf } from './local/sign-in-failures';
 import type { IssuedSession } from './sessions/issued-session';
 import { sessionEnded } from './sessions/session-principal';
 import { endOtherSessions, holdKeptSession, revokeSessions } from './sessions/session-rows';
@@ -12,7 +12,7 @@ import { endOtherSessions, holdKeptSession, revokeSessions } from './sessions/se
 /** Who set a password, as its `user.password_changed` event records it (persisted): the operator's CLI, an emailed reset, a change from Settings, or a first password set there. */
 export type PasswordWriter = 'operator' | 'reset' | 'change' | 'set';
 
-/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY` and `OPEN_SIGNUP`, which pick the failure count its password is checked under; `SECRET_KEY` also signs the session kept. */
+/** A password to write: the account, its new hash, who set it, the one session it keeps (null ends every one), and `SECRET_KEY` and `OPEN_SIGNUP`, which pick the failure count of password sign-in at its address; `SECRET_KEY` also signs the session kept. */
 export interface PasswordWrite {
   userId: string;
   hashedPassword: string;
@@ -22,7 +22,7 @@ export interface PasswordWrite {
   openSignup: boolean;
 }
 
-/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and the failure count its own password checks run under (`accountFailureKeyOf`); the session kept, under its new id, null for none; false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
+/** Set an account's password hash in the caller's transaction, under the admission lock and its row, and with it end every session but the one kept, every reset code it has waiting and the failure count of password sign-in at its address while that is its own (`ownMailboxKeyOf`); the session kept, under its new id, null for none; false when the account is gone or deleted, or the session to keep has ended. The one writer of an existing account's `users.hashed_password` (constitution rows 20 and 30); every caller checked the password against the breached list first. */
 export async function writePassword(
   sql: Sql,
   write: PasswordWrite,
@@ -43,7 +43,8 @@ export async function writePassword(
   );
   const kept = await endSessions(sql, write);
   await endPasswordResets(sql, userId);
-  await clearSignInFailures(sql, await accountFailureKeyOf(sql, write.secretKey, write.openSignup, userId));
+  const mailbox = await ownMailboxKeyOf(sql, write.secretKey, write.openSignup, userId);
+  if (mailbox) await clearSignInFailures(sql, mailbox);
   await emitAccountEvent(sql, userId, 'user.password_changed', { via });
   return { kept };
 }

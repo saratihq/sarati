@@ -23,7 +23,8 @@ export type MailPurpose =
   | 'two_step_enabled'
   | 'two_step_disabled'
   | 'backup_codes_regenerated'
-  | 'two_step_paused';
+  | 'two_step_paused'
+  | 'confirm_paused';
 
 /** Who a message goes to, what it is for and which row it is about. */
 export interface MailEnvelope {

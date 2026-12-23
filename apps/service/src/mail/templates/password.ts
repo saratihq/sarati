@@ -91,3 +91,27 @@ export function signInPausedMail(mail: { pausedForS: number; frontendUrl: string
     mail.frontendUrl,
   );
 }
+
+/** The email telling an account that one of its signed-in devices gave too many wrong passwords or codes, so that device can't confirm it's them for a while: the one sign the account gets that a session is in other hands. */
+export function confirmPausedMail(mail: {
+  given: 'password' | 'code';
+  pausedForS: number;
+  frontendUrl: string;
+}): MailContent {
+  const wrong = mail.given === 'password' ? 'wrong passwords' : 'wrong two-step verification codes';
+  return render(
+    {
+      subject: `Too many ${wrong} on a device signed in to your Sarati account`,
+      heading: `Too many ${wrong} on one of your devices`,
+      paragraphs: [
+        `Someone on a device signed in to your Sarati account gave too many ${wrong}, so that device can't confirm it's you for ${lifetime(mail.pausedForS)}. Your other devices aren't affected.`,
+      ],
+      action: {
+        label: "See where you're signed in",
+        url: `${base(mail.frontendUrl)}/settings/security#sessions`,
+      },
+      note: "If this wasn't you, sign out every device you don't recognise. If you can't, whoever runs this Sarati can sign them all out for you.",
+    },
+    mail.frontendUrl,
+  );
+}

@@ -74,7 +74,8 @@ These strings are written into saved data, issued tokens, live cookies or the da
   authenticator app.
 - The backup-code format (16 base32 characters, read upper case without spaces or hyphens) and its
   stored hash input `sha256('backup.' + user_id + '.' + code)` — changing either voids every code.
-- The HKDF info string `sarati:second-factor-failures` — the key of every account's wrong-code count.
+- The HKDF info strings `sarati:second-factor-failures` — the key of every account's wrong-code count at
+  sign-in — and `sarati:session-failures` — the key of what each signed-in session got wrong.
 - The events `user.two_step_enabled`, `user.two_step_disabled` (with `via` `user` or `operator`)
   and `user.backup_codes_regenerated` — in `domain_events`.
 - The events `user.signed_in` (`signed_in_at`, `method`, `issuer`, `second_factor` `totp` or

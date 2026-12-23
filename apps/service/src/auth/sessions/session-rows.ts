@@ -35,6 +35,16 @@ export function acceptedSessionSql(alias: string): string {
   return `${liveSessionSql(alias)} AND ${alias}.state = 'active'`;
 }
 
+/** When the accepted session `sessionId` was opened, in microseconds: the one thing about it neither a renewal nor a new id changes; null once it has ended. */
+export async function openedAtOf(sql: Sql, sessionId: string): Promise<string | null> {
+  const [session] = await sql<{ opened_at: string }>(
+    `SELECT (extract(epoch FROM s.created_at) * 1000000)::bigint::text AS opened_at
+       FROM auth_sessions s WHERE s.id = $1 AND ${acceptedSessionSql('s')}`,
+    [sessionId],
+  );
+  return session?.opened_at ?? null;
+}
+
 /** Hold the accepted session `sessionId` of `userId` for the caller's transaction, under a lock every ending of it and the new id {@link endOtherSessions} gives it wait for; false once it has ended. A writer that keeps a session takes it after its account's row (constitution rows 20 and 30). */
 export async function holdKeptSession(sql: Sql, userId: string, sessionId: string): Promise<boolean> {
   const held = await sql(

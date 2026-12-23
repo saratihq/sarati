@@ -13,10 +13,19 @@ import { rawMutate, rawQuery } from '../../database/raw-query';
 import { type Sql, sqlOver } from '../../database/sql-port';
 import { MailDispatcher } from '../../mail/mail-dispatcher';
 import { heldAddress, heldMailboxOf } from '../../mail/recipient';
-import { signInPausedMail } from '../../mail/templates/password';
+import { confirmPausedMail, signInPausedMail } from '../../mail/templates/password';
 import { twoStepPausedMail } from '../../mail/templates/two-step';
 import { recordSignInPaused } from '../account-events';
-import { FAILURE_WINDOW_MS, FAILURES_BEFORE_PAUSE, FAILURES_KEPT_MS, SIGN_IN_PAUSE_MS } from '../limits';
+import {
+  CONFIRM_NOTICE_EVERY_MS,
+  FAILURE_WINDOW_MS,
+  FAILURES_BEFORE_PAUSE,
+  FAILURES_KEPT_MS,
+  SIGN_IN_PAUSE_MS,
+} from '../limits';
+import { confirmPaused } from '../reverification';
+import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
+import { openedAtOf } from '../sessions/session-rows';
 import { verifyPassword } from './password';
 
 /** A password never verified against a real hash still costs time, so a password check cannot be an account oracle. */
@@ -40,29 +49,26 @@ export function failureKeyOf(secretKey: string, email: string): Buffer {
   return createHmac('sha256', key).update(heldMailboxOf(email)).digest();
 }
 
-interface Standing {
-  email: string;
-  own: boolean;
-}
-
-function accountKeyOf(secretKey: string, userId: string, account: Standing | undefined): Buffer {
-  if (account?.own) return failureKeyOf(secretKey, account.email);
-  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:account-password-failures', 32));
-  return createHmac('sha256', key).update(userId).digest();
-}
-
-/** The key the passwords of the account `userId` are counted under where it gives them itself, to confirm it's you or change its password: its address's, as {@link failureKeyOf} reads it, while that address is its own (`ownAddressSql`, constitution row 20), else an HMAC keyed from `SECRET_KEY` of its id, so an account that password sign-in at its address doesn't reach can neither clear nor pause the count there. */
-export async function accountFailureKeyOf(
+/** The key password sign-in at the address of the account `userId` is counted under, as {@link failureKeyOf} reads it, while that address is its own (`ownAddressSql`, constitution row 20); else null, so an account that password sign-in at its address doesn't reach can't clear the count there. */
+export async function ownMailboxKeyOf(
   sql: Sql,
   secretKey: string,
   openSignup: boolean,
   userId: string,
-): Promise<Buffer> {
-  const [account] = await sql<Standing>(
+): Promise<Buffer | null> {
+  const [account] = await sql<{ email: string; own: boolean }>(
     `SELECT u.email, ${ownAddressSql('u', '$2')} AS own FROM users u WHERE u.id = $1`,
     [userId, openSignup],
   );
-  return accountKeyOf(secretKey, userId, account);
+  return account?.own ? failureKeyOf(secretKey, account.email) : null;
+}
+
+/** What a signed-in session gives to prove it's still its holder; its wrong ones are counted apart, so a right password never clears its wrong codes. */
+type Given = 'password' | 'code';
+
+function sessionFailuresKeyOf(secretKey: string, named: string): Buffer {
+  const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:session-failures', 32));
+  return createHmac('sha256', key).update(named).digest();
 }
 
 const PROVEN_PASSWORD: unique symbol = Symbol('sarati.proven-password');
@@ -71,42 +77,42 @@ const PROVEN_PASSWORD: unique symbol = Symbol('sarati.proven-password');
 export interface ProvenPassword {
   readonly userId: string;
   readonly hashedPassword: string;
-  /** The address it was typed at to sign in, or null for one the signed-in account gave itself. */
-  readonly typedAt: string | null;
+  /** The address it was typed at to sign in. */
+  readonly typedAt: string;
   readonly [PROVEN_PASSWORD]: true;
 }
 
-// Asked under the admission lock: null once the password is no longer the account's, or sign-in at the address it was typed at no longer reaches the account.
-async function standingKeyOf(sql: Sql, env: EnvConfig, proven: ProvenPassword): Promise<Buffer | null> {
-  const [account] = await sql<Standing & { reached: boolean | null }>(
-    `SELECT u.email, ${ownAddressSql('u', '$3')} AS own, lower(u.email) = $4 AS reached
+// Asked under the admission lock: whether the password is still the account's, and sign-in at the address it was typed at still reaches the account.
+async function stillStands(sql: Sql, env: EnvConfig, proven: ProvenPassword): Promise<boolean> {
+  const [account] = await sql<{ reached: boolean }>(
+    `SELECT ${ownAddressSql('u', '$3')} AND lower(u.email) = $4 AS reached
        FROM users u WHERE u.id = $1 AND u.hashed_password = $2`,
-    [proven.userId, proven.hashedPassword, env.openSignup, proven.typedAt && heldAddress(proven.typedAt)],
+    [proven.userId, proven.hashedPassword, env.openSignup, heldAddress(proven.typedAt)],
   );
-  if (!account) return null;
-  if (proven.typedAt === null) return accountKeyOf(env.secretKey, proven.userId, account);
-  return account.own && account.reached ? failureKeyOf(env.secretKey, proven.typedAt) : null;
+  return account?.reached === true;
 }
 
 const SECOND_FACTOR_TURN: unique symbol = Symbol('sarati.second-factor-turn');
 
-/** A turn at judging one second-factor code of an account, counted against it before it is judged; only {@link SignInFailures.takeSecondFactorTurn} mints one. */
+/** A turn at judging one second-factor code, counted before it is judged against the account at a sign-in's step ({@link SignInFailures.takeSecondFactorTurn}), or against the signed-in session that gave it ({@link SignInFailures.takeSessionCodeTurn}); only those mint one. */
 export interface SecondFactorTurn {
   readonly userId: string;
-  /** The key the account's wrong codes are counted under, which a code that proves it clears. */
+  /** Whether a signed-in session gave the code, so its own count pauses and never the account's. */
+  readonly inSession: boolean;
+  /** The key its wrong codes are counted under, which a code that proves the account clears. */
   readonly key: Buffer;
-  /** The codes the account may still try before its second factor pauses, should this one be wrong. */
+  /** The codes that may still be tried before that count pauses, should this one be wrong. */
   readonly codesLeft: number;
-  /** How long the account's second factor pauses should this code — the one that pauses it — be wrong; null for every other code. */
+  /** How long that count pauses should this code — the one that pauses it — be wrong; null for every other code. */
   readonly pausesForS: number | null;
   /** When that pause would end; null for every other code. */
   readonly pausedUntil: Date | null;
-  /** Where to tell the account its second factor paused, should this code — the one that paused it — be wrong; null for every other code, and for an address that is not the account's own. */
+  /** Where to tell the account its second factor paused at sign-in, should this code — the one that paused it — be wrong; null for every other code, for a session's, and for an address that is not the account's own. */
   readonly pauseNotice: { to: string; pausedUntil: Date } | null;
   readonly [SECOND_FACTOR_TURN]: true;
 }
 
-/** The key the wrong second-factor codes of `userId` are counted under: an HMAC keyed from `SECRET_KEY` of the account's id, so the count is the account's alone, apart from its address's wrong passwords. */
+/** The key the wrong second-factor codes of `userId` at a sign-in's step are counted under: an HMAC keyed from `SECRET_KEY` of the account's id, so the count is the account's alone, apart from its address's wrong passwords and from what its signed-in sessions give. */
 export function secondFactorKeyOf(secretKey: string, userId: string): Buffer {
   const key = Buffer.from(hkdfSync('sha256', secretKey, '', 'sarati:second-factor-failures', 32));
   return createHmac('sha256', key).update(userId).digest();
@@ -127,7 +133,7 @@ export function sweepSignInFailures(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** Wrong passwords per mailbox (constitution row 30): each password is counted against the mailbox its address names before it is judged, so within an hour only 10 are ever judged there under any spelling; the 10th pauses its password sign-in for an hour, alike for an address with no account, and a 10th that was wrong is emailed to an account that has a password, at its address while that is its own; an account whose address is not its own has the passwords it gives itself counted under its id instead ({@link accountFailureKeyOf}). */
+/** Wrong passwords and codes, each counted before it is judged and ten within an hour pausing that count for an hour (constitution rows 30 and 33): at sign-in, passwords against the mailbox the address names, under any spelling and alike for one with no account, and codes against the account; from a signed-in session, against that session alone ({@link checkInSession}, {@link takeSessionCodeTurn}), so neither a thief's session nor a stranger at sign-in pauses the owner's. */
 @Injectable()
 export class SignInFailures implements OnModuleDestroy {
   private readonly recording = new Set<Promise<void>>();
@@ -144,57 +150,22 @@ export class SignInFailures implements OnModuleDestroy {
     await settlesWithin(Promise.all(this.recording), this.deadline.remainingMs());
   }
 
+  private get env(): EnvConfig {
+    return this.config.get('env', { infer: true });
+  }
+
   /** `password` proven the password of `holder`, the account password sign-in at `email` reaches or null for none, for {@link settle} to sign in with; null when it is not: counted against the address before it is judged, never judged while that address's password sign-in is paused, and judged as long when there is no account or no password. */
-  check(email: string, password: string, holder: PasswordHolder | null): Promise<ProvenPassword | null> {
-    return this.judge(
-      failureKeyOf(this.config.get('env', { infer: true }).secretKey, email),
-      password,
-      holder,
-      email,
-    );
-  }
-
-  /** Whether `password`, given by the signed-in account `holder` itself, was its password when judged: counted and paused as {@link check} does, under {@link accountFailureKeyOf}, a right one forgotten by {@link settle} only while it stands. */
-  async checkAccount(holder: PasswordHolder, password: string): Promise<boolean> {
-    const env = this.config.get('env', { infer: true });
-    const sql = sqlOver(this.dataSource.manager);
-    const proven = await this.judge(
-      await accountFailureKeyOf(sql, env.secretKey, env.openSignup, holder.id),
-      password,
-      holder,
-      null,
-    );
-    if (!proven) return false;
-    await this.settle(proven, () => Promise.resolve());
-    return true;
-  }
-
-  /** Run `open` for the password `proven` judged right, in one transaction under the admission lock in shared mode, which every confirmation and password write takes exclusive, while the password still stands: it is still the account's, and password sign-in at the address it was typed at still reaches the account (`ownAddressSql`); then forget the count it stands under as the account's address decides it now ({@link accountFailureKeyOf}, constitution row 30). Null once it no longer stands, opening and forgetting nothing. */
-  settle<T>(proven: ProvenPassword, open: (em: EntityManager) => Promise<T>): Promise<T | null> {
-    const env = this.config.get('env', { infer: true });
-    return this.dataSource.transaction(async (em) => {
-      const sql = sqlOver(em);
-      await sql('SELECT pg_advisory_xact_lock_shared($1, 0)', [ADMISSION_LOCK_SPACE]);
-      const key = await standingKeyOf(sql, env, proven);
-      if (!key) return null;
-      const opened = await open(em);
-      await clearSignInFailures(sql, key);
-      return opened;
-    });
-  }
-
-  private async judge(
-    key: Buffer,
+  async check(
+    email: string,
     password: string,
     holder: PasswordHolder | null,
-    typedAt: string | null,
   ): Promise<ProvenPassword | null> {
-    const turn = await this.take(key);
+    const turn = await this.take(failureKeyOf(this.env.secretKey, email));
     if (!turn) return null;
     const hash = holder?.hashedPassword ?? null;
     const right = await verifyPassword(password, hash ?? DUMMY_HASH);
     if (!holder || hash === null) return null;
-    if (right) return { userId: holder.id, hashedPassword: hash, typedAt, [PROVEN_PASSWORD]: true };
+    if (right) return { userId: holder.id, hashedPassword: hash, typedAt: email, [PROVEN_PASSWORD]: true };
     if (turn.pausedUntil) {
       this.recordPaused(holder.id, 'password', turn.pausedUntil);
       await this.mailPaused(holder.id, turn.pausedUntil);
@@ -202,27 +173,54 @@ export class SignInFailures implements OnModuleDestroy {
     return null;
   }
 
-  /** Count a second-factor code of `userId` before it is judged (constitution row 33): a turn to judge it, or how long the account's second factor stays paused, 10 wrong codes within an hour having paused it for an hour; never its address's password count. */
-  async takeSecondFactorTurn(userId: string): Promise<SecondFactorTurn | { pausedForS: number }> {
-    const key = secondFactorKeyOf(this.config.get('env', { infer: true }).secretKey, userId);
+  /** Whether `password`, given by the signed-in `session`, is its account's: counted against that session alone, which a right one clears; throws `confirm_paused` for the tenth wrong one within an hour, and for every one in the hour after it. */
+  async checkInSession(session: SessionPrincipal, password: string): Promise<boolean> {
+    const key = await this.keyOfSession(session, 'password');
     const turn = await this.take(key);
-    if (turn) {
-      return {
-        userId,
-        key,
-        codesLeft: Math.max(0, FAILURES_BEFORE_PAUSE - turn.failures),
-        pausesForS: turn.pausedUntil && seconds(SIGN_IN_PAUSE_MS),
-        pausedUntil: turn.pausedUntil,
-        pauseNotice: turn.pausedUntil && (await this.noticeOf(userId, turn.pausedUntil)),
-        [SECOND_FACTOR_TURN]: true,
-      };
+    if (!turn) throw confirmPaused(await this.pausedForS(key));
+    const hash = session.user.hashedPassword;
+    if (hash !== null && (await verifyPassword(password, hash))) {
+      await clearSignInFailures(sqlOver(this.dataSource.manager), key);
+      return true;
     }
-    const [paused] = await rawQuery<{ for_s: number }>(
-      this.dataSource.manager,
-      `SELECT ceil(extract(epoch FROM paused_until - now()))::int AS for_s FROM sign_in_failures WHERE key_hash = $1`,
-      [key],
-    );
-    return { pausedForS: Math.max(1, paused?.for_s ?? 1) };
+    if (!turn.pausedUntil) return false;
+    await this.mailConfirmPaused(session.user.id, 'password');
+    throw confirmPaused(seconds(SIGN_IN_PAUSE_MS));
+  }
+
+  /** Run `open` for the password `proven` judged right, in one transaction under the admission lock in shared mode, which every confirmation and password write takes exclusive, while the password still stands: it is still the account's, and password sign-in at the address it was typed at still reaches the account (`ownAddressSql`); then forget that address's count. Null once it no longer stands, opening and forgetting nothing. */
+  settle<T>(proven: ProvenPassword, open: (em: EntityManager) => Promise<T>): Promise<T | null> {
+    const env = this.env;
+    return this.dataSource.transaction(async (em) => {
+      const sql = sqlOver(em);
+      await sql('SELECT pg_advisory_xact_lock_shared($1, 0)', [ADMISSION_LOCK_SPACE]);
+      if (!(await stillStands(sql, env, proven))) return null;
+      const opened = await open(em);
+      await clearSignInFailures(sql, failureKeyOf(env.secretKey, proven.typedAt));
+      return opened;
+    });
+  }
+
+  /** Count a second-factor code of `userId` at a sign-in's step before it is judged (constitution row 33): a turn to judge it, or how long the account's second factor stays paused, 10 wrong codes within an hour having paused it for an hour; never its address's password count, nor a signed-in session's. */
+  async takeSecondFactorTurn(userId: string): Promise<SecondFactorTurn | { pausedForS: number }> {
+    const key = secondFactorKeyOf(this.env.secretKey, userId);
+    const turn = await this.take(key);
+    if (!turn) return { pausedForS: await this.pausedForS(key) };
+    const pauseNotice = turn.pausedUntil && (await this.noticeOf(userId, turn.pausedUntil));
+    return this.codeTurn({ userId, inSession: false, key, pauseNotice }, turn);
+  }
+
+  /** Count a second-factor code the signed-in `session` gives before it is judged, against that session alone: a turn to judge it; throws `confirm_paused` in the hour after its tenth wrong one. */
+  async takeSessionCodeTurn(session: SessionPrincipal): Promise<SecondFactorTurn> {
+    const key = await this.keyOfSession(session, 'code');
+    const turn = await this.take(key);
+    if (!turn) throw confirmPaused(await this.pausedForS(key));
+    return this.codeTurn({ userId: session.user.id, inSession: true, key, pauseNotice: null }, turn);
+  }
+
+  /** Email the account of `turn`, a signed-in session's, when the wrong code it counted is the one that paused that session's confirming. */
+  async sessionCodeWrong(turn: SecondFactorTurn): Promise<void> {
+    if (turn.pausesForS !== null) await this.mailConfirmPaused(turn.userId, 'code');
   }
 
   /** Record that the second factor of `turn`'s account is paused, and email it, when the wrong code `turn` counted is the one that paused it; once a pause. */
@@ -230,7 +228,7 @@ export class SignInFailures implements OnModuleDestroy {
     if (turn.pausedUntil) this.recordPaused(turn.userId, 'second_factor', turn.pausedUntil);
     const notice = turn.pauseNotice;
     if (!notice) return;
-    const { frontendUrl } = this.config.get('env', { infer: true });
+    const { frontendUrl } = this.env;
     this.dispatcher.dispatch(
       {
         purpose: 'two_step_paused',
@@ -253,7 +251,7 @@ export class SignInFailures implements OnModuleDestroy {
   private async mailPaused(userId: string, pausedUntil: Date): Promise<void> {
     const notice = await this.noticeOf(userId, pausedUntil);
     if (!notice) return;
-    const { frontendUrl } = this.config.get('env', { infer: true });
+    const { frontendUrl } = this.env;
     this.dispatcher.dispatch(
       {
         purpose: 'sign_in_paused',
@@ -269,12 +267,62 @@ export class SignInFailures implements OnModuleDestroy {
     userId: string,
     pausedUntil: Date,
   ): Promise<{ to: string; pausedUntil: Date } | null> {
-    const to = await noticeAddressOf(
-      sqlOver(this.dataSource.manager),
-      userId,
-      this.config.get('env', { infer: true }).openSignup,
-    );
+    const to = await noticeAddressOf(sqlOver(this.dataSource.manager), userId, this.env.openSignup);
     return to ? { to, pausedUntil } : null;
+  }
+
+  // At most once a day an account, however many of its sessions pause, so a stolen one can't spend the instance's mail.
+  private async mailConfirmPaused(userId: string, given: Given): Promise<void> {
+    const { openSignup, secretKey, frontendUrl } = this.env;
+    const to = await noticeAddressOf(sqlOver(this.dataSource.manager), userId, openSignup);
+    if (!to) return;
+    const [owed] = await rawQuery<{ at: Date }>(
+      this.dataSource.manager,
+      `INSERT INTO sign_in_failures AS f (key_hash, failures, window_started_at) VALUES ($1, 1, now())
+       ON CONFLICT (key_hash) DO UPDATE SET window_started_at = now(), updated_at = now()
+        WHERE f.window_started_at <= now() - make_interval(secs => $2)
+       RETURNING f.window_started_at AS at`,
+      [sessionFailuresKeyOf(secretKey, `notice.${userId}`), seconds(CONFIRM_NOTICE_EVERY_MS)],
+    );
+    if (!owed) return;
+    this.dispatcher.dispatch(
+      {
+        purpose: 'confirm_paused',
+        ref: userId,
+        to,
+        idempotencyKey: `confirm_paused:${userId}:${owed.at.getTime()}`,
+      },
+      () => Promise.resolve(confirmPausedMail({ given, pausedForS: seconds(SIGN_IN_PAUSE_MS), frontendUrl })),
+    );
+  }
+
+  // Named by when the session was opened, which its new id keeps (constitution row 30), so its count goes with it.
+  private async keyOfSession(session: SessionPrincipal, given: Given): Promise<Buffer> {
+    const openedAt = await openedAtOf(sqlOver(this.dataSource.manager), session.sessionId);
+    if (openedAt === null) throw sessionEnded();
+    return sessionFailuresKeyOf(this.env.secretKey, `${given}.${session.user.id}.${openedAt}`);
+  }
+
+  private codeTurn(
+    named: Pick<SecondFactorTurn, 'userId' | 'inSession' | 'key' | 'pauseNotice'>,
+    turn: { pausedUntil: Date | null; failures: number },
+  ): SecondFactorTurn {
+    return {
+      ...named,
+      codesLeft: Math.max(0, FAILURES_BEFORE_PAUSE - turn.failures),
+      pausesForS: turn.pausedUntil && seconds(SIGN_IN_PAUSE_MS),
+      pausedUntil: turn.pausedUntil,
+      [SECOND_FACTOR_TURN]: true,
+    };
+  }
+
+  private async pausedForS(key: Buffer): Promise<number> {
+    const [paused] = await rawQuery<{ for_s: number }>(
+      this.dataSource.manager,
+      `SELECT ceil(extract(epoch FROM paused_until - now()))::int AS for_s FROM sign_in_failures WHERE key_hash = $1`,
+      [key],
+    );
+    return Math.max(1, paused?.for_s ?? 1);
   }
 
   // One statement under its key's row lock, so of guesses at once each counts every one before it; none while it is paused.

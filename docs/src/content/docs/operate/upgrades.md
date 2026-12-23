@@ -367,6 +367,19 @@ cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH live AS (S
 `(0 rows)` means there is none. A step that both sides of an If lead to is listed as well; it ran every
 time already.
 
+#### Wrong tries on a signed-in device pause that device only
+
+Ten wrong passwords or two-step codes given on a device that's signed in — confirming it's you,
+changing the password, new backup codes, turning two-step off — used to pause the whole account for an
+hour, sign-in and your other devices included. Now they
+[pause that device alone](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in), and wrong
+ones at sign-in no longer pause a device that's signed in. The account is emailed, once a day at most.
+
+- **A script that confirms with a session's token** gets `429` `confirm_paused` with `retry_after_s`
+  for the tenth wrong password or code within an hour, and for every one in the hour after it. That was
+  `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
+  what a sign-in answers.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

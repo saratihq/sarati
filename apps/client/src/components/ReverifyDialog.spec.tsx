@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -196,19 +196,67 @@ describe("ReverifyDialog: confirming it's you in place", () => {
     }
   });
 
-  it("says a refused password might be the pause, which refuses the right one too", async () => {
+  const wrong = () => new api.ApiError("no", 401, "invalid_credentials", { code: "invalid_credentials" });
+  const paused = () => new api.ApiError("no", 429, "confirm_paused", { code: "confirm_paused", retry_after_s: 2400 });
+
+  it("tells a wrong password from the pause, which names how long it lasts", async () => {
     signsInWith(true, [], []);
-    vi.mocked(api.reverifyPassword).mockRejectedValueOnce(
-      new api.ApiError("That password does not match this account, or password sign-in is paused after too many tries.", 401, "invalid_credentials", {
-        code: "invalid_credentials",
-      }),
-    );
+    vi.mocked(api.reverifyPassword).mockRejectedValueOnce(wrong()).mockRejectedValueOnce(paused());
     render(deleting());
     const dialog = screen.getByRole("dialog");
-    await userEvent.type(await within(dialog).findByLabelText("Password"), "the-right-passphrase{Enter}");
-    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
-      "That isn't your password, or password checks are paused for an hour after too many wrong tries.",
+    await userEvent.type(await within(dialog).findByLabelText("Password"), "not-my-password{Enter}");
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("That isn't your password."));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(within(dialog).getByRole("alert").textContent).toBe(
+        "Too many wrong tries, so this device can't confirm it's you for 40 minutes. Your other devices still can.",
+      ),
     );
+
+    vi.mocked(api.reverifyPassword).mockRejectedValueOnce(new api.ApiError("ThrottlerException: Too Many Requests", 429, undefined, {}, 42));
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(within(dialog).getByRole("alert").textContent).toBe("Try again in 42 seconds."));
+  });
+
+  it("offers a forgotten password a reset by email beside it, coming back where it was asked, but not while the password is checked", async () => {
+    signsInWith(true, [], []);
+    const checking = Promise.withResolvers<void>();
+    vi.mocked(api.reverifyPassword).mockReturnValueOnce(checking.promise);
+    render(deleting("/settings?delete=1"));
+    const dialog = screen.getByRole("dialog");
+    const forgot = await within(dialog).findByRole("link", { name: "Forgot password?" });
+    expect(forgot).toHaveAttribute("href", "/forgot-password?redirect_url=%2Fsettings%3Fdelete%3D1");
+
+    await userEvent.type(within(dialog).getByLabelText("Password"), "not-my-password{Enter}");
+    expect(fireEvent.click(forgot)).toBe(false);
+    expect(offeredResetEmail()).toBe("");
+    await act(async () => checking.reject(paused()));
+    expect(dialog).not.toHaveTextContent("Ask an owner");
+
+    fireEvent.click(forgot);
+    expect(offeredResetEmail()).toBe("me@example.com");
+  });
+
+  it("names an owner's help once a password is refused only where no reset can be emailed and no provider confirms it", async () => {
+    const HELP = "Forgotten it? Ask an owner of this Sarati to set a password for you with sarati-set-password.";
+    for (const [mail, verified, connected, helps] of [
+      [false, true, [], true],
+      [true, false, [], true],
+      [false, true, ["github"], false],
+      [true, true, [], false],
+    ] as [boolean, boolean, api.SignInProvider[], boolean][]) {
+      signsInWith(true, ["github"], connected, { mail, verified });
+      vi.mocked(api.reverifyPassword).mockRejectedValueOnce(paused());
+      const { unmount } = render(deleting());
+      const dialog = screen.getByRole("dialog");
+      const box = await within(dialog).findByLabelText("Password");
+      expect(within(dialog).queryByRole("link", { name: "Forgot password?" }) !== null).toBe(mail && verified);
+      expect(dialog).not.toHaveTextContent("Ask an owner");
+      await userEvent.type(box, "not-my-password{Enter}");
+      await within(dialog).findByRole("alert");
+      expect(within(dialog).queryByText(HELP) !== null).toBe(helps);
+      unmount();
+    }
   });
 
   it("keeps focus on Confirm while it checks the password, and there once the password is refused", async () => {
@@ -346,6 +394,16 @@ describe("ReverifyDialog: an account with two-step verification on", () => {
 
     await userEvent.keyboard("222222");
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("That was the last try for now."));
+  });
+
+  it("names how long confirming is paused after too many wrong codes, offering no password reset, which wouldn't end it", async () => {
+    enrolled();
+    reverifyCode.mockRejectedValueOnce(refusal("confirm_paused", 429, { retry_after_s: 3600 }));
+    open();
+    await screen.findByLabelText("Authenticator code");
+    await userEvent.keyboard("111111");
+    expect(await screen.findByRole("alert")).toHaveTextContent("this device can't confirm it's you for 60 minutes.");
+    expect(screen.queryByRole("link", { name: "Forgot password?" })).not.toBeInTheDocument();
   });
 
   it("moves to a backup code when the authenticator can't be checked here", async () => {

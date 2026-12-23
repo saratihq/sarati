@@ -155,7 +155,7 @@ account of their own; nothing is merged. While their account holds the address, 
 there doesn't reach the vouched one, even where theirs has no password, and none of the vouched
 account's notices — a password change, a pause, two-step, a provider connected — is emailed there;
 its sessions, and any Google or GitHub connected to it, still sign it in, and the passwords it gives
-confirming it's you or changing its password [count against it alone](#too-many-wrong-passwords). If they delete their account
+confirming it's you or changing its password [count against that device alone](#too-many-wrong-tries-on-a-device-thats-signed-in). If they delete their account
 or move it to another address, the vouched account's password signs it in again. Both accounts show
 the same address, in member lists and in every workspace each one is in, and nothing there tells
 them apart. Signing up again once email is on makes such a second account, and password sign-in
@@ -622,9 +622,8 @@ filled in, and works from a device that is still signed in.
 
 ### Too many wrong passwords
 
-Ten wrong passwords for one address within an hour — signing in, confirming it's you or changing a
-password, under any spelling of its domain — pause password sign-in
-there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
+Ten wrong passwords for one address within an hour, signing in under any spelling of its domain,
+pause password sign-in there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
 past ten. An account with a password is emailed that it happened, at an address it holds confirmed,
 or through an invite while no other account holds it confirmed. While it lasts even the right
 password is refused, and the screen says it might be the pause. Devices already signed in stay
@@ -638,9 +637,28 @@ reset for a day; then `sarati-set-password` is the way back in.
 Password sign-in at an address never reaches an account whose address isn't its own: one an invite
 [vouched for](#an-address-an-invite-vouched-for) while another account holds the address confirmed,
 or one neither vouched for nor holding its address confirmed. The passwords such an account gives
-confirming it's you or changing its password are counted against it alone: right or wrong, they
-never count toward the pause at its address or clear the count there, and ten wrong ones within an
-hour refuse only its own passwords for an hour, emailing no one.
+confirming it's you or changing its password never count toward the pause at its address or clear the
+count there.
+
+### Too many wrong tries on a device that's signed in
+
+A password or a two-step code given on a device that's already signed in — confirming it's you,
+changing the password, new backup codes or turning two-step off — is counted for that device alone,
+passwords and codes apart. Ten wrong ones within an hour pause it there for an hour: the tenth is
+answered with the pause, even the right one is refused until it ends, and the screen says how long to
+wait. The device stays signed in, but it can't change the password while passwords are paused there,
+nor sign out your other devices once its last confirmation is 10 minutes old.
+
+Your other devices and signing in aren't affected, nor does a pause at
+[sign-in](#too-many-wrong-passwords) affect a device that's signed in: someone at a device you left
+signed in, or who only knows your address, can't stop you from confirming it's you elsewhere and
+signing that device out. Reloading, or signing out the others, gives a device no fresh tries.
+
+The account is emailed the first time in a day that this happens, at an address it holds confirmed,
+or through an invite while no other account holds it confirmed, with a link to **Where you're signed
+in**. Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email
+and your address is confirmed, Google, GitHub or single sign-on confirms it's you where one is
+connected, and otherwise whoever runs this Sarati can set a new one with `sarati-set-password`.
 
 ### Setting a password from the server
 
@@ -735,16 +753,18 @@ from the server.
 
 ### Too many wrong codes
 
-Ten wrong codes for one account within an hour — signing in, confirming it's you, new backup codes
-or turning it off — pause its codes for an hour: the tenth is answered with the pause, even the right
-code is refused until it ends, and the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
+Ten wrong codes for one account within an hour, signing in, pause its codes there for an hour: the
+tenth is answered with the pause, even the right code or a backup code is refused until it ends, and
+the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
+Codes given on a device that's already signed in are
+[counted for that device](#too-many-wrong-tries-on-a-device-thats-signed-in) instead.
 The account is emailed when a pause starts, at an address it holds confirmed, or through an invite
 while no other account holds it confirmed, since whoever typed them got past its password or another
 way in. Devices already signed in stay signed in.
 
 The count is the account's own, apart from its address's
 [wrong passwords](#too-many-wrong-passwords): a password reset and `sarati-set-password` leave it,
-so someone who holds the mailbox gets no fresh guesses. A right code, turning two-step off, or
+so someone who holds the mailbox gets no fresh guesses. A right code at sign-in, turning two-step off, or
 `sarati-reset-two-step` clears it.
 
 ### Turning off someone's two-step from the server

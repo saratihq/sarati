@@ -469,10 +469,10 @@ describe("TwoStepSettings: once it's on", () => {
 
   it("names the pause after too many wrong codes", async () => {
     account(ON());
-    regenerate.mockRejectedValue(refusal("two_step_paused", 429, { retry_after_s: 600 }));
+    regenerate.mockRejectedValue(refusal("confirm_paused", 429, { retry_after_s: 600 }));
     render(<TwoStepSettings />);
     await user.click(await screen.findByRole("button", { name: "New backup codes" }));
     await user.keyboard("999999");
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Try again in 10 minutes."));
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("this device can't confirm it's you for 10 minutes."));
   });
 });

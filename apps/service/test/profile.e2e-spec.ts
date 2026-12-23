@@ -509,16 +509,20 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       ...account,
       session: await sessionFor(db, account.id, SSO_SECRET_KEY, { verifiedAgoMs: 60_000 }),
     });
-    /** The password notices dispatched while `account` changes its password from Settings, then gives 10 wrong current passwords. */
+    /** The password notices dispatched while `account` changes its password from Settings, gives 10 wrong current passwords in another session, then 10 wrong ones to sign in. */
     const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
       const mailed = await mailDispatchedDuring(async () => {
         await passwordChanged(account);
         const guessing = await inAnotherSession(account);
         for (let i = 0; i < 10; i++)
-          await changePassword(guessing, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
+          await changePassword(guessing, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(
+            i < 9 ? 400 : 429,
+          );
+        for (let i = 0; i < 10; i++) await login(account.email, `a-wrong-guess-${i}`).expect(401);
       });
+      const notices = ['password_changed', 'confirm_paused', 'sign_in_paused'];
       return mailed
-        .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
+        .filter(({ purpose, ref }) => ref === account.id && notices.includes(purpose))
         .map(({ purpose, to }) => ({ purpose, to }));
     };
     /** An account whose address is not its own, and the account password sign-in at that address reaches. */
@@ -542,10 +546,11 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       return { account, holder };
     };
 
-    it('emails a vouched account that its password changed or its password sign-in paused while its address is its own, and neither while another account holds the address confirmed', async () => {
+    it('emails a vouched account that its password changed, or confirming it is you or its password sign-in paused, while its address is its own, and none of these while another account holds the address confirmed', async () => {
       const own = await vouched('notice-own');
       expect(await passwordNotices(own)).toEqual([
         { purpose: 'password_changed', to: own.email },
+        { purpose: 'confirm_paused', to: own.email },
         { purpose: 'sign_in_paused', to: own.email },
       ]);
 
@@ -555,13 +560,13 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       expect(await passwordNotices(overridden)).toEqual([]);
     });
 
-    it('emails an account holding its address neither confirmed nor vouched for, as migration 043 left a letter-case twin, neither that its password changed nor that its password checks paused', async () => {
+    it('emails an account holding its address neither confirmed nor vouched for, as migration 043 left a letter-case twin, neither that its password changed nor that confirming it is you or signing in paused', async () => {
       const { account } = await demotedTwin('notice-twin');
       expect(await standing(account.id)).toEqual({ email_verified: false, email_vouched: false });
       expect(await passwordNotices(account)).toEqual([]);
     });
 
-    it('counts the passwords an account whose address is not its own confirms it is you or changes its password with against it alone, so they neither pause password sign-in at the address nor clear its count: a vouched account another account overrides, and a letter-case twin migration 043 demoted', async () => {
+    it('counts the passwords an account whose address is not its own confirms it is you or changes its password with against its session alone, so they neither pause password sign-in at the address nor clear its count: a vouched account another account overrides, and a letter-case twin migration 043 demoted', async () => {
       const wrongAt = async (email: string, times: number): Promise<number[]> => {
         const statuses: number[] = [];
         for (let i = 0; i < times; i++) statuses.push((await login(email, `a-wrong-guess-${i}`)).status);
@@ -573,11 +578,11 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       ] as const) {
         const alone = await make(`count-alone-${kind}`);
         const mailed = await mailDispatchedDuring(async () => {
-          for (let i = 0; i < 10; i++) await reverify(alone.account, `a-wrong-guess-${i}`).expect(401);
+          for (let i = 0; i < 10; i++)
+            await reverify(alone.account, `a-wrong-guess-${i}`).expect(i < 9 ? 401 : 429);
         });
-        expect(mailed.filter(({ purpose }) => purpose === 'sign_in_paused')).toEqual([]);
-        const elsewhere = await inAnotherSession(alone.account);
-        expect((await reverify(elsewhere, alone.account.password)).body.code).toBe('invalid_credentials');
+        expect(mailed.filter(({ purpose }) => purpose.endsWith('_paused'))).toEqual([]);
+        await reverify(await inAnotherSession(alone.account), alone.account.password).expect(200);
         expect((await login(alone.account.email, alone.holder.password)).body.user?.id).toBe(alone.holder.id);
 
         const guessed = await make(`count-guessed-${kind}`);

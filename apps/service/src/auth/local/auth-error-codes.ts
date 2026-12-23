@@ -35,6 +35,7 @@ export const AUTH_ERROR_CODES = [
   'reverify_one_method',
   'password_unavailable',
   'reauth_required',
+  'confirm_paused',
   'session_ended',
   'session_required',
   'account_deleted',

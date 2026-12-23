@@ -104,9 +104,7 @@ describe("PasswordSettings: Settings → Security → Password", () => {
     await user.click(screen.getByRole("button", { name: "Change password" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Couldn't confirm your password");
-    expect(alert).toHaveTextContent(
-      "That isn't your current password, or password checks are paused for an hour after too many wrong tries.",
-    );
+    expect(alert).toHaveTextContent("That isn't your current password.");
     expect(screen.getByLabelText("Current password")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByLabelText("Current password").getAttribute("aria-describedby")).toContain(alert.id);
     await waitFor(() => expect(screen.getByLabelText("Current password")).toHaveFocus());

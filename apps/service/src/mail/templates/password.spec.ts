@@ -1,4 +1,5 @@
 import {
+  confirmPausedMail,
   passwordChangedMail,
   passwordResetCodeMail,
   resetUseProviderMail,
@@ -50,12 +51,30 @@ describe('the password emails', () => {
     expect(mail.text).toContain('Reset your password: https://sarati.example.com/forgot-password');
   });
 
+  it.each([
+    ['password', 'wrong passwords'],
+    ['code', 'wrong two-step verification codes'],
+  ] as const)(
+    'tells an account a signed-in device gave too many wrong ones of a %s, that only it is paused, and where to end it',
+    (given, wrong) => {
+      const mail = confirmPausedMail({ given, pausedForS: 3600, frontendUrl: FRONTEND_URL });
+      expect(mail.subject).toBe(`Too many ${wrong} on a device signed in to your Sarati account`);
+      expect(mail.text).toContain(
+        "that device can't confirm it's you for 60 minutes. Your other devices aren't affected.",
+      );
+      expect(mail.text).toContain(
+        "See where you're signed in: https://sarati.example.com/settings/security#sessions",
+      );
+    },
+  );
+
   it('loads nothing remote and links only to FRONTEND_URL', () => {
     for (const mail of [
       passwordResetCodeMail({ code: '1', validForS: 600, frontendUrl: FRONTEND_URL }),
       resetUseProviderMail(FRONTEND_URL),
       passwordChangedMail({ how: 'change', frontendUrl: FRONTEND_URL }),
       signInPausedMail({ pausedForS: 3600, frontendUrl: FRONTEND_URL }),
+      confirmPausedMail({ given: 'password', pausedForS: 3600, frontendUrl: FRONTEND_URL }),
     ]) {
       expect(mail.html).not.toMatch(/<img|<link|url\(|src=/i);
       expect(linksIn(mail.html).every((url) => url.startsWith('https://sarati.example.com/'))).toBe(true);

@@ -16,3 +16,11 @@ export function assertRecentlyVerified(principal: Principal): void {
     throw new DomainError("Confirm it's you to continue.", 403, { code: 'reauth_required' });
   }
 }
+
+/** 429 once ten wrong passwords, or ten wrong codes, within an hour paused confirming it's you in the session that gave them, and when to try again. */
+export function confirmPaused(retryAfterS: number): DomainError {
+  return new DomainError("Too many wrong tries here — confirming it's you is paused for now.", 429, {
+    code: 'confirm_paused',
+    retry_after_s: retryAfterS,
+  });
+}

@@ -146,7 +146,7 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   }),
   current_password_invalid: () => ({
     title: "Couldn't confirm your password",
-    body: "That isn't your current password, or password checks are paused for an hour after too many wrong tries.",
+    body: "That isn't your current password.",
     action: "none",
   }),
   password_follows_provider: () => ({
@@ -208,7 +208,12 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   }),
   two_step_paused: (_, wait) => ({
     title: "Too many wrong codes",
-    body: `Two-step verification is paused for this account. Try again ${wait === null ? "later" : `in ${waitText(wait)}`}.`,
+    body: `Two-step verification is paused for this account, and resetting your password won't end that. Try again ${wait === null ? "later" : `in ${waitText(wait)}`}.`,
+    action: "none",
+  }),
+  confirm_paused: (_, wait) => ({
+    title: "Confirming it's you is paused",
+    body: `Too many wrong tries, so this device can't confirm it's you ${wait === null ? "for now" : `for ${waitText(wait)}`}. Your other devices still can.`,
     action: "none",
   }),
   authenticator_unreadable: () => ({
