@@ -18,6 +18,7 @@ const json = (status: number, body: unknown) =>
 
 /** The tests sent, each with the data it took along. */
 let sent: { path: string; scope: unknown }[];
+let refusal: Response | undefined;
 const opened = vi.fn();
 
 type Step = { id: string; name?: string; node_type?: string; parameters?: Record<string, unknown> };
@@ -49,6 +50,7 @@ const send = (text: string) => ({ id: "send", name: "Send", parameters: { text }
 
 beforeEach(() => {
   sent = [];
+  refusal = undefined;
   opened.mockClear();
   useStepSamples.getState().clear();
   document.cookie = `${LOCAL_SESSION_COOKIE}=live; Path=/`;
@@ -59,6 +61,7 @@ beforeEach(() => {
       const { pathname } = new URL(url);
       if (!/\/test-(step|agent)$/.test(pathname)) return Promise.resolve(json(404, { detail: "Not Found" }));
       sent.push({ path: pathname.split("/").at(-1)!, scope: (JSON.parse(String(init?.body)) as { sample_scope: unknown }).sample_scope });
+      if (refusal) return Promise.resolve(refusal);
       return Promise.resolve(json(200, { outputs: { send: { ok: true }, agent: { text: "done", steps: [] } } }));
     }),
   );
@@ -213,5 +216,27 @@ describe("testing an agent", () => {
     await userEvent.type(task(), "Say hello{Enter}");
     expect(asks()).toMatch(/^There's no data from Start yet/);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("a test the service refuses", () => {
+  const TOO_LARGE = "The earlier steps' data is too large for a test of one step. Use Run to try the whole workflow.";
+  const AGENT = { id: "agent", name: "Agent", node_type: "orchestr:agent", parameters: { input: "Hi", model: { provider: "claude", model: "claude-sonnet-5" } } };
+
+  it.each([
+    ["a step", send("Hi")],
+    ["an agent", AGENT],
+  ])("says what to do about data that is too large for %s", async (_, tested) => {
+    await open([START, tested]);
+    refusal = json(413, { detail: "Request body too large" });
+    await userEvent.click(testButton());
+    expect(await screen.findByText(TOO_LARGE)).toBeInTheDocument();
+  });
+
+  it("says anything else as the service does", async () => {
+    await open([START, send("Hi")]);
+    refusal = json(422, { detail: "HTTP 413: file too big for this app" });
+    await userEvent.click(testButton());
+    expect(await screen.findByText("HTTP 413: file too big for this app")).toBeInTheDocument();
   });
 });

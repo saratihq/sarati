@@ -4167,6 +4167,14 @@ function AgentEditor({
   );
 }
 
+/** What a failed test says. A 413 is always the request's own size: an app's answer comes as a 422. */
+function whyTestFailed(e: unknown): string | undefined {
+  if (e instanceof api.ApiError && e.status === 413) {
+    return "The earlier steps' data is too large for a test of one step. Use Run to try the whole workflow.";
+  }
+  return e instanceof Error ? e.message : undefined;
+}
+
 /** The steps a test of the agent `nodeId` runs: the agent, then its tools. */
 function agentAndTools(doc: Record<string, unknown>, nodeId: string): IrNode[] {
   const tools = new Set(getIrEdges(doc).flatMap((e) => (e.source_node_id === nodeId && e.port_type === "tool" ? [e.target_node_id] : [])));
@@ -4247,7 +4255,7 @@ function AgentTestPanel({
         setState({ phase: "done", answer: typeof out?.text === "string" ? out.text : "" });
       })
       .catch((e) => {
-        setState({ phase: "error", message: e instanceof Error ? e.message : "The agent test failed." });
+        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed." });
       })
       .finally(() => {
         streamRef.current?.close();
@@ -4766,7 +4774,7 @@ export default function IrNodeInspector({
     } catch (e) {
       setTest({
         phase: "error",
-        message: e instanceof Error ? e.message : "The test run failed.",
+        message: whyTestFailed(e) ?? "The test run failed.",
         input: scope,
         missing,
       });
