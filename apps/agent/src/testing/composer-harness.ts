@@ -142,6 +142,15 @@ export class AgentProcess {
     );
   }
 
+  /** Asks the process to stop, as Docker does; resolves with how long it took to be gone. */
+  async terminate(): Promise<number> {
+    const asked = Date.now();
+    this.kill();
+    await this.exited;
+    if (this.ownHome) rmSync(this.ownHome, { recursive: true, force: true });
+    return Date.now() - asked;
+  }
+
   /** Ends the process, failing with its log when it had already exited on its own. */
   async stop(): Promise<void> {
     // A refused probe means the process is gone, so its exit is certain and is waited for, never raced.
@@ -152,13 +161,17 @@ export class AgentProcess {
     if (!alive) throw new Error(`the agent exited (code ${code})\n${this.log().slice(-4_000)}`);
   }
 
-  /** POSTs one composer message as the bearer of `token` and yields its events as they arrive. */
-  async *turn(token: string, body: Record<string, unknown>): AsyncGenerator<SseEvent> {
+  /** POSTs one composer message as the bearer of `token` and yields its events as they arrive, until `reader` aborts. */
+  async *turn(
+    token: string,
+    body: Record<string, unknown>,
+    reader: AbortSignal = AbortSignal.timeout(15_000),
+  ): AsyncGenerator<SseEvent> {
     const res = await fetch(`${this.base}/api/composer/stream`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: reader,
     });
     if (res.status !== 200 || !res.body) throw new Error(`the stream answered ${res.status}`);
     const decoder = new TextDecoder();

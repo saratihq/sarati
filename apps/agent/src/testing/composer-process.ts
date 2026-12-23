@@ -12,6 +12,9 @@ type ComposerServer = ReturnType<typeof createSdkMcpServer>;
 type Transport = Parameters<ComposerServer['instance']['connect']>[0];
 type Reply = Parameters<Transport['send']>[0];
 
+/** How long the real Agent SDK takes to end a turn it was told to close. */
+const SDK_CLOSES_IN_MS = 2_000;
+
 const service = (route: string): Promise<Response> => fetch(`${process.env.WORKFLOW_SERVICE_URL}${route}`);
 
 const text = (words: string): Record<string, unknown> => ({
@@ -57,12 +60,15 @@ function scriptedQuery({
   if (said.endsWith(TURN_SCRIPT.refuse)) {
     throw new Error('Claude Code executable not found at /nowhere/claude');
   }
+  let close = (): void => undefined;
+  const closed = new Promise<void>((resolve) => (close = () => setTimeout(resolve, SDK_CLOSES_IN_MS)));
   const turn = (async function* () {
     await service(SCRIPT_ROUTE.started);
     yield { type: 'system', subtype: 'init', session_id: 'sdk-session-scripted' };
     if (said.endsWith(TURN_SCRIPT.hold)) {
       yield text('holding');
-      await service(SCRIPT_ROUTE.release);
+      const released = await Promise.race([service(SCRIPT_ROUTE.release), closed]);
+      if (!released) return;
     }
     if (said.endsWith(TURN_SCRIPT.assume)) {
       const call = await toolCaller(options.mcpServers.composer);
@@ -74,7 +80,7 @@ function scriptedQuery({
     yield text(said);
     yield { type: 'result', subtype: 'success', is_error: false, num_turns: 1, total_cost_usd: 0 };
   })();
-  return Object.assign(turn, { close: (): void => undefined });
+  return Object.assign(turn, { close });
 }
 
 // The agent's AppModule in a process of its own, with a scripted Agent SDK; it sends its URL once it listens.
@@ -86,6 +92,7 @@ async function boot(): Promise<void> {
   const app = moduleRef.createNestApplication();
   const env = app.get(ConfigService<{ env: EnvConfig }, true>).get('env', { infer: true });
   trustProxies(app, env.trustProxyHops);
+  app.enableShutdownHooks();
   await app.listen(0, '127.0.0.1');
   process.send?.({ url: await app.getUrl() });
 }

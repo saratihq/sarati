@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
 import { Client, Pool } from 'pg';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
 import { PlatformKeysClient } from '../config/platform-keys.client';
 import { NO_SDK_HOME } from '../testing/transcripts';
@@ -42,11 +43,12 @@ async function agentProcess(pool: Pool): Promise<{
     turn.close = () => undefined;
     return turn;
   }) as unknown as QueryFn;
-  const threads = new ThreadStore(pool, NO_SDK_HOME);
+  const threads = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
   const moduleRef = await Test.createTestingModule({
     providers: [
       ComposerService,
       SessionStore,
+      ShutdownDeadline,
       PendingAnswers,
       { provide: ConfigService, useValue: { get: () => ENV } },
       { provide: WorkflowServiceClient, useValue: {} },

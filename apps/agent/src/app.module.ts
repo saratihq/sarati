@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { LoggerModule } from 'nestjs-pino';
 
+import { AppLifecycle } from './app.lifecycle';
 import { LogOutputModule, logOutput } from './common/log-output';
 import { genRequestId } from './common/request-id';
 import { REQUEST_LOG_SERIALIZERS } from './common/request-log';
@@ -33,5 +34,6 @@ import { requestLogLevel } from './health/request-log-level';
     ComposerModule,
   ],
   controllers: [HealthController],
+  providers: [AppLifecycle],
 })
 export class AppModule {}

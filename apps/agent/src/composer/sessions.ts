@@ -277,6 +277,11 @@ export class SessionStore implements OnApplicationShutdown {
     this.sessions.delete(id);
   }
 
+  /** Ends every turn in flight, for `reason`. */
+  endTurns(reason: Error): void {
+    for (const session of this.sessions.values()) session.turnAbort?.abort(reason);
+  }
+
   /** The live session already bound to a durable thread, if any (identity attach). */
   findByThread(threadId: string): ComposerSession | undefined {
     for (const session of this.sessions.values()) {

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import { isolatedSdk, transcriptsIn } from './sdk-home';
+import { LAST_WORDS_MS } from './composer.service';
 import { SessionStore } from './sessions';
 import { ThreadStore } from './thread-store';
 import { TranscriptSweeper } from './transcript-sweeper';
@@ -121,7 +123,9 @@ describe('the real Agent SDK, run as the composer runs it (a fake model on loopb
 
       expect(first).toEqual({ sessionId: expect.any(String), result: 'success', errors: [] });
       expect(second).toEqual({ ...first });
-      expect(new ThreadStore(null, sdkHome).transcriptExists(first.sessionId)).toBe(true);
+      expect(new ThreadStore(null, sdkHome, new ShutdownDeadline()).transcriptExists(first.sessionId)).toBe(
+        true,
+      );
       expect(jsonlUnder(join(userHome, '.claude'))).toEqual([]);
       const sent = seen.join('\n');
       expect(sent).toContain('say ok again');
@@ -135,11 +139,35 @@ describe('the real Agent SDK, run as the composer runs it (a fake model on loopb
       utimesSync(join(transcriptsIn(sdkHome), file!), old, old);
       const memoryOnly = { enabled: false } as unknown as ThreadStore;
       expect(await new TranscriptSweeper(memoryOnly, sessions, sdkHome).sweep()).toEqual([first.sessionId]);
-      expect(new ThreadStore(null, sdkHome).transcriptExists(first.sessionId)).toBe(false);
+      expect(new ThreadStore(null, sdkHome, new ShutdownDeadline()).transcriptExists(first.sessionId)).toBe(
+        false,
+      );
     } finally {
       sessions.onApplicationShutdown();
       await new Promise((resolve) => model.close(resolve));
       rmSync(root, { recursive: true, force: true });
     }
   }, 90_000);
+
+  it('ends a closed turn in the time a stop gives it, though the program behind it hears nothing', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'sdk-contract-'));
+    const testing = join(__dirname, '..', 'testing');
+    const options = {
+      ...isolatedSdk(join(home, 'sdk'), 'sk-ant-contract-test-not-a-key'),
+      pathToClaudeCodeExecutable: join(testing, 'deaf-claude.mjs'),
+    };
+    mkdirSync(join(home, 'sdk'));
+    try {
+      const { stdout } = await run(
+        process.execPath,
+        [join(testing, 'sdk-turn.mjs'), JSON.stringify({ prompt: 'hi', options, close: true })],
+        { env: { PATH: process.env.PATH, HOME: home }, timeout: 30_000 },
+      );
+      const turn = JSON.parse(stdout) as { sessionId: string; closedInMs: number };
+      expect(turn).toMatchObject({ sessionId: 'deaf', result: null, errors: [] });
+      expect(turn.closedInMs).toBeLessThan(LAST_WORDS_MS - 500);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 40_000);
 });

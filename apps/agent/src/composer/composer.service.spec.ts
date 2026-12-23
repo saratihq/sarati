@@ -6,6 +6,7 @@ import { Test } from '@nestjs/testing';
 import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import { SignJWT } from 'jose';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import {
   runApplyOps,
   runAskUser,
@@ -82,12 +83,13 @@ async function collect(events: AsyncGenerator<AttachEvent>): Promise<AttachEvent
 async function makeService(
   queryFn: QueryFn,
   client: Partial<WorkflowServiceClient> = {},
-  threads: ThreadStore = new ThreadStore(null, NO_SDK_HOME), // default: persistence off — the memory-only baseline
+  threads: ThreadStore = new ThreadStore(null, NO_SDK_HOME, new ShutdownDeadline()), // default: persistence off — the memory-only baseline
 ): Promise<{ service: ComposerService; sessions: SessionStore; answers: PendingAnswers }> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       ComposerService,
       SessionStore,
+      ShutdownDeadline,
       PendingAnswers,
       { provide: ConfigService, useValue: { get: () => ENV } },
       { provide: WorkflowServiceClient, useValue: client },

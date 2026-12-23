@@ -1,7 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { type BeforeApplicationShutdown, Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { query, type Query, type SDKAssistantMessageError } from '@anthropic-ai/claude-agent-sdk';
 
+import { settlesWithin, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import { buildComposerServer, COMPOSER_TOOL_NAMES, summarizeDraft } from './agent-tools';
 import { DISABLED_MESSAGE, noKeyReason } from './composer-availability.service';
@@ -72,12 +73,17 @@ const TURN_TIMEOUT_MS = 12 * 60 * 1000;
  */
 const ORPHAN_GRACE_MS = 90 * 1000;
 const MAX_TURNS = 40;
+/** How long before a stop's deadline a running answer is ended: the Agent SDK takes 2 s to close one, and its last words are then still to be sent and stored. */
+export const LAST_WORDS_MS = 3_000;
+
 const INTERRUPTED = 'The conversation was interrupted — the build stopped.';
+const RESTARTED = 'Sarati was restarted, so the composer stopped here. Send another message to go on.';
 
 @Injectable()
-export class ComposerService {
+export class ComposerService implements BeforeApplicationShutdown {
   private readonly logger = new Logger(ComposerService.name);
   private readonly env: EnvConfig;
+  private readonly turns = new Set<Promise<void>>();
 
   constructor(
     @Inject(ConfigService) config: ConfigService<{ env: EnvConfig }, true>,
@@ -88,8 +94,17 @@ export class ComposerService {
     @Inject(QUERY_FN) private readonly queryFn: QueryFn,
     private readonly platformKeys: PlatformKeysClient,
     @Inject(SDK_HOME) private readonly sdkHome: string,
+    private readonly deadline: ShutdownDeadline,
   ) {
     this.env = config.get('env', { infer: true });
+  }
+
+  /** A stop lets the answers under way run on, read or not, and ends those still running shortly before its deadline. */
+  async beforeApplicationShutdown(): Promise<void> {
+    const over = Promise.all(this.turns);
+    await settlesWithin(over, this.deadline.remainingMs() - LAST_WORDS_MS);
+    this.sessions.endTurns(new ShuttingDown());
+    await settlesWithin(over, this.deadline.remainingMs());
   }
 
   /** Non-null only when PARAM_MODEL is set — gates the fill_params tool AND its prompt section. */
@@ -150,6 +165,8 @@ export class ComposerService {
       recordUserMessage(session, request.message, { branch, steps: canvas ? stepsOf(canvas) : null });
       const { channel, leave } = this.join(session, clientGone);
       const turn = this.runTurn(session, request.message, missing);
+      this.turns.add(turn);
+      void turn.finally(() => this.turns.delete(turn));
       try {
         for await (const event of channel) {
           if (clientGone.aborted) break;
@@ -400,6 +417,7 @@ export class ComposerService {
     session.lastFailedNodeId = null;
     session.snapshot.offerPending = false;
     session.turnAbort = new AbortController();
+    if (this.deadline.begun) session.turnAbort.abort(new ShuttingDown());
     const abort = AbortSignal.any([session.turnAbort.signal, AbortSignal.timeout(TURN_TIMEOUT_MS)]);
     const emit = (event: ComposerEvent): void => emitToSession(session, event);
     const endWithError = (error: string): void => {
@@ -412,12 +430,15 @@ export class ComposerService {
     let sawResult = false;
     let sawText = false;
     let providerError: SDKAssistantMessageError | null = null;
-    const failure = (): string => providerFailureMessage(providerError, this.env.composerModel);
+    const failure = (): string => {
+      if (!abort.aborted) return providerFailureMessage(providerError, this.env.composerModel);
+      return abort.reason instanceof ShuttingDown ? RESTARTED : INTERRUPTED;
+    };
     // Every way out of a turn is inside this try: stream() awaits the turn only once its channel has closed.
     try {
       const keyRead = await this.platformKeys.readAnthropicKey(sessionCaller(session));
       if (abort.aborted) {
-        endWithError(INTERRUPTED);
+        endWithError(failure());
         return;
       }
       if (!keyRead.key) {
@@ -474,7 +495,7 @@ export class ComposerService {
       if (!sawResult) {
         // Subprocess ended without a result (orphan-aborted, timed out, or
         // died) — the buffered history must still END coherently for replay.
-        endWithError(abort.aborted ? INTERRUPTED : failure());
+        endWithError(failure());
       }
     } catch (err) {
       this.logger.error(
