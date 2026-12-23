@@ -623,3 +623,60 @@ describe("the page around the canvas opening a step", () => {
     expect(settings()).toContainElement(document.activeElement as HTMLElement);
   });
 });
+
+describe("the error output of a step", () => {
+  const errorOutput = (id: string) => step(id).querySelector<HTMLElement>('[data-handleid="err"]');
+  const link = (from: string, to: string, port_type: string) => ({
+    id: `e-${from}-${port_type}-${to}`, source_node_id: from, source_port: 0, target_node_id: to, target_port: 0, port_type,
+  });
+  const change = (types: Record<string, string>, edges: ReturnType<typeof link>[]) => {
+    const was = useWorkflow.getState().workflowJson as { nodes: { id: string; node_type: string }[] };
+    const doc = { ...was, nodes: was.nodes.map((n) => ({ ...n, node_type: types[n.id] ?? n.node_type })), edges };
+    act(() => useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) }));
+  };
+
+  it.each([
+    ["gmail.send_email", true],
+    ["orchestr:code", true],
+    ["orchestr:agent", true],
+    ["orchestr:call_workflow", true],
+    ["orchestr:if", false],
+    ["orchestr:switch", false],
+    ["orchestr:loop", false],
+    ["orchestr:wait_for_event", false],
+    ["orchestr:wait_for_duration", false],
+    ["orchestr:trigger", false],
+  ])("%s has one: %s", async (type, has) => {
+    change({ shape: type }, []);
+    await openEditor();
+
+    expect(errorOutput("shape") !== null).toBe(has);
+  });
+
+  it("goes while the step is an agent's tool, and is back when it isn't", async () => {
+    await openEditor();
+    expect(errorOutput("shape")).toHaveClass("connectable");
+
+    change({ fetch: "orchestr:agent" }, [link("fetch", "shape", "tool")]);
+    expect(errorOutput("shape")).toBeNull();
+    expect(errorOutput("fetch")).not.toBeNull();
+
+    change({}, []);
+    expect(errorOutput("shape")).toHaveClass("connectable");
+    change({}, [link("shape", "file", "error")]);
+    await waitFor(() => expect(wire("shape-file")).toBeInTheDocument());
+  });
+
+  it("a wire a step may no longer have stays in sight, takes no second one, and goes with Delete", async () => {
+    change({ shape: "orchestr:loop" }, [link("shape", "file", "error")]);
+    await openEditor();
+
+    expect(errorOutput("shape")).not.toHaveClass("connectable");
+    expect(errorOutput("shape")).toHaveAttribute("title", "this step has no error output — remove the wire to save");
+    act(() => wire("shape-file").focus());
+    await userEvent.keyboard("{Delete}");
+
+    await waitFor(() => expect(wires()).toEqual([]));
+    expect(errorOutput("shape")).toBeNull();
+  });
+});

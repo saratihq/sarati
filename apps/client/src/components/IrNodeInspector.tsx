@@ -12,7 +12,7 @@ import { useStepSamples } from "@/store/useStepSamples";
 import { catalogEntryFor } from "./NodeCatalogPanel";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
-import { defaultParamsFromSchema, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
@@ -573,6 +573,17 @@ function isTriggerNodeType(nodeType?: string): boolean {
     nodeType === "orchestr:chat" ||
     /trigger$/i.test(nodeType)
   );
+}
+
+function retryHint(isAgent: boolean, attempts: number): string {
+  if (isAgent) {
+    const asks =
+      attempts > 1 ? "Asks the model again." : "Asks the model once — set attempts above 1 to ask again when that fails.";
+    return `${asks} Tools the agent already used don't run again.`;
+  }
+  return attempts > 1
+    ? `On failure, retry up to ${attempts} times before the “On failure” policy applies.`
+    : "Runs once — set attempts above 1 to retry on failure.";
 }
 
 /** Node-aware trigger check: an app trigger's type doesn't end in "trigger", so the marker decides. */
@@ -4495,6 +4506,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   const isAgentTool = (
     (workflowJson?.edges as Array<{ target_node_id?: string; port_type?: string }> | undefined) ?? []
   ).some((e) => e.target_node_id === node.id && e.port_type === "tool");
+  const failure = failureSettingsOf(node, isAgentTool);
   // A display hint mirroring the compiler's buildAgentTool defaults; execution never reads this.
   const defaultToolName = (
     node.node_type === "orchestr:call_workflow" ? node.name || "workflow" : (node.node_type ?? "")
@@ -5228,8 +5240,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           </div>
         )}
 
-        {/* Per-step error policy; pure-routing nodes make no call, so it's hidden there. */}
-        {!isBroken && !nodeIsTrigger(node) && !isIf && !isSwitch && (
+        {/* Hidden where the engine wouldn't act on them; what the step holds stays in the document. */}
+        {!isBroken && failure.catches && (
           <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               On failure
@@ -5269,8 +5281,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           </div>
         )}
 
-        {/* Retries run before the "On failure" policy applies; hidden on routing nodes. */}
-        {!isBroken && !nodeIsTrigger(node) && !isIf && !isSwitch && (
+        {/* Retries run before the "On failure" policy applies. */}
+        {!isBroken && failure.retries && (
           <div className="pt-2.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               Retry on failure
@@ -5319,9 +5331,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
               )}
             </div>
             <p className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {retryAttempts > 1
-                ? `On failure, retry up to ${retryAttempts} times before the “On failure” policy applies.`
-                : "Runs once — set attempts above 1 to retry on failure."}
+              {retryHint(isAgent, retryAttempts)}
             </p>
           </div>
         )}

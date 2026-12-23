@@ -15,12 +15,21 @@ import NodeIcon, { nodeIconKind } from "./NodeIcon";
 
 type DiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified-new";
 
+/** `open` can be wired; `leftover` still holds a wire though the step has no error output, so it can be removed. */
+export type ErrorOutput = "open" | "leftover";
+
+const ERROR_OUTPUT_TITLES: Record<ErrorOutput, string> = {
+  open: "on failure — runs this branch when the step errors, skipping the main flow",
+  leftover: "this step has no error output — remove the wire to save",
+};
+
 interface WorkflowNodeData {
   label: string;
   color: string;
   category: string;
   nodeType: string;
   parameters?: Record<string, unknown>;
+  errorOutput?: ErrorOutput;
   diffStatus?: DiffStatus;
   /** True on the diff page (set by FlowCanvas whenever a status map is passed). */
   inDiffMode?: boolean;
@@ -161,6 +170,7 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
     category,
     nodeType,
     parameters,
+    errorOutput,
     diffStatus,
     inDiffMode,
     isGhost,
@@ -333,15 +343,15 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
           />
         )}
         {/* Error output — a wire from here runs when this step fails, skipping the main flow. */}
-        {!isTrigger && (
+        {errorOutput && (
           <Handle
             id="err"
             type="source"
             position={Position.Bottom}
             className="wf-port wf-port-err"
             style={isAgent ? { left: "68%" } : undefined}
-            title="on failure — runs this branch when the step errors, skipping the main flow"
-            isConnectable={connectable ?? false}
+            title={ERROR_OUTPUT_TITLES[errorOutput]}
+            isConnectable={errorOutput === "open" && (connectable ?? false)}
           />
         )}
       </div>

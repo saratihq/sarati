@@ -525,3 +525,77 @@ describe("IrNodeInspector JSON props holding a bare value", () => {
     expect(screen.getByLabelText("loud")).toHaveAttribute("type", "checkbox");
   });
 });
+
+describe("IrNodeInspector: what a step does when it fails", () => {
+  const WIRE = { id: "e", source_node_id: "helper", source_port: 0, target_node_id: "alert", target_port: 0, port_type: "tool" };
+  const HELD = { onError: "continue", retry: { maxAttempts: 3, backoffMs: 500 } };
+
+  const seed = (node_type: string, parameters: Record<string, unknown> = {}, edges: unknown[] = []) => {
+    seedNode(parameters);
+    const doc = structuredClone(useWorkflow.getState().workflowJson) as { nodes: Record<string, unknown>[]; edges: unknown[] };
+    doc.nodes[0]!.node_type = node_type;
+    doc.nodes.push({ ...doc.nodes[0], id: "helper", name: "Helper", node_type: "orchestr:agent", parameters: {} });
+    doc.edges = edges;
+    useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) });
+  };
+  const wire = (edges: unknown[]) =>
+    act(() => useWorkflow.setState({ workflowJson: { ...useWorkflow.getState().workflowJson, edges } }));
+  const onFailure = () => screen.queryByLabelText("On failure");
+  const attempts = () => screen.queryByLabelText("Max attempts");
+  const settled = () => act(async () => {});
+
+  it.each([
+    ["slack.send_channel_message", true, true],
+    ["orchestr:code", true, true],
+    ["orchestr:agent", true, true],
+    ["orchestr:call_workflow", true, false],
+    ["orchestr:if", false, false],
+    ["orchestr:switch", false, false],
+    ["orchestr:loop", false, false],
+    ["orchestr:wait_for_event", false, false],
+    ["orchestr:wait_for_duration", false, false],
+    ["orchestr:schedule", false, false],
+  ])("%s offers On failure: %s, Retry on failure: %s", async (type, catches, retries) => {
+    seed(type);
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await settled();
+
+    expect([onFailure() !== null, attempts() !== null]).toEqual([catches, retries]);
+  });
+
+  it("a step that becomes an agent's tool while it is open loses both, and has them back as they were", async () => {
+    seed("slack.send_channel_message", HELD);
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await settled();
+    expect(attempts()).toHaveValue(3);
+
+    wire([WIRE]);
+    expect(screen.getByTestId("agent-tool-fields")).toBeInTheDocument();
+    expect([onFailure(), attempts()]).toEqual([null, null]);
+    expect(storedParams()).toEqual(HELD);
+
+    wire([]);
+    expect(onFailure()).toHaveValue("continue");
+    expect(attempts()).toHaveValue(3);
+  });
+
+  it("what a step holds where they are hidden stays through an edit, and is no field of its own", async () => {
+    seed("slack.send_channel_message", { text: "hi", ...HELD }, [WIRE]);
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await userEvent.type(screen.getByLabelText("Tool name"), "x");
+
+    expect(storedParams()).toEqual({ text: "hi", ...HELD, tool_name: "x" });
+    expect(screen.queryByLabelText("onError")).toBeNull();
+    expect(screen.queryByLabelText("retry")).toBeNull();
+  });
+
+  it("an agent's retry says that it asks the model again and that its tools don't run again", async () => {
+    seed("orchestr:agent");
+    render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
+    await settled();
+    expect(screen.getByText(/^Asks the model once — .* Tools the agent already used don't run again\.$/)).toBeInTheDocument();
+
+    fireEvent.change(attempts()!, { target: { value: "2" } });
+    expect(screen.getByText("Asks the model again. Tools the agent already used don't run again.")).toBeInTheDocument();
+  });
+});

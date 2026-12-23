@@ -58,7 +58,16 @@ identity, so a diff shows "renamed", not "deleted and added".
 
 ## When a step fails
 
-Every step has two settings in its inspector.
+What a step offers depends on what it does:
+
+| Step | On failure | Retry on failure | Error output |
+|---|---|---|---|
+| App step, **Code**, **AI Agent** | yes | yes | yes |
+| **Call workflow** | yes | no | yes |
+| **If**, **Switch**, **Loop**, **Wait for event**, **Wait for duration** | no | no | no |
+| Any step used as an agent's tool | no | no | no |
+
+The first two are in the step's inspector.
 
 **On failure**
 
@@ -67,7 +76,9 @@ Every step has two settings in its inspector.
 | Stop the run | The run stops at this step. The default. |
 | Continue — skip this step's error | The run carries on to the next step. |
 
-**Retry on failure** — number of attempts. `1` means run once and do not retry.
+**Retry on failure** — number of attempts. `1` means run once and do not retry. An **AI Agent** asks the
+model again; tools it already used don't run again. A called workflow isn't run again as a whole, because
+it may already have sent something: set the retry on its own steps.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
 the steps that should handle the failure. The error lane runs *instead of* the normal path, never
@@ -75,6 +86,12 @@ both: steps already running finish, but no other step starts any more, on any br
 
 An error lane has steps of its own. A wire from it back to the normal path isn't followed, and one step
 can't handle failures both inside a loop and outside it. Saving warns you about such wires.
+
+Where a step has none of these:
+
+- **Loop** — set the steps inside it to *Continue*, and it goes on with the next item.
+- **An agent's tool** — the agent reads the error and decides what to do next.
+- **Wait for event** — nobody answering in time isn't a failure. The run goes on without an answer.
 
 ## Save
 

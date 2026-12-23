@@ -21,8 +21,8 @@ import {
 import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
 import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
-import { getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
-import { NODE_WIDTH } from "./WorkflowNode";
+import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
+import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import type { NodePositions } from "@/store/useWorkflow";
 import type { UnifiedEdge, UnifiedNode } from "@/lib/diffHelpers";
@@ -172,6 +172,13 @@ type ConnectionMap = Record<string, { main?: Array<Array<{ node: string }>> }>;
 function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: Node[]; edges: Edge[] } {
   const rawNodes = (ir.nodes as Array<Record<string, unknown>>) || [];
   const rawEdges = (ir.edges as Array<Record<string, unknown>>) || [];
+  const tools = new Set(rawEdges.filter((e) => e.port_type === "tool").map((e) => e.target_node_id));
+  const errorWired = new Set(rawEdges.filter((e) => e.port_type === "error").map((e) => e.source_node_id));
+  const errorOutputOf = (n: Record<string, unknown>): ErrorOutput | undefined => {
+    if (failureSettingsOf(n, tools.has(n.id)).catches) return "open";
+    // React Flow drops a wire whose output isn't drawn, and this one has to be seen to be removed.
+    return errorWired.has(n.id) ? "leftover" : undefined;
+  };
 
   const nodes: Node[] = rawNodes.map((n, i) => {
     const pos = (n.position as { x?: number; y?: number }) || {};
@@ -191,6 +198,7 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
         category: (n.metadata as { trigger?: unknown } | undefined)?.trigger === true ? "trigger" : getNodeCategory(nodeType),
         nodeType,
         parameters: (n.parameters as Record<string, unknown>) || {},
+        errorOutput: errorOutputOf(n),
         connectable: editable,
       },
     };
@@ -288,6 +296,7 @@ function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge
       category: getNodeCategory(n.type),
       nodeType: n.type,
       parameters: n.parameters,
+      errorOutput: failureSettingsOf({ node_type: n.type }, false).catches ? "open" : undefined,
       diffStatus: n.status,
       inDiffMode: true,
       isGhost: n.isGhost,

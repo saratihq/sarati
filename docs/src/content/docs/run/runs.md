@@ -113,6 +113,8 @@ step boom  : error — http.send_request failed: HTTP 500
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
 
+[Not every step has the first two](/build/canvas/#when-a-step-fails).
+
 ## Cancelling
 
 ```bash

@@ -3,6 +3,7 @@ import type { NodeParamSchema } from "@/api/client";
 import {
   DIFF_COLORS,
   defaultParamsFromSchema,
+  failureSettingsOf,
   getNodeCategory,
   getNodeColor,
   getNodeTypeLabel,
@@ -160,6 +161,39 @@ describe("defaultParamsFromSchema", () => {
 
   it("handles an absent schema", () => {
     expect(defaultParamsFromSchema(undefined)).toEqual({});
+  });
+});
+
+describe("failureSettingsOf: only what the engine acts on", () => {
+  const of = (node_type: string, isAgentTool = false, metadata?: unknown) => {
+    const { catches, retries } = failureSettingsOf({ node_type, metadata }, isAgentTool);
+    return [catches, retries];
+  };
+
+  it.each([
+    ["an app step", "gmail.send_email", [true, true]],
+    ["an app whose name ends like a control step's", "notify.loop", [true, true]],
+    ["Code", "orchestr:code", [true, true]],
+    ["AI Agent", "orchestr:agent", [true, true]],
+    ["Call workflow", "orchestr:call_workflow", [true, false]],
+    ["If", "orchestr:if", [false, false]],
+    ["Switch", "orchestr:switch", [false, false]],
+    ["Loop", "orchestr:loop", [false, false]],
+    ["Wait for event", "orchestr:wait_for_event", [false, false]],
+    ["Wait for duration", "orchestr:wait_for_duration", [false, false]],
+    ["a trigger", "orchestr:schedule", [false, false]],
+    ["a control step this build doesn't know", "orchestr:later", [false, false]],
+  ])("%s", (_, type, settings) => {
+    expect(of(type)).toEqual(settings);
+  });
+
+  it("an app's trigger has none, by its type's name or by its mark", () => {
+    expect(of("gmail.new_email_trigger")).toEqual([false, false]);
+    expect(of("gmail.new_email", false, { trigger: true })).toEqual([false, false]);
+  });
+
+  it.each(["gmail.send_email", "orchestr:code", "orchestr:call_workflow"])("%s has none as an agent's tool", (type) => {
+    expect(of(type, true)).toEqual([false, false]);
   });
 });
 
