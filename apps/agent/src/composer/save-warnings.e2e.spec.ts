@@ -10,6 +10,7 @@ import type { WorkflowIR } from '../../../service/src/ir/models';
 import { answerEvents, streamEvents } from '../testing/anthropic-stream';
 import { AgentProcess, readToEnd, ServiceStub, type SseEvent } from '../testing/composer-harness';
 import { mintLocalSession } from '../testing/local-session';
+import { composerSystemPrompt } from './system-prompt';
 
 const SECRET = 'shared-secret-off-the-data-volume';
 const COMPOSER = 'claude-sonnet-5-5';
@@ -138,7 +139,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
         authOf: () => 'none',
         isTriggerType: () => false,
         offersTrigger: (type) => type.startsWith('orchestr:'),
-        variables: new Set(),
+        variables: new Set(['price']),
       };
       return applyOpsJudged(ir, ops.map(parseOp), new Set(['text.concat']), facts, { known });
     });
@@ -227,6 +228,35 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
       expect(said).toBe('Done.');
       expect(edits).toHaveLength(1);
     }
+  }, 60_000);
+
+  it('writes a fallback as its instructions show it, and saving has nothing to say of it', async () => {
+    const [shown = ''] = composerSystemPrompt(true).match(/\{\{[^}]*\?\?[^}]*\}\}/) ?? [];
+    const drawn = {
+      ...canvas('orchestr:trigger'),
+      nodes: [
+        step('trigger', 'Start', 'orchestr:trigger'),
+        step('quote', 'Get quote', 'text.concat', { texts: ['9'], separator: '' }),
+        step('get_price', 'Get price', 'text.concat', { texts: ['9'], separator: '' }),
+        step('alert', 'Alert', 'text.concat', { texts: ['No price.'], separator: '' }),
+      ],
+      edges: [
+        { ...wire, id: 'a', target_node_id: 'quote', port_type: 'main' },
+        { ...wire, id: 'b', source_node_id: 'quote', target_node_id: 'get_price', port_type: 'main' },
+        { ...wire, id: 'c', source_node_id: 'get_price', target_node_id: 'alert', port_type: 'error' },
+      ],
+    } as unknown as WorkflowIR;
+    const write = async (...texts: string[]) => {
+      const change = { op: 'update_node', node_id: 'alert', parameters: { texts } };
+      const { edits, said } = await turn(drawn, [change]);
+      const { nodes } = edits.at(-1)!.ir as WorkflowIR;
+      expect(nodes.find(({ id }) => id === 'alert')!.parameters.texts).toEqual(texts);
+      return said;
+    };
+    const other = ['quote.price', '0', '$vars.price', 'quote.price ?? 0'];
+    expect(await write(shown, ...other.map((value) => shown.replace('"none"', value)))).toBe('Done.');
+    const tight = shown.replace(' ?? ', '??');
+    expect(await write(tight)).toBe(`Done. "Alert" uses ${tight}. Put a space on each side of ??: ${shown}`);
   }, 60_000);
 
   it('hears that an agent it drew is not given its tool, and nothing of one drawn before it came', async () => {
