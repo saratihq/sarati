@@ -103,11 +103,15 @@ export default function DiffView({
   }
 
   useEffect(() => {
+    let cancelled = false;
     api
       .getVersionDiff(workflowId, fromVersion, toVersion, { fromVersionId, toVersionId, fromBranch, toBranch })
-      .then(setDiff)
-      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load diff"))
-      .finally(() => setLoading(false));
+      .then((res) => !cancelled && setDiff(res))
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Failed to load diff"))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
   }, [workflowId, fromVersion, toVersion, fromVersionId, toVersionId, fromBranch, toBranch]);
 
   if (loading) {

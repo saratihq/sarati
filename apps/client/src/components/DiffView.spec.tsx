@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffEntry, DiffResponse } from "@/api/client";
@@ -218,5 +218,39 @@ describe("DiffView", () => {
     await userEvent.click(toggle);
     expect(screen.getByText(long)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "show less" })).toBeInTheDocument();
+  });
+
+  describe.each(["answers", "fails"])("when the comparison asked for before %s late", (late) => {
+    const start = () => {
+      const asked: { answer: (d: DiffResponse) => void; refuse: (e: Error) => void }[] = [];
+      getVersionDiff.mockImplementation(() => new Promise((answer, refuse) => asked.push({ answer, refuse })));
+      const { rerender } = renderDiff({ toVersionId: "v2" });
+      rerender(<DiffView workflowId="wf" fromVersion={1} toVersion={3} toVersionId="v3" />);
+      return {
+        older: () =>
+          act(async () =>
+            late === "answers"
+              ? asked[0]!.answer(response({ entries: [entry({ new_value: "older" })] }))
+              : asked[0]!.refuse(new Error("The older one failed")),
+          ),
+        newer: () => act(async () => asked[1]!.answer(response({ to_version: 3, entries: [entry({ new_value: "newer" })] }))),
+      };
+    };
+
+    it("goes on loading the one now asked for", async () => {
+      const { older, newer } = start();
+      await older();
+      expect(screen.queryByText(/older|No changes/)).not.toBeInTheDocument();
+      await newer();
+      expect(screen.getByText("newer")).toBeInTheDocument();
+    });
+
+    it("keeps the one now asked for", async () => {
+      const { older, newer } = start();
+      await newer();
+      await older();
+      expect(screen.getByText("newer")).toBeInTheDocument();
+      expect(screen.queryByText(/older/)).not.toBeInTheDocument();
+    });
   });
 });
