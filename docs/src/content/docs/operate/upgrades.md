@@ -444,9 +444,18 @@ agent, between a request and its retry, the retry is refused with `422` and the 
 
 #### An API key ends with its owner's place in the workspace
 
-A key whose owner is no longer a member of the workspace it acts in was refused already. It is now deleted,
-as a connected agent is. Sarati has only ever made keys for a person's own workspace, so you most likely have
-none. The upgrade names any it deletes that had not been revoked or run out:
+A key whose owner isn't a member of the workspace it acts in was refused already. The upgrade deletes it, and
+from now on a key goes when its owner's membership goes, as a connected agent does. No release has made such a
+key: each is for its owner's own workspace. So you have one only if someone changed the database by hand.
+
+To see before the upgrade whether you do, run this. No rows means nothing is deleted:
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT k.name AS key, k.prefix AS starts_with, u.email AS owner, o.name AS workspace FROM api_keys k JOIN users u ON u.id = k.user_id JOIN organizations o ON o.id = k.org_id WHERE k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at >= now()) AND NOT EXISTS (SELECT 1 FROM org_members m WHERE m.org_id = k.org_id AND m.user_id = k.user_id)"
+```
+
+Its owner makes a new key under **Settings → Keys** for whatever used it. Afterwards the log names each one the
+upgrade deleted, except those already revoked or expired:
 
 ```bash
 cd sarati && docker compose logs sarati | grep '080 '
