@@ -46,6 +46,11 @@ export function faultOf(row: Pick<FailingRow, 'lastError' | 'fault'>): Activatio
   return row.fault && row.fault.reason === row.lastError ? row.fault : null;
 }
 
+/** Whether a row's error is one an earlier release wrote, which says nothing of what it is of. */
+export function hasUnknownError(row: Pick<FailingRow, 'lastError' | 'fault'>): boolean {
+  return row.lastError !== null && faultOf(row) === null;
+}
+
 /** What an activation holds once it failed at `at`: the error, and what it is of, since when. */
 export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): Outcome {
   const { during, cause, reason } = failure;
@@ -61,7 +66,7 @@ export function failedAt(row: FailingRow, failure: Failure, at: Date = now()): O
     cause,
     ...(before
       ? { since: before.since, ...(before.first_seen_at && { first_seen_at: before.first_seen_at }) }
-      : beganAt(row, during, reason, at)),
+      : beganAt(row, during, at)),
     tried_at: at.toISOString(),
     failing_ms: (before?.failing_ms ?? 0) + gap,
     refused_ms: mayPass(cause) || !before || mayPass(before.cause) ? 0 : before.refused_ms + gap,
@@ -87,18 +92,16 @@ function mayPass(cause: FaultCause): boolean {
   return cause === 'passing' || cause === 'no_room';
 }
 
-// An error an earlier release wrote names no time: it is known only to have been there at the last check, or once its row was last set up.
+// An error an earlier release wrote names no time: the trigger is known only to have stood still at its last check or event, or once its slot was last refused. Its words are never compared with today's, which another release words anew.
 function beganAt(
   row: FailingRow,
   during: FaultMoment,
-  reason: string,
   at: Date,
 ): Pick<ActivationFault, 'since' | 'first_seen_at'> {
-  const from = (since: Date) => ({ since: since.toISOString(), first_seen_at: at.toISOString() });
-  const { lastError } = row;
-  if (lastError !== null && faultOf(row) === null) {
-    if (during === 'check' && !recordedWorkspaceRunLimit(lastError)) return from(row.lastPolledAt ?? at);
-    if (lastError === reason) return from(during === 'slot' ? row.updatedAt : at);
-  }
-  return { since: at.toISOString() };
+  if (!hasUnknownError(row) || recordedWorkspaceRunLimit(row.lastError!)) return { since: at.toISOString() };
+  const { lastPolledAt, updatedAt } = row;
+  let since = at;
+  if (during === 'check') since = lastPolledAt ?? at;
+  if (during === 'slot') since = lastPolledAt && lastPolledAt > updatedAt ? lastPolledAt : updatedAt;
+  return { since: since.toISOString(), first_seen_at: at.toISOString() };
 }

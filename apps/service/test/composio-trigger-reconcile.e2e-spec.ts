@@ -356,6 +356,31 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       expect(await troubleShown()).toBeNull();
     });
 
+    it('one that an earlier release could not set up is said to have failed since at least the upgrade, in whatever words, and an error of an event it left stays until an event answers it', async () => {
+      const healthNow = async () => (await app.get(TriggerSignalsService).healthOf([wf])).get(wf)![0]!;
+      const leftBy = (error: string, setUp: boolean): Promise<unknown> =>
+        db.query(
+          `UPDATE runtime_trigger_activations SET last_error = $2, fault = NULL, materialized = CASE WHEN $3 THEN materialized END,
+                  composio_trigger_instance_id = CASE WHEN $3 THEN composio_trigger_instance_id END WHERE workflow_id = $1`,
+          [wf, error, setUp],
+        );
+      await reconciler().reconcile(wf, { selfHeal: true });
+      await leftBy('this event', true);
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await healthNow()).toMatchObject({ last_error: 'this event' });
+
+      await leftBy('what an earlier release said of it', false);
+      createSpy.mockRejectedValueOnce(new ComposioRequestError('the account has expired', 400));
+      await reconciler().reconcile(wf);
+      expect((await healthNow()).trouble).toMatchObject({ fix: 'trigger', since_at_least: true });
+      await reconciler().reconcile(wf);
+      expect(await healthNow()).toMatchObject({ last_error: null, trouble: null });
+
+      await leftBy('what an earlier release said of it', false);
+      await reconciler().reconcile(wf);
+      expect(await healthNow()).toMatchObject({ last_error: null, trouble: null });
+    });
+
     // FIX A: self-heal reads pre-sweep state, so an id-write hitting 0 rows orphans the fresh ti_.
     it('compensates (deletes the fresh ti_) when its row-write hits 0 rows', async () => {
       await reconciler().reconcile(wf, { selfHeal: true }); // converge

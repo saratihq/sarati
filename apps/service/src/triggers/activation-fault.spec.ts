@@ -6,7 +6,15 @@ import { unfinishedDataFull } from '../entitlements/run-limits';
 import { ConnectionGoneError } from '../providers/sdk-trigger-auth';
 import { WebhookCredentialError } from '../providers/sdk-webhook.provider';
 import { failureOf, VersionCannotRun } from './activation-failure';
-import { type ActivationFault, failedAt, type Failure, faultOf, hasLasted, WORKED } from './activation-fault';
+import {
+  type ActivationFault,
+  failedAt,
+  type Failure,
+  type FaultMoment,
+  faultOf,
+  hasLasted,
+  WORKED,
+} from './activation-fault';
 
 const FULL = unfinishedDataFull('workspace', 1024);
 const MINUTE = 60_000;
@@ -120,21 +128,26 @@ describe("a trigger's fault", () => {
     expect(faultOf({ ...row, lastError: null })).toBeNull();
   });
 
-  it('there before this was recorded began at the last check, or once the row was last set up, or before', () => {
-    const old = fresh({ lastError: 'HTTP 401', lastPolledAt: at(0), updatedAt: at(-24 * HOUR) });
+  it('there before this was recorded began at the last check, or once the slot was last refused, or before, in whatever words', () => {
+    const old = fresh({ lastError: 'Unauthorised', lastPolledAt: at(0), updatedAt: at(-24 * HOUR) });
     const known = failing(old, REFUSED, MINUTE, 2 * MINUTE);
     expect(faultOf(known)).toMatchObject({
       since: at(0).toISOString(),
       first_seen_at: at(MINUTE).toISOString(),
     });
-    const slot: Failure = { during: 'slot', cause: 'account', reason: 'HTTP 401' };
-    expect(failedAt(old, slot, at(MINUTE)).fault).toMatchObject({
-      since: at(-24 * HOUR).toISOString(),
-      first_seen_at: at(MINUTE).toISOString(),
-    });
-    expect(failedAt(old, { ...slot, reason: 'another' }, at(MINUTE)).fault).not.toHaveProperty(
-      'first_seen_at',
-    );
+    const from = (during: FaultMoment, lastPolledAt: Date | null) =>
+      failedAt({ ...old, lastPolledAt }, { during, cause: 'account', reason: 'gone' }, at(MINUTE)).fault;
+    for (const [during, polled, since] of [
+      ['slot', null, -24 * HOUR],
+      ['slot', at(-48 * HOUR), -24 * HOUR],
+      ['slot', at(0), 0],
+      ['set_up', at(0), MINUTE],
+      ['call', at(0), MINUTE],
+    ] as Array<[FaultMoment, Date | null, number]>)
+      expect(from(during, polled)).toMatchObject({
+        since: at(since).toISOString(),
+        first_seen_at: at(MINUTE).toISOString(),
+      });
     const full = { ...old, lastError: FULL.message };
     expect(failedAt(full, REFUSED, at(MINUTE)).fault).not.toHaveProperty('first_seen_at');
   });

@@ -271,6 +271,10 @@ const LAST_ERROR: Record<Fault, (env: string, app: string, held?: string) => str
     `The ${appNamed(app)} account for ${env} is for ${appNamed(held)}, so this trigger starts no runs. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
 };
 
+// The words v0.2.40 refused an empty slot in, which a row keeps over the upgrade.
+const EARLIER_EMPTY = (env: string, { app, name }: { app: string; name: string }): string =>
+  `${env} has no ${app} account assigned, so "${name}" can't run there — an owner assigns one under Integrations → Environments`;
+
 // The words a trigger that runs only on a one-click account is refused in, by the same rule.
 const NEEDS_MANAGED = (env: string, app: string): string =>
   `The ${appNamed(app)} account for ${env} uses its own credentials, and this trigger runs only on a one-click (managed) one, so it starts no runs. ${PUT_RIGHT(`picks a one-click ${appNamed(app)} account of their own`)}`;
@@ -2848,9 +2852,9 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         expect((await shownOn(org, wf, production)).trouble).toMatchObject({ fix: 'account' }),
       );
       await db.query(
-        `UPDATE runtime_trigger_activations SET fault = NULL, last_polled_at = '2026-12-18T09:00:00Z', updated_at = '2026-12-20T09:12:00Z'
+        `UPDATE runtime_trigger_activations SET fault = NULL, last_error = $2, last_polled_at = '2026-12-18T09:00:00Z', updated_at = '2026-12-20T09:12:00Z'
           WHERE workflow_id = $1`,
-        [wf],
+        [wf, EARLIER_EMPTY('production', TRIGGERS.polling)],
       );
       expect((await shownOn(org, wf, production)).trouble).toMatchObject({ fix: null, lasting: false });
       await reconcile(wf);
@@ -2869,6 +2873,25 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
         [wf, new Date(Date.now() - 3_600_000).toISOString()],
       );
       expect((await shownOn(org, wf, production)).trouble).toEqual({ ...trouble, lasting: true });
+    });
+
+    it('a trigger that listened until its account went after the upgrade is said to have lost it then, whatever error of an event an earlier release left on it', async () => {
+      const { production, org, account, wf } = await liveTrigger('webhook', 'after the upgrade');
+      await db.query(
+        `UPDATE runtime_trigger_activations SET fault = NULL, last_error = 'this event', last_polled_at = '2026-12-18T09:00:00Z' WHERE workflow_id = $1`,
+        [wf],
+      );
+      const before = new Date().toISOString();
+      await asA(http().delete(`/api/connections/${account}?force=true`)).expect(200);
+      await eventually(async () =>
+        expect((await shownOn(org, wf, production)).trouble).toMatchObject({
+          kind: 'not_listening',
+          fix: 'account',
+          since_at_least: false,
+        }),
+      );
+      const { since } = (await shownOn(org, wf, production)).trouble as { since: string };
+      expect(since >= before).toBe(true);
     });
 
     // An account of `org`'s production cluster, as an earlier release's connect made one, found working.

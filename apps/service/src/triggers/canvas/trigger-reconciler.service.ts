@@ -39,7 +39,14 @@ import {
 } from '../../providers/sdk-webhook.provider';
 import { storedReason } from '../activation-error';
 import { failureOf } from '../activation-failure';
-import { failedAt, type Failure, type FaultMoment, faultOf, WORKED } from '../activation-fault';
+import {
+  failedAt,
+  type Failure,
+  type FaultMoment,
+  faultOf,
+  hasUnknownError,
+  WORKED,
+} from '../activation-fault';
 import { withActivationLock } from '../activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore } from '../activation-store';
 import { heldByLiveActivation, whileNoneIsDeleted, whileNoneIsSetUp } from '../composio-account-lock';
@@ -465,7 +472,7 @@ export class TriggerReconcilerService {
     await this.recordMaterialized(activationId, desired);
   }
 
-  // What was set up answers a failed set-up and the checks that failed before it, never an app's event or a slot's refusal.
+  // What was set up answers a failed set-up and the checks that failed before it, never an app's event or a slot's refusal; an earlier release's error, only where it wasn't set up before.
   private async recordMaterialized(activationId: string, desired: DesiredActivation): Promise<void> {
     await rawMutate(
       this.dataSource.manager,
@@ -473,7 +480,8 @@ export class TriggerReconcilerService {
           SET materialized = CAST($2 AS jsonb),
               last_error = CASE WHEN answered THEN NULL ELSE a.last_error END,
               fault = CASE WHEN answered THEN NULL ELSE a.fault END
-         FROM (SELECT id, COALESCE(fault ->> 'reason' = last_error AND fault ->> 'during' IN ('set_up', 'check'), false) AS answered
+         FROM (SELECT id, CASE WHEN fault ->> 'reason' = last_error THEN fault ->> 'during' IN ('set_up', 'check')
+                               ELSE materialized IS DISTINCT FROM CAST($2 AS jsonb) END AS answered
                  FROM runtime_trigger_activations WHERE id = $1 FOR UPDATE) known
         WHERE a.id = known.id`,
       [activationId, JSON.stringify(materializedOf(desired))],
@@ -1207,6 +1215,9 @@ function describeRow(
   held: boolean,
   refusal: Failure | null,
 ): void {
+  // Of an error an earlier release wrote, only how it left the row says that the trigger stood still.
+  const stoodStill = heldBackBySlot({ ...actualOf(row), held: row.held }) || !applyFinished(actualOf(row));
+  if (hasUnknownError(row) && !stoodStill) Object.assign(row, WORKED);
   if (!held || cursorAction === 'keep') row.versionId = desired.versionId;
   if (!held) {
     row.kind = desired.kind;
@@ -1219,16 +1230,16 @@ function describeRow(
   }
   row.held = held;
   if (refusal) Object.assign(row, failedAt(row, refusal));
-  else if (desired.paused || !outlivesUpdate(row)) Object.assign(row, WORKED);
+  else if (desired.paused || !outlivesUpdate(row, cursorAction === 'reset' && !held))
+    Object.assign(row, WORKED);
   row.updatedAt = now();
 }
 
-// A failed set-up or check stands until another answers it, whatever version is live; one put right by another version or account goes with it.
-function outlivesUpdate(row: RuntimeTriggerActivationEntity): boolean {
+// A failed set-up or check stands until another answers it, whatever version is live, and so does an earlier release's error where the trigger is now `setUp`; one put right by another version or account goes with it.
+function outlivesUpdate(row: RuntimeTriggerActivationEntity, setUp: boolean): boolean {
   const fault = faultOf(row);
-  return (
-    fault !== null && fault.cause !== 'version' && (fault.during === 'set_up' || fault.during === 'check')
-  );
+  if (fault === null) return setUp;
+  return fault.cause !== 'version' && (fault.during === 'set_up' || fault.during === 'check');
 }
 
 // A row the plan leaves alone is rewritten in place when its slot's answer changes: held, released, or refused in other words.
