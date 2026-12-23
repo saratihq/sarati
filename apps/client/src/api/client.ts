@@ -1263,9 +1263,33 @@ export interface CallableWorkflow {
   name_shared: boolean;
 }
 
-/** The workflows another workflow may call — those whose production-live version declares a contract — in the active workspace, or `workspace` (null for personal). */
+/** The workflows an agent may call — those whose production-live version declares a contract — in the active workspace, or `workspace` (null for personal). */
 export async function listCallableWorkflows(options?: { workspace?: string | null }): Promise<{ workflows: CallableWorkflow[] }> {
   return request(`/workflows/callable`, undefined, options);
+}
+
+/** Why a step calling a workflow fails in one environment. */
+export type UncallableReason = "not_live" | "not_callable" | "cannot_run" | "waits_for_event";
+
+export interface StepCallableEnvironment {
+  environment: string;
+  /** Null where a step can call it. */
+  unavailable: UncallableReason | null;
+}
+
+/** A workflow some environment's live version declares callable. */
+export interface StepCallableWorkflow {
+  workflow_id: string;
+  name: string;
+  description: string;
+  inputs: CallableWorkflowInput[];
+  /** Production, then each other environment of the workspace that runs anything. */
+  environments: StepCallableEnvironment[];
+}
+
+/** The workflows a step may call in the active workspace, judged in each environment, since a step calls what is live where its run is. */
+export async function listWorkflowsCallableBySteps(): Promise<{ workflows: StepCallableWorkflow[] }> {
+  return request(`/workflows/callable-by-steps`);
 }
 
 export async function getWorkflow(id: string): Promise<WorkflowDetailResponse> {

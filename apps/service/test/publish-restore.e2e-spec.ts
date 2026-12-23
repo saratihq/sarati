@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
 
@@ -49,7 +50,13 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     process.env.MOCK_AUTH = 'true';
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
@@ -169,6 +176,52 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     const wfId = await newWorkflow();
     await http().post(`/api/workflows/${wfId}/restore`).send({}).expect(400);
     await http().post(`/api/workflows/${wfId}/restore`).send({ version_number: 0 }).expect(400);
+  });
+
+  it("a version that doesn't compile is refused by publish, restore and promote alike, naming its steps and moving no pointer, while a rollback to it still lands", async () => {
+    // Saved before the author gate asked this: only its stored document can hold it now.
+    const wfId = await newWorkflow();
+    await commit(wfId, 'v2');
+    const back = { source_node_id: 'step', source_port: 0, target_node_id: 'step', target_port: 0 };
+    await db.query(
+      `UPDATE workflow_versions
+          SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{edges}', $2::jsonb)::json
+        WHERE workflow_id = $1 AND version_number = 2`,
+      [wfId, JSON.stringify([{ id: 'back', ...back, port_type: 'main' }])],
+    );
+    const v2 = await db.query<{ id: string }>(
+      `SELECT id FROM workflow_versions WHERE workflow_id = $1 AND version_number = 2`,
+      [wfId],
+    );
+    const pointers = async (): Promise<unknown[]> =>
+      (
+        await db.query(
+          `SELECT environment, version_id, updated_at FROM workflow_env_pointers WHERE workflow_id = $1 ORDER BY environment`,
+          [wfId],
+        )
+      ).rows;
+    const before = await pointers();
+    const doors = [
+      ['publish', {}],
+      ['publish', { version_number: 2 }],
+      ['restore', { version_number: 2 }],
+      ['promote', { environment: 'production', version_id: v2.rows[0]!.id }],
+      ['promote', { environment: 'staging', version_id: v2.rows[0]!.id }],
+    ] as const;
+    for (const [door, body] of doors) {
+      const refused = await http().post(`/api/workflows/${wfId}/${door}`).send(body).expect(422);
+      expect(refused.body).toMatchObject({
+        detail: expect.stringMatching(/^Version 2 can't run: These steps form a cycle: "Step" → "Step"\./),
+        code: 'invalid_workflow_structure',
+        node_id: 'step',
+      });
+    }
+    expect(await pointers()).toEqual(before);
+    expect(await state(wfId)).toMatchObject({ live: 1, latest: 2 });
+
+    await commit(wfId, 'v3');
+    await http().post(`/api/workflows/${wfId}/versions/2/rollback`).send({}).expect(201);
+    expect(await state(wfId)).toMatchObject({ live: 1, latest: 4 });
   });
 
   it('authz: a nonexistent id and one you cannot reach answer the same 404', async () => {

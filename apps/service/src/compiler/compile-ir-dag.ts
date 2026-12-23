@@ -135,6 +135,7 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
   const skipped = (id: string): boolean => triggerIds.has(id);
   const real = ir.nodes.filter((n) => !skipped(n.id));
   const realEdges = mainEdges.filter((e) => !skipped(e.source_node_id) && !skipped(e.target_node_id));
+  assertNoCycle(real, realEdges, byId);
   const errorEdges = ir.edges.filter(
     (e) =>
       edgePortType(e) === ERROR_PORT_TYPE &&
@@ -225,6 +226,77 @@ function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
   return seen;
 }
 
+/** The steps of one cycle reachable from `starts`, in wire order, or null. */
+function cycleFrom(starts: string[], succ: Map<string, string[]>): string[] | null {
+  const settled = new Set<string>();
+  for (const start of starts) {
+    const path = [start];
+    while (path.length > 0) {
+      const at = path[path.length - 1]!;
+      const next = (succ.get(at) ?? []).find((id) => !settled.has(id));
+      if (next === undefined) settled.add(path.pop()!);
+      else if (path.includes(next)) return path.slice(path.indexOf(next));
+      else path.push(next);
+    }
+  }
+  return null;
+}
+
+/** The shortest way from one of `starts` to `target`, both included; empty when none leads there. */
+function wayTo(target: string, starts: string[], succ: Map<string, string[]>): string[] {
+  const cameFrom = new Map<string, string | null>(starts.map((id) => [id, null]));
+  for (const id of cameFrom.keys()) {
+    if (id === target) break;
+    for (const next of succ.get(id) ?? []) if (!cameFrom.has(next)) cameFrom.set(next, id);
+  }
+  const way: string[] = [];
+  for (let at = cameFrom.has(target) ? target : null; at !== null; at = cameFrom.get(at) ?? null)
+    way.unshift(at);
+  return way;
+}
+
+/** Steps as their author reads them: every name, in wire order. */
+function wayText(ids: string[], byId: Map<string, IRNode>): string {
+  return ids.map((id) => `"${byId.get(id)?.name ?? id}"`).join(' → ');
+}
+
+/** The last step of `way` that is left by its error output, or null. */
+function lastFailureOn(way: string[], errorEdges: IREdge[]): string | null {
+  const failing = way.filter((from, i) =>
+    errorEdges.some((e) => e.source_node_id === from && e.target_node_id === way[i + 1]),
+  );
+  return failing.at(-1) ?? null;
+}
+
+function nextItemAdvice(failing: string, byId: Map<string, IRNode>): string {
+  return `To go on to the next item when ${wayText([failing], byId)} fails, remove its error output and set it to Continue.`;
+}
+
+function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, IRNode>): void {
+  const cycle = cycleFrom(
+    nodes.map((n) => n.id),
+    successorsOf(mainEdges),
+  );
+  if (!cycle) return;
+  const around = [...cycle, cycle[0]!];
+  const loop = cycle.find(
+    (id, i) =>
+      isLoopNode(byId.get(id)!) &&
+      mainEdges.some(
+        (e) =>
+          e.source_node_id === id && e.source_port === LOOP_BODY_PORT && e.target_node_id === around[i + 1],
+      ),
+  );
+  throw new DomainError(
+    `These steps form a cycle: ${wayText(around, byId)}. ` +
+      (loop
+        ? `Loop ${wayText([loop], byId)} repeats its body by itself — leave the last step of the body unconnected.`
+        : 'A run only moves forward — to repeat steps, put them in the body of a Loop.'),
+    400,
+    { node_id: cycle[0] },
+  );
+}
+
 /**
  * Compile ONE scope (the top-level flow, or a peeled sub-graph) into a `DagPlan`, recursing into
  * each nested sub-graph so lanes and bodies may nest arbitrarily. A sub-graph is what its entry
@@ -306,6 +378,19 @@ function buildScopedDag(
   // loop's AFTER port, never from inside the body.
   for (const e of scopeMain) {
     if (allBodyLaneIds.has(e.source_node_id) && mainReachable.has(e.target_node_id)) {
+      if (bodyIdsByLoop.get(e.target_node_id)?.has(e.source_node_id)) {
+        const starts = bodyStartsByLoop.get(e.target_node_id)!;
+        const way = [...wayTo(e.source_node_id, starts, fullSucc), e.target_node_id];
+        const failing = lastFailureOn(way, scopeErr);
+        if (failing !== null) {
+          throw new DomainError(
+            `The error output of ${wayText([failing], byId)} leads back to the loop it runs in: ${wayText(way.slice(way.indexOf(failing)), byId)}. ` +
+              nextItemAdvice(failing, byId),
+            400,
+            { node_id: failing },
+          );
+        }
+      }
       throw new Error(
         `Loop body must not merge back into the main flow ("${byId.get(e.target_node_id)?.name ?? e.target_node_id}") — connect after-loop steps to the loop's port ${LOOP_AFTER_PORT}`,
       );
@@ -400,7 +485,29 @@ function buildScopedDag(
   }
 
   // ── Attach each source's error lane (recursively compiled; its roots ungated) ───
-  const errorSources = [...new Set(structErrorEdges.map((e) => e.source_node_id))].map((srcId) => {
+  const errorSourceIds = [...new Set(structErrorEdges.map((e) => e.source_node_id))];
+  const laneStartsOf = (srcId: string): string[] =>
+    structErrorEdges.filter((e) => e.source_node_id === srcId).map((e) => e.target_node_id);
+  // A lane holding its own source would peel the same lane again without end.
+  for (const srcId of errorSourceIds) {
+    if (nodeById.has(srcId)) continue;
+    const way = wayTo(srcId, laneStartsOf(srcId), fullSucc);
+    if (way.length === 0) continue;
+    const back = [srcId, ...way];
+    const intoBody = back.findIndex((from, i) =>
+      bodyEdges.some((e) => e.source_node_id === from && e.target_node_id === back[i + 1]),
+    );
+    const failing = intoBody === -1 ? null : lastFailureOn(back.slice(0, intoBody + 1), scopeErr);
+    throw new DomainError(
+      `The error output of ${wayText([srcId], byId)} leads back to it, which makes a cycle: ${wayText(back, byId)}. ` +
+        (failing === null
+          ? 'To try a step again, set its Retry on failure instead.'
+          : nextItemAdvice(failing, byId)),
+      400,
+      { node_id: srcId },
+    );
+  }
+  const errorSources = errorSourceIds.map((srcId) => {
     const source = nodeById.get(srcId);
     if (
       !source ||
@@ -416,10 +523,9 @@ function buildScopedDag(
     return source;
   });
   for (const source of errorSources) {
-    const laneStarts = structErrorEdges
-      .filter((e) => e.source_node_id === source.id)
-      .map((e) => e.target_node_id);
-    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
+    const laneIds = new Set(
+      [...reachable(laneStartsOf(source.id), fullSucc)].filter((lid) => errorLaneIds.has(lid)),
+    );
     source.onErrorBranch = buildScopedDag(
       `${id}#${source.id}:error`,
       nodes.filter((n) => laneIds.has(n.id)),
@@ -437,7 +543,7 @@ function buildScopedDag(
 
 /**
  * Flatten a node/edge set into a `DagPlan`: attach each node's incoming `(source, port)` guards and
- * emit in deterministic Kahn topological order (tie-broken by IR index). Rejects cycles.
+ * emit in deterministic Kahn topological order (tie-broken by IR index).
  */
 function flattenDag(
   id: string,
@@ -480,10 +586,6 @@ function flattenDag(
       if (next === 0) ready.push(target);
     }
   }
-  if (order.length !== nodes.length) {
-    throw new Error('WorkflowIR has a cycle — cannot compile to a DAG RunPlan');
-  }
-
   const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
   return { id, nodes: dagNodes };
 }

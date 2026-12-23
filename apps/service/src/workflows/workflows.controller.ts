@@ -48,6 +48,22 @@ export class WorkflowsController {
     );
   }
 
+  /** What a step may call, judged in each environment. Declared BEFORE `:workflowId`, as `callable` is. */
+  @Scope('workflow:read')
+  @Get('callable-by-steps')
+  async callableBySteps(@Req() req: Request): Promise<Record<string, unknown>> {
+    const workflows = await this.callableWorkflows.listForSteps(requirePrincipal(req).activeOrgId);
+    return {
+      workflows: workflows.map((w) => ({
+        workflow_id: w.workflowId,
+        name: w.name,
+        description: w.description,
+        inputs: w.inputs,
+        environments: w.environments,
+      })),
+    };
+  }
+
   /** Declared BEFORE `:workflowId`, which would otherwise capture "callable" as an id. */
   @Scope('workflow:read')
   @Get('callable')

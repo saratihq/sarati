@@ -319,11 +319,25 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       expect(merge.body).toMatchObject({ code: 'plan_too_large' });
     }, 30_000);
 
-    it('saved before, opens, goes live and can be made smaller; a run of it fails at once with the reason', async () => {
+    it('saved before, opens and can be made smaller, but no longer goes live; a run of it fails at once with the reason', async () => {
       const { id, v1 } = await stored(large);
       const opened = await as(http().get(`/api/workflows/${id}/versions/1`)).expect(200);
       expect(opened.body.workflow_ir.nodes).toHaveLength(261);
-      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      const doors = [
+        ['publish', { version_number: 1 }],
+        ['restore', { version_number: 1 }],
+        ['promote', { environment: 'production', version_id: v1 }],
+      ] as const;
+      for (const [door, body] of doors) {
+        const refused = await post(`/api/workflows/${id}/${door}`, body);
+        expect([door, refused.status, refused.body]).toMatchObject([
+          door,
+          422,
+          { detail: `Version 1 can't run: ${PLAN_TOO_LARGE}`, code: 'plan_too_large' },
+        ]);
+      }
+      const live = await db.query(`SELECT 1 FROM workflow_env_pointers WHERE workflow_id = $1`, [id]);
+      expect(live.rowCount).toBe(0);
 
       const run = await post('/api/runs/from-ir', { workflow_ir: large, workflow_id: id });
       expect(run.status).toBe(400);
@@ -340,6 +354,23 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
         },
       ]);
       await commit(id, sharedPath(100, 60), v1).expect(201);
+      await post(`/api/workflows/${id}/publish`, { version_number: 2 }).expect(201);
+    }, 30_000);
+
+    it('saved before, one that others call still goes live and runs in them', async () => {
+      const called = irNode('trigger', 'orchestr:tool_trigger', {
+        tool_name: 'large',
+        description: 'Shares a long error path',
+        inputs: [],
+      });
+      const { id } = await stored({ ...large, nodes: [called, ...(large.nodes as Step[]).slice(1)] });
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      const caller = ir(
+        [TRIGGER, irNode('call', 'orchestr:call_workflow', { workflow_id: id })],
+        [irEdge('trigger', 'call')],
+      );
+      const run = await post('/api/runs/from-ir', { workflow_ir: caller }).expect(201);
+      expect(run.body).toMatchObject({ outputs: { call: expect.stringMatching(/^a\d+$/) } });
     }, 30_000);
 
     it('is refused with the reason when its copies come to more than 4 MB', async () => {

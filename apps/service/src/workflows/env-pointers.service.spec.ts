@@ -16,7 +16,13 @@ import { EnvPointersService } from './env-pointers.service';
 
 interface FakeState {
   wf?: WorkflowEntity | null;
-  versions?: Array<{ id: string; workflowId: string; versionNumber: number; branchId?: string | null }>;
+  versions?: Array<{
+    id: string;
+    workflowId: string;
+    versionNumber: number;
+    branchId?: string | null;
+    workflowIr?: object;
+  }>;
   pointers?: Array<{ workflowId: string; environment: string; versionId: string }>;
   org?: { id: string; isPersonal: boolean; personalOwnerId: string | null } | null;
   envs?: EnvironmentEntity[];
@@ -221,9 +227,10 @@ describe('EnvPointersService.productionFor (what a publish, restore or first ver
 });
 
 describe('EnvPointersService.promote', () => {
+  const workflowIr = { nodes: [], edges: [] };
   const versions = [
-    { id: V1, workflowId: WF, versionNumber: 1, branchId: MAIN },
-    { id: V2, workflowId: WF, versionNumber: 2, branchId: MAIN },
+    { id: V1, workflowId: WF, versionNumber: 1, branchId: MAIN, workflowIr },
+    { id: V2, workflowId: WF, versionNumber: 2, branchId: MAIN, workflowIr },
   ];
   const staging = { environment: 'staging' };
 
@@ -277,8 +284,38 @@ describe('EnvPointersService.promote', () => {
     await expect(svc.promote(WF, staging, V2, USER)).rejects.toMatchObject({ status: 404 });
   });
 
+  it("refuses a version that doesn't compile, naming it, and writes nothing, in a workspace or without one", async () => {
+    const step = { id: 'a', name: 'Split text', node_type: 'text.concat', parameters: {} };
+    const back = { source_node_id: 'a', source_port: 0, target_node_id: 'a', target_port: 0 };
+    const looped = { ...versions[1]!, workflowIr: { nodes: [step], edges: [{ id: 'e', ...back }] } };
+    const org = { id: 'org-1', isPersonal: true, personalOwnerId: 'user-1' };
+    for (const orgId of [null, 'org-1']) {
+      const { svc, em, emit } = build({
+        wf: wf({ orgId }),
+        versions: [looped],
+        org,
+        envs: defaults('org-1'),
+      });
+      await expect(svc.promote(WF, staging, V2, USER)).rejects.toMatchObject({
+        status: 422,
+        message: expect.stringMatching(
+          /^Version 2 can't run: These steps form a cycle: "Split text" → "Split text"\./,
+        ),
+        details: { code: 'invalid_workflow_structure', node_id: 'a', node_name: 'Split text' },
+      });
+      expect(writes(em)).toEqual([]);
+      expect(emit).not.toHaveBeenCalled();
+    }
+  });
+
   it('prod/uat promote from the default branch only (tag-rule mirror)', async () => {
-    const branchVersion = { id: V2, workflowId: WF, versionNumber: 2, branchId: 'branch-feature' };
+    const branchVersion = {
+      id: V2,
+      workflowId: WF,
+      versionNumber: 2,
+      branchId: 'branch-feature',
+      workflowIr,
+    };
     const { svc } = build({ wf: wf(), versions: [branchVersion] });
     await expect(svc.promote(WF, { environment: 'production' }, V2, USER)).rejects.toThrow(
       /default branch only/,

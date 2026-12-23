@@ -341,6 +341,75 @@ describe('author-gate ↔ compiler parity (e2e, isolated DB, mock auth)', () => 
     await http().delete(`/api/workflows/${wf}`).expect(200);
   });
 
+  it('a drawing that leads back to a step it came from is refused at create, at save and at an editor run, naming the steps', async () => {
+    const step = (id: string, name: string): Record<string, unknown> => ({
+      ...node(id, 'text.concat', { texts: [name], separator: '' }),
+      name,
+    });
+    const onError = (from: string, to: string): Record<string, unknown> => ({
+      ...laneless(from, to),
+      id: `${from}=err=>${to}`,
+      port_type: 'error',
+    });
+    const start = node('start', 'orchestr:trigger');
+    const fetch = step('fetch', 'Fetch orders');
+    const fix = step('fix', 'Refresh token');
+    const loop = { ...node('loop', 'orchestr:loop', { items: '{{trigger.orders}}' }), name: 'Each order' };
+    const FORWARD = 'A run only moves forward — to repeat steps, put them in the body of a Loop.';
+    const drawings: Array<{
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+      node_id: string;
+      detail: string;
+    }> = [
+      {
+        nodes: [start, fetch, fix, step('save', 'Save')],
+        edges: [
+          laneless('start', 'fetch'),
+          laneless('fetch', 'save'),
+          onError('fetch', 'fix'),
+          laneless('fix', 'fetch'),
+        ],
+        node_id: 'fetch',
+        detail:
+          'The error output of "Fetch orders" leads back to it, which makes a cycle: "Fetch orders" → "Refresh token" → "Fetch orders". To try a step again, set its Retry on failure instead.',
+      },
+      {
+        nodes: [start, step('check', 'Check status'), step('pause', 'Pause')],
+        edges: [laneless('start', 'check'), laneless('check', 'pause'), laneless('pause', 'check')],
+        node_id: 'check',
+        detail: `These steps form a cycle: "Check status" → "Pause" → "Check status". ${FORWARD}`,
+      },
+      {
+        nodes: [start, loop, step('mail', 'Send mail')],
+        edges: [laneless('start', 'loop'), laneless('loop', 'mail'), laneless('mail', 'loop')],
+        node_id: 'loop',
+        detail:
+          'These steps form a cycle: "Each order" → "Send mail" → "Each order". Loop "Each order" repeats its body by itself — leave the last step of the body unconnected.',
+      },
+    ];
+    const dep = await http()
+      .post('/api/deploy')
+      .send({ workflow_json: doc('cycles', [start, fetch], [laneless('start', 'fetch')]) })
+      .expect(201);
+    const wf = dep.body.workflow_id as string;
+
+    for (const { nodes, edges, node_id, detail } of drawings) {
+      const drawn = doc('cycles', nodes, edges);
+      const refusal = { code: 'invalid_workflow_structure', node_id, detail };
+      const created = await http().post('/api/deploy').send({ workflow_json: drawn }).expect(422);
+      expect(created.body).toMatchObject(refusal);
+      const saved = await http().post(`/api/workflows/${wf}/commit`).send({ workflow_ir: drawn }).expect(422);
+      expect(saved.body).toMatchObject(refusal);
+      expect(saved.body.errors).toHaveLength(1);
+      const run = await http().post('/api/runs/from-ir').send({ workflow_ir: drawn }).expect(400);
+      expect(run.body).toMatchObject({ steps: [], detail: `Workflow can't run: ${detail}` });
+    }
+    expect(await versionsOn(wf, 'main')).toBe(1);
+
+    await http().delete(`/api/workflows/${wf}`).expect(200);
+  });
+
   it('a merge resolved into a Code step in a language the sandbox does not run is refused at every merge door, and writes nothing', async () => {
     const dep = await http()
       .post('/api/deploy')
