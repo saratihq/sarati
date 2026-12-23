@@ -769,7 +769,7 @@ describe("ProfileSettingsPage: changing your email", () => {
     render(<ProfileSettingsPage />);
 
     const dialog = await screen.findByRole("dialog", { name: "Change your email" });
-    expect(within(dialog).getByLabelText("New email")).toHaveFocus();
+    await waitFor(() => expect(within(dialog).getByLabelText("New email")).toHaveFocus());
     expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]);
     replaced.mockRestore();
   });
