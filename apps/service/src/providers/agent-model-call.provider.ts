@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
+  ActionError,
   agentModelAuth,
   callAgentModel,
   type FetchLike,
@@ -89,6 +90,13 @@ export class AgentModelCallProvider implements AgentModelPort {
       toolCalls: result.toolCalls,
       ...(result.usage ? { usage: result.usage } : {}),
     };
+  }
+
+  /** Too busy, a fault on the vendor's side, a broken connection or a time-out may pass; a wrong key, an unknown model or a refused request won't. */
+  askAgainIn(err: unknown): number | null {
+    if (!(err instanceof ActionError && err.retryable)) return null;
+    const { retryAfterMs } = err as ActionError & { retryAfterMs?: number };
+    return retryAfterMs ?? 0;
   }
 
   private async resolveModelConnection(

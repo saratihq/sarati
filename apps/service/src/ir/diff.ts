@@ -1,8 +1,10 @@
+import { DomainError } from '../common/domain-error';
 import {
   cloneIr,
   deepEqual,
   edgePortType,
   emptySettings,
+  MAIN_PORT_TYPE,
   type IREdge,
   type IRNode,
   type Position,
@@ -30,17 +32,27 @@ export const IRDiffOperation = {
 } as const;
 export type IRDiffOperationType = (typeof IRDiffOperation)[keyof typeof IRDiffOperation];
 
+/** A place inside a step or the document's settings, key by key from there. */
+export type Place = readonly string[];
+
 export interface IRDiffEntry {
   operation: IRDiffOperationType;
   target_id: string;
   target_name: string | null;
+  /** `keys` as text, by `pathOf`. */
   path: string | null;
-  old_value: unknown;
-  new_value: unknown;
+  /** The place that changed; null when the whole step or connection did. */
+  keys: Place | null;
+  /** `undefined` where that side has no such key, which inside a value is not the same as null. */
+  old_value?: unknown;
+  new_value?: unknown;
 }
 
+/** A step shown as renamed although the new version has it under another id. */
 export interface RenamePair {
+  old_id: string;
   old_name: string;
+  new_id: string;
   new_name: string;
 }
 
@@ -54,6 +66,7 @@ function entry(partial: Partial<IRDiffEntry> & Pick<IRDiffEntry, 'operation' | '
   return {
     target_name: null,
     path: null,
+    keys: null,
     old_value: null,
     new_value: null,
     ...partial,
@@ -99,27 +112,103 @@ function compareEdgeKeys(a: ReturnType<typeof edgeKey>, b: ReturnType<typeof edg
   return 0;
 }
 
-/** Deep dict diff to dotted paths, keys sorted. */
-function diffDicts(
-  oldRec: Record<string, unknown>,
-  newRec: Record<string, unknown>,
-  prefix: string,
-): Array<[string, unknown, unknown]> {
-  const changes: Array<[string, unknown, unknown]> = [];
-  const allKeys = [...new Set([...Object.keys(oldRec), ...Object.keys(newRec)])].sort();
+/** What a record holds under a key of its own; `undefined` when it has none. */
+function own(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
 
-  for (const key of allKeys) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    const oldVal = key in oldRec ? oldRec[key] : null;
-    const newVal = key in newRec ? newRec[key] : null;
-    if (deepEqual(oldVal, newVal)) continue;
-    if (isPlainRecord(oldVal) && isPlainRecord(newVal)) {
-      changes.push(...diffDicts(oldVal, newVal, path));
-    } else {
-      changes.push([path, oldVal, newVal]);
-    }
-  }
-  return changes;
+/** Whether a place holds the same on both sides: a whole field without a value may be missing or null, inside a value the two differ. */
+export function sameAt(keys: Place, a: unknown, b: unknown): boolean {
+  const isWholeField = keys.length <= 2;
+  return (isWholeField && (a ?? null) === null && (b ?? null) === null) || deepEqual(a, b);
+}
+
+/** A place as text, `parameters.data['user.name'].id`, as a reference writes it: no two places read the same. */
+export function pathOf(keys: Place): string {
+  return keys
+    .map((key) => (NEEDS_BRACKETS.test(key) ? `[${quoted(key)}]` : `.${key}`))
+    .join('')
+    .replace(/^\./, '');
+}
+
+// Around a plain name a reference drops spaces.
+const NEEDS_BRACKETS = /^$|^\s|\s$|[.[\]]/;
+
+/** A key between single quotes: `\'` and `\\` escaped, a double quote as it is, the rest as in JSON. */
+function quoted(key: string): string {
+  const inside = JSON.stringify(key).slice(1, -1).replaceAll('\\"', '"').replaceAll("'", "\\'");
+  return `'${inside}'`;
+}
+
+interface FieldChange {
+  keys: Place;
+  old_value: unknown;
+  new_value: unknown;
+}
+
+/** Every place under `at` that differs, keys sorted; a list is one value. */
+function diffRecords(
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+  at: Place,
+): FieldChange[] {
+  const allKeys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+  return allKeys.flatMap((key) => {
+    const keys = [...at, key];
+    const [old, now] = [own(before, key), own(after, key)];
+    if (sameAt(keys, old, now)) return [];
+    if (isPlainRecord(old) && isPlainRecord(now)) return diffRecords(old, now, keys);
+    return [{ keys, old_value: old, new_value: now }];
+  });
+}
+
+function modified(node: { id: string; name: string }, change: FieldChange): IRDiffEntry {
+  return entry({
+    operation: IRDiffOperation.MODIFY_NODE,
+    target_id: node.id,
+    target_name: node.name,
+    path: pathOf(change.keys),
+    ...change,
+  });
+}
+
+/** A step's account; an empty one is none. */
+function accountOf({ credentials }: IRNode): IRNode['credentials'] {
+  return credentials && Object.keys(credentials).length > 0 ? credentials : null;
+}
+
+/** Every change from one version of a step to another, its new name first. */
+export function nodeChanges(before: IRNode, after: IRNode): IRDiffEntry[] {
+  const renamed =
+    before.name === after.name
+      ? []
+      : [
+          entry({
+            operation: IRDiffOperation.RENAME_NODE,
+            target_id: after.id,
+            target_name: after.name,
+            path: 'name',
+            keys: ['name'],
+            old_value: before.name,
+            new_value: after.name,
+          }),
+        ];
+  const whole = (
+    [
+      ['credentials', accountOf(before), accountOf(after)],
+      ['position', before.position, after.position],
+      ['node_type', before.node_type, after.node_type],
+      ['type_version', before.type_version, after.type_version],
+    ] as const
+  ).flatMap(([key, old, now]) =>
+    deepEqual(old, now) ? [] : [{ keys: [key], old_value: old, new_value: now }],
+  );
+  const changes = [
+    ...diffRecords(before.parameters, after.parameters, ['parameters']),
+    ...whole,
+    ...diffRecords(before.metadata, after.metadata, ['metadata']),
+  ];
+  return [...renamed, ...changes.map((change) => modified(after, change))];
 }
 
 function isPlainRecord(v: unknown): v is Record<string, unknown> {
@@ -144,6 +233,14 @@ export function nodeDump(node: IRNode): Record<string, unknown> {
     credentials: node.credentials ?? null,
     metadata: isPlainRecord(node.metadata) ? node.metadata : {},
   };
+}
+
+/** A connection as a person knows it, by its two steps, and by where it leaves the first when that isn't its first output. */
+function nameOfEdge(edge: IREdge, steps: ReadonlyMap<string, IRNode>): string {
+  const nameOf = (id: string): string => steps.get(id)?.name || id;
+  const output = edge.source_port ? ` (output ${edge.source_port + 1})` : '';
+  const lane = edge.port_type === MAIN_PORT_TYPE ? output : ` (${edge.port_type})`;
+  return `${nameOf(edge.source_node_id)}${lane} → ${nameOf(edge.target_node_id)}`;
 }
 
 function edgeDump(edge: IREdge): Record<string, unknown> {
@@ -172,8 +269,12 @@ function contentNumbering(): (value: unknown) => number {
 
 /** High-precision add+remove pairing — presentation only, never fed to applyDiff/merge. */
 function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; renames: RenamePair[] } {
-  const adds = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
-  const removes = entries.filter((e) => e.operation === IRDiffOperation.REMOVE_NODE);
+  const added = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
+  const removed = entries.filter((e) => e.operation === IRDiffOperation.REMOVE_NODE);
+  // A step replaced by one of its name wasn't renamed: they are two steps, as a merge has them.
+  const [addedNames, removedNames] = [added, removed].map((side) => new Set(side.map((e) => e.target_name)));
+  const adds = added.filter((e) => !removedNames!.has(e.target_name));
+  const removes = removed.filter((e) => !addedNames!.has(e.target_name));
   if (adds.length === 0 || removes.length === 0) return { entries, renames: [] };
 
   const removesByType = new Map<unknown, IRDiffEntry[]>();
@@ -235,7 +336,7 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
     const oldValue = isPlainRecord(rem.old_value) ? rem.old_value : {};
     const oldName = typeof oldValue.name === 'string' ? oldValue.name : '';
     const newName = typeof newValue.name === 'string' ? newValue.name : '';
-    renames.push({ old_name: oldName, new_name: newName });
+    renames.push({ old_id: rem.target_id, old_name: oldName, new_id: add.target_id, new_name: newName });
 
     surviving.push(
       entry({
@@ -243,6 +344,7 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
         target_id: add.target_id,
         target_name: newName,
         path: 'name',
+        keys: ['name'],
         old_value: oldName,
         new_value: newName,
       }),
@@ -250,34 +352,15 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
 
     const oldParams = isPlainRecord(oldValue.parameters) ? oldValue.parameters : {};
     const newParams = isPlainRecord(newValue.parameters) ? newValue.parameters : {};
-    if (!deepEqual(oldParams, newParams)) {
-      for (const [path, ov, nv] of diffDicts(oldParams, newParams, 'parameters')) {
-        surviving.push(
-          entry({
-            operation: IRDiffOperation.MODIFY_NODE,
-            target_id: add.target_id,
-            target_name: newName,
-            path,
-            old_value: ov,
-            new_value: nv,
-          }),
-        );
-      }
+    const renamed = { id: add.target_id, name: newName };
+    for (const change of diffRecords(oldParams, newParams, ['parameters'])) {
+      surviving.push(modified(renamed, change));
     }
 
     const oldPos = isPlainRecord(oldValue.position) ? oldValue.position : {};
     const newPos = isPlainRecord(newValue.position) ? newValue.position : {};
     if (!deepEqual(oldPos, newPos)) {
-      surviving.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: add.target_id,
-          target_name: newName,
-          path: 'position',
-          old_value: oldPos,
-          new_value: newPos,
-        }),
-      );
+      surviving.push(modified(renamed, { keys: ['position'], old_value: oldPos, new_value: newPos }));
     }
   }
 
@@ -319,6 +402,15 @@ function normalizedSettings(ir: WorkflowIR): WorkflowSettings {
   };
 }
 
+/** The ids of the steps whose name another step has too, in either version. */
+export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+  const idsOf = new Map<string, Set<string>>();
+  for (const { id, name } of [...normalizedNodes(oldIr).values(), ...normalizedNodes(newIr).values()]) {
+    if (name) idsOf.set(name, (idsOf.get(name) ?? new Set()).add(id));
+  }
+  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+}
+
 export function computeDiff(
   oldIr: WorkflowIR,
   newIr: WorkflowIR,
@@ -354,107 +446,10 @@ export function computeDiff(
   }
 
   for (const nid of [...oldNodes.keys()].filter((id) => newNodes.has(id)).sort()) {
-    const oldNode = oldNodes.get(nid)!;
-    const newNode = newNodes.get(nid)!;
-
-    if (oldNode.name !== newNode.name) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.RENAME_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path: 'name',
-          old_value: oldNode.name,
-          new_value: newNode.name,
-        }),
-      );
-    }
-
-    for (const [path, oldVal, newVal] of diffDicts(oldNode.parameters, newNode.parameters, 'parameters')) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path,
-          old_value: oldVal,
-          new_value: newVal,
-        }),
-      );
-    }
-
-    const oldCreds = oldNode.credentials ?? {};
-    const newCreds = newNode.credentials ?? {};
-    if (!deepEqual(oldCreds, newCreds)) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path: 'credentials',
-          old_value: oldCreds,
-          new_value: newCreds,
-        }),
-      );
-    }
-
-    if (
-      !deepEqual(
-        { x: oldNode.position.x, y: oldNode.position.y },
-        { x: newNode.position.x, y: newNode.position.y },
-      )
-    ) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path: 'position',
-          old_value: { x: oldNode.position.x, y: oldNode.position.y },
-          new_value: { x: newNode.position.x, y: newNode.position.y },
-        }),
-      );
-    }
-
-    if (oldNode.node_type !== newNode.node_type) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path: 'node_type',
-          old_value: oldNode.node_type,
-          new_value: newNode.node_type,
-        }),
-      );
-    }
-    if (oldNode.type_version !== newNode.type_version) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path: 'type_version',
-          old_value: oldNode.type_version,
-          new_value: newNode.type_version,
-        }),
-      );
-    }
-
-    for (const [path, oldVal, newVal] of diffDicts(oldNode.metadata, newNode.metadata, 'metadata')) {
-      entries.push(
-        entry({
-          operation: IRDiffOperation.MODIFY_NODE,
-          target_id: nid,
-          target_name: newNode.name,
-          path,
-          old_value: oldVal,
-          new_value: newVal,
-        }),
-      );
-    }
+    for (const change of nodeChanges(oldNodes.get(nid)!, newNodes.get(nid)!)) entries.push(change);
   }
 
+  const steps = new Map([...oldNodes, ...newNodes]);
   const oldEdges = new Map(normalizedEdges(oldIr).map((e) => [JSON.stringify(edgeKey(e)), e]));
   const newEdges = new Map(normalizedEdges(newIr).map((e) => [JSON.stringify(edgeKey(e)), e]));
 
@@ -463,7 +458,12 @@ export function computeDiff(
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of addedKeys) {
     entries.push(
-      entry({ operation: IRDiffOperation.ADD_EDGE, target_id: edge.id, new_value: edgeDump(edge) }),
+      entry({
+        operation: IRDiffOperation.ADD_EDGE,
+        target_id: edge.id,
+        target_name: nameOfEdge(edge, steps),
+        new_value: edgeDump(edge),
+      }),
     );
   }
 
@@ -472,20 +472,24 @@ export function computeDiff(
     .sort((a, b) => compareEdgeKeys(edgeKey(a[1]), edgeKey(b[1])));
   for (const [, edge] of removedKeys) {
     entries.push(
-      entry({ operation: IRDiffOperation.REMOVE_EDGE, target_id: edge.id, old_value: edgeDump(edge) }),
+      entry({
+        operation: IRDiffOperation.REMOVE_EDGE,
+        target_id: edge.id,
+        target_name: nameOfEdge(edge, steps),
+        old_value: edgeDump(edge),
+      }),
     );
   }
 
   const oldSettings = normalizedSettings(oldIr);
   const newSettings = normalizedSettings(newIr);
-  for (const [path, oldVal, newVal] of diffDicts({ ...oldSettings }, { ...newSettings }, 'settings')) {
+  for (const change of diffRecords({ ...oldSettings }, { ...newSettings }, ['settings'])) {
     entries.push(
       entry({
         operation: IRDiffOperation.MODIFY_SETTINGS,
         target_id: 'settings',
-        path,
-        old_value: oldVal,
-        new_value: newVal,
+        path: pathOf(change.keys),
+        ...change,
       }),
     );
   }
@@ -517,7 +521,14 @@ export function computeDiff(
   return { entries: finalEntries, summary, renames };
 }
 
-/** Apply diff entries to a base IR; a node removal cascades to its edges. */
+function unapplicable(e: IRDiffEntry): DomainError {
+  const where = [e.target_name ?? e.target_id, e.path].filter(Boolean).join(' · ');
+  return new DomainError(`A change can't be applied, so nothing was merged: ${where}`, 422, {
+    code: 'change_not_applicable',
+  });
+}
+
+/** Apply diff entries to a base IR; a node removal cascades to its edges, and an entry that can't be applied throws. */
 export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
   const result = cloneIr(base);
   const nodesById = new Map(result.nodes.map((n) => [n.id, n]));
@@ -526,7 +537,7 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
   for (const e of diff.entries) {
     switch (e.operation) {
       case IRDiffOperation.ADD_NODE: {
-        if (!isPlainRecord(e.new_value)) break;
+        if (!isPlainRecord(e.new_value)) throw unapplicable(e);
         const node = irNodeFromDump(e.new_value);
         result.nodes.push(node);
         nodesById.set(node.id, node);
@@ -542,17 +553,18 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
       }
       case IRDiffOperation.RENAME_NODE: {
         const node = nodesById.get(e.target_id);
-        if (node && e.new_value !== null && e.new_value !== undefined)
-          node.name = typeof e.new_value === 'string' ? e.new_value : JSON.stringify(e.new_value);
+        if (!node || typeof e.new_value !== 'string') throw unapplicable(e);
+        node.name = e.new_value;
         break;
       }
-      case IRDiffOperation.MODIFY_NODE: {
-        const node = nodesById.get(e.target_id);
-        if (node && e.path) setNested(node as unknown as Record<string, unknown>, e.path, e.new_value);
+      case IRDiffOperation.MODIFY_NODE:
+      case IRDiffOperation.MODIFY_SETTINGS: {
+        const holder = e.operation === IRDiffOperation.MODIFY_NODE ? nodesById.get(e.target_id) : result;
+        if (!holder || !e.keys || !setAt(holder, e.keys, e.new_value)) throw unapplicable(e);
         break;
       }
       case IRDiffOperation.ADD_EDGE: {
-        if (!isPlainRecord(e.new_value)) break;
+        if (!isPlainRecord(e.new_value)) throw unapplicable(e);
         result.edges.push(irEdgeFromDump(e.new_value));
         break;
       }
@@ -567,12 +579,6 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
         }
         break;
       }
-      case IRDiffOperation.MODIFY_SETTINGS: {
-        if (!e.path) break;
-        const path = e.path.startsWith('settings.') ? e.path.slice('settings.'.length) : e.path;
-        setNested(result.settings as unknown as Record<string, unknown>, path, e.new_value);
-        break;
-      }
     }
   }
   // In one pass, since a diff never adds a connection it also removes.
@@ -582,23 +588,39 @@ export function applyDiff(base: WorkflowIR, diff: IRDiff): WorkflowIR {
   return result;
 }
 
-/** Set a value at a dotted path, creating records on the way; bails on a non-traversable segment. */
-export function setNested(obj: Record<string, unknown>, path: string, value: unknown): void {
-  const parts = path.split('.');
-  let current: Record<string, unknown> = obj;
-  for (const part of parts.slice(0, -1)) {
-    const next = current[part];
-    if (isPlainRecord(next)) {
-      current = next;
-    } else if (next === undefined || next === null) {
-      const created: Record<string, unknown> = {};
-      current[part] = created;
-      current = created;
-    } else {
-      return; // non-traversable segment
-    }
+/** What a place is counted from: the document for its settings, else the step. */
+export function holderOf(ir: WorkflowIR, targetId: string, keys: Place): object | undefined {
+  return keys[0] === 'settings' ? ir : ir.nodes.find((n) => n.id === targetId);
+}
+
+export function valueAt(ir: WorkflowIR, targetId: string, keys: Place): unknown {
+  return keys.reduce<unknown>(
+    (at, key) => (isPlainRecord(at) ? own(at, key) : undefined),
+    holderOf(ir, targetId, keys),
+  );
+}
+
+/** Puts `value` at a place, or removes its key when `undefined`; false when something other than a record is in the way. */
+export function setAt(holder: object, keys: Place, value: unknown): boolean {
+  let record = holder as Record<string, unknown>;
+  // Up to here a stored value that is no record reads as an empty one, so it is written as one too.
+  const wholeFields = keys[0] === 'settings' ? 2 : 1;
+  for (const [depth, key] of keys.slice(0, -1).entries()) {
+    const held = own(record, key) ?? {};
+    const next = isPlainRecord(held) ? held : depth < wholeFields ? {} : null;
+    if (!next) return false;
+    put(record, key, next);
+    record = next;
   }
-  current[parts[parts.length - 1]!] = value;
+  const last = keys[keys.length - 1]!;
+  if (value === undefined) delete record[last];
+  else put(record, last, value);
+  return true;
+}
+
+// An assignment to a key named `__proto__` sets no key at all.
+function put(record: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(record, key, { value, writable: true, enumerable: true, configurable: true });
 }
 
 function strOf(v: unknown): string {

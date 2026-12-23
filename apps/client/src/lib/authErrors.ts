@@ -1,4 +1,5 @@
 import { ApiError, LeftMeanwhile, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, type EmailPause } from "@/api/client";
+import { issuerName } from "@/lib/signInProviders";
 
 /** What the screen offers to do about an error, beside its message. */
 export type AuthErrorAction = "resend" | "start_over" | "sign_in" | "none";
@@ -146,7 +147,7 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   }),
   current_password_invalid: () => ({
     title: "Couldn't confirm your password",
-    body: "That isn't your current password, or password checks are paused for an hour after too many wrong tries.",
+    body: "That isn't your current password.",
     action: "none",
   }),
   password_follows_provider: () => ({
@@ -208,9 +209,20 @@ export const AUTH_ERROR_COPY: Record<string, (details: Details, wait: number | n
   }),
   two_step_paused: (_, wait) => ({
     title: "Too many wrong codes",
-    body: `Two-step verification is paused for this account. Try again ${wait === null ? "later" : `in ${waitText(wait)}`}.`,
+    body: `Two-step verification is paused for this account, and resetting your password won't end that. Try again ${wait === null ? "later" : `in ${waitText(wait)}`}.`,
     action: "none",
   }),
+  confirm_paused: ({ issuer }, wait) => {
+    const forHowLong = wait === null ? "for now" : `for ${waitText(wait)}`;
+    return {
+      title: "Confirming it's you is paused",
+      body:
+        typeof issuer === "string"
+          ? `Too many wrong passwords on devices signed in with ${issuerName(issuer)}, so your password can't confirm it's you on them ${forHowLong}. Other ways to confirm it's you still work.`
+          : `Too many wrong tries, so this device can't confirm it's you ${forHowLong}. Your other devices still can.`,
+      action: "none",
+    };
+  },
   authenticator_unreadable: () => ({
     title: "Your authenticator can't be checked here",
     body: "Use one of your backup codes, or ask an owner of this Sarati to reset two-step verification for you.",

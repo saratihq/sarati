@@ -23,12 +23,31 @@ import { computeDiff } from '../ir/diff';
 import { threeWayMerge, type ConflictEntry, type MergeResolution, type MergeResult } from '../ir/merge';
 import type { WorkflowIR } from '../ir/models';
 import type { ReviewTestSummary } from '../reviews/review-test.types';
-import { changesAskedFor, liveReviewsOf } from '../reviews/standing-decisions';
+import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
+import { withStepsLeftAlone } from './steps-left-alone';
 import { lockWorkflowForWrite } from './workflow-row-lock';
+/** The branch heads a merge was asked for, as whoever asked was shown them; one left out is not checked. */
+export interface ShownHeads {
+  source?: string | null;
+  target?: string | null;
+}
+
+/** What a merge's caller decided: how each conflict resolves, and the heads they decided it on. */
+export interface MergeDecision {
+  resolutions?: MergeResolution[];
+  shown?: ShownHeads;
+  /** The caller holds an API key, so a refusal names the fields to send; a person is told to reload their page. */
+  byApiKey?: boolean;
+  /** What a refusal tells the caller to do again. */
+  act?: 'merge' | 'update';
+}
+
 export interface BranchMergeOutcome {
   success: boolean;
+  /** The heads the merge read. */
+  heads: { source: string; target: string };
   /** Null on success means the target already had every change on the source, so nothing was minted. */
   mergedVersionId: string | null;
   conflicts: ConflictEntry[];
@@ -52,6 +71,28 @@ export class MergeFactsOutdated extends DomainError {
   constructor(readonly triggerTypes: readonly string[]) {
     super('A branch moved while this merge was being prepared — merge again.', 409, { code: 'merge_moved' });
   }
+}
+
+/** Refuses a decision made on another version than the one `branch` holds now; `loaded` and `act` say what was on screen and what to do again. */
+export function assertHeadShown(
+  branch: WorkflowBranchEntity,
+  shownVersionId: string | null | undefined,
+  { loaded, act }: { loaded: string; act: string },
+): void {
+  if (!shownVersionId || branch.headVersionId === shownVersionId) return;
+  throw new DomainError(
+    `'${branch.name}' has changed since you loaded ${loaded} — look over the new changes, then ${act} again`,
+    409,
+    { code: REVIEW_MOVED },
+  );
+}
+
+/** Refuses picks that don't say which versions they were made on: they would land on changes their maker never saw. */
+function assertPicksNameHeads({ resolutions, shown, byApiKey }: MergeDecision): void {
+  if (!resolutions?.length || (shown?.source && shown.target)) return;
+  throw new DomainError(byApiKey ? PICK_VERSIONS_TO_SEND : PICKS_FROM_AN_OLD_PAGE, 400, {
+    code: MERGE_VERSIONS_REQUIRED,
+  });
 }
 
 /** A branch's inherited starting point, carrying the version's number in ITS OWN branch's numbering. */
@@ -133,7 +174,13 @@ export class BranchService {
     const targetIr = this.loadIrFor(targetHead);
     // No shared history: the merge falls back to target as the base.
     const ancestorIr = ancestor ? this.loadIrFor(ancestor) : targetIr;
-    return { result: threeWayMerge(ancestorIr, this.loadIrFor(sourceHead), targetIr, resolutions), targetIr };
+    const sourceIr = this.loadIrFor(sourceHead);
+    const result = threeWayMerge(ancestorIr, sourceIr, targetIr, resolutions);
+    const sides = { ancestor: ancestorIr, source: sourceIr, target: targetIr };
+    return {
+      result: { ...result, conflicts: withStepsLeftAlone(result.conflicts, sides, resolutions) },
+      targetIr,
+    };
   }
 
   async createBranch(
@@ -375,10 +422,9 @@ export class BranchService {
       .filter((review) => review.status === 'approved')
       .flatMap((review) => review.decisions);
     if (approvals.length === 0) return null;
-    if (source.headVersionId && approvals.some((a) => a.sourceVersionId === source.headVersionId)) {
-      return 'current';
-    }
-    return approvals.some((a) => a.sourceVersionId !== null) ? 'moved' : 'unversioned';
+    const stale = approvals.map((a) => staleness(a.sourceVersionId, source.headVersionId));
+    if (stale.includes(null)) return 'current';
+    return stale.includes('moved') ? 'moved' : 'unversioned';
   }
 
   /** The failing test that would refuse merging `source` into `target` now — what the review card shows. */
@@ -562,12 +608,18 @@ export class BranchService {
     targetBranchName: string,
     userId: string | null,
     facts: MergeFacts,
-    resolutions?: MergeResolution[],
+    decision: MergeDecision = {},
   ): Promise<BranchMergeOutcome> {
+    assertPicksNameHeads(decision);
+    const { resolutions, shown = {}, act = 'merge' } = decision;
     const { source, target } = await this.lockBranchPair(em, workflowId, sourceBranchName, targetBranchName);
     if (!source.headVersionId || !target.headVersionId) {
       throw new DomainError('Both branches must have at least one commit');
     }
+    // Read under the branches' locks, so a commit that got in first is refused, never merged unseen.
+    assertHeadShown(source, shown.source, { loaded: 'it', act });
+    assertHeadShown(target, shown.target, { loaded: 'it', act });
+    const heads = { source: source.headVersionId, target: target.headVersionId };
     // Held before the gate reads them: approve and close lock a review without its branches (#11).
     const reviews = await em
       .createQueryBuilder(WorkflowReviewEntity, 'r')
@@ -625,15 +677,22 @@ export class BranchService {
     }
 
     if (await this.historyContains(em, target.headVersionId, source.headVersionId)) {
-      return { success: true, mergedVersionId: null, conflicts: [], reviews, warnings: [] };
+      return { success: true, heads, mergedVersionId: null, conflicts: [], reviews, warnings: [] };
     }
 
-    const heads = await this.mergeHeads(em, source.headVersionId, target.headVersionId, resolutions);
-    if (!heads) throw new DomainError('Could not load branch head versions');
-    const { result, targetIr } = heads;
+    const merge = await this.mergeHeads(em, source.headVersionId, target.headVersionId, resolutions);
+    if (!merge) throw new DomainError('Could not load branch head versions');
+    const { result, targetIr } = merge;
     if (!result.success || !result.merged) {
       if (target.isProtected) throw protectedMergeConflicts(source, targetBranchName);
-      return { success: false, mergedVersionId: null, conflicts: result.conflicts, reviews, warnings: [] };
+      return {
+        success: false,
+        heads,
+        mergedVersionId: null,
+        conflicts: result.conflicts,
+        reviews,
+        warnings: [],
+      };
     }
 
     // Native: the stored document IS the IR (identity).
@@ -693,7 +752,7 @@ export class BranchService {
       }),
     });
 
-    return { success: true, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
+    return { success: true, heads, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
   }
 
   /**
@@ -778,9 +837,21 @@ export const MERGE_TEST_FAILING = 'merge_test_failing';
 /** The refusal code when a protected merge's approval was given on an earlier version of the source. */
 export const APPROVAL_STALE = 'approval_stale';
 
-/** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
+/** Machine code for a decision made on a version its branch has moved on from. */
+export const REVIEW_MOVED = 'review_moved';
+
+/** Machine code for picks on conflicts sent without both versions they were made on. */
+export const MERGE_VERSIONS_REQUIRED = 'merge_versions_required';
+
+const PICK_VERSIONS_TO_SEND =
+  'Picks on conflicts need source_version_id and target_version_id, the versions they were made on: ' +
+  'send both, as the answer that listed the conflicts gives them.';
+
+const PICKS_FROM_AN_OLD_PAGE =
+  'Nothing was merged: this page is from before Sarati was updated. Reload it, then make your choices again.';
+
+/** What the approvals of a pair of branches cover: the source's head, or why not. */
 export type ApprovalStanding = 'current' | StaleApproval;
-export type StaleApproval = 'moved' | 'unversioned';
 
 /** The refusal code when another review of the same branches still asks for changes. */
 export const CHANGES_REQUESTED = 'changes_requested';

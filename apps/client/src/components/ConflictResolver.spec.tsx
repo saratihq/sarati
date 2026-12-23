@@ -83,10 +83,27 @@ describe("ConflictResolver", () => {
     const theirs = screen.getByRole("radio", { name: /Use theirs/ });
     expect(theirs).toHaveTextContent(/not set$/);
     expect(screen.getByRole("radio", { name: /Use current/ })).toHaveTextContent(/\(empty\)$/);
-    expect(screen.getByText(/Originally/)).toHaveTextContent('[ { "cc": not set, "note": "null" } ]');
+    expect(screen.getByText(/Originally/)).toHaveTextContent('[ { "cc": null, "note": "null" } ]');
 
     await userEvent.click(screen.getByRole("radio", { name: /Edit/ }));
     expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue("null");
+  });
+
+  it("says removed for a side whose key inside a JSON field is gone, and not there where it never was", async () => {
+    const at = (over: Partial<ConflictInfo>) => fieldConflict({ field_path: "parameters.data['user.name']", ...over });
+    setup([
+      at({ source_value: undefined, target_value: "ben", ancestor_value: "ana" }),
+      at({ node_id: "http", source_value: null, target_value: undefined, ancestor_value: undefined }),
+    ]);
+    expect(screen.getAllByText("data › user.name")).toHaveLength(2);
+    const [theirs, theirNull] = screen.getAllByRole("radio", { name: /Use theirs/ });
+    expect(theirs).toHaveTextContent(/removed$/);
+    expect(theirNull).toHaveTextContent(/null$/);
+    expect(screen.getAllByRole("radio", { name: /Use current/ })[1]).toHaveTextContent(/not there$/);
+    expect(screen.getAllByText(/Originally/)[1]).toHaveTextContent(/not there$/);
+
+    await userEvent.click(screen.getAllByRole("radio", { name: /Edit/ })[0]);
+    expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue('"ben"');
   });
 
   it("refuses to complete while a custom value is not valid JSON", async () => {
@@ -110,9 +127,85 @@ describe("ConflictResolver", () => {
       "was edited or connected to something on main and deleted on lane",
     );
     expect(screen.getByRole("radio", { name: /Keep the edited node/ })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(
-      "A step only it led to then runs on every start.",
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(/The node goes, with its connections\.$/);
+  });
+
+  it("hands the focus back to what opened it, and to the page's part it was opened in once that is gone", () => {
+    const open = (isOpen: boolean, hasOpener: boolean) => (
+      <main>
+        {hasOpener && <button type="button">Update</button>}
+        {isOpen && <ConflictResolver conflicts={[fieldConflict()]} sourceBranch="lane" targetBranch="main" onResolve={vi.fn()} onMerged={vi.fn()} onCancel={vi.fn()} />}
+      </main>
     );
+    const { rerender } = render(open(false, true));
+    screen.getByRole("button", { name: "Update" }).focus();
+    rerender(open(true, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    rerender(open(false, true));
+    expect(screen.getByRole("button", { name: "Update" })).toHaveFocus();
+    rerender(open(true, true));
+    rerender(open(false, false));
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
+  describe("names the steps a deletion leaves with nothing before them", () => {
+    const deletion = (id: string, leads_to: ConflictInfo["leads_to"]) =>
+      fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source", leads_to });
+    const led = (id: string, also_from: string[] = [], unless_picked: Array<{ node_id: string; side: "source" | "target" }> = []) => ({ node_id: id, node_name: `Tell ${id}`, also_from, unless_picked });
+    const accept = (at = 0) => screen.getAllByRole("radio", { name: /Accept the deletion/ })[at];
+
+    it("before the person picks, one or several", () => {
+      setup([deletion("check", [led("maya")]), deletion("stock", [led("ben"), led("ana")])]);
+      expect(accept(0)).toHaveTextContent('connections. "Tell maya" then has nothing before it and runs on every start.');
+      expect(accept(1)).toHaveTextContent('connections. "Tell ben" and "Tell ana" then have nothing before them and run on every start.');
+    });
+
+    it("on one deletion once the other that led to the same step is accepted, and no longer when that one is kept", async () => {
+      setup([deletion("check", [led("maya", ["stock"])]), deletion("stock", [led("maya", ["check"])])]);
+      expect(accept(0)).not.toHaveTextContent("Tell maya");
+      expect(accept(1)).not.toHaveTextContent("Tell maya");
+
+      await userEvent.click(accept(0));
+      expect(accept(1)).toHaveTextContent('"Tell maya" then has nothing before it');
+      await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited node/ })[0]);
+      expect(accept(1)).not.toHaveTextContent("Tell maya");
+    });
+
+    it("on a step both branches added only while the version without anything else before it is picked", async () => {
+      const mail = fieldConflict({ node_id: "mail", node_name: "mail", field_path: null, source_value: { name: "Mail Ben", node_type: "a.b" }, target_value: { name: "Mail Ana", node_type: "a.b" } });
+      setup([deletion("check", [led("mail", [], [{ node_id: "mail", side: "target" }])]), mail]);
+      expect(accept()).not.toHaveTextContent("Tell mail");
+      await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
+      expect(accept()).toHaveTextContent('"Tell mail" then has nothing before it');
+      await userEvent.click(screen.getByRole("radio", { name: /Use current/ }));
+      expect(accept()).not.toHaveTextContent("Tell mail");
+    });
+
+    it("not a step whose own deletion is accepted", async () => {
+      setup([deletion("check", [led("stock")]), deletion("stock", [])]);
+      expect(accept(0)).toHaveTextContent("Tell stock");
+      await userEvent.click(accept(1));
+      expect(accept(0)).not.toHaveTextContent("Tell stock");
+    });
+  });
+
+  it("says which step a card and the note are about where two have one name, and only there", () => {
+    const mail = (id: string, over: Partial<ConflictInfo>) => fieldConflict({ node_id: id, node_name: "Send email", ...over });
+    const next = { node_id: "mail_3", node_name: "Send email", also_from: [], unless_picked: [] };
+    setup([
+      mail("mail_1", { field_path: "parameters.to" }),
+      mail("mail_2", { kind: "edit_delete", field_path: null, deleted_on: "source", leads_to: [next] }),
+      fieldConflict(),
+    ]);
+    expect(screen.getAllByRole("radiogroup").map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Resolve Send email (mail_1) · to",
+      "Resolve Send email (mail_2)",
+      "Resolve Code · code",
+    ]);
+    expect(screen.getByText("mail_1")).toBeInTheDocument();
+    expect(screen.getByText("mail_2")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent('"Send email" (mail_3) then has nothing before it');
+    expect(screen.queryByText("code", { selector: ".font-mono" })).not.toBeInTheDocument();
   });
 
   it("does not report a merge when the server still returns conflicts", async () => {

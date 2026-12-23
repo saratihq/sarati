@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -12,21 +12,25 @@ import { useStepSamples } from "@/store/useStepSamples";
 import { catalogEntryFor } from "./NodeCatalogPanel";
 import NodeIcon from "./NodeIcon";
 import SupportBadge from "./SupportBadge";
-import { defaultParamsFromSchema, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
+import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
 import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
 import { REFERENCE } from "@/lib/copiedReferences";
+import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
 import { irCanvasKey } from "@/lib/irCompare";
+import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
+import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
 import { useActiveConnections } from "@/lib/useConnections";
 import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
 import { Button } from "./ui/button";
+import { useTypeahead } from "./ui/menu";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
 
@@ -113,13 +117,13 @@ type FieldKind = "select" | "dropdown" | "checkbox" | "number" | "json" | "longT
 /** Kinds typed as text that are not text, so an emptied one is not set. */
 const TYPED_AS_TEXT_KINDS = new Set(["DATE_TIME", "FILE"]);
 
-interface IrNodeShape {
+type IrNodeShape = {
   id: string;
   name?: string;
   node_type?: string;
   parameters?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
-}
+};
 
 // Claude accepts 0–1 where the others accept 0–2, so a value the provider would 400 on is caught here.
 function temperatureMaxFor(providerSlug: string | undefined): number {
@@ -258,10 +262,28 @@ function numberThatChanges(bare: string): string | undefined {
   return bare.match(/-?\d[\d.eE+-]*/g)?.find((n) => /^-?\d{16,}$/.test(n) && digits(n) !== digits(String(Number(n))));
 }
 
+// A text that starts like an object or a list, and not with a reference.
+const STARTS_LIKE_JSON = /^\s*(\[|\{\s*[^{\s])/;
+
+/** Why a Loop can't go through what its Items hold, while they are neither a written list nor exactly one reference; null when it can, or they are empty. */
+function noListIn(items: string): string | null {
+  const text = items.trim();
+  const [first] = text.match(REFERENCE) ?? [];
+  if (text === "" || first === text || Array.isArray(jsonIn(text))) return null;
+  // Quotes would make it a list of one: the list itself.
+  if (first && text.replace(first, "").replace(/\s/g, "") === "[]") {
+    return `Not a list yet, so a run fails here. Remove the brackets to go through ${first}.`;
+  }
+  const [unquoted] = partsOfJson(text).bare.match(REFERENCE) ?? [];
+  return unquoted && Array.isArray(jsonIn(text.replace(REFERENCE, "0")))
+    ? `Put quotes around ${unquoted}, or this isn't a list and a run fails here.`
+    : 'Not a list yet, so a run fails here. Write one as ["ana", "ben"], or pick one with the { } button.';
+}
+
 /** Under a JSON field that shows `text`: what the step gets where that isn't what it looks like, and the way out. */
 function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text: string; onUse: (json: object) => void; ariaLabel: string }) {
   const asText = typeof value === "string";
-  if (asText && !/^\s*(\[|\{\s*[^{\s])/.test(value)) return null;
+  if (asText && !STARTS_LIKE_JSON.test(value)) return null;
   const json = asText ? jsonIn(value) : null;
   const { names, bare } = partsOfJson(asText ? value : text);
   const [unquoted] = bare.match(REFERENCE) ?? [];
@@ -480,12 +502,10 @@ function DynamicOptionsField({
   );
 }
 
-/** A pickable field discovered in a step's live sample — a dot-path + a value preview. */
+/** A pickable field discovered in a step's live sample — the keys that lead to it, and what it holds. */
 interface SampleField {
-  /** Path appended to the step ref to form `{{refKey.path}}`. */
-  path: string;
-  /** A short, one-line preview of the value at that path. */
-  preview: string;
+  keys: string[];
+  value: unknown;
 }
 
 /** An earlier step whose output the current node may reference. */
@@ -499,8 +519,8 @@ interface UpstreamStep {
   isTrigger: boolean;
   /** The trigger's kind; absent on a step. */
   triggerKind?: TriggerKind;
-  /** Pick targets flattened from the live sample; absent until the step has been tested. */
-  fields?: SampleField[];
+  /** Its live output; absent until the step has been tested. */
+  sample?: unknown;
 }
 
 /** A compact one-line preview of a sample value for the picker menu. */
@@ -516,51 +536,22 @@ function previewValue(v: unknown): string {
   return String(v);
 }
 
-/**
- * Flattens a sample into pickable paths, offering every level. Arrays are leaves, and depth/count
- * are bounded, so a large collection can't flood the menu.
- */
-function sampleFields(sample: unknown): SampleField[] {
-  const out: SampleField[] = [];
-  const MAX = 60;
-  const MAX_DEPTH = 5;
-  const walk = (value: unknown, path: string, depth: number): void => {
-    if (out.length >= MAX) return;
-    if (path) out.push({ path, preview: previewValue(value) });
-    const isPlainObject = value !== null && typeof value === "object" && !Array.isArray(value);
-    if (isPlainObject && depth < MAX_DEPTH) {
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        if (out.length >= MAX) break;
-        walk(v, path ? `${path}.${k}` : k, depth + 1);
-      }
-    }
-  };
-  walk(sample, "", 0);
-  return out;
+/** The fields of a sample at every depth, each before those inside it, up to `limit`; a list is one field, whatever it holds. */
+function sampleFields(sample: unknown, limit = Infinity): SampleField[] {
+  const found: SampleField[] = [];
+  const left: SampleField[] = [{ keys: [], value: sample }];
+  for (let field = left.pop(); field && found.length < limit; field = left.pop()) {
+    const { keys, value } = field;
+    if (keys.length > 0) found.push(field);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    for (const [key, inner] of Object.entries(value).slice(0, limit).reverse()) left.push({ keys: [...keys, key], value: inner });
+  }
+  return found;
 }
 
-/** Distinct upstream step ids referenced by `{{stepId.path}}` tokens in a step's props. */
-function referencedRoots(params: Record<string, unknown>): string[] {
-  const roots = new Set<string>();
-  const RE = /\{\{\s*([^}]+?)\s*\}\}/g;
-  const scan = (v: unknown): void => {
-    if (typeof v === "string") {
-      RE.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = RE.exec(v)) !== null) {
-        const ref = (m[1] ?? "").trim();
-        if (ref.startsWith("$")) continue; // reserved (e.g. {{$auth.token}}) — never a step ref
-        const root = ref.split(".")[0]?.trim();
-        if (root) roots.add(root);
-      }
-    } else if (Array.isArray(v)) {
-      v.forEach(scan);
-    } else if (v !== null && typeof v === "object") {
-      Object.values(v).forEach(scan);
-    }
-  };
-  scan(params);
-  return [...roots];
+/** The way through `keys` as code: `.name`, or `["first name"]` for a key that isn't a plain name. */
+function codePath(keys: string[]): string {
+  return keys.map((key) => (/^[A-Za-z_$][\w$]*$/.test(key) ? `.${key}` : `[${JSON.stringify(key)}]`)).join("");
 }
 
 // Must mirror the service's `isTriggerNode`: triggers compile away and land in scope as `trigger`,
@@ -573,6 +564,21 @@ function isTriggerNodeType(nodeType?: string): boolean {
     nodeType === "orchestr:chat" ||
     /trigger$/i.test(nodeType)
   );
+}
+
+// `attempts` counts every try, the first included; an agent's are counted for each call to the model.
+function retryHint(isAgent: boolean, attempts: number): string {
+  const then = "then the “On failure” policy applies.";
+  if (isAgent) {
+    const asks =
+      attempts > 1
+        ? `Asks the model again: up to ${attempts} tries in all for each call, ${then}`
+        : "Runs once — set attempts above 1 to ask the model again when a call to it fails.";
+    return `${asks} A wrong key or an unknown model fails at once, and tools the agent already used don't run again.`;
+  }
+  return attempts > 1
+    ? `Up to ${attempts} tries in all, ${then}`
+    : "Runs once — set attempts above 1 to retry on failure.";
 }
 
 /** Node-aware trigger check: an app trigger's type doesn't end in "trigger", so the marker decides. */
@@ -593,27 +599,7 @@ function producesScopeOutput(node: IrNodeShape): boolean {
  */
 function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): UpstreamStep[] {
   const nodes = (Array.isArray(doc.nodes) ? doc.nodes : []) as IrNodeShape[];
-  const edges = (Array.isArray(doc.edges) ? doc.edges : []) as Array<{
-    source_node_id?: string;
-    target_node_id?: string;
-  }>;
-  const parents = new Map<string, string[]>();
-  for (const e of edges) {
-    if (!e.source_node_id || !e.target_node_id) continue;
-    const list = parents.get(e.target_node_id) ?? [];
-    list.push(e.source_node_id);
-    parents.set(e.target_node_id, list);
-  }
-  const ancestors = new Set<string>();
-  const queue = [nodeId];
-  while (queue.length > 0) {
-    const cur = queue.shift() as string;
-    for (const p of parents.get(cur) ?? []) {
-      if (p === nodeId || ancestors.has(p)) continue;
-      ancestors.add(p);
-      queue.push(p);
-    }
-  }
+  const ancestors = stepsBefore(doc, nodeId);
   const out: UpstreamStep[] = [];
   for (const n of nodes) {
     if (!n.id || !ancestors.has(n.id)) continue;
@@ -918,6 +904,324 @@ function pickerPlace(at: DOMRect): CSSProperties {
   };
 }
 
+// About as many rows as its height shows; past them, a box above them narrows the list.
+const ROWS_IN_SIGHT = 10;
+
+/** `text` with `query` anywhere in it, in either case. */
+const holds = (text: string, query: string) => text.toLowerCase().includes(query.trim().toLowerCase());
+
+// The rows a step gets at most: the search goes through all of them.
+const ROWS_A_STEP = 60;
+
+/** Says that a search of the fields in `steps` found nothing, and where it couldn't look. */
+function NoMatchingFields({ steps }: { steps: { step: UpstreamStep; all: SampleField[] }[] }) {
+  const notSearched = [
+    steps.some(({ all }) => all.some(({ value }) => Array.isArray(value) && value.length > 0)) && "what's inside a list",
+    steps.some(({ step }) => step.sample === undefined) && "steps not tested yet",
+  ].filter(Boolean);
+  return (
+    <p role="status" className="text-[12px] m-0 px-3 py-3" style={{ color: "var(--orchestr-ink-muted)" }}>
+      No matching fields.{notSearched.length > 0 && ` Not searched: ${notSearched.join(", ")}.`}
+    </p>
+  );
+}
+
+/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it. */
+function ReferencePicker({
+  ref,
+  place,
+  me,
+  upstream,
+  onPick,
+  onTriggerSample,
+}: {
+  ref: Ref<HTMLDivElement>;
+  place: CSSProperties;
+  me: ReturnType<typeof accountFields>;
+  upstream: UpstreamStep[];
+  /** Takes a reference, and whether the caret goes inside its braces. */
+  onPick: (reference: string, caretInside: boolean) => void;
+  onTriggerSample: (payload: unknown) => void;
+}) {
+  const searchRef = useRef<HTMLInputElement>(null);
+  const typeahead = useTypeahead();
+  const [query, setQuery] = useState("");
+  const steps = useMemo(
+    () =>
+      upstream.map((step) => ({
+        step,
+        label: step.isTrigger ? "Trigger payload" : step.name,
+        // `{{step.}}` is the whole output, so a key without a name can't be written here.
+        all: sampleFields(step.sample)
+          .filter(({ keys }) => !keys.includes(""))
+          .map((field) => ({ ...field, name: field.keys.join(".") })),
+      })),
+    [upstream],
+  );
+  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length) > ROWS_IN_SIGHT;
+  const shownMe = me.filter((f) => holds(f.label, query));
+  // A field is found by its name, a step's whole output by the step's.
+  const shown = useMemo(
+    () =>
+      steps
+        .map(({ step, label, all }) => ({
+          step,
+          label,
+          hasFields: all.length > 0,
+          hasOutput: holds(label, query),
+          fields: all.filter(({ name }) => holds(`.${name}`, query)),
+        }))
+        .filter(({ fields, hasOutput }) => hasOutput || fields.length > 0),
+    [steps, query],
+  );
+
+  // A row's keys and the search box's: those typed into the box for a trigger's payload are its own.
+  const onPickerKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const search = searchRef.current;
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = rows.indexOf(e.target as HTMLElement);
+    const inSearch = e.target === search;
+    if (at < 0 && !inSearch) return;
+    const moves: Record<string, HTMLElement | null | undefined> = inSearch
+      ? { ArrowDown: rows[0], Enter: rows[0] }
+      : { ArrowDown: rows[at + 1], ArrowUp: rows[at - 1] ?? search, Home: rows[0], End: rows.at(-1) };
+    const isPlain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing;
+    if (e.key in moves) {
+      if (!isPlain || e.shiftKey) return;
+      e.preventDefault();
+      moves[e.key]?.focus();
+    } else if (!search) {
+      typeahead.onKeyDownCapture(e);
+    } else if (isPlain && e.key.length === 1 && e.key !== " ") {
+      search.focus();
+    }
+  };
+
+  return (
+    <div
+      ref={ref}
+      onKeyDownCapture={onPickerKey}
+      className="fixed z-50 rounded-xl flex flex-col overflow-hidden"
+      style={{
+        ...place,
+        // As high as it opened, so the box stays where it is while the rows under it get fewer.
+        height: isSearchable ? place.maxHeight : undefined,
+        background: "var(--orchestr-surface-card)",
+        border: "1px solid var(--orchestr-line)",
+        boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
+      }}
+    >
+      {isSearchable && (
+        <div className="relative shrink-0 p-2" style={{ borderBottom: "1px solid var(--orchestr-line)" }}>
+          <Search
+            size={12}
+            className="absolute left-4.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ color: "var(--orchestr-ink-subtle)" }}
+          />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search fields…"
+            aria-label="Search fields"
+            className="w-full h-8 pl-7 pr-2 rounded-lg text-[12px] outline-none"
+            style={FIELD_STYLE}
+          />
+        </div>
+      )}
+      {shownMe.length + shown.length === 0 ? (
+        <NoMatchingFields steps={steps} />
+      ) : (
+        <div
+          role="menu"
+          aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
+          className="min-h-0 py-1.5 overflow-y-auto overscroll-contain"
+        >
+          {shownMe.length > 0 && (
+            <div style={shown.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
+              <div className="px-3 pt-1 pb-0.5">
+                <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
+                  Me
+                </span>
+                <p className="text-[10px] leading-snug m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  The account this step runs as — in an environment, the account assigned there.
+                </p>
+              </div>
+              {shownMe.map((f) => (
+                <button
+                  key={f.field}
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  onClick={() => onPick(accountRefToken(f.field), false)}
+                  className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  <span className="text-[11px]">{f.label}</span>
+                  <span
+                    className="text-[10px] font-mono shrink-0 truncate max-w-[170px]"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  >
+                    {f.value}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {upstream.length > 0 && !isSearchable && (
+            <div
+              className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
+              style={{ color: "var(--orchestr-ink-subtle)" }}
+            >
+              Insert data from an earlier step. Test a step to pick its individual{" "}
+              <span className="font-mono">.field</span>s.
+            </div>
+          )}
+          {shown.map(({ step: s, label, fields, hasFields, hasOutput }, i) => (
+            <div
+              key={s.id}
+              style={i > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}
+            >
+              <div className="px-3 pt-1.5 pb-0.5 flex items-baseline justify-between gap-2">
+                <span
+                  className="text-[11px] font-medium truncate"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  {label}
+                </span>
+                <span
+                  className="text-[9px] font-mono shrink-0"
+                  style={{ color: "var(--orchestr-ink-subtle)" }}
+                >{`{{${s.refKey}}}`}</span>
+              </div>
+              {hasOutput && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  onClick={() => onPick(`{{${s.refKey}}}`, true)}
+                  className="w-full text-left px-3 py-1 text-[12px] cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  {hasFields ? "Entire output" : s.isTrigger ? "Insert payload" : "Insert output"}
+                </button>
+              )}
+              {fields.slice(0, ROWS_A_STEP).map((f) => (
+                <button
+                  key={codePath(f.keys)}
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  data-label={f.name}
+                  onClick={() => onPick(`{{${s.refKey}.${f.name}}}`, false)}
+                  className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  <span className="text-[11px] font-mono truncate" title={`.${f.name}`}>
+                    .{f.name}
+                  </span>
+                  <span
+                    className="text-[10px] font-mono shrink-0 truncate max-w-[110px]"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  >
+                    {previewValue(f.value)}
+                  </span>
+                </button>
+              ))}
+              {fields.length > ROWS_A_STEP && (
+                <p className="px-3 pb-1.5 pt-0.5 m-0 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {ROWS_A_STEP} of {fields.length.toLocaleString("en-US")} shown, type to narrow.
+                </p>
+              )}
+              {!hasFields && s.isTrigger && (
+                <TriggerCatch onSample={onTriggerSample} pasteOnly={s.triggerKind !== "webhook"} />
+              )}
+              {s.sample === undefined && !s.isTrigger && (
+                <div
+                  className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
+                  style={{ color: "var(--orchestr-ink-subtle)" }}
+                >
+                  Open this step and Test it to list its fields.
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function comeIntoView(box: HTMLElement | null): () => void {
+  box?.scrollIntoView?.({ block: "nearest" });
+  return leaveFocusAround(box);
+}
+
+/** In the place of a test's result, before one that would run with empty values: whose data is missing, where to get it first, and the way to run without. */
+function EmptyValuesQuestion({
+  doc,
+  missing,
+  samples,
+  onTriggerSample,
+  onOpenStep,
+  onRun,
+  onObsolete,
+}: {
+  doc: Record<string, unknown>;
+  missing: string[];
+  samples: Record<string, unknown>;
+  onTriggerSample: (payload: unknown) => void;
+  onOpenStep?: (nodeId: string) => void;
+  onRun: () => void;
+  /** Nothing is missing any more, so there is nothing to ask. */
+  onObsolete: () => void;
+}) {
+  const isObsolete = missing.length === 0;
+  useEffect(() => {
+    if (isObsolete) onObsolete();
+  });
+  if (isObsolete) return null;
+  const { labels, first } = whereToGet(doc, missing, samples);
+  const name = first && (first.name?.trim() || first.id);
+  const trigger = first && nodeIsTrigger(first) ? kindOf(first.node_type) : null;
+  const isPastedHere = trigger !== null && !TAKES_SAMPLES.has(trigger);
+  return (
+    <div
+      ref={comeIntoView}
+      className="mt-2 p-2.5 rounded-lg flex flex-col gap-2 scroll-mb-3"
+      style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)" }}
+      data-testid="empty-values-question"
+    >
+      <p role="alert" className="text-[11px] m-0 leading-snug break-words" style={{ color: "var(--orchestr-ink)" }}>
+        There&apos;s no data from {new Intl.ListFormat("en").format(labels)} yet, so this step would run with empty values.
+        {isPastedHere && " Paste a sample event to run it with."}
+      </p>
+      {isPastedHere && (
+        // -mx-3 takes back TriggerCatch's own px-3 gutter.
+        <div ref={leaveFocusAround} className="-mx-3 -mt-1">
+          <TriggerCatch onSample={onTriggerSample} pasteOnly />
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-1">
+        {first && !isPastedHere && onOpenStep && (
+          <Button variant="secondary" size="sm" className="max-w-full" title={name} onClick={() => onOpenStep(first.id)}>
+            {trigger ? (
+              "Load a sample event first"
+            ) : (
+              <span className="flex min-w-0 whitespace-pre">
+                Test <span className="truncate">{name}</span> first
+              </span>
+            )}
+          </Button>
+        )}
+        <Button variant="ghost" size="sm" onClick={onRun}>
+          Run with empty values
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 /** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
 function ReferenceTextInput({
   value,
@@ -927,6 +1231,7 @@ function ReferenceTextInput({
   samples,
   onTriggerSample,
   multiline = false,
+  json = false,
   account = null,
   suggestMe = false,
 }: {
@@ -938,6 +1243,8 @@ function ReferenceTextInput({
   onTriggerSample: (payload: unknown) => void;
   /** Long-text props: a textarea, because an `<input>` strips the newlines out of the value. */
   multiline?: boolean;
+  /** The field takes JSON: in a text that is some, what the list inserts is escaped to stand between its quotes. */
+  json?: boolean;
   /** The account the step runs as, when known — offered as "Me". */
   account?: AccountIdentity | null;
   /** A recipient field: an empty one offers "Send to me". */
@@ -975,7 +1282,7 @@ function ReferenceTextInput({
       if ((e.target as Node).contains(btnRef.current)) close();
     };
     const onKey = (e: KeyboardEvent) => {
-      const stops = [...(menuRef.current?.querySelectorAll("button:enabled, textarea") ?? [])];
+      const stops = [...(menuRef.current?.querySelectorAll("button:enabled, input, textarea") ?? [])];
       const leaves = e.key === "Tab" && document.activeElement === stops.at(e.shiftKey ? 0 : -1);
       if (e.key !== "Escape" && !leaves) return;
       e.preventDefault();
@@ -992,9 +1299,10 @@ function ReferenceTextInput({
   }, [menu, backToField]);
 
   // `caretInside` parks the caret before the closing `}}`, so `.field` appends cleanly.
-  const insertToken = (token: string, caretInside: boolean) => {
+  const insertToken = (reference: string, caretInside: boolean) => {
     const el = inputRef.current;
     const cur = value ?? "";
+    const token = json && STARTS_LIKE_JSON.test(cur) ? JSON.stringify(reference).slice(1, -1) : reference;
     const start = el?.selectionStart ?? cur.length;
     const end = el?.selectionEnd ?? cur.length;
     caretRef.current = caretInside ? start + token.length - 2 : start + token.length;
@@ -1057,119 +1365,7 @@ function ReferenceTextInput({
         createPortal(
           <>
             <div className="fixed inset-0 z-40" onClick={backToField} />
-            <div
-              ref={menuRef}
-              role="menu"
-              aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
-              className="fixed z-50 rounded-xl py-1.5 overflow-y-auto overscroll-contain"
-              style={{
-                ...menu,
-                background: "var(--orchestr-surface-card)",
-                border: "1px solid var(--orchestr-line)",
-                boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
-              }}
-            >
-              {me.length > 0 && (
-                <div style={upstream.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
-                  <div className="px-3 pt-1 pb-0.5">
-                    <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
-                      Me
-                    </span>
-                    <p className="text-[10px] leading-snug m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                      The account this step runs as — in an environment, the account assigned there.
-                    </p>
-                  </div>
-                  {me.map((f) => (
-                    <button
-                      key={f.field}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => insertToken(accountRefToken(f.field), false)}
-                      className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                      style={{ color: "var(--orchestr-ink)" }}
-                    >
-                      <span className="text-[11px]">{f.label}</span>
-                      <span
-                        className="text-[10px] font-mono shrink-0 truncate max-w-[170px]"
-                        style={{ color: "var(--orchestr-ink-subtle)" }}
-                      >
-                        {f.value}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {upstream.length > 0 && (
-                <div
-                  className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
-                  style={{ color: "var(--orchestr-ink-subtle)" }}
-                >
-                  Insert data from an earlier step. Test a step to pick its individual{" "}
-                  <span className="font-mono">.field</span>s.
-                </div>
-              )}
-              {upstream.map((s, i) => {
-                const fields = s.fields ?? [];
-                const label = s.isTrigger ? "Trigger payload" : s.name;
-                return (
-                  <div
-                    key={s.id}
-                    style={i > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}
-                  >
-                    <div className="px-3 pt-1.5 pb-0.5 flex items-baseline justify-between gap-2">
-                      <span
-                        className="text-[11px] font-medium truncate"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        {label}
-                      </span>
-                      <span
-                        className="text-[9px] font-mono shrink-0"
-                        style={{ color: "var(--orchestr-ink-subtle)" }}
-                      >{`{{${s.refKey}}}`}</span>
-                    </div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => insertToken(`{{${s.refKey}}}`, true)}
-                      className="w-full text-left px-3 py-1 text-[12px] cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                      style={{ color: "var(--orchestr-ink)" }}
-                    >
-                      {fields.length > 0 ? "Entire output" : s.isTrigger ? "Insert payload" : "Insert output"}
-                    </button>
-                    {fields.map((f) => (
-                      <button
-                        key={f.path}
-                        type="button"
-                        role="menuitem"
-                        onClick={() => insertToken(`{{${s.refKey}.${f.path}}}`, false)}
-                        className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        <span className="text-[11px] font-mono truncate">.{f.path}</span>
-                        <span
-                          className="text-[10px] font-mono shrink-0 truncate max-w-[110px]"
-                          style={{ color: "var(--orchestr-ink-subtle)" }}
-                        >
-                          {f.preview}
-                        </span>
-                      </button>
-                    ))}
-                    {fields.length === 0 && s.isTrigger && (
-                      <TriggerCatch onSample={onTriggerSample} pasteOnly={s.triggerKind !== "webhook"} />
-                    )}
-                    {fields.length === 0 && !s.isTrigger && (
-                      <div
-                        className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
-                        style={{ color: "var(--orchestr-ink-subtle)" }}
-                      >
-                        Open this step and Test it to list its fields.
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} onPick={insertToken} onTriggerSample={onTriggerSample} />
           </>,
           document.body,
         )}
@@ -1220,6 +1416,8 @@ const API_URL_CONFIGURED = Boolean(process.env.NEXT_PUBLIC_API_URL);
 const CHAT_ENV = "production";
 
 type TriggerKind = "manual" | "webhook" | "schedule" | "chat" | "tool" | "app";
+/** The kinds whose own settings have a Sample event. */
+const TAKES_SAMPLES: ReadonlySet<TriggerKind> = new Set(["webhook", "schedule", "app"]);
 function kindOf(nodeType?: string): TriggerKind {
   if (nodeType === WEBHOOK_TRIGGER) return "webhook";
   if (nodeType === SCHEDULE_TRIGGER) return "schedule";
@@ -1977,7 +2175,7 @@ function TriggerTypeConfig({
       {kind === "app" && <AppTriggerConfig entry={current} params={params} setParam={setParam} />}
 
       {/* "What does this trigger send?" — sample capture on the trigger node itself. */}
-      {(kind === "webhook" || kind === "schedule" || kind === "app") && (
+      {TAKES_SAMPLES.has(kind) && (
         <TriggerSampleSection
           kind={kind}
           exampleEvent={
@@ -3194,8 +3392,8 @@ function IfEditor({
 function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
   const [copied, setCopied] = useState<string | null>(null);
   if (upstream.length === 0) return null;
-  const tokenFor = (s: UpstreamStep, path?: string): string =>
-    (s.isTrigger ? "trigger" : `steps.${s.refKey}`) + (path ? `.${path}` : "");
+  const tokenFor = (s: UpstreamStep, keys: string[] = []): string =>
+    s.isTrigger ? `trigger${codePath(keys)}` : `steps${codePath([s.refKey, ...keys])}`;
   const copy = (token: string) => {
     void navigator.clipboard.writeText(token).then(() => {
       setCopied(token);
@@ -3213,7 +3411,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
         style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
       >
         {upstream.map((s) => {
-          const fields = (s.fields ?? []).slice(0, FIELD_CAP);
+          const fields = sampleFields(s.sample, FIELD_CAP);
           return (
             <div key={s.id} className="min-w-0">
               <button
@@ -3233,14 +3431,14 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                 <div className="pl-2 flex flex-wrap gap-x-2">
                   {fields.map((f) => (
                     <button
-                      key={f.path}
+                      key={codePath(f.keys)}
                       type="button"
-                      onClick={() => copy(tokenFor(s, f.path))}
-                      title={`Copy ${tokenFor(s, f.path)} — ${f.preview}`}
+                      onClick={() => copy(tokenFor(s, f.keys))}
+                      title={`Copy ${tokenFor(s, f.keys)} — ${previewValue(f.value)}`}
                       className="bg-transparent border-none p-0 cursor-pointer text-[9.5px] font-mono"
-                      style={{ color: copied === tokenFor(s, f.path) ? "var(--orchestr-ink)" : "var(--orchestr-ink-subtle)" }}
+                      style={{ color: copied === tokenFor(s, f.keys) ? "var(--orchestr-ink)" : "var(--orchestr-ink-subtle)" }}
                     >
-                      .{f.path}
+                      {codePath(f.keys)}
                     </button>
                   ))}
                 </div>
@@ -3412,6 +3610,7 @@ function LoopEditor({
 }) {
   // The engine drops `right` for truthy/falsy, exactly as in the IF/Switch editors.
   const noRight = opDropsRight(condition.op);
+  const problem = noListIn(items);
   // The cap is the infinite-loop guard; the service rejects anything that isn't a whole number ≥ 1.
   const capInvalid = !(
     typeof maxIterations === "number" && Number.isInteger(maxIterations) && maxIterations >= 1
@@ -3455,6 +3654,7 @@ function LoopEditor({
               value={items}
               onChange={onItemsChange}
               ariaLabel="items"
+              json
               upstream={upstream}
               samples={samples}
               onTriggerSample={onTriggerSample}
@@ -3464,9 +3664,16 @@ function LoopEditor({
                 Required
               </p>
             )}
-            <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              An expression resolving to an array, e.g. <span className="font-mono">{`{{fetch_rows.rows}}`}</span>.
-            </p>
+            {problem ? (
+              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-warning)" }} data-testid="loop-items-problem">
+                {problem}
+              </p>
+            ) : (
+              <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                A list from an earlier step, such as <span className="font-mono">{`{{fetch_rows.rows}}`}</span>, or one you
+                write as <span className="font-mono">{`["ana", "ben"]`}</span>.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -3960,40 +4167,19 @@ function AgentEditor({
   );
 }
 
-/**
- * The scope an agent test seeds: ONLY the roots the agent's and its tool nodes' params reference,
- * plus a captured trigger sample. Never the whole samples map — that holds every node's output,
- * including this agent's own id, which collides with the plan's node id server-side.
- */
-function agentTestScope(
-  workflowJson: Record<string, unknown>,
-  nodeId: string,
-  samples: Record<string, unknown>,
-): Record<string, unknown> {
-  const nodes = (Array.isArray(workflowJson.nodes) ? workflowJson.nodes : []) as IrNodeShape[];
-  const edges = (Array.isArray(workflowJson.edges) ? workflowJson.edges : []) as Array<{
-    source_node_id?: string;
-    target_node_id?: string;
-    port_type?: string;
-  }>;
-  const toolIds = new Set(
-    edges
-      .filter((e) => e.source_node_id === nodeId && e.port_type === "tool")
-      .map((e) => e.target_node_id),
-  );
-  const roots = new Set<string>();
-  for (const n of nodes) {
-    if (n.id === nodeId || toolIds.has(n.id)) {
-      for (const root of referencedRoots(n.parameters ?? {})) roots.add(root);
-    }
+/** What a failed test says. A 413 is always the request's own size: an app's answer comes as a 422. */
+function whyTestFailed(e: unknown): string | undefined {
+  if (e instanceof api.ApiError && e.status === 413) {
+    return "The earlier steps' data is too large for a test of one step. Use Run to try the whole workflow.";
   }
-  if (Object.prototype.hasOwnProperty.call(samples, "trigger")) roots.add("trigger");
-  const scope: Record<string, unknown> = {};
-  for (const root of roots) {
-    if (root === nodeId) continue; // never the agent's own key — collides with the plan node
-    scope[root] = Object.prototype.hasOwnProperty.call(samples, root) ? samples[root] : {};
-  }
-  return scope;
+  return e instanceof Error ? e.message : undefined;
+}
+
+/** The steps a test of the agent `nodeId` runs: the agent, then its tools. */
+function agentAndTools(doc: Record<string, unknown>, nodeId: string): IrNode[] {
+  const tools = new Set(getIrEdges(doc).flatMap((e) => (e.source_node_id === nodeId && e.port_type === "tool" ? [e.target_node_id] : [])));
+  const nodes = getIrNodes(doc);
+  return [...nodes.filter(({ id }) => id === nodeId), ...nodes.filter(({ id }) => tools.has(id))];
 }
 
 function AgentTestPanel({
@@ -4001,16 +4187,21 @@ function AgentTestPanel({
   workflowJson,
   nodeId,
   samples,
+  onTriggerSample,
+  onOpenStep,
 }: {
   workflowId: string | null;
   workflowJson: Record<string, unknown>;
   nodeId: string;
   samples: Record<string, unknown>;
+  onTriggerSample: (payload: unknown) => void;
+  onOpenStep?: (nodeId: string) => void;
 }) {
   const [task, setTask] = useState("");
   const [steps, setSteps] = useState<AgentStep[]>([]);
   const [state, setState] = useState<
     | { phase: "idle" }
+    | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; answer: string }
     | { phase: "error"; message: string }
@@ -4025,9 +4216,21 @@ function AgentTestPanel({
     };
   }, []);
 
-  const run = () => {
+  // A typed task takes the place of the agent's own, so what that one reads isn't needed.
+  const data = () => {
+    const [agent, ...tools] = agentAndTools(workflowJson, nodeId);
+    const own = agent && task.trim() ? { ...agent, parameters: { ...agent.parameters, input: null } } : agent;
+    return dataForTest(workflowJson, own ? [own, ...tools] : [], samples);
+  };
+
+  const run = (withEmptyValues = false) => {
     if (state.phase === "running") return;
+    const { scope, missing } = data();
     setSteps([]);
+    if (missing.length > 0 && !withEmptyValues) {
+      setState({ phase: "asking" });
+      return;
+    }
     setState({ phase: "running" });
     const sessionId = newChatSessionId();
     // Subscribe first; only possible with a saved workflow, since the channel is workflow-scoped.
@@ -4041,7 +4244,7 @@ function AgentTestPanel({
           workflow_ir: workflowJson,
           node_id: nodeId,
           ...(task.trim() ? { input: task.trim() } : {}),
-          sample_scope: agentTestScope(workflowJson, nodeId, samples),
+          sample_scope: scope,
           ...(workflowId ? { workflow_id: workflowId, session_id: sessionId } : {}),
         }),
       )
@@ -4052,7 +4255,7 @@ function AgentTestPanel({
         setState({ phase: "done", answer: typeof out?.text === "string" ? out.text : "" });
       })
       .catch((e) => {
-        setState({ phase: "error", message: e instanceof Error ? e.message : "The agent test failed." });
+        setState({ phase: "error", message: whyTestFailed(e) ?? "The agent test failed." });
       })
       .finally(() => {
         streamRef.current?.close();
@@ -4083,7 +4286,7 @@ function AgentTestPanel({
         />
         <button
           type="button"
-          onClick={run}
+          onClick={() => run()}
           disabled={state.phase === "running"}
           className="shrink-0 h-8 px-2.5 flex items-center gap-1 rounded-lg text-[12px] font-medium cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
           style={{
@@ -4111,6 +4314,17 @@ function AgentTestPanel({
         <span>The model call and every tool it picks run for real. {REAL_RUN_CONSEQUENCE}</span>
       </p>
 
+      {state.phase === "asking" && (
+        <EmptyValuesQuestion
+          doc={workflowJson}
+          missing={data().missing}
+          samples={samples}
+          onTriggerSample={onTriggerSample}
+          onOpenStep={onOpenStep}
+          onRun={() => run(true)}
+          onObsolete={() => setState({ phase: "idle" })}
+        />
+      )}
       {(steps.length > 0 || state.phase === "running") && (
         <div className="mt-2">
           <AgentStepTrace steps={steps} streaming={state.phase === "running"} />
@@ -4309,7 +4523,16 @@ function CallWorkflowEditor({
   );
 }
 
-export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; onClose: () => void }) {
+export default function IrNodeInspector({
+  nodeId,
+  onClose,
+  onOpenStep,
+}: {
+  nodeId: string;
+  onClose: () => void;
+  /** Opens another step's settings in place of these. */
+  onOpenStep?: (nodeId: string) => void;
+}) {
   const workflowJson = useWorkflow((s) => s.workflowJson);
   const updateIrNode = useWorkflow((s) => s.updateIrNode);
   const addSwitchCase = useWorkflow((s) => s.addSwitchCase);
@@ -4325,6 +4548,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     workflowId ?? (typeof workflowJson?.name === "string" && workflowJson.name ? workflowJson.name : "draft");
   const samples = useStepSamples((s) => (s.scopeKey === scopeKey ? s.samples : EMPTY_SAMPLES));
   const setSample = useStepSamples((s) => s.setSample);
+  const onTriggerSample = (payload: unknown) => setSample(scopeKey, "trigger", payload);
   const clearSample = useStepSamples((s) => s.clearSample);
   const seedBackground = useStepSamples((s) => s.seedBackground);
   const pinStep = useStepSamples((s) => s.pinStep);
@@ -4354,10 +4578,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // The data-picker's reference targets, augmented with field-level picks once a sample exists.
   const upstream = useMemo(() => {
     const base = workflowJson ? upstreamStepsFor(workflowJson, nodeId) : [];
-    return base.map((s) => {
-      const sample = samples[s.refKey];
-      return sample !== undefined ? { ...s, fields: sampleFields(sample) } : s;
-    });
+    return base.map((s) => ({ ...s, sample: samples[s.refKey] }));
   }, [workflowJson, nodeId, samples]);
   const [schema, setSchema] = useState<NodeTypeEntry | null>(null);
   // A null `schema` can't distinguish "not in the catalog" from "not fetched yet", so the
@@ -4405,6 +4626,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // "Test this step" runs this one node for real; `missing` names referenced steps with no sample.
   const [test, setTest] = useState<
     | { phase: "idle" }
+    | { phase: "asking" }
     | { phase: "running" }
     | { phase: "done"; input: Record<string, unknown>; output: unknown; missing: string[]; warnings: string[] }
     | { phase: "error"; message: string; input: Record<string, unknown>; missing: string[] }
@@ -4495,6 +4717,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   const isAgentTool = (
     (workflowJson?.edges as Array<{ target_node_id?: string; port_type?: string }> | undefined) ?? []
   ).some((e) => e.target_node_id === node.id && e.port_type === "tool");
+  const failure = failureSettingsOf(node, isAgentTool);
   // A display hint mirroring the compiler's buildAgentTool defaults; execution never reads this.
   const defaultToolName = (
     node.node_type === "orchestr:call_workflow" ? node.name || "workflow" : (node.node_type ?? "")
@@ -4520,17 +4743,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // Must stay the same predicate the deploy gate uses, so the banner and the gate agree.
   const isBroken =
     schemaResolved && schema === null && !isNativeOrTriggerType(node.node_type, node.metadata);
-  const canTest =
-    nodeType !== "" &&
-    !nodeIsTrigger(node) &&
-    nodeType !== "orchestr:if" &&
-    nodeType !== "orchestr:switch" &&
-    nodeType !== "orchestr:wait_for_event" &&
-    nodeType !== "orchestr:loop" &&
-    // The agent's tools come from canvas edges, which an isolated single-node test can't carry.
-    nodeType !== "orchestr:agent" &&
-    // Call-workflow runs a whole sub-workflow in an env, which a single-node test can't stand up.
-    nodeType !== "orchestr:call_workflow";
+  const canTest = canTestAlone(node);
+  const isTestHeld = hasRequiredEmpty || isBroken || accountRefusal !== null;
 
   // Loop driver; existing loops carry no `mode`, so `items` is the default.
   const loopMode: "items" | "while" = params.mode === "while" ? "while" : "items";
@@ -4538,20 +4752,14 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   const loopItemVar =
     typeof params.item_var === "string" && params.item_var.trim() ? params.item_var.trim() : "item";
 
-  const runTest = async () => {
-    setTest({ phase: "running" });
-    // An unsampled referenced step is seeded empty so the resolver never throws, and reported.
-    const scope: Record<string, unknown> = {};
-    const missing: string[] = [];
-    for (const root of referencedRoots(params)) {
-      if (root === node.id) continue;
-      if (Object.prototype.hasOwnProperty.call(samples, root)) {
-        scope[root] = samples[root];
-      } else {
-        scope[root] = {};
-        missing.push(root);
-      }
+  const testData = () => dataForTest(workflowJson ?? {}, [node], samples);
+  const runTest = async (withEmptyValues = false) => {
+    const { scope, missing } = testData();
+    if (missing.length > 0 && !withEmptyValues) {
+      setTest({ phase: "asking" });
+      return;
     }
+    setTest({ phase: "running" });
     try {
       const res = await api.testStep(
         { id: node.id, node_type: nodeType, name: node.name, parameters: params },
@@ -4566,7 +4774,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
     } catch (e) {
       setTest({
         phase: "error",
-        message: e instanceof Error ? e.message : "The test run failed.",
+        message: whyTestFailed(e) ?? "The test run failed.",
         input: scope,
         missing,
       });
@@ -4606,8 +4814,9 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
         ariaLabel={key}
         upstream={upstream}
         samples={samples}
-        onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+        onTriggerSample={onTriggerSample}
         multiline={multiline}
+        json={fieldKindFor(key) === "json"}
         account={stepAccount}
         suggestMe={isEmailRecipientField(key)}
       />
@@ -4951,7 +5160,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             workflowId={workflowId}
             updateIrNode={updateIrNode}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
             onClearTriggerSample={() => clearSample("trigger")}
           />
         )}
@@ -4977,7 +5186,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onChange={(patch) => updateIrNode(node.id, { parameters: { ...params, ...patch } })}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isSwitch && (
@@ -4988,7 +5197,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onRemoveCase={(i) => removeSwitchCase(node.id, i)}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isCode && (
@@ -5017,7 +5226,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onMaxIterationsChange={(v) => commit("max_iterations", v)}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isAgent && (
@@ -5060,7 +5269,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             onConnected={handleConnected}
             upstream={upstream}
             samples={samples}
-            onTriggerSample={(payload) => setSample(scopeKey, "trigger", payload)}
+            onTriggerSample={onTriggerSample}
           />
         )}
         {isAgent && workflowJson && (
@@ -5069,6 +5278,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
             workflowJson={workflowJson as Record<string, unknown>}
             nodeId={node.id}
             samples={samples}
+            onTriggerSample={onTriggerSample}
+            onOpenStep={onOpenStep}
           />
         )}
         {isCallWorkflow && (
@@ -5228,8 +5439,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           </div>
         )}
 
-        {/* Per-step error policy; pure-routing nodes make no call, so it's hidden there. */}
-        {!isBroken && !nodeIsTrigger(node) && !isIf && !isSwitch && (
+        {/* Hidden where the engine wouldn't act on them; what the step holds stays in the document. */}
+        {!isBroken && failure.catches && (
           <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               On failure
@@ -5269,8 +5480,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           </div>
         )}
 
-        {/* Retries run before the "On failure" policy applies; hidden on routing nodes. */}
-        {!isBroken && !nodeIsTrigger(node) && !isIf && !isSwitch && (
+        {/* Retries run before the "On failure" policy applies. */}
+        {!isBroken && failure.retries && (
           <div className="pt-2.5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <label className="block text-[11px] mb-1" style={{ color: "var(--orchestr-ink-muted)" }}>
               Retry on failure
@@ -5319,9 +5530,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
               )}
             </div>
             <p className="text-[10px] mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              {retryAttempts > 1
-                ? `On failure, retry up to ${retryAttempts} times before the “On failure” policy applies.`
-                : "Runs once — set attempts above 1 to retry on failure."}
+              {retryHint(isAgent, retryAttempts)}
             </p>
           </div>
         )}
@@ -5330,8 +5539,8 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
           <div className="pt-2.5 mt-1" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
             <button
               type="button"
-              onClick={runTest}
-              disabled={test.phase === "running" || hasRequiredEmpty || isBroken || accountRefusal !== null}
+              onClick={() => void runTest()}
+              disabled={test.phase === "running" || isTestHeld}
               title={
                 isBroken
                   ? "This step's type isn't in the action catalog, so it can't run."
@@ -5435,6 +5644,18 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
                   Clear
                 </button>
               </div>
+            )}
+
+            {test.phase === "asking" && !isTestHeld && (
+              <EmptyValuesQuestion
+                doc={workflowJson ?? {}}
+                missing={testData().missing}
+                samples={samples}
+                onTriggerSample={onTriggerSample}
+                onOpenStep={onOpenStep}
+                onRun={() => void runTest(true)}
+                onObsolete={() => setTest({ phase: "idle" })}
+              />
             )}
 
             {test.phase === "done" && (

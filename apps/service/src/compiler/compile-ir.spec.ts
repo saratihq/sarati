@@ -14,7 +14,7 @@ function sdkProvider(): ManagedIntegrationProvider {
     key: 'sdk',
     runAction: (input) => actions.runAction(input),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }

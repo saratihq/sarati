@@ -64,14 +64,10 @@ export class SessionsController {
         code: 'password_unavailable',
       });
     }
-    if (!(await this.failures.checkAccount(principal.user, body.password!))) {
-      throw new DomainError(
-        'That password does not match this account, or password sign-in is paused after too many tries.',
-        401,
-        {
-          code: 'invalid_credentials',
-        },
-      );
+    if (!(await this.failures.checkInSession(principal, body.password!))) {
+      throw new DomainError('That password does not match this account.', 401, {
+        code: 'invalid_credentials',
+      });
     }
     const stamped = await this.sessions.stamp(principal.user.id, principal.sessionId, 'password');
     if (stamped) return stamped;

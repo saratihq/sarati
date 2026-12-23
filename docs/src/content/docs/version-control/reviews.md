@@ -36,7 +36,8 @@ over, close the first review. It stays in the activity feed as closed.
 - Comments are per review.
 
 Pick the environment to run against, and whether the trigger payload comes from the **latest run**
-or JSON you paste. On **Default (your connections)** each step runs as the account picked on it, or
+or JSON you paste. Trigger data of more than 16,000 characters isn't kept whole with its run: the test
+is then refused before anything runs, and asks you to paste an example. On **Default (your connections)** each step runs as the account picked on it, or
 your only active one for its app; under an environment, as that environment's.
 
 Under an environment, your branch — content no review has passed yet — runs on that environment's
@@ -100,6 +101,9 @@ counts:
 - Someone who leaves the workspace takes their decisions with them. Their request for changes stops
   holding the review, and their approval no longer carries it.
 
+**From v0.2.39 on**, a decision that no longer counts stays on the card in grey, with the reason. An
+approved review whose approval is out of date reads **approval out of date** instead of **approved**.
+
 **You cannot approve your own review while there is anyone else in the workspace.** Working alone,
 you can — otherwise a solo instance could never merge anything.
 
@@ -130,6 +134,23 @@ commit that changes either side, lifts it. A test where the target fails too sho
 so an earlier failure still stands. A test whose run someone cancels, or whose run on either branch
 Sarati refuses to start because it is shutting down, has no result at all: it is not kept, and
 neither blocks nor lifts a merge.
+
+A merge lands what you were shown. If either branch changes while you have the review open, the merge
+is refused, nothing is written, and the card reloads with the new changes. The same holds for what
+you picked in the [conflict resolver](/version-control/conflicts/), and **Merge into main** is
+refused if the branch has newer changes than the page shows.
+
+Over the API, `POST /api/workflows/<id>/reviews/<review>/merge` and
+`POST /api/workflows/<id>/branches/<name>/merge` check this only if you say what you looked at, so
+send `source_version_id` and `target_version_id`: the review answers them as `source_head_version_id`
+and `target_head_version_id`, and a merge that stops on conflicts answers both beside them. A branch
+that has moved on gets `409` with the code `review_moved`. Without them, whatever the branches hold
+at that moment is merged. What you picked on conflicts, sent as `resolutions`, always needs both:
+without them the merge is refused with `400` and the code `merge_versions_required`.
+
+`POST /api/workflows/<id>/branches/<name>/update`, which brings another branch's changes into
+`<name>`, follows the same rules. There `source_version_id` is the version of the branch the changes
+come from, and `target_version_id` the one of `<name>`.
 
 A merge is checked as a save is. When the merged workflow is one a save would refuse — a step whose
 action is no longer in the catalog, a Code step in a language the sandbox does not run, a trigger

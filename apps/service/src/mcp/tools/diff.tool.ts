@@ -22,6 +22,16 @@ const Side = z.object({
   commit_message: z.string().nullable(),
 });
 
+const sideValue = (side: string) =>
+  z.unknown().optional().describe(`Left out when the ${side} has no such key; null means the value is null.`);
+
+/** What `renames` holds in every answer that describes a comparison. */
+export const Renames = z
+  .array(z.object({ old_id: z.string(), old_name: z.string(), new_id: z.string(), new_name: z.string() }))
+  .describe(
+    'Steps shown as renamed although the new version has them under another id: old_id is the step in the base, new_id the one in the head. A step renamed under its own id is only in node_changes.',
+  );
+
 const Output = z.object({
   workflow_id: z.string(),
   from: Side,
@@ -33,9 +43,12 @@ const Output = z.object({
       operation: z.string(),
       node_id: z.string(),
       node_name: z.string().nullable(),
-      path: z.string().nullable(),
-      old_value: z.unknown(),
-      new_value: z.unknown(),
+      path: z
+        .string()
+        .nullable()
+        .describe("Keys joined with dots; a key that holds a dot is written parameters.data['user.name']."),
+      old_value: sideValue('base'),
+      new_value: sideValue('head'),
     }),
   ),
   /** Connection ops keyed by the endpoint tuple incl. `port_type` — never by the edge id. */
@@ -50,9 +63,13 @@ const Output = z.object({
     }),
   ),
   settings_changes: z.array(
-    z.object({ path: z.string().nullable(), old_value: z.unknown(), new_value: z.unknown() }),
+    z.object({
+      path: z.string().nullable(),
+      old_value: sideValue('base'),
+      new_value: sideValue('head'),
+    }),
   ),
-  renames: z.array(z.object({ old_name: z.string(), new_name: z.string() })),
+  renames: Renames,
   /** Rename collapse is a display heuristic: it never feeds apply/merge, so never replay it as an edit. */
   renames_are_presentational: z.literal(true),
 });

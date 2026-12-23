@@ -384,6 +384,22 @@ describe('cancel a durable run (e2e, isolated DB, DBOS on, mock auth)', () => {
     });
   }, 60_000);
 
+  it('a step waiting a minute for its next try ends within a poll of the cancel', async () => {
+    const answer = start('long-wait', [
+      post('flaky', '/flaky', { retry: { maxAttempts: 2, backoffMs: 60_000 } }),
+    ]);
+    await untilHit('/flaky');
+    await cancel('long-wait').expect(200);
+    await answer;
+    const step = async () => stepsOf((await http().get('/api/runs/long-wait')).body).get('flaky');
+    for (let i = 0; i < 48 && (await step())?.status === 'running'; i++) await pause(250);
+
+    expect({ step: await step(), calls: hitsOn('/flaky') }).toMatchObject({
+      step: { status: 'error', error: 'Cancelled before it finished' },
+      calls: 1,
+    });
+  }, 60_000);
+
   it('a run id whose run was cancelled is not run again', async () => {
     const first = start('reused', approvalPlan('plan-reused').nodes);
     await until('reused', 'waiting');

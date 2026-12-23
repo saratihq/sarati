@@ -96,8 +96,8 @@ describe("Settings: every round trip comes back to the page its section now live
 
   it("signing every other device out comes back to Security", async () => {
     vi.mocked(api.listSessions).mockResolvedValue([
-      { id: "a", current: true, method: "oidc", idp: null, created_at: "2026-12-01T00:00:00Z", last_seen_at: "2026-12-01T00:00:00Z", expires_at: "2026-12-30T00:00:00Z", user_agent: "", ip: null },
-      { id: "b", current: false, method: "oidc", idp: null, created_at: "2026-12-01T00:00:00Z", last_seen_at: "2026-12-01T00:00:00Z", expires_at: "2026-12-30T00:00:00Z", user_agent: "", ip: null },
+      { id: "a", current: true, method: "oidc", idp: null, created_at: "2026-12-01T00:00:00Z", last_seen_at: "2026-12-01T00:00:00Z", expires_at: "2026-12-30T00:00:00Z", user_agent: "", device: null, ip: null },
+      { id: "b", current: false, method: "oidc", idp: null, created_at: "2026-12-01T00:00:00Z", last_seen_at: "2026-12-01T00:00:00Z", expires_at: "2026-12-30T00:00:00Z", user_agent: "", device: null, ip: null },
     ]);
     vi.mocked(api.endOtherSessions).mockRejectedValue(reauth());
     const user = userEvent.setup();

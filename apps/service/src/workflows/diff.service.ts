@@ -3,7 +3,14 @@ import { Injectable } from '@nestjs/common';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import type { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
-import { computeDiff, IRDiffOperation, type IRDiff, type IRDiffEntry, type RenamePair } from '../ir/diff';
+import {
+  computeDiff,
+  IRDiffOperation,
+  stepsSharingAName,
+  type IRDiff,
+  type IRDiffEntry,
+  type RenamePair,
+} from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import { branchIdsOf, VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
@@ -23,8 +30,9 @@ export interface NodeChange {
   node_id: string;
   node_name: string | null;
   path: string | null;
-  old_value: unknown;
-  new_value: unknown;
+  /** Left out where that side has no such key; null means null. */
+  old_value?: unknown;
+  new_value?: unknown;
 }
 
 /** A connection change, keyed by the endpoint tuple incl. `port_type`, never the edge id (invariant #13). */
@@ -37,11 +45,11 @@ export interface EdgeChange {
   port_type: string;
 }
 
-/** A workflow-level settings change, keyed by its dotted path. */
+/** A workflow-level settings change, keyed by its path. */
 export interface SettingsChange {
   path: string | null;
-  old_value: unknown;
-  new_value: unknown;
+  old_value?: unknown;
+  new_value?: unknown;
 }
 
 /** The field-level change set between two resolved versions, grouped by what each op is keyed on. */
@@ -83,7 +91,10 @@ export class DiffService {
       to_version_id: compared.to.version_id,
       from_branch: compared.from.branch,
       to_branch: compared.to.branch,
-      entries: compared.diff.entries,
+      entries: compared.diff.entries.map((e) => ({
+        ...e,
+        name_shared: stepsNamedBy(e).some((id) => compared.sharingAName.has(id)),
+      })),
       summary: compared.diff.summary,
       renames: compared.diff.renames,
     };
@@ -120,7 +131,7 @@ export class DiffService {
     workflowId: string,
     from: VersionRef,
     to: VersionRef,
-  ): Promise<{ from: DiffSide; to: DiffSide; diff: IRDiff }> {
+  ): Promise<{ from: DiffSide; to: DiffSide; diff: IRDiff; sharingAName: Set<string> }> {
     await this.access.require(principal, workflowId, 'read');
 
     const fromVer = await this.versionsRead.resolveVersion(workflowId, from);
@@ -130,8 +141,14 @@ export class DiffService {
 
     const branches = await this.versionsRead.branchNamesById(branchIdsOf([fromVer, toVer]));
     // Rename collapse is presentational — enabled HERE only, never in a merge path (invariant #13).
-    const diff = computeDiff(this.loadIr(fromVer), this.loadIr(toVer), { detectRenames: true });
-    return { from: side(fromVer, branches), to: side(toVer, branches), diff };
+    const [fromIr, toIr] = [this.loadIr(fromVer), this.loadIr(toVer)];
+    const diff = computeDiff(fromIr, toIr, { detectRenames: true });
+    return {
+      from: side(fromVer, branches),
+      to: side(toVer, branches),
+      diff,
+      sharingAName: stepsSharingAName(fromIr, toIr),
+    };
   }
 }
 
@@ -147,6 +164,14 @@ function isSettingsOp(e: IRDiffEntry): boolean {
 
 function isNodeOp(e: IRDiffEntry): boolean {
   return !isEdgeOp(e) && !isSettingsOp(e);
+}
+
+/** The ids of the steps an entry's name is made of. */
+function stepsNamedBy(e: IRDiffEntry): string[] {
+  if (isSettingsOp(e)) return [];
+  if (!isEdgeOp(e)) return [e.target_id];
+  const { source_node_id, target_node_id } = edgeChange(e);
+  return [source_node_id, target_node_id];
 }
 
 function nodeChange(e: IRDiffEntry): NodeChange {

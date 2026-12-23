@@ -11,7 +11,7 @@ describe("ParamDiffDrawer", () => {
       <>
         <PageHeader title="Compare versions" backLabel="Back to workflow" onBack={vi.fn()} />
         <ParamDiffDrawer
-          detail={{ key: "Announce", name: "Announce", status: "modified", changes: [{ section: "parameters", path: "parameters.texts", kind: "modified", oldValue: "one", newValue: "two" }] }}
+          detail={{ key: "announce", name: "Announce", nameShared: false, status: "modified", changes: [{ section: "parameters", path: "parameters.texts", kind: "modified", oldValue: "one", newValue: "two" }] }}
           onClose={vi.fn()}
         />
       </>,
@@ -21,5 +21,34 @@ describe("ParamDiffDrawer", () => {
 
     expect(layerOf(panel)).toBeGreaterThan(header);
     expect(layerOf(panel.previousElementSibling!)).toBeGreaterThan(header);
+  });
+
+  it("tells a key gone from inside a JSON field from one set to null", () => {
+    const changes = [
+      { section: "parameters", path: "parameters.data.owner", kind: "removed", oldValue: "ben" },
+      { section: "parameters", path: "parameters.data.team", kind: "modified", oldValue: "a", newValue: null },
+    ] as const;
+    render(
+      <ParamDiffDrawer detail={{ key: "send", name: "Send", nameShared: false, status: "modified", changes: [...changes] }} onClose={vi.fn()} />,
+    );
+    const row = (path: string) => screen.getByText(path).parentElement!;
+    expect(row("parameters.data.owner")).toHaveTextContent(/removed$/);
+    expect(row("parameters.data.team")).not.toHaveTextContent("removed");
+    expect(screen.getByText("null")).toBeInTheDocument();
+  });
+
+  it.each([
+    [true, "gmail.send_message · mail_2"],
+    [false, "gmail.send_message"],
+  ])("says the step's id under its name when another step has it too (%s)", (nameShared, line) => {
+    render(
+      <ParamDiffDrawer
+        detail={{ key: "mail_2", name: "Send email", nameShared, status: "modified", changes: [] }}
+        nodeType="gmail.send_message"
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/^gmail\.send_message/)).toHaveTextContent(line);
+    expect(screen.getByRole("dialog")).toHaveTextContent(nameShared ? "mail_2" : /^(?!.*mail_2)/);
   });
 });

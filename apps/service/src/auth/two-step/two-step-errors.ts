@@ -1,5 +1,6 @@
 import { DomainError } from '../../common/domain-error';
 import type { SecondFactorTurn } from '../local/sign-in-failures';
+import { confirmPaused } from '../reverification';
 import type { Proof } from './second-factors';
 
 /** 400 for a second-factor step that is unknown, ended, lapsed or out of codes — one answer for each — so its sign-in starts again. */
@@ -15,7 +16,7 @@ export function codeWrong(attemptsLeft: number | null): DomainError {
   });
 }
 
-/** 429 while too many wrong codes have paused the account's second factor, and when to try again. */
+/** 429 while too many wrong codes at sign-in have paused the account's second factor, and when to try again. */
 export function twoStepPaused(retryAfterS: number): DomainError {
   return new DomainError('Too many wrong codes — two-step verification is paused for now.', 429, {
     code: 'two_step_paused',
@@ -65,7 +66,7 @@ export function reverifyOneMethod(): DomainError {
   return new DomainError("Confirm it's you one way at a time.", 400, { code: 'reverify_one_method' });
 }
 
-/** The refusal for a second factor that did not prove the account `turn` counted it against, `codesLeft` more of its codes allowed: a wrong code that paused the account answers that it is paused. */
+/** The refusal for a second factor that did not prove the account `turn` counted it against, `codesLeft` more of its codes allowed: a wrong code that paused the account's second factor, or its session's confirming, answers that it is paused. */
 export function refusedProof(
   proof: Exclude<Proof, 'proven'>,
   turn: SecondFactorTurn,
@@ -73,6 +74,8 @@ export function refusedProof(
 ): DomainError {
   if (proof === 'off') return twoStepOff();
   if (proof === 'unreadable') return authenticatorUnreadable();
-  if (turn.pausesForS !== null) return twoStepPaused(turn.pausesForS);
+  if (turn.pausesForS !== null) {
+    return turn.session ? confirmPaused(turn.pausesForS, null) : twoStepPaused(turn.pausesForS);
+  }
   return codeWrong(codesLeft);
 }

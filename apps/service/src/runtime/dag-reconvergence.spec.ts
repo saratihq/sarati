@@ -22,7 +22,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }

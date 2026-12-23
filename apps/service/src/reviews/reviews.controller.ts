@@ -1,13 +1,12 @@
 import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { Type } from 'class-transformer';
-import { IsArray, IsIn, IsOptional, IsString, MaxLength, MinLength, ValidateNested } from 'class-validator';
+import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal, requireScopeToo } from '../auth/principal';
 import type { ApprovalDecision } from '../database/entities/review.entity';
 import type { PolicyAction } from '../policy/policy.service';
-import { MergeResolutionDto } from '../workflows/merge-resolution.dto';
+import { MergeDecisionDto, mergeDecisionOf } from '../workflows/merge-decision.dto';
 import { WorkflowsReadService } from '../workflows/workflows-read.service';
 import { ReviewTestService } from './review-test.service';
 import { ReviewsService } from './reviews.service';
@@ -58,15 +57,6 @@ class ApprovalDto {
   @IsOptional()
   @IsString()
   source_version_id?: string;
-}
-
-class MergeReviewDto {
-  /** In-app resolver decisions; when present the merge completes past conflicts. */
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => MergeResolutionDto)
-  resolutions?: MergeResolutionDto[];
 }
 
 class TestBranchDto {
@@ -137,8 +127,9 @@ export class ReviewsController {
     @Param('workflowId') workflowId: string,
     @Param('reviewId') reviewId: string,
   ): Promise<Record<string, unknown>> {
+    const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'read');
-    return this.reviews.getReviewDetail(workflowId, reviewId);
+    return this.reviews.getReviewDetail(workflowId, reviewId, principal.user.id);
   }
 
   @Scope('workflow:write')
@@ -201,14 +192,17 @@ export class ReviewsController {
     @Req() req: Request,
     @Param('workflowId') workflowId: string,
     @Param('reviewId') reviewId: string,
-    @Body() body: MergeReviewDto,
+    @Body() body: MergeDecisionDto,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'merge');
-    const result = await this.reviews.mergeReview(workflowId, reviewId, principal.user.id, body.resolutions);
-    if (result.status === 'conflicts') {
-      return { status: 'conflicts', merged_version_id: null, conflicts: result.conflicts, cleaned_up: null };
-    }
+    const result = await this.reviews.mergeReview(
+      workflowId,
+      reviewId,
+      principal.user.id,
+      mergeDecisionOf(body, principal),
+    );
+    if (result.status === 'conflicts') return { ...result, merged_version_id: null, cleaned_up: null };
     return {
       status: 'merged',
       merged_version_id: result.merged_version_id ?? null,

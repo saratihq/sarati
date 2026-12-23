@@ -66,6 +66,14 @@ export interface TriggerEvent {
   key: string;
 }
 
+export interface PolledEvents {
+  events: TriggerEvent[];
+  /** Whether more wait in the app for the next poll. */
+  more: boolean;
+  /** Set when the app listed more at once than a poll reads: how many it read, the rest being left out for good. */
+  leftOutAfter?: number;
+}
+
 /** DI token for the runtime's action provider — the interpreter depends on this SEAM, not a concrete vendor. */
 export const MANAGED_INTEGRATION_PROVIDER = Symbol('MANAGED_INTEGRATION_PROVIDER');
 
@@ -79,7 +87,7 @@ export interface ManagedIntegrationProvider {
   /** Start a trigger: seeds the dedup cursor so only post-enable events fire. */
   enableTrigger(input: TriggerInput): Promise<void>;
   /** One poll: returns only NEW events since the cursor. */
-  pollTrigger(input: TriggerInput): Promise<TriggerEvent[]>;
+  pollTrigger(input: TriggerInput): Promise<PolledEvents>;
   /** Stop a trigger (best-effort cleanup). */
   disableTrigger(input: TriggerInput): Promise<void>;
 }

@@ -25,6 +25,9 @@ const activation = (over: Partial<TriggerActivationHealth>): TriggerActivationHe
   status: "ok",
   last_polled_at: null,
   last_error: null,
+  last_refused_at: null,
+  more_waiting: false,
+  left_out: null,
   updated_at: null,
   ...over,
 });
@@ -212,5 +215,63 @@ describe("TriggerActivationCard", () => {
       card([activation({ kind: "polling", last_polled_at: now }), activation({ kind: "composio_subscription", last_polled_at: tenMinutesAgo })]);
       expect(lines()).toEqual(["Last checked just now"]);
     });
+  });
+
+  describe("a webhook whose live version can't run", () => {
+    const REASON = "Workflow can't run: Duplicate node id: send";
+    const refused = (over: Partial<TriggerActivationHealth> = {}) =>
+      activation({
+        kind: "webhook",
+        trigger_type: "orchestr:webhook",
+        status: "error",
+        last_error: REASON,
+        last_refused_at: new Date(Date.now() - 5 * 60_000).toISOString(),
+        ...over,
+      });
+
+    it("says that calls are refused, when the last one was and why", () => {
+      card([refused()]);
+
+      expect(screen.getByText("Live, but its calls are refused")).toBeTruthy();
+      expect(screen.getByText("Last call refused 5m ago")).toBeTruthy();
+      expect(screen.getByText(`Trigger error: ${REASON}`)).toBeTruthy();
+      expect(screen.getByText("No runs start until a version that can run is live.")).toBeTruthy();
+    });
+
+    it("names the environment calls are refused in while another takes them", () => {
+      card([refused(), activation({ kind: "webhook", environment: "staging", environment_id: "env-staging" })]);
+
+      expect(screen.getByText("Live, but its calls are refused in production")).toBeTruthy();
+      expect(screen.getByText("No runs start in production until a version that can run is live.")).toBeTruthy();
+    });
+
+    it("reads live once a call is accepted", () => {
+      card([refused({ status: "idle", last_error: null, last_refused_at: null })]);
+
+      expect(screen.getByText("Live")).toBeTruthy();
+      expect(screen.queryByText(/refused/)).toBeNull();
+    });
+  });
+
+  it("says that more are waiting, and stays live", () => {
+    card([activation({ last_polled_at: new Date().toISOString(), more_waiting: true })]);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(screen.getByText("More are waiting. They start at the next checks.")).toBeTruthy();
+  });
+
+  it("says when a check left items out, after how many and where", () => {
+    const at = new Date(2026, 11, 23, 9, 12).toISOString();
+    card([
+      activation({ left_out: { at, after: 25_000 } }),
+      activation({ environment: "staging", environment_id: "env-staging" }),
+    ]);
+
+    expect(screen.getByText("Live")).toBeTruthy();
+    expect(
+      screen.getByText(
+        /^On Dec 23, 9:12\sAM in production, the app listed more than 25,000 items at once\. The ones after that were left out\.$/,
+      ),
+    ).toBeTruthy();
   });
 });

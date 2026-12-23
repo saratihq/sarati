@@ -113,6 +113,8 @@ jobs:
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-client-address.sh compose
       - name: Built-in steps run in the service image
         run: sh docker/check-steps.sh http://localhost:8080
+      - name: A stopped composer ends its answer in a sentence before Docker's 10 s are up
+        run: SARATI_CHECK_THROWAWAY=1 sh docker/check-agent-stop.sh http://localhost:8080
       - name: The proxy logs a request as its time, status and visitor, never its address
         run: SARATI_CHECK_THROWAWAY=1 sh docker/check-proxy-log.sh compose
       - name: The one-container install runs in production mode, on its own database and on yours

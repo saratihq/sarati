@@ -52,8 +52,13 @@ services:
   agent:
     image: ghcr.io/saratihq/sarati-agent:${SARATI_VERSION:-latest}
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     env_file: [.env]
     environment:
+      # Where the composer keeps its chats; without it they are gone at every restart.
+      DATABASE_URL: postgresql://sarati:${POSTGRES_PASSWORD}@db:5432/sarati
       # Same SECRET_KEY as the service — that is what lets the composer verify a session the
       # service issued AND read the Anthropic key stored from Settings. Without it the composer
       # reports itself unavailable instead of failing later.

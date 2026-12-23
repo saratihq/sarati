@@ -19,7 +19,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -245,6 +245,118 @@ describe('compileWorkflowIrDag → DagInterpreter (the one engine)', () => {
 
 // ─── Loop-Over-Items: `orchestr:loop` lowers to a forEach node (body peeled from
 //     port 0, continuation on port 1), run once per element. ───
+describe("a step its scope's first wire leads to, and a later step too", () => {
+  const start = node('start', 'orchestr:webhook');
+  const never = { left: 'a', op: 'eq', right: 'b' };
+  const last = act('last');
+  const readsA = act('last', { up: '{{a.ran}}' });
+  const loop = loopNode('loop', { items: '["one"]' });
+  const drawings: Record<string, [IRNode[], IREdge[]]> = {
+    'behind an If': [
+      [ifNode('if', never), last],
+      [edge('start', 'if'), edge('if', 'last', 0)],
+    ],
+    'a step further behind an If': [
+      [ifNode('if', never), act('a'), readsA],
+      [edge('start', 'if'), edge('if', 'a', 0), edge('a', 'last')],
+    ],
+    'behind a Switch': [
+      [switchNode('sw', [never]), last],
+      [edge('start', 'sw'), edge('sw', 'last', 0)],
+    ],
+    'behind a step and an If': [
+      [act('first'), ifNode('if', never), last],
+      [edge('start', 'first'), edge('first', 'if'), edge('if', 'last', 0)],
+    ],
+    'after a loop an If skips': [
+      [ifNode('if', never), loop, act('inside'), last],
+      [edge('start', 'if'), edge('if', 'loop', 0), edge('loop', 'inside', 0), edge('loop', 'last', 1)],
+    ],
+    'after a loop, then an If': [
+      [loop, act('inside'), ifNode('if', never), last],
+      [edge('start', 'loop'), edge('loop', 'inside', 0), edge('loop', 'if', 1), edge('if', 'last', 0)],
+    ],
+  };
+
+  it.each(Object.entries(drawings))('%s: runs whichever way the run goes', async (_, [steps, edges]) => {
+    const wires = [...edges, edge('start', 'last')];
+    const { outputs } = await run(ir([start, ...steps], wires));
+    expect(outputs.last).toMatchObject({ ran: 'test.last' });
+    expect(outputs.a).toBeUndefined();
+    const besideAStep = await run(ir([act('start'), ...steps], wires));
+    expect(besideAStep.outputs).toEqual({ ...outputs, start: { ran: 'test.start', props: {} } });
+  });
+
+  it('still waits for the later step when the run goes that way', async () => {
+    const steps = [start, ifNode('if', { ...never, right: 'a' }), act('a'), readsA];
+    const wires = [edge('start', 'last'), edge('start', 'if'), edge('if', 'a', 0), edge('a', 'last')];
+    const { outputs } = await run(ir(steps, wires));
+    expect(outputs.last).toEqual({ ran: 'test.last', props: { up: 'test.a' } });
+  });
+
+  const failing = echoProvider((id) => id === 'test.a');
+
+  it('runs every round of a loop that leads to it, and after every failure whose error output does', async () => {
+    const inBody = [
+      edge('start', 'loop'),
+      edge('loop', 'if', 0),
+      edge('loop', 'last', 0),
+      edge('if', 'last', 0),
+    ];
+    const rounds = await run(ir([start, loop, ifNode('if', never), last], inBody));
+    expect(rounds.outputs.loop).toEqual([{ last: { ran: 'test.last', props: {} } }]);
+    const inHandler = [
+      edge('start', 'a'),
+      edge('a', 'if', 0, 'error'),
+      edge('a', 'last', 0, 'error'),
+      edge('if', 'last', 0),
+    ];
+    const failed = await run(ir([start, act('a'), ifNode('if', never), last], inHandler), {}, failing);
+    expect(failed.outputs.last).toEqual({ ran: 'test.last', props: {} });
+  });
+
+  it('starts nothing once a failure is handled, whatever its wires', async () => {
+    const wires = [
+      edge('start', 'a'),
+      edge('start', 'last'),
+      edge('a', 'last'),
+      edge('a', 'fix', 0, 'error'),
+    ];
+    const { outputs } = await run(ir([start, act('a'), act('fix'), last], wires), {}, failing);
+    expect(Object.keys(outputs).sort()).toEqual(['a', 'fix']);
+  });
+
+  it('belongs to an error output it handles, so it runs only after the failure', async () => {
+    const wires = [
+      edge('start', 'a'),
+      edge('start', 'last'),
+      edge('a', 'fix', 0, 'error'),
+      edge('fix', 'last'),
+    ];
+    const steps = [start, act('a'), act('fix'), act('last', { up: '{{fix.ran}}' })];
+    expect(Object.keys((await run(ir(steps, wires))).outputs)).toEqual(['a']);
+    const failed = await run(ir(steps, wires), {}, failing);
+    expect(failed.outputs.last).toEqual({ ran: 'test.last', props: { up: 'test.fix' } });
+  });
+
+  it('belongs to a loop it repeats in, so it runs once a round and not before', async () => {
+    const wires = [edge('start', 'loop'), edge('start', 'last'), edge('loop', 'a', 0), edge('a', 'last')];
+    const { outputs } = await run(ir([start, loop, act('a'), readsA], wires));
+    expect(outputs.last).toBeUndefined();
+    expect(outputs.loop).toEqual([
+      expect.objectContaining({ last: { ran: 'test.last', props: { up: 'test.a' } } }),
+    ]);
+  });
+
+  it('belongs to an agent as its tool, so only the agent runs it', () => {
+    const wires = [edge('start', 'agent'), edge('start', 'last'), edge('agent', 'last', 0, 'tool')];
+    const agent = node('agent', 'orchestr:agent', { model: { provider: 'claude', model: 'm' } });
+    const { nodes } = compileWorkflowIrDag(ir([start, agent, last], wires));
+    expect(nodes.map(({ id }) => id)).toEqual(['agent']);
+    expect(nodes[0]).toMatchObject({ tools: [{ actionId: 'test.last' }] });
+  });
+});
+
 describe('compileWorkflowIrDag → DagInterpreter: Loop-Over-Items (slice 6)', () => {
   it('runs the body once per element; {{item}}/{{itemIndex}} resolve; the loop output is the per-iteration array', async () => {
     const { outputs } = await run(
@@ -584,5 +696,49 @@ describe('compileWorkflowIrDag → DagInterpreter: Switch (orchestr:switch)', ()
     expect(off.outputs.route).toBeUndefined();
     expect(off.outputs.hit).toBeUndefined();
     expect(off.outputs.miss).toBeUndefined();
+  });
+
+  describe("a loop's Items", () => {
+    const loopOver = (items: string, scope: Record<string, unknown> = {}): Promise<RunResult> => {
+      const loop = { ...loopNode('each', { items }), name: 'Each order' };
+      return run(ir([loop, act('do', { value: '{{item}}' })], [edge('each', 'do')]), scope);
+    };
+    const valuesOf = async (items: string, scope?: Record<string, unknown>): Promise<unknown[]> => {
+      const rounds = (await loopOver(items, scope)).outputs.each as { do: { props: { value: unknown } } }[];
+      return rounds.map((round) => round.do.props.value);
+    };
+
+    it('may be a list written as JSON, its references filled in with their types kept', async () => {
+      expect(await valuesOf('["ana", "ben"]')).toEqual(['ana', 'ben']);
+      expect(await valuesOf('[]')).toEqual([]);
+      expect(await valuesOf('[1, "{{trigger.n}}", "no. {{trigger.n}}"]', { trigger: { n: 2 } })).toEqual([
+        1,
+        2,
+        'no. 2',
+      ]);
+    });
+
+    it('is as long as it was written, whatever its references hold', async () => {
+      const name = 'ana", "ben"], ["{{trigger.secret}}';
+      expect(await valuesOf('["{{trigger.name}}"]', { trigger: { name, secret: 'x' } })).toEqual([name]);
+    });
+
+    it('never reads text a step returned as a list, nor a list a reference is mixed into', async () => {
+      const refused =
+        'The loop "Each order" has no list to go through: its Items gave text. Write a list as ["ana", "ben"], or turn the text into one in a Code step before the loop.';
+      await expect(loopOver('{{ask.text}}', { ask: { text: '["ana", "ben"]' } })).rejects.toThrow(refused);
+      await expect(loopOver('[{{ask.a}}, {{ask.b}}]', { ask: { a: 1, b: 2 } })).rejects.toThrow(refused);
+      await expect(loopOver('ana, ben')).rejects.toThrow(refused);
+    });
+
+    it('that give nothing, or one value, end the run with what they gave', async () => {
+      const seed = { rows: { id: 1 }, n: 3, none: null };
+      const gave = (what: string) =>
+        `The loop "Each order" has no list to go through: its Items gave ${what}.`;
+      await expect(loopOver('{{seed.nope}}', { seed })).rejects.toThrow(gave('nothing'));
+      await expect(loopOver('{{seed.none}}', { seed })).rejects.toThrow(gave('nothing'));
+      await expect(loopOver('{{seed.rows}}', { seed })).rejects.toThrow(gave('an object'));
+      await expect(loopOver('{{seed.n}}', { seed })).rejects.toThrow(gave('a number'));
+    });
   });
 });

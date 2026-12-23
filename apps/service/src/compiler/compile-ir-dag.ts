@@ -1,19 +1,22 @@
 import { DomainError } from '../common/domain-error';
 import type { AgentProvider, DagAgentTool } from '../runtime/agent';
 import { edgePortType, MAIN_PORT_TYPE, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
-import type {
-  DagAgentNode,
-  DagCallWorkflowNode,
-  DagForEachNode,
-  DagNode,
-  DagPlan,
-  DagSwitchNode,
-  DagWhileNode,
-  Guard,
+import {
+  type DagAgentNode,
+  type DagCallWorkflowNode,
+  type DagForEachNode,
+  type DagNode,
+  type DagPlan,
+  type DagSwitchNode,
+  type DagWhileNode,
+  type Guard,
+  scopeStart,
 } from '../runtime/dag-plan';
+import { itemVarOf } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
+import { assertNoVarsRef } from './vars-ref';
 import {
   INTERNAL_ACTION_TYPE,
   PUBLIC_ACTION_TYPE,
@@ -23,6 +26,7 @@ import {
   isTriggerNode,
   makeTranslator,
   mapNode,
+  retryPolicyOf,
 } from './compile-ir';
 
 /**
@@ -40,7 +44,6 @@ import {
 const ORCHESTR_LOOP = 'orchestr:loop';
 const LOOP_BODY_PORT = 0;
 const LOOP_AFTER_PORT = 1;
-const DEFAULT_ITEM_VAR = 'item';
 
 // IF generalized to N ways: an ordered `cases` array, first match wins. `source_port: i` is case
 // `i`'s output and `source_port: cases.length` the default — flat, like IF (no nested scope).
@@ -76,8 +79,13 @@ export function agentModelProvider(node: { node_type: unknown; parameters?: unkn
 }
 
 /** The single loop-type predicate (mirrors `isIfNode`); the loop is a structured node with a nested body. */
-function isLoopNode(node: IRNode): boolean {
+export function isLoopNode(node: IRNode): boolean {
   return node.node_type === ORCHESTR_LOOP;
+}
+
+/** Whether a main `edge` leads into the body of one of the loops `loopIds`, not on from it. */
+export function isLoopBodyEdge(edge: IREdge, loopIds: ReadonlySet<string>): boolean {
+  return loopIds.has(edge.source_node_id) && edge.source_port === LOOP_BODY_PORT;
 }
 
 /** The single agent-type predicate (mirrors `isIfNode`); its tools peel from `port_type:'tool'` edges. */
@@ -105,7 +113,10 @@ function isSwitchNode(node: IRNode): boolean {
  *   pointing at it is a hard error; undefined skips the check.
  */
 export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: string): DagPlan {
-  for (const node of ir.nodes) assertStepKeyId(node.id);
+  for (const node of ir.nodes) {
+    assertStepKeyId(node.id);
+    assertNoVarsRef(node);
+  }
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
   const nameToId = new Map(ir.nodes.map((n) => [n.name, n.id]));
   const triggerIds = new Set(ir.nodes.filter(isTriggerNode).map((n) => n.id));
@@ -168,6 +179,7 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
     byId,
     irIndex,
     lowering,
+    mainEdges.filter((e) => skipped(e.source_node_id)).map((e) => e.target_node_id),
   );
 }
 
@@ -199,7 +211,7 @@ function lowerOnce(
 }
 
 /** Adjacency map source → targets, over the given edge set. */
-function successorsOf(edges: IREdge[]): Map<string, string[]> {
+export function successorsOf(edges: IREdge[]): Map<string, string[]> {
   const succ = new Map<string, string[]>();
   for (const e of edges) addTarget(succ, e);
   return succ;
@@ -212,7 +224,7 @@ function addTarget(targets: Map<string, string[]>, edge: IREdge): void {
 }
 
 /** Breadth-first reachable set from `starts` over an adjacency map (starts included). */
-function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
+export function reachable(starts: string[], succ: Map<string, string[]>): Set<string> {
   const seen = new Set<string>(starts);
   const queue = [...seen];
   while (queue.length > 0) {
@@ -301,7 +313,8 @@ function assertNoCycle(nodes: IRNode[], mainEdges: IREdge[], byId: Map<string, I
  * Compile ONE scope (the top-level flow, or a peeled sub-graph) into a `DagPlan`, recursing into
  * each nested sub-graph so lanes and bodies may nest arbitrarily. A sub-graph is what its entry
  * reaches MINUS anything already in the parent flow — it never steals a shared node, and
- * reconverging back into the main flow is a hard error.
+ * reconverging back into the main flow is a hard error. `entries` are the steps the scope's first wires lead to:
+ * the trigger's, a loop's into its body, an error output's.
  */
 function buildScopedDag(
   id: string,
@@ -312,6 +325,7 @@ function buildScopedDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
+  entries: readonly string[],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const scopeMain = mainEdges.filter((e) => present.has(e.source_node_id) && present.has(e.target_node_id));
@@ -323,8 +337,7 @@ function buildScopedDag(
 
   // ── Loop body edges (a loop node's `source_port: 0` outgoing main edges) ────────
   const loopIds = new Set(nodes.filter(isLoopNode).map((n) => n.id));
-  const startsBody = (e: IREdge): boolean =>
-    loopIds.has(e.source_node_id) && e.source_port === LOOP_BODY_PORT;
+  const startsBody = (e: IREdge): boolean => isLoopBodyEdge(e, loopIds);
   const bodyEdges = scopeMain.filter(startsBody);
   const bodyStartsByLoop = successorsOf(bodyEdges);
   const allBodyStarts = new Set(bodyEdges.map((e) => e.target_node_id));
@@ -451,7 +464,7 @@ function buildScopedDag(
   const structuralEdges = structuralMain.filter(
     (e) => structuralIds.has(e.source_node_id) && structuralIds.has(e.target_node_id),
   );
-  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering);
+  const dag = flattenDag(id, structuralNodes, structuralEdges, byId, irIndex, lowering, entries);
   const nodeById = new Map(dag.nodes.map((n) => [n.id, n]));
 
   // ── Attach each loop's body sub-plan (recursively compiled; its roots ungated) ───
@@ -470,6 +483,7 @@ function buildScopedDag(
       byId,
       irIndex,
       lowering,
+      bodyStartsByLoop.get(loopId)!,
     );
   }
 
@@ -523,9 +537,8 @@ function buildScopedDag(
     return source;
   });
   for (const source of errorSources) {
-    const laneIds = new Set(
-      [...reachable(laneStartsOf(source.id), fullSucc)].filter((lid) => errorLaneIds.has(lid)),
-    );
+    const laneStarts = laneStartsOf(source.id);
+    const laneIds = new Set([...reachable(laneStarts, fullSucc)].filter((lid) => errorLaneIds.has(lid)));
     source.onErrorBranch = buildScopedDag(
       `${id}#${source.id}:error`,
       nodes.filter((n) => laneIds.has(n.id)),
@@ -535,6 +548,7 @@ function buildScopedDag(
       byId,
       irIndex,
       lowering,
+      laneStarts,
     );
   }
 
@@ -552,6 +566,7 @@ function flattenDag(
   byId: Map<string, IRNode>,
   irIndex: Map<string, number>,
   lowering: Lowering,
+  entries: readonly string[],
 ): DagPlan {
   const present = new Set(nodes.map((n) => n.id));
   const guardsByTarget = new Map<string, Guard[]>();
@@ -586,8 +601,11 @@ function flattenDag(
       if (next === 0) ready.push(target);
     }
   }
+  const start = scopeStart();
+  const joined = [...new Set(entries)].filter((nodeId) => guardsByTarget.has(nodeId));
+  for (const nodeId of joined) guardsByTarget.get(nodeId)!.push({ source: start.id, port: 0 });
   const dagNodes = order.map((node) => lowering.step(node, guardsByTarget.get(node.id) ?? []));
-  return { id, nodes: dagNodes };
+  return { id, nodes: joined.length > 0 ? [start, ...dagNodes] : dagNodes };
 }
 
 /** One IR node → one flat `DagNode`, reusing compile-ir.ts's per-node mapping. */
@@ -630,6 +648,17 @@ function buildDagNode(
   }
 }
 
+/** The list a loop's Items field holds, written out as JSON; null when it holds anything else, such as a reference. */
+export function listWrittenIn(items: string): unknown[] | null {
+  try {
+    // JSON refuses the no-break space or byte order mark a copied text can start with.
+    const written: unknown = JSON.parse(items.trim());
+    return Array.isArray(written) ? written : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Loop-Over-Items (slice 6) → a `DagForEachNode`; the body references `{{item}}` /
  * `{{itemIndex}}`. `body` is an empty placeholder — `buildScopedDag` peels and attaches the real one.
@@ -645,14 +674,11 @@ function buildForEachNode(
       `Loop "${node.name}" needs an "items" expression resolving to an array (e.g. {{step.rows}})`,
     );
   }
-  const items = translate(rawItems);
-  if (typeof items !== 'string') {
-    throw new Error(`Loop "${node.name}": "items" must be a single expression, not a structured value`);
-  }
-  const rawItemVar = node.parameters.item_var;
-  const itemVar =
-    typeof rawItemVar === 'string' && rawItemVar.trim() !== '' ? rawItemVar.trim() : DEFAULT_ITEM_VAR;
-  return { kind: 'forEach', id: node.id, items, itemVar, body: { id: `${node.id}:body`, nodes: [] }, guards };
+  // Read before its references are filled in, so what they hold never changes what the list is.
+  const items = translate(listWrittenIn(rawItems) ?? rawItems) as string | unknown[];
+  const itemVar = itemVarOf(node.parameters);
+  const body = { id: `${node.id}:body`, nodes: [] };
+  return { kind: 'forEach', id: node.id, name: node.name, items, itemVar, body, guards };
 }
 
 /**
@@ -770,6 +796,8 @@ function buildAgentNode(node: IRNode, translate: (value: unknown) => unknown, gu
     ...(input !== undefined ? { input } : {}),
     ...(typeof connectionId === 'string' && connectionId ? { auth: { connectionId } } : {}),
     tools: [], // filled by buildScopedDag from the port_type:'tool' edges (invariant #14)
+    ...(p.onError === 'continue' ? { onError: 'continue' as const } : {}),
+    ...retryPolicyOf(p.retry),
     guards,
   };
 }

@@ -318,7 +318,10 @@ let instanceSeq = 0;
 
 const reconcile = (wfId: string, opts: { selfHeal?: boolean } = {}): Promise<void> =>
   app.get(TriggerReconcilerService).reconcile(wfId, opts);
-const poll = (): Promise<void> => app.get(TriggersService).runActivationPollCycle();
+const poll = async (): Promise<void> => {
+  await app.get(TriggersService).checkSchedules();
+  await app.get(TriggersService).checkAppTriggers();
+};
 
 async function boot(pgBoss: boolean): Promise<void> {
   const e2eUrl = await createE2eDatabase(ADMIN_URL);

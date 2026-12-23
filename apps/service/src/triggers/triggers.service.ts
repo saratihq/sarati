@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { Pool } from 'pg';
@@ -27,6 +27,14 @@ import { isWorkspaceRunLimit, recordedWorkspaceRunLimit } from '../entitlements/
 import { EnvironmentsService } from '../environments/environments.service';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
+import {
+  type ActivationHealth,
+  LEFT_OUT_KEY,
+  MORE_WAITING_KEY,
+  notedHealth,
+  REFUSED_CALL_KEY,
+  type RefusedCall,
+} from './activation-health';
 import { ifActivationUnlocked } from './activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore, HeldWritesStore } from './activation-store';
 import { actualOf, holdsTrigger, triggerOf } from './canvas/activation-row';
@@ -39,6 +47,7 @@ import { ComposioTriggerProvider } from '../providers/composio-trigger.provider'
 import {
   MANAGED_INTEGRATION_PROVIDER,
   type ManagedIntegrationProvider,
+  type PolledEvents,
   type TriggerEvent,
 } from '../providers/managed-integration-provider';
 import type { ProviderStore } from '../providers/provider-store';
@@ -63,10 +72,12 @@ import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
+  CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
   INCOMING_WEBHOOK_PUBLIC,
   TriggerCatalogService,
 } from './trigger-catalog.service';
+import { TriggerSignalsService } from './trigger-signals.service';
 import { WebhookSecretsService } from './webhook-secrets.service';
 import { verifyWebhookSignature, type WebhookVerification } from './webhook-verify';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
@@ -99,12 +110,11 @@ export interface ChatReply {
   reply: unknown;
 }
 
-/** How long the chat intake awaits its run before returning 504 — the run itself keeps going. */
-const CHAT_RUN_TIMEOUT_MS = 30_000;
-
 /** Canvas-trigger ACTIVATION kinds the poll cycle drives. */
 const ORCHESTR_SCHEDULE_KIND = 'schedule';
 const POLLING_KIND = 'polling';
+/** One app that answers slowly takes one place of these; each holds a connection of the shared pool of 25 for its lock. */
+const APP_CHECKS_AT_ONCE = 5;
 
 interface ActivationTarget {
   wf: WorkflowEntity;
@@ -122,33 +132,18 @@ const COMPOSIO_DELIVERY_PRUNE_INTERVAL_MS = 60 * 60_000;
 /** Cap the reaper's best-effort deletes so a slow Composio call can't stall the poll cycle. */
 const COMPOSIO_REAP_CONCURRENCY = 5;
 
-/** One canvas-trigger activation's runtime health, read off its `runtime_trigger_activations` row. */
-export interface ActivationHealth {
-  /** The promoted env this activation runs under — canonical name (e.g. `production`). */
-  environment: string;
-  environment_id: string;
-  /** Public trigger type (`orchestr:webhook`, `orchestr:schedule`, `rss.new-item`, …). */
-  trigger_type: string;
-  kind: ActivationKind;
-  /** `false` only when an operator paused it (desired-present but not firing). */
-  active: boolean;
-  /** Held back or held by its environment's slot, so nothing is stood up, polled or changed at its app for it; `last_error` says why and what fixes it. */
-  held_back_by_slot: boolean;
-  /** Whether it takes events now: not while paused, held back or its last stand-up unfinished, and while held only a webhook or subscription the version its environment points at still holds as it is live, a webhook registered at the intake served for it, which a delivery reaches by path alone. */
-  listening: boolean;
-  /** `at_run_limit`: its last events wait for the workspace's runs to finish. */
-  status: 'paused' | 'error' | 'at_run_limit' | 'ok' | 'idle';
-  last_polled_at: string | null;
-  last_error: string | null;
-  updated_at: string | null;
-}
+/** A webhook's refused calls are noted at most this often while their reason stays the same. */
+const REFUSED_CALL_INTERVAL_MS = 60_000;
+
+/** The activation a webhook call reached. */
+type CalledWebhook = Pick<RuntimeTriggerActivationEntity, 'workflowId' | 'environmentId' | 'triggerNodeId'>;
 
 /**
  * The canvas-trigger FIRE + READ surface: webhook/chat intake, activation
  * poll cycle, trigger catalog, activation health. Reconciliation lives in the reconciler.
  */
 @Injectable()
-export class TriggersService {
+export class TriggersService implements OnModuleInit {
   private readonly logger = new Logger(TriggersService.name);
   /** Orphan-reaper throttle: last wall-clock ms the reaper ran (0 = never). */
   private lastComposioReapAt = 0;
@@ -177,7 +172,12 @@ export class TriggersService {
     private readonly composioUsage: ComposioUsageService,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     @Inject(PG_POOL) private readonly pool: Pool,
+    private readonly signals: TriggerSignalsService,
   ) {}
+
+  onModuleInit(): void {
+    this.signals.registerHealth((workflowIds) => this.healthOf(workflowIds));
+  }
 
   /** The trigger palette for the client's canvas picker — served verbatim from the one trigger source. */
   async catalog(scope: PlatformKeyScope): Promise<Array<Record<string, unknown>>> {
@@ -224,8 +224,12 @@ export class TriggersService {
     const trigger = coerceWebhookBody(inbound.body);
     const refusal = triggerRefusal(trigger, this.config.get('env', { infer: true }).maxRequestBodyBytes);
     if (refusal) throw refusal;
-    const plan = this.webhookPlan(wf, ir);
-    return { runIds: [await this.admitWebhookRun(wf, resolved, plan, trigger, newId())] };
+    const { environmentId } = resolved;
+    const called = environmentId ? { workflowId, environmentId, triggerNodeId: node.id } : null;
+    const plan = await this.webhookPlan(wf, ir, called);
+    const runIds = [await this.admitWebhookRun(wf, resolved, plan, trigger, newId())];
+    await this.acceptedCall(called);
+    return { runIds };
   }
 
   /**
@@ -316,9 +320,8 @@ export class TriggersService {
     // The signing secret lives on the env-scoped activation row: no row / paused means we
     // cannot verify, so fail closed (inert 404) rather than fire an unverified body.
     if (!resolved.environmentId) throw new DomainError('Webhook not found', 404);
-    const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, {
-      where: { workflowId: wf.id, environmentId: resolved.environmentId, triggerNodeId: node.id },
-    });
+    const called = { workflowId: wf.id, environmentId: resolved.environmentId, triggerNodeId: node.id };
+    const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
     if (!row || row.paused) throw new DomainError('Webhook not found', 404);
     if (!holdsTrigger(row, triggerOf(ir, row.triggerNodeId))) {
       this.logger.warn(
@@ -361,7 +364,7 @@ export class TriggersService {
     // the caller cannot tell from a real one.
     const runIds: string[] = [];
     if (events.length > 0) {
-      const plan = this.webhookPlan(wf, ir);
+      const plan = await this.webhookPlan(wf, ir, called);
       for (const payload of events) {
         // An event its trigger keys is run under an id of its own, so a resend admits it once.
         const key = this.sdkWebhooks.eventKey(node.node_type, payload);
@@ -372,6 +375,7 @@ export class TriggersService {
       }
     }
     await delivery.commit();
+    if (runIds.length > 0) await this.acceptedCall(called);
     return { runIds };
   }
 
@@ -547,24 +551,11 @@ export class TriggersService {
     if (fired === null) return 0;
     const outcome = fired === true ? null : activationError(fired.error);
     const refused = fired !== true && isWorkspaceRunLimit(fired.error) ? fired.error : null;
-    const em = this.dataSource.manager;
     try {
-      // Written only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands.
-      let recorded = 0;
-      while (recorded === 0) {
-        const [read] = await rawQuery<{ version: string }>(
-          em,
-          `SELECT xmin::text AS version FROM runtime_trigger_activations WHERE id = $1`,
-          [row.id],
-        );
-        const current = read && (await em.findOne(RuntimeTriggerActivationEntity, { where: { id: row.id } }));
-        if (!current) break;
-        recorded = await rawMutate(
-          em,
-          `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4 WHERE id = $1 AND xmin = $2::xid`,
-          [row.id, read.version, now(), heldBack(current) ? current.lastError : outcome],
-        );
-      }
+      await this.writeOverAsRead(row.id, (current) => ({
+        lastPolledAt: now(),
+        lastError: heldBack(current) ? current.lastError : outcome,
+      }));
     } catch (err) {
       this.logger.warn(
         `composio intake: activation ${row.id}: its fire was not recorded: ${errorMessage(err)}`,
@@ -624,30 +615,44 @@ export class TriggersService {
     return account === null || account === deliveryAccountId;
   }
 
-  /** One poll cycle over the enabled schedule/polling activations, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
-  async runActivationPollCycle(signal?: AbortSignal): Promise<void> {
-    try {
-      const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
-        where: { paused: false },
-      });
-      let events = 0;
-      for (const row of rows) {
-        if (signal?.aborted) break;
-        if (row.kind !== ORCHESTR_SCHEDULE_KIND && row.kind !== POLLING_KIND) continue;
-        events += await this.pollActivation(row, signal);
-      }
-      if (rows.length > 0) {
-        this.logger.log(`activation poll: ${rows.length} activation(s), ${events} event(s)`);
-      }
-    } catch (err) {
-      this.logger.error(`activation poll cycle failed: ${errorMessage(err)}`);
-    }
+  /** One look at every schedule, apart from the app triggers' so that no app stands in front of a clock. Never throws. */
+  checkSchedules(signal?: AbortSignal): Promise<void> {
+    return this.runActivationPollCycle(ORCHESTR_SCHEDULE_KIND, 1, signal);
+  }
+
+  /** One look at every app trigger that is polled, a few at a time, and at what Composio still holds for none. Never throws. */
+  async checkAppTriggers(signal?: AbortSignal): Promise<void> {
+    await this.runActivationPollCycle(POLLING_KIND, APP_CHECKS_AT_ONCE, signal);
     // Orphan reaper — throttled to the sweep cadence, never throws.
     if (!signal?.aborted && Date.now() - this.lastComposioReapAt >= COMPOSIO_REAP_INTERVAL_MS) {
       this.lastComposioReapAt = Date.now();
       await this.reapOrphanedComposioSubscriptions().catch((err) =>
         this.logger.warn(`composio orphan reaper failed: ${errorMessage(err)}`),
       );
+    }
+  }
+
+  /** One check of each enabled activation of `kind`, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
+  private async runActivationPollCycle(
+    kind: ActivationKind,
+    atOnce: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    try {
+      const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+        where: { kind, paused: false },
+      });
+      let events = 0;
+      await runBounded(rows, atOnce, async (row) => {
+        if (signal?.aborted) return;
+        const admitted = await this.pollActivation(row, signal);
+        events += admitted;
+      });
+      if (rows.length > 0) {
+        this.logger.log(`${kind} check: ${rows.length} activation(s), ${events} event(s)`);
+      }
+    } catch (err) {
+      this.logger.error(`${kind} check failed: ${errorMessage(err)}`);
     }
   }
 
@@ -750,7 +755,7 @@ export class TriggersService {
       const epoch = await activationStore.admissionEpoch();
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
       const store = new HeldWritesStore(activationStore);
-      const events = await this.pollableEvents(row, store, target.wf);
+      const { events, more, leftOutAfter } = await this.pollableEvents(row, store, target.wf);
       for (const event of events) {
         if (signal?.aborted) throw new ShuttingDown();
         await this.admitActivationRun(
@@ -761,13 +766,16 @@ export class TriggersService {
           event.payload,
         );
       }
-      // The last write, so the epoch moves only with the cursor: a key the trigger later yields again names a new run.
-      if (events.length > 0) await store.put(ADMISSION_EPOCH_KEY, newId());
+      // The last write, so the epoch moves only with the cursor: a key the trigger later yields again names a new run. While more wait it stays: a poll that failed may have admitted one of them.
+      if (events.length > 0 && !more) await store.put(ADMISSION_EPOCH_KEY, newId());
+      const polledAt = now();
+      if (more) await store.put(MORE_WAITING_KEY, polledAt.toISOString());
+      if (leftOutAfter) await store.put(LEFT_OUT_KEY, { at: polledAt.toISOString(), after: leftOutAfter });
       await store.commit();
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: row.id },
-        { lastPolledAt: now(), lastError: null },
+        { lastPolledAt: polledAt, lastError: null },
       );
       return events.length;
     } catch (err) {
@@ -828,8 +836,10 @@ export class TriggersService {
     row: RuntimeTriggerActivationEntity,
     store: ProviderStore,
     wf: WorkflowEntity,
-  ): Promise<TriggerEvent[]> {
-    if (row.kind === ORCHESTR_SCHEDULE_KIND) return this.scheduleActivationEvents(row, store);
+  ): Promise<PolledEvents> {
+    if (row.kind === ORCHESTR_SCHEDULE_KIND) {
+      return { events: await this.scheduleActivationEvents(row, store), more: false };
+    }
     const externalUserId = row.connectionOwnerUserId ?? wf.userId ?? '';
     if (this.sdkPolling.isPollingTrigger(row.triggerType)) {
       return this.sdkPolling.pollOne(row.triggerType, {
@@ -941,12 +951,81 @@ export class TriggersService {
   }
 
   // The env-pinned version a webhook delivery runs; one that can't compile refuses the delivery, since no run of it could start.
-  private webhookPlan(wf: WorkflowEntity, ir: WorkflowIR): DagPlan {
+  private async webhookPlan(
+    wf: WorkflowEntity,
+    ir: WorkflowIR,
+    called: CalledWebhook | null,
+  ): Promise<DagPlan> {
     try {
       return this.compiler.compile(ir, wf.id);
     } catch (err) {
       this.logger.warn(`workflow-env webhook ${wf.id}: its pinned version can't run: ${errorMessage(err)}`);
-      throw new DomainError(`Workflow can't run: ${errorMessage(err)}`, 422);
+      const refusal = new DomainError(`Workflow can't run: ${errorMessage(err)}`, 422);
+      await this.refusedCall(called, activationError(refusal));
+      throw refusal;
+    }
+  }
+
+  // Best-effort, and at most once a minute for one reason, since anyone who has the address can call it; a trigger held back keeps the reason it is held for.
+  private async refusedCall(called: CalledWebhook | null, reason: string): Promise<void> {
+    if (!called) return;
+    try {
+      const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
+      if (!row || heldBack(row)) return;
+      const store = new DbActivationStore(this.dataSource, row.id);
+      const last = await store.get<RefusedCall>(REFUSED_CALL_KEY);
+      const noted = row.lastError === reason && last?.reason === reason;
+      const at = now();
+      if (noted && at.getTime() - Date.parse(last.at) < REFUSED_CALL_INTERVAL_MS) return;
+      // Before the row, whose reason an accepted call clears only while the store holds it too.
+      await store.put<RefusedCall>(REFUSED_CALL_KEY, { at: at.toISOString(), reason });
+      await this.writeOverAsRead(row.id, (current) =>
+        heldBack(current) ? null : { lastPolledAt: current.lastPolledAt, lastError: reason },
+      );
+    } catch (err) {
+      this.logger.warn(`webhook intake: a refused call was not recorded: ${errorMessage(err)}`);
+    }
+  }
+
+  // Best-effort: clears the reason calls were refused for, and no other.
+  private async acceptedCall(called: CalledWebhook | null): Promise<void> {
+    if (!called) return;
+    try {
+      const row = await this.dataSource.manager.findOne(RuntimeTriggerActivationEntity, { where: called });
+      if (!row?.lastError) return;
+      const last = await new DbActivationStore(this.dataSource, row.id).get<RefusedCall>(REFUSED_CALL_KEY);
+      await this.writeOverAsRead(row.id, (current) =>
+        current.lastError === last?.reason ? { lastPolledAt: current.lastPolledAt, lastError: null } : null,
+      );
+    } catch (err) {
+      this.logger.warn(`webhook intake: an accepted call was not recorded: ${errorMessage(err)}`);
+    }
+  }
+
+  // Writes what `outcomeOf` answers only over the row as read (its xmin), read again whenever another write lands first, so a hold's reason stands; null leaves the row as it is.
+  private async writeOverAsRead(
+    activationId: string,
+    outcomeOf: (
+      current: RuntimeTriggerActivationEntity,
+    ) => Pick<RuntimeTriggerActivationEntity, 'lastPolledAt' | 'lastError'> | null,
+  ): Promise<void> {
+    const em = this.dataSource.manager;
+    let written = 0;
+    while (written === 0) {
+      const [read] = await rawQuery<{ version: string }>(
+        em,
+        `SELECT xmin::text AS version FROM runtime_trigger_activations WHERE id = $1`,
+        [activationId],
+      );
+      const current =
+        read && (await em.findOne(RuntimeTriggerActivationEntity, { where: { id: activationId } }));
+      const outcome = current && outcomeOf(current);
+      if (!outcome) return;
+      written = await rawMutate(
+        em,
+        `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4 WHERE id = $1 AND xmin = $2::xid`,
+        [activationId, read.version, outcome.lastPolledAt, outcome.lastError],
+      );
     }
   }
 
@@ -980,33 +1059,60 @@ export class TriggersService {
    */
   async activationHealth(principal: Principal, workflowId: string): Promise<ActivationHealth[]> {
     await this.access.require(principal, workflowId, 'read');
+    return (await this.healthOf([workflowId])).get(workflowId) ?? [];
+  }
+
+  // Unauthorized: whoever asks has decided that the caller may read these workflows.
+  private async healthOf(workflowIds: string[]): Promise<Map<string, ActivationHealth[]>> {
     const em = this.dataSource.manager;
+    const health = new Map<string, ActivationHealth[]>();
 
     const rows = await em.find(RuntimeTriggerActivationEntity, {
-      where: { workflowId },
+      where: { workflowId: In(workflowIds) },
       order: { createdAt: 'ASC' },
     });
-    if (rows.length === 0) return [];
+    if (rows.length === 0) return health;
 
     // The env FK is always live (cascade delete), so the PROD_ENV fallback is defensive only.
     const envIds = [...new Set(rows.map((r) => r.environmentId))];
     const envs = await em.find(EnvironmentEntity, { where: { id: In(envIds) } });
     const nameById = new Map(envs.map((e) => [e.id, e.name]));
     const firing = await this.firingWhileHeld(rows);
+    const notes = await this.healthNotes(rows);
 
-    return rows.map((row) => ({
-      environment: nameById.get(row.environmentId) ?? PROD_ENV,
-      environment_id: row.environmentId,
-      trigger_type: row.triggerType,
-      kind: row.kind,
-      active: !row.paused,
-      held_back_by_slot: heldBack(row),
-      listening: !row.paused && applyFinished(actualOf(row)) && (!heldBack(row) || firing.has(row.id)),
-      status: activationStatus(row),
-      last_polled_at: row.lastPolledAt?.toISOString() ?? null,
-      last_error: row.lastError,
-      updated_at: row.updatedAt?.toISOString() ?? null,
-    }));
+    for (const row of rows) {
+      const entry: ActivationHealth = {
+        environment: nameById.get(row.environmentId) ?? PROD_ENV,
+        environment_id: row.environmentId,
+        trigger_type: row.triggerType,
+        kind: row.kind,
+        active: !row.paused,
+        held_back_by_slot: heldBack(row),
+        listening: !row.paused && applyFinished(actualOf(row)) && (!heldBack(row) || firing.has(row.id)),
+        status: activationStatus(row),
+        last_polled_at: row.lastPolledAt?.toISOString() ?? null,
+        last_error: row.lastError,
+        ...notedHealth(notes.get(row.id) ?? new Map(), row),
+        updated_at: row.updatedAt?.toISOString() ?? null,
+      };
+      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), entry]);
+    }
+    return health;
+  }
+
+  private async healthNotes(
+    rows: RuntimeTriggerActivationEntity[],
+  ): Promise<Map<string, Map<string, unknown>>> {
+    const stored = await rawQuery<{ activation_id: string; key: string; value: unknown }>(
+      this.dataSource.manager,
+      `SELECT activation_id, key, value FROM runtime_activation_store WHERE activation_id = ANY($1) AND key = ANY($2)`,
+      [rows.map((row) => row.id), [MORE_WAITING_KEY, LEFT_OUT_KEY, REFUSED_CALL_KEY]],
+    );
+    const notes = new Map<string, Map<string, unknown>>();
+    for (const { activation_id, key, value } of stored) {
+      notes.set(activation_id, (notes.get(activation_id) ?? new Map<string, unknown>()).set(key, value));
+    }
+    return notes;
   }
 }
 

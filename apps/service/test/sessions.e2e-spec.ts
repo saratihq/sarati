@@ -527,6 +527,7 @@ describe('revocable sessions (e2e, isolated DB)', () => {
         method: 'password',
         idp: null,
         user_agent: phone.agent,
+        device: 'macOS',
         ip: phone.address,
       }),
       expect.objectContaining({

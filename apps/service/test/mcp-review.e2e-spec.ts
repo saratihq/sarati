@@ -35,7 +35,7 @@ interface DiffSummary {
     port_type: string;
   }>;
   settings_changes: Array<{ path: string | null }>;
-  renames: Array<{ old_name: string; new_name: string }>;
+  renames: Array<{ old_id: string; old_name: string; new_id: string; new_name: string }>;
   renames_are_presentational: boolean;
 }
 

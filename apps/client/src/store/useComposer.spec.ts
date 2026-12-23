@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { useComposer } from "@/store/useComposer";
@@ -208,5 +208,254 @@ describe("the composer's session token while a build runs", () => {
     await building;
     announceSessionsChanged();
     expect(hand).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("an error of an earlier message, replayed", () => {
+  const failed: agent.SequencedComposerEvent[] = [
+    { event: "user_message", data: { text: "Build it" }, seq: 1 },
+    { event: "error", data: { message: "Anthropic returned a server error." }, seq: 2 },
+    { event: "done", data: { session_id: "c-1", duration_ms: 1 }, seq: 3 },
+  ];
+
+  it("is gone once a later message was answered", async () => {
+    composerAttach.mockImplementation(
+      scripted([
+        ...failed,
+        { event: "user_message", data: { text: "Again" }, seq: 4 },
+        { event: "assistant_text", data: { text: "Built." }, seq: 5 },
+        { event: "done", data: { session_id: "c-1", duration_ms: 1 }, seq: 6 },
+        { event: "replayed", data: {}, seq: 6 },
+      ]),
+    );
+    await useComposer.getState().attach("wf-1");
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("stays while it is the last thing that happened", async () => {
+    composerAttach.mockImplementation(scripted([...failed, { event: "replayed", data: {}, seq: 3 }]));
+    await useComposer.getState().attach("wf-1");
+    expect(useComposer.getState().failure).toBe("Anthropic returned a server error.");
+  });
+});
+
+describe("a connection that breaks", () => {
+  const session = (seq: number): agent.SequencedComposerEvent => ({ event: "session", data: { session_id: "c-1" }, seq });
+  const text = (words: string, seq: number): agent.SequencedComposerEvent => ({
+    event: "assistant_text",
+    data: { text: words },
+    seq,
+  });
+  const done = (seq: number): agent.SequencedComposerEvent => ({
+    event: "done",
+    data: { session_id: "c-1", duration_ms: 1 },
+    seq,
+  });
+  const replayed = (seq: number): agent.SequencedComposerEvent => ({ event: "replayed", data: {}, seq });
+  /** The events, then what a browser's stream does when the connection goes. */
+  const cut = (events: agent.SequencedComposerEvent[]) =>
+    async function* () {
+      for (const evt of events) yield evt;
+      throw new TypeError("network error");
+    };
+  const said = () => useComposer.getState().thread.map((e) => ("text" in e ? `${e.kind}: ${e.text}` : e.kind));
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  it("is picked up where it broke, and the answer is whole", async () => {
+    composerStream.mockImplementation(cut([session(4), text("One ", 6), text("two ", 7)]));
+    composerAttach.mockImplementation(scripted([session(9), text("three ", 8), replayed(8), text("four", 9), done(10)]));
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(900);
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState().streaming).toBe(true);
+    await vi.advanceTimersByTimeAsync(100);
+    await sending;
+
+    expect(composerAttach.mock.calls.map(([where]) => where)).toEqual([
+      { sessionId: "c-1", workflowId: "wf-1", scratch: false, lastEventSeq: 7 },
+    ]);
+    expect(said()).toEqual(["user: Count", "text: One two three four"]);
+    expect(useComposer.getState()).toMatchObject({ failure: null, streaming: false });
+  });
+
+  it("before the first word shows the person's message once", async () => {
+    composerStream.mockImplementation(cut([session(4)]));
+    composerAttach.mockImplementation(
+      scripted([session(6), { event: "user_message", data: { text: "Count" }, seq: 5 }, text("One", 6), replayed(6), done(7)]),
+    );
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+    expect(composerAttach.mock.calls[0]![0].lastEventSeq).toBe(4);
+    expect(said()).toEqual(["user: Count", "text: One"]);
+  });
+
+  it("because the browser went offline is picked up when it is back", async () => {
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    composerStream.mockImplementation(cut([session(0), text("One", 2)]));
+    composerAttach.mockImplementation(scripted([replayed(2), done(3)]));
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(composerAttach).not.toHaveBeenCalled();
+    online.mockReturnValue(true);
+    window.dispatchEvent(new Event("online"));
+    await sending;
+    expect(composerAttach).toHaveBeenCalledTimes(1);
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("is noticed when the stream just ends, without its closing frame", async () => {
+    composerStream.mockImplementation(scripted([session(0), text("One ", 2)]));
+    composerAttach.mockImplementation(scripted([session(3), text("two", 3), done(4), replayed(4)]));
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+    expect(composerAttach.mock.calls[0]![0].lastEventSeq).toBe(2);
+    expect(said()).toEqual(["user: Count", "text: One two"]);
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("is not what a refused message is: nothing of the answer running in another tab is read in", async () => {
+    composerStream.mockImplementation(
+      scripted([{ event: "error", data: { message: "This session is already handling a message." }, seq: 0 }]),
+    );
+    await useComposer.getState().send("Count", "wf-1");
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState().failure).toBe("This session is already handling a message.");
+  });
+
+  it("while nobody was looking: opening the conversation says its last answer never came to its end", async () => {
+    composerAttach.mockImplementation(
+      scripted([session(2), { event: "user_message", data: { text: "Count" }, seq: 1 }, text("One", 2), replayed(2)]),
+    );
+    await useComposer.getState().attach("wf-1");
+    expect(composerAttach).toHaveBeenCalledTimes(1);
+    expect(useComposer.getState().failure).toBe("The composer stopped before it was done. Send a message to carry on.");
+  });
+
+  it.each([
+    ["with an error", cut([replayed(2), text(" two", 3)])],
+    ["without its closing frame", scripted([replayed(2), text(" two", 3)])],
+    [
+      "at the door",
+      async function* () {
+        yield text(" two", 3);
+        throw new Error("Composer error 502");
+      },
+    ],
+  ])("a second time, %s, says what helps, and tries no more", async (_how, again) => {
+    composerStream.mockImplementation(cut([session(0), text("One", 2)]));
+    composerAttach.mockImplementation(again);
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(120_000);
+    await sending;
+    expect(composerAttach).toHaveBeenCalledTimes(1);
+    expect(said()).toEqual(["user: Count", "text: One two"]);
+    expect(useComposer.getState().failure).toBe(
+      "The connection to the composer broke. Reload the page soon to see how far it got: it stops after 90 seconds without an open page.",
+    );
+  });
+
+  it("with an answer that never came to its end says so", async () => {
+    composerStream.mockImplementation(cut([session(0), text("One", 2)]));
+    composerAttach.mockImplementation(scripted([session(2), replayed(2)]));
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+    expect(useComposer.getState().failure).toBe("The composer stopped before it was done. Send a message to carry on.");
+  });
+
+  it("never sends the message a second time, even when the server forgot the conversation", async () => {
+    composerStream.mockImplementation(cut([session(0), text("One", 2)]));
+    composerAttach.mockImplementation(
+      scripted([{ event: "error", data: { message: "Unknown or expired session — start a new one." }, seq: 0 }]),
+    );
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+    expect(composerStream).toHaveBeenCalledTimes(1);
+    expect(useComposer.getState()).toMatchObject({
+      sessionId: undefined,
+      failure: "The composer stopped before it was done. Send a message to carry on.",
+    });
+  });
+
+  it("before the server answered leaves nothing to pick up", async () => {
+    composerStream.mockImplementation(cut([]));
+    await useComposer.getState().send("Count", "wf-1");
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState().failure).toBe("Can't reach the composer. Check your connection, then try again.");
+  });
+
+  it("after the last word is no loss", async () => {
+    composerStream.mockImplementation(cut([session(0), text("One", 2), done(3)]));
+    await useComposer.getState().send("Count", "wf-1");
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("while an idle conversation is being read back goes on from there, and nothing counts as stopped", async () => {
+    composerAttach
+      .mockImplementationOnce(cut([session(3), { event: "user_message", data: { text: "Count" }, seq: 1 }, text("One", 2)]))
+      .mockImplementationOnce(scripted([session(3), done(3), replayed(3)]));
+    const opening = useComposer.getState().attach("wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await opening;
+    expect(composerAttach.mock.calls.map(([where]) => where.lastEventSeq)).toEqual([0, 2]);
+    expect(said()).toEqual(["user: Count", "text: One"]);
+    expect(useComposer.getState().failure).toBeNull();
+  });
+
+  it("before any of the history came starts it from the beginning", async () => {
+    composerAttach
+      .mockImplementationOnce(cut([session(3)]))
+      .mockImplementationOnce(
+        scripted([session(3), { event: "user_message", data: { text: "Count" }, seq: 1 }, text("One", 2), done(3), replayed(3)]),
+      );
+    const opening = useComposer.getState().attach("wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await opening;
+    expect(composerAttach.mock.calls[1]![0].lastEventSeq).toBe(0);
+    expect(said()).toEqual(["user: Count", "text: One"]);
+  });
+
+  it("on a page that joined a running answer says when that one never came to its end", async () => {
+    composerAttach
+      .mockImplementationOnce(
+        cut([session(2), { event: "user_message", data: { text: "Count" }, seq: 1 }, replayed(1), text("One", 2)]),
+      )
+      .mockImplementationOnce(scripted([session(2), replayed(2)]));
+    const opening = useComposer.getState().attach("wf-1");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await opening;
+    expect(useComposer.getState().failure).toBe("The composer stopped before it was done. Send a message to carry on.");
+  });
+
+  it("is not picked up on a page that was left meanwhile", async () => {
+    composerStream.mockImplementation(cut([session(0), text("One", 2)]));
+    const sending = useComposer.getState().send("Count", "wf-1");
+    await vi.advanceTimersByTimeAsync(500);
+    useComposer.getState().reset();
+    await vi.advanceTimersByTimeAsync(120_000);
+    await sending;
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState()).toMatchObject({ failure: null, thread: [] });
+  });
+
+  it("is not what a refusal is: its own words are shown", async () => {
+    composerStream.mockImplementation(async function* () {
+      yield session(0);
+      throw new Error("Something went wrong on our side.");
+    });
+    await useComposer.getState().send("Count", "wf-1");
+    expect(composerAttach).not.toHaveBeenCalled();
+    expect(useComposer.getState().failure).toBe("Something went wrong on our side.");
   });
 });

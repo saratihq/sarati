@@ -53,6 +53,11 @@ describe("irContentKey: content identity", () => {
     expect(irContentKey(doc([{ id: "n1" }]))).not.toBe(irContentKey(doc([{ id: "n1", name: null }])));
   });
 
+  it("sees a key named __proto__", () => {
+    const step = (parameters: string) => doc([{ id: "n1", parameters: JSON.parse(parameters) as unknown }]);
+    expect(irContentKey(step('{"__proto__":{"a":1}}'))).not.toBe(irContentKey(step("{}")));
+  });
+
   it.each([null, undefined, 0, "", false, []])("handles the non-document value %s", (value) => {
     expect(() => irContentKey(value)).not.toThrow();
   });

@@ -24,6 +24,7 @@ describe('AI agent model call — real binding + credential resolution', () => {
   let db: Client;
   /** Captures each stubbed provider request so the test can assert URL + injected credential. */
   const calls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+  let refuses = false;
 
   /** A stub `fetch` standing in for the provider: one text turn (no tool calls → final answer). */
   const stubFetch: FetchLike = (input, init) => {
@@ -33,6 +34,14 @@ describe('AI agent model call — real binding + credential resolution', () => {
     for (const [k, v] of Object.entries(rawHeaders)) headers[k.toLowerCase()] = String(v);
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : init?.body;
     calls.push({ url, headers, body });
+    if (refuses) {
+      return Promise.resolve({
+        status: 401,
+        headers: { forEach: (cb) => cb('application/json', 'content-type') },
+        text: () => Promise.resolve(JSON.stringify({ error: { message: 'invalid x-api-key' } })),
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+      });
+    }
     const res: FetchLikeResponse = {
       status: 200,
       headers: { forEach: (cb) => cb('application/json', 'content-type') },
@@ -146,5 +155,64 @@ describe('AI agent model call — real binding + credential resolution', () => {
     expect(calls[0]!.url).toContain('api.anthropic.com');
     expect(calls[0]!.headers['x-api-key']).toBe('sk-ant-e2e');
     expect(calls[0]!.headers['authorization']).toBeUndefined();
+  });
+
+  it('goes on after a refused model call when the agent is set to Continue, and the next step says why', async () => {
+    const conn = await app.get(ConnectionsService).createToken(MOCK_USER_ID, {
+      provider: 'claude',
+      credential: { api_key: 'sk-ant-revoked' },
+      displayName: 'Revoked key',
+    });
+    const step = (id: string, node_type: string, parameters: Record<string, unknown>) => ({
+      id,
+      name: id,
+      node_type,
+      type_version: 1,
+      parameters,
+      position: { x: 0, y: 0 },
+      metadata: {},
+    });
+    const doc = (onError?: 'continue') => ({
+      version: '1',
+      name: 'agent-continue',
+      description: '',
+      nodes: [
+        step('agent', 'orchestr:agent', {
+          model: { provider: 'claude', model: 'claude-opus-4-8' },
+          input: 'hello',
+          connectionId: conn.id,
+          ...(onError ? { onError } : {}),
+        }),
+        step('after', 'text.concat', {
+          texts: ['the agent said: ', '{{agent.error.message}}'],
+          separator: '',
+        }),
+      ],
+      edges: [
+        {
+          id: 'e',
+          source_node_id: 'agent',
+          source_port: 0,
+          target_node_id: 'after',
+          target_port: 0,
+          port_type: 'main',
+        },
+      ],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: { engine: 'orchestr' },
+    });
+    const run = (onError?: 'continue') =>
+      app
+        .get(DagInterpreter)
+        .run(compileWorkflowIrDag(doc(onError)), { externalUserId: MOCK_USER_ID, initialScope: {} });
+    refuses = true;
+    try {
+      calls.length = 0;
+      expect((await run('continue')).outputs.after).toMatch(/^the agent said: .*401/s);
+      expect(calls).toHaveLength(1);
+      await expect(run()).rejects.toThrow(/401/);
+    } finally {
+      refuses = false;
+    }
   });
 });

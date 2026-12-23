@@ -4,8 +4,8 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 
 /**
- * The native timed-schedule trigger kind. Due-ness is evaluated inside the `trigger-poll`
- * sweep, so schedule resolution is bounded below by the sweep interval.
+ * The native timed-schedule trigger kind. Due-ness is evaluated inside the `schedule-poll`
+ * check, so schedule resolution is bounded below by the sweep interval.
  */
 export const ORCHESTR_SCHEDULE = 'orchestr:schedule';
 

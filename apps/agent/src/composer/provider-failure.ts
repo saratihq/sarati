@@ -1,4 +1,6 @@
-import type { SDKAssistantMessageError } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKAssistantMessageError, SDKResultMessage } from '@anthropic-ai/claude-agent-sdk';
+
+import type { AiFailure } from '../tracing/on/filter';
 
 const GENERIC_ERROR = 'The composer hit a problem — please try again.';
 
@@ -21,4 +23,48 @@ const ACTIONABLE: Partial<Record<SDKAssistantMessageError, (model: string) => st
 /** The sentence shown for a turn the provider refused; the generic one when the reason has no remedy of its own. */
 export function providerFailureMessage(error: SDKAssistantMessageError | null, model: string): string {
   return (error && ACTIONABLE[error]?.(model)) ?? GENERIC_ERROR;
+}
+
+const BY_STOP_REASON: Record<string, AiFailure> = {
+  refusal: 'refusal',
+  max_tokens: 'max_output_tokens',
+  model_context_window_exceeded: 'prompt_too_long',
+};
+const BY_STATUS: Record<number, AiFailure> = {
+  401: 'authentication_failed',
+  402: 'billing_error',
+  403: 'authentication_failed',
+  404: 'model_not_found',
+  413: 'prompt_too_long',
+  429: 'rate_limit',
+  529: 'overloaded',
+};
+const BY_SDK_ERROR: Partial<Record<SDKAssistantMessageError, AiFailure>> = {
+  authentication_failed: 'authentication_failed',
+  billing_error: 'billing_error',
+  rate_limit: 'rate_limit',
+  overloaded: 'overloaded',
+  server_error: 'server_error',
+  model_not_found: 'model_not_found',
+  max_output_tokens: 'max_output_tokens',
+};
+
+/** Why one call to the model failed, by how its answer stopped or the status it was refused with; null when neither says it did. */
+export function callFailure(stopReason: string | null, status?: number | null): AiFailure | null {
+  const failure = BY_STOP_REASON[stopReason ?? ''] ?? BY_STATUS[status ?? 0];
+  if (failure) return failure;
+  return (status ?? 0) >= 500 ? 'server_error' : null;
+}
+
+/** Why the composer's answer failed, null when it did not. The Agent SDK calls an overloaded provider a server error and a refusal an invalid request, so its own word goes last. */
+export function answerFailure(
+  result: SDKResultMessage,
+  error: SDKAssistantMessageError | null,
+): AiFailure | null {
+  if (result.subtype !== 'success') return 'error';
+  if (!result.is_error) return null;
+  if (result.terminal_reason === 'prompt_too_long') return 'prompt_too_long';
+  return (
+    callFailure(result.stop_reason, result.api_error_status) ?? (error && BY_SDK_ERROR[error]) ?? 'error'
+  );
 }

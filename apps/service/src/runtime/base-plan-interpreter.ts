@@ -31,6 +31,7 @@ import {
   type AgentWorkflowCatalog,
   type DagAgentTool,
   type JsonSchema,
+  type ModelTurn,
   type ToolSchema,
   type Usage,
 } from './agent';
@@ -44,19 +45,21 @@ import {
   type AccountReader,
   type UnresolvedRefSink,
 } from './reference-resolver';
+import { isScopeStart } from './dag-plan';
 import { eventTopicFor } from './event-wait';
-import { assertAnswerableTopic } from './timer-wait';
+import { assertAnswerableTopic, WAKE_POLL_MS } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { headWhenLarge, type RunRecorder } from './run-recorder.service';
+import { itemRound, whileRound } from './run-names';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
-import type { RunResult, TraceEntry } from './run-plan';
+import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
-import type { SubWorkflowCall, SubWorkflowRunner } from './sub-workflow-runner';
+import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
 
 export interface RunOptions {
   /** Our end-user identity — scopes connections/accounts per tenant. */
@@ -116,6 +119,8 @@ export interface RunContext {
   environmentId: string | null;
   orgId: string | null;
   planId: string;
+  /** Why the run holds data under a step's id before the step has run; null where it is not a name the run fills in. */
+  whyTaken: (id: string) => string | null;
   /** Scope key for this run's file blobs (the scoped run id, else the plan id). */
   runId: string;
   trace: TraceEntry[];
@@ -216,6 +221,8 @@ export interface ExecutableAgent {
   /** Test-run override (B5): `input` is a verbatim message, never resolved. */
   inputLiteral?: boolean;
   auth?: unknown;
+  onError?: 'continue';
+  retry?: { maxAttempts: number; backoffMs: number };
   tools: DagAgentTool[];
 }
 
@@ -262,7 +269,8 @@ export interface ExecutableWait {
 /** Iteration fields shared by `ForEachNode` / `DagForEachNode` (the body is run by the caller). */
 export interface ExecutableForEach {
   id: string;
-  items: string;
+  name?: string;
+  items: string | unknown[];
   itemVar: string;
 }
 
@@ -332,11 +340,12 @@ export abstract class BasePlanInterpreter {
   }
 
   /** Run a whole plan under the shared lifecycle envelope: context, scope, `schedule`, terminal record, blob cleanup. */
-  protected async runProgram<N>(
+  protected async runProgram<N extends { id: string }>(
     plan: { id: string; nodes: N[] },
     opts: RunOptions,
     schedule: (nodes: N[], scope: Record<string, unknown>, path: string, ctx: RunContext) => Promise<void>,
-    routedWaits: ReadonlySet<object> = new Set(),
+    routedWaits: ReadonlySet<object>,
+    whyTaken: RunContext['whyTaken'],
   ): Promise<RunResult> {
     const record = opts.runId && opts.recorder ? { runId: opts.runId, recorder: opts.recorder } : null;
     const subWorkflowRoot = opts.subWorkflowRoot ?? opts.runId ?? plan.id;
@@ -362,6 +371,7 @@ export abstract class BasePlanInterpreter {
       environmentId: opts.environmentId ?? null,
       orgId: opts.orgId ?? null,
       planId: plan.id,
+      whyTaken,
       runId,
       trace: [],
       stepWarnings: new StepWarnings(),
@@ -386,7 +396,9 @@ export abstract class BasePlanInterpreter {
       calledRunsData: opts.calledRunsData ?? { bytes: 0, cost: 0 },
     };
     const scope: Record<string, unknown> = { ...(opts.initialScope ?? {}) };
-    this.logger.log(`run plan ${plan.id}: ${plan.nodes.length} node(s)`);
+    this.logger.log(
+      `run plan ${plan.id}: ${plan.nodes.filter(({ id }) => !isScopeStart(id)).length} node(s)`,
+    );
     try {
       try {
         ctx.held.start();
@@ -506,13 +518,19 @@ export abstract class BasePlanInterpreter {
     const unresolved = new Set<string>();
     const input = this.filled(node.input, scope, unresolved);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
-    return leafScopeValue(
-      'callWorkflow',
-      await this.subWorkflowStep(runner, ctx, stepKey, () => ({
-        workflowId: node.workflowId,
-        input: input().props,
-      })),
-    );
+    try {
+      return leafScopeValue(
+        'callWorkflow',
+        await this.subWorkflowStep(runner, ctx, stepKey, () => ({
+          workflowId: node.workflowId,
+          input: input().props,
+        })),
+      );
+    } catch (err) {
+      if (!isCalledLoopTooLarge(err)) throw err;
+      await this.warn(ctx, stepKey, [errorMessage(err)]);
+      return undefined;
+    }
   }
 
   // One sub-workflow call as its step; `admit`, when given, runs first inside the step, so a refusal is its recorded outcome.
@@ -542,6 +560,7 @@ export abstract class BasePlanInterpreter {
         limits: ctx.limits,
         meter: ctx.meter,
         calledRunsData: ctx.calledRunsData,
+        stepOutputMaxBytes: this.stepOutputMaxBytes,
       });
       // Its step or time refusal is its caller's too, recorded as the caller's own outcome in the caller's words.
       return called.catch((err: unknown) => {
@@ -578,7 +597,7 @@ export abstract class BasePlanInterpreter {
     run: (stepKey: string) => Promise<unknown>,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
-      throw new Error(`Duplicate node id "${node.id}" in plan ${ctx.planId}`);
+      throw new Error(ctx.whyTaken(node.id) ?? `Duplicate node id "${node.id}" in plan ${ctx.planId}`);
     }
     const stepKey = `${path}${node.id}`;
     // A pinned node REPLAYS its captured output — the work never runs (no side
@@ -599,7 +618,7 @@ export abstract class BasePlanInterpreter {
       // A fatal error, a cancel among them, unwinds the run: no error lane or continue-on-fail may absorb it.
       if (ctx.durable.isFatal(err)) throw err;
       ctx.durable.throwIfCancelled();
-      await this.stopIfRowCancelled(ctx);
+      await this.stopIfRowEnded(ctx);
       // With neither an error lane nor continue-on-fail the throw halts the run.
       if (!runErrorLane && node.onError !== 'continue') throw err;
       // Capture the error into scope so `{{node.error.message}}` resolves. An agent that
@@ -652,7 +671,7 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
   ): Promise<void> {
     if (Object.prototype.hasOwnProperty.call(scope, node.id)) {
-      throw new Error(`Duplicate node id "${node.id}" in plan ${ctx.planId}`);
+      throw new Error(ctx.whyTaken(node.id) ?? `Duplicate node id "${node.id}" in plan ${ctx.planId}`);
     }
     const stepKey = `${path}${node.id}`;
     const record = ctx.record;
@@ -735,9 +754,7 @@ export abstract class BasePlanInterpreter {
     runBody: (childScope: Record<string, unknown>, childPath: string) => Promise<void>,
   ): Promise<void> {
     const resolved = resolveReference(node.items, scope, undefined, this.inputBudget(`forEach "${node.id}"`));
-    if (!Array.isArray(resolved)) {
-      throw new Error(`forEach "${node.id}": items "${node.items}" did not resolve to an array`);
-    }
+    if (!Array.isArray(resolved)) throw noListToGoThrough(node.name ?? node.id, resolved);
     const items: unknown[] = resolved;
     const max = ctx.limits?.[RUN_LOOP_ROUNDS] ?? null;
     if (max !== null) {
@@ -747,11 +764,7 @@ export abstract class BasePlanInterpreter {
     }
     const perIteration: Record<string, unknown>[] = [];
     for (let i = 0; i < items.length; i++) {
-      const childScope: Record<string, unknown> = {
-        ...scope,
-        [node.itemVar]: items[i],
-        [`${node.itemVar}Index`]: i,
-      };
+      const childScope: Record<string, unknown> = { ...scope, ...itemRound(node.itemVar, items[i], i) };
       perIteration.push(await this.runRound(childScope, `${path}${node.id}#${i}/`, runBody));
     }
     scope[node.id] = perIteration;
@@ -779,8 +792,7 @@ export abstract class BasePlanInterpreter {
       const childScope: Record<string, unknown> = {
         ...scope,
         [node.id]: [...perRound],
-        loopRound: round,
-        loopPrev: round > 0 ? perRound[round - 1] : undefined,
+        ...whileRound(round, round > 0 ? perRound[round - 1] : undefined),
       };
       // `runRound` leaves `childScope` carrying this round's body outputs, so the
       // post-round do-while condition below reads them (e.g. `{{poll.body.ready}}`).
@@ -913,7 +925,7 @@ export abstract class BasePlanInterpreter {
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
       const filled = input();
-      return this.runWithRetry(node.retry, stepKey, ctx, () =>
+      return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: node.actionId,
@@ -949,7 +961,9 @@ export abstract class BasePlanInterpreter {
   ): Promise<unknown> {
     const input: CodeInput = { steps: scope, trigger: scope.trigger };
     const recorded = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () =>
-      this.runWithRetry(node.retry, stepKey, ctx, () => this.codeRunner.run({ code: node.code, input })),
+      this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
+        this.codeRunner.run({ code: node.code, input }),
+      ),
     );
     return leafScopeValue('code', recorded);
   }
@@ -995,20 +1009,35 @@ export abstract class BasePlanInterpreter {
     let returned = 0;
     let noted = false;
 
-    // `max_steps` caps the model calls, so an always-tool-calling model provably terminates.
-    for (let round = 0; round < node.maxSteps; round++) {
-      const turn = await ctx.durable.run(`${ctx.planId}:${stepKey}#${round}:model`, () =>
-        model.call(
-          {
-            provider: node.model.provider,
-            model: node.model.model,
-            system: node.systemPrompt,
-            messages: buffer,
-            tools,
-          },
-          this.agentModelAuth(node, ctx),
+    // The step's attempts: one, and one more for each time any of its model calls was made again.
+    let attempts = 1;
+    const ask = (call: string, offered: ToolSchema[]): Promise<ModelTurn> => {
+      const before = attempts - 1;
+      const count = (tries: number): Promise<void> => {
+        attempts = before + tries;
+        return this.recordAttempts(ctx, stepKey, attempts);
+      };
+      const request = {
+        provider: node.model.provider,
+        model: node.model.model,
+        system: node.systemPrompt,
+        messages: buffer,
+        tools: offered,
+      };
+      return ctx.durable.run(`${ctx.planId}:${stepKey}#${call}:model`, () =>
+        this.runWithRetry(
+          node.retry,
+          ctx,
+          count,
+          () => model.call(request, this.agentModelAuth(node, ctx)),
+          (err) => model.askAgainIn(err),
         ),
       );
+    };
+
+    // `max_steps` caps the rounds, so an always-tool-calling model provably terminates.
+    for (let round = 0; round < node.maxSteps; round++) {
+      const turn = await ask(String(round), tools);
       addUsage(usage, turn.usage);
       this.emitAgentStep(steps, ctx, { kind: 'model', text: turn.text });
 
@@ -1032,7 +1061,7 @@ export abstract class BasePlanInterpreter {
         } catch (err) {
           if (ctx.durable.isFatal(err)) throw err;
           // §7: a tool error is fed back as its result — the model may recover within the budget.
-          const message = errorMessage(err);
+          const message = isCalledLoopTooLarge(err) ? TOOL_RESULT_LEFT_OUT : errorMessage(err);
           output = { error: { message } };
           // Its own words, for the call may never have been made; copied, as a slice keeps the whole text in memory.
           leftOut = Buffer.from(message.slice(0, 500)).toString();
@@ -1053,18 +1082,7 @@ export abstract class BasePlanInterpreter {
 
     // §7 — `max_steps` hit without a final answer: one last model call with NO tools forces a
     // natural-language close-out from the running buffer rather than discarding the partial.
-    const synth = await ctx.durable.run(`${ctx.planId}:${stepKey}#final:model`, () =>
-      model.call(
-        {
-          provider: node.model.provider,
-          model: node.model.model,
-          system: node.systemPrompt,
-          messages: buffer,
-          tools: [], // force a natural-language close-out, not another tool round
-        },
-        this.agentModelAuth(node, ctx),
-      ),
-    );
+    const synth = await ask('final', []);
     addUsage(usage, synth.usage);
     const text = synth.text ?? '';
     this.emitAgentStep(steps, ctx, { kind: 'final', text });
@@ -1217,49 +1235,66 @@ export abstract class BasePlanInterpreter {
   }
 
   /**
-   * Run `attempt` under the retry policy: up to `maxAttempts` tries with in-process
-   * back-off. A crash re-runs the whole step body from attempt 1 (back-off is not crash-durable).
+   * Run `attempt` under the retry policy: up to `maxAttempts` tries with in-process back-off, or the longer
+   * wait `askAgainIn` answers for a failure; null ends the tries. `count` hears how many went out.
+   * A crash re-runs the whole step body from attempt 1 (back-off is not crash-durable).
    */
   private async runWithRetry<T>(
     retry: { maxAttempts: number; backoffMs: number } | undefined,
-    stepKey: string,
     ctx: RunContext,
+    count: (tries: number) => Promise<void>,
     attempt: () => Promise<T>,
+    askAgainIn: (err: unknown) => number | null = () => 0,
   ): Promise<T> {
     const maxAttempts = retry?.maxAttempts ?? 1;
     const backoffMs = retry?.backoffMs ?? 0;
     for (let tries = 1; ; tries++) {
       try {
         const result = await attempt();
-        if (tries > 1) await this.recordAttempts(ctx, stepKey, tries);
+        if (tries > 1) await count(tries);
         return result;
       } catch (err) {
+        const asked = tries < maxAttempts ? askAgainIn(err) : null;
         // An input too large is as large on the next try.
-        if (tries >= maxAttempts || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
-          if (maxAttempts > 1) await this.recordAttempts(ctx, stepKey, tries);
+        if (asked === null || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
+          if (maxAttempts > 1) await count(tries);
           throw err;
         }
         // Counted before the wait, so a cancel that ends the retries still leaves how many went out.
-        await this.recordAttempts(ctx, stepKey, tries);
-        if (backoffMs > 0) await ctx.durable.waitInStep(backoffMs);
-        // No attempt starts after a cancel, on either rail, its caller's included.
-        ctx.durable.throwIfCancelled();
-        await this.stopIfRowCancelled(ctx);
+        await count(tries);
+        await this.waitForNextTry(Math.max(backoffMs, Math.min(asked, RETRY_WAIT_MAX_MS)), ctx);
       }
     }
+  }
+
+  /** Wait `ms` before the next try, unless a cancel or a limit ends the run: one that lands meanwhile is seen within a poll. */
+  private async waitForNextTry(ms: number, ctx: RunContext): Promise<void> {
+    let left = ms;
+    do {
+      const wait = Math.min(left, WAKE_POLL_MS);
+      if (wait > 0) await ctx.durable.waitInStep(wait);
+      left -= wait;
+      // No attempt starts after either, on either rail, its caller's included.
+      ctx.durable.throwIfCancelled();
+      await this.stopIfRowEnded(ctx);
+    } while (left > 0);
   }
 
   private async replayPin(ctx: RunContext, nodeId: string): Promise<unknown> {
     // A replay fires nothing, but nothing replays after a cancel either: it would read as the run going on.
     ctx.durable.throwIfCancelled();
-    await this.stopIfRowCancelled(ctx);
+    await this.stopIfRowEnded(ctx);
     return ctx.pins!.get(nodeId);
   }
 
-  private async stopIfRowCancelled(ctx: RunContext): Promise<void> {
-    if (ctx.record && (await ctx.record.recorder.isCancelled(ctx.record.runId))) {
+  private async stopIfRowEnded(ctx: RunContext): Promise<void> {
+    if (ctx.record && (await ctx.record.recorder.isStopped(ctx.record.runId))) {
       throw ctx.durable.cancelSeenOnRow();
     }
+  }
+
+  private attemptsOf(stepKey: string, ctx: RunContext): (tries: number) => Promise<void> {
+    return (tries) => this.recordAttempts(ctx, stepKey, tries);
   }
 
   private async recordAttempts(ctx: RunContext, stepKey: string, attempts: number): Promise<void> {
@@ -1309,6 +1344,18 @@ const unresolvedNote = (ref: string): string => `Reference {{${ref}}} resolved t
 
 const without = (fields: Record<string, unknown>, given: Record<string, unknown>): Record<string, unknown> =>
   Object.fromEntries(Object.entries(fields).filter(([name]) => !Object.hasOwn(given, name)));
+
+/** The failure of a loop whose Items gave something else than a list; text is never read as one (it may come from outside the workflow). */
+function noListToGoThrough(loop: string, given: unknown): Error {
+  const start = `The loop "${loop}" has no list to go through: its Items gave`;
+  if (typeof given === 'string') {
+    return new Error(
+      `${start} text. Write a list as ["ana", "ben"], or turn the text into one in a Code step before the loop.`,
+    );
+  }
+  if (given === undefined || given === null) return new Error(`${start} nothing.`);
+  return new Error(`${start} ${typeof given === 'object' ? 'an object' : `a ${typeof given}`}.`);
+}
 
 /** Render an agent message's content as text for the model (a string stays verbatim; else JSON). */
 function renderAgentContent(value: unknown): string {

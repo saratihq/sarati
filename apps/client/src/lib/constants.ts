@@ -79,6 +79,32 @@ export function isAppTriggerNode(nodeType: unknown, metadata?: Record<string, un
   return !type.startsWith("orchestr:") && type.includes(".") && isNativeOrTriggerType(type, metadata);
 }
 
+/** What a step can be told to do when it fails: `catches` is On failure and the error output, `retries` Retry on failure. */
+export interface FailureSettings {
+  catches: boolean;
+  retries: boolean;
+}
+
+const NO_FAILURE_SETTINGS: FailureSettings = { catches: false, retries: false };
+
+const BUILT_IN_FAILURE_SETTINGS: Record<string, FailureSettings> = {
+  "orchestr:code": { catches: true, retries: true },
+  "orchestr:agent": { catches: true, retries: true },
+  "orchestr:call_workflow": { catches: true, retries: false },
+};
+
+/** THE answer to which failure settings a step has: only those the engine acts on, so none on a trigger or an agent's tool. */
+export function failureSettingsOf(
+  node: { node_type?: unknown; metadata?: unknown },
+  isAgentTool: boolean,
+): FailureSettings {
+  const type = typeof node.node_type === "string" ? node.node_type : "";
+  if (isAgentTool) return NO_FAILURE_SETTINGS;
+  if (type.startsWith("orchestr:")) return BUILT_IN_FAILURE_SETTINGS[type] ?? NO_FAILURE_SETTINGS;
+  const isTrigger = isNativeOrTriggerType(type, node.metadata as Record<string, unknown> | undefined);
+  return isTrigger ? NO_FAILURE_SETTINGS : { catches: true, retries: true };
+}
+
 /** The two-port control nodes (IF then/else, Loop body/after) — one site, so renderer and edges agree. */
 export function hasTwoOutputPorts(nodeType: string): boolean {
   return nodeType === "orchestr:if" || nodeType === "orchestr:loop";

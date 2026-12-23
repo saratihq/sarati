@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { Agent, createServer, get, request as send, type Server, type ServerResponse } from 'node:http';
+import { Agent, createServer, get, request as send, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 import { DBOS } from '@dbos-inc/dbos-sdk';
@@ -101,7 +101,8 @@ async function eventually<T>(
 describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss and DBOS on)', () => {
   let fixture: Server;
   let base = '';
-  const gate: ServerResponse[] = [];
+  const gate: Array<() => void> = [];
+  let feed: Array<{ id: string }> = [];
   let gateOpen = false;
   let databaseUrl = '';
   let db: Client;
@@ -112,7 +113,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
 
   const openGate = (): void => {
     gateOpen = true;
-    for (const res of gate.splice(0)) res.end('{"ok":true}');
+    for (const answer of gate.splice(0)) answer();
   };
 
   // The service built and configured, not yet initialised.
@@ -200,6 +201,41 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     return { wf, activation, lastFire: await makeDue(activation) };
   };
 
+  /** A workflow polling the fixture's list at `path`, in a workspace of its own, that has taken stock of it; resolves its id. */
+  const polledFeed = async (name: string, path: string): Promise<string> => {
+    const http = request(app!.getHttpServer());
+    const org = await http.post('/api/orgs').send({ name }).expect(201);
+    const trigger = { node_type: 'http.new_item', parameters: { url: `${base}${path}` } };
+    const deployed = await http
+      .post('/api/deploy')
+      .set('X-Org-Id', org.body.id as string)
+      .send({ workflow_json: doc(name, trigger, `${base}/ok`) })
+      .expect(201);
+    const wf = deployed.body.workflow_id as string;
+    await app!.get(TriggerReconcilerService).reconcile(wf);
+    await eventually(
+      `${name} take stock`,
+      async () => {
+        await app!.get(TriggersService).checkAppTriggers();
+        return db.query(
+          `SELECT 1 FROM runtime_trigger_activations WHERE workflow_id = $1 AND last_polled_at IS NOT NULL AND last_error IS NULL`,
+          [wf],
+        );
+      },
+      (r) => r.rowCount === 1,
+    );
+    return wf;
+  };
+
+  // Sends a check of `queue`, or finds the one its beat already left there: it keeps no more than one waiting.
+  const sendCheck = async (queue: string, boss = app!.get<PgBoss>(PG_BOSS)): Promise<string> =>
+    (await eventually(
+      `a job waiting in ${queue}`,
+      async () =>
+        (await boss.send(queue, {})) ?? (await jobsOf(queue)).find((job) => job.state === 'created')?.id,
+      Boolean,
+    ))!;
+
   const activationOf = async (activation: string) =>
     (
       await db.query<{ last_error: string | null; cursor: string }>(
@@ -279,7 +315,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     });
     await boss.start();
     try {
-      const left = (await boss.send(queue, {}))!;
+      const left = await sendCheck(queue, boss);
       expect(await jobOf(left)).toMatchObject({ state: 'created', started_on: null });
       return left;
     } finally {
@@ -378,8 +414,10 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
   beforeAll(async () => {
     fixture = createServer((req, res) => {
       res.writeHead(200, { 'content-type': 'application/json' });
-      if (req.url === '/gate' && !gateOpen) gate.push(res);
-      else res.end('{"ok":true}');
+      const answer = (): void =>
+        void res.end(req.url?.endsWith('feed') ? JSON.stringify(feed) : '{"ok":true}');
+      if (req.url?.startsWith('/gate') && !gateOpen) gate.push(answer);
+      else answer();
     });
     await new Promise<void>((r) => fixture.listen(0, '127.0.0.1', r));
     base = `http://127.0.0.1:${(fixture.address() as AddressInfo).port}`;
@@ -387,6 +425,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
 
   beforeEach(async () => {
     gateOpen = false;
+    feed = [];
     lines = [];
     databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
@@ -486,8 +525,8 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     const { wf, activation, lastFire } = await dueSchedule('polled at the stop', '/gate');
     const triggers = app.get(TriggersService);
     let polling = 0;
-    const cycle = triggers.runActivationPollCycle.bind(triggers);
-    jest.spyOn(triggers, 'runActivationPollCycle').mockImplementation(async (signal) => {
+    const cycle = triggers.checkSchedules.bind(triggers);
+    jest.spyOn(triggers, 'checkSchedules').mockImplementation(async (signal) => {
       polling += 1;
       try {
         await cycle(signal);
@@ -496,7 +535,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       }
     });
     const inserts = await holdRunInserts();
-    await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {});
+    await sendCheck('schedule-poll');
     await inserts.waiting();
     let pollingAtDbosStop = -1;
     whenDbosStops(() => {
@@ -533,7 +572,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     async (_rail, dbos) => {
       app = await boot({ dbos });
       const { wf, activation, lastFire } = await dueSchedule('still going at the stop', '/gate');
-      const poll = (await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {}))!;
+      const poll = await sendCheck('schedule-poll');
       await eventually(
         'the fired run reach its gate',
         () => gate.length,
@@ -577,7 +616,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     const ticking = await dueSchedule('fires on time', '/ok');
     for (const round of [1, 2, 3]) {
       if (round > 1) await makeDue(ticking.activation);
-      await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {});
+      await sendCheck('schedule-poll');
       await eventually(
         `run ${round} on time`,
         () => runsOf(ticking.wf),
@@ -608,12 +647,8 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     const epochRead = probes.holdQuery(
       /^SELECT value FROM runtime_activation_store WHERE activation_id = \$1 AND key = \$2$/,
     );
-    await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {});
+    await sendCheck('schedule-poll');
     await reached(epochRead.arrived, 'the poll’s epoch read');
-    // Its one worker is held, so no other poll reaches the orphan reaper, which is due.
-    const triggers = app.get(TriggersService);
-    Object.assign(triggers, { lastComposioReapAt: 0 });
-    const reapOrphans = jest.spyOn(triggers, 'reapOrphanedComposioSubscriptions');
     whenDbosStops(() => epochRead.release());
 
     const closing = app.close();
@@ -625,7 +660,6 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     expect(
       lines.filter((line) => line.endsWith('not polled this cycle: the service is stopping')),
     ).toHaveLength(1);
-    expect(reapOrphans).not.toHaveBeenCalled();
     for (const { wf, activation, lastFire } of due) {
       expect(await runsOf(wf)).toEqual([]);
       expect(await activationOf(activation)).toEqual({ last_error: null, cursor: lastFire });
@@ -633,7 +667,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     expect(lines.filter((line) => SHUT_OUT.test(line))).toEqual([]);
 
     app = await boot();
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkSchedules();
     for (const { wf, activation, lastFire } of due) {
       const runs = await eventually(
         `${wf}'s run`,
@@ -643,6 +677,140 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       expect(runs).toHaveLength(1);
       expect((await activationOf(activation)).cursor).not.toBe(lastFire);
     }
+  }, 60_000);
+
+  it('a due schedule and another app’s new item start at once while one app leaves its check without an answer, and no check asks that app again meanwhile', async () => {
+    gateOpen = true;
+    app = await boot();
+    const triggers = app.get(TriggersService);
+    const { wf: ticking, activation } = await dueSchedule('on time', '/ok');
+    const silent = await polledFeed('never answers', '/gated-feed');
+    const answering = await polledFeed('answers', '/feed');
+    feed = [{ id: 'new' }];
+    gateOpen = false;
+    lines = [];
+    await sendCheck('trigger-poll');
+    await eventually(
+      'the silent app asked',
+      () => gate.length,
+      (n) => n === 1,
+    );
+
+    const before = (await runsOf(ticking)).length;
+    await makeDue(activation);
+    const due = Date.now();
+    await triggers.checkSchedules();
+    expect(await runsOf(ticking)).toHaveLength(before + 1);
+    expect(Date.now() - due).toBeLessThan(2_000);
+    await makeDue(activation);
+    await sendCheck('schedule-poll');
+    await eventually(
+      'the schedule’s own job start it',
+      () => runsOf(ticking),
+      (runs) => runs.length === before + 2,
+    );
+    await eventually(
+      'the other app’s item start',
+      () => runsOf(answering),
+      (runs) => runs.length === 1,
+    );
+
+    await Promise.all([triggers.checkAppTriggers(), triggers.checkAppTriggers(), triggers.checkSchedules()]);
+    expect(gate).toHaveLength(1);
+    await sendCheck('trigger-poll');
+    expect(await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {})).toBeNull();
+    expect((await jobsOf('trigger-poll')).filter((job) => job.state === 'active')).toHaveLength(1);
+    expect(await runsOf(silent)).toEqual([]);
+    const looks = lines.filter((line) => /^log: (schedule|polling) check: /.test(line));
+    expect(new Set(looks.map((line) => line.replace(/,.*/, '')))).toEqual(
+      new Set(['log: schedule check: 1 activation(s)', 'log: polling check: 2 activation(s)']),
+    );
+    openGate();
+    for (const wf of [silent, answering]) {
+      const runs = await eventually(
+        'its one run complete',
+        () => runsOf(wf),
+        (rows) => rows[0]?.status === 'completed',
+      );
+      expect(runs).toHaveLength(1);
+    }
+  }, 60_000);
+
+  it('app triggers are checked five at a time, each check holding one connection of the shared pool', async () => {
+    gateOpen = true;
+    app = await boot({ dbos: false });
+    const polled: string[] = [];
+    for (const n of [1, 2, 3, 4, 5, 6]) polled.push(await polledFeed(`app ${n}`, `/gated-${n}-feed`));
+    feed = [{ id: 'new' }];
+    gateOpen = false;
+    const check = app.get(TriggersService).checkAppTriggers();
+    await eventually(
+      'five apps asked',
+      () => gate.length,
+      (n) => n === 5,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(gate).toHaveLength(5);
+    const locks = await db.query<{ n: number }>(
+      `SELECT count(DISTINCT l.pid)::int AS n FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+        WHERE l.locktype = 'advisory' AND a.datname = current_database() AND a.application_name = 'sarati-pg-pool'`,
+    );
+    expect(locks.rows[0]!.n).toBe(5);
+    openGate();
+    await check;
+    for (const wf of polled) expect(await runsOf(wf)).toHaveLength(1);
+  }, 60_000);
+
+  it('a stop waits for a check of the schedules and one of the app triggers alike, and what an app answers by then starts at the next boot', async () => {
+    gateOpen = true;
+    app = await boot();
+    const { wf: ticking, activation } = await dueSchedule('held at the stop', '/ok');
+    const polled = await polledFeed('answers at the stop', '/gated-feed');
+    feed = [{ id: 'new' }];
+    gateOpen = false;
+    const triggers = app.get(TriggersService);
+    Object.assign(triggers, { lastComposioReapAt: 0 });
+    const reapOrphans = jest.spyOn(triggers, 'reapOrphanedComposioSubscriptions');
+    await sendCheck('trigger-poll');
+    await eventually(
+      'the app asked',
+      () => gate.length,
+      (n) => n === 1,
+    );
+    const inserts = await holdRunInserts();
+    const before = (await runsOf(ticking)).length;
+    await makeDue(activation);
+    await sendCheck('schedule-poll');
+    await inserts.waiting();
+
+    const closing = app.close();
+    app = undefined;
+    await eventually(
+      'the stop wait on both',
+      () =>
+        lines.some(
+          (line) =>
+            JOBS_WAITED_ON.test(line) && line.includes('schedule-poll') && line.includes('trigger-poll'),
+        ),
+      Boolean,
+    );
+    await inserts.release();
+    openGate();
+    await closing;
+
+    expect(await runsOf(ticking)).toHaveLength(before + 1);
+    expect(await runsOf(polled)).toEqual([]);
+    expect(reapOrphans).not.toHaveBeenCalled();
+    expect(lines.filter((line) => SHUT_OUT.test(line) || line.includes('stopped waiting'))).toEqual([]);
+
+    app = await boot();
+    await app.get(TriggersService).checkAppTriggers();
+    const runs = await eventually(
+      'the item’s run complete',
+      () => runsOf(polled),
+      (rows) => rows[0]?.status === 'completed',
+    );
+    expect(runs).toHaveLength(1);
   }, 60_000);
 
   it('an admission still under way when the service’s runs stop is waited for before DBOS stops, and DBOS sees its run through', async () => {
@@ -780,7 +948,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
   it('a poll job a stop left waiting is taken on the next boot only once DBOS has launched, and its run completes', async () => {
     app = await boot();
     const { wf, activation, lastFire } = await dueSchedule('left to the next boot', '/ok');
-    const left = await leaveWaiting('trigger-poll');
+    const left = await leaveWaiting('schedule-poll');
     const order: string[] = [];
     const launching = deferred();
     const launch = deferred();
@@ -806,9 +974,14 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
 
     expect(order[0]).toBe('DBOS launched');
     expect(order.slice(1).sort()).toEqual(
-      ['run-reap', 'run-retention', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map(
-        (q) => `worker ${q}`,
-      ),
+      [
+        'run-reap',
+        'run-retention',
+        'schedule-poll',
+        'trigger-poll',
+        'trigger-reconcile',
+        'trigger-reconcile-sweep',
+      ].map((q) => `worker ${q}`),
     );
     const [run] = await eventually(
       'the run complete',
@@ -835,7 +1008,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     async (_how, stopped) => {
       app = await boot();
       const { wf, activation, lastFire } = await dueSchedule('no launch', '/ok');
-      const left = await leaveWaiting('trigger-poll');
+      const left = await leaveWaiting('schedule-poll');
       const order: string[] = [];
       const launching = deferred();
       const launch = jest.spyOn(DBOS, 'launch').mockImplementationOnce(() => {
@@ -920,7 +1093,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
 
   it('no worker attaches before every module has initialised and the schema guard has passed, so a boot the guard refuses takes no job', async () => {
     app = await boot({ dbos: false });
-    const left = await leaveWaiting('trigger-poll');
+    const left = await leaveWaiting('schedule-poll');
     const order: string[] = [];
     const bind = SubWorkflowRunnerService.prototype.onModuleInit;
     jest.spyOn(SubWorkflowRunnerService.prototype, 'onModuleInit').mockImplementation(function (
@@ -960,9 +1133,14 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       'schema guard passed',
     ]);
     expect(order.slice(firstWorker).sort()).toEqual(
-      ['run-reap', 'run-retention', 'trigger-poll', 'trigger-reconcile', 'trigger-reconcile-sweep'].map(
-        (q) => `worker ${q}`,
-      ),
+      [
+        'run-reap',
+        'run-retention',
+        'schedule-poll',
+        'trigger-poll',
+        'trigger-reconcile',
+        'trigger-reconcile-sweep',
+      ].map((q) => `worker ${q}`),
     );
     await eventually(
       'the left job run',

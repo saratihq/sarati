@@ -109,8 +109,12 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
     'Apply a batch of graph operations to the draft canvas. Each op is one of:\n' +
       '{"op":"add_node","node":{"id":"<snake_case>","name":"<human name>","node_type":"<exact catalog type or orchestr:trigger|orchestr:if|orchestr:wait_for_event>","parameters":{...}}}\n' +
       '{"op":"update_node","node_id":"<id>","name"?,"node_type"?,"parameters"?:{...merged keys}}\n' +
-      '{"op":"connect","source_node_id":"<id>","target_node_id":"<id>","source_port"?:0|1}\n' +
+      '{"op":"connect","source_node_id":"<id>","target_node_id":"<id>","source_port"?:<output>}\n' +
+      '{"op":"disconnect","source_node_id":"<id>","target_node_id":"<id>","source_port"?:<output>}\n' +
       '{"op":"remove_node","node_id":"<id>"}\n' +
+      'source_port is the output a wire leaves by, 0 if left out: orchestr:if 0 then, 1 else; orchestr:loop 0 body, ' +
+      '1 after; orchestr:switch 0 to cases.length, its cases in order and the default last — when its number of ' +
+      'cases changes, the answer names the wires to put right.\n' +
       'node_type on update_node re-types the TRIGGER node ONLY (id "trigger") to set how the workflow ' +
       'starts: "orchestr:webhook" (something sends a request), "orchestr:schedule" (parameters: exactly one of ' +
       '{interval_minutes:N} or {cron:"0 9 * * 1-5"}, plus optional {timezone:"Europe/Zurich"}), ' +
@@ -366,10 +370,8 @@ export async function runApplyOps(ctx: ToolContext, ops: ComposeOp[]): Promise<T
     }
     ctx.session.draftIr = result.ir;
     ctx.emit({ event: 'op_applied', data: { ops: settled, ir: result.ir } });
-    const summary = summarizeDraft(result.ir);
-    return {
-      content: [{ type: 'text', text: notes.length > 0 ? `${summary}\n${notes.join('\n')}` : summary }],
-    };
+    const text = [summarizeDraft(result.ir), ...result.applied, ...notes].join('\n');
+    return { content: [{ type: 'text', text }] };
   } catch (err) {
     return toolError(err);
   }

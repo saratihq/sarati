@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import type { Pool, PoolClient } from 'pg';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import { NO_SDK_HOME } from '../testing/transcripts';
 import { transcriptsIn } from './sdk-home';
 import { ThreadStore } from './thread-store';
@@ -54,7 +55,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [THREAD_ROW], rowCount: 1 })
         : Promise.reject(new Error('unexpected insert')),
     );
-    const store = new ThreadStore(pool, NO_SDK_HOME);
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
     const thread = await store.resolve('user_1', 'wf-1');
     expect(thread).toEqual({
       id: 'thread-1',
@@ -73,7 +74,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [{ ...THREAD_ROW, workflow_id: null, last_seq: 0 }], rowCount: 1 })
         : Promise.resolve({ rows: [], rowCount: 0 }),
     );
-    const store = new ThreadStore(pool, NO_SDK_HOME);
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
     const thread = await store.resolve('user_1', null);
     expect(thread.workflowId).toBeNull();
     expect(thread.lastSeq).toBe(0);
@@ -90,7 +91,7 @@ describe('ThreadStore.resolve (find-or-create)', () => {
         ? Promise.resolve({ rows: [], rowCount: 0 })
         : Promise.resolve({ rows: [THREAD_ROW], rowCount: 1 });
     });
-    const store = new ThreadStore(pool, NO_SDK_HOME);
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
     const thread = await store.resolve('user_1', 'wf-1');
     expect(thread.id).toBe('thread-1');
     expect(selects).toBe(2);
@@ -118,7 +119,7 @@ describe('ThreadStore.append (async write-through)', () => {
       settled.push(mine);
       return Promise.resolve({ rows: [], rowCount: 0 });
     });
-    const store = new ThreadStore(pool, NO_SDK_HOME);
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
     store.append('thread-1', evt(1));
     store.append('thread-1', evt(2));
     await new Promise((r) => setImmediate(r));
@@ -142,7 +143,7 @@ describe('ThreadStore.append (async write-through)', () => {
         ? Promise.reject(new Error('connection refused'))
         : Promise.resolve({ rows: [], rowCount: 0 });
     });
-    const store = new ThreadStore(pool, NO_SDK_HOME);
+    const store = new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline());
     store.append('thread-1', evt(1));
     store.append('thread-1', evt(2));
     await store.flush();
@@ -152,7 +153,7 @@ describe('ThreadStore.append (async write-through)', () => {
   });
 
   it('is a silent no-op when persistence is disabled', () => {
-    const store = new ThreadStore(null, NO_SDK_HOME);
+    const store = new ThreadStore(null, NO_SDK_HOME, new ShutdownDeadline());
     expect(store.enabled).toBe(false);
     expect(() => store.append('thread-1', evt(1))).not.toThrow();
   });
@@ -176,21 +177,25 @@ describe('ThreadStore.rekey (scratch → created workflow)', () => {
 
   it('drops the standing (user, workflow) thread and takes the key — scratch history wins', async () => {
     const { pool, statements } = clientPool();
-    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-new')).resolves.toBe(true);
+    await expect(
+      new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline()).rekey('thread-scratch', 'wf-new'),
+    ).resolves.toBe(true);
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'UPDATE', 'COMMIT']);
   });
 
   it('drops the scratch thread when the workflow is already gone, as the delete would have', async () => {
     const { pool, statements } = clientPool(undefined, true);
-    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-gone')).resolves.toBe(false);
+    await expect(
+      new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline()).rekey('thread-scratch', 'wf-gone'),
+    ).resolves.toBe(false);
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'COMMIT']);
   });
 
   it('rolls back on failure and rethrows (the caller logs, the stream continues)', async () => {
     const { pool, statements } = clientPool('UPDATE');
-    await expect(new ThreadStore(pool, NO_SDK_HOME).rekey('thread-scratch', 'wf-new')).rejects.toThrow(
-      'boom',
-    );
+    await expect(
+      new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline()).rekey('thread-scratch', 'wf-new'),
+    ).rejects.toThrow('boom');
     expect(statements).toEqual(['BEGIN', 'SELECT', 'DELETE', 'UPDATE', 'ROLLBACK']);
   });
 });
@@ -206,7 +211,7 @@ describe('ThreadStore.loadEvents / transcriptExists', () => {
         rowCount: 2,
       }),
     );
-    const events = await new ThreadStore(pool, NO_SDK_HOME).loadEvents('thread-1', 1);
+    const events = await new ThreadStore(pool, NO_SDK_HOME, new ShutdownDeadline()).loadEvents('thread-1', 1);
     expect(events).toEqual([
       { event: 'user_message', data: { text: 'hi' }, seq: 2 },
       { event: 'done', data: { session_id: 's', duration_ms: 1 }, seq: 3 },
@@ -215,7 +220,7 @@ describe('ThreadStore.loadEvents / transcriptExists', () => {
   });
 
   it('transcriptExists rejects non-uuid ids and missing files', () => {
-    const store = new ThreadStore(null, NO_SDK_HOME);
+    const store = new ThreadStore(null, NO_SDK_HOME, new ShutdownDeadline());
     expect(store.transcriptExists('../../etc/passwd')).toBe(false);
     expect(store.transcriptExists('00000000-0000-4000-8000-000000000000')).toBe(false);
   });
@@ -232,7 +237,7 @@ describe('ThreadStore.loadEvents / transcriptExists', () => {
     plant(join(transcriptsIn(home), '-app'), ours);
     plant(join(mockUserHome, '.claude', 'projects', '-app'), theirs);
     try {
-      const store = new ThreadStore(null, home);
+      const store = new ThreadStore(null, home, new ShutdownDeadline());
       expect(store.transcriptExists(ours)).toBe(true);
       expect(store.transcriptExists(theirs)).toBe(false);
     } finally {

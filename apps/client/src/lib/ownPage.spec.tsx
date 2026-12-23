@@ -9,7 +9,8 @@ import LocalAuthGate from "@/components/LocalAuthGate";
 import ProviderCallback from "@/components/ProviderCallback";
 import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
-import { COOKIE_LATE_MS, itsPersonLeft, keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
+import { COOKIE_LATE_MS, keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
+import { itsPersonLeft, pageLoads } from "@/lib/pageAccount";
 import { writePending } from "@/lib/providerFlow";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { useAuth, type AuthUser } from "@/store/useAuth";
@@ -253,6 +254,7 @@ describe("keepToOneAccount", () => {
     vi.useFakeTimers();
     at("/");
     hold(XENIA);
+    pageLoads();
     stop = keepToOneAccount();
   });
   afterEach(() => {
@@ -320,10 +322,29 @@ describe("keepToOneAccount", () => {
   it("leaves a sign-in screen be when somebody signs out in another tab", () => {
     stop();
     clearLocalSession();
+    pageLoads();
     stop = keepToOneAccount();
     signsOutElsewhere(XENIA);
     signsOutElsewhere({ id: "null" });
     expect(loaded).toEqual([]);
+  });
+
+  it("loads a page the Back button brings back again once it was left for another workspace", () => {
+    api.setActiveOrgId(api.getActiveOrgId());
+    shown(true);
+    expect(loaded).toEqual([]);
+    api.setActiveOrgId("org-2");
+    shown(false);
+    expect(loaded).toEqual([]);
+    shown(true);
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], false]);
+  });
+
+  it("loads such a page once, not twice, when its account has left too", () => {
+    api.setActiveOrgId("org-3");
+    hold(YANN);
+    shown(true);
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], true]);
   });
 
   it("loads a page the Back button brings back again once its account has left, somebody else here or nobody", () => {
@@ -341,6 +362,7 @@ describe("keepToOneAccount", () => {
   it("leaves a sign-in screen be while another tab signs in, and hears nothing once stopped", () => {
     stop();
     clearLocalSession();
+    pageLoads();
     stop = keepToOneAccount();
     hold(YANN);
     elsewhere();
@@ -350,6 +372,7 @@ describe("keepToOneAccount", () => {
     clearLocalSession();
     hold(XENIA);
     stop();
+    pageLoads();
     stop = keepToOneAccount();
     elsewhere();
     stop();

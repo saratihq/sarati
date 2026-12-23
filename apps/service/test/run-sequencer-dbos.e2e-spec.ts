@@ -252,8 +252,8 @@ class TrialBodies implements ManagedIntegrationProvider {
     return Promise.resolve();
   }
 
-  pollTrigger(): Promise<never[]> {
-    return Promise.resolve([]);
+  pollTrigger(): Promise<{ events: never[]; more: boolean }> {
+    return Promise.resolve({ events: [], more: false });
   }
 
   disableTrigger(): Promise<void> {
@@ -273,7 +273,7 @@ const NO_HISTORY: RunRecorder = {
   stepResumed: () => Promise.resolve(),
   runFinished: () => Promise.resolve(),
   runUnwoundByCancel: () => Promise.resolve(),
-  isCancelled: () => Promise.resolve(false),
+  isStopped: () => Promise.resolve(false),
   runStatus: () => Promise.resolve('running'),
   chargeSubWorkflowCall: () => Promise.resolve(true),
   forgetSubWorkflowCharges: () => Promise.resolve(),

@@ -48,10 +48,13 @@ export function localSessionUserId(): string | null {
   return asString(sessionClaim("sub"));
 }
 
+/** Whose access token this is, read (not trusted) off it; null for one it cannot read. */
+export const accountOf = (token: string): string | null => asString(claimIn(token, "sub"));
+
 /** Whether two access tokens are the same account's; never for one it cannot read. */
 export function sameAccount(one: string, other: string): boolean {
-  const user = asString(claimIn(one, "sub"));
-  return user !== null && user === claimIn(other, "sub");
+  const user = accountOf(one);
+  return user !== null && user === accountOf(other);
 }
 
 /** The session the stored token names, read (not trusted) off it. */

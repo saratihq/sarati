@@ -9,7 +9,7 @@ const apiKey: AuthScheme = { type: "apiKey", in: "header", name: "Authorization"
 
 /** Must match the service's `toDirectCredential`, or a stored credential is unreadable at run time. */
 describe("shapeDirectCredential", () => {
-  it.each([apiKey, { type: "custom" } as AuthScheme])("wraps a pasted key as { value } for $type", (scheme) => {
+  it.each([apiKey, { type: "custom" }, { type: "oauth2", scopes: [] }] as AuthScheme[])("wraps a pasted key as { value } for $type", (scheme) => {
     expect(shapeDirectCredential(scheme, { token: "sk-123" })).toEqual({ value: "sk-123" });
   });
 
@@ -41,12 +41,9 @@ describe("shapeDirectCredential", () => {
     expect(shapeDirectCredential({ type: "basic" }, fields)).toBeNull();
   });
 
-  it.each([{ type: "oauth2", scopes: [] } as AuthScheme, { type: "none" } as AuthScheme])(
-    "has nothing to shape for $type — those are not pasted credentials",
-    (scheme) => {
-      expect(shapeDirectCredential(scheme, { token: "sk-123", username: "a", password: "b" })).toBeNull();
-    },
-  );
+  it("has nothing to shape for an app without credentials", () => {
+    expect(shapeDirectCredential({ type: "none" }, { token: "sk-123", username: "a", password: "b" })).toBeNull();
+  });
 });
 
 describe("loadByoApps", () => {

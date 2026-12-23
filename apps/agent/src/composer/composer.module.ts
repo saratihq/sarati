@@ -6,6 +6,7 @@ import { APP_PIPE } from '@nestjs/core';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { Pool } from 'pg';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import { PlatformKeysClient } from '../config/platform-keys.client';
 import { ComposerAuthGuard } from './composer-auth.guard';
@@ -25,6 +26,7 @@ import { WorkflowServiceClient } from './workflow-client';
 @Module({
   controllers: [ComposerStatusController, ComposerController],
   providers: [
+    ShutdownDeadline,
     ComposerService,
     ComposerAuthGuard,
     LiveAccountGuard,
@@ -61,5 +63,6 @@ import { WorkflowServiceClient } from './workflow-client';
     { provide: QUERY_FN, useValue: query },
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true }) },
   ],
+  exports: [ShutdownDeadline],
 })
 export class ComposerModule {}

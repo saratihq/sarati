@@ -2,11 +2,13 @@ import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
 import { emptySettings, type IREdge, type IRNode, type WorkflowIR } from '../ir/models';
 import { SequencedDurableStep } from '../dbos/sequenced-durable-step';
 import { SimExecution, SimWorkflow, VirtualClock, simOps } from '../dbos/sim-dbos.testkit';
+import { calledLoopTooLarge } from './sub-workflow-runner';
 import { TOOL_RESULT_LEFT_OUT, type AgentResult, type AgentStep, type ModelTurn } from './agent';
 import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
-import { DeterminismError } from '../providers/durable-step';
+import type { RunResult } from './run-plan';
+import { DeterminismError, PassThroughDurableStep } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
 
@@ -32,7 +34,7 @@ function recordingProvider(
       return Promise.resolve({ output: onCall(input.actionId) });
     },
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -449,6 +451,141 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
     expect(agentOut.steps.length).toBeGreaterThan(0);
   });
 
+  describe('an agent set to Continue on failure', () => {
+    const failing = (): ScriptedAgentModel => {
+      const model = new ScriptedAgentModel([modelTurn({ text: 'never' })]);
+      const call = model.call.bind(model);
+      model.call = (req, auth) => call(req, auth).then(() => Promise.reject(new Error('model is down')));
+      return model;
+    };
+    const runs = async (doc: WorkflowIR, model: ScriptedAgentModel): Promise<RunResult> =>
+      new DagInterpreter(recordingProvider([]), undefined, undefined, undefined, model).run(
+        compileWorkflowIrDag(doc),
+        { externalUserId: 'u', initialScope: { trigger: { chatInput: 'x' } } },
+      );
+
+    it('lets the run go on when it fails, and a later step reads why', async () => {
+      const result = await runs(chatAgentIr({ onError: 'continue' }), failing());
+      expect(result.outputs.agent).toEqual({ error: { message: 'model is down' }, __errored: true });
+      expect(result.outputs.reply).toEqual({ ran: 'text.concat' });
+    });
+
+    it('ends the run when it is not set, or set to anything else', async () => {
+      await expect(runs(chatAgentIr(), failing())).rejects.toThrow('model is down');
+      await expect(runs(chatAgentIr({ onError: 'stop' }), failing())).rejects.toThrow('model is down');
+    });
+
+    it('leaves the failure to its error output where one is wired', async () => {
+      const doc = chatAgentIr({ onError: 'continue' });
+      doc.nodes.push(node('handler', 'text.concat'));
+      doc.edges.push(edge('agent', 'handler', 'error'));
+      const result = await runs(doc, failing());
+      expect(Object.keys(result.outputs)).toEqual(expect.arrayContaining(['agent', 'handler']));
+      expect(result.outputs).not.toHaveProperty('reply');
+    });
+
+    it('still answers with what it has when it runs out of steps', async () => {
+      const looping = new ScriptedAgentModel([
+        modelTurn({
+          text: 'so far',
+          toolCalls: [{ id: 'c', name: 'slack_send_message', input: {} }],
+          usage: { totalTokens: 1 },
+        }),
+      ]);
+      const result = await runs(chatAgentIr({ onError: 'continue', max_steps: 2 }), looping);
+      expect(result.outputs.agent).toMatchObject({ text: 'so far', truncated: true });
+      expect(result.outputs.agent).not.toHaveProperty('error');
+    });
+  });
+
+  describe('an agent set to retry on failure', () => {
+    const retry = { maxAttempts: 3, backoffMs: 0 };
+    const toolThen = (text: string): ModelTurn[] => [
+      modelTurn({
+        toolCalls: [{ id: 'c', name: 'slack_send_message', input: {} }],
+        usage: { totalTokens: 1 },
+      }),
+      modelTurn({ text, usage: { totalTokens: 2 } }),
+    ];
+    /** Runs the agent on a model that fails each call numbered in `busy`, asking to be left alone for `asked` ms. */
+    const runs = async (params: Record<string, unknown>, busy: number[], asked: number | null = 0) => {
+      const model = new ScriptedAgentModel(toolThen('done'));
+      model.waitAsked = asked;
+      const call = model.call.bind(model);
+      const tools: ActionCall[] = [];
+      const [attempts, waits]: [number[], number[]] = [[], []];
+      let made = 0;
+      model.call = (req, auth) =>
+        busy.includes(++made) ? Promise.reject(new Error(`busy ${made}`)) : call(req, auth);
+      const none = (): Promise<void> => Promise.resolve();
+      const recorder = {
+        ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepWarnings: none },
+        isStopped: () => Promise.resolve(false),
+        stepAttempts: (_run: string, _step: string, n: number) => Promise.resolve(void attempts.push(n)),
+      } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
+      class Waits extends PassThroughDurableStep {
+        override waitInStep(ms: number): Promise<void> {
+          waits.push(ms);
+          return Promise.resolve();
+        }
+      }
+      const ended = await new DagInterpreter(recordingProvider(tools), undefined, undefined, undefined, model)
+        .run(compileWorkflowIrDag(chatAgentIr(params)), {
+          externalUserId: 'u',
+          initialScope: { trigger: { chatInput: 'x' } },
+          durable: new Waits(),
+          runId: 'run-1',
+          recorder,
+        })
+        .then(
+          (result) => result.outputs.agent as AgentResult,
+          (err: Error) => err.message,
+        );
+      const sent = tools.filter((tool) => tool.actionId === 'slack.send_message').length;
+      return { ended, made, sent, attempts, waited: waits.reduce((sum, ms) => sum + ms, 0) };
+    };
+
+    it('makes only the model call that failed again: the tool it had used is not run a second time', async () => {
+      const { ended, made, sent } = await runs({ retry }, [2, 3]);
+      expect(ended).toMatchObject({ text: 'done', usage: { totalTokens: 3 } });
+      expect({ made, sent }).toEqual({ made: 4, sent: 1 });
+    });
+
+    it('gives each call its own tries, and counts on the step every call made again', async () => {
+      const { ended, made, attempts } = await runs({ retry }, [1, 2, 4, 5]);
+      expect(ended).toMatchObject({ text: 'done' });
+      expect(made).toBe(6);
+      expect(attempts.at(-1)).toBe(5);
+    });
+
+    it('fails with the last error once a call is out of tries', async () => {
+      expect(await runs({ retry }, [2, 3, 4])).toMatchObject({ ended: 'busy 4', made: 4, sent: 1 });
+    });
+
+    it('fails at once on a failure that asking again can not help', async () => {
+      expect(await runs({ retry }, [1], null)).toMatchObject({ ended: 'busy 1', made: 1, waited: 0 });
+    });
+
+    it('fails at once when it is not set to retry', async () => {
+      expect(await runs({}, [1])).toMatchObject({ ended: 'busy 1', made: 1 });
+    });
+
+    it.each([
+      ['its own wait, when the vendor names none', 5_000, 0, 5_000],
+      ['as long as the vendor asks', 1_000, 25_000, 25_000],
+      ['its own wait, when that is longer', 5_000, 2_000, 5_000],
+      ['a minute at most', 1_000, 3_600_000, 60_000],
+    ])('waits before the next try %s', async (_, backoffMs, asked, waited) => {
+      expect(await runs({ retry: { maxAttempts: 2, backoffMs } }, [1], asked)).toMatchObject({ waited });
+    });
+
+    it('makes the last call without tools again too', async () => {
+      const { ended, made } = await runs({ retry, max_steps: 1 }, [2]);
+      expect(ended).toMatchObject({ truncated: true });
+      expect(made).toBe(3);
+    });
+  });
+
   it('hands every workflow its tools run the one total of what called runs hold', async () => {
     const doc = ir(
       [
@@ -477,6 +614,32 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
     expect(totals).toHaveLength(2);
     expect(totals.every((total) => total === calledRunsData)).toBe(true);
     expect(calledRunsData).toEqual({ bytes: 7, cost: 7 });
+  });
+
+  it('tells the model a workflow it called did run, when the loop it ended in returned too much', async () => {
+    const doc = ir(
+      [
+        node('chat', 'orchestr:chat'),
+        node('agent', 'orchestr:agent', { max_steps: 3 }),
+        node('sub', 'orchestr:call_workflow', { workflow_id: 'wf-mailer', tool_name: 'mailer' }),
+      ],
+      [edge('chat', 'agent'), edge('agent', 'sub', 'tool')],
+    );
+    const { interpreter, plan } = runWith(
+      doc,
+      [modelTurn({ toolCalls: [{ id: 'c', name: 'mailer', input: {} }] }), modelTurn({ text: 'done' })],
+      recordingProvider([]),
+    );
+    interpreter.setSubWorkflowRunner({ run: () => Promise.reject(calledLoopTooLarge()) });
+    const result = await interpreter.run(plan, {
+      externalUserId: 'u',
+      initialScope: { trigger: { chatInput: 'x' } },
+    });
+    const { steps, text } = result.outputs.agent as AgentResult;
+    expect(text).toBe('done');
+    expect(steps.find((step) => step.kind === 'tool')?.output).toEqual({
+      error: { message: TOOL_RESULT_LEFT_OUT },
+    });
   });
 
   it('counts the partial it hands the error lane once, and hands it the refusal where the run is full', async () => {
@@ -890,7 +1053,7 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
       runStarted: () => Promise.resolve(),
       runFinished: () => Promise.resolve(),
       runUnwoundByCancel: () => Promise.resolve(),
-      isCancelled: () => Promise.resolve(false),
+      isStopped: () => Promise.resolve(false),
       stepStarted: () => Promise.resolve(),
       stepFinished: () => Promise.resolve(),
       stepAttempts: () => Promise.resolve(),

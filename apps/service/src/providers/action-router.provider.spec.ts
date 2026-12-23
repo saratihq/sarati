@@ -606,51 +606,76 @@ describe('ActionRouterProvider trigger routing', () => {
     expect(executeBySlug).not.toHaveBeenCalled();
   });
 
-  it('polls gmail via GMAIL_FETCH_EMAILS: props + cursor → query, only STRICTLY newer items fire, oldest first', async () => {
+  it('polls gmail via GMAIL_FETCH_EMAILS: props + cursor → query, each new item once, oldest first', async () => {
     const { router, executeBySlug } = build({ managedRef: managed() });
     const cursor = Date.UTC(2026, 6, 12, 12, 0, 0); // enable-time cursor
     const inp = triggerInput();
     await inp.store.put(POLL_CURSOR_KEY, cursor);
 
     // Scrambled order, one item at the cursor boundary (must NOT refire) and two strictly newer.
-    executeBySlug.mockResolvedValueOnce({
+    executeBySlug.mockResolvedValue({
       messages: [
         message(cursor + 8_000, 'invoice #2'),
         message(cursor, 'boundary — already seen'),
         message(cursor + 5_000, 'invoice #1'),
       ],
     });
-    const events = await router.pollTrigger(inp);
+    const { events, more } = await router.pollTrigger(inp);
 
+    expect(executeBySlug).toHaveBeenCalledTimes(1);
     expect(executeBySlug).toHaveBeenCalledWith(SCOPE, 'GMAIL_FETCH_EMAILS', {
       connectedAccountId: 'ca__1',
       userId: 'user-1',
-      arguments: {
-        query: `subject:(invoice) after:${Math.floor(cursor / 1000)}`,
-        max_results: 20,
-      },
+      arguments: { query: `subject:(invoice) in:inbox after:${cursor / 1000 - 1}`, max_results: 20 },
     });
-    // Oldest first, boundary item deduped.
     expect(events.map((e) => (e.payload as { subject: string }).subject)).toEqual([
       'invoice #1',
       'invoice #2',
     ]);
-    // The cursor advanced to the newest seen epoch.
+    expect(more).toBe(false);
     expect(await inp.store.get<number>(POLL_CURSOR_KEY)).toBe(cursor + 8_000);
+    expect(await router.pollTrigger(inp)).toEqual({ events: [], more: false }); // same items again → deduped
   });
 
-  it('a re-poll of the same window fires nothing (no refire of seen items)', async () => {
-    const { router, executeBySlug } = build({ managedRef: managed() });
-    const cursor = Date.UTC(2026, 6, 12, 12, 0, 0);
-    const inp = triggerInput();
-    await inp.store.put(POLL_CURSOR_KEY, cursor);
-
-    const window = { messages: [message(cursor + 5_000, 'invoice #1')] };
-    executeBySlug.mockResolvedValue(window);
-    expect(await router.pollTrigger(inp)).toHaveLength(1);
-    expect(await router.pollTrigger(inp)).toEqual([]); // same items again → deduped
-    expect(await inp.store.get<number>(POLL_CURSOR_KEY)).toBe(cursor + 5_000);
-  });
+  // Gmail's system labels: INBOX on what arrives there, SENT on what goes out, both on mail to oneself.
+  it.each([
+    { name: 'the inbox', label: undefined, starts: ['received', 'to myself', 'to myself, labelled'] },
+    { name: 'a label', label: 'Work', starts: ['kept out of the inbox by a filter', 'to myself, labelled'] },
+    {
+      name: 'the label Sent',
+      label: 'Sent',
+      starts: ['to a customer', 'to a customer, labelled', 'to myself', 'to myself, labelled'],
+    },
+  ])(
+    'watching $name starts a run for the mail in it, and for mail that only went out if that is what it holds',
+    async ({ label, starts }) => {
+      const { router, executeBySlug } = build({ managedRef: managed() });
+      const cursor = Date.UTC(2026, 6, 12, 12, 0, 0);
+      const mails: Array<[string, string[]]> = [
+        ['received', ['INBOX', 'UNREAD']],
+        ['to a customer', ['SENT']],
+        ['kept out of the inbox by a filter', ['WORK', 'UNREAD']],
+        ['to a customer, labelled', ['SENT', 'WORK']],
+        ['to myself', ['SENT', 'INBOX']],
+        ['to myself, labelled', ['SENT', 'INBOX', 'WORK']],
+      ];
+      executeBySlug.mockImplementation((_scope: unknown, _tool: unknown, params: unknown) => {
+        const { query } = (params as { arguments: { query: string } }).arguments;
+        const place = /(?:in|label):(\S+)/.exec(query)?.[1]?.toUpperCase();
+        return Promise.resolve({
+          messages: mails.flatMap(([subject, labelIds], i) =>
+            !place || labelIds.includes(place)
+              ? [{ ...message(cursor + (i + 1) * 1000, subject), labelIds }]
+              : [],
+          ),
+        });
+      });
+      const inp = triggerInput({ props: label ? { label } : {} });
+      await inp.store.put(POLL_CURSOR_KEY, cursor);
+      const { events } = await router.pollTrigger(inp);
+      expect(events.map((e) => (e.payload as { subject: string }).subject)).toEqual(starts);
+    },
+  );
 
   it('an empty poll is a no-op: no events, cursor unchanged', async () => {
     const { router, executeBySlug } = build({ managedRef: managed() });
@@ -658,26 +683,8 @@ describe('ActionRouterProvider trigger routing', () => {
     const inp = triggerInput();
     await inp.store.put(POLL_CURSOR_KEY, cursor);
     executeBySlug.mockResolvedValueOnce({ messages: [] });
-    expect(await router.pollTrigger(inp)).toEqual([]);
+    expect(await router.pollTrigger(inp)).toEqual({ events: [], more: false });
     expect(await inp.store.get<number>(POLL_CURSOR_KEY)).toBe(cursor);
-  });
-
-  it('a cursor-less first poll samples a small window (max_results 5, no after:) and seeds the cursor', async () => {
-    const { router, executeBySlug } = build({ managedRef: managed() });
-    const inp = triggerInput({ props: {} });
-    const newest = Date.UTC(2026, 6, 12, 12, 0, 30);
-    executeBySlug.mockResolvedValueOnce({
-      messages: [message(newest, 'b'), message(newest - 10_000, 'a')],
-    });
-    const events = await router.pollTrigger(inp);
-    // No cursor and no props → no query at all, and a small first window.
-    expect(executeBySlug).toHaveBeenCalledWith(SCOPE, 'GMAIL_FETCH_EMAILS', {
-      connectedAccountId: 'ca__1',
-      userId: 'user-1',
-      arguments: { max_results: 5 },
-    });
-    expect(events).toHaveLength(2); // epoch > 0 — everything fires on the first window
-    expect(await inp.store.get<number>(POLL_CURSOR_KEY)).toBe(newest);
   });
 
   it('a Composio failure propagates out of pollTrigger (the poller records it on last_error)', async () => {
@@ -696,5 +703,192 @@ describe('ActionRouterProvider trigger routing', () => {
     const { router, executeBySlug } = build({ managedRef: managed(), composioConfigured: false });
     await expect(router.pollTrigger(triggerInput())).rejects.toThrow(/no Composio API key is set/i);
     expect(executeBySlug).not.toHaveBeenCalled();
+  });
+
+  describe('a burst of mail', () => {
+    const SWITCHED_ON = Date.UTC(2026, 6, 12, 12, 0, 0);
+    const SECOND = 1000;
+
+    beforeEach(() => jest.useFakeTimers({ now: SWITCHED_ON, doNotFake: ['nextTick', 'setImmediate'] }));
+    afterEach(() => jest.useRealTimers());
+
+    interface Mail {
+      id: string;
+      at: number;
+      shownAt?: number;
+      dated?: number;
+    }
+
+    // Gmail behind Composio: the newest first, `after` and `before` in whole seconds and neither second included.
+    function mailbox() {
+      const mails: Mail[] = [];
+      const calls: Record<string, unknown>[] = [];
+      let mostInOneAnswer = Infinity;
+      const { router, executeBySlug } = build({ managedRef: managed() });
+      executeBySlug.mockImplementation((_scope: unknown, _tool: unknown, params: unknown) => {
+        const args = (params as { arguments: Record<string, unknown> }).arguments;
+        calls.push(args);
+        const query = String(args.query);
+        const bound = (name: string, otherwise: number) =>
+          Number(new RegExp(`${name}:(\\d+)`).exec(query)?.[1] ?? otherwise);
+        const listed = mails
+          .filter((mail) => (mail.shownAt ?? mail.at) <= Date.now())
+          .filter((mail) => Math.floor(mail.at / SECOND) > bound('after', 0))
+          .filter((mail) => Math.floor(mail.at / SECOND) < bound('before', Infinity))
+          .sort((a, b) => b.at - a.at);
+        const from = Number(args.page_token ?? 0);
+        const to = from + Number(args.max_results);
+        const page = listed.slice(from, to);
+        if (page.length > mostInOneAnswer) {
+          return Promise.reject(new DomainError('too large', 422, { code: 'answer_too_large' }));
+        }
+        return Promise.resolve({
+          messages: page.map((mail) => ({
+            messageId: mail.id,
+            messageTimestamp: new Date(mail.dated ?? mail.at).toISOString(),
+          })),
+          ...(to < listed.length ? { nextPageToken: String(to) } : {}),
+        });
+      });
+      const input = triggerInput({ props: {} });
+      const started: string[][] = [];
+      return {
+        mails,
+        calls,
+        started,
+        store: input.store,
+        limitAnswers: (most: number) => (mostInOneAnswer = most),
+        switchOn: () => router.enableTrigger(input),
+        async check(): Promise<boolean> {
+          jest.advanceTimersByTime(60 * SECOND);
+          const { events, more } = await router.pollTrigger(input);
+          started.push(events.map((event) => event.key));
+          return more;
+        },
+      };
+    }
+
+    const spread = (name: string, count: number, from: number, over: number): Mail[] =>
+      Array.from({ length: count }, (_, i) => ({
+        id: `${name}-${i}`,
+        at: from + Math.floor((over * i) / count),
+      }));
+    const ids = (mails: Mail[]) => [...mails].sort((a, b) => a.at - b.at).map((mail) => mail.id);
+
+    it('starts at most 100 a check, the oldest first, and none twice or never', async () => {
+      const app = mailbox();
+      app.mails.push(...spread('old', 50, SWITCHED_ON - 600 * SECOND, 599 * SECOND));
+      await app.switchOn();
+      const burst = spread('new', 250, SWITCHED_ON + SECOND, 50 * SECOND);
+      app.mails.push(...burst);
+      const waiting = [await app.check(), await app.check(), await app.check(), await app.check()];
+      expect(app.started.map((keys) => keys.length)).toEqual([100, 100, 50, 0]);
+      expect(waiting).toEqual([true, true, false, false]);
+      expect(app.started.flat()).toEqual(ids(burst));
+    });
+
+    it('goes on after a quiet week that ended busy', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      const week = 7 * 86_400 * SECOND;
+      app.mails.push(...spread('quiet', 30, SWITCHED_ON + SECOND, week / 2));
+      app.mails.push(...spread('busy', 120, SWITCHED_ON + week / 2, 60 * SECOND));
+      jest.setSystemTime(SWITCHED_ON + week);
+      while (await app.check());
+      expect(app.started.flat()).toEqual(ids(app.mails));
+    });
+
+    it('asks no more the more mail waits', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      const week = 7 * 86_400 * SECOND;
+      app.mails.push(...spread('new', 1000, SWITCHED_ON + SECOND, week - SECOND));
+      jest.setSystemTime(SWITCHED_ON + week);
+      const asked: number[] = [];
+      for (let more = true, before = 0; more; before = app.calls.length) {
+        more = await app.check();
+        asked.push(app.calls.length - before);
+      }
+      expect(app.started.flat()).toEqual(ids(app.mails));
+      expect(Math.max(...asked)).toBeLessThanOrEqual(17);
+    });
+
+    it('asks once a check while nothing arrives', async () => {
+      const app = mailbox();
+      app.mails.push(...spread('old', 50, SWITCHED_ON - 600 * SECOND, 500 * SECOND));
+      await app.switchOn();
+      for (let i = 0; i < 5; i++) await app.check();
+      expect(app.calls).toHaveLength(5);
+      expect(app.started.flat()).toEqual([]);
+    });
+
+    it.each([
+      ['at the same moment', 900],
+      ['over 50 seconds', 50 * SECOND],
+    ])('asks twice for 25 mails %s, and once a check when it is quiet again', async (_, over) => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('new', 25, SWITCHED_ON + 5 * SECOND, over));
+      const asked: number[] = [];
+      for (let i = 0; i < 6; i++) {
+        const before = app.calls.length;
+        await app.check();
+        asked.push(app.calls.length - before);
+      }
+      expect(app.started.flat()).toEqual(ids(app.mails));
+      expect(asked).toEqual([2, 2, 1, 1, 1, 1]);
+    });
+
+    it('gets past more mail of one second than one page holds', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('same', 130, SWITCHED_ON + 5 * SECOND, 900));
+      app.mails.push({ id: 'after', at: SWITCHED_ON + 20 * SECOND });
+      await app.check();
+      await app.check();
+      expect(app.started.flat()).toEqual(ids(app.mails));
+    });
+
+    it('finds a mail that is listed late, also in the middle of a burst', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('new', 150, SWITCHED_ON + 5 * SECOND, 50 * SECOND));
+      app.mails.push({ id: 'late', at: SWITCHED_ON + 10 * SECOND, shownAt: SWITCHED_ON + 65 * SECOND });
+      for (let i = 0; i < 4; i++) await app.check();
+      expect(app.started.flat().sort()).toEqual(ids(app.mails).sort());
+    });
+
+    it('skips nothing for a mail dated in the future', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('new', 150, SWITCHED_ON + 5 * SECOND, 50 * SECOND));
+      app.mails[10]!.dated = SWITCHED_ON + 86_400 * SECOND;
+      for (let i = 0; i < 4; i++) await app.check();
+      expect(app.started.flat().sort()).toEqual(ids(app.mails).sort());
+    });
+
+    it('goes on from where an earlier version stood, which remembered no mail', async () => {
+      const app = mailbox();
+      const known = spread('started', 30, SWITCHED_ON - 40 * SECOND, 30 * SECOND);
+      app.mails.push(...known);
+      await app.store.put(POLL_CURSOR_KEY, known.at(-1)!.at);
+      app.mails.push({ id: 'new', at: known.at(-1)!.at + 300 });
+      await app.check();
+      await app.check();
+      expect(app.started.flat()).toEqual(['new']);
+      expect(await app.store.get<number>(POLL_CURSOR_KEY)).toBe(known.at(-1)!.at + 300);
+    });
+
+    it('asks for smaller pages when an answer is too large, and names the mail before one that is too large alone', async () => {
+      const app = mailbox();
+      await app.switchOn();
+      app.mails.push(...spread('new', 12, SWITCHED_ON + 5 * SECOND, 50 * SECOND));
+      app.limitAnswers(3);
+      while (await app.check());
+      expect(app.started.flat()).toEqual(ids(app.mails));
+      app.mails.push({ id: 'huge', at: Date.now() + SECOND });
+      app.limitAnswers(0);
+      await expect(app.check()).rejects.toThrow(/One item is too large for a trigger to read/);
+    });
   });
 });

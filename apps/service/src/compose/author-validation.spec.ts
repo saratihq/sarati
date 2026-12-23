@@ -1,4 +1,7 @@
 import { DomainError } from '../common/domain-error';
+import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import type { WorkflowIR } from '../ir/models';
+import { DagInterpreter } from '../runtime/dag-interpreter';
 import {
   assertAuthoredIrValid,
   connectionRequirements,
@@ -11,6 +14,7 @@ import {
   unconfiguredConnections,
   unknownTriggerTypeHint,
   validateAuthoredIr,
+  runVerdict,
   validateForSave,
   type AuthoringFacts,
 } from './author-validation';
@@ -27,7 +31,15 @@ const OFFERED = new Set([...BUILT_IN, 'rss.new_item', 'gmail.new_email']);
 
 /** A workspace whose Composio listing can be read, so the picker's list decides every trigger type. */
 const FACTS: AuthoringFacts = {
-  controlTypes: new Set(['orchestr:if', 'orchestr:agent', 'orchestr:loop', 'orchestr:code']),
+  controlTypes: new Set([
+    'orchestr:if',
+    'orchestr:switch',
+    'orchestr:agent',
+    'orchestr:loop',
+    'orchestr:code',
+    'orchestr:wait_for_duration',
+    'orchestr:wait_for_event',
+  ]),
   authOf: (type) => (type === 'slack.send_channel_message' ? 'oauth2' : 'none'),
   isTriggerType: (type) => type === 'rss.new_item',
   offersTrigger: (type) => OFFERED.has(type),
@@ -620,5 +632,545 @@ describe('the maximum size of a saved workflow', () => {
     expect(() => assertAuthoredIrValid(large, FACTS)).toThrow('This workflow is too large to run');
     expect(validateAuthoredIr(large, FACTS).valid).toBe(true);
     expect(validateForSave(shared(300, 10), FACTS).valid).toBe(true);
+  });
+});
+
+describe('a chat that ends in a loop', () => {
+  const wire = (source: string, target: string, port = 0, lane = 'main') => ({
+    id: `${source}-${port}-${lane}-${target}`,
+    source_node_id: source,
+    source_port: port,
+    target_node_id: target,
+    target_port: 0,
+    port_type: lane,
+  });
+  const trigger = (node_type = 'orchestr:chat') =>
+    node({ id: 'start', name: 'Start', node_type, parameters: {} });
+  const loop = (id: string, name: string) =>
+    node({ id, name, node_type: 'orchestr:loop', parameters: { items: '{{trigger.names}}' } });
+  const flagged = (nodes: unknown[], edges: unknown[]) => {
+    const report = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+  const body = [wire('start', 'loop'), wire('loop', 'say')];
+
+  it('is saved with a warning that names the loop', () => {
+    expect(flagged([trigger(), loop('loop', 'Each order'), node()], body)).toEqual([
+      {
+        code: 'chat_ends_in_loop',
+        node_id: 'loop',
+        node_name: 'Each order',
+        node_type: 'orchestr:loop',
+        message:
+          'This chat ends in the loop "Each order", so visitors read a raw list. Connect a step to the loop\'s "after" output that writes the reply.',
+      },
+    ]);
+  });
+
+  it('is flagged for the outer loop alone when one is inside another', () => {
+    const nested = [wire('start', 'loop'), wire('loop', 'inner'), wire('inner', 'say')];
+    const warnings = flagged([trigger(), loop('loop', 'Outer'), loop('inner', 'Inner'), node()], nested);
+    expect(warnings.map((w) => w.node_id)).toEqual(['loop']);
+  });
+
+  it('is flagged when only an error output leads to the loop', () => {
+    const nodes = [trigger(), node({ id: 'look' }), loop('loop', 'Each'), node()];
+    const edges = [wire('start', 'look'), wire('look', 'loop', 0, 'error'), wire('loop', 'say')];
+    expect(flagged(nodes, edges).map((w) => w.node_id)).toEqual(['loop']);
+  });
+
+  it('is not flagged with a step after the loop, nor when another trigger starts it', () => {
+    const steps = [loop('loop', 'Each'), node()];
+    expect(
+      flagged([trigger(), ...steps, node({ id: 'reply' })], [...body, wire('loop', 'reply', 1)]),
+    ).toEqual([]);
+    expect(flagged([trigger('orchestr:webhook'), ...steps], body)).toEqual([]);
+  });
+});
+
+describe('a loop with no list to go through', () => {
+  const wire = (source: string, target: string, port = 0, lane = 'main') => ({
+    id: `${source}-${port}-${lane}-${target}`,
+    source_node_id: source,
+    source_port: port,
+    target_node_id: target,
+    target_port: 0,
+    port_type: lane,
+  });
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+  const loop = (parameters: object, id = 'loop') =>
+    node({ id, name: 'Each order', node_type: 'orchestr:loop', parameters });
+  const warned = (nodes: unknown[], edges: unknown[]) => {
+    const report = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+  const over = (parameters: object) =>
+    warned([start, loop(parameters), node()], [wire('start', 'loop'), wire('loop', 'say')]);
+
+  it('is saved with a warning that names it, whatever its Items say instead', () => {
+    expect(over({ items: 'ana, ben' })).toEqual([
+      {
+        code: 'loop_without_list',
+        node_id: 'loop',
+        node_name: 'Each order',
+        node_type: 'orchestr:loop',
+        message:
+          'The loop "Each order" has no list to go through, so a run fails there. Write one as ["ana", "ben"], or use a list from an earlier step.',
+      },
+    ]);
+    for (const items of ['[ana, ben]', "['ana']", '{"a": 1}', '5', '[{{trigger.a}}, {{trigger.b}}]']) {
+      expect(over({ items }).map((w) => w.code)).toEqual(['loop_without_list']);
+    }
+  });
+
+  it('is not warned about when its Items are a list or one reference, nor in while mode', () => {
+    const copied = '\uFEFF\u00A0["ana"]\u00A0';
+    const lists = ['["ana"]', '[]', '["{{trigger.name}}"]', '{{trigger.rows}}', ' {{trigger.rows}} ', copied];
+    for (const items of lists) {
+      expect(over({ items })).toEqual([]);
+    }
+    const condition = { left: '{{loopRound}}', op: 'lt', right: 2 };
+    expect(over({ mode: 'while', condition, max_iterations: 3, items: 'ana, ben' })).toEqual([]);
+  });
+
+  it('is warned about once, inside another loop and on an error output two steps share', () => {
+    const inner = warned(
+      [start, loop({ items: '["a"]' }), loop({ items: 'ana' }, 'inner'), node()],
+      [wire('start', 'loop'), wire('loop', 'inner'), wire('inner', 'say')],
+    );
+    expect(inner.map((w) => w.node_id)).toEqual(['inner']);
+    const shared = warned(
+      [start, node({ id: 'one' }), node({ id: 'two' }), loop({ items: 'ana' }), node()],
+      [
+        wire('start', 'one'),
+        wire('one', 'two'),
+        wire('one', 'loop', 0, 'error'),
+        wire('two', 'loop', 0, 'error'),
+        wire('loop', 'say'),
+      ],
+    );
+    expect(shared.map((w) => w.node_id)).toEqual(['loop']);
+  });
+});
+
+describe('a chat with two last steps', () => {
+  const wire = (source: string, target: string) => ({
+    id: `${source}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type: 'main',
+  });
+  const started = (node_type: string, parameters: object = {}) => {
+    const nodes = [
+      node({ id: 'start', name: 'Start', node_type, parameters }),
+      node({ id: 'save', name: 'Save order' }),
+      node({ id: 'reply', name: 'Write reply' }),
+    ];
+    const report = validateAuthoredIr(
+      doc({ nodes, edges: [wire('start', 'save'), wire('start', 'reply')] }),
+      FACTS,
+    );
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+
+  it('is saved with a warning that names both', () => {
+    expect(started('orchestr:chat')).toEqual([
+      {
+        code: 'two_last_steps',
+        node_id: 'save',
+        node_name: 'Save order',
+        node_type: 'text.concat',
+        message:
+          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that writes the reply.',
+      },
+    ]);
+  });
+
+  it('warns alike for a workflow others call, and not for one nobody waits for', () => {
+    const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+    expect(started('orchestr:tool_trigger', tool).map((w) => w.message)).toEqual([
+      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that returns the answer.',
+    ]);
+    expect(started('orchestr:webhook')).toEqual([]);
+  });
+
+  it('is fine where one of the two is a loop whose steps return nothing, one of them started in every round too', () => {
+    const nodes = [
+      node({ id: 'start', name: 'Start', node_type: 'orchestr:chat', parameters: {} }),
+      node({ id: 'loop', node_type: 'orchestr:loop', parameters: { items: '["a"]' } }),
+      node({ id: 'if', node_type: 'orchestr:if', parameters: { left: '{{item}}', op: 'eq', right: 'a' } }),
+      node({
+        id: 'wait',
+        node_type: 'orchestr:wait_for_duration',
+        parameters: { amount: 0.1, unit: 'minutes' },
+      }),
+      node({ id: 'reply' }),
+    ];
+    const edges = wires('start>loop start>reply loop>if if>wait loop>wait');
+    const { warnings } = validateAuthoredIr(doc({ nodes, edges }), FACTS);
+    expect(warnings.map((w) => w.code)).toEqual(['chat_ends_in_loop']);
+  });
+});
+
+/** Each wire as `from>to`, its output and kind after it where they aren't the first and `main`. */
+const wires = (text: string) =>
+  text.split(' ').map((wire) => {
+    const [path, port = '0', kind = 'main'] = wire.split(':') as [string, string?, string?];
+    const [source, target] = path.split('>');
+    return {
+      id: wire,
+      source_node_id: source,
+      source_port: Number(port),
+      target_node_id: target,
+      target_port: 0,
+      port_type: kind,
+    };
+  });
+
+describe('an error output wired to a step that is not its own', () => {
+  const steps = (...ids: string[]) => ids.map((id) => node({ id, name: id }));
+  const loop = node({
+    id: 'loop',
+    name: 'loop',
+    node_type: 'orchestr:loop',
+    parameters: { items: '["a"]' },
+  });
+  const warned = (nodes: object[], edges: string) => {
+    const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:webhook', parameters: {} });
+    const report = validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.map((w) => [w.code, w.node_id, w.message]);
+  };
+  const notCalled = (step: string, handler: string) => [
+    'error_wire_not_followed',
+    step,
+    `"${handler}" doesn't run when "${step}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${step}" a step of its own.`,
+  ];
+  const endsThere = (failing: string, handler: string, next: string) => [
+    'error_wire_not_followed',
+    handler,
+    `"${next}" doesn't run after "${handler}" when "${failing}" has failed: the wire isn't followed, because steps outside the error output of "${failing}" lead to "${next}" too. Put a copy of "${next}" after "${handler}" instead.`,
+  ];
+
+  it('is saved with a warning where one handler is to serve a step in a loop and one outside it', () => {
+    const wired = 'start>pay start>loop loop>send pay>alert:0:error send>alert:0:error';
+    expect(warned([...steps('pay', 'send', 'alert'), loop], wired)).toEqual([notCalled('pay', 'alert')]);
+    const outside = 'start>loop loop>send loop>report:1 send>report:0:error';
+    expect(warned([...steps('send', 'report'), loop], outside)).toEqual([notCalled('send', 'report')]);
+  });
+
+  it('is saved with a warning where a handler leads on to a step of the normal path or of a loop', () => {
+    const back = 'start>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned(steps('pay', 'ship', 'fix'), back)).toEqual([endsThere('pay', 'fix', 'ship')]);
+    const deeper = 'start>pay start>pack pack>ship pay>fix:0:error fix>tell tell>ship';
+    expect(warned(steps('pay', 'pack', 'ship', 'fix', 'tell'), deeper)).toEqual([
+      endsThere('pay', 'tell', 'ship'),
+    ]);
+    const shared = 'start>pay start>loop loop>send pay>fix:0:error send>mend:0:error fix>tell mend>tell';
+    expect(warned([...steps('pay', 'send', 'fix', 'mend', 'tell'), loop], shared)).toEqual([
+      endsThere('pay', 'fix', 'tell'),
+    ]);
+    const inRound = 'start>loop loop>pay pay>ship pay>fix:0:error fix>ship';
+    expect(warned([...steps('pay', 'ship', 'fix'), loop], inRound)).toEqual([
+      endsThere('pay', 'fix', 'ship'),
+    ]);
+  });
+
+  it('is fine with steps of its own, also shared by steps beside each other, with a loop in them', () => {
+    expect(
+      warned(steps('pay', 'ship', 'fix', 'tell'), 'start>pay pay>ship pay>fix:0:error fix>tell'),
+    ).toEqual([]);
+    const shared = 'start>pay pay>ship pay>fix:0:error ship>fix:0:error fix>tell';
+    expect(warned(steps('pay', 'ship', 'fix', 'tell'), shared)).toEqual([]);
+    const inLane = 'start>pay pay>fix:0:error fix>loop loop>send loop>done:1';
+    expect(warned([...steps('pay', 'fix', 'send', 'done'), loop], inLane)).toEqual([]);
+  });
+
+  it('says nothing of a step the trigger or a loop is wired to beside the error output it belongs to', () => {
+    expect(warned(steps('pay', 'fix'), 'start>pay start>fix pay>fix:0:error')).toEqual([]);
+    expect(warned([...steps('pay', 'fix'), loop], 'start>loop loop>pay loop>fix pay>fix:0:error')).toEqual(
+      [],
+    );
+  });
+});
+
+describe('a chat that waits longer than it is waited for', () => {
+  const wait = (id: string, seconds: unknown) =>
+    node({
+      id,
+      name: id,
+      node_type: 'orchestr:wait_for_duration',
+      parameters: { amount: typeof seconds === 'number' ? seconds / 60 : seconds, unit: 'minutes' },
+    });
+  const decision = (parameters: object = {}, id = 'approve') =>
+    node({
+      id,
+      name: id,
+      node_type: 'orchestr:wait_for_event',
+      parameters: { topic: 'approval', ...parameters },
+    });
+  const reply = node({ id: 'reply', name: 'reply' });
+  const router = node({
+    id: 'if',
+    name: 'if',
+    node_type: 'orchestr:if',
+    parameters: { left: '{{trigger.chatInput}}', op: 'eq', right: 'a' },
+  });
+  const saved = (nodes: object[], edges: string, trigger = 'orchestr:chat') => {
+    const start = node({ id: 'start', name: 'Start', node_type: trigger, parameters: {} });
+    return validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+  };
+  const warned = (...args: Parameters<typeof saved>) => {
+    const report = saved(...args);
+    expect(report.errors).toEqual([]);
+    return report.warnings.filter((w) => w.code === 'chat_waits_too_long').map((w) => w.node_id);
+  };
+
+  it('is saved with a warning that names the Wait and says what a visitor gets', () => {
+    expect(saved([wait('wait', 30), reply], 'start>wait wait>reply').warnings).toEqual([
+      {
+        code: 'chat_waits_too_long',
+        node_id: 'wait',
+        node_name: 'wait',
+        node_type: 'orchestr:wait_for_duration',
+        message:
+          'When this chat reaches "wait", visitors get no reply: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+      },
+    ]);
+    expect(warned([wait('wait', 29), reply], 'start>wait wait>reply')).toEqual([]);
+    expect(warned([wait('wait', 60), reply], 'start>wait wait>reply', 'orchestr:webhook')).toEqual([]);
+  });
+
+  it('is warned about beside the reply, on one way of an If, in a loop and on an error output', () => {
+    expect(warned([wait('wait', 60), reply], 'start>reply start>wait')).toEqual(['wait']);
+    expect(warned([router, wait('wait', 60), reply], 'start>if if>reply if>wait:1')).toEqual(['wait']);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a"]' },
+    });
+    expect(warned([loop, wait('wait', 60), reply], 'start>loop loop>wait loop>reply:1')).toEqual(['wait']);
+    expect(warned([reply, wait('wait', 60)], 'start>reply reply>wait:0:error')).toEqual(['wait']);
+  });
+
+  it('counts the Waits one after another, also into a loop, and not those side by side', () => {
+    const two = [wait('one', 20), wait('two', 20), reply];
+    const inARow = saved(two, 'start>one one>two two>reply').warnings;
+    expect(inARow.map((w) => w.node_id)).toEqual(['two']);
+    expect(inARow[0]!.message).toContain('after 30 seconds. The Waits before it count too. The run goes on.');
+    expect(warned(two, 'start>one start>two one>reply two>reply')).toEqual([]);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a"]' },
+    });
+    expect(warned([...two, loop], 'start>one one>loop loop>two loop>reply:1')).toEqual(['two']);
+  });
+
+  it('counts the longest of the ways a step always waits for', () => {
+    const met = [wait('one', 20), reply, wait('two', 20)];
+    expect(warned(met, 'start>one start>reply one>two reply>two')).toEqual(['two']);
+    const chosen = [router, wait('one', 20), reply, wait('two', 20)];
+    expect(warned(chosen, 'start>if if>one if>reply:1 one>two reply>two')).toEqual([]);
+    expect(warned(chosen, 'start>if start>one if>reply:1 one>two reply>two')).toEqual(['two']);
+  });
+
+  it('is quiet where a shorter way can still reply in time, and does not add up the rounds of a loop', () => {
+    const ways = [router, wait('one', 20), wait('two', 20), reply];
+    expect(warned(ways, 'start>if if>one if>two:1 one>two two>reply')).toEqual([]);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a", "b", "c"]' },
+    });
+    expect(warned([loop, wait('wait', 20), reply], 'start>loop loop>wait loop>reply:1')).toEqual([]);
+  });
+
+  it('is warned about for a decision that may take longer, not for one given up in time', () => {
+    const asked = saved([decision(), reply], 'start>approve approve>reply').warnings;
+    expect(asked.map((w) => w.message)).toEqual([
+      'When this chat reaches "approve", visitors get a reply only if its decision comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+    ]);
+    const short = decision({ timeout_ms: 20_000 });
+    expect(warned([short, reply], 'start>approve approve>reply')).toEqual([]);
+    expect(warned([wait('wait', 20), short, reply], 'start>wait wait>approve approve>reply')).toEqual([
+      'approve',
+    ]);
+  });
+
+  it('counts the longest each decision can take, and says when only a decision makes it late', () => {
+    const twenty = { timeout_ms: 20_000 };
+    const row = [decision(twenty, 'one'), decision(twenty, 'two'), reply];
+    const asked = saved(row, 'start>one one>two two>reply').warnings;
+    expect(asked.map((w) => [w.node_id, w.message])).toEqual([
+      [
+        'two',
+        'When this chat reaches "two", visitors get a reply only if its decision comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The Waits and decisions before it count too. The run goes on.',
+      ],
+    ]);
+    const after = saved([decision(twenty), wait('wait', 20), reply], 'start>approve approve>wait wait>reply');
+    expect(after.warnings.map((w) => [w.node_id, w.message])).toEqual([
+      [
+        'wait',
+        'When this chat reaches "wait", visitors get a reply only if the decision before it comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+      ],
+    ]);
+  });
+
+  it('names a Wait that is always too long, not a decision before it', () => {
+    const asked = saved([decision(), wait('wait', 60), reply], 'start>approve approve>wait wait>reply');
+    expect(asked.warnings.map((w) => w.node_id)).toEqual(['wait']);
+    expect(asked.warnings[0]!.message).toContain('visitors get no reply:');
+  });
+
+  it('needs no judging for a time that is a reference: such a Wait is refused', () => {
+    const report = saved([wait('wait', '{{trigger.minutes}}'), reply], 'start>wait wait>reply');
+    expect(report.errors.map((e) => e.message)).toEqual([expect.stringContaining('needs an "amount"')]);
+    expect(report.warnings).toEqual([]);
+  });
+});
+
+describe('a step whose id is a name the run fills in', () => {
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:trigger', parameters: {} });
+  const loop = node({
+    id: 'each',
+    name: 'Each order',
+    node_type: 'orchestr:loop',
+    parameters: { items: '{{trigger.orders}}' },
+  });
+  const link = (source: string, target: string, port_type = 'main') => ({
+    id: `${source}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type,
+  });
+  const always = doc({
+    nodes: [start, node({ id: 'trigger', name: 'Send mail' })],
+    edges: [link('start', 'trigger')],
+  });
+  const seldom = doc({
+    nodes: [start, node(), node({ id: 'trigger', name: 'Send mail' })],
+    edges: [link('start', 'say'), link('say', 'trigger', 'error')],
+  });
+  const inLoop = doc({
+    nodes: [start, loop, node({ id: 'item', name: 'Send mail' })],
+    edges: [link('start', 'each'), link('each', 'item')],
+  });
+
+  it.each([
+    ['trigger', "the name every run keeps the trigger's data under", always],
+    ['trigger', "the name every run keeps the trigger's data under", seldom],
+    ['item', 'a name the loop "Each order" fills in itself', inLoop],
+  ])('called %s is saved with a warning that names it: %s', (id, why, ir) => {
+    const report = validateForSave(ir, FACTS);
+    expect(report).toMatchObject({ valid: true, errors: [] });
+    expect(report.warnings).toEqual([
+      {
+        code: 'reserved_node_id',
+        node_id: id,
+        node_name: 'Send mail',
+        node_type: 'text.concat',
+        message: expect.stringContaining(`"Send mail" can't run, because its id, "${id}", is ${why}. `),
+      },
+    ]);
+  });
+
+  it('keeps a version from going live only where every live run reaches it', () => {
+    const { warnings } = validateForSave(always, FACTS);
+    expect(runVerdict(always)).toEqual({ problem: warnings[0], warnings });
+    for (const ir of [seldom, inLoop]) {
+      expect(runVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
+    }
+    expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
+  });
+});
+
+describe('a wire from an output its step does not have', () => {
+  const equals = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
+  const sources: Record<string, Record<string, unknown>> = {
+    'orchestr:if': equals('a'),
+    'orchestr:switch': { cases: [equals('a'), equals('b')] },
+    'orchestr:loop': { items: '["one"]' },
+    'text.concat': { texts: ['before'], separator: '' },
+  };
+  const wired = (type: string, port: unknown, parameters = sources[type]) =>
+    doc({
+      nodes: [
+        node({ id: 'route', name: 'Route', node_type: type, parameters }),
+        node({ id: 'sales', name: 'Tell sales', parameters: { texts: ['reached'], separator: '' } }),
+      ],
+      edges: [
+        { id: 'e', source_node_id: 'route', source_port: port, target_node_id: 'sales', target_port: 0 },
+      ],
+    });
+  const warned = (ir: Record<string, unknown>): string[] => {
+    const report = validateAuthoredIr(ir, FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.filter((w) => w.code === 'wire_not_followed').map((w) => w.message);
+  };
+
+  /** Whether a run gets over the wire, whichever way the If or the Switch goes. */
+  const followed = async (ir: Record<string, unknown>): Promise<boolean> => {
+    let reached = false;
+    const interpreter = new DagInterpreter({
+      key: 'spy',
+      runAction: ({ props }) => {
+        reached ||= JSON.stringify(props).includes('reached');
+        return Promise.resolve({ output: {} });
+      },
+      enableTrigger: () => Promise.resolve(),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
+      disableTrigger: () => Promise.resolve(),
+    });
+    for (const kind of ['a', 'b', 'c']) {
+      const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+      await interpreter.run(plan, { externalUserId: 'u', initialScope: { trigger: { kind } } });
+    }
+    return reached;
+  };
+
+  it.each(Object.keys(sources))('of %s is warned about exactly when no run follows it', async (type) => {
+    const answers = [];
+    for (const port of [0, 1, 2, 3, -1, 0.5, '1', null, undefined]) {
+      const ir = wired(type, port);
+      answers.push([port, warned(ir).length === 0, await followed(ir)]);
+    }
+    expect(answers).toEqual(answers.map(([port, , runs]) => [port, runs, runs]));
+    const lost = answers.filter(([, , runs]) => !runs).length;
+    expect(lost).toBe({ 'orchestr:if': 7, 'orchestr:switch': 6 }[type] ?? 0);
+  });
+
+  it('is named with both steps and the outputs there are', () => {
+    const one = { cases: [equals('a')] };
+    expect(validateAuthoredIr(wired('orchestr:switch', 3, one), FACTS).warnings).toEqual([
+      {
+        code: 'wire_not_followed',
+        node_id: 'route',
+        node_name: 'Route',
+        node_type: 'orchestr:switch',
+        message:
+          'The wire from output 3 of "Route" to "Tell sales" isn\'t followed: "Route" has outputs 0 to 1.',
+      },
+    ]);
+    expect(warned(wired('orchestr:if', undefined))).toEqual([
+      'The wire from "Route" to "Tell sales" isn\'t followed: it doesn\'t say which output it leaves by, and "Route" has outputs 0 to 1.',
+    ]);
+  });
+
+  it('is not named when it is no wire of the flow, or leads to a step that is gone, which is said already', () => {
+    const ir = wired('orchestr:switch', 3);
+    const [edge] = ir.edges as Record<string, unknown>[];
+    expect(warned({ ...ir, edges: [{ ...edge, port_type: 'tool' }] })).toEqual([]);
+    expect(warned({ ...ir, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
   });
 });

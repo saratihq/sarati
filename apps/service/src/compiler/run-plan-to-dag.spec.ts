@@ -22,7 +22,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -445,7 +445,7 @@ describe('runPlanToDag — execution (raw plans run correctly on the one engine)
           : Promise.resolve({ output: { ok: true, onCall: calls } });
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const recover: RunPlan = {

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
 
@@ -154,7 +155,13 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
@@ -391,5 +398,109 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
       [wfId],
     );
     expect(rows.rows[0].n).toBe(0);
+  });
+
+  /** {@link chatDoc} with a loop of two rounds after its trigger, whose rounds run `body` one after another. */
+  const loopingChat = (name: string, body: Array<Record<string, unknown>>): Record<string, unknown> => {
+    const { nodes, edges, ...doc } = chatDoc() as Record<string, unknown> & {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+    const [chat, step] = nodes;
+    const loop = {
+      ...step,
+      id: 'loop',
+      name: 'Twice',
+      node_type: 'orchestr:loop',
+      parameters: {
+        mode: 'while',
+        condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+        max_iterations: 5,
+      },
+    };
+    const chain = [chat!, loop, ...body.map((own) => ({ ...step, ...own }))];
+    return {
+      ...doc,
+      name,
+      nodes: chain,
+      edges: chain.slice(1).map((target, i) => ({
+        ...edges[0],
+        id: `e-${i}`,
+        source_node_id: chain[i]!.id,
+        target_node_id: target.id,
+      })),
+    };
+  };
+  const replyOf = async (doc: Record<string, unknown>): Promise<unknown> =>
+    (await answerOf(await deploy(doc))).reply;
+
+  it('a chat workflow that ends in a loop is saved with a warning, on its first save and a later one', async () => {
+    const save = (path: string, body: object) =>
+      asA(http().post(path).set('X-Org-Id', orgId).send(body)).expect(201);
+    const doc = loopingChat('chat saved with a loop', [{ id: 'step' }]);
+    const warning = expect.objectContaining({
+      code: 'chat_ends_in_loop',
+      node_id: 'loop',
+      node_name: 'Twice',
+    });
+    const deployed = await save('/api/deploy', { workflow_json: doc });
+    expect(deployed.body.warnings).toEqual([warning]);
+
+    const { workflow_id } = deployed.body as { workflow_id: string };
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+      [workflow_id],
+    );
+    const saved = await save(`/api/workflows/${workflow_id}/commit`, {
+      workflow_json: loopingChat('chat saved with a loop', [{ id: 'step', name: 'Renamed' }]),
+      base_version_id: rows[0]!.id,
+    });
+    expect(saved.body.warnings).toEqual([warning]);
+  });
+
+  it('a chat with two last steps side by side is saved with a warning that names both', async () => {
+    const { nodes, edges, ...doc } = chatDoc() as Record<string, unknown> & {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+    const [chat, step] = nodes;
+    const last = ['Save order', 'Write reply'].map((name, i) => ({ ...step, id: `last-${i}`, name }));
+    const twoLast = {
+      ...doc,
+      name: 'chat with two last steps',
+      nodes: [chat, ...last],
+      edges: last.map(({ id }) => ({ ...edges[0], id, source_node_id: chat!.id, target_node_id: id })),
+    };
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: twoLast }),
+    ).expect(201);
+    expect(deployed.body.warnings).toEqual([
+      expect.objectContaining({
+        code: 'two_last_steps',
+        message: expect.stringContaining('"Save order" and "Write reply"'),
+      }),
+    ]);
+  });
+
+  it('a chat workflow that ends in a loop replies with the list of its rounds', async () => {
+    expect(await replyOf(loopingChat('chat that loops', [{ id: 'step' }]))).toEqual([
+      { step: '[hello]' },
+      { step: '[hello]' },
+    ]);
+  });
+
+  it('a round tells a visitor neither what its steps in between returned nor why its last step failed', async () => {
+    const failsOnce = {
+      id: 'say',
+      name: 'Say',
+      node_type: 'orchestr:code',
+      parameters: {
+        code: 'if (steps.loopRound === 0) throw new Error("no card for " + steps.look); return "sent";',
+        onError: 'continue',
+      },
+    };
+    expect(
+      await replyOf(loopingChat('chat that looks up', [{ id: 'look', name: 'Look' }, failsOnce])),
+    ).toEqual([{ say: { __errored: true } }, { say: 'sent' }]);
   });
 });

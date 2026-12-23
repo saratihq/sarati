@@ -9,6 +9,7 @@ import { MenuChoice, MenuChoices, MenuItem } from "@/components/ui/menu";
 /** The account menu's organizations: the one you work in checked, switching to another, and creating one. */
 export function OrgMenuSection({ onCreate }: { onCreate: () => void }) {
   const orgs = useOrgs((s) => s.orgs);
+  const loaded = useOrgs((s) => s.loaded);
   const activeOrgId = useOrgs((s) => s.activeOrgId);
   const switchOrg = useOrgs((s) => s.switchOrg);
   const fetchOrgs = useOrgs((s) => s.fetchOrgs);
@@ -31,6 +32,11 @@ export function OrgMenuSection({ onCreate }: { onCreate: () => void }) {
           if (id !== active?.id) switchOrg(id);
         }}
       >
+        {!loaded && (
+          <p className="px-3 py-1.5 m-0 text-[13px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+            Loading your organizations…
+          </p>
+        )}
         {orgs.map((o) => (
           <MenuChoice
             key={o.id}

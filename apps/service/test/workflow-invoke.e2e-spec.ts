@@ -306,6 +306,38 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
     });
   });
 
+  it('a workflow that ends in a loop answers with the list of its rounds', async () => {
+    const { nodes } = toolDoc('hello') as { nodes: Array<Record<string, unknown>> };
+    const greet = { ...nodes.find((n) => n.id === 'step'), id: 'greet' };
+    const looping = doc(
+      'greet twice',
+      [
+        toolTrigger,
+        {
+          id: 'loop',
+          name: 'Twice',
+          node_type: 'orchestr:loop',
+          type_version: 1,
+          parameters: {
+            mode: 'while',
+            condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+            max_iterations: 5,
+          },
+          position: { x: 300, y: 0 },
+          metadata: {},
+        },
+        greet,
+      ],
+      [edge('tool', 'loop'), edge('loop', 'greet')],
+    );
+    const deployed = await asA(http().post('/api/deploy').send({ workflow_json: looping })).expect(201);
+    const res = await invoke(deployed.body.workflow_id as string, { arguments: { customer: 'ada' } });
+    expect(res.body).toMatchObject({
+      status: 'completed',
+      output: [{ greet: 'hello:ada' }, { greet: 'hello:ada' }],
+    });
+  });
+
   it('a key holding ONLY workflow:invoke can call the tool but cannot read the workflow', async () => {
     const res = await http()
       .post(`/api/workflows/${wfId}/invoke`)

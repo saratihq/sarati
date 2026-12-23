@@ -98,6 +98,8 @@ export interface AgentModelAuth {
  */
 export interface AgentModelPort {
   call(req: ModelCallRequest, auth: AgentModelAuth): Promise<ModelTurn>;
+  /** How many ms the vendor asks for before the call that failed with `err` is made again, 0 when it names none; null when making it again can't help. */
+  askAgainIn(err: unknown): number | null;
 }
 
 /** DI token for the tool-aware model call. Optional — unbound → the agent step fails loudly. */

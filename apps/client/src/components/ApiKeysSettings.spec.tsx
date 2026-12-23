@@ -7,6 +7,7 @@ import { PrimaryActionScope } from "@/components/ui/primary-action";
 import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { keepToOneAccount } from "@/lib/ownPage";
+import { pageLoads } from "@/lib/pageAccount";
 import { signOut } from "@/lib/signOut";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -465,6 +466,7 @@ describe("ApiKeysSettings", () => {
     const reload = () => void (held = !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
     writeLocalSession(`h.${btoa(JSON.stringify({ sub: "xenia" }))}.s`, new Date(Date.now() + 3_600_000).toISOString());
     Object.defineProperty(globalThis, "location", { configurable: true, value: { protocol: "http:", reload } });
+    pageLoads();
     const stop = keepToOneAccount();
     try {
       createApiKey.mockRejectedValueOnce(DROPPED);

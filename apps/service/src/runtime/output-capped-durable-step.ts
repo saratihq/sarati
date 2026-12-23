@@ -5,8 +5,8 @@ import {
   type ParkHooks,
 } from '../providers/durable-step';
 import type { HeldRun } from './held-data';
-import { stepOutputTooLarge } from './step-output-cap';
-import { dataRefusal, heldBytes } from './stored-data';
+import { stepOutputSize } from './step-output-cap';
+import { heldBytes } from './stored-data';
 
 /**
  * A run's substrate with every op's value checked inside its own body, so the substrate records a refusal in place of
@@ -28,10 +28,8 @@ export class OutputCappedDurableStep extends ForwardingDurableStep {
     try {
       const value = await this.inner.run(name, async () => {
         const result = await fn();
-        const size = heldBytes(result, this.max);
-        if (size === null) throw stepOutputTooLarge(this.max);
-        const refusal = dataRefusal(result, this.max, 422);
-        if (refusal) throw refusal;
+        const size = stepOutputSize(result, this.max);
+        if (typeof size !== 'number') throw size;
         this.held.take(size);
         counted = size;
         return result;

@@ -535,6 +535,8 @@ describe('domain invariants (the constitution)', () => {
 
     // Conflicts are never resolved while merging into it — neither offered nor accepted.
     await setMain(['main-moved']);
+    const headOf = async (branch: string): Promise<string> =>
+      (await http().get(`/api/workflows/${wf}/branches/${branch}/head`).expect(200)).body.head.version_id;
     for (const res of [
       await fromReview(review),
       await fromBranches(),
@@ -542,6 +544,8 @@ describe('domain invariants (the constitution)', () => {
         .post(`/api/workflows/${wf}/branches/lane/merge`)
         .send({
           target_branch: 'main',
+          source_version_id: await headOf('lane'),
+          target_version_id: await headOf('main'),
           resolutions: [{ node_id: 'announce', field_path: 'parameters.texts', choice: 'source' }],
         }),
     ]) {
@@ -559,6 +563,8 @@ describe('domain invariants (the constitution)', () => {
       .post(`/api/workflows/${wf}/branches/lane/update`)
       .send({
         from_branch: 'main',
+        source_version_id: update.body.source_version_id,
+        target_version_id: update.body.target_version_id,
         resolutions: [
           { node_id: 'announce', field_path: 'parameters.texts', choice: 'custom', value: ['both'] },
         ],
@@ -599,6 +605,50 @@ describe('domain invariants (the constitution)', () => {
       .send({ is_protected: false })
       .expect(200);
     await http().delete(`/api/workflows/${wf}/branches/release`).expect(200);
+    await http().delete(`/api/workflows/${wf}`).expect(200);
+  });
+
+  it('picks on a conflict that do not name both versions they were made on are refused at every merge door, and nothing moves', async () => {
+    const wf = await seed('inv picks name their versions');
+    await http().post(`/api/workflows/${wf}/branches`).send({ name: 'lane' }).expect(201);
+    for (const branch of ['lane', 'main']) {
+      await http()
+        .post(`/api/workflows/${wf}/commit`)
+        .send({ workflow_ir: ir([`${branch}-side`]), branch })
+        .expect(201);
+    }
+    const review = (
+      await http()
+        .post(`/api/workflows/${wf}/reviews`)
+        .send({ source_branch: 'lane', target_branch: 'main', title: 'lane → main' })
+        .expect(201)
+    ).body.id as string;
+    const heads = async (): Promise<unknown[]> => [
+      (await http().get(`/api/workflows/${wf}/branches/main/head`).expect(200)).body.head,
+      (await http().get(`/api/workflows/${wf}/branches/lane/head`).expect(200)).body.head,
+    ];
+    const before = await heads();
+
+    for (const [door, body] of [
+      [`branches/lane/merge`, { target_branch: 'main' }],
+      [`reviews/${review}/merge`, {}],
+      [`branches/lane/update`, { from_branch: 'main' }],
+    ] as const) {
+      const send = (more: object) =>
+        http()
+          .post(`/api/workflows/${wf}/${door}`)
+          .send({ ...body, ...more });
+      const asked = (await send({}).expect(201)).body;
+      expect(asked.status).toBe('conflicts');
+      const { source_version_id, target_version_id } = asked;
+      const resolutions = [{ node_id: 'announce', field_path: 'parameters.texts', choice: 'source' }];
+      for (const named of [{}, { source_version_id }, { target_version_id }]) {
+        const refused = await send({ ...named, resolutions });
+        expect(refused.status).toBe(400);
+        expect(refused.body.code).toBe('merge_versions_required');
+      }
+    }
+    expect(await heads()).toEqual(before);
     await http().delete(`/api/workflows/${wf}`).expect(200);
   });
 
@@ -999,7 +1049,7 @@ describe('domain invariants (the constitution)', () => {
           ? Promise.reject(new Error('kaboom'))
           : Promise.resolve({ output: 'ran' }),
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     })
       .run(plan, { externalUserId: 'u' })
@@ -1458,7 +1508,7 @@ describe('domain invariants (the constitution)', () => {
       key: 'mock',
       runAction: (input: { actionId: string }) => Promise.resolve({ output: { ran: input.actionId } }),
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     return new DagInterpreter(provider, undefined, undefined, undefined, model)

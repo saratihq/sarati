@@ -58,7 +58,7 @@ Other answers:
 | `202` with `"fired": 0` | Accepted, but nothing ran: a duplicate delivery, or a handshake. Not an error. |
 | `415` | Sarati can't read the body: its `Content-Type`, `charset` or `Content-Encoding` is not one of those below. Nothing ran. See [A webhook returns 415](/operate/troubleshooting/#a-webhook-returns-415). |
 | `400 The request body is not valid JSON` | Sent as JSON, but it does not parse. Nothing ran. |
-| `422 Workflow can't run: …` | The version live in that environment can't run. Nothing ran. |
+| `422 Workflow can't run: …` | The version live in that environment can't run. Nothing ran. The workflow overview says why, and when a call was last refused. |
 | `429` | The workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Nothing ran and nothing was recorded. Send it again after `Retry-After`. |
 | `500` | Sarati could not start the run, for example because its database was unreachable. Send the delivery again: it is not treated as a duplicate, and nothing it already started runs twice. |
 
@@ -161,12 +161,18 @@ Other answers:
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
 | `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
 
+A chat replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
+you when Waits of 30 seconds or more, or a **Wait for event** that can take that long, leave a visitor
+without a reply. It adds up those that follow one another, an event at the longest it can take, but not the
+rounds of a loop, and it doesn't look into workflows the chat calls.
+
 ### What a visitor reads
 
 `reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
-loop with nothing after it gives `null` too: draw the step that answers after the loop. Of the other
-steps, `reply` holds only what that last step puts into it, so look at that step before you give the
-address to anyone:
+loop with nothing after it gives [a list with an entry for each
+round](/build/steps/#what-a-workflow-answers-with): draw the step that answers after the loop. Of the
+other steps, `reply` holds only what that last step puts into it, so look at that step before you give
+the address to anyone:
 
 - **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
   `{{agent}}`, has them in it: write `{{agent.text}}`.
@@ -177,7 +183,9 @@ address to anyone:
 **With more than one last step, the one that ends last answers.** When two ways run side by side,
 that can be another one for each message, and the visitor may read what a step that saves a record
 returned. To have one step always answer, make it the only last one: draw the other steps before it,
-or lead every way into it. The two ways of an If are no problem, since only one of them runs.
+or lead every way into it. The two ways of an If are no problem, since only one of them runs, nor is a
+**Wait** with nothing after it, which returns nothing and never answers beside another step. Saving
+warns you when two last steps are sure to run together.
 
 ### The session id must be random and secret
 
@@ -203,9 +211,24 @@ it found) only once each run it starts is recorded and started. A check that fai
 made again, and a run it had already started does not run twice. The items one check finds each start
 their own run, and those runs go on side by side.
 
-A schedule starts its next run on time, even while its last one is still going. If two at once would
-do harm, give it more time between runs. An interval counts from the minute the last run started in:
-after a run at 9:00:36, *every 15 minutes* runs again at 9:15.
+One check starts at most 100 runs, for the oldest items first. The rest start at the next checks, a
+minute apart, and none is left out: 1,000 rows pasted into a sheet take about ten minutes. Meanwhile
+the workflow overview says that more are waiting.
+
+If an app lists more at once than one check can read, which takes 25,000 items or more, the trigger
+goes on from there, and what came after them starts no run. The overview says so, with the time.
+
+*New task* in Asana starts a run for each task that is new to the project, whether it was created there
+or moved in from another one. A task taken out and put back starts nothing. In a project that holds more
+than 5,000 tasks when the trigger goes live, only tasks created from then on start a run.
+
+A schedule starts its next run on time, even while its last one is still going, or while an app takes
+long to answer. If two at once would do harm, give it more time between runs. An interval counts from
+the minute the last run started in: after a run at 9:00:36, *every 15 minutes* runs again at 9:15.
+
+App triggers are checked five at a time, and the next round begins when the last one is done. So while
+one of them works through a large import, the others can be checked a little less often than every
+minute.
 
 ## Changing a live app trigger
 
@@ -253,13 +276,19 @@ not delete stays in Linear and nothing retries it. The service log names every L
 deletes, with its address (at warn level), so one still in Linear can be found and deleted there.
 
 A registration that failed to start shows its error on the workflow overview, which reads **Not
-listening**, and is retried every fifteen minutes, and when the service starts. Until it has
-started, the trigger fires nothing: a polled trigger whose feed could not be read when it started is
-not checked, so it never fires the items that were already in its feed.
+listening**, and is retried every fifteen minutes, when you publish or promote again, and when the
+service starts. Until it has started, the trigger fires nothing: a polled trigger whose feed could
+not be read when it started is not checked, so it never fires the items that were already in its feed.
+
+The workflow list says the same as the overview, in place of *Active*.
 
 When a check of a polled trigger or a schedule fails, the overview reads **Live, but its trigger is
 failing** and gives the error. No runs start until a check works. That check clears the error by
 itself and picks up from where the trigger stopped.
+
+When a webhook's live version can't run, it reads **Live, but its calls are refused** and gives the
+reason and the time of the last refused call. The next call that is accepted clears it, and so does
+another version.
 
 When a check finds more than the [run limits](/operate/configuration/#run-limits) have room for, it
 reads **Live, waiting for other runs to finish**. What is waiting starts by itself once there is

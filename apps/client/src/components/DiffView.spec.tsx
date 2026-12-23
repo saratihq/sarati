@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffEntry, DiffResponse } from "@/api/client";
@@ -48,6 +48,79 @@ describe("DiffView", () => {
     expect(screen.getByText("modify node")).toBeInTheDocument();
   });
 
+  it("shows a connection as the two steps it joins, with no data under it", async () => {
+    const edge = { id: "e1", source_node_id: "stock", source_port: 1, target_node_id: "notify", target_port: 0, port_type: "main" };
+    const connection = { path: null, old_value: null, new_value: edge, target_id: "e1", target_name: "Check stock (output 2) → Notify" };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ ...connection, operation: "add_edge" }),
+          entry({ ...connection, operation: "remove_edge", target_id: "e2", target_name: "Check stock → Email", old_value: edge, new_value: null }),
+        ],
+      }),
+    );
+    const { container } = renderDiff();
+    expect(await screen.findByText("Check stock (output 2) → Notify")).toBeInTheDocument();
+    expect(screen.getByText("Check stock → Email")).toBeInTheDocument();
+    expect(screen.getByText("add connection")).toBeInTheDocument();
+    expect(screen.getByText("remove connection")).toBeInTheDocument();
+    expect(container).toHaveTextContent("2 changes");
+    expect(container).not.toHaveTextContent(/source|e1|e2|not set/);
+  });
+
+  it("keeps two steps of one name apart, their connections and their changes, and says which is which", async () => {
+    const to = (target_node_id: string) => ({ source_node_id: "stock", source_port: 0, target_node_id, target_port: 0, port_type: "main" });
+    const connection = { path: null, old_value: null, new_value: null, target_name: "Check stock → Send email", name_shared: true };
+    const email = { target_name: "Send email", path: "parameters.to", name_shared: true };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ ...email, target_id: "mail-1", new_value: "ana" }),
+          entry({ ...email, target_id: "mail-2", new_value: "ben" }),
+          entry({ ...connection, operation: "add_edge", target_id: "e2", new_value: to("mail-2") }),
+          entry({ ...connection, operation: "remove_edge", target_id: "e1", old_value: to("mail-1") }),
+        ],
+      }),
+    );
+    renderDiff();
+    const cards = async (name: string) => (await screen.findAllByText(name)).map((title) => title.parentElement!.textContent);
+    expect(await cards("Check stock → Send email")).toEqual([
+      "Check stock → Send emailstock → mail-2add connection",
+      "Check stock → Send emailstock → mail-1remove connection",
+    ]);
+    expect(await cards("Send email")).toEqual(["Send emailmail-1modify node", "Send emailmail-2modify node"]);
+  });
+
+  it("says a step's id only where another has its name, on a moved one too", async () => {
+    const moved = { path: "position", old_value: { x: 0 }, new_value: { x: 90 } };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ target_id: "log-1", target_name: "Log", name_shared: false }),
+          entry({ ...moved, target_id: "mail-1", target_name: "Send email", name_shared: true }),
+          entry({ ...moved, target_id: "keep-1", target_name: "Keep", name_shared: false }),
+        ],
+      }),
+    );
+    const { container } = renderDiff();
+    expect(await screen.findByText("mail-1")).toBeInTheDocument();
+    expect(container).toHaveTextContent("moved Send email mail-1");
+    expect(container).not.toHaveTextContent(/log-1|keep-1/);
+  });
+
+  it("keeps the workflow's settings apart from a step called settings", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ target_id: "settings", target_name: "settings" }),
+          entry({ operation: "modify_settings", target_id: "settings", target_name: null, path: "settings.timezone" }),
+        ],
+      }),
+    );
+    renderDiff();
+    expect(await screen.findAllByText("settings")).toHaveLength(2);
+  });
+
   it("tells a number from the same digits as text", async () => {
     getVersionDiff.mockResolvedValue(response({ entries: [entry({ old_value: 1, new_value: "1" })] }));
     renderDiff();
@@ -64,6 +137,25 @@ describe("DiffView", () => {
     expect(await screen.findByText(/"Email"/)).toHaveTextContent(
       '{ "name": "Email", "parameters": { "subject": not set }, "credentials": not set',
     );
+  });
+
+  it("tells a key gone from inside a JSON field from one set to null, and names a key with a dot whole", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          { ...entry({ path: "parameters.data['user.name']", old_value: "ana" }), new_value: undefined },
+          entry({ path: "parameters.data.owner", old_value: "ben", new_value: null }),
+          { ...entry({ path: "parameters.data.team", old_value: null }), new_value: undefined },
+          entry({ path: "parameters.subject", old_value: "hi", new_value: null }),
+        ],
+      }),
+    );
+    renderDiff();
+    const row = async (path: string) => (await screen.findByText(path)).parentElement;
+    expect(await row("parameters.data['user.name']")).toHaveTextContent(/ana removed$/);
+    expect(await row("parameters.data.owner")).toHaveTextContent(/ben null$/);
+    expect(await row("parameters.data.team")).toHaveTextContent(/null removed$/);
+    expect(await row("parameters.subject")).toHaveTextContent(/hi$/);
   });
 
   it("names what changed once per step, however many fields did", async () => {
@@ -126,5 +218,39 @@ describe("DiffView", () => {
     await userEvent.click(toggle);
     expect(screen.getByText(long)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "show less" })).toBeInTheDocument();
+  });
+
+  describe.each(["answers", "fails"])("when the comparison asked for before %s late", (late) => {
+    const start = () => {
+      const asked: { answer: (d: DiffResponse) => void; refuse: (e: Error) => void }[] = [];
+      getVersionDiff.mockImplementation(() => new Promise((answer, refuse) => asked.push({ answer, refuse })));
+      const { rerender } = renderDiff({ toVersionId: "v2" });
+      rerender(<DiffView workflowId="wf" fromVersion={1} toVersion={3} toVersionId="v3" />);
+      return {
+        older: () =>
+          act(async () =>
+            late === "answers"
+              ? asked[0]!.answer(response({ entries: [entry({ new_value: "older" })] }))
+              : asked[0]!.refuse(new Error("The older one failed")),
+          ),
+        newer: () => act(async () => asked[1]!.answer(response({ to_version: 3, entries: [entry({ new_value: "newer" })] }))),
+      };
+    };
+
+    it("goes on loading the one now asked for", async () => {
+      const { older, newer } = start();
+      await older();
+      expect(screen.queryByText(/older|No changes/)).not.toBeInTheDocument();
+      await newer();
+      expect(screen.getByText("newer")).toBeInTheDocument();
+    });
+
+    it("keeps the one now asked for", async () => {
+      const { older, newer } = start();
+      await newer();
+      await older();
+      expect(screen.getByText("newer")).toBeInTheDocument();
+      expect(screen.queryByText(/older/)).not.toBeInTheDocument();
+    });
   });
 });

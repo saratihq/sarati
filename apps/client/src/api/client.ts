@@ -2,6 +2,7 @@ import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, t
 import { sseFrames } from "@/api/sse";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
+import { givePageTo, itsPersonLeft, yieldsTo } from "@/lib/pageAccount";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
@@ -27,12 +28,22 @@ export function getActiveOrgId(): string | null {
   return activeOrgId;
 }
 
+const activeOrgListeners = new Set<(id: string | null) => void>();
+
+/** Hear of every change to the workspace requests go to; answers how to stop. */
+export function onActiveOrgChange(listener: (id: string | null) => void): () => void {
+  activeOrgListeners.add(listener);
+  return () => void activeOrgListeners.delete(listener);
+}
+
 export function setActiveOrgId(id: string | null): void {
+  const changed = getActiveOrgId() !== id;
   if (typeof window !== "undefined") {
     if (id) window.localStorage.setItem(ACTIVE_ORG_KEY, id);
     else window.localStorage.removeItem(ACTIVE_ORG_KEY);
   }
   activeOrgId = id;
+  if (changed) activeOrgListeners.forEach((listener) => listener(id));
 }
 
 /** The bearer token for this request: this browser's session, renewed when it is about to lapse, or null when signed out. */
@@ -75,7 +86,16 @@ function asHeldNow(decided: Sender): Sender {
   return held && decided.token && sameAccount(held, decided.token) ? { ...decided, token: held } : decided;
 }
 
-function senderHeaders({ token, orgId }: Sender): Record<string, string> {
+/** Never settles: for what must not go on, or say it failed, on a page about to load again. */
+const forever = () => new Promise<never>(() => undefined);
+
+/** Goes on only while `token` is this page's own person's: once it is another's nothing is sent, and what waits never hears, as the page loads again ({@link yieldsTo}). */
+async function onlyAsThisPage(token: string | null): Promise<void> {
+  if (yieldsTo(token)) await forever();
+}
+
+async function senderHeaders({ token, orgId }: Sender): Promise<Record<string, string>> {
+  await onlyAsThisPage(token);
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(orgId ? { "X-Org-Id": orgId } : {}),
@@ -97,25 +117,28 @@ async function endThisSession(token: string): Promise<void> {
   throw new ApiError(SIGN_OUT_UNCONFIRMED, res.status, errorCodeOf(body), body);
 }
 
-/** End this browser's session and go to sign-in; rejects, keeping it, when the service did not confirm it ended. */
-export async function signOut(): Promise<void> {
+/** End this browser's session and go to `landOn`, a page of ours that signs people in, with `signed_out` when their provider may not have; rejects, keeping it, when the service did not confirm it ended. */
+export async function signOut(landOn = "/login"): Promise<void> {
   if (typeof window === "undefined") return;
   if (!readLocalSession()) {
-    window.location.assign("/login");
+    window.location.assign(landOn);
     return;
   }
   const viaSso = localSessionMethod() === "oidc";
   // As it is once no other tab is giving it a new id and cookie, which alone would end it then.
   const end = async () => {
+    // Their session stays, and this page's person has nothing left here to end.
+    if (yieldsTo(readLocalSession())) return;
     // Before the service is asked, so an act's answer that still lands brings the cookie this ends.
     announceSigningOut();
     const held = readLocalSession();
     if (held) await endThisSession(held);
   };
   await onceNoneActs(end);
+  if (itsPersonLeft()) return;
   forgetThisAccount();
   tellOtherTabs();
-  window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
+  window.location.assign(viaSso ? `${landOn}?signed_out=1` : landOn);
 }
 
 // Human-readable message out of any backend/proxy error shape: `detail` string or array, `message`, `error`.
@@ -211,20 +234,30 @@ const UNREACHABLE = "Can't reach the Sarati server. Check your connection, or tr
 async function send(path: string, options: RequestInit | undefined, sender: Sender): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...senderHeaders(sender),
+    ...(await senderHeaders(sender)),
     ...(options?.headers as Record<string, string>),
   };
+  let bringsSession = false;
   try {
     // `include`, so a sign-in served from another origin of this site can set its refresh cookie.
-    return await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
+    const res = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: "include" });
+    bringsSession = itsPersonLeft() && (await opensSession(res));
+    return res;
   } catch (e) {
     // fetch() rejects with a bare TypeError when the server is unreachable.
     if (e instanceof TypeError) {
       throw new Error(UNREACHABLE);
     }
     throw e;
+  } finally {
+    // An answer still on its way as the page loads again would flash an error, or go to sign-in over that load; one that brings a session is heard all the same, to be taken up or ended.
+    if (itsPersonLeft() && !bringsSession) await forever();
   }
 }
+
+// Its cookie is this browser's by now, whatever becomes of the answer.
+const opensSession = async (res: Response): Promise<boolean> =>
+  Boolean(((await res.clone().json().catch(() => null)) as Partial<SessionGrant> | null)?.session_expires_at);
 
 // The renewal had no answer for now, so the session is kept and the request reports why.
 function renewalFailed(renewal: Extract<Renewal, { kind: "unavailable" }>): Error {
@@ -270,7 +303,10 @@ async function tokenToRetryWith(code: string | undefined, sent: string, renew: R
   const renewal = await renew(sent);
   if (renewal.kind === "unavailable") throw renewalFailed(renewal);
   if (renewal.kind === "ended" || renewal.token === sent) return null;
-  if (!sameAccount(renewal.token, sent)) throw new ApiError(ANOTHER_ACCOUNT, 401);
+  if (!sameAccount(renewal.token, sent)) {
+    await onlyAsThisPage(renewal.token);
+    throw new ApiError(ANOTHER_ACCOUNT, 401);
+  }
   if (!atTheDoor) throw new ApiError(RENEWED_ELSEWHERE, 401);
   return renewal.token;
 }
@@ -668,6 +704,7 @@ async function whileStillHeld<T extends SessionGrant | undefined>(held: string |
     leaveIf(leftSince(held));
     if (!left) return answer;
     if (answer?.token) void endUnheld(answer.token);
+    if (itsPersonLeft()) await forever();
   } catch (e) {
     if (!left) throw e;
   } finally {
@@ -678,9 +715,13 @@ async function whileStillHeld<T extends SessionGrant | undefined>(held: string |
 
 // Named by its token alone: the cookie this browser sends may be somebody else's by now.
 const endUnheld = (token: string) =>
-  fetch(`${API_BASE}/auth/session/sign-out`, { method: "POST", credentials: "omit", headers: { Authorization: `Bearer ${token}` } }).catch(
-    () => undefined,
-  );
+  fetch(`${API_BASE}/auth/session/sign-out`, {
+    method: "POST",
+    credentials: "omit",
+    // Outlives this page, which may be loading again.
+    keepalive: true,
+    headers: { Authorization: `Bearer ${token}` },
+  }).catch(() => undefined);
 
 // Why this browser no longer holds the account `held` was, or null while it does.
 function leftSince(held: string | null): LeftMeanwhile | null {
@@ -699,6 +740,7 @@ function inTurn<T>(act: (renew: Renew, held: string | null) => Promise<T>): Prom
     async (renew) => {
       await renewed;
       const now = readLocalSession();
+      await onlyAsThisPage(now);
       if (held && now && !sameAccount(now, held)) throw new ApiError(ANOTHER_ACCOUNT, 401);
       return act(renew, held);
     },
@@ -719,6 +761,7 @@ async function endingOthers<T extends SessionGrant>(path: string, options: Reque
 
 // A session in this tab finishes any sign-in step it was waiting at.
 function persistGrant<G extends SessionGrant>(grant: G): G {
+  givePageTo(grant.token);
   writeLocalSession(grant.token, grant.session_expires_at);
   dropRenewal();
   tellOtherTabs();
@@ -904,6 +947,8 @@ export interface DeviceSession {
   last_seen_at: string;
   expires_at: string;
   user_agent: string | null;
+  /** Its browser and system by name, or null when the service knows neither. */
+  device: string | null;
   ip: string | null;
 }
 
@@ -1238,6 +1283,8 @@ export interface WorkflowSummary {
   version_count?: number;
   /** Environments beyond prod this workflow is promoted to (H1) — chips only when non-empty. */
   environments?: string[];
+  /** How its triggers stand, one entry for each environment that has one. */
+  triggers?: TriggerActivationHealth[];
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -1548,10 +1595,20 @@ export interface ConflictInfo {
   node_name: string;
   /** `field` = changed on both sides; `edit_delete` = edited on one branch, deleted on the other. */
   kind: "field" | "edit_delete";
-  /** The conflicting field's path (e.g. "parameters.texts"); null for edit_delete. */
+  /** The conflicting place as text (e.g. "parameters.texts"), read by `keysOfPath`; null for edit_delete. */
   field_path: string | null;
   /** edit_delete only: which side deleted the node. */
   deleted_on?: "source" | "target";
+  /** edit_delete only: the steps that only deletions asked about lead to; without any of those a step runs on every start. */
+  leads_to?: Array<{
+    node_id: string;
+    node_name: string;
+    /** The others that lead to it, by node id. */
+    also_from: string[];
+    /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
+    unless_picked: Array<{ node_id: string; side: "source" | "target" }>;
+  }>;
+  /** Left out where that side has no such key; null means null. */
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
@@ -1565,10 +1622,27 @@ export interface MergeResolution {
   value?: unknown;
 }
 
-export interface MergeResultResponse {
+/** The heads the person merging was shown; the merge is refused with `review_moved` once either has moved. */
+export interface ShownVersions {
+  source?: string | null;
+  target?: string | null;
+}
+
+const shownBody = (shown: ShownVersions) => ({
+  source_version_id: shown.source ?? undefined,
+  target_version_id: shown.target ?? undefined,
+});
+
+/** What a merge that stopped on conflicts carries: the conflicts, and the versions they were read from. */
+export interface MergeConflicts {
+  conflicts?: ConflictInfo[];
+  source_version_id?: string;
+  target_version_id?: string;
+}
+
+export interface MergeResultResponse extends MergeConflicts {
   status: "merged" | "conflicts";
   merged_version_id?: string | null;
-  conflicts?: ConflictInfo[];
   /** Set when Merge into main deleted the source branch afterwards — it keeps it while a review of it is open. */
   cleaned_up?: { branch_deleted: string } | null;
   warnings?: SaveWarning[];
@@ -1637,14 +1711,15 @@ export async function setBranchProtection(
 export async function mergeBranch(
   workflowId: string,
   sourceBranch: string,
-  targetBranch: string = "main",
+  targetBranch: string,
+  shown: ShownVersions,
   resolutions?: MergeResolution[],
 ): Promise<MergeResultResponse> {
   return request(
     `/workflows/${workflowId}/branches/${encodeURIComponent(sourceBranch)}/merge`,
     {
       method: "POST",
-      body: JSON.stringify({ target_branch: targetBranch, resolutions }),
+      body: JSON.stringify({ target_branch: targetBranch, ...shownBody(shown), resolutions }),
     },
   );
 }
@@ -1706,13 +1781,19 @@ export interface DiffEntry {
   operation: string;
   target_id: string;
   target_name?: string | null;
+  /** Another step has the name too, in either version; on a connection, the name of one of its two steps. */
+  name_shared?: boolean;
   path?: string | null;
+  /** Left out where that side has no such key; null means null. */
   old_value?: unknown;
   new_value?: unknown;
 }
 
+/** A step shown as renamed although the new version has it under another id. */
 export interface RenamePair {
+  old_id: string;
   old_name: string;
+  new_id: string;
   new_name: string;
 }
 
@@ -1768,7 +1849,15 @@ export interface ReviewSummary {
   updated_at?: string | null;
   comment_count: number;
   approval_count: number;
+  /** Whether the target branch is protected — only then must an approval cover the source's head, and can a test block the merge. */
+  target_protected?: boolean;
+  /** Whether the approval covers the source's current head; a later commit needs approving again. */
+  approval_current?: boolean;
+  /** Why an approval no longer covers the head: `moved` — the source changed since; `unversioned` — given before approvals named a version. */
+  approval_stale_reason?: StaleApproval | null;
 }
+
+type StaleApproval = "moved" | "unversioned";
 
 export interface ReviewComment {
   id: string;
@@ -1784,6 +1873,8 @@ export interface ReviewApproval {
   decision: string;
   comment?: string | null;
   created_at?: string | null;
+  /** Why it no longer counts: out of date, `replaced` by a later decision, or `left` — its maker can't decide reviews here any more. */
+  lapsed?: StaleApproval | "replaced" | "left" | null;
 }
 
 // ─── Pre-merge "Test this branch" ───
@@ -1846,6 +1937,8 @@ export interface ReviewTestReadiness {
 export interface ChangesRequest {
   reviewer_name: string | null;
   is_author: boolean;
+  /** Whether it is the person asking. */
+  is_you: boolean;
 }
 
 export interface ReviewDetail extends ReviewSummary {
@@ -1862,14 +1955,8 @@ export interface ReviewDetail extends ReviewSummary {
   target_head_version_id?: string | null;
   /** True when the target already has every change on the source: nothing is left to review. */
   up_to_date?: boolean;
-  /** Whether the target branch is protected — only then can a test block the merge. */
-  target_protected?: boolean;
-  /** Whether the approval covers the source's current head; a later commit needs approving again. */
-  approval_current?: boolean;
   /** Whose request for changes still holds the review; empty when nobody's does. */
   changes_requested_by?: ChangesRequest[];
-  /** Why an approval no longer covers the head: `moved` — the source changed since; `unversioned` — given before approvals named a version. */
-  approval_stale_reason?: "moved" | "unversioned" | null;
   /** The conclusive failing test that refuses this merge right now, as the service's merge gate answers it. */
   merge_blocked_by_test?: {
     /** The review it ran from, and its branches — null once that review's branch has been deleted. */
@@ -1944,10 +2031,9 @@ export async function approveReview(
 }
 
 /** The outcome of bringing another branch's changes into a branch: merged, nothing to bring, or conflicts to resolve. */
-export interface UpdateBranchResult {
+export interface UpdateBranchResult extends MergeConflicts {
   status: "merged" | "conflicts" | "up_to_date";
   merged_version_id?: string | null;
-  conflicts?: ConflictInfo[];
   warnings?: SaveWarning[];
 }
 
@@ -1956,11 +2042,12 @@ export async function updateBranch(
   workflowId: string,
   branch: string,
   fromBranch: string,
+  shown: ShownVersions = {},
   resolutions?: MergeResolution[],
 ): Promise<UpdateBranchResult> {
   return request(`/workflows/${workflowId}/branches/${encodeURIComponent(branch)}/update`, {
     method: "POST",
-    body: JSON.stringify({ from_branch: fromBranch, resolutions }),
+    body: JSON.stringify({ from_branch: fromBranch, ...shownBody(shown), resolutions }),
   });
 }
 
@@ -1968,11 +2055,12 @@ export async function updateBranch(
 export async function mergeReview(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   resolutions?: MergeResolution[],
 ): Promise<MergeResultResponse> {
   return request(`/workflows/${workflowId}/reviews/${reviewId}/merge`, {
     method: "POST",
-    body: JSON.stringify({ resolutions }),
+    body: JSON.stringify({ ...shownBody(shown), resolutions }),
   });
 }
 
@@ -2279,9 +2367,10 @@ export interface ComposerMergeConflict {
   node_name: string;
   kind: "field" | "edit_delete";
   field_path: string | null;
-  ours: unknown;
-  theirs: unknown;
-  base: unknown;
+  /** Left out where that side has no such key; null means null. */
+  ours?: unknown;
+  theirs?: unknown;
+  base?: unknown;
 }
 
 export async function composeMerge(
@@ -2302,7 +2391,14 @@ export async function composeMerge(
 export async function publishWorkflow(
   workflowId: string,
   versionNumber?: number,
-): Promise<{ status: string; workflow_id: string; live_version: number }> {
+): Promise<{
+  status: string;
+  workflow_id: string;
+  live_version: number;
+  warnings?: SaveWarning[];
+  /** How production's trigger stands now: empty without one to set up, null while that goes on. */
+  triggers?: TriggerActivationHealth[] | null;
+}> {
   return request(`/workflows/${workflowId}/publish`, {
     method: "POST",
     body: JSON.stringify(
@@ -2324,6 +2420,9 @@ export async function promoteToEnvironment(
   version_number: number;
   /** What the env ran before this call (equals version_number on a re-promote). */
   previous_version_number: number | null;
+  warnings?: SaveWarning[];
+  /** How the environment's trigger stands now: empty without one to set up, null while that goes on. */
+  triggers?: TriggerActivationHealth[] | null;
 }> {
   return request(`/workflows/${workflowId}/promote`, {
     method: "POST",
@@ -2678,6 +2777,12 @@ export interface TriggerActivationHealth {
   status: "paused" | "error" | "at_run_limit" | "ok" | "idle";
   last_polled_at: string | null;
   last_error: string | null;
+  /** When a webhook last turned a call away for the reason in `last_error`; null once a call is accepted or another version is live. */
+  last_refused_at: string | null;
+  /** Whether its last check left events in the app for the next one. */
+  more_waiting: boolean;
+  /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
+  left_out: { at: string; after: number } | null;
   updated_at: string | null;
 }
 

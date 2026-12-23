@@ -17,10 +17,9 @@ describe('withoutAgentSteps', () => {
       ...told('partly'),
       truncated: true,
     });
-    expect(withoutAgentSteps([answer('a'), 'plain', [answer('b')]])).toEqual([
-      told('a'),
-      'plain',
-      [told('b')],
+    expect(withoutAgentSteps([{ agent: answer('a') }, { inner: [{ agent: answer('b') }] }])).toEqual([
+      { agent: told('a') },
+      { inner: [{ agent: told('b') }] },
     ]);
   });
 

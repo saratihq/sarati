@@ -6,6 +6,7 @@ import type { DataSource } from 'typeorm';
 import type { Principal } from '../auth/principal';
 import type { EnvConfig } from '../config/env.config';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
+import type { RenamePair } from '../ir/diff';
 import { DiffService, type WorkflowChangeSet } from '../workflows/diff.service';
 import { WorkflowsReadService } from '../workflows/workflows-read.service';
 import { MergeProbeService, type Mergeability } from './merge-probe.service';
@@ -32,7 +33,7 @@ export interface ReviewDiffSummary {
     port_type: string;
   }>;
   settings_changes: Array<{ path: string | null }>;
-  renames: Array<{ old_name: string; new_name: string }>;
+  renames: RenamePair[];
   renames_are_presentational: true;
 }
 

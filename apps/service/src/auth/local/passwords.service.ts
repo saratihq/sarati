@@ -152,12 +152,10 @@ export class PasswordsService {
       assertRecentlyVerified(principal);
     } else {
       if (await isEnrolled(sqlOver(this.dataSource.manager), user.id)) assertRecentlyVerified(principal);
-      if (!(await this.failures.checkAccount(user, input.currentPassword))) {
-        throw new DomainError(
-          "That isn't this account's current password, or password sign-in is paused after too many tries.",
-          400,
-          { code: 'current_password_invalid' },
-        );
+      if (!(await this.failures.checkInSession(principal, input.currentPassword))) {
+        throw new DomainError("That isn't this account's current password.", 400, {
+          code: 'current_password_invalid',
+        });
       }
     }
     const how: PasswordChange = user.hashedPassword ? 'change' : 'set';

@@ -24,3 +24,24 @@ export function focusContainer(at: HTMLElement): void {
   }
   at.focus();
 }
+
+const OPENED_IN = 'section, header, main, [role="dialog"], [role="alertdialog"]';
+
+/** Remembers what has the focus as a dialog opens. What it returns hands the focus to `to`, else back there, else, once that is gone, to the part of the page it was in. */
+export function rememberOpener(): (to?: HTMLElement | null) => void {
+  const opener = document.activeElement as HTMLElement | null;
+  const openedIn = opener?.closest<HTMLElement>(OPENED_IN) ?? null;
+  return (to) => {
+    const back = to ?? opener;
+    back?.focus?.();
+    if (back && document.activeElement !== back && openedIn?.isConnected) focusContainer(openedIn);
+  };
+}
+
+/** As a `ref`: focus inside `at` goes to what is around it as `at` is taken off the page, which would have it otherwise. */
+export function leaveFocusAround(at: HTMLElement | null): () => void {
+  const around = at?.parentElement;
+  return () => {
+    if (around && at.contains(document.activeElement)) focusContainer(around);
+  };
+}

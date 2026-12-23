@@ -1,4 +1,5 @@
 import {
+  confirmPausedMail,
   passwordChangedMail,
   passwordResetCodeMail,
   resetUseProviderMail,
@@ -50,12 +51,69 @@ describe('the password emails', () => {
     expect(mail.text).toContain('Reset your password: https://sarati.example.com/forgot-password');
   });
 
+  const PAUSE = {
+    provider: null,
+    device: 'Chrome on macOS',
+    signedInAt: new Date('2026-12-03T23:30:00Z'),
+    pausedAt: new Date('2026-12-23T04:05:00Z'),
+    pausedForS: 3600,
+    quietForS: 86_400,
+    frontendUrl: FRONTEND_URL,
+  };
+
+  it.each([
+    ['password', 'wrong passwords'],
+    ['code', 'wrong two-step verification codes'],
+  ] as const)(
+    'tells an account which signed-in device gave too many wrong ones of a %s, when, how to sign it out, and how long no other is emailed',
+    (given, wrong) => {
+      const mail = confirmPausedMail({ ...PAUSE, given });
+      expect(mail.subject).toBe(`Too many ${wrong} on a device signed in to your Sarati account`);
+      expect(mail.text).toContain(
+        `Chrome on macOS, signed in to your Sarati account since December 3, 2026, gave too many ${wrong} on December 23, 2026 at 04:05 (dates in UTC). It can't confirm it's you for 60 minutes. Your other devices aren't affected.`,
+      );
+      expect(mail.text).toContain(
+        `sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.\n\nSee where you're signed in: https://sarati.example.com/settings/security#sessions`,
+      );
+      expect(mail.text).toContain("For the next 24 hours we won't email you if this happens again");
+      expect(mail.text).not.toContain('sign in to Sarati again');
+    },
+  );
+
+  it.each([
+    ['google', 'Google'],
+    ['github', 'GitHub'],
+    ['oidc', 'single sign-on'],
+  ] as const)(
+    'tells an account whose devices signed in with %s share the pause which gave the last wrong password, blaming it for no other',
+    (provider, name) => {
+      const mail = confirmPausedMail({ ...PAUSE, given: 'password', provider });
+      expect(mail.subject).toBe(`Too many wrong passwords on devices signed in to Sarati with ${name}`);
+      expect(mail.text).toContain(
+        `Too many wrong passwords were given on devices signed in to your Sarati account with ${name}. The last came on December 23, 2026 at 04:05 (dates in UTC), from Chrome on macOS, signed in since December 3, 2026. For 60 minutes, your password can't confirm it's you on any of them. Other ways to confirm it's you still work, and devices signed in another way aren't affected.`,
+      );
+      expect(mail.text).toContain(
+        `if you can't tell which one it is. Then sign that device out of ${name} too, or it can sign in to Sarati again.\n\nSee where`,
+      );
+      expect(confirmPausedMail({ ...PAUSE, given: 'password', provider, device: null }).text).toContain(
+        '(dates in UTC), from a device signed in since December 3, 2026. For',
+      );
+    },
+  );
+
+  it('names no device it has no name for', () => {
+    expect(confirmPausedMail({ ...PAUSE, given: 'code', device: null }).text).toContain(
+      'A device signed in to your Sarati account since December 3, 2026 gave too many wrong',
+    );
+  });
+
   it('loads nothing remote and links only to FRONTEND_URL', () => {
     for (const mail of [
       passwordResetCodeMail({ code: '1', validForS: 600, frontendUrl: FRONTEND_URL }),
       resetUseProviderMail(FRONTEND_URL),
       passwordChangedMail({ how: 'change', frontendUrl: FRONTEND_URL }),
       signInPausedMail({ pausedForS: 3600, frontendUrl: FRONTEND_URL }),
+      confirmPausedMail({ ...PAUSE, given: 'password' }),
     ]) {
       expect(mail.html).not.toMatch(/<img|<link|url\(|src=/i);
       expect(linksIn(mail.html).every((url) => url.startsWith('https://sarati.example.com/'))).toBe(true);

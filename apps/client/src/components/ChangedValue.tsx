@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { markInvisible, showChange, visibleRange, type TextPart } from "@/lib/changedValue";
+import { markInvisible, showChange, visibleRange, type TextPart, type ValueKind } from "@/lib/changedValue";
 
 const SIDES = {
   before: { sign: "−", color: "var(--orchestr-danger)", background: "var(--orchestr-danger-tint)" },
@@ -25,19 +25,21 @@ export default function ChangedValue({
   before,
   after,
   side,
+  kind = "field",
   block = false,
 }: {
   before: unknown;
   after: unknown;
   side: keyof typeof SIDES;
+  kind?: ValueKind;
   /** On a line of its own, behind a minus or plus sign. */
   block?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const atFirst = showChange(before, after)[side];
+  const atFirst = showChange(before, after, false, kind)[side];
   const visible = visibleRange(atFirst);
   const isLong = visible.end - visible.start < atFirst.text.length;
-  const shown = expanded ? showChange(before, after, true)[side] : atFirst;
+  const shown = expanded ? showChange(before, after, true, kind)[side] : atFirst;
   const { text, from, to } = shown;
   const { start, end } = expanded ? { start: 0, end: text.length } : visible;
   const { sign, color, background } = SIDES[side];
@@ -47,6 +49,7 @@ export default function ChangedValue({
       <Part key={i} part={part} breakLines={expanded} />
     ));
   const change = parts(from, to, true);
+  const hasMore = !expanded && before != null && after != null && to > end;
   const isPartly = change.length > 0 && (from > 0 || to < text.length);
 
   return (
@@ -74,6 +77,11 @@ export default function ChangedValue({
         {parts(to, text.length, false)}
         {end < text.length && "…"}
       </span>
+      {hasMore && (
+        <span className="ml-1.5" style={QUIET}>
+          more changes further on
+        </span>
+      )}
       {isLong && (
         <button type="button" className="ml-1.5 underline" style={QUIET} onClick={() => setExpanded((v) => !v)}>
           {expanded ? "show less" : "show full"}

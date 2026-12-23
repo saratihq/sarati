@@ -22,6 +22,11 @@ describe("ConfirmDialog: its confirm", () => {
   ])("is solid danger when %s", (_case, props) => {
     expect(confirmOf(props)).toHaveAttribute("data-variant", "destructiveSolid");
   });
+
+  it("leaves the focus to Cancel when asked to, and keeps its colour", () => {
+    expect(confirmOf({ landOnCancel: true })).toHaveAttribute("data-variant", "ai");
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
 });
 
 describe("ConfirmDialog: wide, for what it shows at length", () => {

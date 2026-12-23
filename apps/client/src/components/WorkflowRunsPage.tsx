@@ -20,7 +20,7 @@ import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
-import { activeTeamOf, useOrgs } from "@/store/useOrgs";
+import { useWorkspace } from "@/store/useOrgs";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { ChipGroup, type Chip } from "./ui/chip-group";
@@ -338,6 +338,9 @@ function teammateWhoStarted(run: ListedRun, userId: string | null): string | nul
 const handleOf = (run: ListedRun, userId: string | null): string =>
   run.triggered_by.id === userId ? run.run_id : run.id;
 
+/** The list's columns, from 768 px on; below that a run is two lines, with its error under them. */
+const COLUMNS = "md:grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px]";
+
 // One run of the list; open, with its step log under it.
 function RunRow({
   run,
@@ -360,68 +363,73 @@ function RunRow({
     <li id={`run-${run.id}`} style={{ borderColor: "var(--orchestr-line)" }}>
       <button
         onClick={onToggle}
-        className="w-full grid grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px] gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors"
+        className={`w-full flex flex-wrap gap-x-2.5 gap-y-1.5 md:grid ${COLUMNS} md:gap-3 items-center py-2.5 px-3.5 bg-transparent border-none cursor-pointer text-left hover:bg-[var(--orchestr-accent-tint)] transition-colors`}
         aria-expanded={isOpen}
       >
         <StatusDot status={run.status} dry={run.dry_run === true} />
-        <span className="min-w-0">
-          {run.source && (
+        <span className="order-2 basis-full min-w-0 flex flex-wrap items-baseline gap-x-2.5 gap-y-1 md:contents">
+          <span className="min-w-0 max-md:flex max-md:items-baseline max-md:gap-1.5">
+            {run.source && (
+              <span
+                className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
+                style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
+              >
+                {run.source}
+              </span>
+            )}
+            {teammate && (
+              <span
+                className="block text-[11px] truncate md:mt-0.5"
+                style={{ color: "var(--orchestr-ink-subtle)" }}
+                title={teammate}
+              >
+                {`by ${teammate}`}
+              </span>
+            )}
+          </span>
+          {/* null environment = the Default pool — labeled, never blank. */}
+          <span className="min-w-0 max-md:flex">
             <span
               className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
-              style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
+              style={{
+                background: "var(--orchestr-accent-tint)",
+                color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
+              }}
             >
-              {run.source}
+              {run.environment ?? "Default"}
             </span>
-          )}
-          {teammate && (
-            <span
-              className="block text-[11px] truncate mt-0.5"
-              style={{ color: "var(--orchestr-ink-subtle)" }}
-              title={teammate}
-            >
-              {`by ${teammate}`}
-            </span>
-          )}
-        </span>
-        {/* null environment = the Default pool — labeled, never blank. */}
-        <span className="min-w-0">
+          </span>
+          {/* != null also covers the field being absent (service half may lag this UI). */}
           <span
-            className="text-[9px] py-[1px] px-1.5 rounded font-semibold uppercase"
+            className={`text-[12px] font-mono ${run.version_number == null ? "max-md:hidden" : ""}`}
             style={{
-              background: "var(--orchestr-accent-tint)",
-              color: run.environment ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-subtle)",
+              color:
+                run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
             }}
           >
-            {run.environment ?? "Default"}
+            {run.version_number != null ? `v${run.version_number}` : "—"}
           </span>
-        </span>
-        {/* != null also covers the field being absent (service half may lag this UI). */}
-        <span
-          className="text-[12px] font-mono"
-          style={{
-            color:
-              run.version_number != null ? "var(--orchestr-ink-muted)" : "var(--orchestr-ink-faint)",
-          }}
-        >
-          {run.version_number != null ? `v${run.version_number}` : "—"}
         </span>
         <span className="text-[12px] whitespace-nowrap" style={{ color: "var(--orchestr-ink-muted)" }}>
           {timeAgo(run.started_at)}
         </span>
-        <span className="text-[12px] font-mono" style={{ color: "var(--orchestr-ink-muted)" }}>
+        <span
+          className={`text-[12px] font-mono ${run.duration_ms == null ? "max-md:hidden" : ""}`}
+          style={{ color: "var(--orchestr-ink-muted)" }}
+        >
           {formatDuration(run.duration_ms)}
         </span>
         <span
-          className="text-[12px] truncate"
+          className="order-3 basis-full md:order-none text-[12px] truncate max-md:empty:hidden"
           style={{ color: run.error ? "var(--orchestr-danger)" : "var(--orchestr-ink-faint)" }}
           title={run.error ?? undefined}
         >
           {run.error ?? ""}
         </span>
         {isOpen ? (
-          <ChevronDown size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
+          <ChevronDown size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
         ) : (
-          <ChevronRight size={14} style={{ color: "var(--orchestr-ink-subtle)" }} />
+          <ChevronRight size={14} className="order-1 ml-auto md:order-none md:ml-0" style={{ color: "var(--orchestr-ink-subtle)" }} />
         )}
       </button>
       {isOpen && <RunDetailPanel runId={handle} detail={detail} error={error} />}
@@ -452,7 +460,7 @@ export default function WorkflowRunsPage() {
   const [detail, setDetail] = useState<RunDetail | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [shown, setShown] = useState<Shown>("everyone");
-  const team = useOrgs(activeTeamOf);
+  const workspace = useWorkspace();
 
   // ?run=<id> deep link: expand that run and scroll to it, once, after the first load.
   const searchParams = useSearchParams();
@@ -512,17 +520,18 @@ export default function WorkflowRunsPage() {
     });
   }, [runParam, runs, linkedRun]);
 
-  // Expanded run: fetch its step log, and keep re-fetching while it's active.
-  const detailActive = expanded !== null && (detail === null || isActive(detail.status));
+  // Expanded run: fetch its step log, and keep re-fetching until it has ended.
   useEffect(() => {
     if (!expanded) return;
     let cancelled = false;
+    let next: ReturnType<typeof setTimeout> | undefined;
     const fetchDetail = async () => {
       try {
         const d = await api.getRun(expanded);
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);
+        if (!isActive(d.status)) return;
       } catch (e) {
         if (cancelled) return;
         setDetail((prev) => {
@@ -530,15 +539,14 @@ export default function WorkflowRunsPage() {
           return prev;
         });
       }
+      next = setTimeout(fetchDetail, LIST_POLL_MS);
     };
-    fetchDetail();
-    if (!detailActive) return;
-    const t = setInterval(fetchDetail, LIST_POLL_MS);
+    void fetchDetail();
     return () => {
       cancelled = true;
-      clearInterval(t);
+      clearTimeout(next);
     };
-  }, [expanded, detailActive]);
+  }, [expanded]);
 
   const toggle = (id: string) => {
     setDetail(null);
@@ -566,13 +574,13 @@ export default function WorkflowRunsPage() {
               auto-refreshing…
             </span>
           )}
-          {team && (
+          {workspace.kind === "team" && (
             <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
           )}
         </div>
-        {team && (
+        {workspace.kind === "team" && (
           <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {`Everyone in ${team} sees these runs and what each step returned.`}
+            {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
           </p>
         )}
       </div>
@@ -640,7 +648,7 @@ export default function WorkflowRunsPage() {
         >
           {/* Column header */}
           <div
-            className="hidden sm:grid grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px] gap-3 items-center py-2 px-3.5 text-[10px] uppercase tracking-[1px] font-semibold border-b"
+            className={`hidden md:grid ${COLUMNS} gap-3 items-center py-2 px-3.5 text-[10px] uppercase tracking-[1px] font-semibold border-b`}
             style={{ color: "var(--orchestr-ink-subtle)", borderColor: "var(--orchestr-line)" }}
           >
             <span>Status</span>

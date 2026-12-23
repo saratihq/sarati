@@ -781,8 +781,8 @@ describe("ProfileSettingsPage: changing your email", () => {
     render(<ProfileSettingsPage />);
 
     expect(await screen.findByText(/Changing it needs this Sarati to send email/)).toBeInTheDocument();
+    await waitFor(() => expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]);
     replaced.mockRestore();
   });
 });
@@ -950,12 +950,15 @@ describe("ProfileSettingsPage: your personal workspace", () => {
     expect(navigatedTo).toEqual([]);
   });
 
-  it("says that opening them from an organization switches you, and switches you", async () => {
+  it.each([
+    ["an organization", [PERSONAL, ACME], "Acme Robotics"],
+    ["one whose name isn't known yet", [], "a team workspace"],
+  ])("says that opening them from %s switches you, and switches you", async (_from, orgs, named) => {
     api.setActiveOrgId(ACME.id);
-    useOrgs.setState({ activeOrgId: ACME.id });
+    useOrgs.setState({ orgs, loaded: orgs.length > 0 });
     render(<ProfileSettingsPage />);
 
-    expect(screen.getByText("You're working in Acme Robotics. Opening this switches you to your personal workspace.")).toBeInTheDocument();
+    expect(screen.getByText(`You're working in ${named}. Opening this switches you to your personal workspace.`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Switch and open" }));
     expect(api.getActiveOrgId()).toBeNull();
     expect(navigatedTo).toEqual(["/integrations?picker=0"]);

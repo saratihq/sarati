@@ -15,6 +15,9 @@ export class ScriptedAgentModel implements AgentModelPort {
   /** The requests the loop made, in order — lets a test assert the tools/messages the loop passed. */
   readonly requests: ModelCallRequest[] = [];
 
+  /** What {@link askAgainIn} answers: by default no failure may pass. */
+  waitAsked: number | null = null;
+
   constructor(private readonly turns: ModelTurn[]) {
     if (turns.length === 0) throw new Error('ScriptedAgentModel needs at least one scripted turn');
   }
@@ -25,5 +28,9 @@ export class ScriptedAgentModel implements AgentModelPort {
     // Snapshot the messages array — the loop keeps mutating its live buffer after the call.
     this.requests.push({ ...req, messages: [...req.messages] });
     return Promise.resolve(turn);
+  }
+
+  askAgainIn(): number | null {
+    return this.waitAsked;
   }
 }

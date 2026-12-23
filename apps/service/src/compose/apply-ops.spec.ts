@@ -15,6 +15,8 @@ import type { UnreadListing } from '../triggers/trigger-catalog.service';
 const ALLOWED = new Set([
   'orchestr:trigger',
   'orchestr:if',
+  'orchestr:switch',
+  'orchestr:loop',
   'orchestr:wait_for_event',
   'slack.send_channel_message',
   'sheets.insert_row',
@@ -427,6 +429,79 @@ describe('applyOps', () => {
     });
   });
 
+  describe('ids a run fills in itself', () => {
+    const TYPES = new Set([...ALLOWED, 'orchestr:loop']);
+    const loop = (id: string, parameters: Record<string, unknown> = {}): ComposeOp => ({
+      op: 'add_node',
+      node: { id, node_type: 'orchestr:loop', parameters },
+    });
+    const step = (id: string): ComposeOp => ({
+      op: 'add_node',
+      node: { id, node_type: 'http.send_request' },
+    });
+    const apply =
+      (...list: ComposeOp[]) =>
+      () =>
+        applyOps(null, list, TYPES);
+
+    it('refuses a step the id "trigger", and lets the trigger have it', () => {
+      expect(apply(step('trigger'))).toThrow(
+        'ops[0] add_node: a step can\'t have the id "trigger", the name a run keeps the trigger\'s data under — pick another id',
+      );
+      expect(apply({ op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } })).not.toThrow();
+    });
+
+    it.each([
+      ['item', {}],
+      ['itemIndex', {}],
+      ['row', { item_var: 'row' }],
+      ['loopRound', { mode: 'while' }],
+      ['loopPrev', { mode: 'while' }],
+    ])('refuses a step the id "%s" that a loop of the draft fills in', (id, parameters) => {
+      expect(apply(loop('each', parameters), step(id))).toThrow(
+        `ops[1] add_node: a step can't have the id "${id}", a name the loop "each" fills in itself — pick another id`,
+      );
+    });
+
+    it('lets a step have the names only the other kind of loop fills in', () => {
+      expect(apply(loop('each'), step('loopRound'), step('row'))).not.toThrow();
+      expect(apply(loop('each', { mode: 'while' }), step('item'))).not.toThrow();
+    });
+
+    it('refuses a loop whose item would be called like a step, however the name comes about', () => {
+      const taken = (op: string, name: string) =>
+        `${op} "each": the loop would fill in "${name}" for its steps, which is the id of a node already — set "item_var" to another name`;
+      expect(apply(step('item'), loop('each'))).toThrow(taken('add_node', 'item'));
+      const row = loop('each', { item_var: 'row' });
+      expect(
+        apply(step('orderIndex'), row, {
+          op: 'update_node',
+          node_id: 'each',
+          parameters: { item_var: 'order' },
+        }),
+      ).toThrow(taken('update_node', 'orderIndex'));
+      expect(
+        apply(step('item'), row, { op: 'unset_parameters', node_id: 'each', keys: ['item_var'] }),
+      ).toThrow(taken('unset_parameters', 'item'));
+      expect(
+        apply(step('loopPrev'), row, { op: 'update_node', node_id: 'each', parameters: { mode: 'while' } }),
+      ).toThrow(
+        '"loopPrev" for its steps, which is the id of a node already — remove that node and add it again',
+      );
+    });
+
+    it('leaves a draft that has such a step already editable', () => {
+      const saved = applyOps(null, ops(loop('each', { item_var: 'row' }), step('item')), TYPES);
+      saved.nodes[0]!.parameters = {};
+      const edited = applyOps(
+        saved,
+        ops({ op: 'update_node', node_id: 'each', parameters: { items: '{{trigger.rows}}' } }),
+        TYPES,
+      );
+      expect(edited.nodes[0]!.parameters).toEqual({ items: '{{trigger.rows}}' });
+    });
+  });
+
   describe('set_meta — names the DOCUMENT, not the workflow row', () => {
     it('sets name and description, and says the workflow itself is untouched', () => {
       const { ir, applied } = applyOpsDetailed(
@@ -687,7 +762,7 @@ describe('applyOps', () => {
     });
   });
 
-  it('connect is idempotent and validates the port range', () => {
+  it('connect is idempotent', () => {
     const base = applyOps(
       null,
       ops(
@@ -699,13 +774,179 @@ describe('applyOps', () => {
       ALLOWED,
     );
     expect(base.edges).toHaveLength(1);
-    expect(() =>
-      applyOps(
-        base,
-        ops({ op: 'connect', source_node_id: 'a', target_node_id: 'b', source_port: 3 }),
-        ALLOWED,
-      ),
-    ).toThrow(/source_port must be 0 .* or 1/);
+  });
+
+  describe('the outputs of a step', () => {
+    const when = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
+    const add = (id: string, nodeType: string, parameters = {}): ComposeOp => ({
+      op: 'add_node',
+      node: { id, name: id[0]!.toUpperCase() + id.slice(1), node_type: nodeType, parameters },
+    });
+    const wire = (port: number, target = 'sales'): ComposeOp => ({
+      op: 'connect',
+      source_node_id: 'route',
+      target_node_id: target,
+      source_port: port,
+    });
+    const step = (type: string, parameters = {}) =>
+      applyOps(null, ops(add('route', type, parameters), add('sales', 'http.send_request')), ALLOWED);
+    const taken = (ir: WorkflowIR): number[] =>
+      [-1, 0, 0.5, 1, 2, 3, 4].filter((port) => {
+        try {
+          return applyOps(ir, ops(wire(port)), ALLOWED).edges[0]!.source_port === port;
+        } catch (err) {
+          expect(err).toBeInstanceOf(ApplyOpsError);
+          return false;
+        }
+      });
+    const refusal = (ir: WorkflowIR, port: number): string => {
+      try {
+        applyOps(ir, ops(wire(port)), ALLOWED);
+      } catch (err) {
+        return (err as Error).message;
+      }
+      return 'accepted';
+    };
+    const cases = (...kinds: string[]) => ({ cases: kinds.map(when) });
+
+    it('connect accepts those the step has, and names them when it refuses', () => {
+      const two = step('orchestr:switch', cases('a', 'b'));
+      expect(taken(two)).toEqual([0, 1, 2]);
+      expect(refusal(two, 3)).toBe(
+        'ops[0] connect: no output 3 on "route" — "Route" has outputs 0 to 2: case 0, case 1, default',
+      );
+      expect(taken(step('orchestr:switch', cases('a', 'b', 'c')))).toEqual([0, 1, 2, 3]);
+      expect(refusal(step('orchestr:switch', cases('a', 'b', 'c', 'd')), 5)).toContain(
+        '"Route" has outputs 0 to 4: case 0 to case 3, default',
+      );
+      const branch = step('orchestr:if', when('a'));
+      expect(taken(branch)).toEqual([0, 1]);
+      expect(refusal(branch, 2)).toContain('"Route" has outputs 0 to 1: then, else');
+      const loop = step('orchestr:loop');
+      expect(taken(loop)).toEqual([0, 1]);
+      expect(refusal(loop, 2)).toContain('"Route" has outputs 0 to 1: body, after');
+    });
+
+    it('connect still takes output 1 of a step with one, which a run follows', () => {
+      const plain = step('http.send_request');
+      expect(taken(plain)).toEqual([0, 1]);
+      expect(refusal(plain, 2)).toBe('ops[0] connect: no output 2 on "route" — "Route" has one output, 0');
+    });
+
+    it('connect asks for the cases of a Switch that has none before it wires them', () => {
+      const bare = step('orchestr:switch');
+      expect(taken(bare)).toEqual([0]);
+      expect(refusal(bare, 1)).toContain(
+        '"Route" has one output, 0: default. Give it its "cases" before you wire them',
+      );
+    });
+
+    describe('when a Switch gets another number of cases', () => {
+      const routed = (ports: [number, string][], ...kinds: string[]) => {
+        const targets = [...new Set(ports.map(([, target]) => target))];
+        return applyOps(
+          null,
+          ops(
+            add('route', 'orchestr:switch', cases(...kinds)),
+            ...targets.map((id) => add(id, 'http.send_request')),
+            ...ports.map(([port, target]) => wire(port, target)),
+          ),
+          ALLOWED,
+        );
+      };
+      const said = (ir: WorkflowIR, op: ComposeOp) => {
+        const { ir: next, applied } = applyOpsDetailed(ir, ops(op), ALLOWED);
+        expect(next.edges).toEqual(ir.edges);
+        return applied[0];
+      };
+      const change = (...kinds: string[]): ComposeOp => ({
+        op: 'update_node',
+        node_id: 'route',
+        parameters: cases(...kinds),
+      });
+      const four: [number, string][] = [
+        [0, 'ana'],
+        [1, 'ben'],
+        [2, 'cleo'],
+        [3, 'rest'],
+      ];
+
+      it('the answer says where the default went and whose the old one is, and moves no wire', () => {
+        const ir = routed(
+          [
+            [0, 'ana'],
+            [2, 'rest'],
+          ],
+          'a',
+          'b',
+        );
+        expect(said(ir, change('a', 'b', 'c'))).toBe(
+          'updated node "route": set parameters cases. The default is now output 3; the wire from output 2 to "Rest" now belongs to case 2.',
+        );
+      });
+
+      it('the answer names the outputs that are gone', () => {
+        expect(said(routed(four, 'a', 'b', 'c'), change('a'))).toBe(
+          'updated node "route": set parameters cases. The default is now output 1; the wire from output 1 to "Ben" now belongs to the default; the wires from outputs 2 and 3 lead nowhere now.',
+        );
+        expect(said(routed(four, 'a', 'b', 'c'), change('a', 'b'))).toContain(
+          '; the wire from output 3 leads nowhere now.',
+        );
+      });
+
+      it('the answer names the wires another condition decides on now, as when a case before them goes', () => {
+        expect(said(routed(four, 'a', 'b', 'c'), change('b', 'c'))).toBe(
+          'updated node "route": set parameters cases. The default is now output 2; the wire from output 0 to "Ana" now follows another condition; the wire from output 1 to "Ben" now follows another condition; the wire from output 2 to "Cleo" now belongs to the default; the wire from output 3 leads nowhere now.',
+        );
+      });
+
+      it('the answer names every step an output leads to, and speaks of them as several', () => {
+        const ir = routed(
+          [
+            [1, 'ana'],
+            [1, 'ben'],
+          ],
+          'a',
+        );
+        expect(said(ir, change('a', 'b'))).toContain(
+          'the wires from output 1 to "Ana" and "Ben" now belong to case 1',
+        );
+        const back = routed(
+          [
+            [2, 'ana'],
+            [2, 'ben'],
+          ],
+          'a',
+          'b',
+        );
+        expect(said(back, change('a'))).toContain('the wires from output 2 lead nowhere now');
+      });
+
+      it('the answer to clearing the cases says it too', () => {
+        const cleared: ComposeOp = { op: 'unset_parameters', node_id: 'route', keys: ['cases'] };
+        expect(said(routed(four, 'a', 'b', 'c'), cleared)).toBe(
+          'cleared parameters on "route": cases. The default is now output 0; the wire from output 0 to "Ana" now belongs to the default; the wires from outputs 1, 2 and 3 lead nowhere now.',
+        );
+      });
+
+      it('nothing more is said with as many cases as before, or of any other step', () => {
+        const plain = 'updated node "route": set parameters cases';
+        expect(said(routed(four, 'a', 'b', 'c'), change('x', 'y', 'z'))).toBe(plain);
+        expect(said(step('http.send_request'), change('a', 'b'))).toBe(plain);
+      });
+
+      it('leaves out the wires of its error output and of other steps', () => {
+        const ir = routed([[1, 'ana']], 'a');
+        const [edge] = ir.edges as [IREdge];
+        const others = [
+          { ...edge, id: 'x', port_type: 'error' },
+          { ...edge, id: 'y', source_node_id: 'ana', target_node_id: 'route' },
+        ];
+        expect(said({ ...ir, edges: others }, change('a', 'b'))).toBe(
+          'updated node "route": set parameters cases. The default is now output 2.',
+        );
+      });
+    });
   });
 
   it('refuses duplicate node ids and a second trigger', () => {

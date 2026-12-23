@@ -7,6 +7,7 @@ import * as api from "@/api/client";
 import type { ByoOAuthClient } from "@/api/client";
 import {
   connectByoOAuth,
+  personalTokenOf,
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
@@ -153,6 +154,9 @@ function AppPicker({
   );
 }
 
+/** How an OAuth app is connected: through the operator's app, with a token made in it, or through the person's own app. */
+type OAuthWay = "sign-in" | "token" | "own-app";
+
 /** The per-app credential form, rendered from the app's auth scheme. */
 function AppCredentialForm({
   app,
@@ -166,15 +170,27 @@ function AppCredentialForm({
   onConnected: () => void;
 }) {
   const { scheme } = app;
+  const personalToken = personalTokenOf(app);
   const [displayName, setDisplayName] = useState("");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  // Own-client is expanded by default with no env provider, since it is then the only path.
-  const [useOwnClient, setUseOwnClient] = useState(
-    scheme.type === "oauth2" && !hasEnvProvider,
-  );
+  // One way at a time, the easiest first; the others are links.
+  const oauthWays: OAuthWay[] =
+    scheme.type === "oauth2"
+      ? [
+          ...(hasEnvProvider ? (["sign-in"] as const) : []),
+          ...(personalToken ? (["token"] as const) : []),
+          "own-app",
+        ]
+      : [];
+  const [oauthWay, setOauthWay] = useState(oauthWays[0]);
+  const wayLabels: Record<OAuthWay, string> = {
+    "sign-in": `Sign in with ${app.name} instead`,
+    token: "Paste a token instead",
+    "own-app": "Use your own OAuth app →",
+  };
   const [own, setOwn] = useState<ByoOAuthClient>(() => ({
     client_id: "",
     client_secret: "",
@@ -187,7 +203,7 @@ function AppCredentialForm({
     scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
   );
 
-  // Creates a token connection (apiKey / basic / custom), then probes it for an immediate verdict.
+  // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
   const saveToken = async () => {
     const credential = shapeDirectCredential(scheme, {
       token,
@@ -278,19 +294,26 @@ function AppCredentialForm({
         </div>
       </div>
 
-      {/* apiKey / custom: one secret field */}
-      {(scheme.type === "apiKey" || scheme.type === "custom") && (
+      {/* apiKey / custom / a personal token: one secret field */}
+      {(scheme.type === "apiKey" || scheme.type === "custom" || oauthWay === "token") && (
         <>
-          <Field label={scheme.type === "apiKey" ? "API key" : "Secret"}>
+          <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
             <Input
               type="password"
               autoFocus
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste your key"
+              placeholder={personalToken ? "Paste your token" : "Paste your key"}
+              aria-describedby={personalToken ? "byo-token-hint" : undefined}
               data-testid="byo-token"
             />
           </Field>
+          {personalToken && (
+            <Hint id="byo-token-hint">
+              {personalToken.where} It works for triggers and for Sarati’s own {app.name} steps. Steps
+              that need a one-click account say so.
+            </Hint>
+          )}
           {scheme.type === "apiKey" && (
             <Hint>
               Sent as the <code>{scheme.name}</code>{" "}
@@ -356,29 +379,18 @@ function AppCredentialForm({
       {/* oauth2: our app (if configured) and/or the user's own client */}
       {scheme.type === "oauth2" && (
         <>
-          {hasEnvProvider && (
-            <div className="flex flex-col gap-2">
-              <Button
-                variant="ai"
-                size="sm"
-                disabled={busy}
-                onClick={() => void startOAuth()}
-                data-testid="byo-oauth-managed"
-              >
-                {busy ? "Connecting…" : `Connect with ${app.name}`}
-              </Button>
-              <button
-                onClick={() => setUseOwnClient((v) => !v)}
-                className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
-                style={{ color: "var(--orchestr-accent)" }}
-              >
-                {useOwnClient
-                  ? "Hide own OAuth app"
-                  : "Use your own OAuth app →"}
-              </button>
-            </div>
+          {oauthWay === "sign-in" && (
+            <Button
+              variant="ai"
+              size="sm"
+              disabled={busy}
+              onClick={() => void startOAuth()}
+              data-testid="byo-oauth-managed"
+            >
+              {busy ? "Connecting…" : `Connect with ${app.name}`}
+            </Button>
           )}
-          {useOwnClient && (
+          {oauthWay === "own-app" && (
             <div className="flex flex-col gap-3 pt-1">
               {!hasEnvProvider && (
                 <Hint>
@@ -446,6 +458,18 @@ function AppCredentialForm({
               </div>
             </div>
           )}
+          {oauthWays
+            .filter((way) => way !== oauthWay)
+            .map((way) => (
+              <button
+                key={way}
+                onClick={() => setOauthWay(way)}
+                className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
+                style={{ color: "var(--orchestr-accent)" }}
+              >
+                {wayLabels[way]}
+              </button>
+            ))}
         </>
       )}
 

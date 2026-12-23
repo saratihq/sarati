@@ -43,13 +43,19 @@ export const placeList = (providers: readonly SignInProvider[]): string =>
   orList(providers.map((p) => PROVIDER_PLACE[p]));
 
 // Persisted: the issuer keys the service stores Google and GitHub sessions under.
-const ISSUER_TITLE: Record<string, string> = {
-  "https://accounts.google.com": "Google",
-  "https://github.com": "GitHub",
+const ISSUER: Record<string, SignInProvider> = {
+  "https://accounts.google.com": "google",
+  "https://github.com": "github",
 };
 
-/** How a provider session's issuer reads: Google, GitHub, or single sign-on for the instance's own provider. */
-export const issuerTitle = (idp: string | null): string => (idp && ISSUER_TITLE[idp]) || PROVIDER_TITLE.oidc;
+/** The provider a session's issuer is: Google, GitHub, or single sign-on for the instance's own. */
+const providerOf = (idp: string | null): SignInProvider => (idp && ISSUER[idp]) || "oidc";
+
+/** How a provider session's issuer reads in a list. */
+export const issuerTitle = (idp: string | null): string => PROVIDER_TITLE[providerOf(idp)];
+
+/** The same, inside a sentence. */
+export const issuerName = (idp: string): string => PROVIDER_NAME[providerOf(idp)];
 
 const CONNECT_OFFER_KEY = "sarati:connect-offer";
 

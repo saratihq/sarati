@@ -218,4 +218,57 @@ describe('review pre-merge test — "Test this branch" (e2e, isolated DB, mock a
       .expect(201);
     expect(merged.body.status).toBe('merged');
   }, 40_000);
+
+  it("the latest run's trigger, kept only shortened, is refused before either side runs, and a pasted one is tested", async () => {
+    const large = 'x'.repeat(20_000);
+    await branchWithCode('late', `return { msg: '${large}' + 'b' };`);
+    const reviewId = await createReview('late', 'Differs late');
+    const runWith = (trigger_payload: object) =>
+      request(server())
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir: codeWf(`return { msg: 'ran' };`), workflow_id: wfId, trigger_payload })
+        .expect(201);
+    const sides = async (): Promise<number | undefined> =>
+      (
+        await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM runtime_runs WHERE review_id = $1`, [
+          reviewId,
+        ])
+      ).rows[0]?.n;
+
+    await runWith({ body: large });
+    const refused = await test(reviewId).expect(409);
+    expect(JSON.stringify(refused.body)).toContain(
+      "The latest run's trigger data was too large to keep, so there is nothing to test with. Paste an example as JSON instead.",
+    );
+    expect(await sides()).toBe(0);
+
+    await request(server())
+      .post(`/api/workflows/${wfId}/reviews/${reviewId}/test`)
+      .send({ trigger_payload: { body: 'short' } })
+      .expect(201);
+    expect(await sides()).toBe(2);
+
+    await runWith({ body: 'short' });
+    expect((await test(reviewId).expect(201)).body.verdict).toBe('green');
+  }, 60_000);
+
+  it('two answers too large to keep whole that differ only at their end count as changed', async () => {
+    const large = 'x'.repeat(20_000);
+    const deployed = await request(server())
+      .post('/api/deploy')
+      .send({ workflow_json: { ...codeWf(`return { msg: '${large}a' };`), name: 'large answers' } })
+      .expect(201);
+    const before = wfId;
+    wfId = deployed.body.workflow_id as string;
+    try {
+      await branchWithCode('ends-otherwise', `return { msg: '${large}b' };`);
+      const reviewId = await createReview('ends-otherwise', 'Ends otherwise');
+      const res = await test(reviewId).expect(201);
+      expect(res.body.regression.changed).toEqual([
+        expect.objectContaining({ node_id: 'code', path: 'msg' }),
+      ]);
+    } finally {
+      wfId = before;
+    }
+  }, 60_000);
 });

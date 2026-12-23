@@ -366,6 +366,23 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     expect(loop.body.nodes.find((n) => n.id === 'b2')?.guards).toEqual([{ source: 'b1', port: 0 }]);
   });
 
+  it('takes a list written into Items as JSON, references in it kept, and any other text as it is', () => {
+    const itemsOf = (items: string): unknown => {
+      const nodes = [act('seed'), loopNode('loop', { items }), act('work')];
+      const edges = [edge('seed', 'loop'), edge('loop', 'work', 0)];
+      return forEachById(compileWorkflowIrDag(ir(nodes, edges)), 'loop').items;
+    };
+    expect(itemsOf('["ana", "ben"]')).toEqual(['ana', 'ben']);
+    expect(itemsOf(' [\n  1,\n  {"id": "{{seed.id}}"}\n] ')).toEqual([1, { id: '{{seed.id}}' }]);
+    expect(itemsOf('["{{ $node[\\"seed\\"].json.id }}"]')).toEqual(['{{seed.body.id}}']);
+    expect(itemsOf('[]')).toEqual([]);
+    // As copied from a web page or a file: a byte order mark, no-break spaces.
+    expect(itemsOf('\uFEFF\u00A0["ana", "ben"]\u00A0')).toEqual(['ana', 'ben']);
+    for (const text of ['{{seed.rows}}', '[ana, ben]', '[{{seed.a}}, 2]', '{"a": 1}', '5']) {
+      expect(itemsOf(text)).toBe(text);
+    }
+  });
+
   it('nests a loop inside a loop body (recursive peeling)', () => {
     // outer --body--> inner ; inner --body--> leaf
     const plan = compileWorkflowIrDag(

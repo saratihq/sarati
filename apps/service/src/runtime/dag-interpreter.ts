@@ -20,6 +20,7 @@ import { routedPort } from './conditions';
 import type { DagIfNode, DagNode, DagPlan, DagSwitchNode, Guard } from './dag-plan';
 import { everyWait, waitsRoutedByStep } from './event-wait';
 import { HeldData } from './held-data';
+import { whyStepFails } from './run-names';
 import type { RunResult } from './run-plan';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES, STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 
@@ -75,6 +76,7 @@ export class DagInterpreter extends BasePlanInterpreter {
       opts,
       (nodes, scope, path, ctx) => this.schedule(nodes, scope, path, ctx),
       opts.everyWaitByStep ? everyWait(plan) : waitsRoutedByStep(plan),
+      (id) => whyStepFails(plan, id),
     );
   }
 

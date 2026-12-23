@@ -30,8 +30,8 @@ interface SigningOut {
   question: ReactNode;
 }
 
-/** Signing out on purpose, which deletes this person's drafts from the browser; so it asks first when there are any. */
-export function useSignOut(returnFocusTo?: () => HTMLElement | null): SigningOut {
+/** Signing out on purpose, which deletes this person's drafts from the browser; so it asks first when there are any. It ends at sign-in, or on `landOn`. */
+export function useSignOut(returnFocusTo?: () => HTMLElement | null, landOn?: string): SigningOut {
   // Whose edits, read as it is asked: by the answer another tab may have ended this session.
   const [asked, setAsked] = useState<{ of: string | null; names: string[] } | null>(null);
   const [signingOut, setSigningOut] = useState(false);
@@ -58,7 +58,7 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null): SigningOut
       return;
     }
     try {
-      await signOut(userId);
+      await signOut(userId, landOn);
       useAuth.getState().clearProfile();
     } catch (e) {
       toast.error("Couldn't sign out", e instanceof Error ? e.message : undefined);

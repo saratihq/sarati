@@ -1,5 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
+import { aiCallBegins } from '../tracing/load';
+import { callFailure } from './provider-failure';
 import type { CatalogEntry } from './workflow-client';
 
 /**
@@ -18,12 +20,20 @@ export type ParamCompleteFn = (system: string, user: string) => Promise<string>;
 export function anthropicParamCompleter(apiKey: string, model: string): ParamCompleteFn {
   const client = new Anthropic({ apiKey });
   return async (system, user) => {
-    const response = await client.messages.create({
-      model,
-      max_tokens: 2_000,
-      system,
-      messages: [{ role: 'user', content: user }],
-    });
+    const over = aiCallBegins('chat', model);
+    const response = await client.messages
+      .create({
+        model,
+        max_tokens: 2_000,
+        system,
+        messages: [{ role: 'user', content: user }],
+      })
+      .catch((err: unknown) => {
+        const status = err instanceof Anthropic.APIError ? (err.status as number | undefined) : undefined;
+        over({ failure: callFailure(null, status) ?? 'error' });
+        throw err;
+      });
+    over({ failure: callFailure(response.stop_reason), usage: response.usage });
     const block = response.content.find((b) => b.type === 'text');
     return block && block.type === 'text' ? block.text : '';
   };

@@ -1,7 +1,8 @@
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { render, supplied, type MailContent } from './letter';
 
-const NAMED: Record<SignInProviderId, { title: string; within: string }> = {
+/** What each provider is called at the start of a sentence, and within one. */
+export const NAMED: Record<SignInProviderId, { title: string; within: string }> = {
   google: { title: 'Google', within: 'Google' },
   github: { title: 'GitHub', within: 'GitHub' },
   oidc: { title: 'Single sign-on', within: 'single sign-on' },

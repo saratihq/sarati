@@ -9,7 +9,7 @@
 
 import { accountRefIn } from './account-ref';
 import { isFileHandle } from './blob-store';
-import { findReferences, replaceReferences, type FoundReference } from './reference-scan';
+import { findReferences, replaceReferences, wholeReference, type FoundReference } from './reference-scan';
 import { StepInputBudget } from './step-input-budget';
 
 /**
@@ -55,10 +55,9 @@ function resolveString(
   onUnresolved?: UnresolvedRefSink,
   readAccount?: AccountReader,
 ): unknown {
-  const [first] = findReferences(str);
-  const whole = first && str.slice(0, first.start).trim() === '' && str.slice(first.end).trim() === '';
-  if (whole && !isReserved(refOf(first))) {
-    const ref = refOf(first);
+  const whole = wholeReference(str);
+  if (whole && !isReserved(refOf(whole))) {
+    const ref = refOf(whole);
     const value = lookup(ref, outputs); // whole string is one ref → keep the value's type
     // `null` is a real value, not a miss.
     if (value === undefined) onUnresolved?.(ref);

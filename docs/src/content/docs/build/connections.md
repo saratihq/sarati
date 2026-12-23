@@ -129,7 +129,12 @@ missing Claude connection on an instance whose composer works.
 
 ## Bring your own key
 
-For an app you already have a token for, create the connection directly:
+Under **Integrations → Use your own credentials**, pick the app and paste its key. Asana and Todoist take
+a token you make in the app; the form says where. An account like this runs triggers and Sarati's own
+steps. The steps that run only through one-click sign-in need [a one-click account](#one-click-sign-in)
+besides.
+
+Over the API, create the connection directly:
 
 ```bash
 curl -X POST http://localhost:8080/api/connections \
@@ -186,7 +191,8 @@ secret, deliveries are rejected rather than run.
 Polling triggers need none of this — they reach out rather than being pushed to. Gmail's **New
 Email** is one: on a one-click account it asks Gmail through your Composio project on every poll
 (once a minute by default, `TRIGGER_POLL_INTERVAL_SECONDS`), whether or not mail arrived — 1,440 tool
-calls a day against the project's monthly allowance. Composio's **New Gmail Message Received
+calls a day against the project's monthly allowance, and up to 35 more for every 100 mails that come
+in at once. Composio's **New Gmail Message Received
 Trigger** is pushed instead — so it needs the public URL above — and costs one trigger event per mail.
 Your own `curl` to a [webhook trigger](/build/triggers/) also works without a tunnel, because it is on
 the same machine.

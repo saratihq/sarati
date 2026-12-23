@@ -7,6 +7,7 @@ import { useWorkflow } from "@/store/useWorkflow";
 import NodeIcon from "@/components/NodeIcon";
 import { Button } from "@/components/ui/button";
 import { timeAgo } from "@/lib/format";
+import { healthView, troubleText } from "@/lib/triggerHealth";
 
 interface WorkflowCardProps {
   workflow: WorkflowSummary;
@@ -30,6 +31,15 @@ function envChipColor(env: string) {
   );
 }
 
+// A live workflow whose trigger is in trouble says so in the trigger card's words.
+function statusOf(workflow: WorkflowSummary): { dot: string; text: string } {
+  if (!workflow.active) return { dot: "var(--orchestr-ink-subtle)", text: "Paused" };
+  const trouble = troubleText(healthView(workflow.triggers));
+  return trouble
+    ? { dot: "var(--orchestr-warning)", text: trouble }
+    : { dot: "var(--orchestr-success)", text: "Active" };
+}
+
 export default function WorkflowCard({ workflow }: WorkflowCardProps) {
   const router = useRouter();
   const highlightedWorkflowId = useWorkflow((s) => s.highlightedWorkflowId);
@@ -47,6 +57,8 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
   const distinctTypes = Array.from(new Set(workflow.node_types || []));
   const stackTypes = distinctTypes.slice(0, MAX_STACK_ICONS);
   const stackOverflow = distinctTypes.length - stackTypes.length;
+
+  const status = statusOf(workflow);
 
   return (
     <div
@@ -151,14 +163,10 @@ export default function WorkflowCard({ workflow }: WorkflowCardProps) {
       >
         <span className="flex items-center gap-1.5">
           <span
-            className="w-1.5 h-1.5 rounded-full"
-            style={{
-              background: workflow.active
-                ? "var(--orchestr-success)"
-                : "var(--orchestr-ink-subtle)",
-            }}
+            className="w-1.5 h-1.5 rounded-full shrink-0"
+            style={{ background: status.dot }}
           />
-          {workflow.active ? "Active" : "Paused"}
+          {status.text}
         </span>
         <span style={{ color: "var(--orchestr-ink-faint)" }}>·</span>
         <span>

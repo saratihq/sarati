@@ -12,6 +12,7 @@ interface CanvasProps {
   onCanvasClick?: () => void;
   selectNodeIds?: string[];
   selectNonce?: number;
+  coveredWidth?: () => number;
 }
 
 const canvas = vi.hoisted(() => ({ last: {} as CanvasProps }));
@@ -113,6 +114,46 @@ describe("PreviewPanel side panel", () => {
     expect(catalog()).toBeNull();
     expect(inspector()).toBeNull();
     expect(screen.getByRole("button", { name: "+ Add step" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["the composer canvas", true],
+    ["the classic editor", false],
+  ])("a run's result on %s hangs from the whole toolbar below 1024 px, and from its button above", async (_, bare) => {
+    const doc = structuredClone(useWorkflow.getState().workflowJson) as { nodes: Array<{ parameters: object }> };
+    doc.nodes[1]!.parameters = { text: "Paid" };
+    useWorkflow.setState({ workflowJson: doc as never });
+    render(<PreviewPanel bare={bare} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Run" }));
+
+    const result = (await screen.findByRole("button", { name: "Dismiss run result" })).closest(".absolute")!;
+    expect(result).toHaveClass("right-0", "top-full");
+    expect(result.parentElement).toHaveClass("lg:relative");
+    expect(result.parentElement).not.toHaveClass("relative");
+    expect(result.closest(".relative")).toContainElement(screen.getByRole("button", { name: "+ Add step" }));
+  });
+
+  it.each([
+    ["stays open beside the canvas", 1040, true],
+    ["makes way where it covers the canvas", 12, false],
+  ])("the catalog %s once a step is added", async (_, room, stays) => {
+    vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockReturnValue(room);
+    render(<PreviewPanel />);
+    await userEvent.click(screen.getByRole("button", { name: "+ Add step" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Fetch a page/ }));
+
+    expect(useWorkflow.getState().workflowJson?.nodes).toHaveLength(4);
+    expect(catalog() !== null).toBe(stays);
+    if (!stays) expect(screen.getByRole("button", { name: "+ Add step" })).toHaveFocus();
+  });
+
+  it("tells the canvas how much of it the open panel covers", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(300);
+    render(<PreviewPanel />);
+    expect(canvas.last.coveredWidth!()).toBe(0);
+
+    await openInspector();
+    expect(canvas.last.coveredWidth!()).toBe(300);
   });
 
   it.each([

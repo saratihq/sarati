@@ -66,7 +66,10 @@ export interface DagSwitchNode {
 export interface DagForEachNode {
   kind: 'forEach';
   id: string;
-  items: string;
+  /** The name a person knows the step by — what a refusal names. */
+  name?: string;
+  /** An expression giving a list, or the list itself as the author wrote it, its references still to be filled in. */
+  items: string | unknown[];
   itemVar: string;
   body: DagPlan;
   guards: Guard[];
@@ -119,6 +122,9 @@ export interface DagAgentNode {
   auth?: unknown;
   /** The bound tools — peeled from `port_type:'tool'` edges (invariant #14), attached after flatten. */
   tools: DagAgentTool[];
+  onError?: 'continue';
+  /** Retry policy of each model call, never of the loop: a tool the agent has used doesn't run again. */
+  retry?: { maxAttempts: number; backoffMs: number };
   /** Error lane — run when the loop exhausts `max_steps` (§7); a nested sub-plan. */
   onErrorBranch?: DagPlan;
   guards: Guard[];
@@ -166,3 +172,12 @@ export interface DagPlan {
   id: string;
   nodes: DagNode[];
 }
+
+// No step can have this id: a "#" is refused in one.
+const SCOPE_START = '#start';
+
+/** What a scope's first wire comes from, for a step with other wires too: a Switch without cases always takes its one output. */
+export const scopeStart = (): DagSwitchNode => ({ kind: 'switch', id: SCOPE_START, cases: [], guards: [] });
+
+/** Whether a node or guard's source is {@link scopeStart}, which nobody drew. */
+export const isScopeStart = (id: string): boolean => id === SCOPE_START;

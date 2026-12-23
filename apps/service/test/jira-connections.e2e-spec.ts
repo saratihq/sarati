@@ -55,7 +55,8 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 function issue(id: string, key: string): Record<string, unknown> {
-  return { id, key, fields: { summary: `issue ${key}`, created: '2026-10-12T09:00:00.000+0000' } };
+  const created = new Date().toISOString().replace('Z', '+0000');
+  return { id, key, fields: { summary: `issue ${key}`, created } };
 }
 
 function pollingDoc(name: string, projectKey: string): Record<string, unknown> {
@@ -317,7 +318,7 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
       await app.get(TriggerReconcilerService).reconcile(wfId);
 
       jiraIssues = [issue('2', 'ENG-2'), issue('1', 'ENG-1')];
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
 
       const basic = `Basic ${Buffer.from(`${EMAIL}:${API_TOKEN}`).toString('base64')}`;
       const engHits = jiraHits.filter((h) => h.jql?.includes('project = "ENG"'));
@@ -343,7 +344,7 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
       jiraIssues = [issue('3', 'TOK-1')];
       const wfId = await deploy(org, pollingDoc('jira token poll', 'TOK'));
       await app.get(TriggerReconcilerService).reconcile(wfId);
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
 
       expect(jiraHits.filter((h) => h.jql?.includes('project = "TOK"'))).toEqual([]);
       expect(await activationError(wfId)).toBe(

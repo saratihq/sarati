@@ -117,7 +117,7 @@ describe('trigger activation health (e2e, mocked provider)', () => {
     provider = app.get<ManagedIntegrationProvider>(MANAGED_INTEGRATION_PROVIDER);
     jest.spyOn(provider, 'enableTrigger').mockResolvedValue(undefined);
     jest.spyOn(provider, 'disableTrigger').mockResolvedValue(undefined);
-    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue([]);
+    pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue({ events: [], more: false });
 
     orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
@@ -156,7 +156,7 @@ describe('trigger activation health (e2e, mocked provider)', () => {
   it('a FAILING poll lands last_error + last_polled_at, and the endpoint surfaces them', async () => {
     // One poll turn that throws — the activation catch records it on the row.
     pollSpy.mockRejectedValueOnce(new Error(POLL_ERROR));
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
 
     const res = await asA(http().get(`/api/triggers/activations?workflow_id=${wfId}`)).expect(200);
     const activations = res.body.activations as Array<Record<string, unknown>>;

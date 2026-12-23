@@ -6,10 +6,11 @@ import {
   type DropdownResult,
   type FetchLike,
   type PollingTrigger,
+  type PollResult,
 } from '@sarati/actions-sdk';
 
 import { ConnectionsService } from '../connections/connections.service';
-import type { TriggerEvent } from './managed-integration-provider';
+import type { PolledEvents } from './managed-integration-provider';
 import type { ProviderStore } from './provider-store';
 import {
   buildDirectAuth,
@@ -144,26 +145,27 @@ export class SdkPollingProvider {
 
   /** A priming poll whose events are DISCARDED, seeding the dedup watermark so activation can't fire the backlog. */
   async enable(type: string, ctx: SdkPollingContext): Promise<void> {
-    await this.runPollEvents(type, ctx);
+    await this.runPoll(type, ctx);
   }
 
   /** One poll returning only events unseen since the stored cursor; each payload becomes a fired run's `trigger` scope. */
-  async pollOne(type: string, ctx: SdkPollingContext): Promise<TriggerEvent[]> {
+  async pollOne(type: string, ctx: SdkPollingContext): Promise<PolledEvents> {
     const trigger = this.require(type);
-    const events = await this.runPollEvents(type, ctx);
-    return events.map((payload) => ({ payload, key: trigger.dedupeKey(payload as never) }));
+    const { events, more, leftOutAfter } = await this.runPoll(type, ctx);
+    return {
+      events: events.map((payload) => ({ payload, key: trigger.dedupeKey(payload as never) })),
+      more,
+      ...(leftOutAfter === undefined ? {} : { leftOutAfter }),
+    };
   }
 
   /** Resolve auth, run one poll, return the SDK's fresh (deduped) events. */
-  private async runPollEvents(type: string, ctx: SdkPollingContext): Promise<unknown[]> {
+  private async runPoll(type: string, ctx: SdkPollingContext): Promise<PollResult<unknown>> {
     const trigger = this.require(type);
     const auth = await this.authFor(ctx.externalUserId, ctx.auth, trigger);
-    const result = await trigger
-      .runPoll({ auth, props: ctx.props, store: sdkStore(ctx.store) })
-      .catch((err: unknown) => {
-        throw listTooLarge(type, err) ?? err;
-      });
-    return result.events;
+    return trigger.runPoll({ auth, props: ctx.props, store: sdkStore(ctx.store) }).catch((err: unknown) => {
+      throw listTooLarge(type, err) ?? err;
+    });
   }
 
   private require(type: string): PollingTrigger<never, unknown> {

@@ -230,8 +230,15 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
             .send({ decision })
             .expect(201)
         ).body.review_status,
-      detail: async (): Promise<Record<string, unknown>> =>
-        (await as(owner, http().get(review)).expect(200)).body,
+      detail: async (who: Person = owner): Promise<Record<string, unknown>> =>
+        (await as(who, http().get(review)).expect(200)).body,
+      /** Each decision with who made it and why it no longer counts, oldest first. */
+      lapses: async (): Promise<string[]> => {
+        const { approvals } = (await as(owner, http().get(review)).expect(200)).body as {
+          approvals: Array<{ reviewer_name: string; decision: string; lapsed: string | null }>;
+        };
+        return approvals.map((a) => `${a.reviewer_name} ${a.decision}: ${a.lapsed ?? 'counts'}`);
+      },
       listed: async (status?: string): Promise<Array<Record<string, unknown>>> =>
         (await as(owner, http().get(`${wf}/reviews${status ? `?status=${status}` : ''}`)).expect(200)).body
           .reviews,
@@ -614,6 +621,78 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
     await r.becomesViewer(r.maya);
     expect(await r.detail()).toMatchObject({ status: 'open', approval_current: false, approval_count: 0 });
     await r.refusedAtBothDoors();
+  });
+
+  it('tells the person who asked for changes that it was them, and nobody else', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'rejected');
+    for (const [who, isYou] of [
+      [r.maya, true],
+      [r.author, false],
+      [r.owner, false],
+    ] as const) {
+      expect(await r.detail(who)).toMatchObject({
+        changes_requested_by: [{ reviewer_name: 'Maya', is_you: isYou }],
+      });
+    }
+  });
+
+  it('says of each decision why it no longer counts: the branch moved, a later one, or its person left', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'approved');
+    await r.decide(r.ben, 'commented');
+    expect(await r.lapses()).toEqual(['Maya approved: counts', 'Ben commented: counts']);
+
+    await r.commit('second try');
+    expect(await r.lapses()).toEqual(['Maya approved: moved', 'Ben commented: counts']);
+
+    await r.decide(r.ben, 'rejected');
+    await r.decide(r.ben, 'approved');
+    expect(await r.lapses()).toEqual([
+      'Maya approved: moved',
+      'Ben commented: counts',
+      'Ben rejected: replaced',
+      'Ben approved: counts',
+    ]);
+
+    await r.leaves(r.maya);
+    await r.becomesViewer(r.ben);
+    expect(await r.lapses()).toEqual([
+      'Maya approved: left',
+      'Ben commented: counts',
+      'Ben rejected: left',
+      'Ben approved: left',
+    ]);
+  });
+
+  it("an author's own request for changes reads as replaced once someone else approves", async () => {
+    const r = await underReview();
+    await r.decide(r.author, 'rejected');
+    await r.decide(r.maya, 'approved');
+    expect(await r.lapses()).toEqual(['Ana rejected: replaced', 'Maya approved: counts']);
+  });
+
+  it('an approval of an earlier version still counts where main is not protected, and on a review already merged', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'approved');
+    await r.commit('second try');
+    await r.protectMain(false);
+    expect(await r.lapses()).toEqual(['Maya approved: counts']);
+    expect(await r.listed()).toMatchObject([{ target_protected: false, approval_current: false }]);
+
+    await r.lands('the review');
+    await r.protectMain(true);
+    expect(await r.lapses()).toEqual(['Maya approved: counts']);
+  });
+
+  it('a list says, like the review itself, whether the approval covers what the branch holds now', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'approved');
+    expect(await r.listed()).toMatchObject([{ target_protected: true, approval_current: true }]);
+    await r.commit('second try');
+    expect(await r.listed()).toMatchObject([
+      { status: 'approved', target_protected: true, approval_current: false, approval_stale_reason: 'moved' },
+    ]);
   });
 
   it('the author may approve their own review once nobody else in the workspace could', async () => {

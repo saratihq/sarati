@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Client } from 'pg';
 
 import { recordLeaving } from '../accounts/held-addresses';
+import { recordOperatorIdentity } from '../auth/account-events';
 import { revokeSessions } from '../auth/sessions/session-rows';
 import {
   isClerkUserId,
@@ -173,6 +174,7 @@ async function moveOff(db: Client, issuer: string, subject: string, userId: stri
   );
   const holder = rows[0]!;
   await db.query('DELETE FROM user_identities WHERE issuer = $1 AND subject = $2', [issuer, subject]);
+  await recordOperatorIdentity(sqlOverClient(db), userId, issuer, 'unlinked');
   const ended = await revokeSessions(sqlOverClient(db), userId, 'provider_disconnected', issuer);
   const releases = holder.hashed_password === null;
   if (releases) {
@@ -190,6 +192,7 @@ async function insertIdentity(db: Client, issuer: string, userId: string, subjec
      VALUES ($1, $2, $3, $4, NULL, now())`,
     [randomUUID(), userId, issuer, subject],
   );
+  await recordOperatorIdentity(sqlOverClient(db), userId, issuer, 'linked');
 }
 
 runCli(main);

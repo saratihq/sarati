@@ -259,6 +259,32 @@ trigger whose stand-up failed is not listening until one succeeds, and the overv
 error. See
 [Environments](/run/environments/#triggers-listen-as-the-environments-account).
 
+## A step "can't run, because its id … is …"
+
+```
+"Send mail" can't run, because its id, "trigger", is the name every run keeps the trigger's data under.
+```
+
+Steps read each other by id, as in `{{send_mail.id}}`, and a run fills in a few names itself:
+
+- `trigger`, everywhere.
+- `item` and `itemIndex` inside a loop over items. A loop that calls its item something else, such as
+  `row`, fills in `row` and `rowIndex` instead.
+- `loopRound` and `loopPrev` inside a loop that repeats while a condition holds.
+
+A step that has one of these ids there can't run. One that has the id of a later loop's item does run,
+but the steps inside that loop read the loop's item in its place. The editor gives no new step such an
+id; a workflow saved earlier, imported or written through the API can have one.
+
+An id can't be changed. In the editor, copy the step and paste it: the copy keeps the settings and gets
+an id of its own. Connect the copy in the old step's place, delete the old step, and pick its data again
+in the steps that read it. Through the API, save the step under another id, and change its connections
+and the references to it along with it.
+
+Saving warns of such a step. A version that would fail there on every run its trigger starts can't be
+published, promoted or restored: it is refused with `422` and the code `reserved_node_id`. One that
+reaches the step only sometimes goes live, with the same warning.
+
 ## Renaming an environment says a webhook would be left at its old URL
 
 ```
@@ -1001,6 +1027,19 @@ devices already signed in, Google, GitHub and single sign-on keep working meanwh
 A password found in a data breach is refused with its own message instead: the person is emailed a
 code to choose a new one, or, without email, an owner sets one from the server.
 
+## "Confirming it's you is paused"
+
+Ten wrong passwords, or ten wrong two-step codes, were given within an hour on this device, which is
+signed in. For an hour it can't confirm it's you that way; other devices and signing in aren't
+affected. Where the message names Google, GitHub or single sign-on, the wrong passwords came from your
+devices signed in that way, counted together, and your password is paused on all of them. Confirm
+another way or on another device, or see
+[the ways on from there](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). The
+account is emailed which device it was and when, once a day at most — the log says
+`Emailed confirm_paused <user id>`. If it wasn't you, sign that device out under
+**Settings → Security → Where you're signed in**, and out of Google, GitHub or single sign-on too if
+it was signed in that way, or it can sign in to Sarati again.
+
 ## Signing in: a two-step code "isn't right"
 
 - **The clocks.** A code from the authenticator app is taken 30 seconds either side of the server's
@@ -1010,7 +1049,7 @@ code to choose a new one, or, without email, an owner sets one from the server.
 - **Each sign-in takes 5 codes,** then asks to sign in again; ten wrong codes for one account within
   an hour pause its codes for an hour, even the right one, and the screen says how long to wait. The
   account is emailed — the log says `Emailed two_step_paused <user id>`. A password reset doesn't
-  lift it; see [Too many wrong codes](/operate/users/#too-many-wrong-codes).
+  lift it, and the screen says so; see [Too many wrong codes](/operate/users/#too-many-wrong-codes).
 - **"Your authenticator can't be checked here"**: `FERNET_KEY` changed or was lost since two-step
   was turned on, so the app's key can't be read. Backup codes still work: sign in with one, turn
   two-step off with another and set it up again — or

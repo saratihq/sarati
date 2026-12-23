@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
+import { NODE_WIDTH } from "@/components/WorkflowNode";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
@@ -193,6 +194,21 @@ describe("a step the keyboard reaches", () => {
 
     await waitFor(() => expect(patchLayout).toHaveBeenCalled(), { timeout: 2000 });
     expect(patchLayout.mock.calls).toEqual([["wf-1", "main", { fetch: { x: 0, y: 5 }, shape: { x: 300, y: 5 } }]]);
+  });
+
+  it("comes into view when it is added at the end of a row that fills the canvas", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("react-flow__node") ? NODE_WIDTH : 1000;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(600);
+    await openEditor();
+    act(() => void useWorkflow.getState().addIrNodeFromCatalog({ type: "http.get", name: "Added", parameters: {} } as api.NodeTypeEntry));
+
+    const [x] = at(steps().at(-1)!.id);
+    await waitFor(() => {
+      const [, left, zoom] = /translate\(([-\d.]+)px.*scale\(([\d.]+)\)/.exec(document.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform)!;
+      expect((x! + NODE_WIDTH) * Number(zoom) + Number(left)).toBeLessThan(1000);
+    });
   });
 
   it("is moved and removed by them after its settings were opened and closed", async () => {
@@ -545,7 +561,7 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
 
   it.each([
     ["Escape", () => userEvent.keyboard("{Escape}")],
-    ["a click beside it", async () => press(screen.getByRole("menu").previousElementSibling!)],
+    ["a click beside it", async () => press(screen.getByRole("menu").parentElement!.previousElementSibling!)],
   ])("a field's data menu closed by %s hands the focus back to the field, whose text the key edits", async (_, close) => {
     vi.mocked(catalogEntryFor).mockResolvedValue(typed("SHORT_TEXT"));
     await openTyped("abc", "late");
@@ -615,11 +631,80 @@ describe("the page around the canvas opening a step", () => {
     await waitFor(() => expect(step("file")).toHaveFocus());
   });
 
+  it("does the same for a step whose data another one's test is missing", async () => {
+    await openEditor([["fetch", "shape"]]);
+    act(() => useWorkflow.getState().updateIrNode("shape", { parameters: { text: "{{fetch.total}}" } }));
+    fireEvent.click(step("shape"));
+    await userEvent.click(await screen.findByTestId("test-step-button"));
+    await userEvent.click(screen.getByRole("button", { name: "Test fetch first" }));
+
+    await waitFor(() => expect(selected()).toEqual(["fetch"]));
+    expect(title()).toHaveValue("fetch");
+    expect(settings()).toContainElement(document.activeElement as HTMLElement);
+  });
+
   it("puts focus back in the settings of a step already open", async () => {
     await openEditor();
     act(() => canvas.current!.openStep("file"));
     act(() => (document.activeElement as HTMLElement).blur());
     act(() => canvas.current!.openStep("file"));
     expect(settings()).toContainElement(document.activeElement as HTMLElement);
+  });
+});
+
+describe("the error output of a step", () => {
+  const errorOutput = (id: string) => step(id).querySelector<HTMLElement>('[data-handleid="err"]');
+  const link = (from: string, to: string, port_type: string) => ({
+    id: `e-${from}-${port_type}-${to}`, source_node_id: from, source_port: 0, target_node_id: to, target_port: 0, port_type,
+  });
+  const change = (types: Record<string, string>, edges: ReturnType<typeof link>[]) => {
+    const was = useWorkflow.getState().workflowJson as { nodes: { id: string; node_type: string }[] };
+    const doc = { ...was, nodes: was.nodes.map((n) => ({ ...n, node_type: types[n.id] ?? n.node_type })), edges };
+    act(() => useWorkflow.setState({ workflowJson: doc, workflowIr: structuredClone(doc) }));
+  };
+
+  it.each([
+    ["gmail.send_email", true],
+    ["orchestr:code", true],
+    ["orchestr:agent", true],
+    ["orchestr:call_workflow", true],
+    ["orchestr:if", false],
+    ["orchestr:switch", false],
+    ["orchestr:loop", false],
+    ["orchestr:wait_for_event", false],
+    ["orchestr:wait_for_duration", false],
+    ["orchestr:trigger", false],
+  ])("%s has one: %s", async (type, has) => {
+    change({ shape: type }, []);
+    await openEditor();
+
+    expect(errorOutput("shape") !== null).toBe(has);
+  });
+
+  it("goes while the step is an agent's tool, and is back when it isn't", async () => {
+    await openEditor();
+    expect(errorOutput("shape")).toHaveClass("connectable");
+
+    change({ fetch: "orchestr:agent" }, [link("fetch", "shape", "tool")]);
+    expect(errorOutput("shape")).toBeNull();
+    expect(errorOutput("fetch")).not.toBeNull();
+
+    change({}, []);
+    expect(errorOutput("shape")).toHaveClass("connectable");
+    change({}, [link("shape", "file", "error")]);
+    await waitFor(() => expect(wire("shape-file")).toBeInTheDocument());
+  });
+
+  it("a wire a step may no longer have stays in sight, takes no second one, and goes with Delete", async () => {
+    change({ shape: "orchestr:loop" }, [link("shape", "file", "error")]);
+    await openEditor();
+
+    expect(errorOutput("shape")).not.toHaveClass("connectable");
+    expect(errorOutput("shape")).toHaveAttribute("title", "this step has no error output — remove the wire to save");
+    act(() => wire("shape-file").focus());
+    await userEvent.keyboard("{Delete}");
+
+    await waitFor(() => expect(wires()).toEqual([]));
+    expect(errorOutput("shape")).toBeNull();
   });
 });

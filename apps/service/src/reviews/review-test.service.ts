@@ -280,11 +280,14 @@ export class ReviewTestService {
   /** Default payload: the workflow's latest completed run's trigger, else `{}`. */
   private async defaultPayload(opts: TestBranchOptions, workflowId: string): Promise<unknown> {
     const latest = await this.runs.latestRunOutputs(opts.principal.user.id, workflowId);
-    const outputs = latest && typeof latest === 'object' ? (latest as { outputs?: unknown }).outputs : null;
-    if (outputs && typeof outputs === 'object' && 'trigger' in outputs) {
-      return (outputs as { trigger?: unknown }).trigger ?? {};
+    if (latest?.shortened.includes('trigger')) {
+      throw new DomainError(
+        "The latest run's trigger data was too large to keep, so there is nothing to test with. Paste an example as JSON instead.",
+        409,
+        { code: 'latest_trigger_not_kept' },
+      );
     }
-    return {};
+    return latest?.outputs.trigger ?? {};
   }
 }
 

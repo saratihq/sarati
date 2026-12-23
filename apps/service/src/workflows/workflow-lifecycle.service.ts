@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { repairDocumentLayout } from '../compose/apply-ops';
+import { MAX_DOC_NAME, repairDocumentLayout } from '../compose/apply-ops';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
@@ -72,6 +72,17 @@ function assertHasNodes(irDoc: Record<string, unknown>): void {
   }
 }
 
+/** Every way to name a workflow, so none leaves a name too long for its column to the database. */
+function assertNameFits(name: string): void {
+  // Counted as the column does, where an emoji is one character.
+  const length = [...name].length;
+  if (length > MAX_DOC_NAME) {
+    throw new DomainError(
+      `A workflow's name can have at most ${MAX_DOC_NAME} characters, and this one has ${length}. Choose a shorter one.`,
+    );
+  }
+}
+
 function nameOf(irDoc: Record<string, unknown>): string {
   return typeof irDoc.name === 'string' && irDoc.name ? irDoc.name : 'Generated Workflow';
 }
@@ -94,6 +105,7 @@ export class WorkflowLifecycleService {
    * Publish act (invariant #2).
    */
   async createDraft(input: DraftCreateInput, known?: AuthoringFacts): Promise<CreateResult> {
+    assertNameFits(input.name);
     assertSavableSize(input.irDoc);
     const { user, activeOrgId: orgId } = input.principal;
     // The creator's workspace is the one the workflow is made in, so its commit reads these same facts.
@@ -196,6 +208,8 @@ export class WorkflowLifecycleService {
     facts: AuthoringFacts,
   ): Promise<CreateResult | null> {
     assertHasNodes(irDoc);
+    const name = nameOf(irDoc);
+    assertNameFits(name);
     // This mints a version AND makes it live, so it faces the same author-time gate as commit —
     // otherwise a document refused at save is accepted straight into production here.
     const report = assertAuthoredIrValid(irDoc, facts);
@@ -207,7 +221,7 @@ export class WorkflowLifecycleService {
     const { id: userId, name: author } = principal.user;
     const wf = em.create(WorkflowEntity, {
       id: newId(),
-      name: nameOf(irDoc),
+      name,
       description: '',
       userId,
       orgId,
@@ -343,7 +357,10 @@ export class WorkflowLifecycleService {
   /** Write only the given name and description, so a publish that lands meanwhile is never written back. */
   async saveWorkflowMeta(workflowId: string, meta: { name?: string; description?: string }): Promise<void> {
     const changes: Partial<WorkflowEntity> = { updatedAt: now() };
-    if (meta.name !== undefined) changes.name = meta.name;
+    if (meta.name !== undefined) {
+      assertNameFits(meta.name);
+      changes.name = meta.name;
+    }
     if (meta.description !== undefined) changes.description = meta.description;
     const updated = await this.dataSource.manager.update(WorkflowEntity, { id: workflowId }, changes);
     if (!updated.affected) throw new DomainError(`Workflow ${workflowId} not found`, 404);

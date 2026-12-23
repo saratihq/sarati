@@ -7,7 +7,11 @@ export const REFERENCE = /\{\{([^}]+)\}\}/g;
 // `steps.a`, `steps?.a` and `steps["a"]`, but not the `steps` of something else, as in `run.steps.a`.
 const STEP_IN_CODE = /(?<![\w$]|[^.]\.)steps(?:(\??\.)([A-Za-z_$][\w$]*)|((?:\?\.)?\[\s*["'`])([^"'`]+)(?=["'`]\s*\]))/g;
 
-const isTriggerStep = ({ node_type, metadata }: IrNode) =>
+// `trigger.a` and `trigger["a"]`; a word of a comment has nothing to read after it.
+const TRIGGER_IN_CODE = /(?<![\w$]|[^.]\.)trigger(?=\??\.[A-Za-z_$]|(?:\?\.)?\[)/;
+
+/** Whether a step starts the workflow. */
+export const isTriggerStep = ({ node_type, metadata }: IrNode) =>
   getNodeCategory(node_type ?? "") === "trigger" || isAppTriggerNode(node_type, metadata as Record<string, unknown> | undefined);
 const rootOf = (reference: string) => reference.split(".")[0]!.trim();
 const codeOf = ({ node_type, parameters }: IrNode) =>
@@ -15,17 +19,36 @@ const codeOf = ({ node_type, parameters }: IrNode) =>
 const textsIn = (value: unknown): string[] =>
   typeof value === "string" ? [value] : value !== null && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
 
+// Used as they are written, so `{{…}}` in them is no reference: a Code step's code, and an agent's instructions.
+const AS_WRITTEN: Record<string, string | undefined> = { "orchestr:code": "code", "orchestr:agent": "system_prompt" };
+
+/** The names a step reads in the fields a run fills in. */
+function namesInFields({ node_type, parameters }: IrNode): string[] {
+  const asWritten = AS_WRITTEN[node_type ?? ""];
+  const filledIn = textsIn(asWritten ? { ...parameters, [asWritten]: null } : parameters);
+  return filledIn.flatMap((text) => [...text.matchAll(REFERENCE)].map(([, content]) => rootOf(content!)));
+}
+
 /** The names a step reads outright, and the words of code that may read more of them another way. */
 function namesIn(node: IrNode): { read: Set<string>; words: Set<string> } {
   const code = codeOf(node);
-  // Code goes to the run as it is written, so `{{…}}` in it is no reference.
-  const filledIn = textsIn(code ? { ...node.parameters, code: null } : node.parameters);
   const read = new Set([
-    ...filledIn.flatMap((text) => [...text.matchAll(REFERENCE)].map(([, content]) => rootOf(content!))),
+    ...namesInFields(node),
     ...[...code.matchAll(STEP_IN_CODE)].map((found) => (found[2] ?? found[4])!),
   ]);
   const words = new Set(code.replace(STEP_IN_CODE, "").split(/[^\w$-]+/));
   return { read, words: words.has("steps") ? words : new Set() };
+}
+
+/** The names a step reads: in its fields, in its code, and whether that code may read more of them another way. */
+export function namesRead(node: IrNode): { read: string[]; inCode: string[]; mayReadMore: boolean } {
+  const code = codeOf(node);
+  const inCode = namesIn({ ...node, parameters: { code } });
+  return {
+    read: [...new Set(namesInFields(node))].filter((name) => name && !name.startsWith("$")),
+    inCode: [...inCode.read, ...(TRIGGER_IN_CODE.test(code) ? ["trigger"] : [])],
+    mayReadMore: inCode.words.size > 0,
+  };
 }
 
 /** Every name `pasted` reads, or may read, that none of its own steps has. */

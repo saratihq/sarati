@@ -29,6 +29,11 @@ export function formatDateTime(iso: string | null | undefined): string {
   return d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
+/** "25,000" */
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
 /** "420ms" / "3.2s" / "2m 14s" / "1h 4m" — run durations from milliseconds. */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return DASH;

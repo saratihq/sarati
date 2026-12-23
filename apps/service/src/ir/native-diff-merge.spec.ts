@@ -1,4 +1,4 @@
-import { applyDiff, computeDiff, type IRDiff, type IRDiffEntry } from './diff';
+import { applyDiff, computeDiff, stepsSharingAName, type IRDiff, type IRDiffEntry } from './diff';
 import { deepEqual, type IREdge, type IRNode, type WorkflowIR } from './models';
 import { threeWayMerge } from './merge';
 
@@ -171,9 +171,50 @@ describe('computeDiff (native) — node identity & rename', () => {
 
     const presentational = computeDiff(before, after, { detectRenames: true });
     // WITH detection the pair collapses to a rename — but only for DISPLAY.
-    expect(presentational.renames).toEqual([{ old_name: 'Step', new_name: 'Step renamed' }]);
+    expect(presentational.renames).toEqual([
+      { old_id: 'old', old_name: 'Step', new_id: 'new', new_name: 'Step renamed' },
+    ]);
     expect(opsOf(presentational)).toContain('rename_node');
     expect(opsOf(presentational)).not.toContain('add_node');
+  });
+
+  it('a step replaced by one of the same name and settings is one removed and one added, as a merge has it', () => {
+    const before = ir([node('old', 'text.concat', { texts: ['x'] }, 'Send')]);
+    const after = ir([node('new', 'text.concat', { texts: ['x'] }, 'Send')]);
+    const shown = computeDiff(before, after, { detectRenames: true });
+    expect(shown.renames).toEqual([]);
+    expect(shown.entries).toEqual(computeDiff(before, after).entries);
+    expect(shown.entries.map((e) => [e.operation, e.target_id])).toEqual([
+      ['add_node', 'new'],
+      ['remove_node', 'old'],
+    ]);
+  });
+
+  it('a replaced step takes no part in a rename beside it, whichever of them comes first', () => {
+    const like = (id: string, name: string): IRNode => node(id, 'text.concat', { texts: ['x'] }, name);
+    const before = ir([like('a', 'Send'), like('b', 'Mail')]);
+    const after = ir([like('c', 'Send'), like('d', 'Post')]);
+    const shown = computeDiff(before, after, { detectRenames: true });
+    expect(shown.renames).toEqual([{ old_id: 'b', old_name: 'Mail', new_id: 'd', new_name: 'Post' }]);
+    expect(shown.entries.map((e) => [e.operation, e.target_id])).toEqual([
+      ['add_node', 'c'],
+      ['remove_node', 'a'],
+      ['rename_node', 'd'],
+    ]);
+  });
+
+  it('knows the steps that share a name in either version or across the two; a step without a name shares none', () => {
+    const named = (...steps: [string, string][]): WorkflowIR =>
+      ir(steps.map(([id, name]) => ({ ...node(id, 'text.concat'), name })));
+    const sharing = (a: WorkflowIR, b: WorkflowIR): string[] => [...stepsSharingAName(a, b)].sort();
+    expect(sharing(named(['a', 'Send'], ['b', 'Send'], ['c', 'Log']), named(['c', 'Log']))).toEqual([
+      'a',
+      'b',
+    ]);
+    expect(sharing(named(['a', 'Send']), named(['b', 'Send']))).toEqual(['a', 'b']);
+    expect(sharing(named(['a', 'Send']), named(['a', 'Mail'], ['b', 'Send']))).toEqual(['a', 'b']);
+    expect(sharing(named(['a', 'Send']), named(['a', 'Send']))).toEqual([]);
+    expect(sharing(named(['a', ''], ['b', '']), named(['a', '']))).toEqual([]);
   });
 });
 
@@ -190,6 +231,30 @@ describe('computeDiff (native) — edge identity', () => {
     const added = computeDiff(b, a);
     expect(opsOf(added)).toEqual(['add_edge']);
     expect(added.entries[0]!.new_value).toMatchObject({ source_node_id: 'x', target_node_id: 'y' });
+  });
+
+  it.each<[string, Parameters<typeof edge>[2], string]>([
+    ['its first output', {}, 'Check stock → Notify'],
+    ['another output', { port: 1 }, 'Check stock (output 2) → Notify'],
+    ['its error lane', { portType: 'error' }, 'Check stock (error) → Notify'],
+  ])("a connection from %s is named by its two steps' names, added or removed", (_, opts, name) => {
+    const nodes = [
+      node('n1', 'orchestr:if', {}, 'Check stock'),
+      node('n2', 'slack.send_message', {}, 'Notify'),
+    ];
+    const [without, wired] = [ir(nodes), ir(nodes, [edge('n1', 'n2', opts)])];
+    expect(computeDiff(without, wired).entries.map((e) => e.target_name)).toEqual([name]);
+    expect(computeDiff(wired, without).entries.map((e) => e.target_name)).toEqual([name]);
+  });
+
+  it('a connection reads by the names its steps have now, and by an id where a step has no name', () => {
+    const before = ir([node('n1', 'text.concat', {}, 'Old name'), node('n2', 'text.concat', {}, '')]);
+    const after = ir(
+      [node('n1', 'text.concat', {}, 'New name'), node('n2', 'text.concat', {}, '')],
+      [edge('n1', 'n2')],
+    );
+    const added = findEntry(computeDiff(before, after), (e) => e.operation === 'add_edge')!;
+    expect(added.target_name).toBe('New name → n2');
   });
 
   it('a main edge and an error edge between the SAME nodes are structurally DISTINCT (port_type in the key, invariant 12)', () => {

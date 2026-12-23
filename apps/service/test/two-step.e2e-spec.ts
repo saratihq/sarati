@@ -39,6 +39,8 @@ const ON_SUBJECT = 'Two-step verification is on for your Sarati account';
 const OFF_SUBJECT = 'Two-step verification is off for your Sarati account';
 const CODES_SUBJECT = 'New backup codes for your Sarati account';
 const PAUSED_SUBJECT = 'Two-step verification for your Sarati account is paused';
+const SESSION_PAUSED_SUBJECT =
+  'Too many wrong two-step verification codes on a device signed in to your Sarati account';
 
 /** Statements a request waits at, as `pg_stat_activity` shows them: spending an authenticator code or a backup code, the admission lock, ending one session, signing out every other device, and a second step's account row. */
 const SPENDING_TOTP = '%UPDATE user_totp SET last_step%';
@@ -461,6 +463,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
       new_password: 'a-new-long-enough-passphrase',
     });
     const step = stepOf(reset);
+    const asSession = await db.query(
+      `SELECT 1 FROM domain_events WHERE type = 'user.signed_in' AND subject_id = $1`,
+      [cy.id],
+    );
+    expect(asSession.rowCount).toBe(0);
     const spent = backupCodes[0]!;
     await secondFactor(step, { backup_code: spent.toLowerCase().replace(/-/g, ' ') }).expect(200);
     const again = stepOf(await login({ email: cy.email, password: 'a-new-long-enough-passphrase' }));
@@ -626,7 +633,7 @@ describe('two-step verification (e2e, isolated DB)', () => {
     await change(stamped.body.token as string).expect(200);
   });
 
-  it('answers the wrong code that pauses the account’s second factor with the pause, confirming it’s you as at sign-in', async () => {
+  it('answers the wrong code that pauses confirming it’s you in a session with that pause, and emails the account', async () => {
     const pam = await person('pam');
     const { secret } = await enrol(pam.id, pam.session);
     const aged = await sessionFor(db, pam.id, SSO_SECRET_KEY, { verifiedAgoMs: 11 * 60_000 });
@@ -638,12 +645,11 @@ describe('two-step verification (e2e, isolated DB)', () => {
     expect(left).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1]);
 
     const pausing = await reverify(wrong).expect(429);
-    expect([pausing.body.code, pausing.body.retry_after_s]).toEqual(['two_step_paused', 3600]);
+    expect([pausing.body.code, pausing.body.retry_after_s]).toEqual(['confirm_paused', 3600]);
     expect(pausing.headers['retry-after']).toBe('3600');
-    const other = await sessionFor(db, pam.id, SSO_SECRET_KEY);
-    expect((await reverify(totpNow(secret), other).expect(429)).body.code).toBe('two_step_paused');
-    expect((await catcher.to(pam.email, PAUSED_SUBJECT)).text).toContain(
-      'no code is accepted for 60 minutes',
+    await reverify(totpNow(secret), await sessionFor(db, pam.id, SSO_SECRET_KEY)).expect(200);
+    expect((await catcher.to(pam.email, SESSION_PAUSED_SUBJECT)).text).toContain(
+      "It can't confirm it's you for 60 minutes",
     );
   });
 
@@ -800,9 +806,15 @@ describe('two-step verification (e2e, isolated DB)', () => {
         ORDER BY created_at`,
       [ivy.id],
     );
+    const signedIn = (second_factor: string | null) => ({
+      type: 'user.signed_in',
+      payload: { method: 'password', issuer: null, second_factor, signed_in_at: expect.any(String) },
+    });
     expect(events.rows).toEqual([
       { type: 'user.backup_codes_regenerated', payload: {} },
+      signedIn('backup_code'),
       { type: 'user.two_step_disabled', payload: { via: 'user' } },
+      signedIn(null),
     ]);
   });
 

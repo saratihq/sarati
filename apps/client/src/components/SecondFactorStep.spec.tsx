@@ -108,7 +108,7 @@ describe("SecondFactorStep: an authenticator code", () => {
 
   it.each([
     ["the last counted try", refusal("code_invalid", 400, { attempts_left: 0 }), "That code isn't right", "That was the last try for this sign-in.", "Sign in again"],
-    ["a pause", refusal("two_step_paused", 429, { retry_after_s: 3600 }), "Too many wrong codes", "Try again in 60 minutes.", "Back to sign in"],
+    ["a pause", refusal("two_step_paused", 429, { retry_after_s: 3600 }), "Too many wrong codes", "resetting your password won't end that. Try again in 60 minutes.", "Back to sign in"],
     ["a lapsed step", refusal("second_factor_expired", 400), "This sign-in has expired", "Sign in again", "Sign in again"],
     ["a deleted account", refusal("account_deleted", 401), "This account was deleted", "Sign in with another account.", "Back to sign in"],
   ])("ends the step after %s, forgetting it, with the way back to sign in", async (_, err, title, body, back) => {

@@ -718,7 +718,7 @@ describe('sign-in with Google and GitHub (e2e, isolated DB)', () => {
             [squatter.id],
           )
         ).rows,
-      ).toEqual([{ payload: { issuer: GOOGLE_ISSUER } }]);
+      ).toEqual([{ payload: { issuer: GOOGLE_ISSUER, via: 'operator' } }]);
 
       const kept = await setPassword(confirmed.id, handedTo);
       expect({ code: kept.code, last: kept.out.split('\n').at(-2) }).toEqual({

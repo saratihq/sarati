@@ -38,6 +38,7 @@ import { TriggersModule } from './triggers/triggers.module';
 import { ConnectionsModule } from './connections/connections.module';
 import { ComposeModule } from './compose/compose.module';
 import { SubWorkflowModule } from './sub-workflow/sub-workflow.module';
+import { TracingModule } from './tracing/tracing.module';
 import { McpModule } from './mcp/mcp.module';
 import { McpAuthModule } from './mcp-auth/mcp-auth.module';
 import { PlatformModule } from './platform/platform.module';
@@ -46,6 +47,7 @@ import { rateLimitKey } from './common/rate-limit-key';
 @Module({
   imports: [
     LogOutputModule,
+    TracingModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [

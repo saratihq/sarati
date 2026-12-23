@@ -61,14 +61,29 @@ describe("authErrors", () => {
     });
     expect(codeRefusalOf(new ApiError("x", 400, "code_invalid", { attempts_left: 2 })).body).toBe("2 tries left.");
     expect(codeRefusalOf(new ApiError("x", 429, "two_step_paused", { retry_after_s: 900 })).body).toBe(
-      "Two-step verification is paused for this account. Try again in 15 minutes.",
+      "Two-step verification is paused for this account, and resetting your password won't end that. Try again in 15 minutes.",
     );
+    expect(codeRefusalOf(new ApiError("x", 429, "confirm_paused", { retry_after_s: 900 }))).toEqual({
+      title: "Confirming it's you is paused",
+      body: "Too many wrong tries, so this device can't confirm it's you for 15 minutes. Your other devices still can.",
+      action: "none",
+    });
+  });
+
+  it("names the provider whose devices share a pause, by its name and never its address, and promises no other device", () => {
+    const body = (issuer: string) => authErrorOf(new ApiError("x", 429, "confirm_paused", { retry_after_s: 900, issuer })).body;
+    expect(body("https://accounts.google.com")).toBe(
+      "Too many wrong passwords on devices signed in with Google, so your password can't confirm it's you on them for 15 minutes. Other ways to confirm it's you still work.",
+    );
+    expect(body("https://github.com")).toContain("signed in with GitHub, so");
+    expect(body("https://login.acme.example")).toContain("signed in with single sign-on, so");
   });
 
   it("says what each two-step refusal means and where to go from it", () => {
     const copy = (code: string, status: number) => authErrorOf(new ApiError("x", status, code, { code }));
     expect(copy("second_factor_expired", 400)).toMatchObject({ title: "This sign-in has expired", action: "start_over" });
-    expect(copy("two_step_paused", 429).body).toBe("Two-step verification is paused for this account. Try again later.");
+    expect(copy("two_step_paused", 429).body).toMatch(/won't end that\. Try again later\.$/);
+    expect(copy("confirm_paused", 429).body).toContain("this device can't confirm it's you for now.");
     expect(copy("authenticator_unreadable", 409).body).toContain("Use one of your backup codes");
     expect(copy("two_step_unavailable", 503).body).toContain("FERNET_KEY");
     expect(copy("reverify_with_second_factor", 409).body).toContain("a code from your authenticator app or a backup code");

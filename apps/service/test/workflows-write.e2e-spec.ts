@@ -222,13 +222,17 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
       .expect(201);
 
     // Take main's changes into lane, resolving the one conflict there.
-    const update = await http()
-      .post(`/api/workflows/${wf}/branches/lane/update`)
-      .send({
-        from_branch: 'main',
-        resolutions: [{ node_id: 'send', field_path: 'parameters.subject', choice: 'custom', value: 'both' }],
-      })
-      .expect(201);
+    const take = (picks: object) =>
+      http()
+        .post(`/api/workflows/${wf}/branches/lane/update`)
+        .send({ from_branch: 'main', ...picks })
+        .expect(201);
+    const { source_version_id, target_version_id } = (await take({})).body;
+    const update = await take({
+      source_version_id,
+      target_version_id,
+      resolutions: [{ node_id: 'send', field_path: 'parameters.subject', choice: 'custom', value: 'both' }],
+    });
     expect(update.body.status).toBe('merged');
 
     // Merging back finds main's head as the common ancestor through lane's merge parent: nothing left to resolve.
@@ -388,6 +392,55 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     expect(branches.body.branches.map((b: { name: string }) => b.name)).toContain('main');
   });
 
+  it('a version saved without a message says every step it changed, two of one name each by its id', async () => {
+    const http = () => request(app.getHttpServer());
+    const holding = (steps: Record<string, [name: string, subject: string]>): Record<string, unknown> => {
+      const doc = wfJson('Told apart', '');
+      const [trigger, send] = doc.nodes as Array<Record<string, unknown>>;
+      const nodes = Object.entries(steps).map(([id, [name, subject]]) => ({
+        ...send,
+        id,
+        name,
+        parameters: { subject },
+        position: { x: 0, y: 200 * (1 + ids.indexOf(id)) },
+      }));
+      return { ...doc, nodes: [trigger, ...nodes], edges: [] };
+    };
+    const ids = ['mail_1', 'mail_2', 'mail_3', 'log'];
+    const [mail, log] = ['Send Email', 'Log'];
+    const wf = (
+      await http()
+        .post('/api/deploy')
+        .send({
+          workflow_json: holding({
+            mail_1: [mail, 'a'],
+            mail_2: [mail, 'a'],
+            mail_3: [mail, 'a'],
+            log: [log, 'a'],
+          }),
+        })
+        .expect(201)
+    ).body.workflow_id as string;
+    const saysOnSaving = async (steps: Record<string, [string, string]>): Promise<string> => {
+      const saved = await http()
+        .post(`/api/workflows/${wf}/commit`)
+        .send({ workflow_json: holding(steps), branch: 'main' })
+        .expect(201);
+      const { versions } = (await http().get(`/api/workflows/${wf}/versions?branch=main`).expect(200))
+        .body as {
+        versions: Array<{ id: string; commit_message: string }>;
+      };
+      return versions.find((v) => v.id === saved.body.id)!.commit_message;
+    };
+    expect(await saysOnSaving({ mail_1: [mail, 'b'], mail_2: [mail, 'b'], log: [log, 'b'] })).toBe(
+      'Removed Send Email (mail_3) · changed Log, Send Email (mail_1) +1 more',
+    );
+    expect(await saysOnSaving({ mail_1: [mail, 'c'], log: [log, 'b'] })).toBe(
+      'Removed Send Email (mail_2) · changed Send Email (mail_1)',
+    );
+    expect(await saysOnSaving({ mail_1: [mail, 'd'], log: [log, 'c'] })).toBe('Changed Log, Send Email');
+  });
+
   it('a step both branches added, resolved by hand, keeps the connections either branch gave it', async () => {
     const http = () => request(app.getHttpServer());
     const withExtra = (text: string, from: string): Record<string, unknown> => {
@@ -427,13 +480,17 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
       .post(`/api/workflows/${wf}/commit`)
       .send({ workflow_json: withExtra('from main', 'trigger'), branch: 'main' })
       .expect(201);
-    const merge = (value: unknown) =>
+    const mergeWith = (picks: object) =>
       http()
         .post(`/api/workflows/${wf}/branches/lane/merge`)
-        .send({
-          target_branch: 'main',
-          resolutions: [{ node_id: 'extra', field_path: null, choice: 'custom', value }],
-        });
+        .send({ target_branch: 'main', ...picks });
+    const { source_version_id, target_version_id } = (await mergeWith({}).expect(201)).body;
+    const merge = (value: unknown) =>
+      mergeWith({
+        source_version_id,
+        target_version_id,
+        resolutions: [{ node_id: 'extra', field_path: null, choice: 'custom', value }],
+      });
 
     const refused = await merge({}).expect(400);
     expect(refused.body.detail).toBe(
@@ -808,6 +865,28 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     expect(String(blocked.body.detail)).toMatch(/cycle/i);
 
     await request(app.getHttpServer()).delete(`/api/workflows/${cwf}`).expect(200);
+  });
+
+  it('a step that uses {{$vars…}} is refused at deploy, naming the step; other text in double braces saves as it is', async () => {
+    const doc = (text: string) => ({
+      version: '1',
+      name: 'vars',
+      description: '',
+      nodes: [node('trigger', 'orchestr:webhook'), node('post', 'text.concat', { texts: [text] })],
+      edges: [edge('e1', 'trigger', 'post')],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: { engine: 'orchestr' },
+    });
+    const deploy = (text: string) =>
+      request(app.getHttpServer())
+        .post('/api/deploy')
+        .send({ workflow_json: doc(text) });
+    const refused = await deploy('To {{ $vars.channel }}').expect(422);
+    expect(refused.body).toMatchObject({ code: 'needs_newer_version', node_id: 'post' });
+    expect(String(refused.body.detail)).toMatch(/uses \{\{\$vars\.channel\}\}, which needs a newer Sarati\./);
+
+    const saved = await deploy('{{$name}} and {{$varsity.team}}').expect(201);
+    await request(app.getHttpServer()).delete(`/api/workflows/${saved.body.workflow_id}`).expect(200);
   });
 
   it('P1.3: an agent node with a malformed model (non-object) is rejected at commit (422)', async () => {

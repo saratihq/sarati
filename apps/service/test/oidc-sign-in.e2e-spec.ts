@@ -1245,6 +1245,17 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       return res.rows;
     }
 
+    const identityEvents = async (userId: string): Promise<string[]> =>
+      (
+        await db.query<{ type: string; payload: { issuer: string; via?: string } }>(
+          `SELECT type, payload FROM domain_events WHERE subject_id = $1 AND type LIKE 'user.identity_%' ORDER BY created_at`,
+          [userId],
+        )
+      ).rows.map(({ type, payload }) => {
+        expect(payload.issuer).toBe(idp.issuer);
+        return payload.via === 'operator' ? `${type} by the operator` : type;
+      });
+
     it('links the account to its subject, and its next single sign-on lands there', async () => {
       const legacy = await account('legacy@example.com', 'sub-legacy');
       const linked = await run(['Legacy@Example.com', 'sub-legacy']);
@@ -1254,6 +1265,7 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       });
       const again = await run(['legacy@example.com', 'sub-legacy']);
       expect(again).toEqual({ code: 0, out: expect.stringContaining('already signs in as sub-legacy') });
+      expect(await identityEvents(legacy)).toEqual(['user.identity_linked by the operator']);
 
       const res = await signIn('sub-legacy');
       expect(res.status).toBe(200);
@@ -1333,6 +1345,8 @@ describe('single sign-on through a real OpenID provider (e2e, isolated DB)', () 
       expect(moved.out).toContain(`Moved sub-early at ${idp.issuer} from early@example.com`);
       expect(moved.out).toContain('1 session(s) it signed in through single sign-on ended.');
       expect([await subjectsOf(old), await subjectsOf(made)]).toEqual([[{ subject: 'sub-early' }], []]);
+      expect(await identityEvents(old)).toEqual(['user.identity_linked by the operator']);
+      expect((await identityEvents(made)).at(-1)).toBe('user.identity_unlinked by the operator');
       const meWith = (token: string) => from(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
       expect((await meWith(early.body.token as string)).status).toBe(401);
       const sessions = await db.query(

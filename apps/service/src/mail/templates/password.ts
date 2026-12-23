@@ -1,4 +1,6 @@
+import type { SignInProviderId } from '../../config/sign-in-providers';
 import { lifetime, render, type MailContent } from './letter';
+import { NAMED } from './sign-in-method';
 
 /** How a password came to change, as its notice explains it. */
 export type PasswordChange = 'reset' | 'change' | 'set';
@@ -87,6 +89,62 @@ export function signInPausedMail(mail: { pausedForS: number; frontendUrl: string
       ],
       action: resetAction(mail.frontendUrl),
       note: "If this wasn't you, someone may be guessing your password. The pause stops them; resetting your password to a new, long one keeps them out.",
+    },
+    mail.frontendUrl,
+  );
+}
+
+const MOMENT = new Intl.DateTimeFormat('en-US', {
+  dateStyle: 'long',
+  timeStyle: 'short',
+  hourCycle: 'h23',
+  timeZone: 'UTC',
+});
+const DAY = new Intl.DateTimeFormat('en-US', { dateStyle: 'long', timeZone: 'UTC' });
+
+/** The email telling an account which of its signed-in devices gave too many wrong passwords or codes, or the last of them where devices signed in with `provider` are counted together, and when, so it can't confirm it's them for a while: the one sign the account gets that a session is in other hands. */
+export function confirmPausedMail(mail: {
+  given: 'password' | 'code';
+  /** The provider whose every signed-in device the pause holds on, or null for that device alone. */
+  provider: SignInProviderId | null;
+  /** The device by name, or null when it has none known here. */
+  device: string | null;
+  signedInAt: Date;
+  pausedAt: Date;
+  pausedForS: number;
+  /** How long no further pause is emailed. */
+  quietForS: number;
+  frontendUrl: string;
+}): MailContent {
+  const wrong = mail.given === 'password' ? 'wrong passwords' : 'wrong two-step verification codes';
+  const since = `signed in to your Sarati account since ${DAY.format(mail.signedInAt)}`;
+  const at = `${MOMENT.format(mail.pausedAt)} (dates in UTC)`;
+  const paused = lifetime(mail.pausedForS);
+  const through = mail.provider && NAMED[mail.provider].within;
+  const told = through
+    ? {
+        subject: `Too many wrong passwords on devices signed in to Sarati with ${through}`,
+        heading: `Too many wrong passwords on devices signed in with ${through}`,
+        what: `Too many wrong passwords were given on devices signed in to your Sarati account with ${through}. The last came on ${at}, from ${mail.device ? `${mail.device},` : 'a device'} signed in since ${DAY.format(mail.signedInAt)}. For ${paused}, your password can't confirm it's you on any of them. Other ways to confirm it's you still work, and devices signed in another way aren't affected.`,
+      }
+    : {
+        subject: `Too many ${wrong} on a device signed in to your Sarati account`,
+        heading: `Too many ${wrong} on one of your devices`,
+        what: `${mail.device ? `${mail.device}, ${since}, gave` : `A device ${since} gave`} too many ${wrong} on ${at}. It can't confirm it's you for ${paused}. Your other devices aren't affected.`,
+      };
+  return render(
+    {
+      subject: told.subject,
+      heading: told.heading,
+      paragraphs: [
+        told.what,
+        `If this wasn't you, sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.${through ? ` Then sign that device out of ${through} too, or it can sign in to Sarati again.` : ''}`,
+      ],
+      action: {
+        label: "See where you're signed in",
+        url: `${base(mail.frontendUrl)}/settings/security#sessions`,
+      },
+      note: `If you can't, whoever runs this Sarati can sign every device out for you. For the next ${mail.quietForS / 3600} hours we won't email you if this happens again, on this device or another.`,
     },
     mail.frontendUrl,
   );

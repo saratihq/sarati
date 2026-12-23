@@ -20,6 +20,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   updateBranch: vi.fn(),
   approveReview: vi.fn(),
   mergeReview: vi.fn(),
+  closeReview: vi.fn(),
   promoteToEnvironment: vi.fn(),
   getWorkflow: vi.fn(),
 }));
@@ -86,6 +87,16 @@ beforeEach(() => {
 });
 
 describe("ActivityFeed review card", () => {
+  it("shows a review's whole title, and wraps the line under it, at every width", async () => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, author_name: "Ada" }] });
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} />);
+
+    const title = await screen.findByText("lane → main", { selector: ".font-semibold" });
+    expect(title).toHaveClass("min-w-0", "wrap-anywhere");
+    expect(title).not.toHaveClass("truncate");
+    expect(screen.getByText("by Ada").parentElement).toHaveClass("flex-wrap", "wrap-anywhere");
+  });
+
   it("reads whether a review is still open from the same answer as its merge gate", async () => {
     // The list still says open; the detail — the gate's own answer — says it was closed since.
     vi.mocked(api.getReview).mockResolvedValue({
@@ -562,6 +573,113 @@ describe("ActivityFeed merge warnings", () => {
   });
 });
 
+describe("ActivityFeed merges what it showed", () => {
+  const moved = new api.ApiError("'lane' has changed since you loaded it", 409, "review_moved");
+  const conflict: api.ConflictInfo = {
+    node_id: "announce",
+    node_name: "Announce",
+    kind: "field",
+    field_path: "parameters.texts",
+    source_value: ["lane"],
+    target_value: ["main"],
+    ancestor_value: ["base"],
+  };
+  const conflicts = { status: "conflicts" as const, conflicts: [conflict], source_version_id: "s-9", target_version_id: "t-9" };
+  const theirs = [{ node_id: "announce", field_path: "parameters.texts", choice: "source" }];
+  const compared = { source: "s-9", target: "t-9" };
+  const refused = new api.ApiError("protected", 409, "protected_merge_conflicts");
+
+  function show(branch: string) {
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    vi.mocked(api.listBranches).mockResolvedValue({ workflow_id: "wf", branches: [] });
+    vi.mocked(api.getReview).mockResolvedValue({ ...approvedDetail, approval_current: true, approval_stale_reason: null });
+    if (branch === "lane") vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    const onChanged = vi.fn();
+    render(
+      <ActivityFeed workflowId="wf" branch={branch} refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId={branch === "lane" ? null : "r1"} />,
+    );
+    return { onChanged, user: userEvent.setup() };
+  }
+  const press = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(await screen.findByRole("button", { name }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Merge" }));
+  };
+  const complete = async (user: ReturnType<typeof userEvent.setup>) => {
+    await user.click(await screen.findByRole("radio", { name: /Use theirs/ }));
+    await user.click(screen.getByRole("button", { name: /Complete merge/ }));
+  };
+
+  it("a review's merge sends the versions on its card, then the ones its conflicts were read from", async () => {
+    vi.mocked(api.mergeReview).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
+    const { user } = show("main");
+    await press(user, "Merge");
+    await complete(user);
+
+    await vi.waitFor(() => expect(api.mergeReview).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.mergeReview).mock.calls).toEqual([
+      ["wf", "r1", { source: approvedDetail.source_head_version_id, target: approvedDetail.target_head_version_id }],
+      ["wf", "r1", compared, theirs],
+    ]);
+  });
+
+  it("a branch's merge sends its newest version on the page, then the ones its conflicts were read from", async () => {
+    vi.mocked(api.mergeBranch).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
+    const { user } = show("lane");
+    await press(user, "Merge into main");
+    await complete(user);
+
+    await vi.waitFor(() => expect(api.mergeBranch).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.mergeBranch).mock.calls).toEqual([
+      ["wf", "lane", "main", { source: laneVersions.versions[0].id }],
+      ["wf", "lane", "main", compared, theirs],
+    ]);
+  });
+
+  it("an update's picks are sent with the versions they were made on", async () => {
+    vi.mocked(api.mergeBranch).mockRejectedValue(refused);
+    vi.mocked(api.updateBranch).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
+    const { user } = show("lane");
+    await press(user, "Merge into main");
+    await user.click(await screen.findByRole("button", { name: "Update lane from main" }));
+    await complete(user);
+
+    await vi.waitFor(() => expect(api.updateBranch).toHaveBeenLastCalledWith("wf", "lane", "main", compared, theirs));
+  });
+
+  it("offers a review's merge only once its card shows the versions it would merge", async () => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [{ ...review, status: "approved" }] });
+    vi.mocked(api.getReview).mockReturnValue(new Promise(() => {}));
+    render(
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />,
+    );
+    expect(await screen.findByRole("button", { name: "Merge" })).toBeDisabled();
+  });
+
+  it.each([
+    ["a review", "main", "Merge", api.mergeReview],
+    ["a branch", "lane", "Merge into main", api.mergeBranch],
+  ])("reloads the page when what %s merges has moved, and says so", async (_, branch, button, merge) => {
+    vi.mocked(merge).mockRejectedValue(moved);
+    const { user, onChanged } = show(branch);
+    await press(user, button);
+
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+  });
+
+  it("closes the resolver when a branch moves under it: its picks were made on other versions", async () => {
+    vi.mocked(api.mergeReview).mockResolvedValueOnce(conflicts).mockRejectedValueOnce(moved);
+    const { user, onChanged } = show("main");
+    await press(user, "Merge");
+    await complete(user);
+
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalled());
+    expect(screen.queryByText("Resolve merge conflicts")).not.toBeInTheDocument();
+    expect(screen.getByText(/has changed since you loaded it/)).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith("Couldn't merge", moved.message);
+  });
+});
+
 describe("ActivityFeed protected merges", () => {
   it("says an approval from before the latest changes must be given again, and offers no merge until then", async () => {
     vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
@@ -670,20 +788,32 @@ describe("ActivityFeed protected merges", () => {
   });
 
   it.each([
-    [[{ reviewer_name: "Maya", is_author: false }], "Maya asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, is_you: false }], "Maya asked for changes — their approval clears it."],
     [
       [
-        { reviewer_name: "Maya", is_author: false },
-        { reviewer_name: "Ben", is_author: false },
-        { reviewer_name: "Ana", is_author: true },
+        { reviewer_name: "Maya", is_author: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, is_you: false },
+        { reviewer_name: "Ana", is_author: true, is_you: false },
       ],
       "Maya and Ben asked for changes — each clears theirs by approving.",
     ],
     [
-      [{ reviewer_name: "Ana", is_author: true }],
+      [{ reviewer_name: "Ana", is_author: true, is_you: false }],
       "Ana asked for changes on their own review — the next approval clears it.",
     ],
-    [[{ reviewer_name: null, is_author: false }], "Someone asked for changes — their approval clears it."],
+    [[{ reviewer_name: null, is_author: false, is_you: false }], "Someone asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, is_you: true }], "You asked for changes — your approval clears it."],
+    [
+      [
+        { reviewer_name: "Maya", is_author: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, is_you: true },
+      ],
+      "You and Maya asked for changes — each clears theirs by approving.",
+    ],
+    [
+      [{ reviewer_name: "Ana", is_author: true, is_you: true }],
+      "You asked for changes on your own review — the next approval clears it.",
+    ],
   ])("says who asked for changes and what clears it, and offers no merge: %j", async (changes_requested_by, note) => {
     vi.mocked(api.getReview).mockResolvedValue({
       ...approvedDetail,
@@ -838,5 +968,173 @@ describe("ActivityFeed protected merges", () => {
       '"lane" has "main"\'s changes — test it again and get it approved before merging',
     );
     expect(onChanged).toHaveBeenCalled();
+  });
+});
+
+describe("ActivityFeed says why a press was refused", () => {
+  const reason = "Maya can no longer review here";
+  const protectedMain = new api.ApiError("Branch 'main' is protected.", 409, "protected_merge_conflicts");
+  const conflicts = {
+    status: "conflicts" as const,
+    source_version_id: "s-9",
+    target_version_id: "t-9",
+    conflicts: [
+      { node_id: "a", node_name: "Announce", kind: "field" as const, field_path: "parameters.text", source_value: "x", target_value: "y", ancestor_value: "z" },
+    ],
+  };
+  const approved = { ...approvedDetail, approval_current: true, approval_stale_reason: null };
+
+  function show(branch = "main", detail: api.ReviewDetail = approved) {
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    vi.mocked(api.listBranches).mockResolvedValue({ workflow_id: "wf", branches: [] });
+    vi.mocked(api.getReview).mockResolvedValue(detail);
+    if (branch === "lane") vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [] });
+    const onChanged = vi.fn();
+    const id = branch === "lane" ? null : "r1";
+    render(<ActivityFeed workflowId="wf" branch={branch} refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId={id} />);
+    return { onChanged, user: userEvent.setup() };
+  }
+  const button = (name: string) => screen.findByRole("button", { name });
+  const confirmWith = async (user: ReturnType<typeof userEvent.setup>, name: string) =>
+    user.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
+
+  it.each([
+    ["Approve", null, "Couldn't approve", api.approveReview, "main"],
+    ["Request changes", null, "Couldn't request changes", api.approveReview, "main"],
+    ["Merge", "Merge", "Couldn't merge", api.mergeReview, "main"],
+    ["Close", "Close review", "Couldn't close the review", api.closeReview, "main"],
+    ["Merge into main", "Merge", "Couldn't merge", api.mergeBranch, "lane"],
+  ] as const)("%s: in a toast and at the top of the feed, and loads the state it was refused for", async (press, confirm, title, call, branch) => {
+    const { user, onChanged } = show(branch);
+    vi.mocked(call as typeof api.closeReview).mockRejectedValue(new Error(reason));
+    await user.click(await button(press));
+    if (confirm) await confirmWith(user, confirm);
+
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledExactlyOnceWith(title, reason));
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(onChanged).toHaveBeenCalledOnce();
+  });
+
+  it("takes the last refusal away when the next press starts", async () => {
+    const { user } = show();
+    vi.mocked(toast.error).mockReturnValue(41);
+    vi.mocked(api.approveReview).mockRejectedValueOnce(new Error(reason)).mockResolvedValueOnce({ review_status: "approved" } as never);
+    await user.click(await button("Approve"));
+    await screen.findByText(reason);
+    await user.click(await button("Approve"));
+
+    await vi.waitFor(() => expect(toast.dismiss).toHaveBeenCalledExactlyOnceWith(41));
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  });
+
+  it("keeps the note of a decision that was refused, and clears it once recorded", async () => {
+    const { user } = show();
+    vi.mocked(api.approveReview).mockRejectedValueOnce(new Error(reason)).mockResolvedValueOnce({ review_status: "approved" } as never);
+    const note = await screen.findByPlaceholderText(/note/i);
+    await user.type(note, "Looks right to me");
+    await user.click(await button("Approve"));
+    await screen.findByText(reason);
+    expect(note).toHaveValue("Looks right to me");
+
+    await user.click(await button("Approve"));
+    await vi.waitFor(() => expect(note).toHaveValue(""));
+  });
+
+  it.each([
+    ["a review", "main", "Merge", api.mergeReview],
+    ["a branch", "lane", "Merge into main", api.mergeBranch],
+  ] as const)("keeps offering to update %s's branch when its conflicts are left for later, with the focus back on it", async (_, branch, press, merge) => {
+    const { user } = show(branch);
+    vi.mocked(merge as typeof api.mergeBranch).mockRejectedValue(protectedMain);
+    vi.mocked(api.updateBranch).mockResolvedValue(conflicts);
+    await user.click(await button(press));
+    await confirmWith(user, "Merge");
+    await user.click(await button("Update lane from main"));
+    const resolver = await screen.findByRole("dialog");
+    await user.click(within(resolver).getByRole("button", { name: "Cancel" }));
+
+    expect(await button("Update lane from main")).toHaveFocus();
+    expect(screen.getAllByText(protectedMain.message)[0]).toBeInTheDocument();
+  });
+
+  it("keeps offering the update when it failed, and drops the offer once its conflicts are resolved", async () => {
+    const { user } = show();
+    vi.mocked(api.mergeReview).mockRejectedValue(protectedMain);
+    vi.mocked(api.updateBranch)
+      .mockRejectedValueOnce(new Error("Try again in a minute"))
+      .mockResolvedValueOnce(conflicts)
+      .mockResolvedValueOnce({ status: "merged" });
+    await user.click(await button("Merge"));
+    await confirmWith(user, "Merge");
+    await user.click(await button("Update lane from main"));
+    await vi.waitFor(() => expect(toast.error).toHaveBeenLastCalledWith("Couldn't update the branch", "Try again in a minute"));
+
+    await user.click(await button("Update lane from main"));
+    await user.click(await screen.findByRole("radio", { name: /Use theirs/ }));
+    await user.click(screen.getByRole("button", { name: /Complete merge/ }));
+    await vi.waitFor(() => expect(screen.queryByRole("button", { name: "Update lane from main" })).not.toBeInTheDocument());
+    expect(screen.queryByText("Try again in a minute")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Merge" })).toBeInTheDocument();
+  });
+
+  it("turns a review's Merge into the update it offers, so the focus is still on it", async () => {
+    const { user } = show();
+    vi.mocked(api.mergeReview).mockRejectedValue(protectedMain);
+    const merge = await button("Merge");
+    await user.click(merge);
+    await confirmWith(user, "Merge");
+
+    expect(await button("Update lane from main")).toBe(merge);
+    expect(merge).toHaveFocus();
+  });
+
+  it.each([
+    ["Merge", "main"],
+    ["Merge into main", "lane"],
+  ])("opens %s's dialog with the focus on Cancel, and says it makes one new version", async (press, branch) => {
+    const { user } = show(branch);
+    await user.click(await button(press));
+    const dialog = await screen.findByRole("dialog");
+
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(dialog).toHaveTextContent('"lane" merges into "main" as one new version.');
+  });
+});
+
+describe("ActivityFeed on an approval that no longer counts", () => {
+  const show = (initialReviewId: string | null) =>
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId={initialReviewId} />);
+  const approvedReview: api.ReviewSummary = { ...review, status: "approved", target_protected: true, approval_current: false, approval_stale_reason: "moved" };
+
+  it.each([
+    ["the branch moved", approvedReview, "approval out of date"],
+    ["it covers the branch as it is", { ...approvedReview, approval_current: true, approval_stale_reason: null }, "approved"],
+    ["the target takes any approval", { ...approvedReview, target_protected: false }, "approved"],
+  ])("a folded card reads by its list when %s", async (_, row, badge) => {
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [row] });
+    show(null);
+    expect(await screen.findByText(badge)).toBeInTheDocument();
+    expect(screen.queryByText(badge === "approved" ? "approval out of date" : "approved")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["moved", "no longer counts: the branch has changed since"],
+    ["unversioned", "no longer counts: it was given before approvals covered one exact version"],
+    ["replaced", "no longer counts: a later decision took its place"],
+    ["left", "no longer counts: they can't decide reviews here any more"],
+  ] as const)("says why one that is %s doesn't count, without the colour of one that does", async (lapsed, why) => {
+    const approval = { id: "a1", reviewer_id: "u2", reviewer_name: "Maya", decision: "approved", created_at: null };
+    vi.mocked(api.getReview).mockResolvedValue({
+      ...approvedDetail,
+      approvals: [{ ...approval, lapsed }, { ...approval, id: "a2", reviewer_name: "Ben", lapsed: null }] as api.ReviewApproval[],
+    });
+    show("r1");
+
+    const row = (await screen.findByText(new RegExp(why))).parentElement!;
+    expect(row).toHaveTextContent("Maya");
+    const counts = screen.getByText("Ben").parentElement!;
+    expect(counts).not.toHaveTextContent("no longer counts");
+    expect(within(counts).getByText("approved")).toHaveStyle({ color: "var(--orchestr-success)" });
+    expect(within(row).getByText("approved")).toHaveStyle({ color: "var(--orchestr-ink-subtle)" });
   });
 });

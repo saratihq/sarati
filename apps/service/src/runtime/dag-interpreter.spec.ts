@@ -14,6 +14,8 @@ import { eventTopicFor } from './event-wait';
 import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { FatalStepDurable } from './fatal-step.testkit';
 import type { CalledRunsData } from './stored-data';
+import { calledLoopTooLarge } from './sub-workflow-runner';
+import { WAKE_POLL_MS } from './timer-wait';
 
 /**
  * The gating scheduler's OWN semantics, on hand-built DagPlans: run/skip gating, IF port routing,
@@ -30,7 +32,7 @@ function echoProvider(fail: (actionId: string) => boolean = () => false): Manage
         ? Promise.reject(new Error(`boom:${input.actionId}`))
         : Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }
@@ -191,7 +193,7 @@ describe('DagInterpreter (gating scheduler)', () => {
         runStarted: () => Promise.resolve(),
         runFinished: () => Promise.resolve(),
         runUnwoundByCancel: () => Promise.resolve(),
-        isCancelled: () => Promise.resolve(false),
+        isStopped: () => Promise.resolve(false),
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepWaiting: (_runId: string, stepKey: string, topic: string) => {
@@ -962,7 +964,7 @@ describe('DagInterpreter (gating scheduler)', () => {
           : Promise.resolve({ output: { onCall: calls } });
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const result = await new DagInterpreter(flaky).run(
@@ -991,7 +993,7 @@ describe('a fatal error is never absorbed', () => {
         : Promise.resolve({ output: { ran: input.actionId } });
     },
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
   const lane: DagPlan = { id: 'dag#doomed:error', nodes: [action('handler')] };
@@ -1052,7 +1054,7 @@ describe('a fatal error is never absorbed', () => {
         runStarted: () => Promise.resolve(),
         runFinished: () => Promise.resolve(void ended.push('finished')),
         runUnwoundByCancel: () => Promise.resolve(void ended.push('cancelled')),
-        isCancelled: () => Promise.resolve(cancelled),
+        isStopped: () => Promise.resolve(cancelled),
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepAttempts: () => Promise.resolve(),
@@ -1076,6 +1078,34 @@ describe('a fatal error is never absorbed', () => {
       expect(calls).toEqual(['act.boom', 'act.flaky', 'act.handler']);
     },
   );
+
+  it.each([
+    ['cancelled', 2],
+    ['not ended', 3],
+  ])('reads during a long wait whether its run ended: %s, it makes %i tries', async (_, tries) => {
+    jest.useFakeTimers();
+    try {
+      let polls = 0;
+      const isStopped = (): Promise<boolean> => Promise.resolve(tries === 2 && ++polls > 9);
+      const none = (): Promise<void> => Promise.resolve();
+      const recorder = {
+        ...{ runStarted: none, runFinished: none, runUnwoundByCancel: none, stepStarted: none },
+        ...{ stepFinished: none, stepAttempts: none, isStopped },
+      } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
+      const ended = new DagInterpreter(provider)
+        .run(plan([action('boom', {}, [], { retry: { maxAttempts: 3, backoffMs: 60_000 } })]), {
+          externalUserId: 'u',
+          runId: 'run-1',
+          recorder,
+        })
+        .catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(tries === 2 ? 60_000 + 4 * WAKE_POLL_MS : 120_000);
+      expect(calls).toHaveLength(tries);
+      expect(await ended).toEqual(tries === 2 ? new RunCancelledError() : new Error('boom'));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   const laneThenFatal = (): DagNode[] => [action('boom', {}, [], { onErrorBranch: lane }), action('late')];
   it.each([
@@ -1195,6 +1225,38 @@ describe('what a code step and a called workflow hand the run', () => {
     expect(result.outputs.c).toEqual(fromCode);
     expect(result.outputs.w).toEqual(fromCall);
     expect((result.outputs.after as { props: unknown }).props).toEqual({ fromCode: 'code', fromCall: 42 });
+  });
+});
+
+describe('a called workflow whose loop returns more than its caller may pass on', () => {
+  const calling = plan([
+    { kind: 'callWorkflow', id: 'call', workflowId: 'child', input: {}, guards: [] },
+    action('after', { got: '{{call}}' }, [guard('call')]),
+  ]);
+  const runWhere = (failure: Error) => {
+    const interpreter = new DagInterpreter(echoProvider());
+    interpreter.setSubWorkflowRunner({ run: () => Promise.reject(failure) });
+    return interpreter.run(calling, { externalUserId: 'u' });
+  };
+  // As DBOS hands a recorded refusal back on a replay.
+  const replayed = Object.assign(new Error(calledLoopTooLarge().message), {
+    details: calledLoopTooLarge().details,
+  });
+
+  it.each([
+    ['first run', calledLoopTooLarge()],
+    ['replayed', replayed],
+  ])('leaves the call without a result, says so on it, and goes on (%s)', async (_name, refusal) => {
+    const { outputs, trace } = await runWhere(refusal);
+    expect(outputs.call).toBeUndefined();
+    expect(outputs.after).toMatchObject({ ran: 'act.after' });
+    expect(trace.find((entry) => entry.node === 'call')?.warnings).toEqual([
+      'The called workflow ended in a loop whose list is too large to pass on, so this step has no result. Add a step after the loop that returns what you need.',
+    ]);
+  });
+
+  it('still ends the run on any other failure of the call', async () => {
+    await expect(runWhere(new Error('nope'))).rejects.toThrow('nope');
   });
 });
 
@@ -1436,7 +1498,7 @@ describe('a failure and a success that land together', () => {
         return { output: { ran: input.actionId } };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const nodes = [...order.map((id) => action(id)), action('after', {}, [guard('passes')])];

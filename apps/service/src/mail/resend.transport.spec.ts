@@ -31,6 +31,16 @@ describe('mail through Resend', () => {
   let mailer: Mailer;
   let answer: { status: number; body: unknown };
   const send = () => mailer.send(ENVELOPE, () => CONTENT);
+  const mailerThrough = (apiUrl: string): Mailer =>
+    mailerFor({
+      frontendUrl: 'http://127.0.0.1:3100',
+      mailTransport: {
+        kind: 'resend',
+        apiKey: 're_unit_fake_key',
+        apiUrl,
+        from: { name: 'Sarati', address: 'no-reply@acme.example' },
+      },
+    });
 
   beforeAll(async () => {
     server = createServer((req, res) => {
@@ -46,15 +56,7 @@ describe('mail through Resend', () => {
   beforeEach(() => {
     jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
-    mailer = mailerFor({
-      frontendUrl: 'http://127.0.0.1:3100',
-      mailTransport: {
-        kind: 'resend',
-        apiKey: 're_unit_fake_key',
-        apiUrl: url,
-        from: { name: 'Sarati', address: 'no-reply@acme.example' },
-      },
-    });
+    mailer = mailerThrough(url);
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -98,9 +100,36 @@ describe('mail through Resend', () => {
     },
   );
 
-  it('takes an answer with no id as the provider unavailable', async () => {
+  it('takes an answer with no id as the provider unavailable, the message perhaps sent', async () => {
     answer = { status: 200, body: {} };
-    await expect(send()).rejects.toBeInstanceOf(MailUnavailable);
+    const refusal = await send().catch((err: unknown) => err);
+    expect(refusal).toBeInstanceOf(MailUnavailable);
+    expect(refusal).toMatchObject({ surelyUnsent: false });
+  });
+
+  it.each([
+    [401, 'missing_api_key', true],
+    [403, 'validation_error', true],
+    [422, 'validation_error', true],
+    [429, 'rate_limit_exceeded', true],
+    [429, 'daily_quota_exceeded', true],
+    [500, 'application_error', false],
+    [502, 'bad_gateway', false],
+    [504, 'gateway_timeout', false],
+  ])('answering %i %s, surely sent nothing: %s', async (status, name, surelyUnsent) => {
+    expect((await refusalOf(status, name)).surelyUnsent).toBe(surelyUnsent);
+  });
+
+  it('surely sent nothing where it can’t be reached, but not where it hangs up on the request', async () => {
+    const hangsUp = createServer((req) => void req.resume().on('end', () => req.socket.destroy()));
+    await new Promise<void>((resolve) => hangsUp.listen(0, '127.0.0.1', resolve));
+    const apiUrl = `http://127.0.0.1:${(hangsUp.address() as AddressInfo).port}`;
+    const through = mailerThrough(apiUrl);
+    const tried = async () =>
+      (await through.send(ENVELOPE, () => CONTENT).catch((e: unknown) => e)) as MailError;
+    expect(await tried()).toMatchObject({ name: 'MailUnavailable', surelyUnsent: false });
+    await new Promise((resolve) => hangsUp.close(resolve));
+    expect(await tried()).toMatchObject({ name: 'MailUnavailable', surelyUnsent: true });
   });
 
   it('takes a spent daily limit as reached until midnight UTC, when Resend resets it', async () => {

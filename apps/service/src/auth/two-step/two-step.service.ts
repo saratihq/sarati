@@ -43,7 +43,6 @@ import {
   reverifyOneMethod,
   twoStepAlreadyOn,
   twoStepOff,
-  twoStepPaused,
   twoStepUnavailable,
 } from './two-step-errors';
 import { otpauthUri } from './totp';
@@ -121,7 +120,7 @@ export class TwoStepService {
 
   /** New backup codes, the old ones dead, once `factor` proves the account; shown once, and the account emailed. */
   async regenerate(principal: SessionPrincipal, factor: SecondFactor): Promise<{ backup_codes: string[] }> {
-    const turn = await this.turnFor(principal.user.id, factor);
+    const turn = await this.turnFor(principal, factor);
     const regenerated = await this.dataSource.transaction((em) => {
       return regenerateBackupCodes(sqlOver(em), turn, factor, this.seal, this.openSignup);
     });
@@ -135,20 +134,20 @@ export class TwoStepService {
       return { backup_codes: regenerated.done };
     }
     if (regenerated === 'account_deleted' || regenerated === 'session_ended') throw unwritten(regenerated);
-    throw this.refused(turn, regenerated);
+    throw await this.refused(turn, regenerated);
   }
 
   /** Turn two-step off once `factor` proves the account, and email it; with no factor, discard a set-up begun and not yet confirmed. */
   async turnOff(principal: SessionPrincipal, factor: SecondFactor | null): Promise<void> {
     const userId = principal.user.id;
-    const turn = factor && (await this.turnFor(userId, factor));
+    const turn = factor && (await this.turnFor(principal, factor));
     const turned = await this.dataSource.transaction((em) => {
       return turnOffTwoStep(
         sqlOver(em),
         userId,
         this.seal,
         turn && factor && { turn, factor },
-        this.openSignup,
+        this.config.get('env', { infer: true }),
       );
     });
     if (turned === 'set_up_discarded') return;
@@ -161,23 +160,25 @@ export class TwoStepService {
     if (turned === 'needs_factor') throw reverifyOneMethod();
     if (turned === 'account_deleted' || turned === 'session_ended') throw unwritten(turned);
     if (turned === 'off' || !turn) throw twoStepOff();
-    throw this.refused(turn, turned);
+    throw await this.refused(turn, turned);
   }
 
   /** Confirm the caller is still the holder of its session by `factor`, stamping it as just verified. */
   async reverify(principal: SessionPrincipal, factor: SecondFactor): Promise<IssuedSession> {
-    const turn = await this.turnFor(principal.user.id, factor);
-    return this.dataSource.transaction(async (em) => {
+    const turn = await this.turnFor(principal, factor);
+    const confirmed = await this.dataSource.transaction(async (em) => {
       const proof = await proveSecondFactor(sqlOver(em), turn, factor, this.seal);
-      if (proof !== 'proven') throw this.refused(turn, proof);
+      if (proof !== 'proven') return proof;
       const stamped = await this.sessions.stamp(principal.user.id, principal.sessionId, 'second_factor', em);
       if (!stamped) throw sessionEnded();
       return stamped;
     });
+    if (typeof confirmed === 'string') throw await this.refused(turn, confirmed);
+    return confirmed;
   }
 
-  private refused(turn: SecondFactorTurn, proof: Exclude<Proof, 'proven'>): DomainError {
-    if (proof === 'wrong') this.failures.secondFactorWrong(turn);
+  private async refused(turn: SecondFactorTurn, proof: Exclude<Proof, 'proven'>): Promise<DomainError> {
+    if (proof === 'wrong') await this.failures.sessionCodeWrong(turn);
     return refusedProof(proof, turn);
   }
 
@@ -197,12 +198,15 @@ export class TwoStepService {
   }
 
   // Asked before the code is counted, so a code that could never be judged costs no turn.
-  private async turnFor(userId: string, factor: SecondFactor): Promise<SecondFactorTurn> {
-    const ready = await factorReadiness(sqlOver(this.dataSource.manager), userId, factor, this.seal);
+  private async turnFor(principal: SessionPrincipal, factor: SecondFactor): Promise<SecondFactorTurn> {
+    const ready = await factorReadiness(
+      sqlOver(this.dataSource.manager),
+      principal.user.id,
+      factor,
+      this.seal,
+    );
     if (ready === 'off') throw twoStepOff();
     if (ready === 'unreadable') throw authenticatorUnreadable();
-    const turn = await this.failures.takeSecondFactorTurn(userId);
-    if ('pausedForS' in turn) throw twoStepPaused(turn.pausedForS);
-    return turn;
+    return this.failures.takeSessionCodeTurn(principal);
   }
 }

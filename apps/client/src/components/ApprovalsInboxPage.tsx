@@ -91,18 +91,18 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
       style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
     >
       <div className="flex items-center gap-3 flex-wrap">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 max-md:basis-full max-md:wrap-anywhere">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
             {run.workflow_id ? (
               <Link
                 href={`/workflows/${run.workflow_id}/runs`}
-                className="text-[13px] font-semibold truncate hover:underline underline-offset-2"
+                className="text-[13px] font-semibold md:truncate hover:underline underline-offset-2"
                 style={{ color: "var(--orchestr-ink)" }}
               >
                 {run.workflow_name || "Untitled workflow"}
               </Link>
             ) : (
-              <span className="text-[13px] font-semibold truncate" style={{ color: "var(--orchestr-ink)" }}>
+              <span className="text-[13px] font-semibold md:truncate" style={{ color: "var(--orchestr-ink)" }}>
                 {run.workflow_name || "Untitled workflow"}
               </span>
             )}
@@ -113,7 +113,7 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
               {run.topic}
             </span>
             {run.step_key && (
-              <span className="text-[11px] font-mono truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              <span className="text-[11px] font-mono md:truncate" style={{ color: "var(--orchestr-ink-subtle)" }}>
                 {run.step_key}
               </span>
             )}
@@ -123,7 +123,7 @@ function WaitingRow({ run, now, mine }: { run: WaitingRun; now: number; mine: bo
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2 mt-1 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+          <div className="flex max-md:flex-wrap items-center gap-2 max-md:gap-y-0.5 mt-1 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
             <span className="inline-flex items-center gap-1">
               <User size={11} />
               {mine ? "you" : run.triggered_by.name || run.triggered_by.email || "a teammate"}

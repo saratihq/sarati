@@ -6,6 +6,7 @@ import { Test } from '@nestjs/testing';
 import { UnauthorizedException, type ExecutionContext } from '@nestjs/common';
 import { SignJWT } from 'jose';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import {
   runApplyOps,
   runAskUser,
@@ -82,12 +83,13 @@ async function collect(events: AsyncGenerator<AttachEvent>): Promise<AttachEvent
 async function makeService(
   queryFn: QueryFn,
   client: Partial<WorkflowServiceClient> = {},
-  threads: ThreadStore = new ThreadStore(null, NO_SDK_HOME), // default: persistence off — the memory-only baseline
+  threads: ThreadStore = new ThreadStore(null, NO_SDK_HOME, new ShutdownDeadline()), // default: persistence off — the memory-only baseline
 ): Promise<{ service: ComposerService; sessions: SessionStore; answers: PendingAnswers }> {
   const moduleRef = await Test.createTestingModule({
     providers: [
       ComposerService,
       SessionStore,
+      ShutdownDeadline,
       PendingAnswers,
       { provide: ConfigService, useValue: { get: () => ENV } },
       { provide: WorkflowServiceClient, useValue: client },
@@ -177,7 +179,7 @@ function makeCtx(
     lastUsedAt: Date.now(),
     seq: 0,
     buffer: [],
-    subscriber: null,
+    subscribers: new Set(),
     callerToken: 'caller-jwt',
     callerAddress: null,
     ownerSub: null,
@@ -767,28 +769,119 @@ describe('ComposerService.attach (refresh replay)', () => {
     expect(after.at(-1)).toMatchObject({ event: 'replayed', data: {} });
   });
 
-  it('an attach REPLACES the previous consumer (refreshed tab wins) and unknown sessions error', async () => {
-    const { service, sessions } = await makeService(scriptedQuery([]));
-    const session = sessions.create(null, null);
-    session.busy = true;
-    const old = new EventChannel<SequencedComposerEvent>();
-    session.subscriber = old;
-
-    const consumer = collect(
-      (async function* () {
-        for await (const e of service.attach({ sessionId: session.id, lastSeq: 0 }, never)) {
-          yield e;
-          if (e.event === 'done') return;
-        }
-      })(),
-    );
-    await new Promise((r) => setTimeout(r, 20));
-    expect(old.push({ event: 'assistant_text', data: { text: 'x' }, seq: 999 })).toBe(false); // closed
-    emitToSession(session, { event: 'done', data: { session_id: session.id, duration_ms: 1 } });
-    await consumer;
-
+  it('an attach to an unknown session errors', async () => {
+    const { service } = await makeService(scriptedQuery([]));
     const unknown = await collect(service.attach({ sessionId: crypto.randomUUID(), lastSeq: 0 }, never));
-    expect(unknown[0]!.event).toBe('error');
+    expect(unknown).toEqual([expect.objectContaining({ event: 'error', seq: 0 })]);
+  });
+});
+
+describe('one answer open in several tabs', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 20));
+  const words = (text: string) => ({
+    type: 'stream_event',
+    event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+  });
+
+  /** A turn that says `one`, waits for `go()`, says `two` and ends. */
+  async function twoWordTurn() {
+    let go: () => void = () => undefined;
+    const held = new Promise<void>((r) => (go = r));
+    const query = (() => {
+      const turn = (async function* () {
+        yield { type: 'system', subtype: 'init', session_id: 'sdk-tabs' };
+        yield words('one');
+        await held;
+        yield words('two');
+        yield { type: 'result', subtype: 'success' };
+      })();
+      return Object.assign(turn, { close: () => undefined });
+    }) as unknown as QueryFn;
+    const { service, sessions } = await makeService(query);
+    const session = sessions.create(null, null);
+    const tab = (events: AsyncGenerator<AttachEvent>) => {
+      const seen: AttachEvent[] = [];
+      const over = (async () => {
+        for await (const event of events) seen.push(event);
+      })();
+      const said = () => seen.flatMap((e) => (e.event === 'assistant_text' ? [e.data.text] : []));
+      return { seen, over, said };
+    };
+    const send = (gone = never) =>
+      tab(service.stream({ message: 'hi', session_id: session.id }, gone, NO_CALLER));
+    const open = (gone = never, lastSeq = 1) => tab(service.attach({ sessionId: session.id, lastSeq }, gone));
+    return { service, session, go, send, open, tab };
+  }
+
+  it.each([1, 3])('all %i tabs hear each event once, to the end, and leave nothing behind', async (count) => {
+    const { session, go, send, open } = await twoWordTurn();
+    const tabs = [send()];
+    await tick();
+    while (tabs.length < count) {
+      tabs.push(open());
+      await tick();
+    }
+    go();
+    await Promise.all(tabs.map((tab) => tab.over));
+
+    for (const tab of tabs) {
+      expect(tab.said()).toEqual(['one', 'two']);
+      expect(tab.seen.at(-1)!.event).toBe('done');
+    }
+    expect(session.subscribers.size).toBe(0);
+    expect(session.orphanTimer).toBeNull();
+  });
+
+  it('a tab that closes takes neither the answer from the other nor starts the wait for a reader; the last one does', async () => {
+    const { session, go, send, open } = await twoWordTurn();
+    const [first, second] = [new AbortController(), new AbortController()];
+    send(first.signal);
+    await tick();
+    const other = open(second.signal);
+    await tick();
+    first.abort();
+    await tick();
+    expect(session.orphanTimer).toBeNull();
+    expect(session.subscribers.size).toBe(1);
+
+    second.abort();
+    await tick();
+    expect(session.orphanTimer).not.toBeNull();
+    const back = open(never, other.seen.at(-1)!.seq);
+    await tick();
+    expect(session.orphanTimer).toBeNull();
+    go();
+    await back.over;
+    expect(back.said()).toEqual(['two']);
+    expect(back.seen.at(-1)!.event).toBe('done');
+  });
+
+  it('a reader that was gone before it joined counts as none', async () => {
+    const { session, go, send } = await twoWordTurn();
+    const { over } = send(AbortSignal.abort());
+    await tick();
+    expect(session.subscribers.size).toBe(0);
+    expect(session.orphanTimer).not.toBeNull();
+    go();
+    await over;
+  });
+
+  it('a tab still reading the history as another sends hears the message too, and its sender does not', async () => {
+    const { service, session, go, send, tab } = await twoWordTurn();
+    const history = service.attach({ sessionId: session.id, lastSeq: 0 }, never);
+    expect([(await history.next()).value, (await history.next()).value]).toMatchObject([
+      { event: 'session' },
+      { event: 'snapshot' },
+    ]);
+    const sender = send();
+    await tick();
+    const reading = tab(history);
+    await tick();
+    go();
+    await Promise.all([reading.over, sender.over]);
+    expect(reading.seen.filter((e) => e.event === 'user_message')).toHaveLength(1);
+    expect(reading.said()).toEqual(['one', 'two']);
+    expect(sender.seen.map((e) => e.event)).not.toContain('user_message');
   });
 });
 
@@ -845,12 +938,19 @@ describe('ComposerService orphan grace (disconnect ≠ abort)', () => {
 describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: landed batch updates the draft, emits op_applied, forwards the caller token', async () => {
     const ir = { nodes: [{ id: 'trigger', node_type: 'orchestr:trigger' }], edges: [] };
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir });
+    const applied = ['added node "trigger" (orchestr:trigger)'];
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir, applied });
     const { context, session, emitted } = makeCtx({ applyOps });
     const ops = [{ op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } }];
 
     const result = await runApplyOps(context, ops);
     expect(result.isError).toBeUndefined();
+    expect(result.content).toEqual([
+      {
+        type: 'text',
+        text: 'Applied. Canvas now has 1 step(s): trigger (orchestr:trigger)\nadded node "trigger" (orchestr:trigger)',
+      },
+    ]);
     expect(session.draftIr).toBe(ir);
     expect(emitted).toEqual([{ event: 'op_applied', data: { ops, ir } }]);
     expect(applyOps).toHaveBeenCalledWith(expect.anything(), ops, SESSION_CALLER);
@@ -861,7 +961,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
    * stored label beside the real option and a human cannot tell them apart.
    */
   it('runApplyOps: a dropdown LABEL the agent wrote is stored as the option value', async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const { context } = makeCtx({
       applyOps,
       getActionSchema: jest.fn().mockResolvedValue({
@@ -917,7 +1017,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: with several accounts for the app, options load as none of them — never a guess', async () => {
     const loadOptions = jest.fn().mockResolvedValue([]);
     const { context } = makeCtx({
-      applyOps: jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } }),
+      applyOps: jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] }),
       getActionSchema: jest.fn().mockResolvedValue({
         type: 'slack.send_channel_message',
         parameters: { channel: { type: 'DROPDOWN' } },
@@ -941,7 +1041,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   });
 
   it('runApplyOps: changing one field of a step that chose an account loads its options as that account', async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const accounts = ['conn-work', 'conn-personal'];
     const runAs = jest.fn((document: WorkflowIr) => {
       const [node] = document.nodes as Array<{ parameters: { connectionId?: unknown } }>;
@@ -991,7 +1091,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   });
 
   it("runApplyOps: a trigger's options load as the account it names, else the caller's first active one for its app — never as a step's", async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const runAs = jest.fn();
     const loadOptions = jest.fn((_type: string, _prop: string, connectionId: string | null) =>
       Promise.resolve(connectionId === 'asana-work' ? [{ label: 'Marketing', value: '1201' }] : null),
@@ -1511,6 +1611,7 @@ describe('A4 tools: find_trigger / need_connection / fill_params', () => {
     const applyOps = jest.fn().mockResolvedValue({
       ok: true,
       ir: { nodes: [{ id: 'post_slack', node_type: 'slack.send_channel_message' }], edges: [] },
+      applied: [],
     });
     const { context, emitted } = makeCtx(
       {
@@ -1853,6 +1954,21 @@ describe('WorkflowServiceClient credentials', () => {
       global.fetch = realFetch;
     }
     expect(asked[1]).toMatch(/\/api\/runs\/u-ada%3Anightly$/);
+  });
+
+  it('hands on what each edit did, and does without it from a service that does not say', async () => {
+    const realFetch = global.fetch;
+    const ir = { nodes: [], edges: [] };
+    const applied = ['The default is now output 3'];
+    const answers = [{ ir, applied }, { ir }];
+    global.fetch = () => Promise.resolve(new Response(JSON.stringify(answers.shift()), { status: 201 }));
+    try {
+      const client = clientWith({ ...ENV, mockAuth: true });
+      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({ ok: true, ir, applied });
+      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({ ok: true, ir, applied: [] });
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   it("runs every call in the caller's workspace, and in their personal one when they name none", async () => {

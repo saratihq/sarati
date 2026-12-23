@@ -17,3 +17,6 @@ export const INVITE_ROOT_LOCK_SPACE = 7305;
 
 /** The address code budget's space: one key per address, so its emailed codes are sent, and guessed, in turn and each counts the ones before it. */
 export const ADDRESS_CODE_LOCK_SPACE = 7306;
+
+/** The sign-in record lock's space: one key per account, so its day's sign-in events are counted and written in turn; every wait for it is bounded, so it deadlocks nothing whatever its holder takes next. */
+export const ACCOUNT_EVENT_LOCK_SPACE = 7307;

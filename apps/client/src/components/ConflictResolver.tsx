@@ -6,8 +6,11 @@ import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react"
 import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
-import { readableJson } from "@/lib/changedValue";
+import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
+import { rememberOpener } from "@/lib/focusReturn";
+import { keysOfPath } from "@/lib/keysOfPath";
 import { useDialogKeys } from "@/lib/useDialogKeys";
+import StepId from "./StepId";
 
 // The in-app three-way merge conflict resolver, one decision per card. Endpoint-agnostic: the caller's
 // `onResolve` re-POSTs its own merge endpoint, so nothing merges until "Complete merge" succeeds.
@@ -36,7 +39,7 @@ interface Decision {
 // "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
 function fieldLabel(path: string | null): string {
   if (!path) return "value";
-  const parts = path.split(".").filter(Boolean);
+  const parts = keysOfPath(path) ?? [path];
   if (parts[0] === "parameters") parts.shift();
   return parts.length ? parts.join(" › ") : path;
 }
@@ -56,8 +59,43 @@ function jsonError(text: string): string | null {
   }
 }
 
-function ValueBlock({ val, tone }: { val: unknown; tone: "neutral" | "source" | "target" }) {
-  const empty = val === undefined || val === null || val === "";
+/** The steps, by id, whose name another step named here has too. */
+function sharingAName(conflicts: ConflictInfo[]): Set<string> {
+  const idsOf = new Map<string, Set<string>>();
+  for (const { node_id, node_name } of conflicts.flatMap((c) => [c, ...(c.leads_to ?? [])])) {
+    idsOf.set(node_name, (idsOf.get(node_name) ?? new Set()).add(node_id));
+  }
+  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+}
+
+/** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
+function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[], shared: Set<string>): string[] {
+  // A step's own choice, not one on a field of it.
+  const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
+  const isDeleted = (id: string) => choiceOn.get(id) === "delete";
+  const isOtherPicked = ({ node_id, side }: { node_id: string; side: string }) => {
+    const choice = choiceOn.get(node_id);
+    return choice !== undefined && choice !== side && choice !== "custom";
+  };
+  return (deletion.leads_to ?? [])
+    .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
+    .map((step) => `"${step.node_name}"${shared.has(step.node_id) ? ` (${step.node_id})` : ""}`);
+}
+
+function ValueBlock({
+  val,
+  tone,
+  kind,
+  absent = "not there",
+}: {
+  val: unknown;
+  tone: "neutral" | "source" | "target";
+  kind: ValueKind;
+  /** How a side reads that has no such key inside the value. */
+  absent?: string;
+}) {
+  const isAbsent = kind === "part" && val === undefined;
+  const empty = !hasValue(val, kind) || val === "";
   const bg =
     tone === "source"
       ? "var(--orchestr-success-tint)"
@@ -70,7 +108,7 @@ function ValueBlock({ val, tone }: { val: unknown; tone: "neutral" | "source" | 
       className="mt-1.5 max-h-40 overflow-auto rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words m-0"
       style={{ background: bg, color: text }}
     >
-      {val === "" ? "(empty)" : readableJson(val)}
+      {isAbsent ? absent : val === "" ? "(empty)" : readableJson(val, kind)}
     </pre>
   );
 }
@@ -130,20 +168,26 @@ function OptionRow({
 
 function ConflictCard({
   conflict,
+  nameShared,
   index,
   sourceBranch,
   targetBranch,
   decision,
+  leftAlone,
   onChange,
 }: {
   conflict: ConflictInfo;
+  nameShared: boolean;
   index: number;
   sourceBranch: string;
   targetBranch: string;
   decision: Decision;
+  /** The steps a deletion would leave with nothing before them. */
+  leftAlone: string[];
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
+  const spokenName = nameShared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
 
   const cardStyle = {
     background: "var(--orchestr-surface-card)",
@@ -164,8 +208,11 @@ function ConflictCard({
         {decision.choice ? <Check size={11} strokeWidth={3} /> : index + 1}
       </span>
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-semibold truncate" style={{ color: "var(--orchestr-ink)" }}>
-          {conflict.node_name}
+        <div className="flex items-baseline gap-1.5 min-w-0">
+          <span className="text-[13px] font-semibold truncate" style={{ color: "var(--orchestr-ink)" }}>
+            {conflict.node_name}
+          </span>
+          {nameShared && <StepId id={conflict.node_id} />}
         </div>
         {conflict.kind === "field" ? (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -201,7 +248,7 @@ function ConflictCard({
           <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited node, or accept the
           deletion?
         </p>
-        <div role="radiogroup" aria-label={`Resolve ${conflict.node_name}`} className="space-y-1.5">
+        <div role="radiogroup" aria-label={`Resolve ${spokenName}`} className="space-y-1.5">
           <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited node">
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               <Pencil size={11} className="shrink-0" /> The node stays, with its edits and connections.
@@ -213,8 +260,12 @@ function ConflictCard({
             label="Accept the deletion"
           >
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Trash2 size={11} className="shrink-0" /> The node goes, with its connections. A step only it led to then
-              runs on every start.
+              <Trash2 size={11} className="shrink-0" />
+              <span className="min-w-0 break-words">
+                The node goes, with its connections.
+                {leftAlone.length > 0 &&
+                  ` ${new Intl.ListFormat("en").format(leftAlone)} then ${leftAlone.length === 1 ? "has nothing before it and runs" : "have nothing before them and run"} on every start.`}
+              </span>
             </span>
           </OptionRow>
         </div>
@@ -228,25 +279,25 @@ function ConflictCard({
   }
 
   // field conflict
+  const kind = kindAt(conflict.field_path);
+  const absent = conflict.ancestor_value === undefined ? "not there" : "removed";
   const editing = decision.choice === "custom";
   const liveJsonError = editing ? jsonError(decision.customText) : null;
   return (
     <div className="rounded-xl p-3.5" style={cardStyle}>
       {header}
-      {conflict.ancestor_value !== undefined && (
-        <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Originally
-          <ValueBlock val={conflict.ancestor_value} tone="neutral" />
-        </div>
-      )}
-      <div role="radiogroup" aria-label={`Resolve ${conflict.node_name} · ${fieldLabel(conflict.field_path)}`} className="space-y-1.5 mt-2.5">
+      <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        Originally
+        <ValueBlock val={conflict.ancestor_value} tone="neutral" kind={kind} />
+      </div>
+      <div role="radiogroup" aria-label={`Resolve ${spokenName} · ${fieldLabel(conflict.field_path)}`} className="space-y-1.5 mt-2.5">
         <OptionRow
           selected={decision.choice === "source"}
           onSelect={() => set("source")}
           label="Use theirs"
           hint={sourceBranch}
         >
-          <ValueBlock val={conflict.source_value} tone="source" />
+          <ValueBlock val={conflict.source_value} tone="source" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow
           selected={decision.choice === "target"}
@@ -254,7 +305,7 @@ function ConflictCard({
           label="Use current"
           hint={targetBranch}
         >
-          <ValueBlock val={conflict.target_value} tone="target" />
+          <ValueBlock val={conflict.target_value} tone="target" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow selected={editing} onSelect={() => set("custom")} label="Edit" hint="write a custom value">
           {editing && (
@@ -306,18 +357,23 @@ export default function ConflictResolver({
   onCancel,
 }: ConflictResolverProps) {
   const [decisions, setDecisions] = useState<Decision[]>(() =>
-    // Each "Edit" buffer starts from the source value rather than a blank box.
-    conflicts.map((c) => ({ choice: undefined, customText: serialize(c.source_value), error: null })),
+    // Each "Edit" buffer starts from a side's value rather than a blank box.
+    conflicts.map((c) => ({
+      choice: undefined,
+      customText: serialize(c.source_value === undefined ? c.target_value : c.source_value),
+      error: null,
+    })),
   );
+  const shared = useMemo(() => sharingAName(conflicts), [conflicts]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
+  const [focusOpener] = useState(rememberOpener);
   useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
     panelRef.current?.focus();
-    return () => prev?.focus?.();
-  }, []);
+    return () => focusOpener();
+  }, [focusOpener]);
 
   // Escape cancels (nothing merged) unless a merge is already in flight.
   useDialogKeys(panelRef, () => !submitting && onCancel());
@@ -435,10 +491,12 @@ export default function ConflictResolver({
             <ConflictCard
               key={`${c.node_id}:${c.field_path ?? "deleted"}`}
               conflict={c}
+              nameShared={shared.has(c.node_id)}
               index={i}
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
+              leftAlone={leftAloneBy(c, conflicts, decisions, shared)}
               onChange={(next) => setDecision(i, next)}
             />
           ))}

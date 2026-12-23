@@ -27,7 +27,7 @@ import { toast } from "@/lib/toast";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { useAuth } from "@/store/useAuth";
-import { activeOrgOf, useOrgs } from "@/store/useOrgs";
+import { useWorkspace } from "@/store/useOrgs";
 
 const CONNECTIONS = "/integrations?picker=0";
 const NAME_ID = "profile-name";
@@ -415,9 +415,8 @@ function Identity() {
 
 function PersonalWorkspace() {
   const router = useRouter();
-  const loaded = useOrgs((s) => s.loaded);
-  const active = useOrgs(activeOrgOf);
-  const elsewhere = loaded && active && !active.is_personal ? active : null;
+  const workspace = useWorkspace();
+  const elsewhere = workspace.kind === "team";
 
   const open = () => {
     if (!elsewhere) return router.push(CONNECTIONS);
@@ -438,7 +437,7 @@ function PersonalWorkspace() {
       </SettingsRowHeader>
       {elsewhere && (
         <p className="text-[11px] mt-3 mb-0" style={SUBTLE}>
-          {`You're working in ${elsewhere.name}. Opening this switches you to your personal workspace.`}
+          {`You're working in ${workspace.name ?? "a team workspace"}. Opening this switches you to your personal workspace.`}
         </p>
       )}
     </SettingsCard>

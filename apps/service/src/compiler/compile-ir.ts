@@ -1,7 +1,7 @@
 import type { IRNode } from '../ir/models';
 import { APP_SLUG } from '../runtime/app-slug';
 import type { Condition, CompareOp } from '../runtime/conditions';
-import type { CodeNode, RunNode } from '../runtime/run-plan';
+import { type CodeNode, RETRY_WAIT_MAX_MS, type RunNode } from '../runtime/run-plan';
 import { assertAnswerableTopic } from '../runtime/timer-wait';
 
 /**
@@ -47,6 +47,11 @@ export function isTriggerNode(
   return node.metadata?.trigger === true;
 }
 
+/** A Code step, whose text is run as it is written: no reference in it is filled. */
+export function isCodeNode(node: Pick<IRNode, 'node_type'>): boolean {
+  return node.node_type === ORCHESTR_CODE;
+}
+
 // The native canvas trigger kinds, spelled as literals rather than imported from
 // src/triggers, which the moat rules forbid. The trigger layer's constants carry the SAME values
 // and a compiler test guards that they stay in lockstep.
@@ -62,10 +67,9 @@ export const INTERNAL_ACTION_TYPE = /^@[\w.-]+\/[\w.-]+:[\w.-]+$/;
 // Retry caps — `parameters.retry` comes from the version doc, so clamp it here: a typo
 // or hostile config must not loop forever or sleep for hours inside a step.
 const RETRY_MAX_ATTEMPTS_CAP = 10;
-const RETRY_BACKOFF_CAP_MS = 60_000;
 
-/** Parse + clamp `parameters.retry` into an ActionNode retry policy; absent or ≤1 attempt ⇒ none. */
-function retryPolicyOf(
+/** Parse + clamp `parameters.retry` into a step's retry policy; absent or ≤1 attempt ⇒ none. */
+export function retryPolicyOf(
   raw: unknown,
 ): { retry: { maxAttempts: number; backoffMs: number } } | Record<string, never> {
   if (!raw || typeof raw !== 'object') return {};
@@ -77,7 +81,7 @@ function retryPolicyOf(
   return {
     retry: {
       maxAttempts: Math.min(attempts, RETRY_MAX_ATTEMPTS_CAP),
-      backoffMs: Math.max(0, Math.min(backoff, RETRY_BACKOFF_CAP_MS)),
+      backoffMs: Math.max(0, Math.min(backoff, RETRY_WAIT_MAX_MS)),
     },
   };
 }
@@ -110,7 +114,7 @@ export function mapNode(node: IRNode, translate: (value: unknown) => unknown): R
       timeoutMs: Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : DEFAULT_WAIT_TIMEOUT_MS,
     };
   }
-  if (node.node_type === ORCHESTR_CODE) return buildCodeNode(node);
+  if (isCodeNode(node)) return buildCodeNode(node);
   if (PUBLIC_ACTION_TYPE.test(node.node_type) || INTERNAL_ACTION_TYPE.test(node.node_type)) {
     // Parameters ARE the props; `connectionId` becomes the checkpoint-safe auth reference, and the
     // Policy fields are destructured OUT so they never leak to the provider.

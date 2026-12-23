@@ -73,14 +73,15 @@ const SINGLE_DEFINITION = [
   // Constitution #28 — how big a step's output is.
   { symbol: 'jsonBytesExceed', definedIn: 'runtime/stored-data.ts' },
   { symbol: 'dataRefusal', definedIn: 'runtime/stored-data.ts' },
-  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, and which count an account's own password checks run under.
+  // Constitution #30 — which session rows still work, how they end, how an access token is minted, what counts as recently verified, who writes a password, which count of sign-in at its address it forgets, and what a session's own count is named by.
   { symbol: 'liveSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'revokeSessions', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'mintAccess', definedIn: 'auth/sessions/access-token.ts' },
   { symbol: 'recentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'assertRecentlyVerified', definedIn: 'auth/reverification.ts' },
   { symbol: 'writePassword', definedIn: 'auth/credentials.ts' },
-  { symbol: 'accountFailureKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
+  { symbol: 'ownMailboxKeyOf', definedIn: 'auth/local/sign-in-failures.ts' },
+  { symbol: 'openedSessionOf', definedIn: 'auth/sessions/session-rows.ts' },
   // Constitution #33 — which session rows a request is signed in by, whether an account has two-step on, and how a second factor is judged.
   { symbol: 'acceptedSessionSql', definedIn: 'auth/sessions/session-rows.ts' },
   { symbol: 'enrolledSql', definedIn: 'auth/two-step/second-factors.ts' },
@@ -534,11 +535,12 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(callersOf(/\baccountRefs\??\.fill\s*\(/, '')).toEqual(['providers/action-router.provider.ts']);
   });
 
-  /** Constitution #17: a text is read for references once. Beside the resolver, a save's warnings read the document, and an AI step's warning what its model wrote. */
+  /** Constitution #17: a text is read for references once. Beside the resolver, a save's warnings read the document, the compiler which variables a workflow names, and an AI step's warning what its model wrote. */
   it('nothing else looks for references in a text', () => {
     const reads = /\b(?:findReferences|referencesIn|replaceReferences)\s*\(/;
     expect(callersOf(reads, 'runtime/reference-scan.ts').sort()).toEqual([
       'compiler/ref-lint.ts',
+      'compiler/vars-ref.ts',
       'runtime/account-ref.ts',
       'runtime/agent.ts',
       'runtime/reference-resolver.ts',
@@ -611,6 +613,19 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
+  /** Constitution #30: a session opened without the account's password names its provider, whose sessions share one count of wrong passwords; the rest are opened by whoever just typed the password or just chose it. A new door here is one of the two, or signing in through it would bring fresh guesses at the password. */
+  it('a session is opened only by a sign-in with the password, a sign-up or reset that sets it, or a provider', () => {
+    const openings = sources().flatMap((f) =>
+      [...f.text.matchAll(/\bsessions\s*\.(create|open|openWith)\(/g)].map((call) => `${f.rel} ${call[1]}`),
+    );
+    expect(openings).toEqual([
+      'auth/local/local-auth.service.ts open',
+      'auth/local/local-auth.service.ts create',
+      'auth/local/passwords.service.ts create',
+      'auth/sign-in/sign-in.service.ts openWith',
+    ]);
+  });
+
   /** Constitution #30: an act that ends an account's other sessions and keeps one does it through `endOtherSessions`, which gives the one kept a new id; every other ending is of one session or of them all. A new site here either keeps none, or belongs in `endOtherSessions`. */
   it('the other sessions of an account are ended, and one kept, only by endOtherSessions', () => {
     const endings = sources().flatMap((f) =>
@@ -679,7 +694,26 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
-  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkAccount` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
+  /** Constitution #24 and #30: one file writes the events of sign-ins and one those of agents and API keys, so none is written without its limits; only the trim and an account's deletion delete events. */
+  it('the events of sign-ins, agents and API keys are spelled only where they are written', () => {
+    const spelling = (events: RegExp): string[] =>
+      sources()
+        .filter((f) => spelledStrings(f.text).some((text) => events.test(text)))
+        .map((f) => f.rel)
+        .sort();
+    expect(spelling(/\buser\.(signed_in|session_revoked|sign_in_paused|confirm_paused)\b/)).toEqual([
+      'auth/account-events.ts',
+    ]);
+    expect(spelling(/\b(agent\.(dis)?connected|api_key\.(created|revoked))\b/)).toEqual([
+      'auth/credential-events.ts',
+    ]);
+    expect(spelling(/DELETE FROM domain_events/)).toEqual([
+      'accounts/account-deletion.service.ts',
+      'auth/account-events.ts',
+    ]);
+  });
+
+  /** Constitution #30: a password is judged only by `SignInFailures` (`check` for a sign-in, `checkInSession` for a re-verification or a password change), which counts it before judging it, so no door guesses past the pause. */
   it('a password is judged only by SignInFailures', () => {
     const judging = sources()
       .filter((f) => callsTo(f.text, 'verifyPassword') > 0)

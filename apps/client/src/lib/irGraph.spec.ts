@@ -9,11 +9,22 @@ import {
   isIrDocument,
   removeIrEdge,
   remapOutgoingMainPorts,
+  stepsBefore,
   updateIrNode,
 } from "@/lib/irGraph";
 import type { IrDocument } from "@/lib/irGraph";
 
 const doc = (nodes: unknown[] = [], edges: unknown[] = []): IrDocument => ({ nodes, edges });
+
+describe("stepsBefore", () => {
+  const edge = (source_node_id: string, target_node_id: string) => ({ source_node_id, target_node_id });
+
+  it("is every step on a way to it, once, and never itself, a loop back included", () => {
+    const d = doc([], [edge("a", "b"), edge("a", "c"), edge("b", "d"), edge("c", "d"), edge("d", "b"), edge("d", "e"), edge("x", "y")]);
+    expect([...stepsBefore(d, "d")].sort()).toEqual(["a", "b", "c"]);
+    expect([...stepsBefore(d, "a")]).toEqual([]);
+  });
+});
 
 describe("isIrDocument", () => {
   it("accepts the {nodes, edges} shape", () => {

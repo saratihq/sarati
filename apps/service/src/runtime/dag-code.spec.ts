@@ -16,7 +16,7 @@ function echoProvider(): ManagedIntegrationProvider {
     key: 'echo',
     runAction: (input) => Promise.resolve({ output: { ran: input.actionId, props: input.props } }),
     enableTrigger: () => Promise.resolve(),
-    pollTrigger: () => Promise.resolve([]),
+    pollTrigger: () => Promise.resolve({ events: [], more: false }),
     disableTrigger: () => Promise.resolve(),
   };
 }

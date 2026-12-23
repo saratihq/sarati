@@ -1,3 +1,18 @@
+import { keysOfPath } from "@/lib/keysOfPath";
+
+/** What a value is the whole of: a step, one of its fields, or a part inside a field's value. */
+export type ValueKind = "step" | "field" | "part";
+
+export function kindAt(path: string | null | undefined): ValueKind {
+  if (!path) return "step";
+  return (keysOfPath(path)?.length ?? 0) > 2 ? "part" : "field";
+}
+
+/** Whether a side holds a value: a field may be missing or null when it has none, inside a value null is one. */
+export function hasValue(value: unknown, kind: ValueKind): boolean {
+  return kind === "part" ? value !== undefined : value != null;
+}
+
 /** One side of a change as it reads on screen, and the part of it that differs from the other side. */
 export interface ShownValue {
   text: string;
@@ -41,22 +56,24 @@ const NOT_SET = "not set";
 const OTHER_TYPES = new Set(["true", "false", "null", NOT_SET]);
 const readsAsAnotherType = (text: string): boolean => !Number.isNaN(Number(text)) || OTHER_TYPES.has(text);
 
-// Laid out, a line ends in a bare null only where there is no value: text ends in its quote.
-const NO_VALUE = /null(?=,?(?:\n|$))/g;
+// Laid out, a step's own fields and those of its parameters are the ones indented by two or four; text holds no line break.
+const EMPTY_FIELD = /(?<=\n(?: {2}| {4})"(?:[^"\\]|\\.)*": )null(?=,?\n)/g;
 
-/** A value as JSON laid out for a person, `not set` wherever there is none: for reading, never to be parsed. */
-export function readableJson(value: unknown): string {
-  return JSON.stringify(value ?? null, null, 2).replace(NO_VALUE, NOT_SET);
+/** A value as JSON laid out for a person, `not set` for a field that has none: for reading, never to be parsed. */
+export function readableJson(value: unknown, kind: ValueKind = "field"): string {
+  if (!hasValue(value, kind)) return NOT_SET;
+  const laidOut = JSON.stringify(value, null, 2);
+  return kind === "step" ? laidOut.replace(EMPTY_FIELD, NOT_SET) : laidOut;
 }
 
 const isStructure = (value: unknown): boolean => typeof value === "object" && value !== null;
 
 // Text goes in quotes where, bare, it would read as nothing, as another type, or as text in quotes.
-function textOf(value: unknown, other: unknown, isWhole: boolean): string {
-  if (value === null || value === undefined) return NOT_SET;
+function textOf(value: unknown, other: unknown, isLaidOut: boolean, kind: ValueKind): string {
+  if (!hasValue(value, kind)) return NOT_SET;
   if (isStructure(value)) {
-    const laidOut = readableJson(value);
-    return isWhole ? laidOut : laidOut.replace(/\n */g, " ");
+    const laidOut = readableJson(value, kind);
+    return isLaidOut ? laidOut : laidOut.replace(/\n */g, " ");
   }
   if (typeof value !== "string") return String(value);
   const quoted =
@@ -90,16 +107,76 @@ function sharedEnd(a: string, b: string, start: number): number {
   return shared;
 }
 
-const lookOf = (text: string): string => text.replace(JOINERS, "").normalize("NFC");
+// Cyrillic and Greek letters, each before the Latin one it looks like.
+const ALIKE = new Map(
+  ("аa еe оo рp сc уy хx іi јj ѕs һh ԁd ԛq ԝw ӏl ӀI АA ВB ЕE КK МM НH ОO РP СC ТT УY ХX ІI ЈJ ЅS ԌG ԚQ ԜW " +
+    "οo αa νv ρp ιi υu ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX")
+    .split(" ")
+    .map((pair) => [...pair] as [string, string]),
+);
+const asLatin = (text: string): string => text.replace(/\p{L}/gu, (letter) => ALIKE.get(letter) ?? letter);
+const lookOf = (text: string): string => asLatin(text.replace(JOINERS, "").normalize("NFC"));
 
-/** Both sides of a change as they read on screen, a list or an object on one line unless `isWhole`: two values that differ never read the same. */
+const LATIN = /\p{Script=Latin}/u;
+/** The other scripts with letters that look Latin: any of a script's letters, and one that looks like no Latin letter. */
+const FOREIGN = ["Cyrillic", "Greek"].map((script) => {
+  const letter = `(?=\\p{L})\\p{Script=${script}}`;
+  return { any: new RegExp(letter, "u"), own: new RegExp(`(?![${[...ALIKE.keys()].join("")}])${letter}`, "u") };
+});
+const IN_WORD = /^[\p{L}\p{M}]/u;
+
+/** The texts in what a value reads as that reach into `start` to `end`: the strings of a list or an object, their escapes blanked, else all of it. */
+function textsIn({ text, isStructure }: ShownValue, start: number, end: number): Array<{ text: string; at: number }> {
+  if (!isStructure) return [{ text, at: 0 }];
+  const unescaped = text.replace(/\\(?:u[\da-f]{4}|.)/gi, (escape) => " ".repeat(escape.length));
+  const found = [];
+  for (const { 0: one, index: at } of unescaped.matchAll(/"[^"]*"/g)) {
+    if (at >= end) break;
+    if (at + one.length > start) found.push({ text: one, at });
+  }
+  return found;
+}
+
+/** Where the word that reaches over `at` starts. */
+function wordStart(text: string, at: number): number {
+  let start = at;
+  while (start > 0) {
+    const before = start - (/[\udc00-\udfff]/.test(text[start - 1]) ? 2 : 1);
+    if (!IN_WORD.test(text.slice(before, start))) break;
+    start = before;
+  }
+  return start;
+}
+
+/** Where a value holds letters from `start` to `end` that only look Latin, in words that read as Latin ones: `а` in `pаypal` always, a word of nothing else only beside Latin, not in capitals (`ООО Acme`), and in a text that is not plainly written in its script. */
+function alikeLetters(shown: ShownValue, start: number, end: number): Set<number> {
+  const part = shown.text.slice(start, end);
+  if (!FOREIGN.some(({ any }) => any.test(part))) return new Set();
+  return new Set(
+    textsIn(shown, start, end).flatMap(({ text, at }) => {
+      if (!LATIN.test(text)) return [];
+      const written = FOREIGN.filter(({ own }) => own.test(text));
+      const words = /[\p{L}\p{M}]+/gu;
+      words.lastIndex = wordStart(text, Math.max(start - at, 0));
+      const found = [];
+      for (let word = words.exec(text); word && at + word.index < end; word = words.exec(text)) found.push(word);
+      return found
+        .filter(([word]) => /^[\p{Script=Latin}\p{M}]+$/u.test(asLatin(word)))
+        .filter(([word]) => LATIN.test(word) || (/\p{Ll}/u.test(word) && !written.some(({ any }) => any.test(word))))
+        .flatMap(({ 0: word, index }) => [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => at + index + letter.index));
+    }),
+  );
+}
+
+/** Both sides of a change as they read on screen, a list or an object on one line unless `isLaidOut`: two values that differ never read the same. */
 export function showChange(
   before: unknown,
   after: unknown,
-  isWhole = false,
+  isLaidOut = false,
+  kind: ValueKind = "field",
 ): { before: ShownValue; after: ShownValue } {
-  const old = textOf(before, after, isWhole);
-  const now = textOf(after, before, isWhole);
+  const old = textOf(before, after, isLaidOut, kind);
+  const now = textOf(after, before, isLaidOut, kind);
   const bothSet = before != null && after != null;
   const start = bothSet ? sharedStart(old, now) : 0;
   const end = bothSet ? sharedEnd(old, now, start) : 0;
@@ -134,10 +211,14 @@ function markOf(character: string): { mark: string; name: string } {
 export function markInvisible(shown: ShownValue, start: number, end: number, isChange: boolean): TextPart[] {
   const text = shown.text.slice(start, end);
   if (isChange && ONLY_SPACES.test(text)) return [...text].map(markOf);
-  const changeMarks = shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE;
+  const alike = isChange && !shown.spellOut ? alikeLetters(shown, start, end) : new Set<number>();
+  const letters = alike.size > 0 ? [...text.matchAll(/\p{L}/gu)].filter(({ index }) => alike.has(start + index)) : [];
+  const marked = [...text.matchAll(isChange ? (shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE) : BREAKS), ...letters].sort(
+    (a, b) => a.index - b.index,
+  );
   const parts: TextPart[] = [];
   let at = 0;
-  for (const match of text.matchAll(isChange ? changeMarks : BREAKS)) {
+  for (const match of marked) {
     if (shown.isStructure && match[0] === "\n") continue;
     if (match.index > at) parts.push(text.slice(at, match.index));
     parts.push(markOf(match[0]));

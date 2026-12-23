@@ -13,6 +13,11 @@ Two things follow:
 - You see whether the step actually works, with real data, before wiring anything after it.
 - Its fields become available to [later steps](/build/data/).
 
+If the step uses data from an earlier step that has none yet, nothing is sent. Sarati names the
+earlier step and asks: test that one first, or choose **Run with empty values**. For the trigger's
+data, load or paste a [sample event](/build/triggers/#sample-event). Testing an AI Agent asks the
+same, also for what its tools use.
+
 The inspector shows **Input** and **Output** tabs, so you can see what the step received as well as
 what it returned.
 

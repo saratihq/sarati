@@ -91,6 +91,15 @@ describe('the data all unfinished runs hold together (e2e, DBOS on)', () => {
     return Object.fromEntries(rows.map(({ step_key, status, error }) => [step_key, error ?? status]));
   };
 
+  /** Whether a wait of the run takes an event on `topic`: its step reads "running" a moment before that. */
+  const waitsOn = async (runId: string, topic: string): Promise<boolean> => {
+    const { rowCount } = await limits.db.query(
+      `SELECT 1 FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id WHERE r.run_id = $1 AND s.waiting_topic = $2`,
+      [runId, topic],
+    );
+    return rowCount === 1;
+  };
+
   const expectRefused = (
     res: request.Response,
     whose: 'instance' | 'workspace',
@@ -383,7 +392,7 @@ describe('the data all unfinished runs hold together (e2e, DBOS on)', () => {
     expect(held()).toBe(before);
 
     expect((await approve('counted', { text: 'x'.repeat(100_000) })).status).toBe(200);
-    await until(async () => (await outputs('counted')).again === 'running', 'the second wait parked');
+    await until(() => waitsOn('counted', 'second'), 'the second wait parked');
     expect(held() - before).toBeGreaterThanOrEqual(100_000);
     expect(held() - before).toBeLessThan(101_000);
 

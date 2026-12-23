@@ -75,7 +75,8 @@ connected with one-click sign-in. Slack names the workspace, not the person, so 
 The picker can only offer fields it has seen. Run the step once with
 [**Test this step**](/build/testing/) and its real output becomes available to every later step.
 
-Until then you are typing paths from memory.
+Until then you are typing paths from memory, and testing a step that uses them
+[asks first](/build/testing/#one-step), because it would run with empty values.
 
 ## Expressions
 
@@ -97,6 +98,10 @@ which.
 
 After testing a step you can **Pin for runs**. The pinned output is then used instead of calling
 the service again, so you can build and re-run the rest of the workflow against a fixed payload.
+
+When you open the editor again, it shows the answers of your latest run. An answer of more than
+16,000 characters is stored shortened, so its step counts as not tested: test it again before you
+pick its fields or pin it.
 
 Pinned data is a build-time convenience. **Clear** it before you rely on the workflow in
 production.

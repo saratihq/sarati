@@ -200,22 +200,27 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
   const resolvedTo = (type: string): MergeResolution[] => [
     { node_id: 'start', field_path: 'node_type', choice: 'custom', value: type },
   ];
-  const mergeDoors = (
+  const mergeDoors = async (
     org: string,
     wf: string,
     review: string,
     resolutions = resolvedTo(TYPO),
-  ): request.Test[] => [
-    as(
-      org,
-      http().post(`/api/workflows/${wf}/branches/lane/merge`).send({ target_branch: 'main', resolutions }),
-    ),
-    as(
-      org,
-      http().post(`/api/workflows/${wf}/branches/lane/update`).send({ from_branch: 'main', resolutions }),
-    ),
-    as(org, http().post(`/api/workflows/${wf}/reviews/${review}/merge`).send({ resolutions })),
-  ];
+  ): Promise<request.Test[]> => {
+    const { branches } = (await as(org, http().get(`/api/workflows/${wf}/branches`)).expect(200)).body as {
+      branches: Array<{ name: string; head_version_id: string }>;
+    };
+    const headOf = (name: string): string => branches.find((b) => b.name === name)!.head_version_id;
+    const [lane, main] = [headOf('lane'), headOf('main')];
+    const intoMain = { source_version_id: lane, target_version_id: main, resolutions };
+    const intoLane = { source_version_id: main, target_version_id: lane, resolutions };
+    const post = (path: string, body: object): request.Test =>
+      as(org, http().post(`/api/workflows/${wf}/${path}`).send(body));
+    return [
+      post('branches/lane/merge', { target_branch: 'main', ...intoMain }),
+      post('branches/lane/update', { from_branch: 'main', ...intoLane }),
+      post(`reviews/${review}/merge`, intoMain),
+    ];
+  };
   /** Makes `document` `branch`'s head as a version saved before the gate refused it. */
   const seedHead = async (wf: string, branch: string, document: Record<string, unknown>): Promise<void> => {
     const { rows } = await db.query<{ id: string; branch_id: string }>(
@@ -495,7 +500,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
     const factsFor = jest.spyOn(app.get(BranchService), 'factsFor');
 
     try {
-      for (const door of mergeDoors(listed, wf, review)) {
+      for (const door of await mergeDoors(listed, wf, review)) {
         const refused = await door;
         expect(refused.status).toBe(422);
         expect(refused.body).toMatchObject({
@@ -520,7 +525,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
   it("merges one where the listing can't be read at every merge door, each saying its trigger went unchecked", async () => {
     for (const door of [0, 1, 2]) {
       const { wf, review } = await conflictingLane(down);
-      const merged = await mergeDoors(down, wf, review)[door]!;
+      const merged = await (await mergeDoors(down, wf, review))[door]!;
       expect(merged.status).toBe(201);
       expect(merged.body).toMatchObject({ status: 'merged', warnings: [unchecked(TYPO, down)] });
     }
@@ -532,7 +537,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
       for (const door of [0, 1, 2]) {
         const { wf, review } = await conflictingLane(listed, 'orchestr:webhook');
         asked.mockClear();
-        const merged = await mergeDoors(listed, wf, review, resolvedTo('orchestr:trigger'))[door]!;
+        const merged = await (await mergeDoors(listed, wf, review, resolvedTo('orchestr:trigger')))[door]!;
         expect(merged.status).toBe(201);
         expect(merged.body).toMatchObject({ status: 'merged', warnings: [] });
         expect(asked).not.toHaveBeenCalled();
@@ -546,16 +551,22 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
       await as(listed, http().post(`/api/workflows/${steps}/branches`).send({ name: 'lane' })).expect(201);
       await commit(listed, steps, separated('-'), 'lane').then((res) => expect(res.status).toBe(201));
       await commit(listed, steps, separated('+')).then((res) => expect(res.status).toBe(201));
-      const conflicts = (
+      const { conflicts, source_version_id, target_version_id } = (
         await as(listed, http().post(`/api/workflows/${steps}/branches/lane/merge`))
           .send({ target_branch: 'main' })
           .expect(201)
-      ).body.conflicts as Array<{ node_id: string; field_path: string | null }>;
+      ).body as {
+        conflicts: Array<{ node_id: string; field_path: string | null }>;
+        source_version_id: string;
+        target_version_id: string;
+      };
       expect(conflicts).toMatchObject([{ node_id: 'say' }]);
       asked.mockClear();
       const stepResolved = await as(listed, http().post(`/api/workflows/${steps}/branches/lane/merge`))
         .send({
           target_branch: 'main',
+          source_version_id,
+          target_version_id,
           resolutions: conflicts.map((c) => ({
             node_id: c.node_id,
             field_path: c.field_path,
@@ -568,7 +579,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
 
       const { wf, review } = await conflictingLane(listed);
       asked.mockClear();
-      const merged = await mergeDoors(listed, wf, review, resolvedTo(REAL))[0]!.expect(201);
+      const merged = await (await mergeDoors(listed, wf, review, resolvedTo(REAL)))[0]!.expect(201);
       expect(merged.body).toMatchObject({ status: 'merged', warnings: [] });
       expect(asked).toHaveBeenCalledTimes(1);
     } finally {

@@ -1,5 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
-import type { FetchLike, FetchLikeResponse } from '@sarati/actions-sdk';
+import { ActionError, type FetchLike, type FetchLikeResponse } from '@sarati/actions-sdk';
 import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
@@ -269,6 +269,55 @@ describe('AgentModelCallProvider', () => {
       expect(store.accountsServing).not.toHaveBeenCalled();
     },
   );
+
+  describe('which failures asking again can help', () => {
+    const inline = authFor({ api_key: 'sk-inline' });
+    const answered = async (fetchImpl: FetchLike): Promise<number | null> => {
+      const provider = new AgentModelCallProvider(connections({}), fetchImpl);
+      const err = await provider.call(req('claude', 'claude-opus-4-8'), inline).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(Error);
+      return provider.askAgainIn(err);
+    };
+    const status = (code: number): FetchLike =>
+      fakeFetch(() => ({ status: code, body: { error: { message: 'no' } } })).impl;
+
+    it.each([408, 429, 500, 502, 503, 504, 529])('an answer of %i', async (code) => {
+      expect(await answered(status(code))).toBe(0);
+    });
+
+    it.each([400, 401, 403, 404, 413, 422, 501])('not an answer of %i', async (code) => {
+      expect(await answered(status(code))).toBeNull();
+    });
+
+    it('a connection that broke once the call was out', async () => {
+      const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', syscall: 'read' });
+      expect(await answered(() => Promise.reject(reset))).toBe(0);
+    });
+
+    it('a call that ran out of time', async () => {
+      jest.useFakeTimers();
+      try {
+        const asked = answered(() => new Promise(() => undefined));
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(await asked).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('and in how long, when the vendor says so', () => {
+      const busy = new ActionError({ message: 'slow down', code: 'http_error', status: 429 });
+      const provider = new AgentModelCallProvider(connections({}));
+      expect(provider.askAgainIn(Object.assign(busy, { retryAfterMs: 25_000 }))).toBe(25_000);
+    });
+
+    it('not an answer that makes no sense, a step with no account, or a fault of our own', async () => {
+      expect(await answered(fakeFetch(() => ({ status: 200, body: {} })).impl)).toBeNull();
+      const provider = new AgentModelCallProvider(connections({}));
+      expect(provider.askAgainIn(new DomainError('pick an account', 422))).toBeNull();
+      expect(provider.askAgainIn(new TypeError('x is undefined'))).toBeNull();
+    });
+  });
 
   it('throws on an unsupported provider', async () => {
     const provider = new AgentModelCallProvider(connections({ ref: byoRef, provider: 'grok' }));

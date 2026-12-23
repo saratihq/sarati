@@ -192,8 +192,8 @@ export interface RunRecorder {
   runFinished(scopedRunId: string, outputs: unknown, error: string | null): Promise<void>;
   /** A cancel unwinds the run as a failure `runFinished` has just recorded; restore what actually ended it. */
   runUnwoundByCancel(scopedRunId: string, unwindError: string): Promise<void>;
-  /** Whether the run's row reads cancelled — the one answer to whether a cancel has landed, on either rail. */
-  isCancelled(scopedRunId: string): Promise<boolean>;
+  /** Whether the run's row says a cancel or a limit ended it, so none of its steps is tried again. */
+  isStopped(scopedRunId: string): Promise<boolean>;
   /** The run row's status; null when there is none or it cannot be read, which never stops a run. */
   runStatus(scopedRunId: string): Promise<RuntimeRunStatus | null>;
   /** Charge one sub-workflow call to its run tree, once per `callKey`: whether it is within `max`, answered alike each time; throws when it can't be charged. */
@@ -545,8 +545,23 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     ]);
   }
 
+  /** Whether the run's row reads cancelled — the one answer to whether a cancel has landed, on either rail. */
   async isCancelled(scopedRunId: string): Promise<boolean> {
     return (await this.runStatus(scopedRunId)) === 'cancelled';
+  }
+
+  async isStopped(scopedRunId: string): Promise<boolean> {
+    try {
+      const rows: unknown[] = await this.dataSource.query(
+        `SELECT 1 FROM runtime_runs WHERE id = $1 AND (status = 'cancelled' OR ${LIMIT_ENDED})`,
+        [scopedRunId],
+      );
+      return rows.length > 0;
+    } catch (err) {
+      // Fail open: a history read must never stop or fail a run that nobody ended.
+      this.logger.warn(`run history isStopped failed for ${scopedRunId}: ${errorMessage(err)}`);
+      return false;
+    }
   }
 
   async chargeSubWorkflowCall(

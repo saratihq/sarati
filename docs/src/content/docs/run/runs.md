@@ -106,10 +106,14 @@ step boom  : error — http.send_request failed: HTTP 500
 
 **There is no "retry this run" button.** Retries are decided before the fact, not after:
 
-- **Per step** — set *Retry on failure* attempts above 1 in the step's inspector.
+- **Per step** — set *Retry on failure* attempts above 1 in the step's inspector. An **AI Agent** asks
+  the model again only when that can help: the vendor was too busy, had a fault of its own or didn't
+  answer. A wrong key or an unknown model fails the step at once.
 - **Per step** — set *On failure* to *Continue* so one failure does not end the run.
 - **Per run** — fire the trigger again. Send an `Idempotency-Key` header if a duplicate would
   matter.
+
+[Not every step has the first two](/build/canvas/#when-a-step-fails).
 
 ## Cancelling
 
@@ -122,9 +126,9 @@ finished in.
 
 The run is listed as **Cancelled** at once and stops at its next step. A step already making its
 call finishes, because a request that has gone out can't be taken back, and that includes the HTTP
-client retrying that one request. The step's own retry setting makes no further attempt, and nothing
-after it starts. A caller still waiting on the run's answer gets `409` with the code
-`run_cancelled`.
+client retrying that one request. The step's own retry setting makes no further attempt, a step waiting
+for its next one ends within about ten seconds, and nothing after it starts. A caller still waiting on
+the run's answer gets `409` with the code `run_cancelled`.
 
 Every wait or delay the run is parked on ends and says *Cancelled before it finished*, and a
 decision someone sent that the run had not yet taken is dropped. One the run had already taken

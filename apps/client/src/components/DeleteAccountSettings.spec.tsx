@@ -235,7 +235,7 @@ describe("DeleteAccountSettings", () => {
     const confirm = await screen.findByRole("dialog", { name: "Confirm it's you" });
     expect(within(confirm).getByRole("button", { name: "Confirm" })).toBeDisabled();
     await user.type(await within(confirm).findByLabelText("Password"), "wrong{Enter}");
-    expect(await within(confirm).findByRole("alert")).toHaveTextContent("That isn't your password, or password checks are paused");
+    expect(await within(confirm).findByRole("alert")).toHaveTextContent("That isn't your password.");
     await user.clear(within(confirm).getByLabelText("Password"));
     await user.type(within(confirm).getByLabelText("Password"), "right");
     await user.click(within(confirm).getByRole("button", { name: "Confirm" }));

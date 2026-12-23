@@ -43,7 +43,7 @@ export const GUESSES_PER_ADDRESS_PER_DAY = 30;
 /** How long a challenge row is kept: a day past the last send or guess it can take, so its address's budgets count every one. */
 export const CHALLENGE_KEPT_MS = CHALLENGE_TTL_MS + 24 * 60 * 60_000;
 
-/** Wrong passwords one mailbox takes, under every spelling of its address, within {@link FAILURE_WINDOW_MS} before its password sign-in pauses. */
+/** Wrong passwords one mailbox takes, under every spelling of its address, within {@link FAILURE_WINDOW_MS} before its password sign-in pauses; and wrong codes an account takes at sign-in, and wrong passwords or codes one signed-in session gives, before each pauses. */
 export const FAILURES_BEFORE_PAUSE = 10;
 
 /** How long a mailbox's wrong passwords are counted together, from the first of them. */
@@ -51,6 +51,9 @@ export const FAILURE_WINDOW_MS = 60 * 60_000;
 
 /** How long a mailbox's password sign-in stays paused once it has taken too many wrong passwords. */
 export const SIGN_IN_PAUSE_MS = 60 * 60_000;
+
+/** How often an account is emailed that one of its signed-in sessions gave too many wrong passwords or codes, at most. */
+export const CONFIRM_NOTICE_EVERY_MS = 24 * 60 * 60_000;
 
 /** How long a mailbox's failure count is kept after its last wrong password. */
 export const FAILURES_KEPT_MS = 24 * 60 * 60_000;
@@ -78,3 +81,13 @@ export const TWO_STEP_SETUP_TTL_MS = 30 * 60_000;
 /** Backup codes one set holds, and the random bytes of each (persisted: their format and hash). */
 export const BACKUP_CODE_COUNT = 10;
 export const BACKUP_CODE_BYTES = 10;
+
+/** How long a record of a sign-in, an ended session or a pause is kept. */
+export const SIGN_IN_EVENT_KEPT_DAYS = 90;
+
+/** The sign-ins, the ended sessions, and the pauses of a signed-in device for each factor, of one account that each get a row of their own in a UTC day; the rest of that day share one. */
+export const SIGN_IN_EVENT_ROWS_PER_DAY = 20;
+
+/** The most recording one of them may take, and may wait for any one lock, before the record is given up: the longest a queue of sign-ins on one account holds its connections for it. */
+export const SIGN_IN_EVENT_WAIT_MS = 1_000;
+export const SIGN_IN_EVENT_LOCK_WAIT_MS = 250;

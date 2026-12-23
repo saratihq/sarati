@@ -35,6 +35,7 @@ export default function BranchSelector({
   const [pendingDelete, setPendingDelete] = useState<BranchSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const defaultBranch = branches.find((b) => b.is_default)?.name ?? "main";
 
   // Close dropdown on click outside or Escape.
   useEffect(() => {
@@ -119,7 +120,7 @@ export default function BranchSelector({
       toast.success(`Deleted "${b.name}"`, "Its reviews went with it; its versions keep running wherever they are live");
       setPendingDelete(null);
       if (b.name === currentBranch) {
-        onBranchChange(branches.find((x) => x.is_default)?.name ?? "main");
+        onBranchChange(defaultBranch);
       }
       await fetchBranches();
       onBranchesChanged?.();
@@ -133,7 +134,7 @@ export default function BranchSelector({
 
   return (
     <div className="relative" ref={containerRef}>
-      <Tooltip content={GLOSSARY.branch}>
+      <Tooltip content={GLOSSARY.branch} side="bottom" bubbleClassName={open || currentBranch === defaultBranch ? "hidden" : ""}>
         <Button variant="secondary" size="sm" onClick={() => setOpen(!open)}>
           <GitBranch size={13} />
           {currentBranch}

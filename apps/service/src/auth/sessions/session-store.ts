@@ -11,6 +11,7 @@ import { UserEntity } from '../../database/entities/user.entity';
 import { isIdShape, newId } from '../../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../../database/raw-query';
 import { sqlOver } from '../../database/sql-port';
+import { recordSignedIn, type SecondFactorKind } from '../account-events';
 import {
   REFRESH_RETRIED_FOR_SECONDS,
   REFRESH_REUSE_GRACE_MS,
@@ -19,6 +20,7 @@ import {
   SESSION_LIFETIME_MS,
 } from '../limits';
 import { enrolledSql } from '../two-step/second-factors';
+import { deviceNameOf } from './device';
 import {
   type AccessGrant,
   accessTo,
@@ -35,9 +37,11 @@ import {
 } from './refresh-cookie';
 import {
   acceptedSessionSql,
+  type EndedRow,
   endOtherSessions,
   liveSessionSql,
   type OthersEnded,
+  recordEndings,
   type RevokeReason,
   type SessionState,
 } from './session-rows';
@@ -148,6 +152,8 @@ export interface SessionListing {
   last_seen_at: Date;
   expires_at: Date;
   user_agent: string | null;
+  /** Its browser and system by name ({@link deviceNameOf}), or null. */
+  device: string | null;
   ip: string | null;
 }
 
@@ -164,6 +170,12 @@ interface SessionRow {
   expires_at: Date;
 }
 
+/** What the one INSERT of a session row made: a session and when it signed in, or a step, which is no sign-in yet. */
+interface Inserted {
+  minted: Minted;
+  signedInAt: Date | null;
+}
+
 /** The one store of sessions: every signed-in request maps to a live, active row here (constitution rows 30 and 33). */
 @Injectable()
 export class SessionStore {
@@ -177,8 +189,10 @@ export class SessionStore {
   }
 
   /** Open a session for `userId`, signed in just now through `via`, in the caller's transaction; a second-factor step instead while its account has two-step verification on. */
-  create(em: EntityManager, userId: string, via: SessionMethod, meta: SessionMeta): Promise<Minted> {
-    return this.insert(em, newId(), userId, via, meta, NO_CARRY);
+  async create(em: EntityManager, userId: string, via: SessionMethod, meta: SessionMeta): Promise<Minted> {
+    const { minted, signedInAt } = await this.insert(em, newId(), userId, via, meta, NO_CARRY);
+    if (signedInAt) await recordSignedIn(sqlOver(em), userId, { via, signedInAt, secondFactor: null });
+    return minted;
   }
 
   // The one INSERT of a session row: whether the account has two-step on is read in the statement itself, under the account row the door holds (constitution row 33).
@@ -189,10 +203,15 @@ export class SessionStore {
     via: SessionMethod,
     meta: SessionMeta,
     carry: StepCarry,
-  ): Promise<Minted> {
+  ): Promise<Inserted> {
     const refresh = newRefreshSecret(id, this.secret);
     const step = randomBytes(STEP_SECRET_BYTES).toString('base64url');
-    const [row] = await rawQuery<{ state: SessionState; authenticated_at: Date; expires_at: Date }>(
+    const [row] = await rawQuery<{
+      state: SessionState;
+      created_at: Date;
+      authenticated_at: Date;
+      expires_at: Date;
+    }>(
       em,
       `INSERT INTO auth_sessions (id, user_id, method, idp, refresh_hash, authenticated_at, created_at, last_seen_at, expires_at,
                                   user_agent, ip, state, second_factor_hash, pending_invite, pending_address)
@@ -201,7 +220,7 @@ export class SessionStore {
               CASE WHEN f.enrolled THEN 'pending_second_factor' ELSE 'active' END,
               CASE WHEN f.enrolled THEN $10 END, CASE WHEN f.enrolled THEN $11 END, CASE WHEN f.enrolled THEN $12 END
          FROM (SELECT ${enrolledSql('$2::uuid')} AS enrolled) f
-       RETURNING state, authenticated_at, expires_at`,
+       RETURNING state, created_at, authenticated_at, expires_at`,
       [
         id,
         userId,
@@ -218,18 +237,25 @@ export class SessionStore {
       ],
     );
     if (row!.state === 'active') {
-      return issueSession(
-        { id, userId, via, authenticatedAt: row!.authenticated_at, expiresAt: row!.expires_at },
-        refresh.secret,
-        this.secret,
-      );
+      const session = {
+        id,
+        userId,
+        via,
+        authenticatedAt: row!.authenticated_at,
+        expiresAt: row!.expires_at,
+      };
+      return {
+        minted: await issueSession(session, refresh.secret, this.secret),
+        signedInAt: row!.created_at,
+      };
     }
-    return {
+    const waiting: SecondFactorStep = {
       second_factor_required: true,
       second_factor_token: `${id}.${step}`,
       expires_in: SECOND_FACTOR_TTL_MS / 1000,
       expires_at: new Date(row!.expires_at).toISOString(),
     };
+    return { minted: waiting, signedInAt: null };
   }
 
   /** Open a session for a sign-in judged before it took the account's row, or its second-factor step, unless the account has since been deleted, its password is no longer the one checked, or the identity it signed in through was disconnected; in `within`, the caller's transaction, when it passes one. */
@@ -280,11 +306,10 @@ export class SessionStore {
     const id = newId();
     const via: SessionMethod =
       judged.method === 'password' ? { method: 'password' } : { method: 'oidc', idp: judged.idp };
-    const session = await this.insert(em, id, userId, via, meta, carry);
-    return {
-      session,
-      alongside: await alongside(em, { sessionId: id, pending: isSecondFactorStep(session) }),
-    };
+    const { minted, signedInAt } = await this.insert(em, id, userId, via, meta, carry);
+    const done = await alongside(em, { sessionId: id, pending: signedInAt === null });
+    if (signedInAt) await recordSignedIn(sqlOver(em), userId, { via, signedInAt, secondFactor: null });
+    return { session: minted, alongside: done };
   }
 
   /** Count one code against the second-factor step `token` names, in a statement of its own before the code is judged; null once that step is unknown, ended, lapsed or out of codes. */
@@ -314,11 +339,12 @@ export class SessionStore {
     };
   }
 
-  /** Make the second-factor step `token` names the session it waits to be, in the caller's transaction, once `judge` proves its account there: under the account's row, held to update when the step moves its address, then the step's row; it begins now, and `alongside` does what the step carried. */
+  /** Make the second-factor step `token` names the session it waits to be, in the caller's transaction, once `judge` proves its account there: under the account's row, held to update when the step moves its address, then the step's row; it begins now, proven by `factor`, and `alongside` does what the step carried. */
   async promote<T>(
     em: EntityManager,
     token: string,
     attempt: StepAttempt,
+    factor: SecondFactorKind,
     judge: (em: EntityManager) => Promise<void>,
     alongside: (em: EntityManager, carried: Carried) => Promise<T>,
   ): Promise<{ session: IssuedSession; alongside: T } | NotPromoted> {
@@ -348,14 +374,14 @@ export class SessionStore {
     if (!held || !via) return 'step_ended';
     await judge(em);
     const refresh = newRefreshSecret(step.sessionId, this.secret);
-    const [row] = await rawMutateReturning<{ authenticated_at: Date; expires_at: Date }>(
+    const [row] = await rawMutateReturning<{ created_at: Date; authenticated_at: Date; expires_at: Date }>(
       em,
       `UPDATE auth_sessions
           SET state = 'active', authenticated_at = now(), last_seen_at = now(),
               expires_at = now() + make_interval(secs => $2), refresh_hash = $3, second_factor_hash = NULL,
               pending_invite = NULL, pending_address = NULL
         WHERE id = $1
-       RETURNING authenticated_at, expires_at`,
+       RETURNING created_at, authenticated_at, expires_at`,
       [step.sessionId, SESSION_LIFETIME_MS / 1000, refresh.hash],
     );
     const session = {
@@ -372,6 +398,8 @@ export class SessionStore {
       invite: held.pending_invite,
       address: held.pending_address,
     });
+    const signedIn = { via, signedInAt: row!.created_at, secondFactor: factor };
+    await recordSignedIn(sqlOver(em), attempt.userId, signedIn);
     return { session: await issueSession(session, refresh.secret, this.secret), alongside: carried };
   }
 
@@ -481,29 +509,37 @@ export class SessionStore {
     );
   }
 
-  /** End one live session of `userId`; false when it is not theirs or has already ended. */
+  /** End one live session of `userId`, in the caller's transaction when it passes one; false when it is not theirs or has already ended. */
   async revoke(
     userId: string,
     sessionId: string,
     reason: RevokeReason,
-    em: EntityManager = this.dataSource.manager,
+    within?: EntityManager,
   ): Promise<boolean> {
-    const ended = await rawMutateReturning<{ id: string }>(
-      em,
+    if (!within) {
+      return this.dataSource.transaction((em) => {
+        return this.revoke(userId, sessionId, reason, em);
+      });
+    }
+    const ended = await rawMutateReturning<EndedRow>(
+      within,
       `UPDATE auth_sessions s SET revoked_at = now(), revoked_reason = $3
-        WHERE s.id = $1 AND s.user_id = $2 AND ${liveSessionSql('s')} RETURNING s.id`,
+        WHERE s.id = $1 AND s.user_id = $2 AND ${liveSessionSql('s')} RETURNING s.state, s.created_at`,
       [sessionId, userId, reason],
     );
+    await recordEndings(sqlOver(within), userId, ended, reason);
     return ended.length > 0;
   }
 
   /** End the session a sign-in recorded opening, whoever holds it, in the caller's transaction; never for an id a request names. */
   async endOpened(sessionId: string, reason: RevokeReason, em: EntityManager): Promise<void> {
-    await rawMutate(
+    const ended = await rawMutateReturning<EndedRow & { user_id: string }>(
       em,
-      `UPDATE auth_sessions s SET revoked_at = now(), revoked_reason = $2 WHERE s.id = $1 AND ${liveSessionSql('s')}`,
+      `UPDATE auth_sessions s SET revoked_at = now(), revoked_reason = $2
+        WHERE s.id = $1 AND ${liveSessionSql('s')} RETURNING s.state, s.created_at, s.user_id`,
       [sessionId, reason],
     );
+    for (const row of ended) await recordEndings(sqlOver(em), row.user_id, [row], reason);
   }
 
   /** Sign out the session a refresh cookie names, by any secret this server issued it; a forged one ends nothing. */
@@ -528,8 +564,8 @@ export class SessionStore {
   }
 
   /** The accepted sessions of `userId`, newest first, `current` marking `currentSessionId`. */
-  list(userId: string, currentSessionId: string): Promise<SessionListing[]> {
-    return rawQuery<SessionListing>(
+  async list(userId: string, currentSessionId: string): Promise<SessionListing[]> {
+    const sessions = await rawQuery<Omit<SessionListing, 'device'>>(
       this.dataSource.manager,
       `SELECT s.id, s.id = $2::uuid AS current, s.method, s.idp, s.created_at, s.last_seen_at, s.expires_at,
               s.user_agent, host(s.ip) AS ip
@@ -538,6 +574,7 @@ export class SessionStore {
         ORDER BY s.created_at DESC, s.id`,
       [userId, currentSessionId],
     );
+    return sessions.map((session) => ({ ...session, device: deviceNameOf(session.user_agent) }));
   }
 
   private gracedProof(secret: string, row: SessionRow): Date | null {

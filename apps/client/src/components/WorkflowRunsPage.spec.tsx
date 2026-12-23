@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -43,6 +43,7 @@ describe("WorkflowRunsPage", () => {
   afterEach(() => {
     vi.useRealTimers();
     getRun.mockReset();
+    useAuth.setState({ user: null });
   });
 
   describe("a team workspace's runs", () => {
@@ -61,7 +62,6 @@ describe("WorkflowRunsPage", () => {
     });
     afterEach(() => {
       search = "";
-      useAuth.setState({ user: null });
     });
 
     it("names the teammate who started a run, and neither you nor who set up a trigger", async () => {
@@ -133,6 +133,14 @@ describe("WorkflowRunsPage", () => {
         expect(screen.getByRole("button", { name: "Runs I started" })).toHaveAttribute("aria-pressed", "true");
       });
 
+      it("still says a team sees them, and offers only yours, while the team's name isn't known", async () => {
+        useOrgs.setState({ orgs: [] });
+        listRuns.mockResolvedValue({ runs: teamRuns });
+        render(<WorkflowRunsPage />);
+        expect(await screen.findByText("Everyone in your team sees these runs and what each step returned.")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Runs I started" })).toBeInTheDocument();
+      });
+
       it("an answer for the filter left behind never replaces the one chosen", async () => {
         let everyones = (_: { runs: api.ListedRun[] }) => {};
         listRuns.mockImplementation((params) =>
@@ -183,6 +191,40 @@ describe("WorkflowRunsPage", () => {
     expect(screen.getByText("Completed")).toBeInTheDocument();
     expect(screen.queryByText("error")).not.toBeInTheDocument();
     expect(screen.queryByText("cancelled")).not.toBeInTheDocument();
+  });
+
+  // jsdom lays nothing out: these are the classes that stack a row where its eight columns would be cut off.
+  it("below 768 px a run is two lines with its error under them, and nothing it holds is cut off", async () => {
+    useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+    listRuns.mockResolvedValue({
+      runs: [
+        run({
+          run_id: "r-failed",
+          status: "error",
+          error: "Slack doesn't know #ordres",
+          version_number: 12,
+          duration_ms: 1400,
+          triggered_by: { id: "u-ada", email: "ada@example.com", name: "Ada" },
+        }),
+        run({ run_id: "r-going", status: "running", duration_ms: null, finished_at: null }),
+      ],
+    });
+    render(<WorkflowRunsPage />);
+
+    const [failed, going] = await screen.findAllByRole("button", { expanded: false });
+    expect(failed).toHaveClass("flex", "flex-wrap", "md:grid");
+    expect(screen.getByText("Status").parentElement).toHaveClass("hidden", "md:grid");
+
+    const second = within(failed!).getByText("v12").parentElement;
+    expect(second).toHaveClass("order-2", "basis-full", "flex-wrap", "md:contents");
+    expect(second).toHaveTextContent("manualby AdaDefaultv12");
+    for (const badge of ["manual", "Default"]) expect(within(failed!).getByText(badge).parentElement).toHaveClass("max-md:flex");
+    expect(second).not.toContainElement(within(failed!).getByText("1.4s"));
+    expect(within(failed!).getByText("Slack doesn't know #ordres")).toHaveClass("order-3", "basis-full", "md:order-none");
+    expect(failed!.querySelector("svg")).toHaveClass("order-1", "md:order-none");
+
+    for (const absent of within(going!).getAllByText("—")) expect(absent).toHaveClass("max-md:hidden");
+    expect(within(failed!).getByText("1.4s")).not.toHaveClass("max-md:hidden");
   });
 
   it("a dry run is listed as one, never as a run that completed", async () => {
@@ -430,5 +472,72 @@ describe("WorkflowRunsPage", () => {
 
     expect(await screen.findByText('{"dry_run":true,"accepted":3}')).toBeInTheDocument();
     expect(screen.queryByTestId("run-step-withheld")).not.toBeInTheDocument();
+  });
+
+  describe("an opened run", () => {
+    const STEPS = 'li[id^="run-"] ul > li';
+    const answerOf = (id: string, status: api.RunStatus = "completed"): api.RunDetail => ({ ...run({ run_id: id, status }), steps: [{ node_id: `step of ${id}`, status: "completed" }] });
+    /** Opens the page on two runs; each request for a run is answered or refused by the test. */
+    const open = async () => {
+      const asked: { id: string; answer: (d: api.RunDetail) => void; refuse: (e: Error) => void }[] = [];
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "a" }), run({ run_id: "b" })] });
+      getRun.mockImplementation((id) => new Promise((answer, refuse) => asked.push({ id, answer, refuse })));
+      const { container } = render(<WorkflowRunsPage />);
+      const [a, b] = await screen.findAllByRole("button", { expanded: false });
+      return { asked, click: (which: "a" | "b") => userEvent.click(which === "a" ? a! : b!), steps: () => [...container.querySelectorAll(STEPS)].map((li) => li.textContent) };
+    };
+
+    it.each(["answered", "still loading"])("never shows the steps or the error of the run open before it, %s when it was left", async (left) => {
+      const { asked, click, steps } = await open();
+      const of = (which: "a" | "b") => asked.filter((q) => q.id === `${ME}:${which}`);
+      for (const late of [
+        (q: (typeof asked)[number]) => q.answer(answerOf("a")),
+        (q: (typeof asked)[number]) => q.refuse(new Error("Run a is gone")),
+      ]) {
+        await click("a");
+        if (left === "answered") await act(async () => of("a").at(-1)!.answer(answerOf("a")));
+        await click("b");
+        await act(async () => of("a").forEach(late));
+        expect(screen.queryByText("Run a is gone")).not.toBeInTheDocument();
+        expect(steps()).toEqual([]);
+        await act(async () => of("b").forEach((q) => q.answer(answerOf("b"))));
+        expect(steps()).toEqual(["step of b"]);
+      }
+    });
+
+    it("is asked for once when it has ended", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click, steps } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a")));
+      expect(steps()).toEqual(["step of a"]);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(asked).toHaveLength(1);
+    });
+
+    it("is asked for again while it goes on, each time after the last answer came, and no more once it has ended or is closed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click, steps } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      await click("a");
+      await later();
+      expect(asked).toHaveLength(1);
+      await act(async () => asked[0]!.answer(answerOf("a", "running")));
+      await later();
+      expect(asked).toHaveLength(2);
+      await act(async () => asked[1]!.refuse(new Error("offline")));
+      await later();
+      expect(asked).toHaveLength(3);
+      expect(steps()).toEqual(["step of a"]);
+      await act(async () => asked[2]!.answer(answerOf("a")));
+      await later();
+      expect(asked).toHaveLength(3);
+
+      await click("b");
+      await act(async () => asked[3]!.answer(answerOf("b", "running")));
+      await click("b");
+      await later();
+      expect(asked).toHaveLength(4);
+    });
   });
 });

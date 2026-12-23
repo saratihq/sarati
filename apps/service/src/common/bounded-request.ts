@@ -6,7 +6,22 @@ const HTTP_TIMEOUT_MS = 10_000;
 const MAX_BODY_BYTES = 64 * 1024;
 
 /** A call to an operator-configured service that got no usable answer: unreachable, broken off or too large; the message names the address without its query. */
-export class BoundedRequestError extends Error {}
+export class BoundedRequestError extends Error {
+  constructor(
+    message: string,
+    /** Whether the request certainly never left, since no connection ever stood; false wherever that is in doubt. */
+    readonly neverSent = false,
+  ) {
+    super(message);
+  }
+}
+
+// An error of finding the address or of connecting to it, for each of its addresses when several were tried.
+function neverConnected(err: unknown): boolean {
+  const { code, syscall, errors } = err as NodeJS.ErrnoException & { errors?: unknown[] };
+  if (Array.isArray(errors) && errors.length > 0) return errors.every(neverConnected);
+  return code === 'UND_ERR_CONNECT_TIMEOUT' || syscall === 'connect' || syscall === 'getaddrinfo';
+}
 
 /** What the service answered: its body, and that body parsed when it is JSON. */
 export interface BoundedAnswer {
@@ -37,11 +52,9 @@ export async function boundedRequest(
 ): Promise<BoundedAnswer> {
   const deadline = AbortSignal.timeout(timeoutMs);
   const failure = (doing: string, err: unknown): BoundedRequestError =>
-    new BoundedRequestError(
-      deadline.aborted
-        ? `${where(url)} did not answer within ${timeoutMs / 1000} s`
-        : `${where(url)} ${doing}: ${errorMessage(err)}`,
-    );
+    deadline.aborted
+      ? new BoundedRequestError(`${where(url)} did not answer within ${timeoutMs / 1000} s`)
+      : new BoundedRequestError(`${where(url)} ${doing}: ${errorMessage(err)}`, neverConnected(err));
   let res: Awaited<ReturnType<typeof request>>;
   try {
     res = await request(url, {

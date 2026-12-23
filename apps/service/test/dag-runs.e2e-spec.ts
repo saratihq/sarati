@@ -245,6 +245,47 @@ describe('runs endpoint on the general-DAG engine (e2e, isolated DB)', () => {
     expect(String(res.body.outputs.after)).toContain('errored: ');
   });
 
+  it('a loop goes through a list typed into its Items, and a save warns of one that can never have a list', async () => {
+    const looping = (items: string) => ({
+      version: '1',
+      name: 'typed list',
+      description: '',
+      nodes: [
+        { id: 'each', name: 'Each order', node_type: 'orchestr:loop', parameters: { items } },
+        {
+          id: 'say',
+          name: 'Say',
+          node_type: 'text.concat',
+          parameters: { texts: ['hi ', '{{item}}'], separator: '' },
+        },
+      ].map((step) => ({ ...step, type_version: 1, position: { x: 0, y: 0 }, metadata: {} })),
+      edges: [
+        {
+          id: 'e',
+          source_node_id: 'each',
+          source_port: 0,
+          target_node_id: 'say',
+          target_port: 0,
+          port_type: 'main',
+        },
+      ],
+      settings: { execution_order: 'v1', extra: {} },
+      metadata: {},
+    });
+    const post = (path: string, body: object) => request(app.getHttpServer()).post(path).send(body);
+
+    const typed = looping('["ana", "ben"]');
+    const run = await post('/api/runs/from-ir', { workflow_ir: typed, run_id: 'dag-typed-list' }).expect(201);
+    expect(run.body.outputs.each).toEqual([{ say: 'hi ana' }, { say: 'hi ben' }]);
+    const saved = await post('/api/deploy', { workflow_json: typed }).expect(201);
+    expect(saved.body.warnings).toEqual([]);
+
+    const never = await post('/api/deploy', { workflow_json: looping('ana, ben') }).expect(201);
+    expect(never.body.warnings).toEqual([
+      expect.objectContaining({ code: 'loop_without_list', node_id: 'each', node_name: 'Each order' }),
+    ]);
+  });
+
   it('a step after a loop waits for its own source when its edge has the id of the edge into the loop body', async () => {
     const say = (id: string, texts: string[]) => ({
       op: 'add_node',

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { Client, Pool } from 'pg';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
 import { AgentProcess, ServiceStub } from '../testing/composer-harness';
 import { mintLocalSession } from '../testing/local-session';
@@ -73,7 +74,7 @@ describe('the composer and a deleted account (e2e, throwaway Postgres database)'
   it("24: the sweep deletes a transcript whose thread is gone after Clear, after a workflow delete and after an account deletion, and keeps a live session's, a held thread's and a young one's", async () => {
     const home = mkdtempSync(join(tmpdir(), 'sarati-composer-'));
     const pool = new Pool({ connectionString: url });
-    const threads = new ThreadStore(pool, home);
+    const threads = new ThreadStore(pool, home, new ShutdownDeadline());
     const sessions = new SessionStore();
     try {
       const dir = join(transcriptsIn(home), '-app');
@@ -128,7 +129,7 @@ describe('the composer and a deleted account (e2e, throwaway Postgres database)'
   it('24b: drops a live session whose thread is gone and sweeps its transcript in the same pass', async () => {
     const home = mkdtempSync(join(tmpdir(), 'sarati-composer-'));
     const pool = new Pool({ connectionString: url });
-    const threads = new ThreadStore(pool, home);
+    const threads = new ThreadStore(pool, home, new ShutdownDeadline());
     const sessions = new SessionStore();
     try {
       const dir = join(transcriptsIn(home), '-app');
@@ -162,7 +163,7 @@ describe('the composer and a deleted account (e2e, throwaway Postgres database)'
     const root = transcriptsIn(home);
     mkdirSync(root);
     const pool = new Pool({ connectionString: url });
-    const threads = new ThreadStore(pool, home);
+    const threads = new ThreadStore(pool, home, new ShutdownDeadline());
     const sessions = new SessionStore();
     const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     const locked = join(root, '-locked');
@@ -192,7 +193,7 @@ describe('the composer and a deleted account (e2e, throwaway Postgres database)'
   it("24c: sweeps once as it boots, so a restart never puts a deleted account's transcript off to the next interval", async () => {
     const home = mkdtempSync(join(tmpdir(), 'sarati-composer-'));
     const pool = new Pool({ connectionString: url });
-    const threads = new ThreadStore(pool, home);
+    const threads = new ThreadStore(pool, home, new ShutdownDeadline());
     const sessions = new SessionStore();
     const sweeper = new TranscriptSweeper(threads, sessions, home);
     try {

@@ -207,7 +207,7 @@ describe('a step whose filled-in input is too large', () => {
         return { output: await answer(input) };
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     };
     const model = new ScriptedAgentModel(turns);

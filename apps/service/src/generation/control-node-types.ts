@@ -148,7 +148,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       items: {
         type: 'string',
         description:
-          'items mode: expression resolving to an array, e.g. {{fetch_rows.rows}} (required in items mode).',
+          'items mode: expression resolving to an array, e.g. {{fetch_rows.rows}}, or the list itself as JSON, e.g. ["ana", "ben"] (required in items mode). Text a step returns is never read as a list, even if it looks like one.',
         required: false,
       },
       item_var: {

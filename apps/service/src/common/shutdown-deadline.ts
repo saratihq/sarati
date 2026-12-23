@@ -12,8 +12,7 @@ export class ShuttingDown extends Error {
 }
 
 /** Settles as `work` does, or rejects with {@link ShuttingDown} once `signal` aborts; `work` goes on, its settling still handled. */
-export function untilStopping<T>(work: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
-  if (!signal) return work;
+export function untilStopping<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const stop = (): void => reject(new ShuttingDown());
     signal.addEventListener('abort', stop, { once: true });

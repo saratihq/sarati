@@ -24,6 +24,13 @@ export function* findReferences(text: string): Generator<FoundReference> {
   }
 }
 
+/** The one `{{…}}` that `text` is, spaces around it aside, so it stands for the value itself; null when `text` holds anything else. */
+export function wholeReference(text: string): FoundReference | null {
+  const [first] = findReferences(text);
+  if (!first) return null;
+  return text.slice(0, first.start).trim() === '' && text.slice(first.end).trim() === '' ? first : null;
+}
+
 /** Every `{{…}}` in every text of `value`, at any depth, in order. */
 export function* referencesIn(value: unknown): Generator<FoundReference> {
   const left = [value];

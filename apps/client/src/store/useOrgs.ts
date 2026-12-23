@@ -1,8 +1,10 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { create } from "zustand";
 import * as api from "@/api/client";
 import type { OrgSummary } from "@/api/client";
+import { askAgain } from "@/lib/askAgain";
 
 // Organization scope for the whole client; the active selection lives in the api-client module and is
 // mirrored here so React can subscribe. Switching orgs is a FULL PAGE RELOAD on purpose — it's the only
@@ -10,29 +12,34 @@ import type { OrgSummary } from "@/api/client";
 interface OrgState {
   orgs: OrgSummary[];
   loaded: boolean;
-  /** Mirror of the persisted selection. null = personal (no X-Org-Id sent). */
+  /** Follows the api client's selection, which is where requests go. null = personal (no X-Org-Id sent). */
   activeOrgId: string | null;
 
-  /** Never rejects: resolves when the load ends, waiting for one already in flight; `loaded` turns true on the first load that works and stays true. A stale selection is cleared and the page reloaded out of it, unless `held`: nothing on the page has loaded before this. */
+  /** Never rejects: resolves when the load ends, waiting for one already in flight; until one has worked, a failed one is asked again by itself. `loaded` turns true on the first load that works and stays true. A stale selection is cleared and the page reloaded out of it, unless `held`: nothing on the page has loaded before this. */
   fetchOrgs: (opts?: { force?: boolean; held?: boolean }) => Promise<void>;
   /** `stay` reloads the current address instead of going to the dashboard. */
   switchOrg: (id: string, opts?: { stay?: boolean }) => void;
   createAndSwitch: (name: string) => Promise<void>;
 }
 
-/** The org the app is scoped to: the selected one, else personal. */
+/** The org the app is scoped to: the selected one, else personal; null while the list doesn't hold it. */
 export function activeOrgOf(s: Pick<OrgState, "orgs" | "activeOrgId">): OrgSummary | null {
-  if (s.activeOrgId) {
-    const found = s.orgs.find((o) => o.id === s.activeOrgId);
-    if (found) return found;
-  }
-  return s.orgs.find((o) => o.is_personal) ?? null;
+  return s.orgs.find((o) => (s.activeOrgId ? o.id === s.activeOrgId : o.is_personal)) ?? null;
 }
 
-/** The team workspace the app is scoped to, by name; null in the personal one, and until the list has loaded. */
-export function activeTeamOf(s: Pick<OrgState, "orgs" | "activeOrgId">): string | null {
-  const org = activeOrgOf(s);
-  return org && !org.is_personal ? org.name : null;
+/** The workspace requests go to, as far as this page knows: `unknown` only in the server's render; a team's name is null until the list says it. */
+export type Workspace = { kind: "unknown" } | { kind: "personal" } | { kind: "team"; name: string | null };
+
+const never = () => () => undefined;
+
+/** The one answer to which workspace this is: say nothing of it while it is unknown, and don't call a team without a name personal. */
+export function useWorkspace(): Workspace {
+  const inBrowser = useSyncExternalStore(never, () => true, () => false);
+  const selected = useOrgs((s) => s.activeOrgId !== null);
+  const org = useOrgs(activeOrgOf);
+  if (!inBrowser) return { kind: "unknown" };
+  if (!selected || org?.is_personal) return { kind: "personal" };
+  return { kind: "team", name: org?.name ?? null };
 }
 
 /** The name a workspace goes by in the app. */
@@ -59,26 +66,27 @@ export const ENV_POINTER_GATE = {
 
 let pending: Promise<void> | null = null;
 
+const again = askAgain(() => void useOrgs.getState().fetchOrgs());
+
 async function loadOrgs(set: (partial: Partial<OrgState>) => void, held: boolean): Promise<void> {
   // Self-heal a stale selection, or every request 403s forever; what the page loaded under it was refused, so it reloads.
   const leaveStale = () => {
     api.setActiveOrgId(null);
-    set({ activeOrgId: null });
     if (!held) window.location.reload();
   };
   try {
     const { orgs } = await api.listOrgs();
     const active = api.getActiveOrgId();
     const stale = active !== null && !orgs.some((o) => o.id === active);
-    set({ orgs, loaded: true, activeOrgId: stale ? null : active });
     if (stale) leaveStale();
+    set({ orgs, loaded: true });
   } catch (e) {
     // A stale X-Org-Id 403s even this call — clear it and retry once.
     if (e instanceof api.ApiError && e.status === 403 && api.getActiveOrgId()) {
       leaveStale();
       return loadOrgs(set, true);
     }
-    // Anything else: degrade quietly — the switcher just won't list orgs.
+    again.later(e);
   }
 }
 
@@ -111,3 +119,5 @@ export const useOrgs = create<OrgState>((set, get) => ({
     window.location.assign("/"); // hard reload: see the note on the interface
   },
 }));
+
+api.onActiveOrgChange((activeOrgId) => useOrgs.setState({ activeOrgId }));

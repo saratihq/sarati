@@ -231,11 +231,28 @@ interface WorkflowState {
   clearHighlight: () => void;
 }
 
+const saidOfSaves = new Map<string, number[]>();
+
+/** The toasts about saving `branch` that stay until closed: a save of it that goes through takes down those there when it began, never what a later save said. */
+function saidOfSaving(workflowId: string, branch: string) {
+  const key = `${workflowId}:${branch}`;
+  const before = saidOfSaves.get(key) ?? [];
+  return {
+    keep: (id: number | undefined) => {
+      if (id !== undefined) saidOfSaves.set(key, [...(saidOfSaves.get(key) ?? []), id]);
+    },
+    takeDown: () => {
+      for (const id of before) toast.dismiss(id);
+      saidOfSaves.set(key, (saidOfSaves.get(key) ?? []).filter((id) => !before.includes(id)));
+    },
+  };
+}
+
 /** W2: the save succeeded — but say which data refs would break the run. */
-function warnBrokenRefs(warnings: string[] | undefined): void {
-  if (!warnings || warnings.length === 0) return;
+function warnBrokenRefs(warnings: string[] | undefined): number | undefined {
+  if (!warnings || warnings.length === 0) return undefined;
   const [first, ...rest] = warnings;
-  toast.warning(
+  return toast.warning(
     "Saved, but a data reference looks broken",
     rest.length > 0 ? `${first} (+${rest.length} more)` : first,
   );
@@ -443,20 +460,26 @@ const LEFT_WITH_DRAFT = {
 };
 
 // A session that ended has the tab on its way to sign-in, so what it cost is said there too, without naming a workflow.
-function sayNotSaved(title: string, reason: string, own: OwnDraft | null, e?: unknown): void {
+function sayNotSaved(title: string, reason: string, own: OwnDraft | null, e?: unknown): number {
   if (endedSession(e)) {
-    toast.errorAcrossPages(
+    return toast.errorAcrossPages(
       "Your edits weren't saved",
       `You were signed out before the save went through${SIGNED_OUT_WITH_DRAFT[own?.fate() ?? "none"]}`,
     );
-    return;
   }
-  toast.error(title, reason);
+  return toast.error(title, reason);
 }
 
-function sayLeftUnsaved(name: unknown, reason: string, own: OwnDraft | null, e?: unknown): SaveOutcome {
+function sayLeftUnsaved(
+  name: unknown,
+  reason: string,
+  own: OwnDraft | null,
+  e?: unknown,
+  said?: ReturnType<typeof saidOfSaving>,
+): SaveOutcome {
   const draft = LEFT_WITH_DRAFT[own?.fate() ?? "none"];
-  sayNotSaved(`Couldn't save "${String(name)}"`, `${reason.replace(/[.\s]*$/, ".")}${draft}`, own, e);
+  const id = sayNotSaved(`Couldn't save "${String(name)}"`, `${reason.replace(/[.\s]*$/, ".")}${draft}`, own, e);
+  said?.keep(id);
   return { kind: "left" };
 }
 
@@ -642,8 +665,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           step: "execute",
         });
       }
-      warnBrokenRefs(deployResult.ref_warnings);
-      warnSaved("Saved, with a warning", deployResult.warnings);
+      const said = saidOfSaving(deployResult.workflow_id, "main");
+      said.keep(warnBrokenRefs(deployResult.ref_warnings));
+      said.keep(warnSaved("Saved, with a warning", deployResult.warnings));
       if (deployResult.is_live === false) {
         toast.success(
           templateSlug ? "Saved as a draft" : "Saved on Sarati",
@@ -1097,6 +1121,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       return { kind: "unchanged", matches: null, branch: editBranch };
     }
     const onMain = editBranch === "main";
+    const said = saidOfSaving(workflowId, editBranch);
     const session = editSession;
     const left = () => session !== editSession;
     const own = draftOnScreen();
@@ -1126,7 +1151,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       const moved = api.asBranchMoved(e);
       const reason = reasonOf(e, "The save didn't go through.");
       if (left()) {
-        return sayLeftUnsaved(workflowJson.name, moved ? "Someone saved a newer version while you were editing." : reason, own, e);
+        return sayLeftUnsaved(workflowJson.name, moved ? "Someone saved a newer version while you were editing." : reason, own, e, said);
       }
       set({ isLoading: false });
       // Branch moved: hand off to BranchMovedDialog. `dirty` stays set so the edits survive for the rebase.
@@ -1140,7 +1165,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
         });
         return { kind: "moved" };
       }
-      sayNotSaved("Couldn't save your edits", reason, own, e);
+      said.keep(sayNotSaved("Couldn't save your edits", reason, own, e));
       return { kind: "failed", message: reason };
     } finally {
       unfollow();
@@ -1170,8 +1195,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       return { kind: "unchanged", matches: version.version_number, branch: editBranch };
     }
 
-    warnBrokenRefs(version.ref_warnings);
-    warnSaved("Saved, with a warning", version.warnings);
+    said.takeDown();
+    said.keep(warnBrokenRefs(version.ref_warnings));
+    said.keep(warnSaved("Saved, with a warning", version.warnings));
     if (!left()) set({ step: "execute", stripReady: false });
     const saved = left() ? `v${version.version_number} of "${String(workflowJson.name)}" saved` : `v${version.version_number} saved`;
     if (!onMain) {
@@ -1197,6 +1223,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     if (!workflowId || !branchMoved || !workflowJson) {
       return { kind: "failed", message: "There is nothing to rebase." };
     }
+    const said = saidOfSaving(workflowId, editBranch);
     const session = editSession;
     const left = () => session !== editSession;
     const own = draftOnScreen();
@@ -1219,12 +1246,13 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       landed = await mergeOntoCanvas(lastGeneratedJson ?? theirs, theirs, left, { versionId: head.id, ir: theirs });
     } catch (e) {
       const reason = reasonOf(e, "The rebase didn't go through.");
-      if (left()) return sayLeftUnsaved(workflowJson.name, reason, own, e);
+      if (left()) return sayLeftUnsaved(workflowJson.name, reason, own, e, said);
       set({ isLoading: false });
-      sayNotSaved("Couldn't rebase onto the latest version", reason, own, e);
+      said.keep(sayNotSaved("Couldn't rebase onto the latest version", reason, own, e));
       return { kind: "failed", message: reason }; // leave the dialog open so the user can retry or discard
     }
-    if (!landed) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.", own);
+    if (!landed) return sayLeftUnsaved(workflowJson.name, "You left before your edits were on top of the latest version.", own, undefined, said);
+    said.takeDown();
     const { merged, conflicts } = landed;
 
     // The merge is the undo floor: a document from before it lacks what it brought in, and would save over that.

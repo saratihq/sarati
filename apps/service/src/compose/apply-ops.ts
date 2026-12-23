@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { isRecord } from '../common/json-util';
 import { isTriggerNode } from '../compiler/compile-ir';
 import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
@@ -7,12 +9,15 @@ import {
   isToolEligibleTarget,
   MAX_WORKFLOW_STEPS,
   NODE_ID_RE,
+  outputsOf,
+  outputsText,
   sizeProblem,
   uncheckedTriggerMessage,
   unknownTriggerTypeHint,
 } from './author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
-import { cloneIr, emptySettings, MAIN_PORT_TYPE } from '../ir/models';
+import { namesFilledInBy, TRIGGER_NAME } from '../runtime/run-names';
+import { cloneIr, edgePortType, emptySettings, MAIN_PORT_TYPE } from '../ir/models';
 
 /**
  * Batched graph operations against a DRAFT WorkflowIR — the composer agent's mutation surface.
@@ -83,7 +88,7 @@ const MAX_COORDINATE = 1_000_000;
 const TRIGGER_TYPE = 'orchestr:trigger';
 const MAX_NODE_NAME = 80;
 /** `workflows.name` is varchar(255) — a document name that could never become one is a trap. */
-const MAX_DOC_NAME = 255;
+export const MAX_DOC_NAME = 255;
 const MAX_LISTED_EDGES = 10;
 
 /** App/polling triggers (`gmail.new_email`) carry the metadata.trigger marker; native kinds don't. */
@@ -150,6 +155,36 @@ interface ApplyContext {
   unplaced: Set<string>;
 }
 
+/** Refuse a step the id its run would fill in itself; a trigger has no output, so its own never clashes. */
+function assertIdNotFilledIn(ir: WorkflowIR, node: IRNode): void {
+  if (isTriggerNode(node)) return;
+  if (node.id === TRIGGER_NAME) {
+    throw new ApplyOpsError(
+      `add_node: a step can't have the id "${node.id}", the name a run keeps the trigger's data under — pick another id`,
+    );
+  }
+  const loop = ir.nodes.find((other) => namesFilledInBy(other).includes(node.id));
+  if (!loop) return;
+  throw new ApplyOpsError(
+    `add_node: a step can't have the id "${node.id}", a name the loop "${loop.id}" fills in itself — pick another id`,
+  );
+}
+
+/** Refuse a loop a name that is a node's id already; `had` are the names it filled in before the op. */
+function assertLoopNamesFree(ir: WorkflowIR, loop: IRNode, had: string[], op: ComposeOp['op']): void {
+  const taken = namesFilledInBy(loop).find(
+    (name) => !had.includes(name) && name !== loop.id && nodeIndex(ir, name) >= 0,
+  );
+  if (taken === undefined) return;
+  const instead =
+    loop.parameters.mode === 'while'
+      ? 'remove that node and add it again under another id first'
+      : 'set "item_var" to another name';
+  throw new ApplyOpsError(
+    `${op} "${loop.id}": the loop would fill in "${taken}" for its steps, which is the id of a node already — ${instead}`,
+  );
+}
+
 function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>, ctx: ApplyContext): string {
   const { id, node_type: nodeType } = op.node;
   if (!NODE_ID_RE.test(id)) {
@@ -172,7 +207,7 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
       `add_node "${id}": the workflow already has a trigger node — update or remove it instead`,
     );
   }
-  ir.nodes.push({
+  const node: IRNode = {
     id,
     name: op.node.name?.trim().slice(0, MAX_NODE_NAME) || prettify(id),
     node_type: nodeType,
@@ -181,7 +216,10 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
     position: { x: 0, y: 0 }, // placeholder — layoutNewNodes assigns the real slot
     // App triggers are only recognizable by this marker (their type looks like an action's).
     metadata: isAppTrigger(nodeType) && ctx.offersTrigger(nodeType) === true ? { trigger: true } : {},
-  });
+  };
+  assertIdNotFilledIn(ir, node);
+  assertLoopNamesFree(ir, node, [], 'add_node');
+  ir.nodes.push(node);
   ctx.unplaced.add(id);
   return `added node "${id}" (${nodeType})`;
 }
@@ -217,18 +255,67 @@ function retypeNode(
   return admitted === true ? retyped : `${retyped} — ${uncheckedTriggerMessage(node.id, nextType, admitted)}`;
 }
 
+const casesOf = (node: IRNode): unknown[] =>
+  node.node_type === 'orchestr:switch' && Array.isArray(node.parameters?.cases) ? node.parameters.cases : [];
+
+const listed = (words: unknown[]): string => new Intl.ListFormat('en-GB').format(words.map(String));
+
+/** The names of the steps `node`'s main wires lead to, by the output they leave from, in its order. */
+function wiredTo(ir: WorkflowIR, node: IRNode): [port: number, names: string[]][] {
+  const names = new Map(ir.nodes.map(({ id, name }) => [id, `"${name || id}"`]));
+  const wired = new Map<number, string[]>();
+  for (const edge of ir.edges) {
+    const name = names.get(edge.target_node_id);
+    if (edge.source_node_id !== node.id || edgePortType(edge) !== MAIN_PORT_TYPE || !name) continue;
+    wired.set(edge.source_port, [...(wired.get(edge.source_port) ?? []), name]);
+  }
+  return [...wired].sort(([a], [b]) => a - b);
+}
+
+/** What another number of cases than `before` had does to a Switch's wires, which keep their output's number; `''` for the same number. */
+function casesNote(ir: WorkflowIR, node: IRNode, before: unknown[]): string {
+  const now = casesOf(node);
+  if (now.length === before.length) return '';
+  const standsFor = (port: number, cases: unknown[]): string | null => {
+    if (port > cases.length) return null;
+    return port === cases.length ? 'the default' : `case ${port}`;
+  };
+  const notes = [`The default is now output ${now.length}`];
+  const lost: [port: number, names: string[]][] = [];
+  for (const [port, names] of wiredTo(ir, node)) {
+    const [wires, s] = names.length === 1 ? ['wire', 's'] : ['wires', ''];
+    const wire = `the ${wires} from output ${port} to ${listed(names)} now`;
+    const meaning = standsFor(port, now);
+    if (meaning !== standsFor(port, before)) {
+      if (meaning) notes.push(`${wire} belong${s} to ${meaning}`);
+      else lost.push([port, names]);
+    } else if (!isDeepStrictEqual(now[port], before[port])) {
+      notes.push(`${wire} follow${s} another condition`);
+    }
+  }
+  if (lost.length > 0) {
+    const [wires, s] = lost.flatMap(([, names]) => names).length === 1 ? ['wire', 's'] : ['wires', ''];
+    const outputs = `output${lost.length === 1 ? '' : 's'} ${listed(lost.map(([port]) => port))}`;
+    notes.push(`the ${wires} from ${outputs} lead${s} nowhere now`);
+  }
+  return `. ${notes.join('; ')}.`;
+}
+
 function applyUpdateNode(
   ir: WorkflowIR,
   op: Extract<ComposeOp, { op: 'update_node' }>,
   offersTrigger: AuthoringFacts['offersTrigger'],
 ): string {
   const node = requireNode(ir, op.node_id, 'update_node');
+  const had = namesFilledInBy(node);
+  const before = casesOf(node);
   const changes: string[] = [];
   if (op.node_type !== undefined && op.node_type !== node.node_type) {
     changes.push(retypeNode(node, op.node_type, op.parameters, offersTrigger));
   } else if (op.parameters !== undefined) {
     // Shallow-merge: the agent sends only the keys it wants to set.
     node.parameters = { ...node.parameters, ...op.parameters };
+    assertLoopNamesFree(ir, node, had, 'update_node');
     changes.push(`set parameters ${keyList(op.parameters)}`);
   }
   if (op.name !== undefined) {
@@ -244,25 +331,34 @@ function applyUpdateNode(
     changes.push(`set metadata ${keyList(op.metadata)}`);
   }
   return changes.length > 0
-    ? `updated node "${op.node_id}": ${changes.join('; ')}`
+    ? `updated node "${op.node_id}": ${changes.join('; ')}${casesNote(ir, node, before)}`
     : `updated node "${op.node_id}": nothing to change`;
 }
 
+/** The outputs a step has, each by what it stands for: `"Route" has outputs 0 to 2: case 0, case 1, default`. */
+function outputsNamed(node: IRNode, outputs: string[] | null): string {
+  const has = outputsText(node);
+  if (!outputs) return has;
+  if (outputs.length === 1) return `${has}: default. Give it its "cases" before you wire them`;
+  return `${has}: ${outputs.length > 4 ? `case 0 to ${outputs.at(-2)}, default` : outputs.join(', ')}`;
+}
+
 function applyConnect(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'connect' }>): string {
-  requireNode(ir, op.source_node_id, 'connect');
+  const source = requireNode(ir, op.source_node_id, 'connect');
   const target = requireNode(ir, op.target_node_id, 'connect');
   if (op.source_node_id === op.target_node_id) {
     throw new ApplyOpsError(`connect: cannot connect node "${op.source_node_id}" to itself`);
   }
   const portType = op.port_type ?? MAIN_PORT_TYPE;
-  // Only a MAIN edge selects an output port (0 = main/then, 1 = else on an IF); a
-  // tool/error edge leaves a SINGLE source handle, so its source_port is always 0.
+  // Only a MAIN edge selects an output; a tool/error edge leaves a SINGLE source handle, so its source_port is always 0.
   let port: number;
   if (portType === MAIN_PORT_TYPE) {
     port = op.source_port ?? 0;
-    if (!Number.isInteger(port) || port < 0 || port > 1) {
+    const outputs = outputsOf(source);
+    // A run follows a wire from output 1 of a step with one output, so it stays accepted.
+    if (!Number.isInteger(port) || port < 0 || port > (outputs ? outputs.length - 1 : 1)) {
       throw new ApplyOpsError(
-        `connect: source_port must be 0 (main/then) or 1 (else) — got ${String(op.source_port)}`,
+        `connect: no output ${port} on "${op.source_node_id}" — ${outputsNamed(source, outputs)}`,
       );
     }
   } else {
@@ -318,7 +414,9 @@ function applyDisconnect(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'disconnec
 
 function applyUnsetParameters(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'unset_parameters' }>): string {
   const node = requireNode(ir, op.node_id, 'unset_parameters');
+  const before = casesOf(node);
   const parameters = isRecord(node.parameters) ? node.parameters : {};
+  const had = namesFilledInBy(node);
   const cleared: string[] = [];
   const absent: string[] = [];
   for (const key of op.keys) {
@@ -330,8 +428,9 @@ function applyUnsetParameters(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'unse
     }
   }
   node.parameters = parameters;
+  assertLoopNamesFree(ir, node, had, 'unset_parameters');
   const tail = absent.length > 0 ? `; already unset: ${absent.join(', ')}` : '';
-  return `cleared parameters on "${op.node_id}": ${cleared.join(', ') || '(none)'}${tail}`;
+  return `cleared parameters on "${op.node_id}": ${cleared.join(', ') || '(none)'}${tail}${casesNote(ir, node, before)}`;
 }
 
 /**

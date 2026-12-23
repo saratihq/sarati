@@ -15,12 +15,21 @@ import NodeIcon, { nodeIconKind } from "./NodeIcon";
 
 type DiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified-new";
 
+/** `open` can be wired; `leftover` still holds a wire though the step has no error output, so it can be removed. */
+export type ErrorOutput = "open" | "leftover";
+
+const ERROR_OUTPUT_TITLES: Record<ErrorOutput, string> = {
+  open: "on failure — runs this branch when the step errors, skipping the main flow",
+  leftover: "this step has no error output — remove the wire to save",
+};
+
 interface WorkflowNodeData {
   label: string;
   color: string;
   category: string;
   nodeType: string;
   parameters?: Record<string, unknown>;
+  errorOutput?: ErrorOutput;
   diffStatus?: DiffStatus;
   /** True on the diff page (set by FlowCanvas whenever a status map is passed). */
   inDiffMode?: boolean;
@@ -156,23 +165,12 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
   // Handle bounds measured mid-entrance-spring land ~10px off and derail
   // drag-to-connect — re-measure once the spring settles.
   const updateNodeInternals = useUpdateNodeInternals();
-  // Composer mirrors: the question chip and assumption badges render the same
-  // state as the thread.
-  const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, id));
-  const nodeAssumptions = useComposer((s) => s.assumptions[id]);
-  const stepResult = useComposer((s) => s.stepResults[id]);
-  // Pinned for runs: a Run replays this step's captured output
-  // instead of executing it.
-  const pinned = useStepSamples((s) => Boolean(s.pinned[id]));
-  // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
-  const composerNeed = useComposer((s) => s.connectionNeeds[id]);
-  const connectionNeed = useComposerConnectShows(id) === true ? composerNeed : undefined;
-  const requestPrefill = useComposer((s) => s.requestPrefill);
   const {
     label,
     category,
     nodeType,
     parameters,
+    errorOutput,
     diffStatus,
     inDiffMode,
     isGhost,
@@ -180,6 +178,20 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
     connectable,
     highlighted,
   } = data as unknown as WorkflowNodeData;
+  // A comparison shows two saved versions: what the editor or the composer holds on a step is not in either.
+  const stepId = inDiffMode ? "" : id;
+  // Composer mirrors: the question chip and assumption badges render the same
+  // state as the thread.
+  const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, stepId));
+  const nodeAssumptions = useComposer((s) => s.assumptions[stepId]);
+  const stepResult = useComposer((s) => s.stepResults[stepId]);
+  // Pinned for runs: a Run replays this step's captured output
+  // instead of executing it.
+  const pinned = useStepSamples((s) => Boolean(s.pinned[stepId]));
+  // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
+  const composerNeed = useComposer((s) => s.connectionNeeds[stepId]);
+  const connectionNeed = useComposerConnectShows(stepId) === true ? composerNeed : undefined;
+  const requestPrefill = useComposer((s) => s.requestPrefill);
 
   if (isGhost) return <GhostNode label={label} />;
 
@@ -331,15 +343,15 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
           />
         )}
         {/* Error output — a wire from here runs when this step fails, skipping the main flow. */}
-        {!isTrigger && (
+        {errorOutput && (
           <Handle
             id="err"
             type="source"
             position={Position.Bottom}
             className="wf-port wf-port-err"
             style={isAgent ? { left: "68%" } : undefined}
-            title="on failure — runs this branch when the step errors, skipping the main flow"
-            isConnectable={connectable ?? false}
+            title={ERROR_OUTPUT_TITLES[errorOutput]}
+            isConnectable={errorOutput === "open" && (connectable ?? false)}
           />
         )}
       </div>

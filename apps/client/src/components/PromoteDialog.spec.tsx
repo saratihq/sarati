@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import PromoteDialog from "@/components/PromoteDialog";
+import { toast } from "@/lib/toast";
 
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/components/DiffView", () => ({ default: () => <button type="button">Show the field diff</button> }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -64,6 +65,7 @@ async function openByKeyboard(current?: number | null) {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(api.promoteToEnvironment).mockReset();
 });
 
@@ -136,5 +138,38 @@ describe("PromoteDialog", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Promote" })).toHaveFocus();
+  });
+
+  it("says what the service warned of in place of the plain message", async () => {
+    const done = { environment: "staging", version_number: 3 } as Promoted;
+    const message = '"Send mail" can\'t run, because its id, "trigger", is the name every run keeps the trigger\'s data under.';
+    vi.mocked(api.promoteToEnvironment).mockResolvedValueOnce({ ...done, warnings: [{ code: "reserved_node_id", message }] });
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith("staging runs v3, with a warning", message);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("says it is done where there is nothing to warn of", async () => {
+    vi.mocked(api.promoteToEnvironment).mockResolvedValueOnce({ environment: "staging", version_number: 3, warnings: [] as api.SaveWarning[] } as Promoted);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith("staging runs v3", expect.any(String));
+    expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it("warns with the reason when the environment's trigger isn't listening", async () => {
+    const reason = "HTTP 404: the address answered with a web page, not with data";
+    const triggers = [
+      { environment: "staging", active: true, listening: false, status: "error", last_error: reason } as api.TriggerActivationHealth,
+    ];
+    vi.mocked(api.promoteToEnvironment).mockResolvedValueOnce({ environment: "staging", version_number: 3, triggers } as Promoted);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      "staging runs v3, but its trigger isn't listening",
+      reason,
+    );
+    expect(toast.success).not.toHaveBeenCalled();
   });
 });

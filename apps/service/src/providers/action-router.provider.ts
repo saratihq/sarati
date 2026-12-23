@@ -23,6 +23,7 @@ import {
   pollNotServedMessage,
   type ComposioTriggerSpec,
 } from './composio-trigger.registry';
+import { pollThroughComposio } from './composio-polling';
 import { withheldManagedStep } from './dry-run-marker';
 import { alignComposioOutput } from './composio-output-shape';
 import {
@@ -39,7 +40,7 @@ import type {
   ManagedIntegrationProvider,
   RunActionInput,
   RunActionResult,
-  TriggerEvent,
+  PolledEvents,
   TriggerInput,
 } from './managed-integration-provider';
 
@@ -216,7 +217,7 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
     await input.store.put(POLL_CURSOR_KEY, Date.now());
   }
 
-  async pollTrigger(input: TriggerInput): Promise<TriggerEvent[]> {
+  async pollTrigger(input: TriggerInput): Promise<PolledEvents> {
     const route = await this.composioTriggerRoute(input);
     if (!route) throw this.unsupportedTrigger(input.triggerId);
     return this.pollViaComposio(route.spec, input, route.ref);
@@ -249,12 +250,12 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
     return new DomainError(`Trigger "${triggerId}" is no longer supported`, 400);
   }
 
-  /** One poll with TIMEBASED cursor semantics: advance to the newest seen epoch, emit only items STRICTLY newer than the last. */
+  /** One poll through the account's connection, or the reason it has none to poll through. */
   private async pollViaComposio(
     spec: ComposioTriggerSpec,
     input: TriggerInput,
     ref: ManagedConnectionRef,
-  ): Promise<TriggerEvent[]> {
+  ): Promise<PolledEvents> {
     const triggerType = input.triggerId;
     if (ref.status !== 'active' || !ref.connectedAccountId) {
       throw new DomainError(
@@ -267,18 +268,14 @@ export class ActionRouterProvider implements ManagedIntegrationProvider {
         `${triggerType} polls through a managed connection, but no Composio API key is set for this workspace`,
       );
     }
-    const lastPoll = (await input.store.get<number>(POLL_CURSOR_KEY)) ?? 0;
-    const data = await this.composio.executeBySlug(scope, spec.toolSlug, {
-      connectedAccountId: ref.connectedAccountId,
-      userId: input.externalUserId,
-      arguments: spec.buildArguments(input.props, lastPoll),
-    });
-    const items = spec.extractItems(data);
-    const newest = items.reduce((max, item) => Math.max(max, item.epochMilliSeconds), lastPoll);
-    await input.store.put(POLL_CURSOR_KEY, newest);
-    return items
-      .filter((item) => item.epochMilliSeconds > lastPoll)
-      .map((item) => ({ payload: item.payload, key: item.key }));
+    const { connectedAccountId } = ref;
+    return pollThroughComposio(spec, input.props, input.store, (args) =>
+      this.composio.executeBySlug(scope, spec.toolSlug, {
+        connectedAccountId,
+        userId: input.externalUserId,
+        arguments: args,
+      }),
+    );
   }
 
   // The account decided for the step went before its rail ran: worded as the decision would, where the run is.

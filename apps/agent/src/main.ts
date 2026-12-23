@@ -1,3 +1,5 @@
+import './tracing/load';
+
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import type { NextFunction, Request, Response } from 'express';

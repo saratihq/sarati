@@ -56,7 +56,8 @@ with that address; someone who continues with single sign-on, or opens the link 
 joins only if their account holds that address confirmed — for an account single sign-on made, one
 the provider confirmed (the `email_verified` claim) — or, on a Sarati that sends no email, if it is
 the account that signed up through an invite to that address while no other account holds it
-confirmed. Anyone else is refused, and the invite stays pending:
+confirmed. Anyone else is refused, and the invite stays pending; the page offers
+**Sign out**, which comes back to the invite:
 
 ```json
 {"code":"invite_email_mismatch",
@@ -154,7 +155,7 @@ account of their own; nothing is merged. While their account holds the address, 
 there doesn't reach the vouched one, even where theirs has no password, and none of the vouched
 account's notices — a password change, a pause, two-step, a provider connected — is emailed there;
 its sessions, and any Google or GitHub connected to it, still sign it in, and the passwords it gives
-confirming it's you or changing its password [count against it alone](#too-many-wrong-passwords). If they delete their account
+confirming it's you or changing its password [count against its own devices](#too-many-wrong-tries-on-a-device-thats-signed-in), not the address. If they delete their account
 or move it to another address, the vouched account's password signs it in again. Both accounts show
 the same address, in member lists and in every workspace each one is in, and nothing there tells
 them apart. Signing up again once email is on makes such a second account, and password sign-in
@@ -537,6 +538,38 @@ asked: an address an invite vouched for may be someone else's. Their API keys ar
 only their owner sees. On a five-container install it is `docker compose exec service` instead;
 running it by hand, `docker exec -it sarati`.
 
+### What is recorded
+
+Sarati keeps a record of what happens to an account's access, for its person and for you to look
+back at when something seems wrong:
+
+| Recorded | With |
+| --- | --- |
+| Each sign-in | how: password, Google, GitHub or single sign-on, and whether an authenticator or a backup code proved it |
+| Devices signed out by anything but **Sign out** on the device itself | why, how many, and, when it was one, when that device had signed in |
+| Password sign-in or two-step codes [paused](#too-many-wrong-passwords) | which of the two, and until when |
+| Passwords or codes [paused on a device that's signed in](#too-many-wrong-tries-on-a-device-thats-signed-in) | which of the two, until when, when the device that gave the last wrong one had signed in, and, where devices are counted together, whether they signed in with Google, GitHub or single sign-on |
+| An agent connected or disconnected | its name, what it may do, and why it ended |
+| An API key made or revoked | its name, what it may do, and why it ended |
+
+The first four are deleted after 90 days. In one day (UTC) an account's first 20 sign-ins, the first
+20 times devices were signed out, and the first 20 pauses on signed-in devices (passwords and codes
+apart) each have a record; the rest of that day share one with a count. The pauses of signing in of a
+day share one too. Records of agents and API keys are kept until the account
+is deleted, which deletes them all.
+
+None holds an IP address, the device, or any part of a password, code or key. An agent chooses its
+own name, so its name proves nothing. A record that can't be written never stops a sign-in or a
+sign-out: the service logs `Lost the record`, with the event and the account's id.
+
+No screen shows these yet. An operator reads one account's in the database (on one container,
+`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "SELECT e.created_at, e.type, e.payload FROM domain_events e JOIN organizations o ON o.id = e.org_id JOIN users u ON u.id = o.personal_owner_id WHERE lower(u.email) = 'someone@example.com' AND (e.type IN ('user.signed_in', 'user.session_revoked', 'user.sign_in_paused', 'user.confirm_paused') OR e.type LIKE 'agent.%' OR e.type LIKE 'api_key.%') ORDER BY e.created_at"
+```
+
 ## Passwords
 
 Passwords are at least 12 characters — length beats symbols — and can't be one of the passwords
@@ -591,9 +624,8 @@ filled in, and works from a device that is still signed in.
 
 ### Too many wrong passwords
 
-Ten wrong passwords for one address within an hour — signing in, confirming it's you or changing a
-password, under any spelling of its domain — pause password sign-in
-there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
+Ten wrong passwords for one address within an hour, signing in under any spelling of its domain,
+pause password sign-in there for an hour, whether or not the address has an account. Each is counted before it is checked, so passwords tried at once never get
 past ten. An account with a password is emailed that it happened, at an address it holds confirmed,
 or through an invite while no other account holds it confirmed. While it lasts even the right
 password is refused, and the screen says it might be the pause. Devices already signed in stay
@@ -607,9 +639,41 @@ reset for a day; then `sarati-set-password` is the way back in.
 Password sign-in at an address never reaches an account whose address isn't its own: one an invite
 [vouched for](#an-address-an-invite-vouched-for) while another account holds the address confirmed,
 or one neither vouched for nor holding its address confirmed. The passwords such an account gives
-confirming it's you or changing its password are counted against it alone: right or wrong, they
-never count toward the pause at its address or clear the count there, and ten wrong ones within an
-hour refuse only its own passwords for an hour, emailing no one.
+confirming it's you or changing its password never count toward the pause at its address or clear the
+count there.
+
+### Too many wrong tries on a device that's signed in
+
+A password or a two-step code given on a device that's already signed in — confirming it's you,
+changing the password, new backup codes or turning two-step off — is counted for that device alone,
+passwords and codes apart. Ten wrong ones within an hour pause it there for an hour: the tenth is
+answered with the pause, even the right one is refused until it ends, and the screen says how long to
+wait. The device stays signed in, but it can't change the password while passwords are paused there,
+nor sign out your other devices once its last confirmation is 10 minutes old.
+
+A device signed in with Google, GitHub or single sign-on gave no password to sign in, so signing out
+and in again there would bring ten fresh guesses at it. Wrong passwords are therefore counted together
+on all your devices signed in the same way, and pause on all of them; Google, GitHub or single sign-on
+still confirms it's you there, or a two-step code where two-step verification is on. Devices signed in
+with your password keep a count of their own, and so do two-step codes on every device.
+
+Signing in, and devices signed in another way, aren't affected, nor does a pause at
+[sign-in](#too-many-wrong-passwords) affect a device that's signed in. So nobody at a device you left
+signed in, or who only knows your address, can stop you from confirming it's you: on your devices that
+share the pause, Google, GitHub or single sign-on still does it, or a two-step code. Then sign that
+device out under **Where you're signed in**. If it was signed in with Google, GitHub or single sign-on,
+sign it out there too, or it can sign in to Sarati again.
+
+Reloading, signing out the others, or signing in again gives no fresh tries: signing in with the
+password takes the password itself.
+
+The account is emailed the first time in a day that this happens, at an address it holds confirmed,
+or through an invite while no other account holds it confirmed, with a link to **Where you're signed
+in**. If that email certainly wasn't sent, the next pause is emailed instead.
+
+Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email and your
+address is confirmed, Google, GitHub or single sign-on confirms it's you where one is connected, and
+otherwise whoever runs this Sarati can set a new one with `sarati-set-password`.
 
 ### Setting a password from the server
 
@@ -704,16 +768,18 @@ from the server.
 
 ### Too many wrong codes
 
-Ten wrong codes for one account within an hour — signing in, confirming it's you, new backup codes
-or turning it off — pause its codes for an hour: the tenth is answered with the pause, even the right
-code is refused until it ends, and the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
+Ten wrong codes for one account within an hour, signing in, pause its codes there for an hour: the
+tenth is answered with the pause, even the right code or a backup code is refused until it ends, and
+the screen says how long to wait. Each is counted before it is checked, so codes tried at once never get past ten.
+Codes given on a device that's already signed in are
+[counted for that device](#too-many-wrong-tries-on-a-device-thats-signed-in) instead.
 The account is emailed when a pause starts, at an address it holds confirmed, or through an invite
 while no other account holds it confirmed, since whoever typed them got past its password or another
 way in. Devices already signed in stay signed in.
 
 The count is the account's own, apart from its address's
 [wrong passwords](#too-many-wrong-passwords): a password reset and `sarati-set-password` leave it,
-so someone who holds the mailbox gets no fresh guesses. A right code, turning two-step off, or
+so someone who holds the mailbox gets no fresh guesses. A right code at sign-in, turning two-step off, or
 `sarati-reset-two-step` clears it.
 
 ### Turning off someone's two-step from the server

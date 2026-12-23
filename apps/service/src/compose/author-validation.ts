@@ -1,17 +1,27 @@
 import { isTriggerNode } from '../compiler/compile-ir';
 import { compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
+import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
-import { edgePortType, type WorkflowIR } from '../ir/models';
+import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
-import type { DagPlan } from '../runtime/dag-plan';
+import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
+import { childPlans } from '../runtime/event-wait';
 import { planRefusal } from '../runtime/plan-size';
+import { wholeReference } from '../runtime/reference-scan';
+import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
+import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
-import { NATIVE_TRIGGER_TYPES, type UnreadListing } from '../triggers/trigger-catalog.service';
+import {
+  CHAT_RUN_TIMEOUT_MS,
+  INCOMING_CHAT_PUBLIC,
+  NATIVE_TRIGGER_TYPES,
+  type UnreadListing,
+} from '../triggers/trigger-catalog.service';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -314,16 +324,189 @@ function checkEdges(
   }
 }
 
-/** Why no run of this document can start: it doesn't compile, naming the step at fault where one is, or it is too large; null when one can. A call starts one of any size, so size is not asked of a document others may call. */
-export function runProblem(ir: Record<string, unknown>, workflowId?: string): ValidationError | null {
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large to start, or it always reaches a step no run gets past; null when one can, with what to warn of. A call starts one of any size, so size is not asked of a document others may call. */
+export function runVerdict(
+  ir: Record<string, unknown>,
+  workflowId?: string,
+): { problem: ValidationError | null; warnings: ValidationError[] } {
   const { plan, problem } = compiled(ir, workflowId);
-  if (problem) return problem;
-  return contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  if (problem) return { problem, warnings: [] };
+  const tooLarge = contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  if (tooLarge) return { problem: tooLarge, warnings: [] };
+  const warnings = nameClashWarnings(ir, plan);
+  const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
+  return { problem: stuck || null, warnings };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
   const refusal = planRefusal(plan);
   return refusal && { code: String(refusal.details?.code), message: refusal.message };
+}
+
+/** Each loop a chat's visitor would be answered with: they read one entry a round, not a reply. */
+function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+  if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
+  const loops = new Set(loopsThatAnswer(ir as unknown as WorkflowIR));
+  return warnAt(
+    nodes.filter((node) => loops.has(node.id)),
+    'chat_ends_in_loop',
+    (name) =>
+      `This chat ends in the loop "${name}", so visitors read a raw list. Connect a step to the loop's "after" output that writes the reply.`,
+  );
+}
+
+/** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
+function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
+  if (!chat && !contractOfDocument(ir, 'workflow')) return [];
+  const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
+  if (!first || !second) return [];
+  const what = chat ? 'chat' : 'workflow';
+  return warnAt(
+    [first],
+    'two_last_steps',
+    (name) =>
+      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
+  );
+}
+
+/** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
+function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
+  const surely = waitPast(CHAT_RUN_TIMEOUT_MS, plan, false);
+  const wait = surely ?? waitPast(CHAT_RUN_TIMEOUT_MS, plan, true);
+  if (!wait) return [];
+  const decides = wait.kind === 'waitForEvent';
+  const gets = surely
+    ? 'no reply'
+    : `a reply only if ${decides ? 'its decision' : 'the decision before it'} comes in time`;
+  const before = decides ? 'Waits and decisions' : 'Waits';
+  const addsUp = (surely || decides) && longestWait(wait) < CHAT_RUN_TIMEOUT_MS;
+  return warnAt(
+    nodes.filter((node) => node.id === wait.id),
+    'chat_waits_too_long',
+    (name) =>
+      `When this chat reaches "${name}", visitors get ${gets}: a chat replies when its whole run is over, and stops waiting after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
+  );
+}
+
+/**
+ * The first Wait or decision a run leaves `limitMs` or later, where each decision takes its longest or, unless
+ * `decisions`, no time; null for none. Where ways meet, the longest after steps that always run counts, or else the
+ * shortest, and a loop's rounds aren't added up: only a run shows which and how many.
+ */
+function waitPast(limitMs: number, plan: DagPlan, decisions: boolean, start = 0): WaitNode | null {
+  const leaves = new Map<string, number>();
+  const always = new Set<string>();
+  const routers = new Set(plan.nodes.filter(isRouter).map(({ id }) => id));
+  for (const node of plan.nodes) {
+    const times = (guards: Guard[]): number[] => guards.map(({ source }) => leaves.get(source)!);
+    const certain = node.guards.filter(({ source }) => always.has(source));
+    const root = node.guards.length === 0;
+    if (root || certain.some(({ source }) => !routers.has(source))) always.add(node.id);
+    const shortest = root ? start : Math.min(...times(node.guards));
+    const reached = Math.max(shortest, ...times(certain));
+    const waits = node.kind === 'delay' || (decisions && node.kind === 'waitForEvent');
+    const left = reached + (waits ? longestWait(node) : 0);
+    if (waits && left >= limitMs) return node;
+    for (const child of childPlans(node)) {
+      const inside = waitPast(limitMs, child, decisions, reached);
+      if (inside) return inside;
+    }
+    leaves.set(node.id, left);
+  }
+  return null;
+}
+
+type WaitNode = DagDelayNode | DagWaitForEventNode;
+
+const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
+
+/** Each wire of an error output that leads to a step of the normal path or of another loop, which no run follows. */
+function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const ignored = ignoredErrorWires(ir as unknown as WorkflowIR, plan);
+  const nameOf = (id: string): string => nodes.find((node) => node.id === id)?.name ?? id;
+  return nodes.flatMap((node) =>
+    ignored
+      .filter(({ from }) => from === node.id)
+      .flatMap(({ from, to, failing }) =>
+        warnAt([node], 'error_wire_not_followed', (name) =>
+          from === failing
+            ? `"${nameOf(to)}" doesn't run when "${name}" fails: the wire isn't followed, because the two aren't in the same loop. Give the error output of "${name}" a step of its own.`
+            : `"${nameOf(to)}" doesn't run after "${name}" when "${nameOf(failing)}" has failed: the wire isn't followed, because steps outside the error output of "${nameOf(failing)}" lead to "${nameOf(to)}" too. Put a copy of "${nameOf(to)}" after "${name}" instead.`,
+        ),
+      ),
+  );
+}
+
+const stepName = (node: Pick<DocNode, 'id' | 'name'>): string => node.name || node.id;
+
+/** What each output of an If, a Switch or a Loop stands for, as a main wire's `source_port` counts them; null for any other step, which has one. */
+export function outputsOf(node: { node_type: string; parameters?: unknown }): string[] | null {
+  if (node.node_type === 'orchestr:if') return ['then', 'else'];
+  if (node.node_type === 'orchestr:loop') return ['body', 'after'];
+  if (node.node_type !== 'orchestr:switch') return null;
+  const cases = countOf(isRecord(node.parameters) ? node.parameters.cases : undefined);
+  return [...Array.from({ length: cases }, (_, i) => `case ${i}`), 'default'];
+}
+
+/** How many outputs a step has, as a sentence says it: `"Route" has outputs 0 to 2`. */
+export function outputsText(node: Parameters<typeof outputsOf>[0] & Pick<DocNode, 'id' | 'name'>): string {
+  const last = (outputsOf(node)?.length ?? 1) - 1;
+  return `"${stepName(node)}" has ${last === 0 ? 'one output, 0' : `outputs 0 to ${last}`}`;
+}
+
+/** Each wire from an output its If or Switch doesn't have; a run follows any other step's wires whatever their number. */
+function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const routers = nodes.filter(({ node_type: type }) => type === 'orchestr:if' || type === 'orchestr:switch');
+  const outputs = new Map(routers.map((node) => [node.id, outputsOf(node)?.length]));
+  return edgesOf(ir).flatMap((edge) => {
+    const source = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    const count = source && outputs.get(source.id);
+    if (!target || !count || edgePortType(edge) !== MAIN_PORT_TYPE) return [];
+    const port = edge.source_port;
+    if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port < count) return [];
+    const from = typeof port === 'number' ? `output ${port} of ` : '';
+    const unnamed = from ? '' : "it doesn't say which output it leaves by, and ";
+    return warnAt(
+      [source],
+      'wire_not_followed',
+      () =>
+        `The wire from ${from}"${stepName(source)}" to "${stepName(target)}" isn't followed: ${unnamed}${outputsText(source)}.`,
+    );
+  });
+}
+
+/** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
+function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const loops = new Set<string>();
+  const open = [plan];
+  for (let next = open.pop(); next; next = open.pop()) {
+    for (const node of next.nodes) {
+      if (node.kind === 'forEach' && typeof node.items === 'string' && !wholeReference(node.items)) {
+        loops.add(node.id);
+      }
+      open.push(...childPlans(node));
+    }
+  }
+  return warnAt(
+    nodes.filter((node) => loops.has(node.id)),
+    'loop_without_list',
+    (name) =>
+      `The loop "${name}" has no list to go through, so a run fails there. Write one as ["ana", "ben"], or use a list from an earlier step.`,
+  );
+}
+
+function warnAt(nodes: DocNode[], code: string, message: (name: string) => string): ValidationError[] {
+  return nodes.map((node) => ({
+    code,
+    node_id: node.id,
+    node_name: node.name,
+    node_type: node.node_type,
+    message: message(node.name),
+  }));
 }
 
 function compiled(
@@ -351,6 +534,20 @@ function compiled(
       ...(node ? { node_name: node.name, node_type: node.node_type } : {}),
     });
   }
+}
+
+/** A warning for each step whose id is a name the run fills in too. */
+function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): ValidationError[] {
+  const clashes = nameClashes(plan);
+  if (clashes.length === 0) return [];
+  const byId = new Map(nodesOf(ir).map((node) => [node.id, node]));
+  return clashes.map((clash) => ({
+    code: 'reserved_node_id',
+    message: clashMessage(clash, (id) => byId.get(id)?.name || id),
+    node_id: clash.id,
+    node_name: byId.get(clash.id)?.name,
+    node_type: byId.get(clash.id)?.node_type,
+  }));
 }
 
 /** Every node whose type needs a credential — the ONE answer to "is this step's auth wired up?". */
@@ -479,6 +676,12 @@ function gate(
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   const { plan, problem } = compiled(ir, workflowId);
   if (problem) errors.push(problem);
+  else {
+    warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
+    warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
+    warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
+    warnings.push(...wiresFromNoOutput(ir, nodes));
+  }
 
   const report = {
     valid: errors.length === 0,

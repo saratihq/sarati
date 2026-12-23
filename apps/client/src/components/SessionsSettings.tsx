@@ -50,7 +50,7 @@ function SessionRows({
                 icon={<Icon size={16} />}
                 label={
                   <>
-                    {describeDevice(s.user_agent)}
+                    {describeDevice(s)}
                     {s.current && (
                       <span className="text-[10px] font-semibold uppercase ml-1" style={SUBTLE}>
                         {" "}This device
@@ -66,7 +66,7 @@ function SessionRows({
                   disabled={busy !== null}
                   focusableWhenDisabled
                   pending={busy === s.id}
-                  aria-label={s.current ? "Sign out of this device" : `Sign out ${describeDevice(s.user_agent)}`}
+                  aria-label={s.current ? "Sign out of this device" : `Sign out ${describeDevice(s)}`}
                   onClick={() => onSignOut(s)}
                 >
                   {busy === s.id ? "Signing out..." : "Sign out"}
@@ -123,7 +123,7 @@ export default function SessionsSettings({ version = 0 }: { version?: number }) 
     try {
       if (ending.kind === "one") {
         await api.endSession(ending.session.id);
-        toast.success(`Signed out ${describeDevice(ending.session.user_agent)}`);
+        toast.success(`Signed out ${describeDevice(ending.session)}`);
       } else {
         const { revoked } = await api.endOtherSessions();
         toast.success(revoked === 1 ? "Signed out 1 other device" : `Signed out ${revoked} other devices`);

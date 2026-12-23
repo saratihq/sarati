@@ -172,7 +172,7 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       expect(catcher.messages.filter((m) => m.to.includes(email))).toEqual([]);
     });
 
-    it('refuses a wrong current password without signing out, and counts it toward the pause', async () => {
+    it('refuses a wrong current password without signing out, and counts it', async () => {
       const bo = await person('change-bo');
       const res = await change(bo.session, {
         current_password: 'not-the-password',
@@ -342,17 +342,18 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
       for (const ended of [ivy.session, other]) await me(ended).expect(401);
     });
 
-    it('counts wrong re-verification passwords toward the pause, which then refuses the right one', async () => {
+    it('counts wrong re-verification passwords in the session that gave them, whose confirming the tenth pauses, refusing the right one while it stays signed in', async () => {
       const hal = await person('reverify-paused');
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 9; i++) {
         expect((await reverify(hal.session, 'not-the-password')).status).toBe(401);
       }
-      const res = await reverify(hal.session, hal.password).expect(401);
-      expect(res.body.code).toBe('invalid_credentials');
+      for (const password of ['not-the-password', hal.password]) {
+        expect((await reverify(hal.session, password).expect(429)).body.code).toBe('confirm_paused');
+      }
       await me(hal.session).expect(200);
     });
 
-    it('asks a connect of single sign-on for no password but a recent confirmation, whose wrong passwords count toward the pause, which then keeps the connect refused', async () => {
+    it('asks a connect of single sign-on for no password but a recent confirmation, whose wrong passwords pause confirming in that session, which then keeps the connect refused, and leave signing in alone', async () => {
       const kit = await person('link-paused');
       const stale = await sessionFor(db, kit.id, SECRET_KEY, { verifiedAgoMs: ELEVEN_MINUTES_MS });
       const linkStart = (password: string) =>
@@ -361,22 +362,27 @@ describe('changing or adding a password (e2e, isolated DB)', () => {
           .set('Authorization', `Bearer ${stale}`)
           .send({ binding_hash: 'b'.repeat(43), current_password: password });
       const failures = async () =>
-        (await db.query(`SELECT failures, paused_until > now() AS paused FROM sign_in_failures`)).rows;
+        (
+          await db.query(
+            `SELECT failures, paused_until > now() AS paused FROM sign_in_failures WHERE failures > 1`,
+          )
+        ).rows;
       for (let i = 0; i < 10; i++) {
         expect((await linkStart('not-the-password')).body.code).toBe('reauth_required');
       }
       expect(await failures()).toEqual([]);
-      for (let i = 0; i < 10; i++) {
+      for (let i = 0; i < 9; i++) {
         expect((await reverify(stale, 'not-the-password')).body.code).toBe('invalid_credentials');
       }
+      expect((await reverify(stale, 'not-the-password')).body.code).toBe('confirm_paused');
       expect(await failures()).toEqual([{ failures: 10, paused: true }]);
-      expect((await reverify(stale, kit.password)).body.code).toBe('invalid_credentials');
+      expect((await reverify(stale, kit.password)).body.code).toBe('confirm_paused');
       const right = await linkStart(kit.password);
       expect({ status: right.status, code: right.body.code }).toEqual({
         status: 403,
         code: 'reauth_required',
       });
-      await login(kit.email, kit.password).expect(401);
+      await login(kit.email, kit.password).expect(200);
     });
   });
 

@@ -13,7 +13,7 @@ import {
 } from "@/lib/issueApiKey";
 import { dropAttempt, isHeld } from "@/lib/keptAttempts";
 import { localSessionUserId } from "@/lib/localSession";
-import { itsPersonLeft } from "@/lib/ownPage";
+import { itsPersonLeft } from "@/lib/pageAccount";
 
 /** Why the last send made no key the screen can show. */
 export type KeyProblem =

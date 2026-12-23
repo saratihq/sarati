@@ -18,6 +18,7 @@ import { configureApp } from '../src/bootstrap';
 import { EncryptionService } from '../src/common/crypto/encryption.service';
 import type { EnvConfig } from '../src/config/env.config';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { ACTIVATION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { PG_POOL } from '../src/database/tokens';
 import { ComposioTriggerProvider } from '../src/providers/composio-trigger.provider';
 import { SDK_POLLING_FETCH, SdkPollingProvider } from '../src/providers/sdk-polling.provider';
@@ -536,7 +537,10 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     }
   };
 
-  const poll = (): Promise<void> => app.get(TriggersService).runActivationPollCycle();
+  const poll = async (): Promise<void> => {
+    await app.get(TriggersService).checkSchedules();
+    await app.get(TriggersService).checkAppTriggers();
+  };
 
   // Publish while the publish's own reconcile is held back, as a busy queue holds it.
   const publishUnreconciled = async (wfId: string, doc: Record<string, unknown>): Promise<void> => {
@@ -1414,18 +1418,21 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
           runs[0]!.run_id,
         ])
       ).rows[0]!.status;
-    const heldActivationLocks = async (): Promise<number> =>
+    // This trigger's lock alone: the poll goes on to the other triggers of the suite, several at a time.
+    const locked = async (): Promise<boolean> =>
       (
         await db.query(
           `SELECT 1 FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-            WHERE l.locktype = 'advisory' AND l.objsubid = 2 AND l.granted AND d.datname = current_database()`,
+            WHERE d.datname = current_database() AND l.locktype = 'advisory' AND l.granted
+              AND l.classid = $2 AND l.objid = hashtext($1)::oid AND l.objsubid = 2`,
+          [id, ACTIVATION_LOCK_SPACE],
         )
-      ).rows.length;
+      ).rows.length > 0;
     // The run row is written under the poll's lock; the lock must go within half the run's six-second wait.
-    for (let i = 0; i < 120 && (await heldActivationLocks()) > 0; i++) {
+    for (let i = 0; i < 120 && (await locked()); i++) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    expect(await heldActivationLocks()).toBe(0);
+    expect(await locked()).toBe(false);
     expect(await runStatus()).toBe('running');
 
     await commitAndPublish(wfId, waitingScheduleDoc(10));

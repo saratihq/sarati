@@ -24,7 +24,7 @@ Promoting moves the pointer. Nothing is copied, and the version being promoted d
 POST /api/workflows/<id>/promote
 {"environment_id":"5c1e0f3a-…","version_id":"40cb9926-…"}
 
-{"status":"promoted","environment":"staging","version_number":1,"previous_version_number":null}
+{"status":"promoted","environment":"staging","version_number":1,"previous_version_number":null,"warnings":[]}
 ```
 
 `environment_id` is the environment's `id` from `GET /api/environments`, listed with the

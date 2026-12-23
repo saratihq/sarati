@@ -22,6 +22,15 @@ To wire by hand, drag from one step's output port to another's input port.
 Drag cards to rearrange · drag port → port to wire steps · Delete removes a selected step or wire
 ```
 
+A step with several wires into it runs once. It waits until every step before it has run or been
+skipped, and runs if at least one wire was taken. So a step wired straight from the trigger always runs,
+even with a second wire from behind an **If** that went the other way. Only a failure can keep it from
+starting: see [When a step fails](#when-a-step-fails).
+
+Some steps belong to another one, and a wire from the trigger as well doesn't change that. The steps of a
+loop run only in its rounds, an agent's tools only when the agent calls them, and the steps of an error
+output only after that failure.
+
 Select several steps to move them together: hold Shift and drag a box around them, or click each one
 with ⌘ held (Ctrl on Windows and Linux).
 
@@ -49,7 +58,16 @@ identity, so a diff shows "renamed", not "deleted and added".
 
 ## When a step fails
 
-Every step has two settings in its inspector.
+What a step offers depends on what it does:
+
+| Step | On failure | Retry on failure | Error output |
+|---|---|---|---|
+| App step, **Code**, **AI Agent** | yes | yes | yes |
+| **Call workflow** | yes | no | yes |
+| **If**, **Switch**, **Loop**, **Wait**, **Wait for event** | no | no | no |
+| Any step used as an agent's tool | no | no | no |
+
+The first two are in the step's inspector.
 
 **On failure**
 
@@ -58,11 +76,23 @@ Every step has two settings in its inspector.
 | Stop the run | The run stops at this step. The default. |
 | Continue — skip this step's error | The run carries on to the next step. |
 
-**Retry on failure** — number of attempts. `1` means run once and do not retry.
+**Retry on failure** — how many tries the step gets in all. `1` means run once and do not retry; `3` means
+up to two more after the first one fails. An **AI Agent** gets as many for each call to the model, and
+tools it already used don't run again. A called workflow isn't run again as a whole, because it may
+already have sent something: set the retry on its own steps.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
 the steps that should handle the failure. The error lane runs *instead of* the normal path, never
-both.
+both: steps already running finish, but no other step starts any more, on any branch.
+
+An error lane has steps of its own. A wire from it back to the normal path isn't followed, and one step
+can't handle failures both inside a loop and outside it. Saving warns you about such wires.
+
+Where a step has none of these:
+
+- **Loop** — set the steps inside it to *Continue*, and it goes on with the next item.
+- **An agent's tool** — the agent reads the error and decides what to do next.
+- **Wait for event** — nobody answering in time isn't a failure. The run goes on without an answer.
 
 ## Save
 

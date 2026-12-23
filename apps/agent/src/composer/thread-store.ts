@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Inject, Injectable, Logger, Optional, type OnApplicationShutdown } from '@nestjs/common';
 import { Pool } from 'pg';
 
+import { settlesWithin, ShutdownDeadline } from '../common/shutdown-deadline';
 import type { SequencedComposerEvent } from './protocol';
 import { SDK_HOME, transcriptsIn } from './sdk-home';
 
@@ -61,6 +62,7 @@ export class ThreadStore implements OnApplicationShutdown {
   constructor(
     @Optional() @Inject(THREAD_PG_POOL) pool: Pool | null | undefined,
     @Inject(SDK_HOME) sdkHome: string,
+    private readonly deadline: ShutdownDeadline,
   ) {
     this.pool = pool ?? null;
     this.transcripts = transcriptsIn(sdkHome);
@@ -248,14 +250,14 @@ export class ThreadStore implements OnApplicationShutdown {
     return new Set(res.rows.map((r) => r.sdk_session_id));
   }
 
-  /** Test/shutdown helper: wait for every in-flight write chain to settle. */
+  /** Waits for every in-flight write chain to settle. */
   async flush(): Promise<void> {
     await Promise.all([...this.chains.values()]);
   }
 
   async onApplicationShutdown(): Promise<void> {
-    await this.flush();
-    await this.pool?.end();
+    const stored = this.flush().then(() => this.pool?.end());
+    await settlesWithin(stored, this.deadline.remainingMs());
   }
 
   private mustPool(): Pool {

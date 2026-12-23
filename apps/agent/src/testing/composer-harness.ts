@@ -34,6 +34,8 @@ export class ServiceStub {
   started = 0;
   /** Subs whose accounts are deleted: the service answers them 401. */
   readonly deleted = new Set<string>();
+  /** What the service answers at other paths, by path. */
+  readonly replies = new Map<string, object>();
   url = '';
   private readonly reads = new Map<string, number>();
   private readonly held: ServerResponse[] = [];
@@ -64,7 +66,10 @@ export class ServiceStub {
   }
 
   private answer(req: IncomingMessage, res: ServerResponse): void {
-    if (req.url === SCRIPT_ROUTE.release) {
+    const reply = this.replies.get(req.url?.split('?', 1)[0] ?? '');
+    if (reply) {
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply));
+    } else if (req.url === SCRIPT_ROUTE.release) {
       this.held.push(res);
       this.onHold();
     } else if (req.url === '/api/auth/me') {
@@ -97,13 +102,13 @@ export class AgentProcess {
     private readonly ownHome: string | null,
   ) {}
 
-  /** Boots the agent with `env` alone: a home of its own unless `env` names one, and no database unless it names one, whatever the developer's .env says. */
-  static async start(env: Record<string, string>): Promise<AgentProcess> {
+  /** Boots the agent with `env` alone, after the modules `preload` names: a home of its own unless `env` names one, and no database unless it names one, whatever the developer's .env says. */
+  static async start(env: Record<string, string>, preload: string[] = []): Promise<AgentProcess> {
     let log = '';
     const ownHome = env.HOME ? null : mkdtempSync(join(tmpdir(), 'agent-home-'));
     const child = fork(join(__dirname, 'composer-process.ts'), [], {
       cwd: join(__dirname, '..', '..'),
-      execArgv: ['-r', 'ts-node/register/transpile-only'],
+      execArgv: ['ts-node/register/transpile-only', ...preload].flatMap((module) => ['-r', module]),
       env: {
         PATH: process.env.PATH,
         HOME: ownHome ?? env.HOME,
@@ -142,6 +147,15 @@ export class AgentProcess {
     );
   }
 
+  /** Asks the process to stop, as Docker does; resolves with how long it took to be gone. */
+  async terminate(): Promise<number> {
+    const asked = Date.now();
+    this.kill();
+    await this.exited;
+    if (this.ownHome) rmSync(this.ownHome, { recursive: true, force: true });
+    return Date.now() - asked;
+  }
+
   /** Ends the process, failing with its log when it had already exited on its own. */
   async stop(): Promise<void> {
     // A refused probe means the process is gone, so its exit is certain and is waited for, never raced.
@@ -152,13 +166,17 @@ export class AgentProcess {
     if (!alive) throw new Error(`the agent exited (code ${code})\n${this.log().slice(-4_000)}`);
   }
 
-  /** POSTs one composer message as the bearer of `token` and yields its events as they arrive. */
-  async *turn(token: string, body: Record<string, unknown>): AsyncGenerator<SseEvent> {
+  /** POSTs one composer message as the bearer of `token` and yields its events as they arrive, until `reader` aborts. */
+  async *turn(
+    token: string,
+    body: Record<string, unknown>,
+    reader: AbortSignal = AbortSignal.timeout(15_000),
+  ): AsyncGenerator<SseEvent> {
     const res = await fetch(`${this.base}/api/composer/stream`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
+      signal: reader,
     });
     if (res.status !== 200 || !res.body) throw new Error(`the stream answered ${res.status}`);
     const decoder = new TextDecoder();

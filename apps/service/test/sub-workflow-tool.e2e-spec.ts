@@ -70,6 +70,7 @@ const model: AgentModelPort = {
     modelCalls += 1;
     return Promise.resolve(strategy(req));
   },
+  askAgainIn: () => null,
 };
 
 /** Every SDK-action HTTP hop (SDK_ACTIONS_FETCH) — url + the injected credential header. */
@@ -510,6 +511,29 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     }
   });
 
+  it('(f) a sub-workflow whose version uses {{$vars…}} is an honest tool error, and nothing in it runs', async () => {
+    const saved = (
+      await db.query<{ id: string; doc: object }>(
+        `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1`,
+        [echoWfId],
+      )
+    ).rows[0]!;
+    const save = (doc: string) =>
+      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [saved.id, doc]);
+    const kept = JSON.stringify(saved.doc);
+    await save(kept.replaceAll('{{trigger.q}}', '{{$vars.q}}'));
+    try {
+      expect(toolStep(await runParent(echoWfId))?.output).toMatchObject({
+        error: {
+          message: expect.stringMatching(/can't run: .* uses \{\{\$vars\.q\}\}, which needs a newer/),
+        },
+      });
+    } finally {
+      await save(kept);
+    }
+    expect(toolStep(await runParent(echoWfId))?.output).toBe('SUB_RESULT:hello');
+  });
+
   it('(D1) a run that calls sub-workflows past the invocation budget errors cleanly (fan-out cap)', async () => {
     // max_steps (70) is above the budget, so the tree-wide budget — not depth — is the binding cap.
     strategy = alwaysCallTool;
@@ -587,6 +611,26 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(result.outputs.callwf).toBe('SUB_RESULT:from-the-parent');
     // A later step reads it exactly like any other step's result.
     expect(result.outputs.after).toBe('GOT:SUB_RESULT:from-the-parent');
+  });
+
+  it('(S1b) a child that ends in a loop hands on the list of its rounds', async () => {
+    const twice = {
+      mode: 'while',
+      condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+      max_iterations: 5,
+    };
+    const looping = {
+      ...echoDoc(),
+      name: 'sub echo twice',
+      nodes: [
+        toolTrigger('sub_echo_twice', 'Echoes its input back twice'),
+        wfNode('loop', 'orchestr:loop', twice),
+        wfNode('echo', 'text.concat', { texts: ['{{trigger.q}}', '{{loopRound}}'], separator: ' ' }),
+      ],
+      edges: [wfEdge('in', 'trigger', 'loop', 'main'), wfEdge('body', 'loop', 'echo', 'main')],
+    };
+    const result = await runStep(stepParentDoc(await deploy(looping), { q: 'hi' }));
+    expect(result.outputs.callwf).toEqual([{ echo: 'hi 0' }, { echo: 'hi 1' }]);
   });
 
   it('(S2) the child is recorded as a run of its OWN workflow, pointing back at the calling step', async () => {

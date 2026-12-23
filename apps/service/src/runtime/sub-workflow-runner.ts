@@ -1,3 +1,4 @@
+import { DomainError } from '../common/domain-error';
 import type { RunLimits } from '../entitlements/run-limits';
 import type { RunMeter } from './run-meter';
 import type { CalledRunsData } from './stored-data';
@@ -56,4 +57,24 @@ export interface SubWorkflowContext {
   meter: RunMeter | null;
   /** What the run tree's called runs hold together, which the child adds to while it runs. */
   calledRunsData: CalledRunsData;
+  /** The most bytes the calling step may return; 0 for no limit. */
+  stepOutputMaxBytes: number;
+}
+
+const CALLED_LOOP_TOO_LARGE = 'called_loop_too_large';
+
+/** The refusal of the rounds a called workflow ended with, more than its caller's step may return: the step goes on without them. */
+export function calledLoopTooLarge(): DomainError {
+  return new DomainError(
+    'The called workflow ended in a loop whose list is too large to pass on, so this step has no result. Add a step after the loop that returns what you need.',
+    422,
+    { code: CALLED_LOOP_TOO_LARGE },
+  );
+}
+
+/** Whether `err` is {@link calledLoopTooLarge} — by its recorded code, so it holds when DBOS replays it. */
+export function isCalledLoopTooLarge(err: unknown): boolean {
+  return (
+    (err as { details?: { code?: unknown } } | null | undefined)?.details?.code === CALLED_LOOP_TOO_LARGE
+  );
 }

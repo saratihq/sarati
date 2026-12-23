@@ -4,6 +4,7 @@ import { renameEnvironment } from "@/api/environments";
 import { RENEWAL_WAIT_MS, resumeSession } from "@/api/session";
 import { webLocks } from "@/api/webLocks.testing";
 import { LOCAL_SESSION_COOKIE, localSessionId, readLocalSession } from "@/lib/localSession";
+import { pageLoads } from "@/lib/pageAccount";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 type Tab = typeof here;
@@ -39,7 +40,7 @@ function service(live: string) {
   // A renewal and an act bring a cookie; Pat's own renewal, Pat's.
   const keeps = (path: string, live: string) => {
     if (path === "/auth/session/refresh") return state.cookie === "t" ? "t" : live;
-    return ACTS.some(([, act]) => act === path) ? live : null;
+    return path === RESET || ACTS.some(([, act]) => act === path) ? live : null;
   };
   const handle = (path: string, token: string | undefined, sent: string | undefined): Response => {
     if (path === "/auth/session/refresh") {
@@ -55,6 +56,7 @@ function service(live: string) {
     if (sid !== state.live && sid !== "t") return refusal(state.door);
     state.ran.push(path);
     if (path === "/account/password" || path.endsWith("/link")) return act();
+    if (path === RESET) return act();
     if (path === "/account/sessions/revoke-others") return act({ revoked: 2 });
     if (path === "/account/two-step/totp/confirm") return act({ backup_codes: ["AAAA"] });
     if (path === "/account/two-step") return refusal("session_ended");
@@ -89,8 +91,11 @@ function service(live: string) {
 const realLocation = window.location;
 let there: Tab;
 let navigatedTo: string[];
+let reloads: number;
 
 beforeEach(async () => {
+  store(tokenOf("s"));
+  pageLoads();
   vi.resetModules();
   there = await import("@/api/client");
   vi.useFakeTimers();
@@ -101,6 +106,7 @@ beforeEach(async () => {
     return limit.signal;
   });
   navigatedTo = [];
+  reloads = 0;
   Object.defineProperty(globalThis, "location", {
     configurable: true,
     value: {
@@ -108,6 +114,7 @@ beforeEach(async () => {
       protocol: realLocation.protocol,
       href: realLocation.href,
       assign: (url: string) => void navigatedTo.push(url),
+      reload: () => void (reloads += 1),
     },
   });
   store(tokenOf("s"));
@@ -122,6 +129,12 @@ afterEach(() => {
 });
 
 const changePassword = (tab: Tab) => tab.changePassword({ new_password: "a-new-passphrase" });
+const RESET = "/auth/local/password-reset/complete";
+/** Nothing came of `work`, not even an error, and its page loads again, once. */
+async function neverHeard(work: Promise<unknown>): Promise<void> {
+  expect(await Promise.race([settled(work), pass(60_000).then(() => "nothing")])).toBe("nothing");
+  expect([reloads, navigatedTo]).toEqual([1, []]);
+}
 const settled = <T>(work: Promise<T>) => work.then((value) => ({ value }), (error: unknown) => ({ error: error as here.ApiError }));
 
 const ACTS: [string, string, (tab: Tab) => Promise<unknown>, unknown][] = [
@@ -222,12 +235,11 @@ describe("a request refused for its access token", () => {
   it("is never sent as another account that signed in here meanwhile, whose session is left alone", async () => {
     const { state } = service("t");
     const other = tokenOf("t", { sub: "u2" });
-    const late = settled(here.request("/workflows/w/commit", { method: "POST" }));
+    const late = here.request("/workflows/w/commit", { method: "POST" });
     store(other);
-    expect(await late).toMatchObject({ error: { status: 401, message: expect.stringContaining("another account") as string } });
+    await neverHeard(late);
     expect(state.ran).toEqual([]);
     expect(readLocalSession()).toBe(other);
-    expect(navigatedTo).toEqual([]);
   });
 });
 
@@ -396,6 +408,7 @@ describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, pa
     await pass(60_000);
     expect([localSessionId(), state.cookie]).toEqual(["t", "t"]);
     expect(await acting).toMatchObject({ error: { message: expect.stringMatching(/may have gone through/) } });
+    pageLoads();
     for (const tab of [here, there]) expect(await stillPats(tab)).toBe(true);
     expect(state.cookie).toBe("t");
   });
@@ -433,6 +446,35 @@ describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, pa
     await settled(there.request("/workflows"));
     expect(readLocalSession()).toBeNull();
     expect(state.ran).toEqual([path]);
+  });
+});
+
+describe("on a page that has seen somebody else sign in here, and is loading again as theirs", () => {
+  /** `act` answered in `here` only once Pat has signed in in `there` and `here` has noticed. */
+  const answeredTooLate = async (path: string, act: (tab: Tab) => Promise<unknown>) => {
+    const { state, letGo, acting } = await unheard(path, act);
+    await patSignsIn(there);
+    void here.request("/workflows");
+    await pass();
+    expect(reloads).toBe(1);
+    letGo();
+    return { state, acting };
+  };
+
+  it.each(ACTS)("%s, once answered, leaves no session of this account behind, and nothing is said", async (_name, path, act) => {
+    const { state, acting } = await answeredTooLate(path, act);
+    await neverHeard(acting);
+    expect([localSessionId(), state.live]).toEqual(["t", "nobody"]);
+    const ending = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith("/sign-out"));
+    // Outlives the page, whose load would cut it off.
+    expect(ending?.[1]).toMatchObject({ credentials: "omit", keepalive: true });
+  });
+
+  it("a password reset, once answered, signs this browser in whole: its token and its cookie are one session's", async () => {
+    const { state, acting } = await answeredTooLate(RESET, (tab) => tab.completePasswordReset("c", "123456", "a-new-passphrase"));
+    await pass();
+    expect([localSessionId(), state.cookie, state.live]).toEqual(["s'", "s'", "s'"]);
+    expect(await acting).toHaveProperty("value");
   });
 });
 
@@ -497,13 +539,12 @@ it("an act still waiting for its turn when somebody else signs in is never sent 
   const letGo = held("/auth/session/refresh");
   void settled(there.request("/workflows"));
   await pass(1_000);
-  const acting = settled(changePassword(here));
+  const acting = changePassword(here);
   await pass(1_000);
   document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
   await patSignsIn(there);
   letGo();
-  await pass(1_000);
-  expect(await acting).toMatchObject({ error: { message: expect.stringContaining("this didn't go through") } });
+  await neverHeard(acting);
   expect(state.asked).not.toContain("/account/password");
   expect(localSessionId()).toBe("t");
 });
@@ -557,9 +598,7 @@ it("a decision sent later goes with its account's token of now, and never with a
   expect(state.asked).toHaveLength(2);
 
   store(tokenOf("t", { sub: "u2" }));
-  const late = await settled(here.sendRunEvent("r", { topic: "approval" }, { as: decided }));
-  expect(late).toMatchObject({ error: { status: 401 } });
+  await neverHeard(here.sendRunEvent("r", { topic: "approval" }, { as: decided }));
   expect(state.ran).toHaveLength(2);
-  expect(readLocalSession()).toBe(tokenOf("t", { sub: "u2" }));
-  expect(navigatedTo).toEqual([]);
+  expect(localSessionId()).toBe("t");
 });

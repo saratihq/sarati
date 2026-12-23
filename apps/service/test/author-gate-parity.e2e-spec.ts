@@ -445,17 +445,20 @@ describe('author-gate ↔ compiler parity (e2e, isolated DB, mock auth)', () => 
       .send({ target_branch: 'main' })
       .expect(201);
     expect(conflicted.body.conflicts).toMatchObject([{ node_id: 'calc', field_path: 'parameters.language' }]);
+    const { source_version_id: lane, target_version_id: main } = conflicted.body;
+    const intoMain = { source_version_id: lane, target_version_id: main };
+    const intoLane = { source_version_id: main, target_version_id: lane };
 
     for (const door of [
       http()
         .post(`/api/workflows/${wf}/branches/lane/merge`)
-        .send({ target_branch: 'main', resolutions: python }),
+        .send({ target_branch: 'main', ...intoMain, resolutions: python }),
       http()
         .post(`/api/workflows/${wf}/branches/lane/update`)
-        .send({ from_branch: 'main', resolutions: python }),
+        .send({ from_branch: 'main', ...intoLane, resolutions: python }),
       http()
         .post(`/api/workflows/${wf}/reviews/${review.body.id as string}/merge`)
-        .send({ resolutions: python }),
+        .send({ ...intoMain, resolutions: python }),
     ]) {
       const refused = await door.expect(422);
       expect(refused.body).toMatchObject({
@@ -476,7 +479,7 @@ describe('author-gate ↔ compiler parity (e2e, isolated DB, mock auth)', () => 
 
     const merged = await http()
       .post(`/api/workflows/${wf}/branches/lane/merge`)
-      .send({ target_branch: 'main', resolutions: [{ ...python[0], value: 'ts' }] })
+      .send({ target_branch: 'main', ...intoMain, resolutions: [{ ...python[0], value: 'ts' }] })
       .expect(201);
     expect(merged.body.status).toBe('merged');
 

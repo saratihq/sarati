@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcpServer, type AddressInfo } from 'node:net';
 import { inspect, promisify } from 'node:util';
 
 import { type INestApplication, Logger } from '@nestjs/common';
@@ -18,12 +18,7 @@ import {
   INVITES_MAILED_PER_ORG_PER_DAY,
   INVITES_MAILED_PER_ROOT_PER_DAY,
 } from '../src/orgs/invite-mail-budget';
-import {
-  type MailError,
-  MailRecipientRefused,
-  MailThrottled,
-  MailUnavailable,
-} from '../src/mail/mail-errors';
+import { MailError, MailRecipientRefused, MailThrottled, MailUnavailable } from '../src/mail/mail-errors';
 import { SmtpTransport, type SmtpConfig } from '../src/mail/smtp.transport';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
@@ -771,6 +766,50 @@ describe('invite mail (e2e)', () => {
         }
       },
     );
+
+    describe('says whether a failure surely sent nothing:', () => {
+      const failing = async (port: number, over: Partial<SmtpConfig> = {}): Promise<boolean> => {
+        const failure = await new SmtpTransport(config(port, over), 'localhost')
+          .deliver(MESSAGE)
+          .catch((err: unknown) => err);
+        expect(failure).toBeInstanceOf(MailError);
+        return (failure as MailError).surelyUnsent;
+      };
+
+      it.each<[string, MailCatcherOptions, Partial<SmtpConfig>]>([
+        ['a refused sign-in', { login: LOGIN }, { auth: { username: LOGIN.username, password: 'wrong' } }],
+        ['a refused sender', { refuseSender: { code: 451, message: '4.3.0 Later' } }, {}],
+        ['a refused recipient', { refuseRecipient: () => ({ code: 550, message: '5.1.1 Unknown' }) }, {}],
+        ['a refused message', { refuseMessage: { code: 451, message: '4.7.1 Later' } }, {}],
+      ])('yes for %s', async (_case, behaviour, over) => {
+        const catcher = await startMailCatcher(behaviour);
+        try {
+          expect(await failing(catcher.port, over)).toBe(true);
+          expect(catcher.messages).toEqual([]);
+        } finally {
+          await catcher.close();
+        }
+      });
+
+      it('yes where nothing listens, and where a server hangs up before it lets anyone in', async () => {
+        const hangsUp = createTcpServer((socket) => socket.destroy());
+        await new Promise<void>((resolve) => hangsUp.listen(0, '127.0.0.1', resolve));
+        const { port } = hangsUp.address() as AddressInfo;
+        expect(await failing(port)).toBe(true);
+        await new Promise((resolve) => hangsUp.close(resolve));
+        expect(await failing(port)).toBe(true);
+      });
+
+      it('no where the server took the message and hung up without an answer', async () => {
+        const catcher = await startMailCatcher({ losesAnswer: () => true });
+        try {
+          expect(await failing(catcher.port)).toBe(false);
+          expect(catcher.messages).toHaveLength(1);
+        } finally {
+          await catcher.close();
+        }
+      });
+    });
 
     it('takes the recipient refusal as the recipient’s, quoting no address', async () => {
       const catcher = await startMailCatcher({

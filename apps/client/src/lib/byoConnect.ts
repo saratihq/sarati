@@ -14,6 +14,28 @@ export interface ByoApp {
   scheme: AuthScheme;
 }
 
+/** A token people make for their own account: what the app calls it, and where it is made. */
+export interface PersonalToken {
+  label: string;
+  where: string;
+}
+
+const PERSONAL_TOKENS: Record<string, PersonalToken> = {
+  asana: {
+    label: "Personal access token",
+    where: "In Asana: your photo → Settings → Apps → View developer console → Create new token.",
+  },
+  todoist: {
+    label: "API token",
+    where: "In Todoist: your photo → Settings → Integrations → Developer → Copy API token.",
+  },
+};
+
+/** The token an OAuth app takes in place of a sign-in, if it has one. */
+export function personalTokenOf({ slug, scheme }: ByoApp): PersonalToken | null {
+  return scheme.type === "oauth2" ? (PERSONAL_TOKENS[slug] ?? null) : null;
+}
+
 /** Every SDK app with a non-`none` auth scheme; rows are per-action, so the first scheme per slug wins. */
 export async function loadByoApps(): Promise<ByoApp[]> {
   const { node_types } = await api.listNodeTypes("orchestr");
@@ -36,7 +58,7 @@ export function shapeDirectCredential(
   scheme: AuthScheme,
   fields: { token?: string; username?: string; password?: string },
 ): Record<string, unknown> | null {
-  if (scheme.type === "apiKey" || scheme.type === "custom") {
+  if (scheme.type === "apiKey" || scheme.type === "custom" || scheme.type === "oauth2") {
     const value = fields.token?.trim();
     return value ? { value } : null;
   }

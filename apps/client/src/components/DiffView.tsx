@@ -4,8 +4,10 @@ import { useEffect, useState } from "react";
 import { Plus, Minus, RefreshCw, ArrowRight } from "lucide-react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
+import { hasValue, kindAt } from "@/lib/changedValue";
 import ChangedValue from "./ChangedValue";
 import { SaratiLoader } from "./SaratiLogo";
+import StepId from "./StepId";
 
 interface DiffViewProps {
   workflowId: string;
@@ -32,7 +34,7 @@ const OP_COLORS: Record<string, { bg: string; text: string; icon: typeof Plus }>
 };
 
 function OperationLabel({ op }: { op: string }) {
-  const label = op.replace("_", " ");
+  const label = op.replace("_edge", " connection").replace("_", " ");
   const style = OP_COLORS[op] || OP_COLORS.modify_node;
   return (
     <span
@@ -44,16 +46,38 @@ function OperationLabel({ op }: { op: string }) {
   );
 }
 
-/** Both sides of one changed field; a side with no value shows none, as the server counts null and absent as one. */
+/** Both sides of one change; a side with no value shows none, and a key gone from inside a value says so. */
 function ChangedPair({ entry }: { entry: DiffEntry }) {
   const { old_value: before, new_value: after } = entry;
+  const kind = kindAt(entry.path);
+  const [hadValue, isSet] = [hasValue(before, kind), hasValue(after, kind)];
   return (
     <>
-      {before != null && <ChangedValue before={before} after={after} side="before" />}
-      {before != null && after != null && " "}
-      {after != null && <ChangedValue before={before} after={after} side="after" />}
+      {hadValue && <ChangedValue before={before} after={after} side="before" kind={kind} />}
+      {hadValue && " "}
+      {isSet && <ChangedValue before={before} after={after} side="after" kind={kind} />}
+      {kind === "part" && !isSet && <span style={{ color: "var(--orchestr-ink-subtle)" }}>removed</span>}
     </>
   );
+}
+
+const isConnection = (e: DiffEntry) => e.operation === "add_edge" || e.operation === "remove_edge";
+
+const endsOf = (connection: DiffEntry): string[] => {
+  const { source_node_id: from, target_node_id: to } = (connection.new_value ?? connection.old_value) as Record<string, string>;
+  return [from, to];
+};
+
+/** What an entry is about. Two steps can share a name, so a step goes by its id and a connection by its ends. */
+function subjectOf(entry: DiffEntry): string {
+  if (isConnection(entry)) return JSON.stringify([...endsOf(entry), entry.target_name]);
+  return JSON.stringify([entry.operation === "modify_settings" ? "settings" : "step", entry.target_id]);
+}
+
+/** What says which step a card is about where its name doesn't. */
+function idBeside(entry: DiffEntry): string | null {
+  if (!entry.name_shared) return null;
+  return isConnection(entry) ? endsOf(entry).join(" → ") : entry.target_id;
 }
 
 export default function DiffView({
@@ -79,11 +103,15 @@ export default function DiffView({
   }
 
   useEffect(() => {
+    let cancelled = false;
     api
       .getVersionDiff(workflowId, fromVersion, toVersion, { fromVersionId, toVersionId, fromBranch, toBranch })
-      .then(setDiff)
-      .catch((e) => setError(e instanceof Error ? e.message : "Failed to load diff"))
-      .finally(() => setLoading(false));
+      .then((res) => !cancelled && setDiff(res))
+      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Failed to load diff"))
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
   }, [workflowId, fromVersion, toVersion, fromVersionId, toVersionId, fromBranch, toBranch]);
 
   if (loading) {
@@ -109,10 +137,12 @@ export default function DiffView({
   // A node move renders as a quiet "moved" line, never a coordinate blob.
   const isMove = (e: DiffEntry) =>
     e.operation === "modify_node" && (e.path === "position" || Boolean(e.path?.startsWith("position.")));
-  const grouped = new Map<string, { moves: DiffEntry[]; changes: DiffEntry[] }>();
+  const grouped = new Map<string, { name: string; id: string | null; moves: DiffEntry[]; changes: DiffEntry[] }>();
   for (const entry of diff.entries) {
-    const key = entry.target_name || entry.target_id;
-    if (!grouped.has(key)) grouped.set(key, { moves: [], changes: [] });
+    const key = subjectOf(entry);
+    if (!grouped.has(key)) {
+      grouped.set(key, { name: entry.target_name || entry.target_id, id: idBeside(entry), moves: [], changes: [] });
+    }
     grouped.get(key)![isMove(entry) ? "moves" : "changes"].push(entry);
   }
   // A move folds into its node's card, so it only counts when it is all that changed.
@@ -137,14 +167,20 @@ export default function DiffView({
       </div>
 
       <div className="space-y-2">
-        {[...grouped].map(([name, { moves, changes }]) =>
+        {[...grouped].map(([key, { name, id, moves, changes }]) =>
           changes.length === 0 ? (
-            <div key={name} className="py-1 px-3 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+            <div key={key} className="py-1 px-3 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               moved {name}
+              {id && (
+                <>
+                  {" "}
+                  <StepId id={id} />
+                </>
+              )}
             </div>
           ) : (
             <div
-              key={name}
+              key={key}
               className="rounded-lg overflow-hidden"
               style={{
                 background: "var(--orchestr-surface-card)",
@@ -153,18 +189,20 @@ export default function DiffView({
             >
               <div
                 className="flex items-center gap-2 py-2 px-3"
-                style={{ borderBottom: "1px solid var(--orchestr-line)" }}
+                style={changes.every(isConnection) ? undefined : { borderBottom: "1px solid var(--orchestr-line)" }}
               >
                 <span className="text-[12px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
                   {name}
                 </span>
+                {id && <StepId id={id} />}
                 {[...new Set(changes.map((e) => e.operation))].map((op) => (
                   <OperationLabel key={op} op={op} />
                 ))}
               </div>
 
-              <div className="py-1.5 px-3">
-                {changes.map((entry, i) => (
+              {/* A connection's name, its two steps, is all there is to it. */}
+              <div className="py-1.5 px-3 empty:hidden">
+                {changes.filter((e) => !isConnection(e)).map((entry, i) => (
                   <div key={i} className="py-1 text-[11px]">
                     {entry.path && (
                       <span className="mr-2 font-mono" style={{ color: "var(--orchestr-ink-subtle)" }}>
