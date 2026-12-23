@@ -28,7 +28,7 @@ export default function Layout({ children }: LayoutProps) {
   const router = useRouter();
   const [showCreateOrg, setShowCreateOrg] = useState(false);
   const userMenuButton = useRef<HTMLButtonElement>(null);
-  const { signOutHere, question } = useSignOut(() => userMenuButton.current);
+  const { signOutHere, signingOut, question } = useSignOut(() => userMenuButton.current);
   const fetchOrgs = useOrgs((s) => s.fetchOrgs);
 
   // Warm the org list and the signed-in profile once per page load (both deduped in their
@@ -83,15 +83,22 @@ export default function Layout({ children }: LayoutProps) {
               <button
                 ref={userMenuButton}
                 className="flex items-center gap-2 bg-transparent border-none cursor-pointer p-0"
-                aria-label="User menu"
+                aria-label={signingOut ? "Signing out…" : "User menu"}
+                aria-busy={signingOut || undefined}
               >
                 <div
-                  className="w-7 h-7 rounded-md flex items-center justify-center text-xs font-semibold"
+                  className={`w-7 h-7 rounded-md flex items-center justify-center text-xs font-semibold ${signingOut ? "max-[430px]:hidden" : ""}`}
                   style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink)" }}
                 >
                   {userInitial}
                 </div>
-                <ChevronDown size={12} style={{ color: "var(--orchestr-ink-subtle)" }} />
+                {signingOut ? (
+                  <span className="text-xs whitespace-nowrap" style={{ color: "var(--orchestr-ink-muted)" }}>
+                    Signing out…
+                  </span>
+                ) : (
+                  <ChevronDown size={12} style={{ color: "var(--orchestr-ink-subtle)" }} />
+                )}
               </button>
             }
           >

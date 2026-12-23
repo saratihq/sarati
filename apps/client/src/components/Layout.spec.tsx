@@ -139,13 +139,31 @@ describe("Layout: the account menu", () => {
     clearLocalSession();
   });
 
-  it("hands focus back to the User menu when signing out at once fails", async () => {
-    vi.mocked(api.signOut).mockRejectedValueOnce(new Error("Can't reach the Sarati server."));
+  it("says it is signing out on the User menu's button until the service answers, and takes no second press meanwhile, and is that menu again, with focus, when it fails", async () => {
+    let fail = (_: Error) => {};
+    vi.mocked(api.signOut).mockReturnValueOnce(new Promise((_, reject) => (fail = reject)));
     const user = userEvent.setup();
     const { trigger } = await openByKeyboard(user);
     await user.keyboard("{End}{Enter}");
     await waitFor(() => expect(api.signOut).toHaveBeenCalledTimes(1));
     expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("Signing out…");
+    expect(trigger).toHaveTextContent("Signing out…");
+    expect(trigger).toHaveAttribute("aria-busy", "true");
+    expect(document.querySelector('p[aria-live="polite"]')).toHaveTextContent("Signing out…");
+
+    await user.keyboard("{Enter}");
+    await screen.findByRole("menu");
+    await user.keyboard("{End}{Enter}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(api.signOut).toHaveBeenCalledTimes(1);
+
+    await act(async () => fail(new Error("Can't reach the Sarati server.")));
+    expect(trigger).toHaveFocus();
+    expect(trigger).toHaveAccessibleName("User menu");
+    expect(trigger).not.toHaveTextContent("Signing out…");
+    expect(trigger).not.toHaveAttribute("aria-busy");
+    expect(document.querySelector('p[aria-live="polite"]')).toBeEmptyDOMElement();
   });
 
   const withOrganizations = () => {

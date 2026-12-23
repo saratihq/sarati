@@ -182,12 +182,16 @@ describe("SessionsSettings", () => {
   });
 
   it("signs this browser out entirely from its own row", async () => {
+    vi.mocked(api.signOut).mockReturnValueOnce(new Promise(() => {}));
     const user = userEvent.setup();
     render(<SessionsSettings />);
 
-    await user.click(await screen.findByRole("button", { name: "Sign out of this device" }));
+    const button = await screen.findByRole("button", { name: "Sign out of this device" });
+    await user.click(button);
     expect(api.signOut).toHaveBeenCalledTimes(1);
     expect(endSession).not.toHaveBeenCalled();
+    expect(button).toHaveTextContent("Signing out...");
+    expect(document.querySelector('[aria-live="polite"]')).toHaveTextContent("Signing out…");
   });
 
   it("asks before signing this browser out deletes unsaved edits, and hands focus back to that row", async () => {

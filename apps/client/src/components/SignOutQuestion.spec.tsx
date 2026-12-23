@@ -56,6 +56,8 @@ afterEach(() => {
   localStorage.clear();
 });
 
+const aloud = () => document.querySelector('[aria-live="polite"]')!.textContent;
+
 describe("signing out on purpose", () => {
   it("asks nothing without unsaved edits", async () => {
     await leave();
@@ -85,8 +87,10 @@ describe("signing out on purpose", () => {
     vi.mocked(api.signOut).mockReturnValue(new Promise((resolve) => (answer = resolve)));
     const user = await leave();
     const yes = screen.getByRole("button", { name: "Sign out and delete" });
+    expect(aloud()).toBe("");
     await user.click(yes);
     expect(yes).toHaveAttribute("aria-disabled", "true");
+    expect([yes.textContent, aloud()]).toEqual(["Signing out…", "Signing out…"]);
     await user.click(yes);
     expect(api.signOut).toHaveBeenCalledTimes(1);
     expect(unsavedWorkflows("u1")).toHaveLength(1);
