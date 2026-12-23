@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 
-import { compileForRun } from '../compiler/compile-for-run';
+import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import { runPlanToDag } from '../compiler/run-plan-to-dag';
 import type { WorkflowIR } from '../ir/models';
 import type { DagPlan } from './dag-plan';
@@ -23,9 +23,9 @@ export class RuntimeCompiler {
     }
   }
 
-  /** {@link compile} whatever its size, for a workflow another one calls. */
+  /** {@link compile} for a workflow another one calls, which may be larger; past that it throws. */
   compileCalled(ir: WorkflowIR, workflowId: string): DagPlan {
-    return compileForRun(ir, workflowId, null);
+    return compileForCall(ir, workflowId);
   }
 
   /** Lower a raw, client-supplied nested-tree `RunPlan`, preserving that API. */

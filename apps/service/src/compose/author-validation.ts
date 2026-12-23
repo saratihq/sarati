@@ -1,5 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
-import { compileForRun } from '../compiler/compile-for-run';
+import { compileForCall, compileForRun } from '../compiler/compile-for-run';
 import { AGENT_TOOL_PORT_TYPE, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
@@ -14,7 +14,7 @@ import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
 import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
-import { PlanRoom, planRefusal, PlanTooLarge } from '../runtime/plan-size';
+import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
@@ -344,13 +344,13 @@ function checkEdges(
   }
 }
 
-/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large to start, or it always reaches a step no run gets past; null when one can, with what to warn of. A call starts one of any size, so size is not asked of a document others may call. */
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large, or it always reaches a step no run gets past; null when one can, with what to warn of. A document others may call may be as large as a call of it, more than a run that is started. */
 export function runVerdict(
   ir: Record<string, unknown>,
   workflowId?: string,
 ): { problem: ValidationError | null; warnings: ValidationError[] } {
   const called = contractOfDocument(ir, 'workflow') !== null;
-  const { plan, problem } = compiled(ir, workflowId, called ? null : new PlanRoom());
+  const { plan, problem } = compiled(ir, workflowId, called ? compileForCall : compileForRun);
   if (!plan) return { problem, warnings: [] };
   const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
@@ -570,7 +570,7 @@ function warnAt(nodes: DocNode[], code: string, message: (name: string) => strin
 function compiled(
   ir: Record<string, unknown>,
   workflowId: string | undefined,
-  room: PlanRoom | null,
+  compile: typeof compileForCall,
 ): { plan: DagPlan; problem: null } | { plan: null; problem: ValidationError; tooLarge: boolean } {
   const refused = (problem: ValidationError, tooLarge = false) => ({ plan: null, problem, tooLarge });
   if (!Array.isArray(ir.nodes) || !Array.isArray(ir.edges)) {
@@ -581,7 +581,7 @@ function compiled(
     });
   }
   try {
-    return { plan: compileForRun(ir as unknown as WorkflowIR, workflowId, room), problem: null };
+    return { plan: compile(ir as unknown as WorkflowIR, workflowId), problem: null };
   } catch (err) {
     if (err instanceof PlanTooLarge) return refused(sizeRefusal(err), true);
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
@@ -753,7 +753,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  const outcome = compiled(ir, workflowId, new PlanRoom());
+  const outcome = compiled(ir, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const told = new Map<ValidationError, unknown>(

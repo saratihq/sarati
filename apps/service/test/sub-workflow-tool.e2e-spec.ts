@@ -24,6 +24,8 @@ import { MAX_SUB_WORKFLOW_DEPTH, MAX_SUB_WORKFLOW_INVOCATIONS } from '../src/run
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunsService } from '../src/runs/runs.service';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
+import { frozen } from '../src/runtime/frozen.testkit';
+import { RuntimeCompiler } from '../src/runtime/runtime-compiler';
 import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
@@ -516,16 +518,24 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
   });
 
   it("(f) a sub-workflow that reads a variable the workspace doesn't have is an honest tool error, and nothing in it runs", async () => {
+    const live = async (versionId: string): Promise<void> => {
+      await db.query(`UPDATE workflow_env_pointers SET version_id = $2 WHERE workflow_id = $1`, [
+        echoWfId,
+        versionId,
+      ]);
+    };
     const saved = (
-      await db.query<{ id: string; doc: object }>(
-        `SELECT id, workflow_ir AS doc FROM workflow_versions WHERE workflow_id = $1`,
-        [echoWfId],
-      )
+      await db.query<{ id: string }>(`SELECT id FROM workflow_versions WHERE workflow_id = $1`, [echoWfId])
     ).rows[0]!;
-    const save = (doc: string) =>
-      db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE id = $1`, [saved.id, doc]);
-    const kept = JSON.stringify(saved.doc);
-    await save(kept.replaceAll('{{trigger.q}}', '{{$vars.q}}'));
+    const reading = randomUUID();
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, workflow_ir)
+       SELECT $1, workflow_id, 2, d.doc, d.doc
+         FROM workflow_versions, LATERAL (SELECT replace(workflow_ir::text, '{{trigger.q}}', '{{$vars.q}}')::json AS doc) d
+        WHERE id = $2`,
+      [reading, saved.id],
+    );
+    await live(reading);
     try {
       expect(toolStep(await runParent(echoWfId))?.output).toMatchObject({
         error: {
@@ -533,7 +543,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
         },
       });
     } finally {
-      await save(kept);
+      await live(saved.id);
     }
     expect(toolStep(await runParent(echoWfId))?.output).toBe('SUB_RESULT:hello');
   });
@@ -638,12 +648,13 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(toolStep(agent.body as { outputs: Record<string, unknown> })?.output).toMatch(/^SUB_RESULT:/);
   });
 
+  const twice = {
+    mode: 'while',
+    condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
+    max_iterations: 5,
+  };
+
   it('(S1b) a child that ends in a loop hands on the list of its rounds', async () => {
-    const twice = {
-      mode: 'while',
-      condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
-      max_iterations: 5,
-    };
     const looping = {
       ...echoDoc(),
       name: 'sub echo twice',
@@ -656,6 +667,67 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     };
     const result = await runStep(stepParentDoc(await deploy(looping), { q: 'hi' }));
     expect(result.outputs.callwf).toEqual([{ echo: 'hi 0' }, { echo: 'hi 1' }]);
+  });
+
+  it('(S1c) a workflow called again and again is compiled once, no call changes it for the next, and a version published since is what is called then', async () => {
+    const compiler = app.get(RuntimeCompiler);
+    const compile = compiler.compileCalled.bind(compiler);
+    const compiled = jest
+      .spyOn(compiler, 'compileCalled')
+      .mockImplementation((ir, workflowId) => frozen(compile(ir, workflowId)));
+    try {
+      const doc = echoDoc();
+      const looping = {
+        ...doc,
+        nodes: [
+          ...(doc.nodes as object[]),
+          wfNode('sorry', 'text.concat', { texts: ['sorry'], separator: '' }),
+          wfNode('each', 'orchestr:loop', twice),
+          wfNode('round', 'text.concat', { texts: ['{{trigger.q}}', '{{loopRound}}'], separator: ' ' }),
+        ],
+        edges: [
+          ...(doc.edges as object[]),
+          wfEdge('error', 'concat', 'sorry', 'error'),
+          wfEdge('next', 'concat', 'each', 'main'),
+          wfEdge('body', 'each', 'round', 'main'),
+        ],
+      };
+      const calledId = await deploy(looping);
+      const names = ['a', 'b', 'c', 'd'];
+      const calls = {
+        ...stepParentDoc(calledId),
+        nodes: names.map((id) =>
+          wfNode(id, 'orchestr:call_workflow', { workflow_id: calledId, input: { q: id } }),
+        ),
+        edges: [],
+      };
+      const answers = (text = '') =>
+        Object.fromEntries(
+          names.map((id) => [id, [{ round: `${text}${id} 0` }, { round: `${text}${id} 1` }]]),
+        );
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      expect(compiled).toHaveBeenCalledTimes(1);
+
+      const second = JSON.parse(
+        JSON.stringify(looping).replace('{{trigger.q}}","{{loopRound}}', 'v2 {{trigger.q}}","{{loopRound}}'),
+      ) as object;
+      const asOwner = (path: string, body: object) =>
+        asA(http().post(`/api/workflows/${calledId}/${path}`).set('X-Org-Id', orgId))
+          .send(body)
+          .expect(201);
+      const first = await db.query<{ id: string }>(
+        `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+        [calledId],
+      );
+      await asOwner('commit', { workflow_ir: second, branch: 'main', base_version_id: first.rows[0]!.id });
+      expect((await runStep(calls)).outputs).toMatchObject(answers());
+      await asOwner('publish', { version_number: 2 });
+      expect((await runStep(calls)).outputs).toMatchObject(answers('v2 '));
+      expect(compiled).toHaveBeenCalledTimes(2);
+    } finally {
+      compiled.mockRestore();
+    }
   });
 
   it('(S2) the child is recorded as a run of its OWN workflow, pointing back at the calling step', async () => {

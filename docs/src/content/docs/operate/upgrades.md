@@ -517,6 +517,15 @@ still for about three minutes now ends itself, so that it is started again.
 **A run that waits is no longer given up after about a hundred restarts.** One an earlier version had
 given up, and that is still listed as running or waiting, goes on once you upgrade.
 
+#### A large workflow that others call is prepared once
+
+A workflow called in a loop was read and prepared again for each call. For a very large one that took up to
+half a minute a time, and the service answered nobody meanwhile. Now it takes about half a second at most, and
+is done once for each version while there is memory to keep it. A workflow others call may come to at most
+[50,000 steps and 20 MB](/operate/configuration/#workflow-size); there was no maximum before. A larger one,
+which only an older version can have saved, no longer goes live, and a call of it fails and says so. Let fewer
+steps in it share a long error path, or split it.
+
 ### v0.2.39
 
 #### Before you upgrade: a trigger that had stopped goes on from where it stood

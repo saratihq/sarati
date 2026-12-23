@@ -10,6 +10,7 @@ import type {
   DagWhileNode,
 } from '../runtime/dag-plan';
 import { MAX_PLAN_BYTES, PlanRoom, planRefusal } from '../runtime/plan-size';
+import { compileForCall } from './compile-for-run';
 import { compileWorkflowIrDag, withoutErrorOutputs } from './compile-ir-dag';
 
 // A native public action compiles directly, keeping the fixtures about topology.
@@ -849,6 +850,13 @@ describe('a workflow too large for a run', () => {
     const whole = compileWorkflowIrDag(drawn, undefined, null);
     expect(planRefusal(whole)?.message).toBe(refusalOf(drawn)?.message);
     expect(JSON.stringify(whole).length).toBeGreaterThan(MAX_PLAN_BYTES);
+  });
+
+  it('is refused later where another workflow calls it, at a maximum of its own', () => {
+    const large = sharedPath(200, 60);
+    expect(refusalOf(large)?.message).toContain('come to more than 10,000 steps');
+    expect(compileForCall(large, 'called').nodes).toHaveLength(200);
+    expect(() => compileForCall(sharedPath(700, 80), 'called')).toThrow('come to more than 50,000 steps');
   });
 
   it('is refused before an error path is copied once', () => {

@@ -10,8 +10,19 @@ export const MAX_PLAN_STEPS = 10_000;
 /** The most a compiled plan may take as a run stores it, counted alike. */
 export const MAX_PLAN_BYTES = 4 * 1024 * 1024;
 
-const MOST_STEPS = `${MAX_PLAN_STEPS.toLocaleString('en-US')} steps`;
-const MOST_BYTES = sizeText(MAX_PLAN_BYTES);
+/** What a compiled plan may come to, an error path counted for each step that shares it. */
+export interface PlanMost {
+  steps: number;
+  /** As a run stores it. */
+  bytes: number;
+}
+
+const OF_A_RUN: PlanMost = { steps: MAX_PLAN_STEPS, bytes: MAX_PLAN_BYTES };
+
+/** What the plan of a workflow another one calls may come to: it is stored nowhere whole, and one saved before there was a maximum still runs. */
+export const OF_A_CALLED_RUN: PlanMost = { steps: 50_000, bytes: 20 * 1024 * 1024 };
+
+const stepsText = (most: PlanMost): string => `${most.steps.toLocaleString('en-US')} steps`;
 
 /** The refusal of a workflow that comes to more than `most`. */
 export class PlanTooLarge extends DomainError {
@@ -32,10 +43,13 @@ export class PlanRoom {
   private steps = 0;
   private wires = 0;
 
-  /** Refuses as `planRefusal` would refuse the plan, were as many more steps and wires in it. */
+  constructor(private readonly most: PlanMost = OF_A_RUN) {}
+
+  /** Refuses as the plan would be refused, were as many more steps and wires in it. */
   assertHolds(steps: number, wires: number): void {
-    if (this.steps + steps > MAX_PLAN_STEPS) throw new PlanTooLarge(MOST_STEPS);
-    if ((this.wires + wires) * WIRE_BYTES > MAX_PLAN_BYTES) throw new PlanTooLarge(MOST_BYTES);
+    if (this.steps + steps > this.most.steps) throw new PlanTooLarge(stepsText(this.most));
+    if ((this.wires + wires) * WIRE_BYTES > this.most.bytes)
+      throw new PlanTooLarge(sizeText(this.most.bytes));
   }
 
   take(steps: number, wires: number): void {
@@ -55,13 +69,27 @@ export function planRefusal(plan: DagPlan): DomainError | null {
 }
 
 function judge(plan: DagPlan): DomainError | null {
-  if (plan.tooLarge) return new PlanTooLarge(plan.tooLarge);
-  if (stepsExceed(plan, MAX_PLAN_STEPS)) return new PlanTooLarge(MOST_STEPS);
+  const refusal = stepsRefusal(plan, OF_A_RUN);
+  if (refusal) return refusal;
   // What was drawn is a part of the plan, so it fits when all of it does.
   if (storesWithin(plan, MAX_PLAN_BYTES)) return null;
   const drawn = asDrawn(plan);
-  if (jsonBytesExceed(drawn, MAX_PLAN_BYTES)) return new PlanTooLarge(MOST_BYTES);
+  if (jsonBytesExceed(drawn, MAX_PLAN_BYTES)) return new PlanTooLarge(sizeText(MAX_PLAN_BYTES));
   return dataRefusal(drawn, MAX_PLAN_BYTES, 400);
+}
+
+/** Why no other workflow may call the one that compiled to `plan`; null when one may. */
+export function calledPlanRefusal(plan: DagPlan): DomainError | null {
+  const { bytes } = OF_A_CALLED_RUN;
+  const refusal = stepsRefusal(plan, OF_A_CALLED_RUN);
+  if (refusal) return refusal;
+  const fits = storesWithin(plan, bytes) || !jsonBytesExceed(asDrawn(plan), bytes);
+  return fits ? null : new PlanTooLarge(sizeText(bytes));
+}
+
+function stepsRefusal(plan: DagPlan, most: PlanMost): DomainError | null {
+  if (plan.tooLarge) return new PlanTooLarge(plan.tooLarge);
+  return stepsExceed(plan, most.steps) ? new PlanTooLarge(stepsText(most)) : null;
 }
 
 // The steps somebody drew: a scope's start is the compile step's own, so it takes none of the room.

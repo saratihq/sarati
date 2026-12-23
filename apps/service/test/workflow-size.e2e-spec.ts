@@ -349,20 +349,58 @@ describe('the maximum size of a workflow (e2e, isolated DB)', () => {
       await post(`/api/workflows/${id}/publish`, { version_number: 2 }).expect(201);
     }, 30_000);
 
-    it('saved before, one that others call still goes live and runs in them', async () => {
-      const called = irNode('trigger', 'orchestr:tool_trigger', {
-        tool_name: 'large',
-        description: 'Shares a long error path',
-        inputs: [],
-      });
-      const { id } = await stored({ ...large, nodes: [called, ...(large.nodes as Step[]).slice(1)] });
-      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
-      const caller = ir(
+    const called = irNode('trigger', 'orchestr:tool_trigger', {
+      tool_name: 'large',
+      description: 'Shares a long error path',
+      inputs: [],
+    });
+    const callable = (doc: Doc): Doc => ({ ...doc, nodes: [called, ...(doc.nodes as Step[]).slice(1)] });
+    const callerOf = (id: string): Doc =>
+      ir(
         [TRIGGER, irNode('call', 'orchestr:call_workflow', { workflow_id: id })],
         [irEdge('trigger', 'call')],
       );
-      const run = await post('/api/runs/from-ir', { workflow_ir: caller }).expect(201);
+
+    it('saved before, one that others call still goes live and runs in them', async () => {
+      const { id } = await stored(callable(large));
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) }).expect(201);
       expect(run.body).toMatchObject({ outputs: { call: expect.stringMatching(/^a\d+$/) } });
+    }, 30_000);
+
+    it('saved before, one others call may come to 20 MB, and its runs still name their steps', async () => {
+      const text = 'x'.repeat(400);
+      const nodes = (large.nodes as Step[]).map((node) => {
+        if (!String(node.id).startsWith('b')) return node;
+        return { ...node, name: `Say ${node.id}`, parameters: { texts: [text], separator: '' } };
+      });
+      const { id } = await stored(callable({ ...large, nodes }));
+      await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(201);
+      await post('/api/runs/from-ir', { workflow_ir: callerOf(id) }).expect(201);
+      const { rows } = await db.query(
+        `SELECT plan ->> 'truncated' AS cut, (plan ->> 'size_chars')::int AS size, plan -> 'step_names' ->> 'b59' AS named
+           FROM runtime_runs WHERE workflow_id = $1`,
+        [id],
+      );
+      expect(rows).toEqual([{ cut: 'true', size: expect.any(Number), named: 'Say b59' }]);
+      expect(rows[0]!.size).toBeGreaterThan(4 * 1024 * 1024);
+    }, 30_000);
+
+    it('saved before, one others call that comes to more than 50,000 steps no longer goes live, and a call of a live one says why', async () => {
+      const { id, v1 } = await stored(callable(sharedPath(700, 80)));
+      const reason = PLAN_TOO_LARGE.replace('10,000', '50,000');
+      const refused = await post(`/api/workflows/${id}/publish`, { version_number: 1 }).expect(422);
+      expect(refused.body).toMatchObject({
+        detail: `Version 1 can't run: ${reason}`,
+        code: 'plan_too_large',
+      });
+
+      await db.query(`UPDATE workflows SET active_version_id = $2 WHERE id = $1`, [id, v1]);
+      const run = await post('/api/runs/from-ir', { workflow_ir: callerOf(id) });
+      expect(run.body.detail).toBe(`Sub-workflow "stored" can't run: ${reason}`);
+      const listed = await as(http().get('/api/workflows/callable-by-steps')).expect(200);
+      const row = (listed.body.workflows as Array<{ workflow_id: string }>).find((w) => w.workflow_id === id);
+      expect(row).toMatchObject({ environments: [{ environment: 'production', unavailable: 'cannot_run' }] });
     }, 30_000);
 
     it('is still tested by its AI step alone', async () => {

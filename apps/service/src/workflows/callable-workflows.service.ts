@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
-import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { compileForCall } from '../compiler/compile-for-run';
 import { rawQuery } from '../database/raw-query';
 import { PROD_ENV } from '../environments/env-name';
 import { liveVersionsOf, type LiveVersion } from '../environments/live-versions';
@@ -128,7 +128,7 @@ function whyUncallable(
   if (!ir) return 'cannot_run';
   if (!contract) return 'not_callable';
   try {
-    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId, null);
+    const plan = compileForCall(ir as unknown as WorkflowIR, workflowId);
     return pausesForEvent(plan) ? 'waits_for_event' : null;
   } catch {
     return 'cannot_run';

@@ -18,8 +18,7 @@ import {
 } from '../entitlements/run-limits';
 import type { DagPlan } from './dag-plan';
 import { childPlans } from './event-wait';
-import { MAX_PLAN_BYTES } from './plan-size';
-import { jsonBytesExceed } from './stored-data';
+import { planRefusal } from './plan-size';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
@@ -444,7 +443,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           runId,
           userId,
           planIdOf(plan),
-          planJson(plan),
+          planJson(plan, meta?.source === 'sub_workflow'),
           meta?.workflowId ?? null,
           meta?.source ?? null,
           meta?.environment ?? null,
@@ -1081,17 +1080,28 @@ function cappedJson(value: unknown): string {
   return JSON.stringify(cappedValue(value)) ?? 'null';
 }
 
-// A plan no run may start on isn't kept; one too large to keep whole still names its steps.
-function planJson(plan: unknown): string {
-  if (jsonBytesExceed(plan, MAX_PLAN_BYTES)) return cappedJson({ truncated: true });
-  const names = stepNamesIn(plan);
-  return names ? JSON.stringify({ ...(cappedValue(plan) as object), step_names: names }) : cappedJson(plan);
+// What each called plan is stored as: each call of a workflow in a loop is recorded with the one plan they share.
+const calledTexts = new WeakMap<DagPlan, string>();
+
+function planJson(plan: unknown, called = false): string {
+  if (!isPlan(plan)) return cappedJson(plan);
+  if (!called) return planText(plan, false);
+  let text = calledTexts.get(plan);
+  if (text === undefined) calledTexts.set(plan, (text = planText(plan, true)));
+  return text;
 }
 
-function stepNamesIn(plan: unknown): Record<string, string> | null {
-  if (!Array.isArray((plan as Partial<DagPlan> | null)?.nodes)) return null;
+const isPlan = (plan: unknown): plan is DagPlan => Array.isArray((plan as Partial<DagPlan> | null)?.nodes);
+
+// A plan no run may start on isn't kept; one too large to keep whole still names its steps.
+function planText(plan: DagPlan, called: boolean): string {
+  if (!called && planRefusal(plan)) return JSON.stringify({ truncated: true });
+  return JSON.stringify({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
+}
+
+function stepNamesIn(plan: DagPlan): Record<string, string> {
   const names = new Map<string, string>();
-  const open = [plan as DagPlan];
+  const open = [plan];
   for (let next = open.pop(); next; next = open.pop()) {
     for (const node of next.nodes) {
       if (node.name) names.set(node.id, node.name);

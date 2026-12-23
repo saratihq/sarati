@@ -172,7 +172,8 @@ way, a workflow may come to at most 10,000 steps and 4 MB: 300 steps that share 
 come to 3,300. A save over that is refused too: *This workflow is too large to run*. Let fewer steps
 share a long error path, or split the workflow. One saved before still opens. Each
 run of it fails with that reason, and from v0.2.38 on publishing or promoting it is refused, until it is
-saved smaller. One that others call as a step still goes live, and still runs there.
+saved smaller. One that others call as a step may come to 50,000 steps and 20 MB: up to there it still goes
+live, and still runs where it is called.
 
 ## Run history and step output
 
