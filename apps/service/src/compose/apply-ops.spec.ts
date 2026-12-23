@@ -6,7 +6,7 @@ import {
   applyOpsDetailed,
   emptyIr,
   LAYOUT,
-  opNodeTypes,
+  triggerTypesIn,
   parseOp,
   type ComposeOp,
 } from './apply-ops';
@@ -280,9 +280,22 @@ describe('applyOps', () => {
       expect(added(UNREAD('listing_unavailable'))).toEqual({});
     });
 
-    it('asks the trigger list about every type a batch sets, and nothing else', () => {
+    it('asks the trigger list about every type a batch sets and the trigger there is, and nothing else', () => {
+      const draft = applyOps(
+        null,
+        ops({ op: 'add_node', node: { id: 'post', node_type: 'slack.send_channel_message' } }),
+        ALLOWED,
+      );
+      draft.nodes.push({
+        ...draft.nodes[0]!,
+        id: 'inbox',
+        node_type: 'gmail.new_label',
+        metadata: { trigger: true },
+      });
+      expect(triggerTypesIn(draft, [])).toEqual(['gmail.new_label']);
       expect(
-        opNodeTypes(
+        triggerTypesIn(
+          null,
           ops(
             { op: 'add_node', node: { id: 'post', node_type: 'slack.send_channel_message' } },
             { op: 'update_node', node_id: 'trigger', node_type: 'gmail.new_email' },

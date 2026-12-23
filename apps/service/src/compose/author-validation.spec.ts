@@ -16,7 +16,8 @@ import {
   validateAuthoredIr,
   runVerdict,
   validateForSave,
-  warningsOfEdit,
+  verdictSince,
+  warnedOf,
   type AuthoringFacts,
 } from './author-validation';
 
@@ -1234,7 +1235,7 @@ describe('the warnings an edit brings', () => {
   });
   const chat = doc({ nodes: [start('orchestr:chat'), long], edges: [wire('start', 'wait')] });
   const brought = (before: Record<string, unknown>, after: Record<string, unknown>, facts = FACTS) => {
-    const { warnings, ref_warnings, may_be_older } = warningsOfEdit(before, after, facts);
+    const { warnings, ref_warnings, may_be_older } = verdictSince(warnedOf(before, facts), after, facts);
     return { warnings: warnings.map((w) => w.message), ref_warnings, may_be_older };
   };
   const NOTHING = { warnings: [], ref_warnings: [], may_be_older: false };
@@ -1363,6 +1364,69 @@ describe('the warnings an edit brings', () => {
     expect(brought(halfDone, { ...halfDone, nodes: [...steps, say('x')] })).toEqual(NOTHING);
     expect(brought(halfDone, chat)).toMatchObject({ warnings: [expect.anything()], may_be_older: true });
     expect(brought(halfDone, doc())).toEqual(NOTHING);
+  });
+
+  const CALLING = { ...FACTS, controlTypes: new Set([...FACTS.controlTypes, 'orchestr:call_workflow']) };
+  const CIRCLE = doc({ nodes: [say('a'), say('b')], edges: [wire('a', 'b'), wire('b', 'a')] });
+  const SECONDS = doc({ nodes: [{ ...long, parameters: { amount: 5, unit: 'seconds' } }] });
+  const CALLS_NOTHING = doc({
+    nodes: [{ ...say('a'), node_type: 'orchestr:call_workflow', parameters: {} }],
+  });
+
+  it('name another last step that takes the place of the one before', () => {
+    const chatOf = (last: string) => ({
+      ...doc(),
+      nodes: [start('orchestr:chat'), say('reply'), say(last)],
+      edges: [wire('start', 'reply'), wire('start', last)],
+    });
+    const one = doc({ nodes: [start('orchestr:chat'), say('reply')], edges: [wire('start', 'reply')] });
+    const two = (last: string) => [expect.stringContaining(`"reply" and "${last}"`)];
+    expect(brought(one, chatOf('log')).warnings).toEqual(two('log'));
+    expect(brought(chatOf('log'), chatOf('note')).warnings).toEqual(two('note'));
+    expect(brought(chatOf('log'), chatOf('log'))).toEqual(NOTHING);
+  });
+
+  it('are named with every edit until they are put right, judged against what was known before the first', () => {
+    const refers = (ref: string) => doc({ nodes: [say('one', `{{${ref}}}`)] });
+    const asItCame = warnedOf(refers('one.x'), FACTS);
+    const since = (ref: string) => verdictSince(asItCame, refers(ref), FACTS).ref_warnings;
+    expect(['gone.x', 'gone.y', 'lost.x', 'trigger.x'].map((ref) => since(ref).length)).toEqual([1, 1, 1, 0]);
+  });
+
+  it('are counted when the document gave them before', () => {
+    const olderIn = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+      verdictSince(warnedOf(before, FACTS), after, FACTS).older_warnings;
+    const more = { ...chat, nodes: [start('orchestr:chat'), long, say('a', '{{gone.x}}')] };
+    expect([olderIn(chat, chat), olderIn(chat, more), olderIn(more, more)]).toEqual([1, 1, 2]);
+    expect(olderIn(doc(), doc())).toBe(0);
+  });
+
+  it.each([
+    ['a wire that closes a circle', CIRCLE],
+    ['a Wait in seconds', SECONDS],
+    ['a Call workflow with no workflow chosen', CALLS_NOTHING],
+    [
+      'more steps than a workflow may have',
+      doc({ nodes: Array.from({ length: 1_001 }, (_, i) => say(`s${i}`)) }),
+    ],
+  ])('come with why a save is refused, whether the edit brought it or not: %s', (_, refused) => {
+    const { errors } = validateForSave(refused, CALLING);
+    expect(errors).toHaveLength(1);
+    const since = (before: Record<string, unknown>, after: Record<string, unknown>) =>
+      verdictSince(warnedOf(before, CALLING), after, CALLING).errors;
+    expect([since(doc(), refused), since(refused, refused), since(refused, doc())]).toEqual([
+      errors,
+      errors,
+      [],
+    ]);
+  });
+
+  it('come with the refusal of a step that calls its own workflow, once the workflow is known', () => {
+    const itself = doc({
+      nodes: [{ ...say('a'), node_type: 'orchestr:call_workflow', parameters: { workflow_id: 'w1' } }],
+    });
+    const errorsOf = (id?: string) => verdictSince(warnedOf(doc(), CALLING, id), itself, CALLING, id).errors;
+    expect([errorsOf().length, errorsOf('w2').length, errorsOf('w1').length]).toEqual([0, 0, 1]);
   });
 
   it('leave out an app trigger that could not be checked before either', () => {

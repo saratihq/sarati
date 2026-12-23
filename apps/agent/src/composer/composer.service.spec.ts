@@ -173,6 +173,7 @@ function makeCtx(
     persist: null,
     draftIr: { nodes: draftNodes, edges: [] },
     turnBaseIr: null,
+    turnKnown: null,
     canvasBranch: null,
     draftSteps: null,
     busy: true,
@@ -939,7 +940,9 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: landed batch updates the draft, emits op_applied, forwards the caller token', async () => {
     const ir = { nodes: [{ id: 'trigger', node_type: 'orchestr:trigger' }], edges: [] };
     const applied = ['added node "trigger" (orchestr:trigger)'];
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir, applied, warnings: [] });
+    const applyOps = jest
+      .fn()
+      .mockResolvedValue({ ok: true, ir, applied, warnings: [], refusals: [], known: { about: [] } });
     const { context, session, emitted } = makeCtx({ applyOps });
     const ops = [{ op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } }];
 
@@ -953,23 +956,31 @@ describe('tool handlers (workflow-service wrappers)', () => {
     ]);
     expect(session.draftIr).toBe(ir);
     expect(emitted).toEqual([{ event: 'op_applied', data: { ops, ir } }]);
-    expect(applyOps).toHaveBeenCalledWith(expect.anything(), ops, SESSION_CALLER);
+    const against = { workflowId: null, known: null };
+    expect(applyOps).toHaveBeenCalledWith(expect.anything(), ops, against, SESSION_CALLER);
+    await runApplyOps(context, ops);
+    expect(applyOps).toHaveBeenLastCalledWith(ir, ops, { ...against, known: { about: [] } }, SESSION_CALLER);
   });
 
   it.each([
-    [false, "Saving would now warn of this, and didn't before this batch:"],
+    [false, "Saving would now warn of this, and didn't when their message came in:"],
     [
       true,
-      "Saving would warn of this. The draft couldn't be checked before this batch, so some of it may be older than your change:",
+      "Saving would warn of this. The draft couldn't be checked when their message came in, so some of it may be older than your changes:",
     ],
   ])(
     'runApplyOps: what saving would warn of ends the answer (older ones among it: %s)',
     async (mayBeOlder, lead) => {
       const ir = { nodes: [], edges: [] };
       const warnings = ['Visitors get no reply', 'No step "gone" exists'];
-      const applyOps = jest
-        .fn()
-        .mockResolvedValue({ ok: true, ir, applied: ['did it'], warnings, mayBeOlder });
+      const applyOps = jest.fn().mockResolvedValue({
+        ok: true,
+        ir,
+        applied: ['did it'],
+        warnings,
+        mayBeOlder,
+        refusals: ['A circle'],
+      });
       const result = await runApplyOps(makeCtx({ applyOps }).context, [{ op: 'set_meta', name: 'x' }]);
       expect(result.isError).toBeUndefined();
       expect(result.content[0]!.text.split('\n').slice(1)).toEqual([
@@ -977,6 +988,8 @@ describe('tool handlers (workflow-service wrappers)', () => {
         lead,
         '- Visitors get no reply',
         '- No step "gone" exists',
+        "It can't be saved yet:",
+        '- A circle',
       ]);
     },
   );
@@ -988,7 +1001,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: a dropdown LABEL the agent wrote is stored as the option value', async () => {
     const applyOps = jest
       .fn()
-      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [] });
+      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [], refusals: [] });
     const { context } = makeCtx({
       applyOps,
       getActionSchema: jest.fn().mockResolvedValue({
@@ -1044,9 +1057,13 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: with several accounts for the app, options load as none of them — never a guess', async () => {
     const loadOptions = jest.fn().mockResolvedValue([]);
     const { context } = makeCtx({
-      applyOps: jest
-        .fn()
-        .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [] }),
+      applyOps: jest.fn().mockResolvedValue({
+        ok: true,
+        ir: { nodes: [], edges: [] },
+        applied: [],
+        warnings: [],
+        refusals: [],
+      }),
       getActionSchema: jest.fn().mockResolvedValue({
         type: 'slack.send_channel_message',
         parameters: { channel: { type: 'DROPDOWN' } },
@@ -1072,7 +1089,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: changing one field of a step that chose an account loads its options as that account', async () => {
     const applyOps = jest
       .fn()
-      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [] });
+      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [], refusals: [] });
     const accounts = ['conn-work', 'conn-personal'];
     const runAs = jest.fn((document: WorkflowIr) => {
       const [node] = document.nodes as Array<{ parameters: { connectionId?: unknown } }>;
@@ -1124,7 +1141,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it("runApplyOps: a trigger's options load as the account it names, else the caller's first active one for its app — never as a step's", async () => {
     const applyOps = jest
       .fn()
-      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [] });
+      .mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [], warnings: [], refusals: [] });
     const runAs = jest.fn();
     const loadOptions = jest.fn((_type: string, _prop: string, connectionId: string | null) =>
       Promise.resolve(connectionId === 'asana-work' ? [{ label: 'Marketing', value: '1201' }] : null),
@@ -1646,6 +1663,7 @@ describe('A4 tools: find_trigger / need_connection / fill_params', () => {
       ir: { nodes: [{ id: 'post_slack', node_type: 'slack.send_channel_message' }], edges: [] },
       applied: [],
       warnings: [],
+      refusals: [],
     });
     const { context, emitted } = makeCtx(
       {
@@ -1995,20 +2013,33 @@ describe('WorkflowServiceClient credentials', () => {
     const ir = { nodes: [], edges: [] };
     const applied = ['The default is now output 3'];
     const warnings = [{ code: 'chat_waits_too_long', message: 'No reply' }];
-    const said = { applied, warnings, ref_warnings: ['No such step'], may_be_older: true };
+    const known = { about: ['x'], complete: true };
+    const errors = [{ code: 'cycle', message: 'A circle' }];
+    const said = { applied, warnings, ref_warnings: ['No such step'], may_be_older: true, errors, known };
     const answers = [{ ir, ...said }, { ir }];
-    global.fetch = () => Promise.resolve(new Response(JSON.stringify(answers.shift()), { status: 201 }));
+    const sent: unknown[] = [];
+    global.fetch = (_url, init) => {
+      sent.push(JSON.parse(init!.body as string));
+      return Promise.resolve(new Response(JSON.stringify(answers.shift()), { status: 201 }));
+    };
     try {
       const client = clientWith({ ...ENV, mockAuth: true });
-      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({
+      expect(await client.applyOps(null, [], { workflowId: 'w1', known }, NO_CALLER)).toEqual({
         ok: true,
         ir,
         applied,
         warnings: ['No reply', 'No such step'],
         mayBeOlder: true,
+        refusals: ['A circle'],
+        known,
       });
-      const silent = { applied: [], warnings: [], mayBeOlder: false };
-      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({ ok: true, ir, ...silent });
+      const silent = { applied: [], warnings: [], mayBeOlder: false, refusals: [], known: null };
+      const unknown = { workflowId: null, known: null };
+      expect(await client.applyOps(null, [], unknown, NO_CALLER)).toEqual({ ok: true, ir, ...silent });
+      expect(sent).toEqual([
+        { ir: null, ops: [], workflow_id: 'w1', known },
+        { ir: null, ops: [] },
+      ]);
     } finally {
       global.fetch = realFetch;
     }

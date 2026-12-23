@@ -361,7 +361,7 @@ function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): Validati
 }
 
 /** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
-function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
   const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
   if (!chat && !contractOfDocument(ir, 'workflow')) return [];
   const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
@@ -372,7 +372,7 @@ function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
     'two_last_steps',
     (name) =>
       `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
-  );
+  ).map((warning) => [warning, second.id]);
 }
 
 /** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
@@ -682,15 +682,21 @@ export function validateForSave(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
+  return judgedForSave(ir, facts, workflowId).report;
+}
+
+function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
   const tooLarge = sizeProblem(ir);
   // Nothing past the count reads the document.
   if (tooLarge) {
-    return { valid: false, errors: [tooLarge], warnings: [], ref_warnings: [], unconfigured_connections: [] };
+    const unread = { warnings: [], ref_warnings: [], unconfigured_connections: [] };
+    return { report: { valid: false, errors: [tooLarge], ...unread }, plan: null, told: new Map() };
   }
-  const { report, plan } = gate(ir, facts, workflowId);
-  const error = plan && planSizeProblem(plan);
-  if (!error) return report;
-  return { ...report, valid: false, errors: [...report.errors, error] };
+  const judged = gate(ir, facts, workflowId);
+  const error = judged.plan && planSizeProblem(judged.plan);
+  if (!error) return judged;
+  const errors = [...judged.report.errors, error];
+  return { ...judged, report: { ...judged.report, valid: false, errors } };
 }
 
 /** The ONE author-time gate, run by every path that persists a document (`assertAuthoredIrValid`'s callers; a rollback re-heads a stored version unchecked, row 15), by the run doors given one (from-ir, async, `orchestr_test_workflow`) and by `orchestr_validate`; `apply_ops`, editing a draft, runs only its per-op subset through the predicates exported here; what it accepts the compiler must compile whole; without `workflowId` the self-call guard can't fire. */
@@ -724,12 +730,13 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
+          ...racingAnswers(ir, plan, nodes),
         ]
       : [],
   );
   if (problem) errors.push(problem);
   else {
-    warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
+    warnings.push(...rawListReplies(ir, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...told.keys());
   }
@@ -744,33 +751,53 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
   return { report, plan, told };
 }
 
-/** What an edit makes a save warn of. */
-export interface EditWarnings extends Pick<ValidationReport, 'warnings' | 'ref_warnings'> {
-  /** Whether `warnings` may hold some the document had before the edit: it didn't compile, so they couldn't be told apart. */
-  may_be_older: boolean;
+/** What each warning a save of a document gives is about, however it is worded: what later edits of the document are judged against. */
+export interface WarnedOf {
+  about: string[];
+  /** False for a document that doesn't compile, which is warned of only in part. */
+  complete: boolean;
 }
 
-/** The warnings a save of `after` gives and one of `before` didn't, whatever its steps were called then. */
-export function warningsOfEdit(
-  before: Record<string, unknown>,
-  after: Record<string, unknown>,
+/** What a save of an edited document says. */
+export interface EditVerdict extends Pick<ValidationReport, 'errors' | 'warnings' | 'ref_warnings'> {
+  /** Whether `warnings` may hold some the document had before the edit: it didn't compile, so they couldn't be told apart. */
+  may_be_older: boolean;
+  /** How many more warnings it gives, all of them known before the edit. */
+  older_warnings: number;
+}
+
+/** What a save of `ir` warns of, for {@link verdictSince}. */
+export function warnedOf(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): WarnedOf {
+  const judged = judgedForSave(ir, facts, workflowId);
+  return { about: aboutEach(judged, ir, facts), complete: judged.plan !== null };
+}
+
+/** Why a save of `ir` is refused, whatever brought it, and the warnings it gives beyond those `known`, whatever its steps were called then. */
+export function verdictSince(
+  known: WarnedOf,
+  ir: Record<string, unknown>,
   facts: AuthoringFacts,
-): EditWarnings {
-  const [was, is] = [gate(before, facts), gate(after, facts)];
-  const names = new Map(nodesOf(after).map(({ id, name }) => [id, name]));
-  const renamed = nodesOf(before).map((node) => ({ ...node, name: names.get(node.id) ?? node.name }));
-  const warnings = beyond(is.report.warnings.map(subjectIn(is)), was.report.warnings.map(subjectIn(was)));
-  const refs = refWarningsOf({ ...before, nodes: renamed }, facts);
+  workflowId?: string,
+): EditVerdict {
+  const judged = judgedForSave(ir, facts, workflowId);
+  const { errors, warnings, ref_warnings: refs } = judged.report;
+  const news = beyond(aboutEach(judged, ir, facts), known.about);
+  const fresh = news.filter((at) => at < warnings.length).map((at) => warnings[at]!);
   return {
-    warnings: warnings.map((at) => is.report.warnings[at]!),
-    ref_warnings: beyond(is.report.ref_warnings, refs).map((at) => is.report.ref_warnings[at]!),
-    may_be_older: warnings.length > 0 && is.plan !== null && was.plan === null,
+    errors,
+    warnings: fresh,
+    ref_warnings: news.filter((at) => at >= warnings.length).map((at) => refs[at - warnings.length]!),
+    may_be_older: fresh.length > 0 && judged.plan !== null && !known.complete,
+    older_warnings: warnings.length + refs.length - news.length,
   };
 }
 
-/** What a warning is about, however it is worded: its kind, its step and what of it. */
-function subjectIn({ told }: Judged): (warning: ValidationError) => string {
-  return (warning) => JSON.stringify([warning.code, warning.node_id, told.get(warning)]);
+/** What each of a report's warnings, then each of its `ref_warnings`, is about: its kind, its step and what of it, never the step's name. */
+function aboutEach({ report, told }: Judged, ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+  const about = report.warnings.map((one) => JSON.stringify([one.code, one.node_id, told.get(one)]));
+  if (report.ref_warnings.length === 0) return about;
+  const byId = { ...ir, nodes: nodesOf(ir).map((node) => ({ ...node, name: node.id })) };
+  return [...about, ...refWarningsOf(byId, facts).map((text) => JSON.stringify([text]))];
 }
 
 /** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */

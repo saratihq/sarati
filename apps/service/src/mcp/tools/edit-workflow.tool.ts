@@ -8,8 +8,8 @@ import {
   ApplyOpsError,
   emptyIr,
   MAX_OPS_PER_BATCH,
-  opNodeTypes,
   parseOp,
+  triggerTypesIn,
 } from '../../compose/apply-ops';
 import { ComposeCatalogService } from '../../compose/compose-catalog.service';
 import type { WorkflowIR } from '../../ir/models';
@@ -46,7 +46,7 @@ const Input = z.object({
     .string()
     .optional()
     .describe(
-      "The workflow this document belongs to. Pass it whenever you have it — with it, a change to the trigger is judged in that workflow's workspace, as its commit judges it.",
+      "The workflow this document belongs to. Pass it whenever you have it — with it, the document is judged as that workflow's commit judges it: its trigger in that workspace, and a step that calls the workflow itself refused.",
     ),
 });
 
@@ -70,7 +70,19 @@ const Output = z.object({
     .describe(
       'True when the document did not compile before these ops: `warnings` may then hold some it already had.',
     ),
+  older_warnings: z
+    .string()
+    .optional()
+    .describe('How many warnings a commit would give besides these; left out when there are none.'),
+  errors: z
+    .array(ValidationIssue)
+    .describe(
+      'Why a commit would refuse the document as it is now, whichever edit brought it; empty when none would. Expected halfway through a change, and to be gone before you commit. While there is one, warnings may be missing.',
+    ),
 });
+
+const olderRemain = (count: number): string =>
+  `${count} older ${count === 1 ? 'warning remains' : 'warnings remain'}; orchestr_validate lists ${count === 1 ? 'it' : 'them'}.`;
 
 /** An agent assembles a document from a read projection; fill only what it could not know. */
 function toDocument(raw: Record<string, unknown>): WorkflowIR {
@@ -89,7 +101,7 @@ export class EditWorkflowTool implements McpTool {
   readonly scope: ApiScope = 'workflow:write';
   readonly title = 'Edit a workflow document';
   readonly description =
-    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document, a line per op saying what it did, and the warnings the ops brought. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
+    'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document, a line per op saying what it did, the warnings the ops brought, and why a commit would still refuse it, if it would. Positions are computed for you. Validate the result with orchestr_validate before committing it.';
   readonly inputSchema = Input;
   readonly outputSchema = Output;
   readonly annotations = {
@@ -118,11 +130,20 @@ export class EditWorkflowTool implements McpTool {
     try {
       const ops = rawOps.map((op, index) => parseOp(op, index));
       const facts = await this.catalog.authoringFactsFor(
-        opNodeTypes(ops),
+        triggerTypesIn(document, ops),
         await judgedIn(this.access, ctx, workflowId),
       );
-      const { ir, ...told } = applyOpsJudged(document, ops, this.catalog.allowedTypes(), facts);
-      return { workflow_ir: ir as unknown as Record<string, unknown>, ...told };
+      const judged = applyOpsJudged(document, ops, this.catalog.allowedTypes(), facts, { workflowId });
+      const { ir, applied, warnings, ref_warnings, may_be_older, older_warnings: older, errors } = judged;
+      return {
+        workflow_ir: ir as unknown as Record<string, unknown>,
+        applied,
+        warnings,
+        ref_warnings,
+        may_be_older,
+        ...(older > 0 ? { older_warnings: olderRemain(older) } : {}),
+        errors,
+      };
     } catch (err) {
       // The op-indexed message is the point: it tells the agent WHICH op to fix.
       if (err instanceof ApplyOpsError) throw new DomainError(err.message, 422);

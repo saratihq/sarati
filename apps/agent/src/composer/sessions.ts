@@ -4,6 +4,7 @@ import { Injectable, Logger, type OnApplicationShutdown } from '@nestjs/common';
 
 import type { CallerContext } from '../config/platform-keys.client';
 import { EventChannel } from './event-channel';
+import type { KnownWarnings } from './workflow-client';
 import type {
   BriefData,
   CanvasStep,
@@ -35,6 +36,8 @@ export interface ComposerSession {
   draftIr: WorkflowIr | null;
   /** The canvas the running turn started from; memory only, as a live turn never outlives the process. */
   turnBaseIr: WorkflowIr | null;
+  /** What saving warned of when the running turn began, as its first batch learned it; null before that batch. */
+  turnKnown: KnownWarnings | null;
   /** The branch the editor's canvas belongs to, as of the latest message; null when unknown. */
   canvasBranch: string | null;
   /** The steps of the composer's last draft — its latest batch, or the canvas the latest message carried; null when unknown. */
@@ -234,6 +237,7 @@ export class SessionStore implements OnApplicationShutdown {
       persist: null,
       draftIr,
       turnBaseIr: null,
+      turnKnown: null,
       canvasBranch: null,
       draftSteps: null,
       busy: false,

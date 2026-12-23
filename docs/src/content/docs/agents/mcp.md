@@ -105,8 +105,9 @@ Read the workflow, search the action catalog, validate a document, test it dry, 
 commit to it, and open a review. No tool merges, promotes or publishes, so a person takes it from
 there.
 
-Each edit answers with what a commit would now warn of and wouldn't have before it, so an agent can
-put its own mistake right before it commits. `orchestr_validate` gives every warning, old ones too.
+Each edit answers with what a commit would now warn of and wouldn't have before it, how many older
+warnings remain, and why the commit would still be refused, if it would. So an agent can put its own
+mistake right before it commits. `orchestr_validate` gives every warning, old ones too.
 
 `main` is not protected until you [protect it](/version-control/branches/#protect-a-branch). Until
 then a key with `workflow:write` can commit straight to it; protected, every change waits for a

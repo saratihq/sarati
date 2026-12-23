@@ -6,7 +6,7 @@ import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
 import {
   admitsTrigger,
   type AuthoringFacts,
-  type EditWarnings,
+  type EditVerdict,
   hasTools,
   isToolEligibleTarget,
   MAX_WORKFLOW_STEPS,
@@ -14,9 +14,12 @@ import {
   outputsOf,
   outputsText,
   sizeProblem,
+  triggerTypesOf,
   uncheckedTriggerMessage,
   unknownTriggerTypeHint,
-  warningsOfEdit,
+  verdictSince,
+  type WarnedOf,
+  warnedOf,
 } from './author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
 import { namesFilledInBy, TRIGGER_NAME } from '../runtime/run-names';
@@ -653,8 +656,13 @@ function isCoordinate(value: unknown): boolean {
   return typeof value === 'number' && Math.abs(value) <= MAX_COORDINATE;
 }
 
-/** The node types a batch sets — what it asks the trigger list about. */
-export function opNodeTypes(ops: readonly ComposeOp[]): string[] {
+/** What judging `ops` on `input` asks the trigger list about: the types they set, and the trigger's own. */
+export function triggerTypesIn(input: WorkflowIR | null, ops: readonly ComposeOp[]): string[] {
+  const own = input ? triggerTypesOf(input as unknown as Record<string, unknown>) : [];
+  return [...own, ...opNodeTypes(ops)];
+}
+
+function opNodeTypes(ops: readonly ComposeOp[]): string[] {
   return ops.flatMap((op) => {
     if (op.op === 'add_node') return [op.node.node_type];
     return op.op === 'update_node' && op.node_type !== undefined ? [op.node_type] : [];
@@ -701,18 +709,21 @@ export function applyOpsDetailed(
   return { ir, applied };
 }
 
-/** {@link applyOpsDetailed}, plus what a save of the result warns of and one of `input` didn't. */
+/** A batch's result, what a save of it says, and what the document it is judged against was warned of. */
+export type JudgedEdit = { ir: WorkflowIR; applied: string[]; known: WarnedOf } & EditVerdict;
+
+/** {@link applyOpsDetailed}, plus what a save of the result says beyond what was `known` of an earlier state of the document, `input` when none is given. */
 export function applyOpsJudged(
   input: WorkflowIR | null,
   ops: ComposeOp[],
   allowedTypes: ReadonlySet<string>,
   facts: AuthoringFacts,
-): { ir: WorkflowIR; applied: string[] } & EditWarnings {
+  { known, workflowId }: { known?: WarnedOf; workflowId?: string } = {},
+): JudgedEdit {
   const edited = applyOpsDetailed(input, ops, allowedTypes, facts.offersTrigger);
-  const [before, after] = [input ?? emptyIr(), edited.ir].map(
-    (ir) => ir as unknown as Record<string, unknown>,
-  );
-  return { ...edited, ...warningsOfEdit(before!, after!, facts) };
+  const document = (ir: WorkflowIR): Record<string, unknown> => ir as unknown as Record<string, unknown>;
+  const since = known ?? warnedOf(document(input ?? emptyIr()), facts, workflowId);
+  return { ...edited, known: since, ...verdictSince(since, document(edited.ir), facts, workflowId) };
 }
 
 /**
