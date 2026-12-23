@@ -28,8 +28,9 @@ describe('migration 006 — environments model (scratch DB)', () => {
     db = new Client({ connectionString: url });
     await db.connect();
 
-    // Post-006 tables (migrations 009, 017 and 074) FK environments, so they must be dropped first.
+    // Post-006 tables (migrations 009, 017, 074 and 079) FK environments, so they must be dropped first.
     await db.query(`DROP TABLE IF EXISTS public.webhook_trigger_secrets`);
+    await db.query(`DROP TABLE public.failure_alerts`);
     await db.query(`DROP TABLE public.runtime_activation_store`);
     await db.query(`DROP TABLE public.runtime_trigger_activations`);
     await db.query(`ALTER TABLE public.workflow_env_pointers DROP COLUMN environment_id`);
