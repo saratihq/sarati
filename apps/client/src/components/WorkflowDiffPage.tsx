@@ -6,6 +6,7 @@ import type { Viewport } from "@xyflow/react";
 import * as api from "@/api/client";
 import type { DiffResponse, WorkflowVersionSummary, BranchSummary } from "@/api/client";
 import FlowCanvas from "./FlowCanvas";
+import TwoFingerCanvas from "./TwoFingerCanvas";
 import ParamDiffDrawer from "./ParamDiffDrawer";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "@/components/ui/button";
@@ -460,15 +461,17 @@ export default function WorkflowDiffPage() {
           </div>
           <div className="flex-1 min-h-0">
             {baseJson && (
-              <FlowCanvas
-                preparsedNodes={unified.base.nodes}
-                preparsedEdges={unified.base.edges}
-                highlightedNodeId={focusedNodeKey}
-                syncedViewport={sharedViewport}
-                onViewportChange={handleViewportChange}
-                onNodeClick={handleNodeClick}
-                fill
-              />
+              <TwoFingerCanvas>
+                <FlowCanvas
+                  preparsedNodes={unified.base.nodes}
+                  preparsedEdges={unified.base.edges}
+                  highlightedNodeId={focusedNodeKey}
+                  syncedViewport={sharedViewport}
+                  onViewportChange={handleViewportChange}
+                  onNodeClick={handleNodeClick}
+                  fill
+                />
+              </TwoFingerCanvas>
             )}
           </div>
         </div>
@@ -478,17 +481,19 @@ export default function WorkflowDiffPage() {
           </div>
           <div className="flex-1 min-h-0">
             {headJson && (
-              <FlowCanvas
-                preparsedNodes={unified.head.nodes}
-                preparsedEdges={unified.head.edges}
-                highlightedNodeId={focusedNodeKey}
-                focusNodeId={focusedNodeKey}
-                focusNonce={focusNonce}
-                syncedViewport={sharedViewport}
-                onViewportChange={handleViewportChange}
-                onNodeClick={handleNodeClick}
-                fill
-              />
+              <TwoFingerCanvas>
+                <FlowCanvas
+                  preparsedNodes={unified.head.nodes}
+                  preparsedEdges={unified.head.edges}
+                  highlightedNodeId={focusedNodeKey}
+                  focusNodeId={focusedNodeKey}
+                  focusNonce={focusNonce}
+                  syncedViewport={sharedViewport}
+                  onViewportChange={handleViewportChange}
+                  onNodeClick={handleNodeClick}
+                  fill
+                />
+              </TwoFingerCanvas>
             )}
           </div>
         </div>

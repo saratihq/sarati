@@ -18,6 +18,9 @@ A diff is a list of field changes, not a text comparison.
 
 The header counts them — `1 MODIFIED` — and the changed steps are highlighted on both canvases.
 
+**From v0.2.40 on**, on a touch screen one finger scrolls the page and two fingers move and zoom the
+canvases, both at once.
+
 Click a highlighted step and a drawer opens with its accounting and the values themselves:
 
 ```

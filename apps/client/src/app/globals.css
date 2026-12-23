@@ -600,6 +600,11 @@ html:has([data-page-header]) {
   background: rgba(0, 0, 0, 0.3);
 }
 
+/* A finger on a canvas scrolls the page it is on; React Flow turns that off on its pane. */
+.two-finger-canvas .react-flow__pane {
+  touch-action: pan-x pan-y;
+}
+
 /* React Flow dark theme overrides */
 .react-flow__background {
   background: transparent !important;

@@ -23,6 +23,12 @@ describe("globals.css: the sticky page header", () => {
   });
 });
 
+describe("globals.css: a canvas on a page that scrolls", () => {
+  it("lets one finger on it scroll the page, out-ranking React Flow's own rule, and keeps the browser's pinch off it", () => {
+    expect(css).toMatch(/\n\.two-finger-canvas \.react-flow__pane \{\s*touch-action: pan-x pan-y;\s*\}/);
+  });
+});
+
 const SURFACES = ["surface", "surface-card", "surface-raised", "surface-node"];
 const FILLS = ["accent-tint", "accent-tint-strong", "danger-tint", "success-tint", "warning-tint", "ai-tint", "info-tint", "violet-tint", "field", "field-strong"];
 
