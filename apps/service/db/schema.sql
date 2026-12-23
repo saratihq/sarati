@@ -461,7 +461,10 @@ CREATE TABLE public.runtime_runs (
     active_since timestamp with time zone,
     failure_counted boolean DEFAULT false NOT NULL,
     vars jsonb,
-    called_vars jsonb
+    called_vars jsonb,
+    started_by_kind character varying(20),
+    started_by_id uuid,
+    CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
 
@@ -1089,6 +1092,13 @@ CREATE INDEX ix_api_keys_prefix ON public.api_keys USING btree (prefix);
 
 
 --
+-- Name: ix_api_keys_membership; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_api_keys_membership ON public.api_keys USING btree (org_id, user_id);
+
+
+--
 -- Name: ix_api_keys_user_id; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1422,6 +1432,14 @@ CREATE TRIGGER org_members_claim_personal_org BEFORE INSERT ON public.org_member
 --
 
 CREATE CONSTRAINT TRIGGER organizations_personal_owner_check AFTER INSERT OR UPDATE OF id, is_personal, personal_owner_id ON public.organizations DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.check_personal_owner();
+
+
+--
+-- Name: api_keys api_keys_membership_fkey; Type: FK CONSTRAINT; Schema: public; Owner: orchestr
+--
+
+ALTER TABLE ONLY public.api_keys
+    ADD CONSTRAINT api_keys_membership_fkey FOREIGN KEY (org_id, user_id) REFERENCES public.org_members(org_id, user_id) ON DELETE CASCADE;
 
 
 --

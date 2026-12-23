@@ -1,3 +1,4 @@
+import { endCredentialsIn } from '../auth/membership-credentials';
 import { ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import type { OrgRole } from '../database/entities/organization.entity';
 import { now } from '../database/ids';
@@ -296,6 +297,7 @@ export async function markDeletion(sql: Sql, userId: string, openSignup: boolean
   if (plan.blockers.length > 0) return plan;
   const markedAt = now();
   for (const left of plan.leaves) {
+    await endCredentialsIn(sql, left.org_id, userId);
     await sql(
       `WITH gone AS (DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING role)
        INSERT INTO domain_events (id, org_id, actor_user_id, actor_type, type, subject_type, subject_id, payload, created_at)

@@ -4,6 +4,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import type { Principal } from '../auth/principal';
+import { endCredentialsIn } from '../auth/membership-credentials';
 import { assertRecentlyVerified, recentlyVerified } from '../auth/reverification';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
@@ -444,6 +445,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
       if (!mine) return;
       if (isLastOwner(rows, userId))
         throw new Waiting(`it is the last owner of org ${orgId}, joined after its mark`);
+      await endCredentialsIn(sqlOver(tx), orgId, userId);
       await rawMutate(tx, `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [orgId, userId]);
       await this.events.emit(tx, {
         orgId,

@@ -43,6 +43,7 @@ const ID_MAY_STAY = new Set([
   'workflow_versions.author_id',
   'runtime_runs.id',
   'runtime_runs.user_id',
+  'runtime_runs.started_by_id',
   'runtime_run_steps.run_id',
   'runtime_blobs.run_id',
   'domain_events.subject_id',

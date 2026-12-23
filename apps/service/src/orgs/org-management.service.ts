@@ -6,6 +6,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { ownAddressSql } from '../accounts/own-address';
+import { endCredentialsIn } from '../auth/membership-credentials';
 import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import {
@@ -163,6 +164,7 @@ export class OrgManagementService {
         subjectId: org.id,
         payload: { name: org.name },
       });
+      await endCredentialsIn(sqlOver(em), org.id, null);
       await em.delete(OrganizationEntity, { id: org.id });
       return removal;
     });
@@ -305,6 +307,7 @@ export class OrgManagementService {
           409,
         );
       }
+      await endCredentialsIn(sqlOver(em), orgId, targetUserId);
       await em.delete(OrgMemberEntity, { orgId, userId: targetUserId });
       await this.events.emit(em, {
         orgId,

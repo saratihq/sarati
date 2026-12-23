@@ -9,7 +9,7 @@ import { shownOnceRefusal } from '../common/idempotency.interceptor';
 import { type Credential, recordCredentialMade, recordCredentialsEnded } from '../auth/credential-events';
 import { grantableScopesOf } from '../auth/scopes';
 import { newId, now } from '../database/ids';
-import { isUniqueViolationOf } from '../database/pg-errors';
+import { isForeignKeyViolationOf, isUniqueViolationOf } from '../database/pg-errors';
 import { rawMutateReturning } from '../database/raw-query';
 import { sqlOver } from '../database/sql-port';
 import { ApiKeyEntity } from '../database/entities/api-key.entity';
@@ -17,6 +17,7 @@ import { OrgsService } from '../orgs/orgs.service';
 
 const PREFIX = 'ork_'; // Sarati key
 const ONE_KEY_PER_ATTEMPT = 'uq_api_keys_user_idempotency_key';
+const KEY_OF_A_MEMBER = 'api_keys_membership_fkey';
 
 export interface IssuedKey {
   id: string;
@@ -91,6 +92,8 @@ export class ApiKeysService {
       });
     } catch (err) {
       if (isUniqueViolationOf(err, ONE_KEY_PER_ATTEMPT)) throw shownOnceRefusal();
+      if (isForeignKeyViolationOf(err, KEY_OF_A_MEMBER))
+        throw new DomainError('Not a member of this organization', 403);
       throw err;
     }
 

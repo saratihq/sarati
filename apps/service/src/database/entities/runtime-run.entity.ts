@@ -18,6 +18,9 @@ export type RuntimeStepKind =
  */
 export type RunSource = 'manual' | 'trigger' | 'webhook' | 'api' | 'review_test' | 'mcp' | 'sub_workflow';
 
+/** What started a run (persisted): a signed-in person, or an API key or agent acting for them. */
+export type RunStarterKind = 'person' | 'api_key' | 'agent';
+
 /** One runtime run; `id` is the user-scoped run id (`<user_id>:<run_id>`) == the DBOS workflow id. */
 @Entity('runtime_runs')
 @Index('ix_runtime_runs_user_started', ['userId', 'startedAt'])
@@ -102,6 +105,14 @@ export class RuntimeRunEntity {
   /** The variables the run was given as it was admitted, by name; null for one that uses none. */
   @Column({ type: 'jsonb', nullable: true })
   vars!: Record<string, VariableValue> | null;
+
+  /** What started the run, a called run's caller's; null for a trigger's, or a run from before migration 080. */
+  @Column({ name: 'started_by_kind', type: 'varchar', length: 20, nullable: true })
+  startedByKind!: RunStarterKind | null;
+
+  /** That person's, key's or agent connection's id; the key or connection may be gone. */
+  @Column({ name: 'started_by_id', type: 'uuid', nullable: true })
+  startedById!: string | null;
 }
 
 /** One executed step (action/delay/waitForEvent); `step_key` is loop-iteration-unique. */
