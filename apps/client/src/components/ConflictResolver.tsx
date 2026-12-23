@@ -57,6 +57,14 @@ function jsonError(text: string): string | null {
   }
 }
 
+/** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
+function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
+  const deleted = new Set(conflicts.filter((_, i) => decisions[i].choice === "delete").map((c) => c.node_id));
+  return (deletion.leads_to ?? [])
+    .filter((step) => !deleted.has(step.node_id) && step.also_from.every((id) => deleted.has(id)))
+    .map((step) => `"${step.node_name}"`);
+}
+
 function ValueBlock({
   val,
   tone,
@@ -147,6 +155,7 @@ function ConflictCard({
   sourceBranch,
   targetBranch,
   decision,
+  leftAlone,
   onChange,
 }: {
   conflict: ConflictInfo;
@@ -154,6 +163,8 @@ function ConflictCard({
   sourceBranch: string;
   targetBranch: string;
   decision: Decision;
+  /** The steps a deletion would leave with nothing before them. */
+  leftAlone: string[];
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
@@ -226,8 +237,12 @@ function ConflictCard({
             label="Accept the deletion"
           >
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Trash2 size={11} className="shrink-0" /> The node goes, with its connections. A step only it led to then
-              runs on every start.
+              <Trash2 size={11} className="shrink-0" />
+              <span className="min-w-0 break-words">
+                The node goes, with its connections.
+                {leftAlone.length > 0 &&
+                  ` ${new Intl.ListFormat("en").format(leftAlone)} then ${leftAlone.length === 1 ? "has nothing before it and runs" : "have nothing before them and run"} on every start.`}
+              </span>
             </span>
           </OptionRow>
         </div>
@@ -456,6 +471,7 @@ export default function ConflictResolver({
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
+              leftAlone={leftAloneBy(c, conflicts, decisions)}
               onChange={(next) => setDecision(i, next)}
             />
           ))}

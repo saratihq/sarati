@@ -1552,6 +1552,8 @@ export interface ConflictInfo {
   field_path: string | null;
   /** edit_delete only: which side deleted the node. */
   deleted_on?: "source" | "target";
+  /** edit_delete only: the steps that only deletions asked about lead to; without any of those a step runs on every start. */
+  leads_to?: Array<{ node_id: string; node_name: string; /** The others that lead to it, by node id. */ also_from: string[] }>;
   /** Left out where that side has no such key; null means null. */
   source_value?: unknown;
   target_value?: unknown;

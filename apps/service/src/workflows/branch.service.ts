@@ -26,6 +26,7 @@ import type { ReviewTestSummary } from '../reviews/review-test.types';
 import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
+import { withStepsLeftAlone } from './steps-left-alone';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 /** The branch heads a merge was asked for, as whoever asked was shown them; one left out is not checked. */
 export interface ShownHeads {
@@ -173,7 +174,13 @@ export class BranchService {
     const targetIr = this.loadIrFor(targetHead);
     // No shared history: the merge falls back to target as the base.
     const ancestorIr = ancestor ? this.loadIrFor(ancestor) : targetIr;
-    return { result: threeWayMerge(ancestorIr, this.loadIrFor(sourceHead), targetIr, resolutions), targetIr };
+    const sourceIr = this.loadIrFor(sourceHead);
+    const result = threeWayMerge(ancestorIr, sourceIr, targetIr, resolutions);
+    const sides = { ancestor: ancestorIr, source: sourceIr, target: targetIr };
+    return {
+      result: { ...result, conflicts: withStepsLeftAlone(result.conflicts, sides, resolutions) },
+      targetIr,
+    };
   }
 
   async createBranch(

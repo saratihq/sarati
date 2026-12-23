@@ -18,6 +18,7 @@ function conflictBody(c: ConflictEntry): Record<string, unknown> {
     kind: c.kind,
     field_path: c.field_path,
     deleted_on: c.deleted_on ?? null,
+    leads_to: c.leads_to,
     source_value: c.source_value,
     target_value: c.target_value,
     ancestor_value: c.ancestor_value,

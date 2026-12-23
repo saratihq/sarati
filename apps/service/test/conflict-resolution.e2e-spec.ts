@@ -222,10 +222,13 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
           async (choice, _, deleted, wires) => {
             const [lane, main] = deletedOn === 'source' ? [deleted, edited] : [edited, deleted];
             const m = await diverged(base, lane, main);
+            const leftAlone = deleted[0]!.loose ? [{ node_id: 'log', node_name: 'log', also_from: [] }] : [];
             const before = await m.heads();
             expect(await m.merge(door)).toMatchObject({
               status: 'conflicts',
-              conflicts: [{ node_id: 'send', kind: 'edit_delete', deleted_on: deletedOn }],
+              conflicts: [
+                { node_id: 'send', kind: 'edit_delete', deleted_on: deletedOn, leads_to: leftAlone },
+              ],
             });
             expect(await m.heads()).toEqual(before);
 

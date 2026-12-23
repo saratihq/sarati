@@ -38,10 +38,20 @@ export interface ConflictEntry {
   keys: Place | null;
   /** Only present for `edit_delete`: which side removed the node. */
   deleted_on?: 'source' | 'target';
+  /** Only for `edit_delete`, where a person is asked: what accepting the deletion can leave with nothing before it. */
+  leads_to?: LedStep[];
   /** `undefined` where that side has no such key. */
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
+}
+
+/** A step that only deletions asked about lead to; without any of them it runs on every start. */
+export interface LedStep {
+  node_id: string;
+  node_name: string;
+  /** The others that lead to it: it keeps something before it while one of them stays. */
+  also_from: string[];
 }
 
 export type ResolutionChoice = 'source' | 'target' | 'custom' | 'keep' | 'delete';

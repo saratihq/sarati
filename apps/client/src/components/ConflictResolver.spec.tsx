@@ -127,9 +127,38 @@ describe("ConflictResolver", () => {
       "was edited or connected to something on main and deleted on lane",
     );
     expect(screen.getByRole("radio", { name: /Keep the edited node/ })).toBeInTheDocument();
-    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(
-      "A step only it led to then runs on every start.",
-    );
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(/The node goes, with its connections\.$/);
+  });
+
+  describe("names the steps a deletion leaves with nothing before them", () => {
+    const deletion = (id: string, leads_to: ConflictInfo["leads_to"]) =>
+      fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source", leads_to });
+    const led = (id: string, also_from: string[] = []) => ({ node_id: id, node_name: `Tell ${id}`, also_from });
+    const accept = (at = 0) => screen.getAllByRole("radio", { name: /Accept the deletion/ })[at];
+
+    it("before the person picks, one or several", () => {
+      setup([deletion("check", [led("maya")]), deletion("stock", [led("ben"), led("ana")])]);
+      expect(accept(0)).toHaveTextContent('connections. "Tell maya" then has nothing before it and runs on every start.');
+      expect(accept(1)).toHaveTextContent('connections. "Tell ben" and "Tell ana" then have nothing before them and run on every start.');
+    });
+
+    it("on one deletion once the other that led to the same step is accepted, and no longer when that one is kept", async () => {
+      setup([deletion("check", [led("maya", ["stock"])]), deletion("stock", [led("maya", ["check"])])]);
+      expect(accept(0)).not.toHaveTextContent("Tell maya");
+      expect(accept(1)).not.toHaveTextContent("Tell maya");
+
+      await userEvent.click(accept(0));
+      expect(accept(1)).toHaveTextContent('"Tell maya" then has nothing before it');
+      await userEvent.click(screen.getAllByRole("radio", { name: /Keep the edited node/ })[0]);
+      expect(accept(1)).not.toHaveTextContent("Tell maya");
+    });
+
+    it("not a step whose own deletion is accepted", async () => {
+      setup([deletion("check", [led("stock")]), deletion("stock", [])]);
+      expect(accept(0)).toHaveTextContent("Tell stock");
+      await userEvent.click(accept(1));
+      expect(accept(0)).not.toHaveTextContent("Tell stock");
+    });
   });
 
   it("does not report a merge when the server still returns conflicts", async () => {
