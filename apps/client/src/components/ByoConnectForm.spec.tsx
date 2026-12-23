@@ -1,10 +1,15 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import ByoConnectForm from "@/components/ByoConnectForm";
 import type { ByoApp } from "@/lib/byoConnect";
 
 vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
+const { createTokenConnection, testConnection } = vi.hoisted(() => ({
+  createTokenConnection: vi.fn(async () => ({ id: "c1" })),
+  testConnection: vi.fn(async () => ({ ok: true })),
+}));
+vi.mock("@/api/client", () => ({ createTokenConnection, testConnection }));
 
 const ZENDESK_USERNAME = "{email}/token — your Zendesk email followed by /token, e.g. me@acme.com/token";
 
@@ -30,5 +35,48 @@ describe("ByoConnectForm, basic auth", () => {
 
     expect(screen.getByTestId("byo-username")).not.toHaveAttribute("aria-describedby");
     expect(screen.getByTestId("byo-password")).not.toHaveAttribute("aria-describedby");
+  });
+});
+
+describe("ByoConnectForm, a token made in the app", () => {
+  const app = (slug: string, name: string): ByoApp => ({ slug, name, scheme: { type: "oauth2", scopes: [] } });
+
+  it.each([
+    { slug: "asana", name: "Asana", label: "Personal access token", where: /View developer console → Create new token/ },
+    { slug: "todoist", name: "Todoist", label: "API token", where: /Developer → Copy API token/ },
+  ])("$name asks for one, says where it is made, and connects with it", async ({ slug, name, label, where }) => {
+    await openForm(app(slug, name));
+    const field = screen.getByLabelText(label);
+    expect(field).toHaveAccessibleDescription(where);
+    expect(field).toHaveAccessibleDescription(/Steps that need a one-click account say so/);
+    expect(screen.queryByTestId("byo-client-id")).not.toBeInTheDocument();
+
+    await userEvent.type(field, " made-up-token ");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(testConnection).toHaveBeenCalledWith("c1"));
+    expect(createTokenConnection).toHaveBeenLastCalledWith({
+      provider: slug,
+      credential: { value: "made-up-token" },
+      display_name: undefined,
+    });
+  });
+
+  it("gives way to your own OAuth app and comes back, one Connect at a time", async () => {
+    await openForm(app("asana", "Asana"));
+    await userEvent.click(screen.getByRole("button", { name: "Use your own OAuth app →" }));
+    expect(screen.getByTestId("byo-client-id")).toBeVisible();
+    expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
+
+    await userEvent.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    expect(screen.getByTestId("byo-token")).toBeVisible();
+    expect(screen.queryByTestId("byo-client-id")).not.toBeInTheDocument();
+  });
+
+  it("is not offered where an app only takes a sign-in", async () => {
+    await openForm(app("salesforce", "Salesforce"));
+    expect(screen.getByTestId("byo-client-id")).toBeVisible();
+    expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Paste a token instead" })).not.toBeInTheDocument();
   });
 });

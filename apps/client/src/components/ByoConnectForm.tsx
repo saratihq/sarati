@@ -7,6 +7,7 @@ import * as api from "@/api/client";
 import type { ByoOAuthClient } from "@/api/client";
 import {
   connectByoOAuth,
+  personalTokenOf,
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
@@ -166,14 +167,15 @@ function AppCredentialForm({
   onConnected: () => void;
 }) {
   const { scheme } = app;
+  const personalToken = personalTokenOf(app);
   const [displayName, setDisplayName] = useState("");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  // Own-client is expanded by default with no env provider, since it is then the only path.
+  // Own-client is expanded by default with no env provider and no token to paste, since it is then the only path.
   const [useOwnClient, setUseOwnClient] = useState(
-    scheme.type === "oauth2" && !hasEnvProvider,
+    scheme.type === "oauth2" && !hasEnvProvider && !personalToken,
   );
   const [own, setOwn] = useState<ByoOAuthClient>(() => ({
     client_id: "",
@@ -187,7 +189,7 @@ function AppCredentialForm({
     scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
   );
 
-  // Creates a token connection (apiKey / basic / custom), then probes it for an immediate verdict.
+  // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
   const saveToken = async () => {
     const credential = shapeDirectCredential(scheme, {
       token,
@@ -278,19 +280,26 @@ function AppCredentialForm({
         </div>
       </div>
 
-      {/* apiKey / custom: one secret field */}
-      {(scheme.type === "apiKey" || scheme.type === "custom") && (
+      {/* apiKey / custom / a personal token: one secret field */}
+      {(scheme.type === "apiKey" || scheme.type === "custom" || (personalToken && !useOwnClient)) && (
         <>
-          <Field label={scheme.type === "apiKey" ? "API key" : "Secret"}>
+          <Field label={personalToken?.label ?? (scheme.type === "apiKey" ? "API key" : "Secret")}>
             <Input
               type="password"
               autoFocus
               value={token}
               onChange={(e) => setToken(e.target.value)}
-              placeholder="Paste your key"
+              placeholder={personalToken ? "Paste your token" : "Paste your key"}
+              aria-describedby={personalToken ? "byo-token-hint" : undefined}
               data-testid="byo-token"
             />
           </Field>
+          {personalToken && (
+            <Hint id="byo-token-hint">
+              {personalToken.where} It works for triggers and for Sarati’s own {app.name} steps. Steps
+              that need a one-click account say so.
+            </Hint>
+          )}
           {scheme.type === "apiKey" && (
             <Hint>
               Sent as the <code>{scheme.name}</code>{" "}
@@ -356,25 +365,29 @@ function AppCredentialForm({
       {/* oauth2: our app (if configured) and/or the user's own client */}
       {scheme.type === "oauth2" && (
         <>
-          {hasEnvProvider && (
+          {(hasEnvProvider || personalToken) && (
             <div className="flex flex-col gap-2">
-              <Button
-                variant="ai"
-                size="sm"
-                disabled={busy}
-                onClick={() => void startOAuth()}
-                data-testid="byo-oauth-managed"
-              >
-                {busy ? "Connecting…" : `Connect with ${app.name}`}
-              </Button>
+              {hasEnvProvider && (
+                <Button
+                  variant="ai"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => void startOAuth()}
+                  data-testid="byo-oauth-managed"
+                >
+                  {busy ? "Connecting…" : `Connect with ${app.name}`}
+                </Button>
+              )}
               <button
                 onClick={() => setUseOwnClient((v) => !v)}
                 className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
                 style={{ color: "var(--orchestr-accent)" }}
               >
-                {useOwnClient
-                  ? "Hide own OAuth app"
-                  : "Use your own OAuth app →"}
+                {!useOwnClient
+                  ? "Use your own OAuth app →"
+                  : personalToken
+                    ? "Paste a token instead"
+                    : "Hide own OAuth app"}
               </button>
             </div>
           )}

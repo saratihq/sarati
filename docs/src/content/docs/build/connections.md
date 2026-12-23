@@ -129,7 +129,12 @@ missing Claude connection on an instance whose composer works.
 
 ## Bring your own key
 
-For an app you already have a token for, create the connection directly:
+Under **Integrations → Use your own credentials**, pick the app and paste its key. Asana and Todoist take
+a token you make in the app; the form says where. An account like this runs triggers and Sarati's own
+steps. The steps that run only through one-click sign-in need [a one-click account](#one-click-sign-in)
+besides.
+
+Over the API, create the connection directly:
 
 ```bash
 curl -X POST http://localhost:8080/api/connections \
