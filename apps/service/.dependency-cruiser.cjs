@@ -95,6 +95,15 @@ module.exports = {
       to: { path: '^src/(ir/(diff|merge)|compiler)' },
     },
     {
+      name: 'tracing-off-loads-nothing',
+      severity: 'error',
+      comment:
+        'Tracing is off unless an address is set, and then no file of it or of OpenTelemetry is loaded. ' +
+        'Only src/tracing/load.ts may reach src/tracing/on, behind that switch.',
+      from: { path: '^src', pathNot: '^src/tracing/(on/|load\\.ts$)' },
+      to: { path: ['@opentelemetry/', '^src/tracing/on/'] },
+    },
+    {
       name: 'no-orphans',
       severity: 'error',
       comment:
