@@ -597,8 +597,8 @@ describe("IrNodeInspector: what a step does when it fails", () => {
     ],
     [
       "orchestr:agent",
-      "Runs once — set attempts above 1 to ask the model again when a call to it fails. Tools the agent already used don't run again.",
-      "Asks the model again: up to 3 tries in all for each call, then the “On failure” policy applies. Tools the agent already used don't run again.",
+      "Runs once — set attempts above 1 to ask the model again when a call to it fails. A wrong key or an unknown model fails at once, and tools the agent already used don't run again.",
+      "Asks the model again: up to 3 tries in all for each call, then the “On failure” policy applies. A wrong key or an unknown model fails at once, and tools the agent already used don't run again.",
     ],
   ])("%s: the hint counts every try, the first included", async (type, once, thrice) => {
     seed(type);

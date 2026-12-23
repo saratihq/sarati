@@ -602,7 +602,7 @@ function retryHint(isAgent: boolean, attempts: number): string {
       attempts > 1
         ? `Asks the model again: up to ${attempts} tries in all for each call, ${then}`
         : "Runs once — set attempts above 1 to ask the model again when a call to it fails.";
-    return `${asks} Tools the agent already used don't run again.`;
+    return `${asks} A wrong key or an unknown model fails at once, and tools the agent already used don't run again.`;
   }
   return attempts > 1
     ? `Up to ${attempts} tries in all, ${then}`
