@@ -427,6 +427,15 @@ it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade
 
 [What each answer means](/build/connections/#is-the-key-right).
 
+#### Two steps at once no longer end a sign-in
+
+Some apps take each renewal of a sign-in only once. On a connection made through an OAuth app of your own, or
+one the operator set up, two steps that needed a renewal at the same moment each asked for one. One of them
+failed, and the connection could end as **Expired** though it still worked. Now they share one renewal, a
+**Test** at the same moment included.
+
+If a connection says *The provider declined to renew access*, press **Test** once before you reconnect it.
+
 #### Runs that wait no longer hold up a stop
 
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval

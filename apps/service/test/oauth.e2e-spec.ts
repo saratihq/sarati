@@ -11,6 +11,7 @@ import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { EncryptionService } from '../src/common/crypto/encryption.service';
 import { ConnectionsService } from '../src/connections/connections.service';
 import { ConnectionEntity } from '../src/database/entities/connection.entity';
 import { listenOnLoopback } from './support/listen';
@@ -35,6 +36,9 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
   let providerHits = 0;
   /** What the fake provider answers to refresh grants (the health tests break it). */
   let refreshReply: 'ok' | 'invalid_grant' | '503' | '429' | 'redirect' | 'truncate' = 'ok';
+  /** Set, the fake provider takes each refresh token once, a new one with every answer, which it gives after as long as the outcome has here. */
+  let rotation: { live: string; redeemed: string[]; grantedAfterMs: number; refusedAfterMs: number } | null =
+    null;
   const savedOauthEnv = new Map<string, string | undefined>();
 
   beforeAll(async () => {
@@ -69,6 +73,24 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
           const grant = new URLSearchParams(lastTokenBody);
           if (grant.get('grant_type') === 'refresh_token') {
             refreshGrants += 1;
+            if (rotation && refreshReply === 'ok') {
+              const sent = grant.get('refresh_token')!;
+              rotation.redeemed.push(sent);
+              const granted = sent === rotation.live;
+              const turn = rotation.redeemed.length;
+              if (granted) rotation.live = `refresh-${turn}`;
+              const answer = granted
+                ? { access_token: `access-${turn}`, refresh_token: `refresh-${turn}`, expires_in: 3600 }
+                : { error: 'invalid_grant' };
+              setTimeout(
+                () => {
+                  res.writeHead(granted ? 200 : 400, { 'content-type': 'application/json' });
+                  res.end(JSON.stringify(answer));
+                },
+                granted ? rotation.grantedAfterMs : rotation.refusedAfterMs,
+              );
+              return;
+            }
             if (refreshReply === '503' || refreshReply === '429') {
               res.writeHead(Number(refreshReply), { 'content-type': 'application/json' });
               res.end(JSON.stringify({ error: 'temporarily_unavailable' }));
@@ -700,6 +722,166 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       } finally {
         process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = saved;
       }
+    });
+  });
+
+  describe('renewing one sign-in from several places at once', () => {
+    const rows = () => app.get(DataSource).getRepository(ConnectionEntity);
+    const DECLINED = 'The provider declined to renew access — reconnect this account.';
+
+    const minted = {
+      "the operator's app": () => mintConnection('auth-code-expired'),
+      "a person's own app": () => mintByoConnection('auth-code-expired'),
+    };
+    const answers = {
+      'the good answer first': { grantedAfterMs: 50, refusedAfterMs: 150 },
+      'the refusal first': { grantedAfterMs: 150, refusedAfterMs: 50 },
+    };
+
+    let userId: string;
+    const step = (id: string) =>
+      app.get(ConnectionsService).getCredential(userId, id) as Promise<Record<string, unknown>>;
+    const pressTest = (id: string) => request(app.getHttpServer()).post(`/api/connections/${id}/test`);
+    const until = async (done: () => boolean): Promise<void> => {
+      while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    /** Another service's renewal of `id`, as it leaves the row: `access-elsewhere`, for an hour. */
+    const renewElsewhere = async (id: string): Promise<void> => {
+      const encryption = app.get(EncryptionService);
+      const { credential } = await rows().findOneByOrFail({ id });
+      const renewed = {
+        ...(JSON.parse(encryption.decryptToken(credential)) as object),
+        access_token: 'access-elsewhere',
+        refresh_token: 'refresh-elsewhere',
+        expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+      };
+      await rows().update({ id }, { credential: encryption.encryptToken(JSON.stringify(renewed)) });
+    };
+
+    beforeEach(async () => {
+      userId = await currentUserId();
+      rotation = { live: REFRESH_TOKEN, redeemed: [], ...answers['the good answer first'] };
+    });
+
+    afterEach(() => {
+      rotation = null;
+      refreshReply = 'ok';
+    });
+
+    describe.each(Object.keys(minted) as Array<keyof typeof minted>)('through %s', (through) => {
+      it.each(Object.keys(answers) as Array<keyof typeof answers>)(
+        'two steps whose token has run out both get the new one, %s',
+        async (order) => {
+          const id = await minted[through]();
+          Object.assign(rotation!, answers[order]);
+          const both = await Promise.all([step(id), step(id)]);
+          expect(both.map((credential) => credential.access_token)).toEqual(['access-1', 'access-1']);
+          expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+          expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+        },
+      );
+
+      it.each(Object.keys(answers) as Array<keyof typeof answers>)(
+        'Test pressed while a step renews finds the connection working, %s',
+        async (order) => {
+          const id = await minted[through]();
+          Object.assign(rotation!, answers[order]);
+          const [credential, tested] = await Promise.all([step(id), pressTest(id).expect(200)]);
+          expect(credential.access_token).toBe('access-1');
+          expect(tested.body).toEqual({
+            ok: true,
+            status: 'active',
+            detail: 'Access was renewed with the provider.',
+          });
+          expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+          expect((await step(id)).access_token).toBe(`access-${rotation!.redeemed.length}`);
+        },
+      );
+    });
+
+    it('a step that read the connection before a renewal and asks after it takes the token now stored', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const before = await rows().findOneByOrFail({ id });
+      await step(id);
+      const read = jest.spyOn(app.get(DataSource).manager, 'findOne').mockResolvedValueOnce(before);
+      try {
+        expect((await step(id)).access_token).toBe('access-1');
+      } finally {
+        read.mockRestore();
+      }
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+    });
+
+    it('Test renews a token that is still good for an hour', async () => {
+      const id = await mintConnection('auth-code-expired');
+      await step(id);
+      await pressTest(id).expect(200);
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN, 'refresh-1']);
+      expect((await step(id)).access_token).toBe('access-2');
+    });
+
+    it('a rename that read the connection before a renewal leaves the new token in place', async () => {
+      const id = await mintConnection('auth-code-expired');
+      const before = await rows().findOneByOrFail({ id });
+      await step(id);
+      const read = jest.spyOn(app.get(DataSource).manager, 'findOne').mockResolvedValueOnce(before);
+      try {
+        await app.get(ConnectionsService).rename(id, userId, 'Work');
+      } finally {
+        read.mockRestore();
+      }
+      expect(await listedRow(id)).toMatchObject({ display_name: 'Work' });
+      expect((await step(id)).access_token).toBe('access-1');
+      expect(rotation!.redeemed).toEqual([REFRESH_TOKEN]);
+    });
+
+    it('a step refused a token another service has redeemed goes on with the one that service stored', async () => {
+      const id = await mintConnection('auth-code-expired');
+      Object.assign(rotation!, { live: 'refresh-elsewhere', refusedAfterMs: 200 });
+      const going = step(id);
+      await until(() => rotation!.redeemed.length === 1);
+      await renewElsewhere(id);
+      expect((await going).access_token).toBe('access-elsewhere');
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it('Test refused a token another service has redeemed leaves the connection active', async () => {
+      const id = await mintConnection('auth-code-expired');
+      Object.assign(rotation!, { live: 'refresh-elsewhere', refusedAfterMs: 200 });
+      const going = pressTest(id).expect(200);
+      const tested = going.then((res) => res.body as unknown);
+      await until(() => rotation!.redeemed.length === 1);
+      await renewElsewhere(id);
+      expect(await tested).toMatchObject({ ok: true, status: 'active' });
+      expect(await listedRow(id)).toMatchObject({ status: 'active', status_reason: null });
+    });
+
+    it.each([
+      ['invalid_grant', { status: 'expired', status_reason: DECLINED }],
+      ['503', { status: 'active', status_reason: null }],
+    ] as const)('two steps share one %s, and both fail', async (reply, left) => {
+      const id = await mintConnection('auth-code-expired');
+      refreshReply = reply;
+      const before = refreshGrants;
+      const both = await Promise.allSettled([step(id), step(id)]);
+      expect(both.map((outcome) => outcome.status)).toEqual(['rejected', 'rejected']);
+      expect(refreshGrants).toBe(before + 1);
+      expect(await listedRow(id)).toMatchObject(left);
+    });
+
+    it('a renewal that failed holds up no later one, and each connection renews on its own', async () => {
+      const [one, other] = [
+        await mintConnection('auth-code-expired'),
+        await mintConnection('auth-code-expired'),
+      ];
+      refreshReply = '503';
+      await expect(step(one)).rejects.toThrow(/token refresh failed/);
+      refreshReply = 'ok';
+      rotation = null;
+      const before = refreshGrants;
+      const both = await Promise.all([step(one), step(other)]);
+      expect(both.map((credential) => credential.access_token)).toEqual([REFRESHED_TOKEN, REFRESHED_TOKEN]);
+      expect(refreshGrants).toBe(before + 2);
     });
   });
 });

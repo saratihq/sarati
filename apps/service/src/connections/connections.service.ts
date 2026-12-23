@@ -177,6 +177,19 @@ export interface CreateConnectionInput {
   displayName?: string;
 }
 
+type OAuthCredential = Record<string, unknown>;
+
+/** The provider refused to renew `sent`, a stored credential as the row held it. */
+class RenewalRefused extends Error {
+  constructor(
+    readonly sent: string,
+    refusal: OAuthExchangeError,
+  ) {
+    super(refusal.message);
+    this.name = 'RenewalRefused';
+  }
+}
+
 /** Stores a provider credential (`token` or `oauth2`) Fernet-encrypted at rest and resolves it for the action auth seam. */
 /**
  * The scope whose Composio key manages this account: the owning ORG when the row is an org's,
@@ -190,6 +203,9 @@ export function scopeOfConnection(row: ConnectionEntity): PlatformKeyScope | nul
 @Injectable()
 export class ConnectionsService implements RunAsAccounts {
   private readonly logger = new Logger(ConnectionsService.name);
+
+  /** Renewals under way, by connection. */
+  private readonly renewals = new Map<string, Promise<OAuthCredential | null>>();
 
   private activationListener: ((connection: ActivatedConnection) => Promise<void>) | null = null;
 
@@ -256,12 +272,12 @@ export class ConnectionsService implements RunAsAccounts {
     };
   }
 
-  /** Persist a health transition; false when nothing was written: the connection is gone, or a check that `asked` later than this one has written. */
+  /** Persist a health transition; false when nothing was written: the connection is gone, a check that `asked` later than this one has written, or its stored credential is no longer the `credential` this was learned of. */
   async setStatus(
     id: string,
     status: ConnectionHealthStatus,
     reason: string | null = null,
-    asked: Date | null = null,
+    { asked = null, credential = null }: { asked?: Date | null; credential?: string | null } = {},
   ): Promise<boolean> {
     // One statement reads the status it replaces under the row lock, so a concurrent change is never missed.
     const [written] = await rawMutateReturning<{ before: string }>(
@@ -270,10 +286,11 @@ export class ConnectionsService implements RunAsAccounts {
           SET status = $2, status_reason = $3, last_checked_at = $4
          FROM (SELECT id, status FROM connections
                 WHERE id = $1 AND ($5::timestamptz IS NULL OR last_checked_at IS NULL OR last_checked_at <= $5)
+                  AND ($6::text IS NULL OR credential = $6)
                   FOR NO KEY UPDATE) old
         WHERE c.id = old.id
        RETURNING old.status AS before`,
-      [id, status, reason, asked ?? now(), asked],
+      [id, status, reason, asked ?? now(), asked, credential],
     );
     if (written && written.before !== status) {
       const em = this.dataSource.manager;
@@ -466,13 +483,11 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** Rename a PERSONAL connection (null/empty clears back to the provider name). */
   async rename(id: string, userId: string, displayName: string | null): Promise<ConnectionSummary | null> {
-    const row = await this.dataSource.manager.findOne(ConnectionEntity, {
-      where: { id, userId, orgId: IsNull() },
-    });
-    if (!row) return null;
-    row.displayName = displayName;
-    await this.dataSource.manager.save(ConnectionEntity, row);
-    return toSummary(row);
+    const em = this.dataSource.manager;
+    // The name alone: a renewal under way may be storing a new credential.
+    await em.update(ConnectionEntity, { id, userId, orgId: IsNull() }, { displayName });
+    const row = await em.findOne(ConnectionEntity, { where: { id, userId, orgId: IsNull() } });
+    return row && toSummary(row);
   }
 
   /** The user's PERSONAL connections; with `app`, only those that serve it. */
@@ -661,7 +676,7 @@ export class ConnectionsService implements RunAsAccounts {
     if (row.authType !== 'oauth2' || credential === null || typeof credential !== 'object') {
       return credential;
     }
-    return this.freshOAuthCredential(row, credential as Record<string, unknown>);
+    return this.freshOAuthCredential(row, credential as OAuthCredential);
   }
 
   /**
@@ -723,21 +738,16 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   /**
-   * The oauth2 credential with a live access token — refreshed (last-write-wins) within REFRESH_SKEW_MS of expiry.
-   * An EXPIRED token that cannot be refreshed throws AND flips the row to `expired`; a still-valid one degrades to stored.
+   * The oauth2 credential with a live access token, renewed within REFRESH_SKEW_MS of expiry; null once the connection is gone.
+   * An EXPIRED token that cannot be renewed throws AND flips the row to `expired`; a still-valid one degrades to stored.
    */
-  private async freshOAuthCredential(
-    row: ConnectionEntity,
-    credential: Record<string, unknown>,
-  ): Promise<Record<string, unknown>> {
-    const expiresAt = oauthExpiryOf(credential);
-    if (Number.isNaN(expiresAt) || expiresAt - Date.now() > REFRESH_SKEW_MS) return credential;
+  private async freshOAuthCredential(row: ConnectionEntity, credential: OAuthCredential): Promise<unknown> {
+    if (!isDue(credential)) return credential;
 
-    const expired = expiresAt <= Date.now();
-    const refreshToken = typeof credential.refresh_token === 'string' ? credential.refresh_token : null;
+    const expired = oauthExpiryOf(credential) <= Date.now();
     const cfg = this.oauthCfgForRow(row);
-    if (!refreshToken || !cfg) {
-      const why = !refreshToken
+    if (!refreshTokenOf(credential) || !cfg) {
+      const why = !refreshTokenOf(credential)
         ? 'no refresh_token was granted'
         : `provider "${row.provider}" is not configured`;
       if (expired) {
@@ -749,13 +759,14 @@ export class ConnectionsService implements RunAsAccounts {
     }
 
     try {
-      return await this.refreshAndPersist(row, credential, cfg, refreshToken);
+      return await this.renew(row.id, cfg, isDue);
     } catch (err) {
       const message = errorMessage(err);
       if (expired) {
         // Only a refused grant means the refresh token is dead; an outage or a broken connection says nothing about it.
-        if (err instanceof OAuthExchangeError)
-          await this.setStatus(row.id, 'expired', REASON_REFRESH_DECLINED);
+        if (err instanceof RenewalRefused && !(await this.markDeclined(row.id, err))) {
+          return this.getCredential(row.userId, row.id);
+        }
         throw new Error(`Connection ${row.id} (${row.provider}): token refresh failed: ${message}`);
       }
       this.logger.warn(
@@ -765,15 +776,35 @@ export class ConnectionsService implements RunAsAccounts {
     }
   }
 
-  /** Redeem the refresh token, persist the rotated set, and mark the row `active` — a successful grant IS a verification. */
-  private async refreshAndPersist(
-    row: ConnectionEntity,
-    credential: Record<string, unknown>,
+  /** Renew the stored credential of `id` if it is `due`, null once it is gone: one renewal at a time, whose outcome whoever asks meanwhile shares, since a provider may take each refresh token only once. */
+  private renew(
+    id: string,
     cfg: OAuthProviderConfig,
-    refreshToken: string,
-  ): Promise<Record<string, unknown>> {
-    const tokens = await refreshAccessToken(cfg, refreshToken);
-    const updated: Record<string, unknown> = {
+    due: (credential: OAuthCredential) => boolean,
+  ): Promise<OAuthCredential | null> {
+    const underWay = this.renewals.get(id);
+    if (underWay) return underWay;
+    const renewal = this.refreshAndPersist(id, cfg, due).finally(() => this.renewals.delete(id));
+    this.renewals.set(id, renewal);
+    return renewal;
+  }
+
+  /** Redeem the refresh token stored now, persist the rotated set, and mark the row `active` — a successful grant IS a verification. */
+  private async refreshAndPersist(
+    id: string,
+    cfg: OAuthProviderConfig,
+    due: (credential: OAuthCredential) => boolean,
+  ): Promise<OAuthCredential | null> {
+    const row = await this.dataSource.manager.findOne(ConnectionEntity, { where: { id } });
+    if (!row) return null;
+    const credential = JSON.parse(this.encryption.decryptToken(row.credential)) as OAuthCredential;
+    const refreshToken = refreshTokenOf(credential);
+    if (!refreshToken || !due(credential)) return credential;
+
+    const tokens = await refreshAccessToken(cfg, refreshToken).catch((err: unknown) => {
+      throw err instanceof OAuthExchangeError ? new RenewalRefused(row.credential, err) : err;
+    });
+    const updated: OAuthCredential = {
       ...credential,
       access_token: tokens.access_token,
       token_type: tokens.token_type ?? credential.token_type ?? 'Bearer',
@@ -788,11 +819,16 @@ export class ConnectionsService implements RunAsAccounts {
     }
     await this.dataSource.manager.update(
       ConnectionEntity,
-      { id: row.id },
+      { id },
       { credential: this.encryption.encryptToken(JSON.stringify(updated)) },
     );
-    await this.setStatus(row.id, 'active');
+    await this.setStatus(id, 'active');
     return updated;
+  }
+
+  /** Records that the provider declined to renew `id`; false when the credential it refused is no longer the stored one. */
+  private markDeclined(id: string, { sent }: RenewalRefused): Promise<boolean> {
+    return this.setStatus(id, 'expired', REASON_REFRESH_DECLINED, { credential: sent });
   }
 
   // ─── Health probe (POST /api/connections/:id/test) ───
@@ -851,29 +887,28 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   /** oauth2 rows: a forced refresh when possible, else an expiry check on the stored token. */
-  private async probeOAuth2(row: ConnectionEntity): Promise<ConnectionTestResult> {
-    let credential: Record<string, unknown>;
+  private async probeOAuth2(row: ConnectionEntity): Promise<ConnectionTestResult | null> {
+    let credential: OAuthCredential;
     try {
       const parsed: unknown = JSON.parse(this.encryption.decryptToken(row.credential));
       if (parsed === null || typeof parsed !== 'object') throw new Error('credential is not an object');
-      credential = parsed as Record<string, unknown>;
+      credential = parsed as OAuthCredential;
     } catch {
       await this.setStatus(row.id, 'failed', REASON_UNREADABLE);
       return { ok: false, status: 'failed', detail: REASON_UNREADABLE };
     }
 
-    const refreshToken = typeof credential.refresh_token === 'string' ? credential.refresh_token : null;
     const cfg = this.oauthCfgForRow(row);
-    if (refreshToken && cfg) {
+    if (refreshTokenOf(credential) && cfg) {
       try {
-        await this.refreshAndPersist(row, credential, cfg, refreshToken);
-        return { ok: true, status: 'active', detail: 'Access was renewed with the provider.' };
+        const renewed = await this.renew(row.id, cfg, () => true);
+        return renewed && { ok: true, status: 'active', detail: 'Access was renewed with the provider.' };
       } catch (err) {
         const message = errorMessage(err);
         this.logger.warn(`Connection ${row.id} (${row.provider}): test refresh failed: ${message}`);
-        if (err instanceof OAuthExchangeError) {
-          // The provider SAW the grant and said no — the refresh token is dead.
-          await this.setStatus(row.id, 'expired', REASON_REFRESH_DECLINED);
+        if (err instanceof RenewalRefused) {
+          // The provider SAW the grant and said no — the refresh token is dead, unless a newer one is stored by now.
+          if (!(await this.markDeclined(row.id, err))) return this.standing(row.id);
           return { ok: false, status: 'expired', detail: REASON_REFRESH_DECLINED };
         }
         // Indeterminate: keep the current status, and say why when trying again cannot help.
@@ -959,7 +994,7 @@ export class ConnectionsService implements RunAsAccounts {
     reason: string | null,
     detail = reason ?? '',
   ): Promise<ConnectionTestResult | null> {
-    if (await this.setStatus(row.id, status, reason, asked)) {
+    if (await this.setStatus(row.id, status, reason, { asked })) {
       return { ok: status === 'active' && reason === null, status, detail };
     }
     return this.standing(row.id);
@@ -995,8 +1030,16 @@ function parsedCredential(decrypted: string): unknown {
 }
 
 /** The credential's absolute expiry in epoch ms, or NaN when absent/unparseable. */
-function oauthExpiryOf(credential: Record<string, unknown>): number {
+function oauthExpiryOf(credential: OAuthCredential): number {
   return typeof credential.expires_at === 'string' ? Date.parse(credential.expires_at) : NaN;
+}
+
+function isDue(credential: OAuthCredential): boolean {
+  return oauthExpiryOf(credential) - Date.now() <= REFRESH_SKEW_MS;
+}
+
+function refreshTokenOf(credential: OAuthCredential): string | null {
+  return typeof credential.refresh_token === 'string' ? credential.refresh_token : null;
 }
 
 function withoutSecret(byo: ByoOAuthClient | null): Partial<OwnOAuthApp> {
