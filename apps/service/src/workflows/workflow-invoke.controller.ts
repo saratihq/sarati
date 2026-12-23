@@ -1,5 +1,4 @@
 import { Body, Controller, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
-import { Throttle } from '@nestjs/throttler';
 import { IsInt, IsObject, IsOptional, Max, Min } from 'class-validator';
 import type { Request } from 'express';
 
@@ -34,7 +33,6 @@ export { InvokeDto };
 export class WorkflowInvokeController {
   constructor(private readonly invoker: WorkflowInvokeService) {}
 
-  @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @Scope('workflow:invoke')
   @HttpCode(200)
   @Post(':workflowId/invoke')

@@ -5,6 +5,7 @@ import type { Request } from 'express';
 
 import { AnswerShownOnce } from '../../common/idempotency.interceptor';
 import { AuthGuard } from '../auth.guard';
+import { LimitPerAddressToo } from '../request-limits';
 import { SessionOnly } from '../scope.decorator';
 import type { IssuedSession } from '../sessions/issued-session';
 import { SessionCookieInterceptor } from '../sessions/refresh-cookie';
@@ -34,6 +35,7 @@ export class AccountPasswordController {
 
   // It can check a password, and guessing only pays if you can guess often.
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @LimitPerAddressToo()
   @HttpCode(200)
   @AnswerShownOnce()
   @Post()

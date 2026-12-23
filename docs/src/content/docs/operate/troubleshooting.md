@@ -461,10 +461,9 @@ message again.
 
 Two answers come from this server rather than from Anthropic, when the message cannot start.
 
-**"Too many requests from your address — try again in a minute."** — too many composer requests came
-from your address, an IPv6 one counted per `/64`, in the last minute. Wait a minute and send the
-message again. If it reaches everyone at once, another proxy probably sits in front of Sarati's
-own: [Behind another proxy](/operate/configuration/#behind-another-proxy) says what to set.
+**"Too many requests. Try again in a minute."** — you sent the composer more messages than your
+[rate limit](/operate/configuration/#rate-limits) allows in a minute. Wait a minute and send the
+message again. Nobody else's messages count toward yours.
 
 **"The AI composer needs an Anthropic API key. …"** while a key is saved — the agent could not read
 the key from the workflow service as the message started: the service was down, restarting, too slow
@@ -673,14 +672,20 @@ your branch but not on the target. If the review that ran it was on a branch sin
 message says so instead of naming it. Commit a fix, or re-test once the cause is resolved — see
 [Reviews](/version-control/reviews/#merge).
 
-## Everyone is refused with "Rate limit exceeded"
+## "Too many requests"
 
 ```json
-{"detail":"Rate limit exceeded. Please try again later."}
+{"detail":"Too many requests. Try again in 24 seconds.","retry_after_s":24}
 ```
 
-for every visitor at once, or one person's failed sign-ins lock everyone else out: every visitor is
-arriving from one address and sharing one limit.
+One person, key or agent asked too often: it works again after the wait the message names. *Too many
+requests from your agents and keys together* means their shared total ran out, not one agent's own
+count. [Rate limits](/operate/configuration/#rate-limits) lists the numbers and how to change them.
+
+### Everyone is refused at once
+
+If nobody can sign in, or one person's failed sign-ins lock everyone else out, every visitor is
+arriving from one address and sharing its limit.
 
 - **A five-container install upgraded with `docker compose pull`:** its stack file predates
   per-visitor limits. Re-run the installer, as [the v0.2.24 note](/operate/upgrades/) says.

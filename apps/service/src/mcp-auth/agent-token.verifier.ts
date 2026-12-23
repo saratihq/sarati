@@ -14,8 +14,12 @@ export class AgentTokenVerifier implements TokenVerifier {
 
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
+  looksUp(token: string): boolean {
+    return token.startsWith(SECRET_PREFIX.access);
+  }
+
   async verify(token: string): Promise<VerifiedIdentity | null> {
-    if (!token.startsWith(SECRET_PREFIX.access)) return null;
+    if (!this.looksUp(token)) return null;
     const em = this.dataSource.manager;
     const [held] = await rawQuery<{
       grant_id: string;
@@ -41,7 +45,7 @@ export class AgentTokenVerifier implements TokenVerifier {
     );
     return {
       userId: held.user_id,
-      apiKey: { scopes: held.scopes, orgId: held.org_id, holder: 'agent' },
+      apiKey: { id: held.grant_id, scopes: held.scopes, orgId: held.org_id, holder: 'agent' },
       audience: held.resource,
     };
   }

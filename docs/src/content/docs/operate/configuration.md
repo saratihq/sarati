@@ -61,9 +61,10 @@ RUN_MAX_DURATION_SECONDS=3600
 # Schedule and polling cadence. 0 disables; pg-boss will not go below 60.
 TRIGGER_POLL_INTERVAL_SECONDS=60
 
-# Global rate limit per client; route limits layer on top.
+# Requests one person, key or agent may send — see "Rate limits".
 THROTTLE_LIMIT=60
 THROTTLE_TTL_MS=60000
+MCP_CALLS_PER_MINUTE=240
 
 # Address ranges of a proxy in front of Sarati's own, space-separated — see "Behind another proxy".
 SARATI_TRUSTED_PROXIES=
@@ -167,10 +168,38 @@ disk does not fill with old runs or one step's oversized answer.
 Old runs are deleted when the service starts and every 15 minutes; with `PGBOSS_ENABLED=false`,
 only when it starts.
 
+## Rate limits
+
+A signed-in request counts for the person who sent it, from whatever address, so an office behind one
+address doesn't share a limit. Each API key and each connected agent has a count of its own, so a
+runaway script never locks its owner out of the browser.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `THROTTLE_LIMIT` | `60` | Requests each person, key or agent may send one API route in `THROTTLE_TTL_MS`. Some routes have a number of their own, such as 240 for the run list and an open run, and this doesn't change those. |
+| `THROTTLE_TTL_MS` | `60000` | The milliseconds `THROTTLE_LIMIT` counts over. |
+| `MCP_CALLS_PER_MINUTE` | `240` | Requests a minute each agent, key or person may send `/mcp`. `0` is no limit. |
+
+- **All of one person's keys and agents together** get twice each number.
+- **Settings only a signed-in person can use,** such as sessions, keys and two-step verification,
+  count per sign-in, so using up a stolen session's requests doesn't use up its owner's. Ten
+  wrong passwords in an hour, from any session, still [pause the right one
+  too](/operate/users/#too-many-wrong-passwords). Confirming it's you, and changing a password or an
+  email address, count per address as well.
+- **Requests that aren't signed in count per address:** sign-in, five attempts a minute, sign-up,
+  webhooks and chat.
+- **Refused keys and tokens count per address too:** past 240 in a minute, that address has every key
+  or agent token Sarati hasn't accepted lately refused unread. People signed in there aren't affected.
+- **A connected agent** may renew its sign-in 10 times a minute.
+- **Steps in a run don't count.** [Run limits](#run-limits) cover those.
+
+A request over a limit is answered `429` with a `Retry-After` header and the wait in words: *Too many
+requests. Try again in 24 seconds.* Counts are kept in memory and start again when the service does.
+
 ## Behind another proxy
 
-Rate limits count per visitor address — an IPv6 visitor per `/64`, which one subscriber is handed
-whole — the sign-in limit of five attempts a minute included. Sarati's own proxy works that address
+Requests that aren't signed in count per visitor address — an IPv6 visitor per `/64`, which one
+subscriber is handed whole — sign-in's five attempts a minute included. Sarati's own proxy works that address
 out and hands it on, so nothing needs setting when visitors reach it directly. When another proxy sits
 in front — Cloudflare, a load balancer, your own nginx — every visitor arrives from that proxy's
 addresses and they all share one limit, so one visitor's failed sign-ins lock everyone out. List the

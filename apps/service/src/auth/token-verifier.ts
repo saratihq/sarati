@@ -5,7 +5,7 @@ export interface VerifiedIdentity {
   /** A pre-resolved local user id (e.g. an API key already identifies its owner). */
   userId?: string;
   /** Set by the API-key and agent-token verifiers — its presence marks the caller as a key, not a session. */
-  apiKey?: { scopes: string[] | null; orgId: string; holder: KeyHolder };
+  apiKey?: { id: string; scopes: string[] | null; orgId: string; holder: KeyHolder };
   /** Set only for an agent's access token: the one resource it may be spent at (RFC 8707), refused everywhere else. */
   audience?: string;
   /** The session row an access token names; the guard accepts it only while that row is live. */
@@ -16,6 +16,8 @@ export interface VerifiedIdentity {
 
 export interface TokenVerifier {
   readonly name: string;
+  /** Whether checking this token takes a query, rather than its signature alone. */
+  looksUp(token: string): boolean;
   /** Returns identity, or null when this verifier doesn't handle the token shape.
    *  Throws TokenExpiredError / InvalidTokenError for tokens it owns but rejects. */
   verify(token: string): Promise<VerifiedIdentity | null>;

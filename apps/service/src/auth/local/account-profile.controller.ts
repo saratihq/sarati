@@ -5,6 +5,7 @@ import type { Request } from 'express';
 
 import { AuthGuard } from '../auth.guard';
 import type { PendingCode } from '../email-challenges';
+import { LimitPerAddressToo } from '../request-limits';
 import { SessionOnly } from '../scope.decorator';
 import { SessionCookieInterceptor, sessionMetaOf } from '../sessions/refresh-cookie';
 import { sessionPrincipal } from '../sessions/session-principal';
@@ -39,6 +40,7 @@ export class AccountProfileController {
 
   /** 202 the same for every address, with its code on its way there. */
   @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @LimitPerAddressToo()
   @HttpCode(202)
   @Post('email')
   requestChange(@Req() req: Request, @Body() body: EmailChangeDto): Promise<PendingCode> {
@@ -46,6 +48,7 @@ export class AccountProfileController {
   }
 
   @Throttle({ default: { limit: 3, ttl: 60_000 } })
+  @LimitPerAddressToo()
   @HttpCode(202)
   @Post('email/resend')
   resendChange(@Req() req: Request, @Body() body: ChallengeDto): Promise<PendingCode> {

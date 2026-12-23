@@ -13,6 +13,7 @@ import { sqlOver } from '../../database/sql-port';
 import { AuthGuard } from '../auth.guard';
 import { MAX_PASSWORD_LENGTH } from '../local/password';
 import { SignInFailures } from '../local/sign-in-failures';
+import { LimitPerAddressToo } from '../request-limits';
 import { SessionOnly } from '../scope.decorator';
 import { factorOf, SecondFactorDto } from '../two-step/second-factor-input';
 import { isEnrolled } from '../two-step/second-factors';
@@ -46,6 +47,7 @@ export class SessionsController {
 
   // It checks a password or a code, and guessing only pays if you can guess often.
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @LimitPerAddressToo()
   @HttpCode(200)
   @AnswerShownOnce()
   @Post('reverify')

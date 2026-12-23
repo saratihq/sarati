@@ -630,7 +630,8 @@ describe('two-step verification (e2e, isolated DB)', () => {
     const pam = await person('pam');
     const { secret } = await enrol(pam.id, pam.session);
     const aged = await sessionFor(db, pam.id, SSO_SECRET_KEY, { verifiedAgoMs: 11 * 60_000 });
-    const reverify = (totp: string) => as(aged, from(app).post('/api/auth/session/reverify')).send({ totp });
+    const reverify = (totp: string, session = aged) =>
+      as(session, from(app).post('/api/auth/session/reverify')).send({ totp });
     const wrong = wrongTotpNow(secret);
     const left = [];
     for (let i = 0; i < 9; i++) left.push((await reverify(wrong).expect(400)).body.attempts_left);
@@ -639,7 +640,8 @@ describe('two-step verification (e2e, isolated DB)', () => {
     const pausing = await reverify(wrong).expect(429);
     expect([pausing.body.code, pausing.body.retry_after_s]).toEqual(['two_step_paused', 3600]);
     expect(pausing.headers['retry-after']).toBe('3600');
-    expect((await reverify(totpNow(secret)).expect(429)).body.code).toBe('two_step_paused');
+    const other = await sessionFor(db, pam.id, SSO_SECRET_KEY);
+    expect((await reverify(totpNow(secret), other).expect(429)).body.code).toBe('two_step_paused');
     expect((await catcher.to(pam.email, PAUSED_SUBJECT)).text).toContain(
       'no code is accepted for 60 minutes',
     );

@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
-import { ThrottlerException } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 
 import { DomainError } from './domain-error';
@@ -11,9 +10,6 @@ import { loggedUrl } from './request-log-redaction';
 export function shapeKnownError(
   exception: unknown,
 ): { status: number; body: Record<string, unknown> } | null {
-  if (exception instanceof ThrottlerException) {
-    return { status: 429, body: { detail: 'Rate limit exceeded. Please try again later.' } };
-  }
   if (exception instanceof DomainError) {
     // `detail` always wins; a DomainError's structured `details` rides alongside it.
     return { status: exception.status, body: { ...(exception.details ?? {}), detail: exception.message } };

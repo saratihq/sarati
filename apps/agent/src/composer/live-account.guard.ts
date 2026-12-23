@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  HttpException,
   Injectable,
   Logger,
   ServiceUnavailableException,
@@ -10,7 +11,8 @@ import { ConfigService } from '@nestjs/config';
 import type { Request } from 'express';
 
 import type { EnvConfig } from '../config/env.config';
-import { callerTokenOf } from './composer-auth.guard';
+import { verifiedCaller } from './caller-context';
+import { DISABLED_MESSAGE } from './composer-availability.service';
 
 const ASK_TIMEOUT_MS = 5_000;
 
@@ -24,12 +26,15 @@ export class LiveAccountGuard implements CanActivate {
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const env = this.config.get('env', { infer: true });
     if (env.mockAuth) return true;
-    const token = callerTokenOf(context.switchToHttp().getRequest<Request>());
+    const { token, address } = verifiedCaller(context.switchToHttp().getRequest<Request>());
     if (!token) throw new UnauthorizedException({ message: 'Not authenticated' });
     let status: number;
     try {
       const res = await fetch(`${env.workflowServiceUrl}/api/auth/me`, {
-        headers: { authorization: `Bearer ${token}` },
+        headers: {
+          authorization: `Bearer ${token}`,
+          ...(address ? { 'x-forwarded-for': address } : {}),
+        },
         signal: AbortSignal.timeout(ASK_TIMEOUT_MS),
       });
       status = res.status;
@@ -43,6 +48,9 @@ export class LiveAccountGuard implements CanActivate {
     }
     if (status === 401) throw new UnauthorizedException({ message: 'Invalid token' });
     if (status >= 200 && status < 300) return true;
+    if (status === 429) {
+      throw new HttpException({ message: DISABLED_MESSAGE.rate_limited, reason: 'rate_limited' }, 429);
+    }
     this.logger.warn(`workflow-service answered ${status} asking who the caller is`);
     throw new ServiceUnavailableException({
       message: 'Sarati is unreachable right now — try again in a moment.',

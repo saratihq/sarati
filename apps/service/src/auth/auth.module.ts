@@ -10,6 +10,7 @@ import { AgentTokenVerifier } from '../mcp-auth/agent-token.verifier';
 import { AuthController } from './auth.controller';
 import { ScopeEnforcer } from './scope-enforcer';
 import { AuthGuard } from './auth.guard';
+import { RequestLimits } from './request-limits';
 import { BotCheck } from './bot-check';
 import { BreachedPasswords } from './local/breached-passwords';
 import { PasswordBreaches } from './local/password-breaches';
@@ -56,6 +57,7 @@ import { UserProvisioningService } from './user-provisioning.service';
     AgentTokenVerifier,
     UserProvisioningService,
     ScopeEnforcer,
+    RequestLimits,
     AuthGuard,
     // Tried in order; each owns a distinct token shape or issuer.
     {
@@ -68,11 +70,12 @@ import { UserProvisioningService } from './user-provisioning.service';
       ],
     },
   ],
-  // ScopeEnforcer and SessionStore must stay exported — AuthGuard depends on them in every module that guards a controller.
+  // ScopeEnforcer, SessionStore and RequestLimits must stay exported — AuthGuard depends on them in every module that guards a controller.
   exports: [
     AuthGuard,
     ScopeEnforcer,
     SessionStore,
+    RequestLimits,
     TwoStepService,
     PasswordBreaches,
     SignInFailures,

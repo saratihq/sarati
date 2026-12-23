@@ -9,6 +9,7 @@ import { CLIENT_DOCUMENT_FETCH, OAuthClients } from './oauth-clients.service';
 import { OAuthMetadataController } from './oauth-metadata.controller';
 import { OAuthController } from './oauth.controller';
 import { TokenEndpoint } from './token-endpoint.service';
+import { TokenRequestLimits } from './token-request-limits';
 
 /** Agent sign-in: Sarati as the OAuth authorization server for its own MCP endpoint. */
 @Module({
@@ -19,6 +20,7 @@ import { TokenEndpoint } from './token-endpoint.service';
     AuthorizationService,
     OAuthClients,
     TokenEndpoint,
+    TokenRequestLimits,
     { provide: CLIENT_DOCUMENT_FETCH, useValue: undefined },
   ],
 })

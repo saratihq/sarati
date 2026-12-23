@@ -316,6 +316,8 @@ export class RunsController {
   }
 
   /** The runs the caller sees, newest first; `?workflow_id=`, `?started_by=me` and `?run=<id or run_id>` filter. */
+  // The run page asks every 3 seconds, in each tab it is open in.
+  @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
   @Get()
   async listRuns(
@@ -367,6 +369,8 @@ export class RunsController {
   }
 
   /** A run's status + step log (works for durable AND direct runs). */
+  // The run page asks every 3 seconds, in each tab it is open in.
+  @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
   @Get(':runId')
   async getRun(@Req() req: Request, @Param('runId') runId: string): Promise<Record<string, unknown>> {

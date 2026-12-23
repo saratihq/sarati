@@ -2,12 +2,13 @@ import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
-import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { ThrottlerModule } from '@nestjs/throttler';
 import { LoggerModule } from 'nestjs-pino';
 
 import { AccountsModule } from './accounts/accounts.module';
 import { AppLifecycle } from './app.lifecycle';
 import { AuthModule } from './auth/auth.module';
+import { RequestLimits } from './auth/request-limits';
 import { LocalAuthModule } from './auth/local/local-auth.module';
 import { SignInModule } from './auth/sign-in/sign-in.module';
 import { AllExceptionsFilter } from './common/all-exceptions.filter';
@@ -69,7 +70,7 @@ import { rateLimitKey } from './common/rate-limit-key';
         level: process.env.LOG_LEVEL ?? 'info',
       },
     }),
-    // Keyed per client address, which TRUST_PROXY_HOPS resolves through the proxies in front (bootstrap.ts).
+    // By client address, which TRUST_PROXY_HOPS resolves (bootstrap.ts), wherever RequestLimits knows no caller.
     ThrottlerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: (config: ConfigService<{ env: EnvConfig }, true>) => {
@@ -125,7 +126,7 @@ import { rateLimitKey } from './common/rate-limit-key';
   controllers: [HealthController],
   providers: [
     { provide: APP_FILTER, useClass: AllExceptionsFilter },
-    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: APP_GUARD, useExisting: RequestLimits },
     { provide: APP_PIPE, useValue: new ValidationPipe({ whitelist: true, transform: true }) },
     { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
     AppLifecycle,

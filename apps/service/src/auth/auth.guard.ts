@@ -22,6 +22,7 @@ import { readBearer } from './bearer';
 import { SCOPE_METADATA } from './scope.decorator';
 import { ScopeEnforcer } from './scope-enforcer';
 import { attachPrincipal, reachesOrg, scopedToOtherOrg, type Principal } from './principal';
+import { RequestLimits } from './request-limits';
 import { SessionStore } from './sessions/session-store';
 import { TOKEN_VERIFIERS, type TokenVerifier, type VerifiedIdentity } from './token-verifier';
 import { UserProvisioningService } from './user-provisioning.service';
@@ -42,6 +43,9 @@ interface Served {
 /** Runs the verifier chain and attaches the principal, carrying the request's active org (X-Org-Id → personal). */
 @Injectable()
 export class AuthGuard implements CanActivate {
+  /** Leaves this guard's routes to {@link RequestLimits} once their caller is known, not to the global limiter before. */
+  static readonly countsRequests = true;
+
   private readonly logger = new Logger(AuthGuard.name);
 
   constructor(
@@ -52,6 +56,7 @@ export class AuthGuard implements CanActivate {
     @Inject(TOKEN_VERIFIERS) private readonly verifiers: readonly TokenVerifier[],
     private readonly scopes: ScopeEnforcer,
     private readonly reflector: Reflector,
+    private readonly limits: RequestLimits,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -60,6 +65,7 @@ export class AuthGuard implements CanActivate {
 
     if (env.mockAuth) {
       const user = await this.provisioning.getOrCreateMockUser();
+      await this.limits.countCaller(context, { userId: user.id, provedAt: null, credentialId: null });
       await this.attach(req, { user, sessionId: null }, new Date());
       return true;
     }
@@ -68,16 +74,20 @@ export class AuthGuard implements CanActivate {
     const served = this.served(context, env);
     const credential = readBearer(req.headers.authorization);
     if (credential.kind === 'absent') {
+      await this.limits.countAddress(context);
       res.setHeader('WWW-Authenticate', served?.challenge() ?? 'Bearer');
       // `no_credentials` says the CLIENT sent no Bearer credential — not that a stored session is dead.
       throw new UnauthorizedException({ detail: 'Not authenticated', code: 'no_credentials' });
     }
 
+    const token = credential.kind === 'token' ? credential.token : '';
+    const looksUp = this.verifiers.some((verifier) => verifier.looksUp(token));
+    const check = this.limits.check(context, token, looksUp);
     try {
       if (credential.kind === 'malformed')
         throw new InvalidTokenError('The Bearer credential is not token68');
       for (const verifier of this.verifiers) {
-        const identity = await verifier.verify(credential.token);
+        const identity = await verifier.verify(token);
         if (!identity) continue;
         if (identity.audience !== undefined && identity.audience !== served?.audience)
           throw new InvalidTokenError(
@@ -86,6 +96,11 @@ export class AuthGuard implements CanActivate {
         const resolved = await this.resolve(identity);
         if (!resolved)
           throw new InvalidTokenError('Token identity did not resolve to a live session and user');
+        await check.accepted({
+          userId: resolved.user.id,
+          provedAt: identity.authenticatedAt ?? null,
+          credentialId: resolved.apiKey?.id ?? null,
+        });
         const principal = await this.attach(req, resolved, identity.authenticatedAt ?? null);
         // Here, not a global guard: Nest runs those before any principal exists.
         this.enforceScopes(principal, context, served, res);
@@ -93,6 +108,7 @@ export class AuthGuard implements CanActivate {
       }
       throw new InvalidTokenError('No verifier accepted the token');
     } catch (err) {
+      check.failed(err);
       if (err instanceof TokenExpiredError || err instanceof InvalidTokenError) {
         // Operator-only: the 401 body stays generic so it tells an attacker nothing about the token.
         this.logger.warn(`Token rejected: ${err.message}`);

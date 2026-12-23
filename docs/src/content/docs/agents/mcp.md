@@ -150,6 +150,13 @@ cannot see.
 A key holding only `workflow:invoke` can run those automations and see nothing of how they are
 built.
 
+## Call limit
+
+An agent or key may call Sarati 240 times a minute, and all of yours together twice that. The answer
+past it says how long to wait. The browser is counted apart, so a busy agent never locks you out of
+the page where you disconnect it. [Rate limits](/operate/configuration/#rate-limits) says how to
+change the number.
+
 ## Result size
 
 A result is capped at 15 KB so one call cannot fill an agent's context. A list longer than that

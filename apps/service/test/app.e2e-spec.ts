@@ -87,11 +87,12 @@ describe('app frame (e2e)', () => {
     expect(res.body).toEqual({ detail: 'Request body too large' });
   });
 
-  it('429 contract with the parity message', async () => {
+  it('429 contract, naming the wait', async () => {
     const server = app.getHttpServer();
     await request(server).get('/api/_test/limited').expect(200);
     await request(server).get('/api/_test/limited').expect(200);
     const res = await request(server).get('/api/_test/limited').expect(429);
-    expect(res.body.detail).toBe('Rate limit exceeded. Please try again later.');
+    expect(res.body).toEqual({ detail: 'Too many requests. Try again in 60 seconds.', retry_after_s: 60 });
+    expect(res.headers['retry-after']).toBe('60');
   });
 });
