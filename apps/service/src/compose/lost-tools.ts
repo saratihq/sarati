@@ -4,6 +4,8 @@ import { edgePortType, type IREdge, MAIN_PORT_TYPE, type WorkflowIR } from '../i
 import type { DagForEachNode, DagNode, DagPlan, DagWhileNode } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 
+type Drawn = Pick<WorkflowIR, 'nodes' | 'edges'>;
+
 /** An agent a run doesn't give every tool it is wired to, and what those are instead. */
 export interface LostTools {
   agent: string;
@@ -27,17 +29,44 @@ export interface Astray {
   emptiesLoop: boolean;
 }
 
-/** Each agent of `plan` that lacks a tool a wire of `edges` leads to. */
-export function lostTools({ nodes, edges }: Pick<WorkflowIR, 'nodes' | 'edges'>, plan: DagPlan): LostTools[] {
-  const isToolWire = (edge: IREdge): boolean => edgePortType(edge) === AGENT_TOOL_PORT_TYPE;
-  if (!edges.some(isToolWire)) return [];
+const isToolWire = (edge: IREdge): boolean => edgePortType(edge) === AGENT_TOOL_PORT_TYPE;
+
+/** The tool wires of `plan`'s agents, but for one to a trigger or to a step that is gone. */
+function toolWiresOf({ nodes, edges }: Drawn, plan: DagPlan): IREdge[] {
+  const wires = edges.filter(isToolWire);
+  if (wires.length === 0) return [];
   const agents = new Set(nodesIn(plan).flatMap(({ kind, id }) => (kind === 'agent' ? [id] : [])));
   const steps = new Set(nodes.filter((node) => !isTriggerNode(node)).map(({ id }) => id));
-  const bound = edges.filter(
-    (edge) => isToolWire(edge) && agents.has(edge.source_node_id) && steps.has(edge.target_node_id),
+  return wires.filter((edge) => agents.has(edge.source_node_id) && steps.has(edge.target_node_id));
+}
+
+/** Each tool that is no step of `plan`, with an agent that has it; `lost` is what {@link lostTools} answers. */
+export function onlyTools(ir: Drawn, plan: DagPlan, lost: LostTools[]): Map<string, string> {
+  const wires = toolWiresOf(ir, plan);
+  if (wires.length === 0) return new Map();
+  const steps = new Set(nodesIn(plan).map(({ id }) => id));
+  const lacks = new Map(
+    lost.map(({ agent, steps: led, inLoop, astray }) => [
+      agent,
+      [...led, ...inLoop, ...(astray?.others ?? [])],
+    ]),
   );
+  return new Map(
+    wires
+      .filter(
+        ({ source_node_id: agent, target_node_id: tool }) =>
+          !steps.has(tool) && !lacks.get(agent)?.includes(tool),
+      )
+      .map(({ source_node_id: agent, target_node_id: tool }) => [tool, agent]),
+  );
+}
+
+/** Each agent of `plan` that lacks a tool a wire of `ir` leads to. */
+export function lostTools(ir: Drawn, plan: DagPlan): LostTools[] {
+  const bound = toolWiresOf(ir, plan);
+  if (bound.length === 0) return [];
   const drawing = new Drawing(
-    edges.filter((edge) => !isToolWire(edge)),
+    ir.edges.filter((edge) => !isToolWire(edge)),
     new Map([...successorsOf(bound)].map(([agent, tools]) => [agent, [...new Set(tools)]])),
   );
   const lost = new Map<string, LostTools>();

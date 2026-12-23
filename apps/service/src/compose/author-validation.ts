@@ -26,7 +26,7 @@ import {
   NATIVE_TRIGGER_TYPES,
   type UnreadListing,
 } from '../triggers/trigger-catalog.service';
-import { type Astray, lostTools } from './lost-tools';
+import { type Astray, type LostTools, lostTools, onlyTools } from './lost-tools';
 
 /** A node id is a caller-assigned stable identifier (invariant #13) — this is its ONE format rule. */
 export const NODE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,59}$/;
@@ -544,11 +544,34 @@ function toolWiresWithoutAgent(ir: Record<string, unknown>, nodes: DocNode[]): T
   });
 }
 
+/** Each wire that leads to a step as if it were one of the flow, while it is only an agent's tool. */
+function wiresIntoTools(
+  ir: Record<string, unknown>,
+  plan: DagPlan,
+  lost: LostTools[],
+  nodes: DocNode[],
+): Told[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const holders = onlyTools(ir as unknown as WorkflowIR, plan, lost);
+  return edgesOf(ir).flatMap((edge) => {
+    const [source, tool] = [edge.source_node_id, edge.target_node_id].map((id) => byId.get(String(id)));
+    const agent = tool && byId.get(holders.get(tool.id) ?? '');
+    if (!source || !agent || edgePortType(edge) === AGENT_TOOL_PORT_TYPE) return [];
+    return wireWarning(
+      edge,
+      source,
+      'wire_not_followed',
+      () =>
+        `The wire from "${stepName(source)}" to "${stepName(tool)}" isn't followed: "${stepName(tool)}" is a tool of "${stepName(agent)}" and runs only when the agent asks. If it should run as a step too, give "${stepName(agent)}" its own copy.`,
+    );
+  });
+}
+
 /** Each tool its agent isn't given, which no run says, with what else a run then does otherwise than drawn. */
-function toolsNotGiven(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): Told[] {
+function toolsNotGiven(lost: LostTools[], nodes: DocNode[]): Told[] {
   const byId = new Map(nodes.map((node) => [node.id, node]));
   const named = (id: string): string => `"${stepName(byId.get(id)!)}"`;
-  return lostTools(ir as unknown as WorkflowIR, plan).flatMap(({ agent, steps, inLoop, astray }) => {
+  return lost.flatMap(({ agent, steps, inLoop, astray }) => {
     const warn = (message: string, ...about: unknown[]): Told[] =>
       warnAt([byId.get(agent)!], 'tool_not_given', () => message).map((warning) => [warning, about]);
     const astrayBy = (step: string) => (astray?.first === step && astray.toolOf === agent ? astray : null);
@@ -812,6 +835,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
   const outcome = compiled(ir, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
+  const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
   const told = new Map<ValidationError, unknown>(
     plan
       ? [
@@ -819,7 +843,8 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
           ...nameClashWarnings(ir, plan),
           ...wiresFromNoOutput(ir, nodes),
           ...toolWiresWithoutAgent(ir, nodes),
-          ...toolsNotGiven(ir, plan, nodes),
+          ...wiresIntoTools(ir, plan, lost, nodes),
+          ...toolsNotGiven(lost, nodes),
           ...racingAnswers(ir, plan, nodes),
         ]
       : [],

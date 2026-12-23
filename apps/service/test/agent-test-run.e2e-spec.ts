@@ -229,7 +229,7 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       target_port: 0,
       port_type,
     }));
-    const wired = new Set(wires.flat());
+    const wired = new Set(wires.flatMap(([source, target]) => [source, target]));
     const drawn = [...nodes, { ...nodes.find(({ id }) => id === 'hook')!, ...more }];
     const workflow_ir = { ...rest, nodes: drawn.filter(({ id }) => wired.has(id)), edges };
     const saved = await asA(http().post('/api/deploy').send({ workflow_json: workflow_ir })).expect(201);
@@ -287,6 +287,22 @@ describe('test-agent — single-agent test run (e2e, isolated DB)', () => {
       warnings: [],
       offered: [['lookup']],
       ran: ['list', 'agent'],
+    });
+  }, 20_000);
+
+  it('says that the wire from the trigger to a tool is not followed, as it is not', async () => {
+    const list = { id: 'list', name: 'List', node_type: 'text.concat', parameters: { texts: ['a'] } };
+    const wires: Array<[string, string, string]> = [
+      ['hook', 'list', 'main'],
+      ['hook', 'agent', 'main'],
+      ['agent', 'list', 'tool'],
+    ];
+    expect(await savedAndRun(list, wires)).toEqual({
+      warnings: [
+        'The wire from "hook" to "List" isn\'t followed: "List" is a tool of "agent" and runs only when the agent asks. If it should run as a step too, give "agent" its own copy.',
+      ],
+      offered: [['text_concat']],
+      ran: ['agent'],
     });
   }, 20_000);
 

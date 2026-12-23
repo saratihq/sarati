@@ -1141,6 +1141,51 @@ describe('a tool its agent is not given', () => {
     expect(steps(plan).sort()).toEqual([...runs].sort());
   });
 
+  const notFollowed = (from: string, tool: string, holder: string) =>
+    `The wire from "${from}" to "${tool}" isn't followed: "${tool}" is a tool of "${holder}" and runs only when the agent asks. If it should run as a step too, give "${holder}" its own copy.`;
+
+  it.each([
+    [
+      'the trigger',
+      'start>price start>agent agent>price:0:tool',
+      [notFollowed('Start', 'Get price', 'Agent')],
+      [['Get price']],
+    ],
+    [
+      'the trigger and an error output',
+      'start>price start>mail price>mail:0:error price>agent:0:error agent>mail:0:tool',
+      [notFollowed('Start', 'Send mail', 'Agent'), notFollowed('Get price', 'Send mail', 'Agent')],
+      [['Send mail']],
+    ],
+    [
+      'the loop around the agent',
+      'start>each each>agent each>mail agent>mail:0:tool',
+      [notFollowed('each', 'Send mail', 'Agent')],
+      [['Send mail']],
+    ],
+    [
+      "the error output the agent's own way begins with",
+      'start>price price>mail:0:error price>agent:0:error agent>mail:0:tool',
+      [notFollowed('Get price', 'Send mail', 'Agent')],
+      [['Send mail']],
+    ],
+    [
+      'a loop beside an agent that lacks the tool',
+      'start>price start>each each>other each>mail other>mail:0:tool price>agent:0:error agent>mail:0:tool',
+      [
+        notFollowed('each', 'Send mail', 'Other agent'),
+        `"Agent" can't use "Send mail": ${step}. Give "Agent" its own copy.`,
+      ],
+      [[]],
+    ],
+  ])('is no step, so the wire to it from %s is named', (_, edges, said, has) => {
+    const ir = drawn(edges);
+    const report = validateAuthoredIr(ir, FACTS);
+    expect(report.errors).toEqual([]);
+    expect(report.warnings.map((w) => w.message)).toEqual(said);
+    expect(given(compileWorkflowIrDag(ir as unknown as WorkflowIR))).toEqual(has);
+  });
+
   it('counts the tools that run without being asked where there are many', () => {
     const more = ['a', 'b', 'c', 'd'].map((id) => node({ id, name: id }));
     const ir = drawn('start>price price>agent agent>price:0:tool');
@@ -1200,11 +1245,6 @@ describe('a tool its agent is not given', () => {
 
   it.each([
     ['its own', 'start>price price>log price>agent:0:error agent>mail:0:tool', 1],
-    [
-      'a step that handles the same failure too',
-      'start>price price>mail:0:error price>agent:0:error agent>mail:0:tool',
-      1,
-    ],
     [
       "a step that handles another step's failure",
       'start>price start>stock stock>mail:0:error price>agent:0:error agent>mail:0:tool',
