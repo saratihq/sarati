@@ -2,7 +2,7 @@
 
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
-import { focusContainer, RING } from "@/lib/focusReturn";
+import { rememberOpener, RING } from "@/lib/focusReturn";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 import { DialogActions, type DialogAlt } from "./dialog-actions";
 
@@ -11,8 +11,6 @@ const LEAD_TONE = {
   warning: { background: "var(--orchestr-warning-tint)", color: "var(--orchestr-warning)" },
   success: { background: "var(--orchestr-success-tint)", color: "var(--orchestr-success)" },
 } as const;
-
-const OPENED_IN = 'section, header, main, [role="dialog"], [role="alertdialog"]';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -107,18 +105,13 @@ function ConfirmDialogBody({
   useDialogKeys(dialogRef, dismiss);
 
   // Read as it first renders, before a field inside autofocuses itself.
-  const [opener] = useState(() => document.activeElement as HTMLElement | null);
-  const [openedIn] = useState(() => opener?.closest<HTMLElement>(OPENED_IN) ?? null);
+  const [focusOpener] = useState(rememberOpener);
 
   const isDestructive = destructive || Boolean(nameEcho);
   const keepsOffConfirm = isDestructive || landOnCancel;
   const confirmBlocked = confirmDisabled || (Boolean(nameEcho) && !echoMatches(echo));
 
-  const handBack = useEffectEvent(() => {
-    const back = returnFocusTo?.() ?? opener;
-    back?.focus?.();
-    if (back && document.activeElement !== back && openedIn?.isConnected) focusContainer(openedIn);
-  });
+  const handBack = useEffectEvent(() => focusOpener(returnFocusTo?.()));
 
   const land = useEffectEvent(() => {
     // Kept from the first run: StrictMode's rehearsal hands focus back before running it again.

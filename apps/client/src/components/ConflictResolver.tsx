@@ -7,6 +7,7 @@ import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/c
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
+import { rememberOpener } from "@/lib/focusReturn";
 import { keysOfPath } from "@/lib/keysOfPath";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 
@@ -345,11 +346,11 @@ export default function ConflictResolver({
   const [formError, setFormError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
+  const [focusOpener] = useState(rememberOpener);
   useEffect(() => {
-    const prev = document.activeElement as HTMLElement | null;
     panelRef.current?.focus();
-    return () => prev?.focus?.();
-  }, []);
+    return () => focusOpener();
+  }, [focusOpener]);
 
   // Escape cancels (nothing merged) unless a merge is already in flight.
   useDialogKeys(panelRef, () => !submitting && onCancel());

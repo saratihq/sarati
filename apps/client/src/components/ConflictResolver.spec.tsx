@@ -130,6 +130,24 @@ describe("ConflictResolver", () => {
     expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent(/The node goes, with its connections\.$/);
   });
 
+  it("hands the focus back to what opened it, and to the page's part it was opened in once that is gone", () => {
+    const open = (isOpen: boolean, hasOpener: boolean) => (
+      <main>
+        {hasOpener && <button type="button">Update</button>}
+        {isOpen && <ConflictResolver conflicts={[fieldConflict()]} sourceBranch="lane" targetBranch="main" onResolve={vi.fn()} onMerged={vi.fn()} onCancel={vi.fn()} />}
+      </main>
+    );
+    const { rerender } = render(open(false, true));
+    screen.getByRole("button", { name: "Update" }).focus();
+    rerender(open(true, true));
+    expect(screen.getByRole("dialog")).toHaveFocus();
+    rerender(open(false, true));
+    expect(screen.getByRole("button", { name: "Update" })).toHaveFocus();
+    rerender(open(true, true));
+    rerender(open(false, false));
+    expect(screen.getByRole("main")).toHaveFocus();
+  });
+
   describe("names the steps a deletion leaves with nothing before them", () => {
     const deletion = (id: string, leads_to: ConflictInfo["leads_to"]) =>
       fieldConflict({ node_id: id, node_name: id, kind: "edit_delete", field_path: null, deleted_on: "source", leads_to });
