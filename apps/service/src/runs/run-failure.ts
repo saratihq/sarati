@@ -23,6 +23,13 @@ export function failedNodeIdOf(steps: ReadonlyArray<Record<string, unknown>>): s
   return typeof failed?.node_id === 'string' ? failed.node_id : null;
 }
 
+/** SQL for the step {@link failedNodeIdOf} names of the run `runId`, a column, with {@link NOT_RESUMED_STEP_ERROR} as `notResumed`. */
+export function failedNodeIdSql(runId: string, notResumed: string): string {
+  return `(SELECT s.node_id FROM runtime_run_steps s
+            WHERE s.run_id = ${runId} AND s.status = 'error' AND NOT s.continued AND s.error IS DISTINCT FROM ${notResumed}
+            ORDER BY s.started_at LIMIT 1)`;
+}
+
 /** What a failed run's error may carry to a caller who may run a workflow but not read its runs. */
 const TOLD_WITHOUT_READING = ['run_id', 'code', 'limit', 'max', 'retry_after_s'];
 

@@ -5,6 +5,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { TEAM_SCOPES } from '../src/auth/scopes';
+import { NOT_RESUMED_STEP_ERROR } from '../src/runs/run-failure';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { insertAgent, insertAgentToken, insertApiKey } from './support/api-keys';
 import { bootDeletionApp } from './support/deletion-harness';
@@ -343,6 +344,82 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
     expect(JSON.stringify([direct, run, await callWithKey(baseUrl, agent, 'goes_on')])).not.toContain(
       APP_TEXT,
     );
+  });
+
+  it('is told of the first step that failed for good, not of one the workflow went on past or one stopped by the end', async () => {
+    const id = await deploy(
+      callable('fails_late', failing({ onError: 'continue' }), say('look', 'Look up', HIDDEN), {
+        ...failing(),
+        id: 'charge',
+        name: 'Charge card',
+      }),
+    );
+    const runId = (await invoke(starter, id).expect(400)).body.run_id as string;
+    const scoped = `${owner.id}:${runId}`;
+    const told = async (): Promise<unknown[]> => {
+      const { body } = await read(starter, runId).expect(200);
+      return [body.failed_node_id, body.error, (await list(onlooker, id)).runs[0]!.error];
+    };
+    const charge = ['charge', 'Step "Charge card" failed', 'Step "Charge card" failed'];
+    expect(await told()).toEqual(charge);
+
+    const nextTo = (key: string, seconds: number, error: string): Promise<unknown> =>
+      db.query(
+        `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, error, started_at)
+         SELECT gen_random_uuid(), run_id, $2, 'look', kind, 'error', $4, started_at + make_interval(secs => $3)
+           FROM runtime_run_steps WHERE run_id = $1 AND step_key = 'charge'`,
+        [scoped, key, seconds, error],
+      );
+    await nextTo('later', 5, APP_TEXT);
+    await nextTo('stopped', -5, NOT_RESUMED_STEP_ERROR);
+    expect(await told()).toEqual(charge);
+    await nextTo('earlier', -5, APP_TEXT);
+    expect(await told()).toEqual(['look', 'Step "Look up" failed', 'Step "Look up" failed']);
+  });
+
+  it('is not told the start of an answer too long to keep, which can hold what other steps returned', async () => {
+    const agentLike = node('think', 'Think', 'orchestr:code', {
+      language: 'js',
+      code: `return { steps: [{ step_index: 0, kind: 'tool', output: '${HIDDEN}' }], usage: {}, text: 'a'.repeat(20000) };`,
+    });
+    const rounds = callable(
+      'rounds',
+      node('each', 'Each', 'orchestr:loop', { items: JSON.stringify(Array(400).fill('x')) }),
+    );
+    const looped = {
+      ...rounds,
+      nodes: [
+        ...(rounds.nodes as unknown[]),
+        say('look', 'Look up', HIDDEN),
+        say('end', 'End', 'a'.repeat(30)),
+      ],
+      edges: [
+        ...(rounds.edges as unknown[]),
+        ...[
+          ['each', 'look'],
+          ['look', 'end'],
+        ].map(([from, to]) => ({
+          id: `${from}-${to}`,
+          source_node_id: from,
+          source_port: 0,
+          target_node_id: to,
+          target_port: 0,
+          port_type: 'main',
+        })),
+      ],
+    };
+    for (const doc of [callable('long_agent', agentLike), looped]) {
+      const id = await deploy(doc);
+      const direct = (await invoke(starter, id).expect(200)).body;
+      expect(direct.output).toEqual(expect.anything());
+      const run = (await read(starter, direct.run_id).expect(200)).body;
+      expect(run).not.toHaveProperty('output');
+      expect(run).toMatchObject({ status: 'completed', note: expect.stringContaining('too long to keep') });
+      const byTool = await readByTool(starter, direct.run_id);
+      expect(byTool.structuredContent).toMatchObject({ status: 'completed', note: run.note });
+      expect(JSON.stringify([direct, run, byTool])).not.toContain(HIDDEN);
+      expect((await read(owner.session, direct.run_id).expect(200)).text).toContain(HIDDEN);
+    }
   });
 
   it('is told Sarati’s own reasons as they are: a limit, a refusal before any step, no published version', async () => {

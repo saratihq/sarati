@@ -5,10 +5,10 @@ import type { RuntimeRunEntity } from '../database/entities/runtime-run.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import type { WorkflowIR } from '../ir/models';
 import type { TraceEntry } from '../runtime/run-plan';
-import { stepNameIn } from '../runtime/run-recorder.service';
+import { stepNameIn, truncatedValueOf } from '../runtime/run-recorder.service';
 import { extractChatReply, visitorReply } from '../runtime/terminal-output';
 import type { TeamKeyReach } from './run-access';
-import { failedNodeIdOf, type FailedStep, toldRunError } from './run-failure';
+import { type FailedStep, failedNodeIdSql, NOT_RESUMED_STEP_ERROR, toldRunError } from './run-failure';
 
 /** What stands in for the steps and links of a run a key or agent of a team workspace is not shown whole. */
 export interface TeamRunTold {
@@ -21,6 +21,8 @@ export interface TeamRunTold {
 
 const ANSWER_ONLY =
   'In a team workspace an agent is told what a workflow it called answered and which step failed, not what its steps returned.';
+
+const ANSWER_CUT = ' Its answer was too long to keep whole with the run, so it is left out here.';
 
 const outlineOnly = (dryRun: boolean): string =>
   `In a team workspace only the key or agent that started this run${dryRun ? ', or one with "connection:use",' : ''} sees more than how it ended.`;
@@ -51,15 +53,17 @@ export async function toldInstead(
   ended: { status: string; outputs?: Record<string, unknown>; error?: string | null },
 ): Promise<{ told: TeamRunTold; error: string | undefined }> {
   const failure = (await failuresOf(em, [run.id])).get(run.id);
-  const answer =
+  const reply =
     seesInside(reach, run) && ended.status === 'completed'
-      ? await answerOf(em, run, ended.outputs ?? {})
+      ? await replyOf(em, run, ended.outputs ?? {})
       : undefined;
+  // The start of a cut one is raw text, where what a step returned can't be told from the answer.
+  const cut = truncatedValueOf(reply) !== null;
   return {
     told: {
-      ...(answer === undefined ? {} : { answer }),
+      ...(reply === undefined || cut ? {} : { answer: visitorReply(reply) }),
       failed_node_id: failure?.failed?.id ?? null,
-      note: whyLess(reach, run),
+      note: `${whyLess(reach, run)}${cut ? ANSWER_CUT : ''}`,
     },
     error: toldRunError(ended.error ?? null, failure) ?? undefined,
   };
@@ -82,30 +86,31 @@ async function failuresOf(
   em: EntityManager,
   ids: string[],
 ): Promise<Map<string, { failed: FailedStep | null }>> {
-  const steps = await rawQuery<{ run_id: string; node_id: string } & Record<string, unknown>>(
+  const runs = await rawQuery<{
+    id: string;
+    step_names: unknown;
+    took_a_step: boolean;
+    failed_node_id: string | null;
+  }>(
     em,
-    `SELECT run_id, node_id, status, continued, error FROM runtime_run_steps
-      WHERE run_id = ANY($1) ORDER BY started_at`,
-    [ids],
-  );
-  const runs = await rawQuery<{ id: string; step_names: unknown }>(
-    em,
-    `SELECT id, plan -> 'step_names' AS step_names FROM runtime_runs WHERE id = ANY($1)`,
-    [ids],
+    `SELECT r.id, r.plan -> 'step_names' AS step_names,
+            EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = r.id) AS took_a_step,
+            ${failedNodeIdSql('r.id', '$2')} AS failed_node_id
+       FROM runtime_runs r WHERE r.id = ANY($1)`,
+    [ids, NOT_RESUMED_STEP_ERROR],
   );
   return new Map(
-    runs.flatMap((run) => {
-      const own = steps.filter((step) => step.run_id === run.id);
-      if (own.length === 0) return [];
-      const id = failedNodeIdOf(own);
-      const failed = id === null ? null : { id, name: stepNameIn(run.step_names, id) ?? id };
-      return [[run.id, { failed }] as const];
-    }),
+    runs
+      .filter((run) => run.took_a_step)
+      .map(({ id, step_names, failed_node_id: step }) => [
+        id,
+        { failed: step === null ? null : { id: step, name: stepNameIn(step_names, step) ?? step } },
+      ]),
   );
 }
 
 // By the one rule a caller waiting for the answer is given it, its trace read back from when each step ended.
-async function answerOf(em: EntityManager, run: Asked, outputs: Record<string, unknown>): Promise<unknown> {
+async function replyOf(em: EntityManager, run: Asked, outputs: Record<string, unknown>): Promise<unknown> {
   const version = run.workflowVersionId
     ? await em.findOne(WorkflowVersionEntity, { where: { id: run.workflowVersionId } })
     : null;
@@ -117,5 +122,5 @@ async function answerOf(em: EntityManager, run: Asked, outputs: Record<string, u
     [run.id],
   );
   const ir = version.workflowIr as unknown as WorkflowIR;
-  return visitorReply(extractChatReply(ir, { planId: '', outputs, trace }));
+  return extractChatReply(ir, { planId: '', outputs, trace });
 }
