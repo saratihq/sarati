@@ -1655,11 +1655,14 @@ export interface MergeResolution {
   value?: unknown;
 }
 
-/** The heads the person merging was shown; the merge is refused with `review_moved` once either has moved. */
+/** The heads the person merging or testing was shown; either is refused with `review_moved` once a branch has moved. */
 export interface ShownVersions {
   source?: string | null;
   target?: string | null;
 }
+
+/** Whether a branch has changed since the version the caller named, so what they asked for was not done. */
+export const isReviewMoved = (e: unknown): boolean => e instanceof ApiError && e.code === "review_moved";
 
 const shownBody = (shown: ShownVersions) => ({
   source_version_id: shown.source ?? undefined,
@@ -1937,6 +1940,13 @@ export interface ReviewTestRegression {
   removed: string[];
 }
 
+/** A version by its number on its own branch; no branch once that one is deleted. */
+export interface NamedVersion {
+  version_id: string;
+  version_number: number;
+  branch: string | null;
+}
+
 /** The result of a pre-merge test; a review's `last_test` is the latest one run from it, and every result is kept for the merge gate. */
 export interface ReviewTestSummary {
   verdict: "green" | "red";
@@ -1944,6 +1954,9 @@ export interface ReviewTestSummary {
   environment_id: string | null;
   source_version_id: string | null;
   target_version_id: string | null;
+  /** What those versions are called; null once one is gone. */
+  source_version?: NamedVersion | null;
+  target_version?: NamedVersion | null;
   base: ReviewTestRun;
   head: ReviewTestRun;
   regression: ReviewTestRegression;
@@ -2108,10 +2121,11 @@ export async function closeReview(
   });
 }
 
-/** Pre-merge test. REALLY executes both branches — confirm live effects before calling. */
+/** Pre-merge test. REALLY executes both versions in `shown` — confirm live effects before calling. If either branch has moved since, nothing runs and it is refused with `review_moved`. */
 export async function testReviewBranch(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   body: {
     environment_id?: string;
     trigger_payload?: unknown;
@@ -2119,7 +2133,7 @@ export async function testReviewBranch(
 ): Promise<ReviewTestSummary> {
   return request(`/workflows/${workflowId}/reviews/${reviewId}/test`, {
     method: "POST",
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...shownBody(shown), ...body }),
   });
 }
 

@@ -22,6 +22,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   approveReview: vi.fn(),
   mergeReview: vi.fn(),
   closeReview: vi.fn(),
+  testReviewBranch: vi.fn(),
   promoteToEnvironment: vi.fn(),
   getWorkflow: vi.fn(),
 }));
@@ -796,6 +797,58 @@ describe("ActivityFeed merges what it showed", () => {
   });
 });
 
+describe("ActivityFeed tests what it showed", () => {
+  const press = async (user: ReturnType<typeof userEvent.setup>) => {
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: "Test this branch" }));
+    await user.click(screen.getByRole("button", { name: "Run test" }));
+  };
+  const show = () => {
+    const onChanged = vi.fn();
+    render(
+      <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
+    );
+    return { onChanged, user: userEvent.setup() };
+  };
+
+  it("sends the versions on its card, and once a branch has changed says so and reloads, until the next press", async () => {
+    const reason = "'lane' has changed since you loaded this review — look over the new changes, then test again";
+    vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
+    vi.mocked(api.testReviewBranch).mockRejectedValueOnce(new api.ApiError(reason, 409, "review_moved")).mockReturnValueOnce(new Promise(() => {}));
+    const { onChanged, user } = show();
+    await press(user);
+
+    await vi.waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
+    expect(vi.mocked(api.testReviewBranch).mock.calls).toEqual([["wf", "r1", { source: "v-lane-2", target: "v-main" }, {}]]);
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(toast.error).toHaveBeenCalledWith("Couldn't test this branch", reason);
+
+    await press(user);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  });
+
+  it("offers no test while the review can't load", async () => {
+    vi.mocked(api.getReview).mockRejectedValue(new Error("down"));
+    show();
+
+    await screen.findByText(/so you can't test it, approve it or request changes yet/);
+    expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
+  });
+
+  it("no longer shows a result as this version's once a colleague's change is on the card", async () => {
+    const tested = { ...failing, verdict: "green" as const, head: failing.base, source_version_id: "v-lane-2" };
+    vi.mocked(api.getReview)
+      .mockResolvedValueOnce(approvedDetail)
+      .mockResolvedValue({ ...approvedDetail, source_head_version_id: "v-theirs", last_test: tested, last_test_current: false });
+    vi.mocked(api.testReviewBranch).mockResolvedValue(tested);
+    const { user } = show();
+    await press(user);
+
+    expect(await screen.findByTestId("test-standing")).toHaveTextContent("tested earlier versions");
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+  });
+});
+
 describe("ActivityFeed protected merges", () => {
   it("says an approval from before the latest changes must be given again, and offers no merge until then", async () => {
     vi.mocked(api.getReview).mockResolvedValue(approvedDetail);
@@ -843,7 +896,7 @@ describe("ActivityFeed protected merges", () => {
     );
 
     expect(
-      await screen.findByText("Couldn't load this review, so you can't approve it or request changes yet. Reopen to retry."),
+      await screen.findByText("Couldn't load this review, so you can't test it, approve it or request changes yet. Reopen to retry."),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Approve" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Request changes" })).toBeDisabled();

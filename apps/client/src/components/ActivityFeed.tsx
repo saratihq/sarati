@@ -216,6 +216,10 @@ interface ReviewFeedCardProps {
   onCloseReview: (review: ReviewSummary) => void;
   /** Bumped after any pre-merge test in the feed: a test on one review can change whether another may merge. */
   testEpoch: number;
+  /** A test was pressed; what the last press was refused for no longer stands. */
+  onTestStart: () => void;
+  /** A test refused because a branch has changed since the card was loaded. */
+  onTestMoved: (refusal: unknown) => void;
   onTested: () => void;
   /** Bumped by the page after any change — a protection toggle or a merge can change the gate's answer too. */
   refreshKey: number;
@@ -289,6 +293,8 @@ function ReviewFeedCard({
   onUpdate,
   onCloseReview,
   testEpoch,
+  onTestStart,
+  onTestMoved,
   onTested,
   refreshKey,
 }: ReviewFeedCardProps) {
@@ -358,6 +364,11 @@ function ReviewFeedCard({
     };
   }, [expanded, workflowId, review.id, review.updated_at, testEpoch, refreshKey]);
 
+  // What a merge or a test pressed here is asked for.
+  const shown: ShownVersions | null = detail && {
+    source: detail.source_head_version_id,
+    target: detail.target_head_version_id,
+  };
   // Open, the card refetches its detail with the list, and the detail answered the gate; folded, only the list is kept up to date.
   const standing = (expanded && detail) || review;
   const { status } = standing;
@@ -488,7 +499,7 @@ function ReviewFeedCard({
               workflowId={workflowId}
               reviewId={review.id}
               sourceBranch={review.source_branch}
-              sourceHeadVersionId={detail?.source_head_version_id ?? null}
+              shown={shown}
               environments={environments}
               result={testResult}
               current={testIsCurrent(testResult, detail)}
@@ -499,6 +510,8 @@ function ReviewFeedCard({
                   ? { blocked: !!detail.merge_blocked_by_test }
                   : null
               }
+              onStart={onTestStart}
+              onMoved={onTestMoved}
               onResult={(result) => {
                 setTestResult(result);
                 onTested();
@@ -512,7 +525,7 @@ function ReviewFeedCard({
             {detailError && (
               <div className="text-[11px]" style={{ color: "var(--orchestr-danger)" }}>
                 {actionable
-                  ? "Couldn't load this review, so you can't approve it or request changes yet. Reopen to retry."
+                  ? "Couldn't load this review, so you can't test it, approve it or request changes yet. Reopen to retry."
                   : "Couldn't load the conversation. Reopen to retry."}
               </div>
             )}
@@ -640,15 +653,11 @@ function ReviewFeedCard({
                         variant="secondary"
                         size="sm"
                         className="max-w-full"
-                        onClick={() =>
-                          updateOffer
-                            ? onUpdate(updateOffer)
-                            : onMergeRequest(review, {
-                                source: detail?.source_head_version_id,
-                                target: detail?.target_head_version_id,
-                              })
-                        }
-                        disabled={busy || !detail}
+                        onClick={() => {
+                          if (updateOffer) onUpdate(updateOffer);
+                          else if (shown) onMergeRequest(review, shown);
+                        }}
+                        disabled={busy || !shown}
                         focusableWhenDisabled={busy}
                       >
                         {updateOffer ? <UpdateLabel offer={updateOffer} /> : "Merge"}
@@ -940,8 +949,6 @@ export default function ActivityFeed({
     );
   };
 
-  const hasMoved = (e: unknown) => e instanceof api.ApiError && e.code === "review_moved";
-
   // Every merge path opens this same resolver on conflicts, and lands the picks only on the versions they were made on.
   const openResolver = (
     source: string,
@@ -960,7 +967,7 @@ export default function ActivityFeed({
       try {
         return await resolve({ source: source_version_id, target: target_version_id }, resolutions);
       } catch (e) {
-        if (hasMoved(e)) {
+        if (api.isReviewMoved(e)) {
           setResolver(null);
           sayRefused(refusedTitle, e);
         }
@@ -1649,6 +1656,8 @@ export default function ActivityFeed({
                 onUpdate={(offer) => void handleUpdateFrom(offer)}
                 onCloseReview={handleCloseRequest}
                 testEpoch={testEpoch}
+                onTestStart={startPress}
+                onTestMoved={(e) => sayRefused("Couldn't test this branch", e)}
                 onTested={bumpTestEpoch}
                 refreshKey={refreshKey}
               />

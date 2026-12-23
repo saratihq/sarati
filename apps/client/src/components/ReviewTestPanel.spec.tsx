@@ -4,6 +4,7 @@ import * as api from "@/api/client";
 import type { BlockedStep, ReviewTestReadiness, ReviewTestSummary } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import ReviewTestPanel from "@/components/ReviewTestPanel";
+import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -35,12 +36,17 @@ const summary = (changed: ReviewTestSummary["regression"]["changed"]): ReviewTes
   regression: { changed, added: [], removed: [] },
 });
 
+const onCard = { source: "v-head", target: "v-base" };
+const unused = { onStart: vi.fn(), onMoved: vi.fn() };
+
 const renderPanel = (result: ReviewTestSummary) =>
   render(
     <ReviewTestPanel
       workflowId="wf"
       reviewId="rev"
       sourceBranch="add-email"
+      shown={onCard}
+      {...unused}
       environments={null}
       result={result}
       onResult={vi.fn()}
@@ -85,6 +91,8 @@ describe("ReviewTestPanel — where a result stands for merging", () => {
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={null}
         result={r}
         onResult={vi.fn()}
@@ -146,6 +154,8 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -335,7 +345,8 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
-        sourceHeadVersionId={sourceHead}
+        shown={{ source: sourceHead, target: "v-base" }}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -370,6 +381,8 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
         workflowId="wf"
         reviewId="rev"
         sourceBranch="add-email"
+        shown={onCard}
+        {...unused}
         environments={[production]}
         result={null}
         onResult={vi.fn()}
@@ -394,7 +407,7 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
     );
     await runOn("env-prod");
 
-    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", {});
+    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", onCard, {});
     expect(getReviewTestReadiness).not.toHaveBeenCalledWith("wf", "rev", "env-prod");
   });
 
@@ -407,6 +420,107 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
     expect(screen.queryByTestId("test-env-gate")).not.toBeInTheDocument();
     await runOn("env-prod");
 
-    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", { environment_id: "env-prod" });
+    expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", onCard, { environment_id: "env-prod" });
+  });
+});
+
+describe("ReviewTestPanel tests what the card shows", () => {
+  const named = {
+    source_version: { version_id: "v-head", version_number: 2, branch: "add-email" },
+    target_version: { version_id: "v-base", version_number: 5, branch: "main" },
+  };
+  const handlers = { onStart: vi.fn(), onMoved: vi.fn(), onResult: vi.fn() };
+  const panel = (over: Partial<React.ComponentProps<typeof ReviewTestPanel>> = {}) => (
+    <ReviewTestPanel
+      workflowId="wf"
+      reviewId="rev"
+      sourceBranch="add-email"
+      shown={onCard}
+      environments={null}
+      result={null}
+      canRun
+      {...handlers}
+      {...over}
+    />
+  );
+  const press = () => fireEvent.click(screen.getByRole("button", { name: "Test this branch" }));
+  const confirm = () => fireEvent.click(screen.getByRole("button", { name: "Run test" }));
+
+  it("runs the versions that were on the card at the press, though the card refreshes under the question", async () => {
+    testReviewBranch.mockResolvedValue(summary([]));
+    const { rerender } = render(panel());
+    press();
+    rerender(panel({ shown: { source: "v-theirs", target: "v-theirs-too" } }));
+    confirm();
+
+    await waitFor(() => expect(handlers.onResult).toHaveBeenCalled());
+    expect(testReviewBranch).toHaveBeenCalledExactlyOnceWith("wf", "rev", onCard, {});
+  });
+
+  it("holds the test until the card has the versions it would run", async () => {
+    const { rerender } = render(panel({ shown: null }));
+    expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
+
+    rerender(panel());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
+  });
+
+  it.each([
+    ["a branch has changed", "review_moved", true],
+    ["anything else", "test_cancelled", false],
+  ])("hands a refusal because %s to the page only when the page must reload", async (_, code, reloads) => {
+    const refusal = new api.ApiError("why", 409, code);
+    testReviewBranch.mockRejectedValue(refusal);
+    render(panel());
+    press();
+    confirm();
+
+    await waitFor(() => expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled());
+    expect(handlers.onStart).toHaveBeenCalledOnce();
+    expect(handlers.onMoved.mock.calls).toEqual(reloads ? [[refusal]] : []);
+    expect(vi.mocked(toast.error).mock.calls).toEqual(reloads ? [] : [["Test failed to run", "why"]]);
+  });
+
+  it.each([
+    ["passed", {}, () => toast.success, "add-email v2 passed"],
+    [
+      "is failing",
+      { verdict: "red" as const, head: { run_id: "h", status: "error" as const, error: "boom" } },
+      () => toast.error,
+      "add-email v2 is failing",
+    ],
+  ])("says which version %s as the test ends", async (_, over, said, title) => {
+    testReviewBranch.mockResolvedValue({ ...summary([]), ...named, ...over });
+    render(panel());
+    press();
+    confirm();
+
+    await waitFor(() => expect(said()).toHaveBeenCalledWith(title, expect.any(String)));
+  });
+
+  it("names the versions a result belongs to, by their own branch, and leaves out what is gone", () => {
+    const { rerender } = render(panel({ result: { ...summary([]), ...named } }));
+    expect(screen.getByText(/^Tested add-email v2 against main v5 · /)).toBeInTheDocument();
+
+    rerender(panel({ result: { ...summary([]), ...named, source_version: { ...named.source_version, branch: null } } }));
+    expect(screen.getByText(/^Tested v2 against main v5 · /)).toBeInTheDocument();
+
+    rerender(panel({ result: { ...summary([]), ...named, target_version: null } }));
+    expect(screen.getByText(/^Tested (?!add-email)/)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Passed", {}, "success"],
+    ["Failing", { verdict: "red" as const, head: { run_id: "h", status: "error" as const, error: "boom" } }, "danger"],
+  ])("shows %s in its color only beside the versions it is about", (label, over, token) => {
+    const result = { ...summary([]), ...named, ...over };
+    const { rerender } = render(panel({ result, current: true }));
+    expect(screen.getByTestId("test-verdict")).toHaveTextContent(label);
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: `var(--orchestr-${token})` });
+
+    rerender(panel({ result, current: false }));
+    expect(screen.getByTestId("test-verdict")).toHaveTextContent(label);
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+    expect(screen.getByTestId("test-standing")).toHaveTextContent("tested earlier versions");
   });
 });

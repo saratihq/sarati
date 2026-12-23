@@ -28,7 +28,7 @@ import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { withStepsLeftAlone } from './steps-left-alone';
 import { lockWorkflowForWrite } from './workflow-row-lock';
-/** The branch heads a merge was asked for, as whoever asked was shown them; one left out is not checked. */
+/** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
 export interface ShownHeads {
   source?: string | null;
   target?: string | null;
@@ -95,8 +95,8 @@ function assertPicksNameHeads({ resolutions, shown, byApiKey }: MergeDecision): 
   });
 }
 
-/** A branch's inherited starting point, carrying the version's number in ITS OWN branch's numbering. */
-export interface ForkPoint {
+/** A version by its own branch and its number there; the branch is null once deleted. */
+export interface NamedVersion {
   version_id: string;
   version_number: number;
   branch: string | null;
@@ -269,8 +269,8 @@ export class BranchService {
     return branch;
   }
 
-  /** Where a branch starts: the version it INHERITS and that version's own branch (invariant #1 — a fork point is never renumbered). */
-  async forkPointOf(workflowId: string, versionId: string): Promise<ForkPoint | null> {
+  /** What a version is called: its number on ITS OWN branch (invariant #1), also where another branch starts from it. */
+  async namedVersion(workflowId: string, versionId: string): Promise<NamedVersion | null> {
     const rows = await rawQuery<{ version_number: number; branch: string | null }>(
       this.dataSource.manager,
       `SELECT v.version_number::int AS version_number, b.name AS branch

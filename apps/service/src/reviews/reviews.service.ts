@@ -21,10 +21,12 @@ import {
   BranchService,
   type MergeDecision,
   type MergePair,
+  type NamedVersion,
 } from '../workflows/branch.service';
 import { eventPayloadOf } from '../workflows/example-workflow';
 import { conflictsBody } from '../workflows/merge-conflicts-body';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
+import type { ReviewTestSummary } from './review-test.types';
 import {
   REVIEWER_ROLES,
   changesAskedFor,
@@ -45,6 +47,12 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 
 /** Machine code for a review of a branch whose every change the target already has. */
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
+
+/** A finished test as it is answered, its versions named as they stand now; one that is gone has no name. */
+export interface NamedReviewTest extends ReviewTestSummary {
+  source_version: NamedVersion | null;
+  target_version: NamedVersion | null;
+}
 
 /** Why a second review of the same branches is refused, and the way on. */
 function underWayMessage(
@@ -243,7 +251,7 @@ export class ReviewsService {
         })),
       merge_blocked_by_test: await this.mergeBlockedByTest(em, review),
       description: review.description,
-      last_test: review.lastTest ?? null,
+      last_test: review.lastTest ? await this.namingVersions(workflowId, review.lastTest) : null,
       last_test_current: await this.lastTestCurrent(em, review, source, target),
       comments: comments.map((c) => ({
         id: c.id,
@@ -461,6 +469,17 @@ export class ReviewsService {
 
   private async decisionsOn(em: EntityManager, review: WorkflowReviewEntity): Promise<StandingDecision[]> {
     return (await standingDecisions(em, [review.id])).get(review.id) ?? [];
+  }
+
+  /** A test with the versions it ran named, for whoever reads its verdict. */
+  async namingVersions(workflowId: string, test: ReviewTestSummary): Promise<NamedReviewTest> {
+    const name = (versionId: string | null): Promise<NamedVersion | null> =>
+      versionId ? this.branches.namedVersion(workflowId, versionId) : Promise.resolve(null);
+    const [source_version, target_version] = await Promise.all([
+      name(test.source_version_id),
+      name(test.target_version_id),
+    ]);
+    return { ...test, source_version, target_version };
   }
 
   /** Whether the review's last test ran on what the branches hold now; null when it was never tested. */

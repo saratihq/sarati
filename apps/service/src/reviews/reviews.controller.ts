@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
-import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -68,6 +68,16 @@ class TestBranchDto {
   /** Explicit trigger payload; omit to use the workflow's latest run's trigger. */
   @IsOptional()
   trigger_payload?: unknown;
+
+  /** The head of the branch under review, as the caller was shown it; if it has moved since, nothing runs. */
+  @IsOptional()
+  @IsUUID()
+  source_version_id?: string;
+
+  /** The same for the branch it is held against. */
+  @IsOptional()
+  @IsUUID()
+  target_version_id?: string;
 }
 
 /** Review endpoints; every review id is scoped to the path's workflow. */
@@ -227,6 +237,7 @@ export class ReviewsController {
       principal,
       environmentId: body.environment_id ?? null,
       triggerPayload: body.trigger_payload,
+      shown: { source: body.source_version_id, target: body.target_version_id },
     });
     return { ...summary };
   }

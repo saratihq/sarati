@@ -65,11 +65,15 @@ the step, or whose account for it isn't active, is refused outright rather than 
 > tests it under Integrations once it works again, or an owner reassigns the slot under Integrations →
 > Environments, or test on Default (your connections)
 
+**From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
+opened the review, nothing runs, and the card reloads with the new changes.
+
 The result is **Passed**, **Failing** or **Inconclusive** — the target failed too, so it can't tell —
-plus every output field that moved:
+plus every output field that moved. It names the two versions it tested, and turns gray once either
+branch has moved on:
 
 ```
-✓ Passed                          Tested just now
+✓ Passed     Tested your-branch v1 against main v2 · just now
 fetch_top_stories · count         45 → 7
 fetch_top_stories · stories[7]    {…} → not set
 fetch_top_stories · stories[8]    {…} → not set
@@ -83,6 +87,11 @@ fetch_top_stories · stories[8]    {…} → not set
 
 Point it at a non-production environment unless you mean it.
 :::
+
+Over the API, `POST /api/workflows/<id>/reviews/<review>/test` takes the versions you looked at as
+`source_version_id` and `target_version_id`, as [a merge does](#merge), and answers `409` with the code
+`review_moved` if either branch has moved on. Without them, whatever the branches hold at that moment
+is run. The answer names what it ran in `source_version` and `target_version`.
 
 This test has no dry form. The editor's [Dry run](/build/testing/#the-whole-workflow) does, and an
 agent testing over [MCP](/agents/mcp/#testing-is-dry-unless-you-confirm) is dry unless the run is

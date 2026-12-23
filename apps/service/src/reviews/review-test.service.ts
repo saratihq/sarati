@@ -20,10 +20,10 @@ import { type NamedEnvironment, slotRefusalError, stepsRefusedIn } from '../envi
 import { EnvironmentsService } from '../environments/environments.service';
 import type { WorkflowIR } from '../ir/models';
 import { isRunCancelled, RunsService } from '../runs/runs.service';
-import { isDecisiveTest, isNewerTest } from '../workflows/branch.service';
+import { assertHeadShown, isDecisiveTest, isNewerTest, type ShownHeads } from '../workflows/branch.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
 import { lockWorkflowRow } from '../workflows/workflow-row-lock';
-import { ReviewsService } from './reviews.service';
+import { type NamedReviewTest, ReviewsService } from './reviews.service';
 import { diffRunOutputs } from './run-output-diff';
 import type {
   BlockedStep,
@@ -44,6 +44,8 @@ export interface TestScope {
 export interface TestBranchOptions extends TestScope {
   /** Explicit trigger payload; when absent, the workflow's latest completed run's trigger is used. */
   triggerPayload?: unknown;
+  /** The heads the caller was shown: if either has moved since, nothing runs. */
+  shown?: ShownHeads;
 }
 
 interface ReviewHeads {
@@ -107,11 +109,7 @@ export class ReviewTestService {
     return { environment, blocked };
   }
 
-  async testBranch(
-    workflowId: string,
-    reviewId: string,
-    opts: TestBranchOptions,
-  ): Promise<ReviewTestSummary> {
+  async testBranch(workflowId: string, reviewId: string, opts: TestBranchOptions): Promise<NamedReviewTest> {
     const wf = await this.runs.runnableWorkflow(workflowId, opts.principal.activeOrgId);
     const review = await this.reviews.getReviewScoped(workflowId, reviewId);
     if (review.status === 'merged' || review.status === 'closed') {
@@ -123,6 +121,10 @@ export class ReviewTestService {
       await this.envPointers.assertMayPromote(em, wf.orgId, environment.name, opts.principal, 'test');
     }
     const { source, target } = await this.headsOf(em, review);
+    // Before the slots are asked: their refusal names the head's steps, which nobody has seen once it moved.
+    const again = { loaded: 'this review', act: 'test' };
+    assertHeadShown(source, opts.shown?.source, again);
+    assertHeadShown(target, opts.shown?.target, again);
 
     const headIr = await this.headIr(em, source); // source branch head — the change under review
     const baseIr = await this.headIr(em, target); // target branch head — the baseline to compare against
@@ -169,7 +171,7 @@ export class ReviewTestService {
     };
 
     await this.storeTest(workflowId, review.id, summary);
-    return summary;
+    return this.reviews.namingVersions(workflowId, summary);
   }
 
   /** Keep a finished test by its versions — even once its review is gone — and show it there if newest. */

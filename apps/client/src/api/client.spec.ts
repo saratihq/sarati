@@ -28,6 +28,7 @@ import {
   localLogin,
   localRegister,
   memberThroughInvite,
+  mergeReview,
   previewOrgInvite,
   SIGN_IN_DEADLINE_MS,
   verifySignUp,
@@ -35,6 +36,7 @@ import {
   completeSecondFactor,
   reverifySecondFactor,
   startTwoStep,
+  testReviewBranch,
   confirmTwoStep,
   regenerateBackupCodes,
   turnOffTwoStep,
@@ -772,6 +774,21 @@ describe("asBranchMoved", () => {
     { label: "a body with a non-numeric head number", err: new ApiError("moved", 409, "branch_moved", { ...body, current_head_version_number: "9" }) },
   ])("returns null for $label", ({ err }) => {
     expect(asBranchMoved(err)).toBeNull();
+  });
+});
+
+describe("a review's merge and test", () => {
+  const shown = { source: "v-lane", target: "v-main" };
+  const named = { source_version_id: "v-lane", target_version_id: "v-main" };
+
+  it.each([
+    ["merge", () => mergeReview("wf-1", "r-1", shown), named],
+    ["test", () => testReviewBranch("wf-1", "r-1", shown, { environment_id: "env-1" }), { ...named, environment_id: "env-1" }],
+  ])("a %s names the versions the person was shown", async (door, ask, body) => {
+    const asked = mockFetch(jsonResponse(201, {}));
+    await ask();
+    expect(requestedUrl(asked)).toBe(`${API}/workflows/wf-1/reviews/r-1/${door}`);
+    expect(JSON.parse(asked.mock.calls[0][1]!.body as string)).toEqual(body);
   });
 });
 

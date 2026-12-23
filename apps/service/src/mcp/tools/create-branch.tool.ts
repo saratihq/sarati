@@ -82,7 +82,7 @@ export class CreateBranchTool implements McpTool {
       ctx.principal.user.id,
     );
     const forkPoint = branch.headVersionId
-      ? await this.branches.forkPointOf(wf.id, branch.headVersionId)
+      ? await this.branches.namedVersion(wf.id, branch.headVersionId)
       : null;
 
     return {

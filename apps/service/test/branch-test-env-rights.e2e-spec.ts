@@ -304,9 +304,10 @@ describe('a branch test under an environment takes the right to promote there (e
         inOrg(http().post(`/api/workflows/${slotWf}/publish`), bearer).send({}),
       restore: (bearer: string): request.Test =>
         inOrg(http().post(`/api/workflows/${slotWf}/restore`), bearer).send({ version_number: 1 }),
-      test: (bearer: string, environmentId: string): request.Test =>
+      test: (bearer: string, environmentId: string, shown?: string): request.Test =>
         inOrg(http().post(`/api/workflows/${slotWf}/reviews/${slotReview}/test`), bearer).send({
           environment_id: environmentId,
+          source_version_id: shown,
         }),
     };
     const pointers = async (): Promise<Array<{ environment: string; version_id: string }>> =>
@@ -386,6 +387,19 @@ describe('a branch test under an environment takes the right to promote there (e
       },
       30_000,
     );
+
+    it('a branch that moved is refused after the right to promote is asked and before the slots speak of steps nobody was shown', async () => {
+      const shown = randomUUID();
+      for (const bearer of [asOwner, keys.owner]) {
+        expect((await door.test(bearer, production, shown).expect(409)).body.code).toBe('review_moved');
+      }
+      for (const bearer of [asMember, keys.member]) {
+        expect((await door.test(bearer, production, shown).expect(403)).body.code).toBe(
+          'promote_not_permitted',
+        );
+      }
+      expect(await reviewRuns(slotReview)).toEqual([]);
+    }, 30_000);
 
     it('an owner\'s key without "workflow:deploy" is refused a branch test under production naming the scope, before any slot refusal', async () => {
       const refused = await door.test(keys.ownerNoDeploy, production).expect(403);
