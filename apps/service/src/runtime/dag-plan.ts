@@ -154,7 +154,7 @@ export type DagDelayNode = DelayNode & { guards: Guard[] };
 /** Human-in-the-loop wait (reuses `WaitForEventNode`), flattened with guards. */
 export type DagWaitForEventNode = WaitForEventNode & { guards: Guard[] };
 
-export type DagNode =
+export type DagNode = (
   | DagActionNode
   | DagCodeNode
   | DagIfNode
@@ -165,7 +165,11 @@ export type DagNode =
   | DagAgentNode
   | DagCallWorkflowNode
   | DagDelayNode
-  | DagWaitForEventNode;
+  | DagWaitForEventNode
+) & {
+  /** The name a person knows the step by — what its run shows. */
+  name?: string;
+};
 
 /** A flat, deterministically topo-sorted DAG of nodes (Kahn, tie-broken by IR order). */
 export interface DagPlan {

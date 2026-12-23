@@ -324,6 +324,7 @@ describe('compileWorkflowIrDag — node mapping + translation (via the shared he
       expect(plan.nodes[0]).toEqual({
         kind: 'waitForEvent',
         id: 'approval',
+        name: 'approval',
         topic: 'manager_approval',
         timeoutMs: 120000,
         guards: [],

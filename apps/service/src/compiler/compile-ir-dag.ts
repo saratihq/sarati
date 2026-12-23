@@ -198,7 +198,10 @@ function lowerOnce(
   const tools = new Map<IRNode, DagAgentTool>();
   return {
     step(node, guards) {
-      const known = steps.get(node) ?? buildDagNode(node, translatorFor(node.id), [], enclosingWorkflowId);
+      const known = steps.get(node) ?? {
+        ...buildDagNode(node, translatorFor(node.id), [], enclosingWorkflowId),
+        ...(node.name ? { name: node.name } : {}),
+      };
       steps.set(node, known);
       return { ...known, guards };
     },

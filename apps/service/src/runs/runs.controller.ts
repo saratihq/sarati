@@ -23,7 +23,7 @@ import { channelKey } from '../runtime/agent-step-bus';
 import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-plan';
 import { runAccessOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
-import { RunsService, type IrRunOptions, type PlanSource } from './runs.service';
+import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
 import { Scope } from '../auth/scope.decorator';
 import { DomainError } from '../common/domain-error';
 
@@ -368,13 +368,22 @@ export class RunsController {
     };
   }
 
-  /** A run's status + step log (works for durable AND direct runs). */
+  /** A run's status + step log (works for durable AND direct runs); `?step_outputs=false` leaves out everything a step returned. */
   // The run page asks every 3 seconds, in each tab it is open in.
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
   @Get(':runId')
-  async getRun(@Req() req: Request, @Param('runId') runId: string): Promise<Record<string, unknown>> {
-    const s = await this.runs.getRun(runId, await this.access(req));
+  async getRun(
+    @Req() req: Request,
+    @Param('runId') runId: string,
+    @Query('step_outputs') stepOutputs?: string,
+  ): Promise<Record<string, unknown>> {
+    if (stepOutputs && stepOutputs !== 'true' && stepOutputs !== 'false') {
+      throw new HttpException({ detail: "step_outputs must be 'true' or 'false'" }, 400);
+    }
+    const s = await this.runs.getRun(runId, await this.access(req), {
+      includeStepOutputs: stepOutputs !== 'false',
+    });
     return {
       run_id: s.runId,
       workflow_id: s.workflow_id,
@@ -402,6 +411,22 @@ export class RunsController {
       called_by: s.called_by,
       calls: s.calls,
     };
+  }
+
+  /** What one step of a run returned; `?step_key=` is the step's own in the run. */
+  @Scope('workflow:read')
+  @Get(':runId/step-output')
+  async stepOutput(
+    @Req() req: Request,
+    @Param('runId') runId: string,
+    @Query('step_key') stepKey?: string,
+  ): Promise<StepOutput> {
+    if (typeof stepKey !== 'string' || !stepKey) {
+      throw new HttpException({ detail: 'step_key is required' }, 400);
+    }
+    const returned = await this.runs.stepOutput(runId, stepKey, await this.access(req));
+    if (!returned) throw new HttpException({ detail: 'This run, or this step of it, is gone.' }, 404);
+    return returned;
   }
 
   /** Resume a run parked on a `waitForEvent` node (deliver an approval decision). */

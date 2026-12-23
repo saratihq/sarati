@@ -1,6 +1,7 @@
 import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, type Renewal, whileNoneRenews } from "@/api/session";
 import { sseFrames } from "@/api/sse";
 import { apiBaseUrl } from "@/lib/config";
+import type { DryRunMarker } from "@/lib/dryRun";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
 import { givePageTo, itsPersonLeft, yieldsTo } from "@/lib/pageAccount";
 import { forgetResets } from "@/lib/resetEmail";
@@ -2277,18 +2278,18 @@ export interface ListedRun extends RunSummary {
 }
 
 export interface RunStepInfo {
+  /** The step's own key in its run: a step in a loop has one for each round. */
+  step_key: string;
   node_id: string;
-  /** Display name when the plan carries one; fall back to node_id. */
+  /** The name the step had in what the run ran; null for a run recorded before runs kept them. */
   name?: string | null;
   status: string;
   started_at?: string | null;
   finished_at?: string | null;
-  /** The stored step output — a dry run's marker when the step was not carried out. */
-  output?: unknown;
-  /** Truncated step output — string preview or a small JSON value. */
-  output_preview?: unknown;
-  /** Set when the output was too large to store whole: `output_preview` is its head. */
-  output_truncated?: { size_chars: number; max_chars: number } | null;
+  /** Whether the step returned anything — {@link getStepOutput} reads it. */
+  has_output?: boolean;
+  /** What a dry run recorded in place of an output, for a step it did not carry out. */
+  withheld?: DryRunMarker | null;
   error?: string | null;
   /** Non-fatal honesty warnings: inputs the action ignored, or `{{refs}}` that resolved to nothing. */
   warnings?: string[] | null;
@@ -2299,11 +2300,23 @@ export interface RunStepInfo {
   decided_at?: string | null;
 }
 
+/** What one step of a run returned. */
+export interface StepOutput {
+  step_key: string;
+  output: unknown;
+  /** The start of the output's JSON. */
+  output_preview: string | null;
+  /** Set when the output was too large to store whole: `output_preview` is its head. */
+  output_truncated: { size_chars: number; max_chars: number } | null;
+}
+
 /** One end of a sub-workflow call — the run that called this one, or one it called. */
 export interface SubWorkflowRunLink {
   run_id: string;
   /** The calling step's key in the parent run. */
   step_key: string | null;
+  /** That step's name; null for a run recorded before runs kept them. */
+  step_name?: string | null;
   workflow_id: string | null;
   workflow_name: string | null;
   status: string;
@@ -2377,8 +2390,13 @@ export async function listRuns(params?: {
   return request(`/runs${qs ? `?${qs}` : ""}`);
 }
 
-export async function getRun(runId: string): Promise<RunDetail> {
-  return request(`/runs/${encodeURIComponent(runId)}`);
+/** A run and its steps; `stepOutputs: false` leaves out everything the steps returned, `outputs` too. */
+export async function getRun(runId: string, opts?: { stepOutputs: boolean }): Promise<RunDetail> {
+  return request(`/runs/${encodeURIComponent(runId)}${opts?.stepOutputs === false ? "?step_outputs=false" : ""}`);
+}
+
+export async function getStepOutput(runId: string, stepKey: string): Promise<StepOutput> {
+  return request(`/runs/${encodeURIComponent(runId)}/step-output?step_key=${encodeURIComponent(stepKey)}`);
 }
 
 /** Waits parked on a wait-for-event step (approvals inbox), oldest first. */

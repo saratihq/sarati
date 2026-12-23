@@ -26,8 +26,12 @@ workflow has moved on.
 
 ## One run
 
-Click a row for its step log: each step, its status, how long it took, and its full output. The run
+Click a row for its step log: each step, its status, how long it took, and what it returned. The run
 id is at the bottom.
+
+**From v0.2.40 on**, a step shows by its name, the one it had when the run started, and **Output** beside
+it opens all it returned. An output of more than 16,000 characters isn't kept whole: you see its start,
+and how much was cut. A run from before the upgrade still shows its steps by their ids.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
@@ -37,6 +41,11 @@ than the 50 listed opens above the list, and one that has been deleted says it i
 **From v0.2.38 on**, `GET /api/runs` gives each run an `id` as well as its `run_id`. Use the `id` to
 open, cancel or answer a teammate's run; a `run_id` finds only your own. `started_by=me` lists only the
 runs you started, and `run=<id or run_id>` only that one.
+
+**From v0.2.40 on**, each step in `GET /api/runs/<run-id>` carries its `name` and `has_output`. Add
+`?step_outputs=false` to leave out everything the steps returned, and read one step's with
+`GET /api/runs/<run-id>/step-output?step_key=<step_key>`. A failed step's error stays, and it can
+quote what an app answered.
 
 ## Dry runs
 

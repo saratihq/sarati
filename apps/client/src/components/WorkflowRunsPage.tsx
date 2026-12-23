@@ -16,13 +16,15 @@ import {
 } from "lucide-react";
 import * as api from "@/api/client";
 import type { ListedRun, RunDetail, RunStepInfo } from "@/api/client";
-import { DRY_RUN_EXPLAINED, dryRunMarkerOf, withheldSummary } from "@/lib/dryRun";
+import { DRY_RUN_EXPLAINED, withheldSummary } from "@/lib/dryRun";
 import { formatDuration, timeAgo } from "@/lib/format";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { useAuth } from "@/store/useAuth";
 import { useWorkspace } from "@/store/useOrgs";
+import RunStepOutput from "./RunStepOutput";
 import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
+import { Button } from "./ui/button";
 import { ChipGroup, type Chip } from "./ui/chip-group";
 import { useWorkflowContext } from "./WorkflowDetail";
 import WorkflowFailureEmails from "./WorkflowFailureEmails";
@@ -69,39 +71,20 @@ function StatusDot({ status, dry = false }: { status: string; dry?: boolean }) {
   );
 }
 
-// Step outputs arrive as a string preview or a small JSON value — render both.
-function previewText(value: unknown): string | null {
-  if (value == null) return null;
-  if (typeof value === "string") return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
-
-// An output too large to store is kept as its head — say so, in the unit the cap is counted in.
-function truncationNote(step: RunStepInfo): string | null {
-  const cut = step.output_truncated;
-  if (!cut) return null;
-  const n = (chars: number) => chars.toLocaleString("en-US");
-  return `Output too large to store — ${n(cut.size_chars)} characters, cap ${n(cut.max_chars)}. Showing the start of it.`;
-}
-
 function stepDuration(step: RunStepInfo): string | null {
   if (!step.started_at || !step.finished_at) return null;
   const ms = new Date(step.finished_at).getTime() - new Date(step.started_at).getTime();
   return Number.isFinite(ms) && ms >= 0 ? formatDuration(ms) : null;
 }
 
-function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
+function StepRow({ step, runId }: { step: RunStepInfo; runId: string }) {
+  const [open, setOpen] = useState(false);
   const failed = step.status === "failed" || step.status === "error" || step.status === "crashed";
-  // Only a dry run leaves markers; a real step is free to return an object that looks like one.
-  const withheld = dry ? dryRunMarkerOf(step.output) : null;
+  const withheld = step.withheld ?? null;
   const succeeded = !withheld && (step.status === "completed" || step.status === "success");
-  const output = withheld ? null : previewText(step.output_preview);
-  const truncated = truncationNote(step);
   const duration = stepDuration(step);
+  const name = step.name || step.node_id;
+  const outputLabel = `Output of ${name}`;
 
   return (
     <li className="flex items-start gap-2.5 py-2">
@@ -123,14 +106,28 @@ function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
         <div className="flex items-baseline gap-2">
           <span
             className="text-[13px] truncate"
+            title={name}
             style={{ color: failed ? "var(--orchestr-danger)" : "var(--orchestr-ink)" }}
           >
-            {step.name || step.node_id}
+            {name}
           </span>
           {duration && (
             <span className="text-[11px] shrink-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
               {duration}
             </span>
+          )}
+          {step.has_output && !withheld && (
+            <Button
+              variant="ghost"
+              size="xs"
+              className="ml-auto -my-1"
+              aria-expanded={open}
+              aria-label={outputLabel}
+              onClick={() => setOpen(!open)}
+            >
+              Output
+              {open ? <ChevronDown /> : <ChevronRight />}
+            </Button>
           )}
         </div>
         {step.waiting && (
@@ -182,23 +179,7 @@ function StepRow({ step, dry }: { step: RunStepInfo; dry: boolean }) {
             </div>
           </div>
         )}
-        {truncated && (
-          <p
-            className="text-[11px] m-0 mt-1.5 break-words"
-            style={{ color: "var(--orchestr-warning)" }}
-            data-testid="run-step-output-truncated"
-          >
-            {truncated}
-          </p>
-        )}
-        {output && (
-          <pre
-            className="m-0 mt-1.5 p-2.5 rounded-lg text-[10px] font-mono leading-relaxed overflow-x-auto max-h-40 overflow-y-auto whitespace-pre-wrap break-words"
-            style={{ background: "var(--orchestr-field-strong)", color: "var(--orchestr-ink-muted)" }}
-          >
-            {output}
-          </pre>
-        )}
+        {open && <RunStepOutput runId={runId} stepKey={step.step_key} label={outputLabel} />}
       </div>
     </li>
   );
@@ -227,7 +208,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           ) : (
             (calledBy.workflow_name ?? "another workflow")
           )}
-          {calledBy.step_key ? ` · step "${calledBy.step_key}"` : ""}
+          {calledBy.step_key ? ` · step "${calledBy.step_name ?? calledBy.step_key}"` : ""}
         </p>
       )}
       {calls.map((call) => (
@@ -237,7 +218,7 @@ function SubWorkflowLinks({ detail }: { detail: RunDetail }) {
           style={{ color: "var(--orchestr-ink-subtle)" }}
         >
           <CornerDownRight size={11} className="shrink-0" />
-          {call.step_key ? `"${call.step_key}" ran ` : "Ran "}
+          {call.step_key ? `"${call.step_name ?? call.step_key}" ran ` : "Ran "}
           {call.workflow_id ? (
             <Link href={`/workflows/${call.workflow_id}/runs`} style={linkStyle}>
               {call.workflow_name ?? "a workflow"}
@@ -301,8 +282,8 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
           </p>
         ) : (
           <ul className="list-none m-0 p-0 divide-y divide-white/5">
-            {detail.steps.map((step, i) => (
-              <StepRow key={`${step.node_id}:${i}`} step={step} dry={detail.dry_run === true} />
+            {detail.steps.map((step) => (
+              <StepRow key={step.step_key} step={step} runId={runId} />
             ))}
           </ul>
         )}
@@ -528,7 +509,7 @@ export default function WorkflowRunsPage() {
     let next: ReturnType<typeof setTimeout> | undefined;
     const fetchDetail = async () => {
       try {
-        const d = await api.getRun(expanded);
+        const d = await api.getRun(expanded, { stepOutputs: false });
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);

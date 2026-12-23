@@ -964,6 +964,8 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     const listed = await asB(http().get(`/api/runs?workflow_id=${theirs}`)).expect(200);
     expect(listed.body.runs.length).toBeGreaterThan(0);
 
+    await asB(http().get(`/api/runs/${parked}/step-output?step_key=approve`)).expect(200);
+
     const { role } = (
       await db.query<{ role: string }>(
         `DELETE FROM org_members WHERE org_id = $1 AND user_id = $2 RETURNING role`,
@@ -981,6 +983,7 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
       ).toBeNull();
       const waiting = await asB(http().get('/api/runs/waiting')).expect(200);
       expect(waiting.body.runs.map((r: { id: string }) => r.id)).not.toContain(parked);
+      await asB(http().get(`/api/runs/${parked}/step-output?step_key=approve`)).expect(404);
       await asB(http().post(`/api/runs/${parked}/events`).send({ topic: 'approve' })).expect(404);
       await asB(http().post(`/api/runs/${parked}/cancel`).send({})).expect(404);
     } finally {
@@ -1155,6 +1158,9 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     ).expect(404);
     const denied = await asKeyB(http().get(`/api/runs/${ref}`).set('X-Org-Id', orgId)).expect(200);
     expect(denied.body.status).toBe('not_found');
+    await asKeyB(http().get(`/api/runs/${ref}/step-output?step_key=approve`).set('X-Org-Id', orgId)).expect(
+      404,
+    );
 
     // The owner resumes their own run.
     await asKeyA(

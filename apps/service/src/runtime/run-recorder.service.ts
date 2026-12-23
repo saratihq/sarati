@@ -16,6 +16,8 @@ import {
   type RunLimits,
   type WorkspaceRunLimits,
 } from '../entitlements/run-limits';
+import type { DagPlan } from './dag-plan';
+import { childPlans } from './event-wait';
 import { MAX_PLAN_BYTES } from './plan-size';
 import { jsonBytesExceed } from './stored-data';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
@@ -1022,9 +1024,31 @@ function cappedJson(value: unknown): string {
   return JSON.stringify(cappedValue(value)) ?? 'null';
 }
 
-// A plan no run may start on isn't kept.
+// A plan no run may start on isn't kept; one too large to keep whole still names its steps.
 function planJson(plan: unknown): string {
-  return cappedJson(jsonBytesExceed(plan, MAX_PLAN_BYTES) ? { truncated: true } : plan);
+  if (jsonBytesExceed(plan, MAX_PLAN_BYTES)) return cappedJson({ truncated: true });
+  const names = stepNamesIn(plan);
+  return names ? JSON.stringify({ ...(cappedValue(plan) as object), step_names: names }) : cappedJson(plan);
+}
+
+function stepNamesIn(plan: unknown): Record<string, string> | null {
+  if (!Array.isArray((plan as Partial<DagPlan> | null)?.nodes)) return null;
+  const names = new Map<string, string>();
+  const open = [plan as DagPlan];
+  for (let next = open.pop(); next; next = open.pop()) {
+    for (const node of next.nodes) {
+      if (node.name) names.set(node.id, node.name);
+      open.push(...childPlans(node));
+    }
+  }
+  return Object.fromEntries(names);
+}
+
+/** The name of the step a node is, as the plan its run was recorded with has it; null where that names none. */
+export function stepNameIn(stepNames: unknown, nodeId: string): string | null {
+  if (stepNames === null || typeof stepNames !== 'object' || !Object.hasOwn(stepNames, nodeId)) return null;
+  const name = (stepNames as Record<string, unknown>)[nodeId];
+  return typeof name === 'string' ? name : null;
 }
 
 /** The run's outputs map, capped PER STEP — one oversized value must never take the whole map down. */
