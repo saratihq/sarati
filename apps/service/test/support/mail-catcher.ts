@@ -122,6 +122,20 @@ function refusal(found: Refusal): Error {
   return Object.assign(new Error(found.message), { responseCode: found.code });
 }
 
+// SMTPServer greets a client only after 100 ms, to catch one that talks first.
+class PromptServer extends SMTPServer {
+  override connect(...args: Parameters<SMTPServer['connect']>): void {
+    const before = new Set(this.connections);
+    super.connect(...args);
+    for (const connection of this.connections) {
+      if (before.has(connection)) continue;
+      const greet = connection.connectionReady.bind(connection);
+      connection.connectionReady = () => undefined;
+      greet();
+    }
+  }
+}
+
 /** Start a catcher on 127.0.0.1; STARTTLS is offered only with `tls`, so a client never upgrades onto an untrusted certificate. */
 export async function startMailCatcher(options: MailCatcherOptions = {}): Promise<MailCatcher> {
   const messages: CaughtMail[] = [];
@@ -129,7 +143,7 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
   const handed = new Set<CaughtMail>();
   let taken = 0;
   const { tls, login, refuseSender, refuseRecipient, refuseMessage, losesAnswer, queuedAs } = options;
-  const server = new SMTPServer({
+  const server = new (tls ? SMTPServer : PromptServer)({
     secure: tls?.implicit ?? false,
     ...(tls ? { key: tls.key, cert: tls.cert } : {}),
     disabledCommands: tls ? [] : ['STARTTLS'],

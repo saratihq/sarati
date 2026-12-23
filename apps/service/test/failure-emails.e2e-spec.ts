@@ -295,7 +295,7 @@ describe('failure emails (e2e)', () => {
     await db.query(`DELETE FROM refused_addresses`);
     sender()['providerPausedUntil'] = 0;
     sender()['answeredAt'] = 0;
-    await db.query(`UPDATE runtime_runs SET failure_counted = true`);
+    await db.query(`DELETE FROM runtime_runs`);
     catcher.messages.length = 0;
     refused.clear();
     unwanted.clear();
