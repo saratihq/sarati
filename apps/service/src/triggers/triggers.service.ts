@@ -23,7 +23,7 @@ import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { PG_POOL } from '../database/tokens';
 import { canonicalEnvName } from '../environments/env-name';
-import { isWorkspaceRunLimit } from '../entitlements/run-limits';
+import { isWorkspaceRunLimit, recordedWorkspaceRunLimit } from '../entitlements/run-limits';
 import { EnvironmentsService } from '../environments/environments.service';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
@@ -131,7 +131,8 @@ export interface ActivationHealth {
   held_back_by_slot: boolean;
   /** Whether it takes events now: not while paused, held back or its last stand-up unfinished, and while held only a webhook or subscription the version its environment points at still holds as it is live, a webhook registered at the intake served for it, which a delivery reaches by path alone. */
   listening: boolean;
-  status: 'paused' | 'error' | 'ok' | 'idle';
+  /** `at_run_limit`: its last events wait for the workspace's runs to finish. */
+  status: 'paused' | 'error' | 'at_run_limit' | 'ok' | 'idle';
   last_polled_at: string | null;
   last_error: string | null;
   updated_at: string | null;
@@ -1059,7 +1060,7 @@ function sameLiveTrigger(a: RuntimeTriggerActivationEntity, b: RuntimeTriggerAct
 /** Roll an activation row up to a single health status (paused → error → ok → idle). */
 function activationStatus(row: RuntimeTriggerActivationEntity): ActivationHealth['status'] {
   if (row.paused) return 'paused';
-  if (row.lastError) return 'error';
+  if (row.lastError) return recordedWorkspaceRunLimit(row.lastError) ? 'at_run_limit' : 'error';
   if (row.lastPolledAt) return 'ok';
   return 'idle';
 }

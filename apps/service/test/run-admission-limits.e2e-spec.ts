@@ -630,6 +630,9 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
       [activation],
     );
     expect(lastError.rows[0]!.last_error).toContain(RUNNING_FULL);
+    const health = async () =>
+      (await http().get(`/api/triggers/activations?workflow_id=${workflowId}`).expect(200)).body.activations;
+    expect(await health()).toEqual([expect.objectContaining({ status: 'at_run_limit', listening: true })]);
 
     fixture.release('/t8r1');
     await until(async () => (await status('t8r1')) === 'completed', 'r1 completed');
@@ -638,5 +641,6 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
     await limits.app.get(TriggersService).runActivationPollCycle();
     expect(await runs()).toBe(1);
     expect(await cursor()).not.toBe(lastFire);
+    expect(await health()).toEqual([expect.objectContaining({ status: 'ok' })]);
   }, 60_000);
 });

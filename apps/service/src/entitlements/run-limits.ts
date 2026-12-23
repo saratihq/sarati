@@ -31,6 +31,7 @@ export const RUN_LIMITS: Readonly<Record<RunLimitMetric, { env: string; default:
 export const RUN_LIMIT_MAX = 2_147_483_647;
 
 const RUN_METRICS: readonly RunMetric[] = [RUN_STEPS, RUN_LOOP_ROUNDS, RUN_ACTIVE_SECONDS];
+const WORKSPACE_METRICS: readonly WorkspaceMetric[] = [WORKSPACE_RUNNING_RUNS, WORKSPACE_UNFINISHED_RUNS];
 
 /** The per-run numbers a run was admitted under; null is none. */
 export type RunLimits = Record<RunMetric, number | null>;
@@ -160,6 +161,11 @@ export function workspaceRunLimit(metric: WorkspaceMetric, max: number): DomainE
     max,
     retry_after_s: WORKSPACE_RETRY_AFTER_SECONDS,
   });
+}
+
+/** Whether a trigger's recorded `last_error` is {@link workspaceRunLimit}'s refusal, whose words are all that is kept. */
+export function recordedWorkspaceRunLimit(error: string): boolean {
+  return WORKSPACE_METRICS.some((metric) => error.endsWith(`raise ${RUN_LIMITS[metric].env}.`));
 }
 
 /** The step tests a workspace held to `caps` may run at once: its runs' maximum, and never more than {@link MAX_RUNNING_TESTS}. */
