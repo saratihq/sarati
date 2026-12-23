@@ -352,10 +352,10 @@ describe('CodeRunner (WASM sandbox)', () => {
       );
     }, 60_000);
 
-    it('an output the host cannot parse fails its step as `Code node failed`', async () => {
+    it('an output the host cannot parse fails its step as `The Code step failed`', async () => {
       await expect(run("JSON.stringify = () => '{'; return 1;")).rejects.toMatchObject({
         constructor: DomainError,
-        message: expect.stringMatching(/^Code node failed: /),
+        message: expect.stringMatching(/^The Code step failed: /),
       });
     });
 
@@ -374,7 +374,7 @@ describe('CodeRunner (WASM sandbox)', () => {
         for (const settled of failed) {
           expect(settled).toMatchObject({
             status: 'rejected',
-            reason: { constructor: DomainError, message: 'Code node failed: uv_thread_create EAGAIN' },
+            reason: { constructor: DomainError, message: 'The Code step failed: uv_thread_create EAGAIN' },
           });
         }
         spawn.mockRestore();

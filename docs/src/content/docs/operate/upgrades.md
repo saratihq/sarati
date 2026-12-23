@@ -484,11 +484,14 @@ instead. See [Reviews](/version-control/reviews/).
 A line of that name in your `.env` did nothing for the composer's conversations. Now they go to the address it
 names, with the composer's key. Take the line out if they should go to Anthropic.
 
-#### Runs that wait no longer hold up a stop
+#### What a failed Code step says
 
-**A Code step whose code throws now says so in other words:** its error starts with
-`The code stopped with an error:` where it was `Code node threw:`. Runs that failed before keep the old
-words, so a workflow or a script that looks for them should look for both.
+Its error now starts with `The Code step` or `The code stopped`, where it was `Code node`: `Code node threw:`
+is now `The code stopped with an error:`, and `Code node timed out after 5000ms` is
+`The Code step timed out after 5000ms`. What a save says of a Code step it refuses changed alike. Runs that
+failed before keep the old words, so a workflow or a script that looks for them should look for both.
+
+#### Runs that wait no longer hold up a stop
 
 A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
 or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it. While

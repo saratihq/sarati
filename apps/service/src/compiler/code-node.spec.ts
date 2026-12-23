@@ -118,7 +118,7 @@ describe('code node compilation', () => {
         const step = { ...codeIrNode('py', { language, code: 'return 1;' }), name: 'Score it' };
         expect(() => compileWorkflowIrDag(ir([step]))).toThrow(
           new DomainError(
-            `Code node "py" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`,
+            `The Code step "py" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`,
           ),
         );
         expect(refusalDetails(() => compileWorkflowIrDag(ir([step])))).toEqual({
@@ -140,7 +140,7 @@ describe('code node compilation', () => {
     it('rejects a TypeScript snippet that does not compile', () => {
       expect(() =>
         compileWorkflowIrDag(ir([codeIrNode('bad', { language: 'ts', code: 'const x: = ;' })])),
-      ).toThrow('Code node "bad" has a TypeScript syntax error at line 1, column 10: Unexpected "="');
+      ).toThrow('The Code step "bad" has a TypeScript syntax error at line 1, column 10: Unexpected "="');
     });
   });
 
@@ -167,7 +167,7 @@ describe('code node compilation', () => {
     it('refuses a language the sandbox does not run, rather than transpiling it as TypeScript', () => {
       const code = { kind: 'code', id: 'py', language: 'python', code: 'return 1;' } as unknown as CodeNode;
       expect(() => runPlanToDag({ id: 'p', nodes: [code] })).toThrow(
-        'Code node "py" has "language": "python", which the sandbox does not run — set it to "js" or "ts", or remove it for "js"',
+        'The Code step "py" has "language": "python", which the sandbox does not run — set it to "js" or "ts", or remove it for "js"',
       );
       expect(refusalDetails(() => runPlanToDag({ id: 'p', nodes: [code] }))).toEqual({
         code: 'unsupported_code_language',

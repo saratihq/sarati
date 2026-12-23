@@ -197,7 +197,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
 
       expect(await h.ended(loop.key)).toMatchObject({ status: 'error' });
       expect((await h.steps(loop.key)).find((s) => s.node_id === 'code')?.error).toBe(
-        'Code node timed out after 5000ms',
+        'The Code step timed out after 5000ms',
       );
     }, 40_000);
 
@@ -349,7 +349,7 @@ describe('Code steps on sandbox threads (e2e, spawned service)', () => {
           error: expect.stringContaining('The service restarted while this run was going'),
         });
         expect(
-          (await h.steps(fired.key)).filter((s) => /^(Code node|The code) /.test(s.error ?? '')),
+          (await h.steps(fired.key)).filter((s) => /^(The Code step|The code) /.test(s.error ?? '')),
         ).toEqual([]);
       } finally {
         await again?.crash();

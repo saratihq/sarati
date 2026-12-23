@@ -27,7 +27,7 @@ export function codeLanguageOf(nodeId: string, raw: unknown): CodeLanguage {
   const language = CODE_LANGUAGES.find((runnable) => runnable === raw);
   if (language) return language;
   throw new DomainError(
-    `Code node "${nodeId}" has "language": ${JSON.stringify(raw)}, which the sandbox does not run — set it to ${CODE_LANGUAGE_CHOICES}, or remove it for "${DEFAULT_CODE_LANGUAGE}"`,
+    `The Code step "${nodeId}" has "language": ${JSON.stringify(raw)}, which the sandbox does not run — set it to ${CODE_LANGUAGE_CHOICES}, or remove it for "${DEFAULT_CODE_LANGUAGE}"`,
     400,
     { code: 'unsupported_code_language', node_id: nodeId },
   );
@@ -52,7 +52,7 @@ function transpileToJs(code: string, language: CodeLanguage, nodeId: string): st
     const framed = transformSync(`const ${TS_FRAME} = async () => {\n${code}\n};`, { loader: 'ts' }).code;
     return `${framed}return ${TS_FRAME}();\n`;
   } catch (err) {
-    throw new Error(`Code node "${nodeId}" ${transpileFailure(err, code)}`);
+    throw new Error(`The Code step "${nodeId}" ${transpileFailure(err, code)}`);
   }
 }
 

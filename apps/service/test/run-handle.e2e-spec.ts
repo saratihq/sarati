@@ -234,7 +234,7 @@ describe('run handle: run_id, bounded wait, and debuggable failure (e2e, isolate
         workflow_ir: ir('uncompilable', [node('mystery', 'orchestr:code', { language: 'js', code: '' })]),
       })
       .expect(400);
-    expect(String(res.body.detail)).toContain('Code node "mystery" needs a non-empty "code" snippet');
+    expect(String(res.body.detail)).toContain('The Code step "mystery" needs a non-empty "code" snippet');
     expect(res.body.failed_node_id).toBeNull(); // nothing ran, so no node failed
     expect(res.body.steps).toEqual([]);
 

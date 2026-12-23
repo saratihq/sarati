@@ -257,7 +257,7 @@ describe('the one author-time gate', () => {
           node_id: 'calc',
           node_name: 'Say',
           node_type: 'orchestr:code',
-          message: `Code node "calc" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`,
+          message: `The Code step "calc" has "language": ${JSON.stringify(language)}, which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`,
         },
       ]);
     }

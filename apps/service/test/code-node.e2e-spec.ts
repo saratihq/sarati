@@ -99,7 +99,7 @@ describe('code node over /api/runs/from-ir (e2e, isolated DB)', () => {
 
   it('a language the sandbox does not run is refused before any step runs, never run as JavaScript', async () => {
     const refusal = (prefix: string): string =>
-      `${prefix}Code node "calc" has "language": "python", which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`;
+      `${prefix}The Code step "calc" has "language": "python", which the sandbox does not run — set it to "js" or "ts", or remove it for "js"`;
     const step = await request(app.getHttpServer())
       .post('/api/runs/test-step')
       .send({
@@ -154,21 +154,21 @@ describe('code node over /api/runs/from-ir (e2e, isolated DB)', () => {
     const res = await runTs('bad', 'const total = 1;\nconst note = "€"; const x: = total;').expect(400);
     expect(res.body.code).toBe('compile_failed');
     expect(res.body.detail).toContain(
-      'Code node "bad" has a TypeScript syntax error at line 2, column 28: Unexpected "="',
+      'The Code step "bad" has a TypeScript syntax error at line 2, column 28: Unexpected "="',
     );
   });
 
   it('an unclosed TypeScript snippet is refused at its end, not at a line it does not have', async () => {
     const res = await runTs('open', 'if (trigger) {\n  return 1;').expect(400);
     expect(res.body.detail).toContain(
-      'Code node "open" has a TypeScript syntax error at the end of the snippet: Unexpected end of file',
+      'The Code step "open" has a TypeScript syntax error at the end of the snippet: Unexpected end of file',
     );
   });
 
   it('a stray closing brace is refused at its own line, not where it closed the step early', async () => {
     const res = await runTs('stray', 'const a = await Promise.resolve(1);\n}\nreturn a;').expect(400);
     expect(res.body.detail).toContain(
-      'Code node "stray" has a TypeScript syntax error at line 2, column 1: Unexpected "}"',
+      'The Code step "stray" has a TypeScript syntax error at line 2, column 1: Unexpected "}"',
     );
   });
 

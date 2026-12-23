@@ -140,7 +140,7 @@ export function mapNode(node: IRNode, translate: (value: unknown) => unknown): R
 function buildCodeNode(node: IRNode): CodeNode {
   const rawCode = node.parameters.code;
   if (typeof rawCode !== 'string' || rawCode.trim() === '') {
-    throw new Error(`Code node "${node.name}" needs a non-empty "code" snippet`);
+    throw new Error(`The Code step "${node.name}" needs a non-empty "code" snippet`);
   }
   const { onError, retry, language } = node.parameters;
   return {
