@@ -885,6 +885,12 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     expect(refused.body).toMatchObject({ code: 'needs_newer_version', node_id: 'post' });
     expect(String(refused.body.detail)).toMatch(/uses \{\{\$vars\.channel\}\}, which needs a newer Sarati\./);
 
+    const nameless = await deploy('{{$vars.channel.id}}').expect(422);
+    expect(nameless.body).toMatchObject({ code: 'names_no_variable', node_id: 'post' });
+    expect(String(nameless.body.detail)).toMatch(
+      /has \{\{\$vars\.channel\.id\}\}, which names no variable\./,
+    );
+
     const saved = await deploy('{{$name}} and {{$varsity.team}}').expect(201);
     await request(app.getHttpServer()).delete(`/api/workflows/${saved.body.workflow_id}`).expect(200);
   });

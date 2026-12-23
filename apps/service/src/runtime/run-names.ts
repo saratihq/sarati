@@ -6,6 +6,9 @@ import { MAX_PLAN_STEPS } from './plan-size';
 /** The name every run keeps its trigger's data under, beside each step's output under the step's id. */
 export const TRIGGER_NAME = 'trigger';
 
+/** The name every run keeps its workflow's variables under — persisted in plans and in runs in progress. No step and no loop's item can have it. */
+export const VARS_NAME = 'vars$';
+
 const DEFAULT_ITEM_VAR = 'item';
 
 /** What a loop over items calls its current item. */

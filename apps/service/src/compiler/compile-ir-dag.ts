@@ -12,16 +12,17 @@ import {
   type Guard,
   scopeStart,
 } from '../runtime/dag-plan';
-import { itemVarOf } from '../runtime/run-names';
+import { itemVarOf, VARS_NAME } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
-import { assertNoVarsRef } from './vars-ref';
+import { readFromRun } from './vars-ref';
 import {
   INTERNAL_ACTION_TYPE,
   PUBLIC_ACTION_TYPE,
   compileIfCondition,
   compileNativeCondition,
+  isCodeNode,
   isIfNode,
   isTriggerNode,
   makeTranslator,
@@ -103,7 +104,7 @@ function loopModeOf(node: IRNode): 'items' | 'while' {
 }
 
 /** The single switch-type predicate (mirrors `isIfNode`); a flat N-way router, no nested scope. */
-function isSwitchNode(node: IRNode): boolean {
+export function isSwitchNode(node: IRNode): boolean {
   return node.node_type === ORCHESTR_SWITCH;
 }
 
@@ -113,10 +114,7 @@ function isSwitchNode(node: IRNode): boolean {
  *   pointing at it is a hard error; undefined skips the check.
  */
 export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: string): DagPlan {
-  for (const node of ir.nodes) {
-    assertStepKeyId(node.id);
-    assertNoVarsRef(node);
-  }
+  for (const node of ir.nodes) assertStepKeyId(node.id);
   const byId = new Map(ir.nodes.map((n) => [n.id, n]));
   const nameToId = new Map(ir.nodes.map((n) => [n.name, n.id]));
   const triggerIds = new Set(ir.nodes.filter(isTriggerNode).map((n) => n.id));
@@ -155,18 +153,10 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
       !skipped(e.source_node_id) &&
       !skipped(e.target_node_id),
   );
-  // Agent tool edges (invariant #14): `port_type: 'tool'` binds the target as a tool.
-  const toolEdges = ir.edges.filter(
-    (e) =>
-      edgePortType(e) === AGENT_TOOL_PORT_TYPE &&
-      byId.has(e.source_node_id) &&
-      byId.has(e.target_node_id) &&
-      !skipped(e.source_node_id) &&
-      !skipped(e.target_node_id) &&
-      isAgentNode(byId.get(e.source_node_id)!),
-  );
+  const toolEdges = ir.edges.filter((e) => bindsTool(e, byId));
   const lowering = lowerOnce(
-    (nodeId) => makeTranslator(nameToId, triggerIds, jsonReferent(nodeId)),
+    ({ id, name }) =>
+      makeTranslator(nameToId, triggerIds, jsonReferent(id), (text) => readFromRun(text, { id, name })),
     enclosingWorkflowId,
   );
 
@@ -183,6 +173,42 @@ export function compileWorkflowIrDag(ir: WorkflowIR, enclosingWorkflowId?: strin
   );
 }
 
+/** Whether `edge` binds its target to an agent as a tool (invariant #14); a trigger's never does. */
+function bindsTool(edge: IREdge, byId: ReadonlyMap<string, IRNode>): boolean {
+  if (edgePortType(edge) !== AGENT_TOOL_PORT_TYPE) return false;
+  const [from, to] = [byId.get(edge.source_node_id), byId.get(edge.target_node_id)];
+  return !!from && !!to && !isTriggerNode(from) && !isTriggerNode(to) && isAgentNode(from);
+}
+
+/** Each step of a document with the values a run fills references in, as the compiler hands them on; one that can't be compiled is left out. */
+export function valuesFilledIn(ir: {
+  nodes?: unknown;
+  edges?: unknown;
+}): Array<{ node: IRNode; values: unknown[] }> {
+  const records = (list: unknown): unknown[] => (Array.isArray(list) ? list.filter(isRecord) : []);
+  const nodes = records(ir.nodes) as IRNode[];
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const toolEdges = (records(ir.edges) as IREdge[]).filter((e) => bindsTool(e, byId));
+  const tools = new Set(toolEdges.map((e) => e.target_node_id));
+  return nodes.flatMap((node) => {
+    const values: unknown[] = [];
+    const handedOn = (value: unknown): unknown => {
+      values.push(value);
+      return value;
+    };
+    // Nothing of these two is filled, and a Code step's text would be translated for nothing.
+    if (isTriggerNode(node) || isCodeNode(node)) return [{ node, values }];
+    try {
+      const lowering = lowerOnce(() => handedOn, undefined);
+      if (tools.has(node.id)) lowering.tool(node);
+      else lowering.step(node, []);
+    } catch {
+      return [];
+    }
+    return [{ node, values }];
+  });
+}
+
 /** What each step and agent tool compiles to, wherever in the plan it stands. */
 interface Lowering {
   step(node: IRNode, guards: Guard[]): DagNode;
@@ -191,7 +217,7 @@ interface Lowering {
 
 // Error lanes repeat every step they share, so each is worked out once and only its own guards, body, tools and lane differ.
 function lowerOnce(
-  translatorFor: (nodeId: string) => (value: unknown) => unknown,
+  translatorFor: (node: IRNode) => (value: unknown) => unknown,
   enclosingWorkflowId: string | undefined,
 ): Lowering {
   const steps = new Map<IRNode, DagNode>();
@@ -199,14 +225,14 @@ function lowerOnce(
   return {
     step(node, guards) {
       const known = steps.get(node) ?? {
-        ...buildDagNode(node, translatorFor(node.id), [], enclosingWorkflowId),
+        ...buildDagNode(node, translatorFor(node), [], enclosingWorkflowId),
         ...(node.name ? { name: node.name } : {}),
       };
       steps.set(node, known);
       return { ...known, guards };
     },
     tool(node) {
-      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node.id), enclosingWorkflowId);
+      const known = tools.get(node) ?? buildAgentTool(node, translatorFor(node), enclosingWorkflowId);
       tools.set(node, known);
       return { ...known };
     },
@@ -680,6 +706,13 @@ function buildForEachNode(
   // Read before its references are filled in, so what they hold never changes what the list is.
   const items = translate(listWrittenIn(rawItems) ?? rawItems) as string | unknown[];
   const itemVar = itemVarOf(node.parameters);
+  if (itemVar === VARS_NAME) {
+    throw new DomainError(
+      `Loop "${node.name}" can't call its item "${itemVar}": a run keeps the workflow's variables under that name.`,
+      400,
+      { node_id: node.id },
+    );
+  }
   const body = { id: `${node.id}:body`, nodes: [] };
   return { kind: 'forEach', id: node.id, name: node.name, items, itemVar, body, guards };
 }

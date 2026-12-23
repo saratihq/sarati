@@ -175,6 +175,14 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
       [broken, JSON.stringify([edge('two', 'one')])],
     );
 
+    const newer = await publish('i_uses_a_variable', [say('hi')], [edge('trigger', 'hi')]);
+    await db.query(
+      `UPDATE workflow_versions
+          SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{nodes,1,parameters,texts}', '["{{$vars.channel}}"]')::json
+        WHERE workflow_id = $1`,
+      [newer],
+    );
+
     const versionOf = async (workflow: string): Promise<string> =>
       (
         await db.query<{ id: string }>(
@@ -247,6 +255,7 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
           ['f_asks_in_staging', null, 'waits_for_event'],
           ['g_callable_in_staging', 'not_callable', null],
           ['h_waits_in_production', 'waits_for_event', null],
+          ['i_uses_a_variable', 'cannot_run', 'not_live'],
         ] as const
       ).map(([name, production, staging]) => [name, `production: ${production}`, `staging: ${staging}`]),
     );
@@ -258,7 +267,8 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
     const REFUSED: Record<string, RegExp> = {
       not_live: /has no live version in the "(staging|uat)" environment/,
       not_callable: /doesn't declare itself callable/,
-      cannot_run: /can't run: These steps form a cycle/,
+      cannot_run:
+        /can't run: (These steps form a cycle|"hi" uses \{\{\$vars\.channel\}\}, which needs a newer Sarati)/,
       waits_for_event: /pauses for human input/,
     };
     const envs = await db.query<{ id: string; name: string }>(

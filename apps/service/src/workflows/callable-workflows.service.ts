@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
 import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import { assertReadsNoVariable } from '../compiler/vars-used';
 import { rawQuery } from '../database/raw-query';
 import type { WorkflowIR } from '../ir/models';
 import { pausesForEvent } from '../runtime/event-wait';
@@ -130,9 +131,9 @@ function whyUncallable(
   if (!ir) return 'cannot_run';
   if (!contract) return 'not_callable';
   try {
-    return pausesForEvent(compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId))
-      ? 'waits_for_event'
-      : null;
+    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
+    assertReadsNoVariable(ir);
+    return pausesForEvent(plan) ? 'waits_for_event' : null;
   } catch {
     return 'cannot_run';
   }

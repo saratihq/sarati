@@ -1,21 +1,46 @@
 import { DomainError } from '../common/domain-error';
-import type { IRNode } from '../ir/models';
-import { referencesIn } from '../runtime/reference-scan';
-import { isCodeNode, isTriggerNode } from './compile-ir';
+import { findReferences, referencesIn, replaceReferences } from '../runtime/reference-scan';
+import { VARS_NAME } from '../runtime/run-names';
+import { VARIABLE_NAME_SHAPE } from '../runtime/variable-rules';
 
-// A `{{$vars…}}`, by what follows the first `{{`: a third brace or another `{{` may come before it. `$varsity` is another name.
-const VARS_REF = /(?:^\{?|\{\{)\s*(\$vars(?![\w$-])(?:\.[\w-]{1,50})?)/;
+/** The reserved root of `{{$vars.<name>}}` — persisted in saved workflows, so renaming it is a data migration. */
+export const VARS_ROOT = '$vars';
 
-/** Refuses a step that holds `{{$vars…}}`: a newer release fills it, and this one would send it as text. Triggers and Code steps fill no reference. */
-export function assertNoVarsRef(node: IRNode): void {
-  if (isTriggerNode(node) || isCodeNode(node)) return;
-  for (const { content } of referencesIn(node.parameters)) {
-    const found = VARS_REF.exec(content.trim())?.[1];
-    if (found === undefined) continue;
+const NAMED = /^\$vars\s*\.\s*(\S+)$/;
+// A third brace or another `{{` may come before it, and `$varsity` is another name.
+const MEANT = /(?:^\{?|\{\{)\s*\$vars(?![\w$-])/;
+const LONGEST_SHOWN = 60;
+
+/** The variable a `{{…}}` holding `content` names: `''` when it is meant to name one and doesn't, null for any other reference. */
+function variableIn(content: string): string | null {
+  const ref = content.trim();
+  const name = NAMED.exec(ref)?.[1];
+  if (name !== undefined && VARIABLE_NAME_SHAPE.test(name)) return name;
+  // The name a run keeps the values under is never one to write: alone, it would hand out all of them.
+  const root = ref
+    .split('.')
+    .map((part) => part.trim())
+    .find(Boolean);
+  return MEANT.test(ref) || root === VARS_ROOT || root === VARS_NAME ? '' : null;
+}
+
+/** What `variableIn` answers for each reference in `value`, wherever it is nested, in order; other references are left out. */
+export function variablesIn(value: unknown): string[] {
+  return [...referencesIn(value)].map(({ content }) => variableIn(content)).filter((name) => name !== null);
+}
+
+/** `text` of `step` with each `{{$vars.<name>}}` as the run reads it; one that names no variable is refused. */
+export function readFromRun(text: string, step: { id: string; name: string }): string {
+  return replaceReferences(text, findReferences(text), ({ start, end, content }) => {
+    const name = variableIn(content);
+    if (name === null) return text.slice(start, end);
+    if (name !== '') return `{{${VARS_NAME}.${name}}}`;
+    const written = content.trim();
+    const shown = written.length > LONGEST_SHOWN ? `${written.slice(0, LONGEST_SHOWN)}…` : written;
     throw new DomainError(
-      `"${node.name}" uses {{${found}}}, which needs a newer Sarati. Update Sarati, or write the value into the step itself.`,
+      `"${step.name || step.id}" has {{${shown}}}, which names no variable. Write {{${VARS_ROOT}.name}}, with the variable's own name after the dot.`,
       400,
-      { code: 'needs_newer_version', node_id: node.id },
+      { code: 'names_no_variable', node_id: step.id },
     );
-  }
+  });
 }
