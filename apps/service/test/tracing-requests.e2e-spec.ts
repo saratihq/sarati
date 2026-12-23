@@ -1,5 +1,3 @@
-import { randomUUID } from 'node:crypto';
-
 import { Client } from 'pg';
 
 import { Collector, type SentEntry } from './support/collector';
@@ -178,8 +176,12 @@ describe('what tracing sends of the requests a service answers (e2e, spawned ser
       await db.end();
     }
     const reader = new AbortController();
-    const events = `/api/chat/${randomUUID()}/production/events?session_id=${MARK}`;
-    const stream = await fetch(`${service!.base}${events}`, { signal: reader.signal });
+    const deployed = await ask(201, 'POST', '/api/deploy', token, { workflow_json: toolDoc('ours') });
+    const events = `/api/chat/${String(deployed.workflow_id)}/production/events?session_id=${MARK}`;
+    const stream = await fetch(`${service!.base}${events}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: reader.signal,
+    });
     expect(stream.status).toBe(200);
     reader.abort();
     await new Promise((r) => setTimeout(r, 300));
