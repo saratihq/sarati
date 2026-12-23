@@ -426,6 +426,22 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
   it, doesn't give its place back. Where [sign-up is open](#open-sign-up), every invite counts the
   moment it is made, emailed or not, and past either none is made.
 
+### Emails about failed workflows
+
+Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed).
+Nothing else needs setting up.
+
+| Variable | Default | What it sets |
+|---|---|---|
+| `FAILURE_EMAILS_PER_DAY` | `20` | The most of these emails the instance sends in any 24 hours, to everybody together. `0` sends none. |
+
+At the most, the others wait, and the log says how many once a day:
+`10 email(s) about failed workflows are held back: 20 were sent in the last 24 hours, …`. The default leaves
+room for sign-up codes and invites on a free plan of 100 emails a day; raise it if yours allows more.
+With `PGBOSS_ENABLED=false` none is sent.
+
+### What stops the service at boot
+
 The service stops at boot, naming the variable and never its value, when `SMTP_PORT`,
 `SMTP_USERNAME` or `SMTP_PASSWORD` is set without `SMTP_HOST`; when only one of `SMTP_USERNAME`
 and `SMTP_PASSWORD` is set; when both transports are set; when either is set without
@@ -487,7 +503,9 @@ passwords, are each emailed to the account, with a link to reset the password, a
 or disconnecting Google, GitHub or single sign-on, and turning two-step verification on or off,
 new backup codes and a pause after too many wrong codes, or after too many wrong passwords or codes
 on a device that's signed in, at an address the account holds confirmed,
-or through an invite while no other account holds it confirmed. None
+or through an invite while no other account holds it confirmed. An email about a failed workflow names the
+workflow, its environment, the step, how often and when it failed, and links to the run; it never holds the
+error or what the run was given. None
 of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key` of `invite:<invite id>`,
 `sign_up_code:<challenge id>:<send>`, `account_exists:<challenge id>:<send>`,
 `password_reset_code:<challenge id>:<send>`, `reset_use_provider:<challenge id>:<send>`,
@@ -495,8 +513,8 @@ of them loads a remote image or tracks anything. Resend gets an `Idempotency-Key
 `method_connected:<identity id>`, `method_disconnected:<identity id>`,
 `email_change_code:<challenge id>:<send>`, `email_changed:<challenge id>`,
 `two_step_enabled:<random id>`, `two_step_disabled:<random id>`,
-`backup_codes_regenerated:<random id>`, `two_step_paused:<user id>:<paused until>` or
-`confirm_paused:<user id>:<time>`, so a request
+`backup_codes_regenerated:<random id>`, `two_step_paused:<user id>:<paused until>`,
+`confirm_paused:<user id>:<time>` or `workflow_failed:<email id>`, so a request
 it sees twice is sent once.
 
 A code or notice is sent once what it is about is saved, and the answer never waits for it. When
@@ -513,7 +531,9 @@ While it sends none, every screen that asks for a code says no code was sent, wh
 known, when to try again, the same for every address and counting against none of its limits; a
 screen already waiting for a code says one that hasn't arrived won't. Where Google, GitHub or single
 sign-on is set up, the sign-up screens offer it, as it needs no email. An invite is still made, its
-link shown to send yourself, and a notice is not sent later. Restart the service once a higher limit
+link shown to send yourself, and a notice is not sent later. An email about a failed workflow is the exception:
+it waits and goes once email works again, for up to a day. One whose answer never came is tried up to three times, five
+minutes apart, so over SMTP it can, rarely, arrive twice. Restart the service once a higher limit
 is in place to send again sooner.
 
 The log names each message by its purpose and id, and how the provider knows it — `Emailed invite

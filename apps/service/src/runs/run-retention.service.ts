@@ -9,12 +9,15 @@ import type { EnvConfig } from '../config/env.config';
 import { isLockNotAvailable } from '../database/pg-errors';
 import { rawMutate, rawQuery } from '../database/raw-query';
 import { DbosRuntime, type WorkflowState } from '../dbos/dbos-runtime';
+import { FailedRunCounter } from './failed-run-counter';
 import { endedPastAge, endedTree, expiredRunTree, treeKept, treeOf } from './run-history';
 
 const BATCH = 100;
 const CHUNK = 1_000;
 const LOCK_TIMEOUT = '2s';
 const BUDGET_MS = 10 * 60_000;
+/** The most a pass spends counting failed runs before it deletes, counted or not. */
+const COUNT_BUDGET_MS = 10_000;
 const PAUSE_MS = 200;
 
 /** What one pass did. */
@@ -85,6 +88,7 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly dbos: DbosRuntime,
     private readonly deadline: ShutdownDeadline,
+    private readonly failures: FailedRunCounter,
   ) {}
 
   /** RUN_HISTORY_MAX_AGE_HOURS; 0 keeps every run. */
@@ -138,6 +142,7 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
     const result: RetentionResult = { deleted: 0, forgotten: 0, heldByDbos: 0, skipped: 0 };
     const hours = this.maxAgeHours;
     if (hours <= 0) return result;
+    await this.countFailures(stop);
     const dbosOn = this.config.get('env', { infer: true }).dbosEnabled;
     let after = { at: '-infinity', id: '' };
     while (!stop.aborted) {
@@ -164,6 +169,17 @@ export class RunRetentionService implements OnApplicationBootstrap, OnModuleDest
       if (result.deleted + result.forgotten > before) await pause(PAUSE_MS, stop);
     }
     return result;
+  }
+
+  // A run deleted uncounted is missing from its workflow's failure email, and history is deleted on time all the same.
+  private async countFailures(stop: AbortSignal): Promise<void> {
+    try {
+      await this.failures.count(stop, COUNT_BUDGET_MS);
+    } catch (err) {
+      this.logger.warn(
+        `run retention could not count failed runs first, and deletes all the same: ${errorMessage(err)}`,
+      );
+    }
   }
 
   private visit(

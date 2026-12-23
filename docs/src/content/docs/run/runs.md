@@ -239,6 +239,27 @@ whole install:
 - A very large PNG may not fit into a PDF: one of 24 megapixels does, one of 48 does not. A JPEG of that
   size does.
 
+## When a workflow fails, you're emailed
+
+Where Sarati is [set up to send email](/operate/configuration/#email), whoever made a workflow is emailed
+when a run of it that a trigger started fails: a webhook, a schedule, an app's trigger or a public chat. The
+email names the workflow, the environment, the time and the step, and links to the run. It never holds
+the error, which can contain what the run was given.
+
+- **Not for every run.** A run you start yourself or a program starts, a dry run, and a run another workflow called email
+  nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run.
+- **At most one a day** for each workflow and environment, saying how often it has failed since the first time. After
+  the third they come once a week. A workflow that hasn't failed for 7 days starts over.
+- **Nobody gets more than 5 in 24 hours**, and the instance sends 20 at most
+  ([`FAILURE_EMAILS_PER_DAY`](/operate/configuration/#emails-about-failed-workflows)). The others wait and
+  go once there is room, if the workflow failed again in the last 24 hours.
+- **If its maker can't be emailed**, because they left the workspace or never confirmed their address, the
+  workspace's owners are.
+
+Turn them off for one workflow with **Email me when it fails** on its **Runs** page, which the email
+links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns
+them off, nobody else is emailed instead.
+
 ## How long runs are kept
 
 A finished run is deleted 14 days after it finishes, with its steps, the files they stored and its

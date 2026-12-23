@@ -924,6 +924,37 @@ export async function turnOffTwoStep(factor: SecondFactor | null): Promise<void>
   await request("/account/two-step", { method: "DELETE", body: JSON.stringify(factor ?? {}) });
 }
 
+// ─── The emails that say a workflow failed ───
+
+/** Whether the signed-in person wants these emails, and why this instance sends none, if it doesn't. */
+export interface FailureEmailSetting {
+  on: boolean;
+  unavailable: "no_mail" | "turned_off" | null;
+}
+
+/** The same for one workflow: `sent_as` is why its emails go to this person, null when they don't; `all_off` when they turned them off for every workflow. */
+export interface WorkflowFailureEmailSetting {
+  on: boolean;
+  sent_as: "maker" | "owner" | null;
+  all_off: boolean;
+}
+
+export function getFailureEmails(): Promise<FailureEmailSetting> {
+  return request("/account/failure-emails");
+}
+
+export function setFailureEmails(on: boolean): Promise<FailureEmailSetting> {
+  return request("/account/failure-emails", { method: "PUT", body: JSON.stringify({ on }) });
+}
+
+export function getWorkflowFailureEmails(workflowId: string): Promise<WorkflowFailureEmailSetting> {
+  return request(`/workflows/${workflowId}/failure-emails`);
+}
+
+export function setWorkflowFailureEmails(workflowId: string, on: boolean): Promise<WorkflowFailureEmailSetting> {
+  return request(`/workflows/${workflowId}/failure-emails`, { method: "PUT", body: JSON.stringify({ on }) });
+}
+
 export async function startProviderReverify(provider: SignInProvider, bindingHash: string): Promise<ProviderFlowStart> {
   return request(providerPath(provider, "reverify/start"), {
     method: "POST",

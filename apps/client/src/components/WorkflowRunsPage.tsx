@@ -25,6 +25,7 @@ import RunWaitingNote, { waitingLabel } from "./RunWaitingNote";
 import { SaratiLoader } from "./SaratiLogo";
 import { ChipGroup, type Chip } from "./ui/chip-group";
 import { useWorkflowContext } from "./WorkflowDetail";
+import WorkflowFailureEmails from "./WorkflowFailureEmails";
 
 const LIST_POLL_MS = 3000;
 
@@ -578,11 +579,14 @@ export default function WorkflowRunsPage() {
             <ChipGroup kind="filter" label="Whose runs" chips={SHOWN} value={shown} onChange={setShown} className="ml-auto" />
           )}
         </div>
-        {workspace.kind === "team" && (
-          <p className="text-[12px] m-0 mt-1" style={{ color: "var(--orchestr-ink-subtle)" }}>
-            {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
-          </p>
-        )}
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-6 gap-y-2">
+          {workspace.kind === "team" && (
+            <p className="flex-[1_1_260px] text-[12px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+              {`Everyone in ${workspace.name ?? "your team"} sees these runs and what each step returned.`}
+            </p>
+          )}
+          <WorkflowFailureEmails key={workflowId} workflowId={workflowId} />
+        </div>
       </div>
 
       {linked && (

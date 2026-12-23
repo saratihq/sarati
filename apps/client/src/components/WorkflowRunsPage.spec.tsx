@@ -10,6 +10,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listRuns: vi.fn(),
   getRun: vi.fn(),
+  getWorkflowFailureEmails: vi.fn(() => Promise.resolve({ on: true, sent_as: "maker", all_off: false })),
 }));
 let search = "";
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(search) }));
@@ -164,6 +165,13 @@ describe("WorkflowRunsPage", () => {
   });
 
   // The editor's Run is the one control that starts a run for every trigger kind; the overview has none.
+  it("has the switch for emails about this workflow, even before it ever ran", async () => {
+    listRuns.mockResolvedValue({ runs: [] });
+    render(<WorkflowRunsPage />);
+    expect(await screen.findByRole("switch", { name: "Email me when it fails" })).toBeChecked();
+    expect(api.getWorkflowFailureEmails).toHaveBeenLastCalledWith("wf-1");
+  });
+
   it("an empty history points to Run in the editor, never to the overview", async () => {
     listRuns.mockResolvedValue({ runs: [] });
     render(<WorkflowRunsPage />);

@@ -453,7 +453,8 @@ CREATE TABLE public.runtime_runs (
     org_id uuid,
     limits json,
     steps_used integer DEFAULT 0 NOT NULL,
-    active_since timestamp with time zone
+    active_since timestamp with time zone,
+    failure_counted boolean DEFAULT false NOT NULL
 );
 
 
@@ -1232,6 +1233,13 @@ CREATE INDEX ix_runtime_runs_ended_roots ON public.runtime_runs USING btree (fin
 --
 
 CREATE INDEX ix_runtime_runs_samples ON public.runtime_runs USING btree (workflow_id, user_id, finished_at DESC NULLS LAST, id DESC) WHERE workflow_id IS NOT NULL AND status = 'completed' AND outputs IS NOT NULL;
+
+
+--
+-- Name: ix_runtime_runs_failures_uncounted; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_failures_uncounted ON public.runtime_runs USING btree (finished_at, id) WHERE NOT failure_counted AND status = 'error' AND source IN ('trigger', 'webhook') AND parent_run_id IS NULL AND NOT dry_run AND workflow_id IS NOT NULL;
 
 
 --
@@ -2218,6 +2226,71 @@ CREATE TABLE public.instance_state (
 );
 
 INSERT INTO public.instance_state (id) VALUES (true);
+
+--
+-- Name: failure_alerts; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_alerts (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    workflow_id uuid NOT NULL,
+    environment_id uuid NOT NULL,
+    failures integer NOT NULL,
+    first_failed_at timestamp with time zone NOT NULL,
+    last_failed_at timestamp with time zone NOT NULL,
+    last_run_id character varying(200) NOT NULL,
+    emails integer DEFAULT 0 NOT NULL,
+    next_email_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_alerts_pkey PRIMARY KEY (id),
+    CONSTRAINT uq_failure_alerts_workflow_environment UNIQUE (workflow_id, environment_id),
+    CONSTRAINT failure_alerts_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE,
+    CONSTRAINT failure_alerts_environment_id_fkey FOREIGN KEY (environment_id) REFERENCES public.environments(id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_failure_alerts_environment ON public.failure_alerts USING btree (environment_id);
+
+--
+-- Name: failure_emails; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_emails (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    alert_id uuid NOT NULL,
+    user_id uuid,
+    number integer NOT NULL,
+    failures integer,
+    first_failed_at timestamp with time zone,
+    last_failed_at timestamp with time zone,
+    last_run_id character varying(200),
+    tries integer DEFAULT 0 NOT NULL,
+    tried_at timestamp with time zone,
+    settled_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_emails_pkey PRIMARY KEY (id),
+    CONSTRAINT failure_emails_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL
+);
+
+CREATE INDEX ix_failure_emails_alert ON public.failure_emails USING btree (alert_id);
+
+CREATE INDEX ix_failure_emails_user ON public.failure_emails USING btree (user_id);
+
+--
+-- Name: failure_email_opt_outs; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.failure_email_opt_outs (
+    user_id uuid NOT NULL,
+    workflow_id uuid,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT failure_email_opt_outs_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE,
+    CONSTRAINT failure_email_opt_outs_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_failure_email_opt_outs_all ON public.failure_email_opt_outs USING btree (user_id) WHERE (workflow_id IS NULL);
+
+CREATE UNIQUE INDEX uq_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (user_id, workflow_id) WHERE (workflow_id IS NOT NULL);
+
+CREATE INDEX ix_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (workflow_id);
 
 --
 -- PostgreSQL database dump complete

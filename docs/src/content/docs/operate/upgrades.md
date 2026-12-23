@@ -362,6 +362,15 @@ Saving now warns of a tool wire from a step that is no **AI Agent**. No run ever
 step it leads to runs as if the wire weren't there. The composer and connected agents can no longer
 draw one.
 
+**Whoever made a workflow is now emailed when it fails**, where [email](/operate/configuration/#email) is set up:
+at most once a day for each workflow and environment, and 20 a day from the whole instance. It is on for
+everybody from this version on. To send none, set `FAILURE_EMAILS_PER_DAY=0` before you upgrade; each person can
+also turn them off for one workflow or for all
+([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)). Runs that failed before the upgrade email nobody.
+Going back, none is sent; coming forward again, a workflow that failed there in the last 24 hours is emailed about.
+
+A workspace's name in an invite email no longer turns into a link when it looks like a web address.
+
 The composer and connected agents now hear, with each edit, what saving would newly warn of, such as a
 Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
 wrong, and to tell you the rest and leave it alone.

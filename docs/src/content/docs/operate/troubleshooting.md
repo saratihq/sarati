@@ -968,6 +968,21 @@ log says why it wasn't sent, naming the invite by its id:
 `sarati-test-mail you@example.com` sends a test message from the server and prints why it failed,
 the same way ([Testing it](/operate/configuration/#testing-it)).
 
+## A workflow failed and nobody was emailed
+
+Look in this order:
+
+1. **The boot log.** `No email is sent when a workflow fails: …` says why: no email transport is configured,
+   `FAILURE_EMAILS_PER_DAY` is `0`, or `PGBOSS_ENABLED` is `false`.
+2. **How the run started.** Only one that a trigger started counts, not one from the editor or another workflow
+   ([which runs count](/run/runs/#when-a-workflow-fails-youre-emailed)).
+3. **The workflow's Runs page.** Whoever the email goes to sees **Email me when it fails** there, and whether it
+   is on. Somebody who sees no switch gets no email.
+4. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
+   `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
+
+One email a day is the most for one workflow and environment, so a second failure on the same day emails nobody.
+
 ## A sign-up code never arrives
 
 The sign-up is saved either way and the screen asks for the code; the code is sent after. The

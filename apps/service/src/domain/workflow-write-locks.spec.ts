@@ -34,6 +34,14 @@ const RUN_LOCK =
   "a run's own rows under that run's row lock, taken first, updating the run's row at most once; nothing in it reaches the workflow row, so a workflow delete waiting on the run's row only waits for it to commit, never a cycle";
 const RUN_RETENTION =
   "a finished run tree's rows, each taken FOR UPDATE NOWAIT in id order before anything else, the tree deleted whole; it never waits on a run row, so a workflow delete's SET NULL only waits for its commit";
+const FAILURES_COUNTED =
+  'failed runs counted: it takes their workflow and environment rows KEY SHARE before any run or count, passing over one a delete holds, then only runs nobody holds, and gives up any wait after 500 ms, so a workflow delete waits for it to commit, never a cycle';
+const FAILURE_COUNT =
+  'one statement on count rows, holding nothing else a delete reaches while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
+const FAILURE_COUNT_READ =
+  'one autocommit statement that locks only day-old emails nothing else waits on, and reads the counts without a lock';
+const FAILURE_SWITCH =
+  "a person's own switches, one row for each workflow: a workflow delete waits for it to commit or is waited for over that one row, never a cycle";
 const THREAD =
   'one autocommit statement on a thread row: it holds no other lock while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
 
@@ -182,6 +190,36 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   'service:runtime/run-recorder.service.ts#forgetSubWorkflowCharges#runtime_runs': {
     in: 'transaction',
     why: RUN_LOCK,
+  },
+  'service:runs/failed-run-counter.ts#forget#failure_alerts': { in: 'transaction', why: FAILURE_COUNT },
+  'service:runs/failed-run-counter.ts#countBatch#runtime_runs': { in: 'transaction', why: FAILURES_COUNTED },
+  'service:runs/failed-run-counter.ts#countBatch#failure_alerts': {
+    in: 'transaction',
+    why: FAILURES_COUNTED,
+  },
+  'service:failure-emails/failure-email-sender.ts#dropOld#failure_alerts': {
+    in: 'autocommit',
+    why: FAILURE_COUNT_READ,
+  },
+  'service:failure-emails/failure-email-sender.ts#forgetAll#failure_alerts': {
+    in: 'autocommit',
+    why: FAILURE_COUNT,
+  },
+  'service:failure-emails/failure-email-sender.ts#claim#failure_alerts': {
+    in: 'autocommit',
+    why: FAILURE_COUNT,
+  },
+  'service:failure-emails/failure-email-sender.ts#settle#failure_alerts': {
+    in: 'autocommit',
+    why: FAILURE_COUNT,
+  },
+  'service:failure-emails/failure-email-settings.service.ts#write#failure_email_opt_outs': {
+    in: 'autocommit',
+    why: FAILURE_SWITCH,
+  },
+  'service:accounts/account-deletion.service.ts#finalize#failure_email_opt_outs': {
+    in: 'transaction',
+    why: FAILURE_SWITCH,
   },
   'agent:composer/thread-store.ts#resolve#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#deleteThread#composer_threads': { in: 'autocommit', why: THREAD },
@@ -844,6 +882,8 @@ describe('vault: every write under a workflow locks the workflow row first (cons
     expect([...guarded].sort()).toEqual([
       'composer_thread_events',
       'composer_threads',
+      'failure_alerts',
+      'failure_email_opt_outs',
       'review_approvals',
       'review_comments',
       'review_test_results',

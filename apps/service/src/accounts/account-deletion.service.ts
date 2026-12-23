@@ -523,6 +523,8 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
               agents AS (DELETE FROM agent_grants WHERE user_id = $1),
               idem AS (DELETE FROM idempotency_keys WHERE user_id = $1),
               settings AS (DELETE FROM user_settings WHERE user_id = $1),
+              told AS (UPDATE failure_emails SET user_id = NULL WHERE user_id = $1),
+              untold AS (DELETE FROM failure_email_opt_outs WHERE user_id = $1),
               secrets AS (DELETE FROM platform_secrets WHERE user_id = $1),
               identities AS (DELETE FROM user_identities WHERE user_id = $1),
               sessions AS (DELETE FROM auth_sessions WHERE user_id = $1),

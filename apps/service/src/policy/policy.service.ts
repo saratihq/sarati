@@ -33,9 +33,12 @@ export class PolicyService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
   async can(principal: Principal, action: PolicyAction, subject: PolicySubject): Promise<boolean> {
-    const userId = principal.user.id;
     if (!reachesOrg(principal, subject.orgId ?? null)) return false;
+    return this.personCan(principal.user.id, action, subject);
+  }
 
+  /** What {@link can} answers for the account `userId` signed in, asked where no request carries a principal. */
+  async personCan(userId: string, action: PolicyAction, subject: PolicySubject): Promise<boolean> {
     if (subject.orgId) {
       const member = await this.dataSource.manager.findOne(OrgMemberEntity, {
         where: { orgId: subject.orgId, userId },

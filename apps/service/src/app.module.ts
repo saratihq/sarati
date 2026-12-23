@@ -19,6 +19,7 @@ import { validateEnv, warnRetiredEnv, type EnvConfig } from './config/env.config
 import { CoreModule } from './core.module';
 import { DatabaseModule } from './database/database.module';
 import { EnvironmentsModule } from './environments/environments.module';
+import { FailureEmailsModule } from './failure-emails/failure-emails.module';
 import { HealthController } from './health/health.controller';
 import { requestLogLevel } from './health/request-log-level';
 import { JobsModule } from './jobs/jobs.module';
@@ -124,6 +125,8 @@ import { rateLimitKey } from './common/rate-limit-key';
     PlatformModule,
     // Deleting an account: its mark, and the finish that runs in process.
     AccountsModule,
+    // The email somebody gets when a workflow of theirs fails.
+    FailureEmailsModule,
   ],
   controllers: [HealthController],
   providers: [
