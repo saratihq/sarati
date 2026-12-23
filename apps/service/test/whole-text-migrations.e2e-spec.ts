@@ -20,6 +20,9 @@ const probeOf = (name: string): string => CANARIES.find(({ migration }) => name.
 const CANARY = probeOf(M077);
 const PLAN_CANARY = probeOf('087_plan_text_whole.sql');
 
+/** So many in one text that a repair which looks back from each of them takes minutes. */
+const MANY = 100_000;
+
 /** What a row's JSON says, as an earlier release wrote it, and what it says once repaired; the same where nothing is broken. */
 const TEXTS: Array<[string, string, string]> = [
   ['half an emoji', String.raw`{"name":"cut \ud83d"}`, '{"name":"cut �"}'],
@@ -41,11 +44,12 @@ const TEXTS: Array<[string, string, string]> = [
   ['in a key, further in', String.raw`{"a":[{"\ud83d":"\u0000"}]}`, '{"a":[{"�":"�"}]}'],
   ['the six characters as plain text', String.raw`{"name":"\\ud83d"}`, String.raw`{"name":"\\ud83d"}`],
   ['a whole emoji, escaped', String.raw`{"name":"\ud83d\ude00"}`, String.raw`{"name":"\ud83d\ude00"}`],
+  ['very many', `{"name":"${String.raw`\ud83d`.repeat(MANY)}"}`, `{"name":"${'�'.repeat(MANY)}"}`],
   ['another control character', String.raw`{"name":"\u0001"}`, String.raw`{"name":"\u0001"}`],
 ];
 
 /** What a trigger keeps, half an emoji in it: a webhook's registration in its settings, a poll in the id of an event it has seen. */
-const REGISTERED = String.raw`{"webhookUrl":"https://e2e.example/hook","registration":{"subscriptionId":"1"},"props":{"q":"\ud83d"}}`;
+const REGISTERED = `{"webhookUrl":"https://e2e.example/hook","registration":{"subscriptionId":"1"},"props":{"q":"${String.raw`\ud83d`.repeat(MANY)}"}}`;
 const SEEN = String.raw`["id:cut \ud83d","id:\u0000"]`;
 
 /** A server set up without a locale makes its databases in SQL_ASCII, which knows no character by its number. */
@@ -73,8 +77,9 @@ describe.each(ENCODINGS)(
       base: { run_id: 'before', status: 'completed', error: null },
       head: { run_id: 'after', status: 'error', error: cut },
       regression: { changed: [{ node_id: 'code', path: 'msg', before: 'whole 😀', after: cut }] },
+      many: '\0'.repeat(MANY),
     };
-    const whole = { ...tested, head: { ...tested.head, error: 'cut �' } };
+    const whole = { ...tested, head: { ...tested.head, error: 'cut �' }, many: '�'.repeat(MANY) };
     whole.regression = { changed: [{ ...tested.regression.changed[0]!, after: 'cut �' }] };
 
     const upgrade = () =>
@@ -217,7 +222,7 @@ describe.each(ENCODINGS)(
             { key: 'poll.seen', value: SEEN, webhook_url: null },
             {
               key: 'webhook.registration',
-              value: REGISTERED.replace(String.raw`\ud83d`, '�'),
+              value: REGISTERED.replaceAll(String.raw`\ud83d`, '�'),
               webhook_url: 'https://e2e.example/hook',
             },
           ],
@@ -234,8 +239,8 @@ describe('what 077, 027, 032 and 087 repair', () => {
 
   it.each([
     ["077's start-up check", CANARY, 1],
-    ['032', read('migrations/032_activation_webhook_url.sql'), 2],
-    ['087', read('migrations/087_plan_text_whole.sql'), 3],
+    ['032', read('migrations/032_activation_webhook_url.sql'), 1],
+    ['087', read('migrations/087_plan_text_whole.sql'), 2],
     ["087's index in the schema", read('schema.sql'), 1],
     ["087's start-up check", PLAN_CANARY, 1],
   ])('%s looks for just what 077 repairs', (_what, text, times) => {
@@ -246,5 +251,20 @@ describe('what 077, 027, 032 and 087 repair', () => {
     expect(read('migrations/027_review_test_results.sql')).toContain(
       /broken CONSTANT text := [^;]+;/.exec(M077_TEXT)![0],
     );
+  });
+
+  it('027, 032, 077 and 087 repair it in the same way', () => {
+    const repairs = [
+      '027_review_test_results.sql',
+      '032_activation_webhook_url.sql',
+      '077_event_text_whole.sql',
+      '087_plan_text_whole.sql',
+    ].flatMap((file) =>
+      [...read(`migrations/${file}`).matchAll(/SET (\w+) = (.+?)::json\n/gs)].map(([, column, repair]) =>
+        repair!.replace(`${column}::text`, 'it').replace(/\n\s+/g, ' '),
+      ),
+    );
+    expect(repairs).toHaveLength(5);
+    expect(new Set(repairs).size).toBe(1);
   });
 });
