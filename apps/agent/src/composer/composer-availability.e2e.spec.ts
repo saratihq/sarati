@@ -44,6 +44,8 @@ let internalAuth: string[] = [];
 let forwardedFor: string[] = [];
 /** Whether the stub answers key reads as workflow-service does once a caller's limit is spent. */
 let rateLimited = false;
+let accountAskedFor: string[] = [];
+let accountRateLimited = false;
 /** Bearers the stub refuses as workflow-service refuses an ended session: well signed, no longer live. */
 let refused = new Set<string>();
 
@@ -64,7 +66,9 @@ beforeAll(async () => {
     void (async () => {
       const bearer = bearerToken(req.headers.authorization);
       if (req.url === '/api/auth/me') {
-        if (bearer === null) res.writeHead(401).end('{}');
+        accountAskedFor.push((req.headers['x-forwarded-for'] as string | undefined) ?? '');
+        if (accountRateLimited) res.writeHead(429).end('{}');
+        else if (bearer === null) res.writeHead(401).end('{}');
         else if (refused.has(bearer)) refuseSession(res);
         else res.writeHead(200).end('{}');
         return;
@@ -80,7 +84,7 @@ beforeAll(async () => {
       forwardedFor.push((req.headers['x-forwarded-for'] as string | undefined) ?? '');
       if (rateLimited) {
         res.writeHead(429, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ detail: 'Rate limit exceeded. Please try again later.' }));
+        res.end(JSON.stringify({ detail: 'Too many requests. Try again in 24 seconds.' }));
         return;
       }
       if (bearer === null) {
@@ -159,6 +163,8 @@ describe('composer availability', () => {
     internalAuth = [];
     forwardedFor = [];
     rateLimited = false;
+    accountAskedFor = [];
+    accountRateLimited = false;
     refused = new Set();
     callerToken = await localToken();
   });
@@ -382,6 +388,25 @@ describe('composer availability', () => {
       expect(forwardedFor).toEqual(['203.0.113.1', '2001:db8:a:b::7']);
     });
 
+    it('asks whether an account is live for its visitor, and passes on that it asked too often', async () => {
+      storedKey = 'sk-test';
+      app = await boot({ ...SELF_HOST, TRUST_PROXY_HOPS: '1' });
+      const server = app.getHttpServer();
+      const token = (): request.Test =>
+        asCaller(request(server).post('/api/composer/token'))
+          .set('X-Forwarded-For', '203.0.113.7')
+          .send({ session_id: randomUUID() });
+
+      await token().expect(404);
+      accountRateLimited = true;
+      const refused = await token().expect(429);
+      expect(refused.body).toMatchObject({
+        reason: 'rate_limited',
+        message: 'Too many requests. Try again in a minute.',
+      });
+      expect(accountAskedFor).toEqual(['203.0.113.7', '203.0.113.7']);
+    });
+
     it('says a rate-limited caller asked too often — never that they lack a key — and the endpoints answer 429', async () => {
       storedKey = 'sk-test';
       rateLimited = true;
@@ -391,7 +416,7 @@ describe('composer availability', () => {
       expect(status.body).toEqual({
         status: 'disabled',
         reason: 'rate_limited',
-        message: 'Too many requests from your address — try again in a minute.',
+        message: 'Too many requests. Try again in a minute.',
         docs: expect.any(String),
       });
       const token = await asCaller(request(app.getHttpServer()).post('/api/composer/token'))

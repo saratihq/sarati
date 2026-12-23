@@ -39,7 +39,13 @@ interface SchemaParam {
 const NON_SETTABLE_TYPES = new Set(['MARKDOWN']);
 
 /** A {{step.path}} reference is legal anywhere a scalar goes. */
-const isRef = (v: unknown): boolean => typeof v === 'string' && /\{\{.+\}\}/.test(v);
+const isRef = (v: unknown): boolean => typeof v === 'string' && v.split(/[\n\r\u2028\u2029]/).some(holdsRef);
+
+/** Plain searches: a pattern retries from every "{", so a long run of them takes seconds. */
+function holdsRef(line: string): boolean {
+  const open = line.indexOf('{{');
+  return open !== -1 && line.lastIndexOf('}}') > open + 2;
+}
 
 export function validateParams(
   schema: Record<string, unknown>,
@@ -125,10 +131,8 @@ export async function fillParams(
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | null {
-  const trimmed = raw
-    .trim()
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '');
+  const opened = raw.trim().replace(/^```(?:json)?\s*/i, '');
+  const trimmed = opened.endsWith('```') ? opened.slice(0, -3).trimEnd() : opened;
   try {
     const parsed: unknown = JSON.parse(trimmed);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)

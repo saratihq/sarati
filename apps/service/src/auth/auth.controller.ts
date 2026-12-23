@@ -7,6 +7,7 @@ import type { DataSource } from 'typeorm';
 import type { EnvConfig } from '../config/env.config';
 import { AuthGuard } from './auth.guard';
 import { requirePrincipal } from './principal';
+import { LimitPerSession } from './request-limits';
 import { TwoStepService } from './two-step/two-step.service';
 import { providerLinksOf } from './ways-in';
 import { Scope } from '../auth/scope.decorator';
@@ -22,6 +23,7 @@ export class AuthController {
   ) {}
 
   @Scope('workflow:read')
+  @LimitPerSession()
   @Get('me')
   async me(@Req() req: Request): Promise<Record<string, unknown>> {
     const user = requirePrincipal(req).user;

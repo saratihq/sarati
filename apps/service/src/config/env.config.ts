@@ -276,6 +276,11 @@ export class EnvConfig {
   @Min(1)
   throttleTtlMs = 60_000;
 
+  /** Requests a minute each person, key or connected agent may send `/mcp`, a person's keys and agents together twice it; 0 is no limit. */
+  @IsInt()
+  @Min(0)
+  mcpCallsPerMinute = 240;
+
   // Materialized (not getters) so they survive @nestjs/config's plain merge.
   corsOriginList!: readonly string[];
 
@@ -984,6 +989,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
       frontendUrl: raw.FRONTEND_URL || DEFAULT_CLIENT_ORIGIN,
       throttleLimit: asInt('THROTTLE_LIMIT', raw.THROTTLE_LIMIT, 60),
       throttleTtlMs: asInt('THROTTLE_TTL_MS', raw.THROTTLE_TTL_MS, 60_000),
+      mcpCallsPerMinute: asInt('MCP_CALLS_PER_MINUTE', raw.MCP_CALLS_PER_MINUTE, 240),
     }).filter(([, v]) => v !== undefined),
   );
   const cfg = plainToInstance(EnvConfig, provided);

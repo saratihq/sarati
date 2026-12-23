@@ -1,3 +1,5 @@
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { Writable } from 'node:stream';
 
 import express from 'express';
@@ -30,6 +32,20 @@ interface LoggedResponse {
   headers: Record<string, unknown>;
 }
 
+/** What `send` answers from `app` on 127.0.0.1 alone: on every address, another test's server on the same port could answer in its place. */
+async function served(
+  app: express.Express,
+  send: (agent: ReturnType<typeof request>) => request.Test,
+): Promise<void> {
+  const server = createServer(app).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    await send(request(server));
+  } finally {
+    server.close();
+  }
+}
+
 /** One real request through the request logger, behind one trusted proxy, answered with `answer` as its headers. */
 async function loggedLine(
   path: string,
@@ -50,7 +66,7 @@ async function loggedLine(
     logger(req, res);
     res.set(answer).send('ok');
   });
-  await request(app).get(path).set(headers);
+  await served(app, (agent) => agent.get(path).set(headers));
   return JSON.parse(lines.join('')) as { req: LoggedRequest; res: LoggedResponse };
 }
 
@@ -150,12 +166,14 @@ describe('the request log', () => {
         second_factor_token: 'step-credential',
       });
     });
-    await request(app).post('/api/account/two-step/totp/confirm').send({
-      code: '123456',
-      totp: '654321',
-      backup_code: 'GIVE-NCOD-ECRE-DENT',
-      password: 'pw-credential',
-    });
+    await served(app, (agent) =>
+      agent.post('/api/account/two-step/totp/confirm').send({
+        code: '123456',
+        totp: '654321',
+        backup_code: 'GIVE-NCOD-ECRE-DENT',
+        password: 'pw-credential',
+      }),
+    );
 
     const line = lines.join('');
     expect(JSON.parse(line).req.url).toBe('/api/account/two-step/totp/confirm');

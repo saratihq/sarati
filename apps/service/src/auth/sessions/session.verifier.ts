@@ -15,6 +15,10 @@ export class LocalSessionVerifier implements TokenVerifier {
 
   constructor(private readonly config: ConfigService<{ env: EnvConfig }, true>) {}
 
+  looksUp(): boolean {
+    return false;
+  }
+
   async verify(token: string): Promise<VerifiedIdentity | null> {
     const env = this.config.get('env', { infer: true });
     const doors = sessionDoorsOf(env);

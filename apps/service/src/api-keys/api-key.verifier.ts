@@ -10,11 +10,18 @@ export class ApiKeyVerifier implements TokenVerifier {
 
   constructor(private readonly apiKeys: ApiKeysService) {}
 
+  looksUp(token: string): boolean {
+    return token.startsWith('ork_');
+  }
+
   async verify(token: string): Promise<VerifiedIdentity | null> {
-    if (!token.startsWith('ork_')) return null; // not our token shape
+    if (!this.looksUp(token)) return null; // not our token shape
     const result = await this.apiKeys.verify(token);
     return result
-      ? { userId: result.userId, apiKey: { scopes: result.scopes, orgId: result.orgId, holder: 'API key' } }
+      ? {
+          userId: result.userId,
+          apiKey: { id: result.id, scopes: result.scopes, orgId: result.orgId, holder: 'API key' },
+        }
       : null;
   }
 }

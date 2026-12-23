@@ -61,6 +61,17 @@ describe('validateParams', () => {
     expect(refs.ok).toBe(true);
   });
 
+  it('finds a {{ref}} on one line, and answers a very long run of "{" at once', () => {
+    const accepts = (value: string): boolean =>
+      validateParams(SCHEMA, { channel: '#x', text: 'y', retry_count: value }).ok;
+    expect(['{{a}}', 'n: {{a}} b', '{{{}}', 'x\n{{a}}'].map(accepts)).toEqual([true, true, true, true]);
+    expect(['{{}}', '}}a{{', '{{a\nb}}', '{a}'].map(accepts)).toEqual([false, false, false, false]);
+
+    const started = performance.now();
+    expect(accepts('{'.repeat(300_000))).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it('rejects setting informational (MARKDOWN) fields', () => {
     const verdict = validateParams(SCHEMA, { channel: '#x', text: 'hi', info: 'note' });
     expect(verdict.ok).toBe(false);
@@ -75,6 +86,17 @@ describe('fillParams (bounded retry over the completion seam)', () => {
     expect(result).toEqual({ ok: true, params: { channel: '#x', text: 'hi' } });
     expect(complete).toHaveBeenCalledTimes(1);
     expect(complete.mock.calls[0]![1]).toContain('post to #x');
+  });
+
+  it('reads a fenced reply with odd blanks before its end, and one with a very long gap at once', async () => {
+    const values = { channel: '#x', text: 'hi' };
+    const replying = (reply: string) => fillParams(() => Promise.resolve(reply), ENTRY, 'say hi', {});
+    const fenced = await replying(`\`\`\`json\n${JSON.stringify(values)}\u00a0\n\`\`\``);
+    expect(fenced).toEqual({ ok: true, params: values });
+
+    const started = performance.now();
+    expect((await replying(`{${' '.repeat(300_000)}x`)).ok).toBe(false);
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it('retries ONCE with the rejection folded in, then succeeds', async () => {

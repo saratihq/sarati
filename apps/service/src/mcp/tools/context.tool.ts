@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { z } from 'zod';
 
 import { isOrgPinned } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
+import type { EnvConfig } from '../../config/env.config';
 import { EnvironmentsService } from '../../environments/environments.service';
 import { OrgsService } from '../../orgs/orgs.service';
-import { MCP_CALLS_PER_MINUTE } from '../limits';
 import type { McpCallContext, McpTool } from '../mcp-tool';
 
 const Input = z.object({});
@@ -28,7 +29,8 @@ const Output = z.object({
       connected_apps: z.array(z.string()),
     }),
   ),
-  limits: z.object({ calls_per_minute: z.number() }),
+  /** This credential's own; null when there is no limit. */
+  limits: z.object({ calls_per_minute: z.number().nullable() }),
 });
 
 @Injectable()
@@ -50,6 +52,7 @@ export class ContextTool implements McpTool {
   constructor(
     private readonly orgs: OrgsService,
     private readonly environments: EnvironmentsService,
+    private readonly config: ConfigService<{ env: EnvConfig }, true>,
   ) {}
 
   async run(_input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
@@ -76,7 +79,7 @@ export class ContextTool implements McpTool {
         is_prod: env.is_prod,
         connected_apps: env.slots.map((slot) => slot.app),
       })),
-      limits: { calls_per_minute: MCP_CALLS_PER_MINUTE },
+      limits: { calls_per_minute: this.config.get('env', { infer: true }).mcpCallsPerMinute || null },
     };
   }
 }

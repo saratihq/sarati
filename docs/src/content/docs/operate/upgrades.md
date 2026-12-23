@@ -353,6 +353,22 @@ session: a copy of its cookies stops working at once.
   `POST /api/account/sessions/revoke-others` and `POST /api/account/two-step/totp/confirm` add those
   three to their answer. Each also sets a new refresh cookie. [API keys](/agents/api-keys/) are unchanged.
 
+#### Rate limits count each person, not each address
+
+People behind one office address no longer use up each other's requests, and one person is counted
+once wherever they connect from. [Rate limits](/operate/configuration/#rate-limits) has every rule.
+
+- **If you set `THROTTLE_LIMIT` yourself,** it used to be what one address could send. It is now what
+  each signed-in person, key or agent can send, so a number raised for a busy office can come down.
+- **All of a person's keys together start at most twice `THROTTLE_LIMIT` workflows a minute,** 120
+  unless you set it, through `POST /api/workflows/<id>/invoke`. One key used from several servers has
+  one count, 60 unless you set it, where each server used to have its own. If yours start more, raise
+  `THROTTLE_LIMIT`: this route now follows it.
+- **A new setting, `MCP_CALLS_PER_MINUTE`,** changes the 240 requests a minute each agent may send
+  `/mcp`. All of one person's agents and keys together get twice that.
+- **The message changed** from *Rate limit exceeded. Please try again later.* to *Too many requests.
+  Try again in 24 seconds.* The status is still `429`, so a script should read that, not the words.
+
 ### v0.2.37
 
 There is no migration and no new setting, and v0.2.36's data works as it is.

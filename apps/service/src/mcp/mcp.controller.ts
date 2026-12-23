@@ -6,6 +6,7 @@ import type { Request, Response } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { principalOf } from '../auth/principal';
+import { LimitSetting } from '../auth/request-limits';
 import { Scope } from '../auth/scope.decorator';
 import type { EnvConfig } from '../config/env.config';
 import { ProtectedResource } from '../mcp-auth/protected-resource';
@@ -36,6 +37,7 @@ export class McpController {
   }
 
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
+  @LimitSetting('mcpCallsPerMinute')
   @Scope(...MCP_DOOR_SCOPES)
   @All()
   async handle(@Req() req: Request, @Res() res: Response): Promise<void> {

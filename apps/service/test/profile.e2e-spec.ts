@@ -504,12 +504,18 @@ describe('profile: name and email (e2e, isolated DB)', () => {
     };
     const reverify = (account: Account, password: string) =>
       call('post', '/api/auth/session/reverify', account.session).send({ password });
+    /** `account` in a session signed in a minute before, for the tries its first may not send within one minute. */
+    const inAnotherSession = async (account: Account): Promise<Account> => ({
+      ...account,
+      session: await sessionFor(db, account.id, SSO_SECRET_KEY, { verifiedAgoMs: 60_000 }),
+    });
     /** The password notices dispatched while `account` changes its password from Settings, then gives 10 wrong current passwords. */
     const passwordNotices = async (account: Account): Promise<Array<{ purpose: string; to: string }>> => {
       const mailed = await mailDispatchedDuring(async () => {
         await passwordChanged(account);
+        const guessing = await inAnotherSession(account);
         for (let i = 0; i < 10; i++)
-          await changePassword(account, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
+          await changePassword(guessing, 'not-the-current-passphrase', `${NEW_PASSWORD}-2`).expect(400);
       });
       return mailed
         .filter(({ purpose }) => purpose === 'password_changed' || purpose === 'sign_in_paused')
@@ -570,7 +576,8 @@ describe('profile: name and email (e2e, isolated DB)', () => {
           for (let i = 0; i < 10; i++) await reverify(alone.account, `a-wrong-guess-${i}`).expect(401);
         });
         expect(mailed.filter(({ purpose }) => purpose === 'sign_in_paused')).toEqual([]);
-        expect((await reverify(alone.account, alone.account.password)).body.code).toBe('invalid_credentials');
+        const elsewhere = await inAnotherSession(alone.account);
+        expect((await reverify(elsewhere, alone.account.password)).body.code).toBe('invalid_credentials');
         expect((await login(alone.account.email, alone.holder.password)).body.user?.id).toBe(alone.holder.id);
 
         const guessed = await make(`count-guessed-${kind}`);
@@ -1213,13 +1220,15 @@ describe('profile: name and email (e2e, isolated DB)', () => {
       const stranger = await call('post', '/api/auth/local/password-reset')
         .send({ email: target })
         .expect(202);
-      for (const network of [clientAddress(), clientAddress(), clientAddress()]) {
+      for (const minutesAgo of [1, 2, 3]) {
+        const network = clientAddress();
+        const session = await sessionFor(db, eve.id, SSO_SECRET_KEY, { verifiedAgoMs: minutesAgo * 60_000 });
         for (let challenge = 0; challenge < 2; challenge++) {
-          const asked = await askChange(eve.session, target, network).expect(202);
+          const asked = await askChange(session, target, network).expect(202);
           const code = await codeTo(target);
           for (let guess = 0; guess < 5; guess++) {
             await verifyChange(
-              eve.session,
+              session,
               asked.body.challenge_id as string,
               code === '000000' ? '111111' : '000000',
             ).expect(400);
