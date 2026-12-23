@@ -1,4 +1,4 @@
-import { ApiError, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, type EmailPause } from "@/api/client";
+import { ApiError, LeftMeanwhile, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, type EmailPause } from "@/api/client";
 
 /** What the screen offers to do about an error, beside its message. */
 export type AuthErrorAction = "resend" | "start_over" | "sign_in" | "none";
@@ -290,8 +290,9 @@ export function codeRefusalOf(err: unknown): AuthErrorCopy {
   return { title: copy.title, body: "That was the last try for now.", action: "none" };
 }
 
-/** How the sign-in screens show `err`: its code's copy, a rate limit, a network failure, or the service's own words; `waitNow` is what is left of the wait it named, for a screen that counts it down, and `subject` what its code was sent for. */
+/** How the sign-in screens show `err`: its code's copy, a rate limit, an answer this browser didn't wait for, a network failure, or the service's own words; `waitNow` is what is left of the wait it named, for a screen that counts it down, and `subject` what its code was sent for. */
 export function authErrorOf(err: unknown, waitNow?: number, subject: CodeSubject = "sign-up"): AuthErrorCopy {
+  if (err instanceof LeftMeanwhile) return { title: err.title, body: err.body, action: "none" };
   if (!(err instanceof ApiError)) {
     return { title: "Can't reach your instance", body: "Check your connection, then try again.", action: "none" };
   }

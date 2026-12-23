@@ -5,7 +5,9 @@ import type { Sql } from '../../database/sql-port';
 import { emitAccountEvent } from '../account-events';
 import { TWO_STEP_SETUP_TTL_MS } from '../limits';
 import { clearSignInFailures, secondFactorKeyOf, type SecondFactorTurn } from '../local/sign-in-failures';
-import { holdKeptSession, revokeSessions } from '../sessions/session-rows';
+import type { IssuedSession } from '../sessions/issued-session';
+import { sessionEnded } from '../sessions/session-principal';
+import { endOtherSessions, holdKeptSession, revokeSessions } from '../sessions/session-rows';
 import { backupCodeHash, backupCodeOf, newBackupCodes, shownBackupCode } from './backup-codes';
 import { matchingTotpStep, newTotpSecret } from './totp';
 
@@ -181,7 +183,7 @@ export async function startTwoStep(
   return started.length > 0 ? { secret, email: account.email } : 'already_on';
 }
 
-/** Turn two-step on for `userId` with the first code of the secret {@link startTwoStep} gave, in the caller's transaction, under the admission lock and its row, while the session that asks is still accepted: its backup codes, shown once, every other session ended. */
+/** Turn two-step on for `userId` with the first code of the secret {@link startTwoStep} gave, in the caller's transaction, under the admission lock and its row, while the session that asks is still accepted: its backup codes, shown once, and that session under its new id, every other one ended. */
 export async function confirmTwoStep(
   sql: Sql,
   input: {
@@ -189,10 +191,18 @@ export async function confirmTwoStep(
     code: string;
     keepSessionId: string;
     seal: SecretSeal;
+    secretKey: string;
     openSignup: boolean;
     atMs?: number;
   },
-): Promise<Written<string[]> | 'already_on' | 'off' | 'wrong' | 'unreadable' | Unwritten> {
+): Promise<
+  | Written<{ backupCodes: string[]; kept: IssuedSession }>
+  | 'already_on'
+  | 'off'
+  | 'wrong'
+  | 'unreadable'
+  | Unwritten
+> {
   const { userId, keepSessionId } = input;
   const account = await lockAccount(sql, userId, input.openSignup, keepSessionId);
   if (!account) return 'account_deleted';
@@ -216,9 +226,15 @@ export async function confirmTwoStep(
   );
   if (confirmed.length === 0) return 'off';
   const backupCodes = await writeBackupCodes(sql, userId);
-  await revokeSessions(sql, userId, 'others_revoked', keepSessionId);
+  const others = await endOtherSessions(sql, {
+    userId,
+    keep: keepSessionId,
+    reason: 'others_revoked',
+    secretKey: input.secretKey,
+  });
+  if (!others) throw sessionEnded();
   await emitAccountEvent(sql, userId, 'user.two_step_enabled', {});
-  return { done: backupCodes, mailTo: account.mailTo };
+  return { done: { backupCodes, kept: others.kept }, mailTo: account.mailTo };
 }
 
 /** Replace the backup codes of the account `turn` counted `factor` against, once it proves it, in the caller's transaction, under the admission lock and its row; the new codes, shown once. */

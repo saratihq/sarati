@@ -6,6 +6,7 @@ import type { Request, Response } from 'express';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { SessionOnly } from '../scope.decorator';
+import type { AccessGrant, IssuedSession } from './issued-session';
 import {
   clearedRefreshCookieHeader,
   fromThisSite,
@@ -15,7 +16,7 @@ import {
   siteRefreshCookie,
 } from './refresh-cookie';
 import { sessionEnded, sessionPrincipal } from './session-principal';
-import { type AccessGrant, type IssuedSession, SessionStore } from './session-store';
+import { SessionStore } from './session-store';
 import { SignOutGuard } from './sign-out.guard';
 
 /** The doors the refresh cookie alone opens: a fresh access token for the session it names, and signing that session out. */
@@ -41,9 +42,10 @@ export class SessionRefreshController {
     const cookie = parseRefreshCookie(req.headers.cookie);
     const outcome = cookie
       ? await this.sessions.refresh(cookie, sessionMetaOf(req))
-      : { ended: true as const };
+      : { ended: true as const, unknown: false };
     if (outcome.ended) {
-      res.setHeader('Set-Cookie', clearedRefreshCookieHeader(env));
+      // One for an id given up may race the answer that set its successor, which clearing would wipe.
+      if (!outcome.unknown) res.setHeader('Set-Cookie', clearedRefreshCookieHeader(env));
       throw sessionEnded();
     }
     return outcome.grant;

@@ -123,6 +123,19 @@ describe("TwoStepSettings: turning it on", () => {
     expect(await screen.findByText("On — 10 backup codes left")).toBeInTheDocument();
   });
 
+  it("says turning it on may have gone through when this browser signed out before the answer, never that Sarati can't be reached", async () => {
+    account(OFF);
+    start.mockResolvedValue(SET_UP);
+    confirm.mockRejectedValue(new api.LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."));
+    render(<TwoStepSettings />);
+    const dialog = await setUpDialog();
+    await user.click(within(dialog).getByLabelText("Code from the app"));
+    await user.keyboard("654321");
+    const said = await within(dialog).findByRole("alert");
+    expect(said).toHaveTextContent("This browser signed out before Sarati answered");
+    expect(said).toHaveTextContent("This may have gone through. Sign in to check.");
+  });
+
   it("says a wrong first code is wrong without counting tries, clears it and keeps focus there", async () => {
     account(OFF);
     start.mockResolvedValue(SET_UP);

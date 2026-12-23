@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ApiError } from "@/api/client";
+import { ApiError, LeftMeanwhile } from "@/api/client";
 import { AUTH_ERROR_COPY, authErrorOf, codeRefusalOf, emailPauseNotice, isEmailPauseCode, waitText } from "@/lib/authErrors";
 
 const SERVICE_CODES = join(
@@ -119,6 +119,11 @@ describe("authErrors", () => {
     expect(authErrorOf(new ApiError("Rate limit exceeded.", 429, undefined, {}, 42)).body).toBe(
       "Try again in 42 seconds.",
     );
+    expect(authErrorOf(new LeftMeanwhile("This browser signed out before Sarati answered", "Sign in to check."))).toEqual({
+      title: "This browser signed out before Sarati answered",
+      body: "This may have gone through. Sign in to check.",
+      action: "none",
+    });
     expect(authErrorOf(new Error("Can't reach the Sarati server."))).toEqual({
       title: "Can't reach your instance",
       body: "Check your connection, then try again.",

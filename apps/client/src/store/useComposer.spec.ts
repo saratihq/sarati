@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { useComposer } from "@/store/useComposer";
+import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { UNTITLED_WORKFLOW, useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
@@ -185,5 +186,27 @@ describe("a step's account is never written for the person", () => {
     expect(composerStream.mock.calls.at(-1)![0].message).toBe(
       "(canvas note) Gmail is now connected — re-test the step that needed it.",
     );
+  });
+});
+
+describe("the composer's session token while a build runs", () => {
+  it("is handed over at once when this account's sessions change, and no longer once the build is done", async () => {
+    const hand = vi.mocked(agent.refreshSessionToken);
+    hand.mockReset();
+    let finish = () => undefined as void;
+    composerAttach.mockImplementation(async function* () {
+      yield { event: "session", data: { session_id: "c-1" }, seq: 1 };
+      await new Promise<void>((resolve) => (finish = resolve));
+    });
+    const building = useComposer.getState().attach();
+    await vi.waitFor(() => expect(useComposer.getState().sessionId).toBe("c-1"));
+    expect(hand).not.toHaveBeenCalled();
+    announceSessionsChanged();
+    expect(hand.mock.calls).toEqual([["c-1"]]);
+
+    finish();
+    await building;
+    announceSessionsChanged();
+    expect(hand).toHaveBeenCalledTimes(1);
   });
 });

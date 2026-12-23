@@ -6,6 +6,7 @@ import type { Request } from 'express';
 import { AnswerShownOnce } from '../../common/idempotency.interceptor';
 import { AuthGuard } from '../auth.guard';
 import { SessionOnly } from '../scope.decorator';
+import type { IssuedSession } from '../sessions/issued-session';
 import { SessionCookieInterceptor } from '../sessions/refresh-cookie';
 import { sessionPrincipal } from '../sessions/session-principal';
 import { factorOf, SecondFactorDto } from './second-factor-input';
@@ -38,7 +39,10 @@ export class TwoStepController {
   @HttpCode(200)
   @AnswerShownOnce()
   @Post('totp/confirm')
-  confirm(@Req() req: Request, @Body() body: TotpCodeDto): Promise<{ backup_codes: string[] }> {
+  confirm(
+    @Req() req: Request,
+    @Body() body: TotpCodeDto,
+  ): Promise<{ backup_codes: string[] } & IssuedSession> {
     return this.twoStep.confirm(sessionPrincipal(req), body.code);
   }
 

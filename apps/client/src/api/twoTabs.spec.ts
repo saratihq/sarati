@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SIGN_IN_DEADLINE_MS } from "@/api/client";
 import { RENEWAL_RESEND_MS, RENEWAL_WAIT_MS } from "@/api/session";
+import { webLocks } from "@/api/webLocks.testing";
 import { LOCAL_SESSION_COOKIE, localSessionId, readLocalSession } from "@/lib/localSession";
 
 type Tab = typeof import("@/api/client");
@@ -9,13 +10,15 @@ const REFRESH = "/auth/session/refresh";
 const REVERIFY = "/auth/session/reverify";
 const PROVIDER_REVERIFY = "/auth/google/reverify/complete";
 const LOGIN = "/auth/local/login";
+const SIGN_OUT = "/auth/session/sign-out";
+const END_OTHERS = "/account/sessions/revoke-others";
 /** How long the service answers a secret just rotated away. */
 const GRACE_MS = 30_000;
 
 const pass = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 
 function tokenOf(sid: string, inSeconds: number): string {
-  const claims = { sub: "u1", sid, method: "password", exp: Math.floor(Date.now() / 1000) + inSeconds };
+  const claims = { sub: sid === "t" ? "pat" : "u1", sid, method: "password", exp: Math.floor(Date.now() / 1000) + inSeconds };
   return `h.${btoa(JSON.stringify(claims)).replace(/=+$/, "")}.s`;
 }
 
@@ -32,7 +35,7 @@ interface Row {
 /** One browser, its refresh cookie shared by every tab, and a service that keeps sessions by session-store.ts's rules. A request is handled as it arrives; `hold` keeps a path's answer on its way, `cut` its body, until let go; `stick` keeps its next one for good. */
 function browserAndService() {
   const rows = new Map<string, Row>([["s", { current: "s.0", previous: null, rotatedAt: 0, ended: null }]]);
-  const state = { cookie: "s.0", asked: [] as string[], rows, renews: true, confirms: true };
+  const state = { cookie: "s.0", asked: [] as string[], rows, renews: true, confirms: true, lapsed: false };
   const holding = new Map<string, Promise<void>>();
   const cutting = new Map<string, Promise<void>>();
   const sticking = new Set<string>();
@@ -46,6 +49,7 @@ function browserAndService() {
   const over = { status: 401, cookie: null, body: { detail: "Your session has ended", code: "session_ended" } };
 
   const refresh = (presented: string) => {
+    state.lapsed = false;
     const sid = presented.split(".")[0]!;
     const row = rows.get(sid);
     if (!row || row.ended) return over;
@@ -64,6 +68,13 @@ function browserAndService() {
     Object.assign(row, { previous: row.current, current: `${sid}.confirmed${++made}`, rotatedAt: Date.now() });
     return grant(sid, row.current);
   };
+  /** The kept session goes on under a new id and cookie. */
+  const endOthers = (sid: string) => {
+    rows.get(sid)!.ended = "sign_out_others";
+    const next = `${sid}'`;
+    rows.set(next, { current: `${next}.0`, previous: null, rotatedAt: 0, ended: null });
+    return grant(next, `${next}.0`);
+  };
   const signIn = () => {
     rows.set("t", { current: "t.0", previous: null, rotatedAt: 0, ended: null });
     return grant("t", "t.0");
@@ -71,7 +82,15 @@ function browserAndService() {
   const handle = (path: string, token: string | undefined) => {
     if (path === REFRESH) return state.renews ? refresh(state.cookie) : { status: 503, cookie: null, body: { detail: "Unavailable" } };
     if (path === LOGIN) return signIn();
+    if (path === SIGN_OUT) {
+      const row = rows.get(state.cookie.split(".")[0]!);
+      if (row) row.ended ??= "signed_out";
+      return { status: 204, cookie: "none", body: null };
+    }
     const sid = (JSON.parse(atob(token!.split(".")[1]!)) as { sid: string }).sid;
+    if (rows.get(sid)?.ended) return { status: 401, cookie: null, body: { detail: "Rejected", code: "token_rejected" } };
+    if (state.lapsed) return { status: 401, cookie: null, body: { detail: "Expired", code: "token_expired" } };
+    if (path === END_OTHERS) return endOthers(sid);
     if (path === REVERIFY && !state.confirms) return { status: 401, cookie: null, body: { detail: "Wrong password", code: "invalid_credentials" } };
     return path === REVERIFY || path === PROVIDER_REVERIFY ? confirm(sid) : { status: 200, cookie: null, body: { ok: true } };
   };
@@ -89,7 +108,7 @@ function browserAndService() {
         if (init.signal?.aborted) return;
         // The browser keeps the cookie as the answer's head lands, before any page reads its body.
         if (answered.cookie) state.cookie = answered.cookie;
-        const res = new Response(JSON.stringify(answered.body), { status: answered.status });
+        const res = new Response(answered.status === 204 ? null : JSON.stringify(answered.body), { status: answered.status });
         const text = res.text.bind(res);
         res.text = async () => (await cut, text());
         resolve(res);
@@ -115,24 +134,6 @@ async function livesOn(tab: Tab): Promise<boolean> {
   void settled(tab.request("/workflows"));
   await pass();
   return readLocalSession() !== null;
-}
-
-/** The browser's own lock, shared by every tab: one holder at a time, each waiter leaving once its signal says so. */
-function webLock() {
-  let last: Promise<unknown> = Promise.resolve();
-  const request = (_name: string, ...rest: unknown[]) => {
-    const work = rest.at(-1) as () => Promise<unknown>;
-    const signal = rest.length > 1 ? (rest[0] as { signal: AbortSignal }).signal : undefined;
-    const before = last;
-    const turn = new Promise<void>((resolve, reject) => {
-      void before.finally(() => resolve());
-      signal?.addEventListener("abort", () => reject(signal.reason as Error));
-    });
-    const done = turn.then(work);
-    last = Promise.allSettled([before, done]);
-    return done;
-  };
-  vi.stubGlobal("navigator", { locks: { request } });
 }
 
 let here: Tab;
@@ -176,7 +177,7 @@ const CONFIRMS: [string, string, (tab: Tab) => Promise<void>][] = [
 ];
 
 describe.each([
-  ["with Web Locks", webLock],
+  ["with Web Locks", webLocks],
   ["without them, over plain http", () => vi.stubGlobal("navigator", {})],
 ])("a renewal held up in one tab, %s", (_where, locks) => {
   it.each(CONFIRMS)("never ends the session another tab confirms %s", async (_how, _path, confirm) => {
@@ -216,8 +217,50 @@ describe.each([
   });
 });
 
+describe.each([
+  ["with Web Locks", webLocks],
+  ["without them, over plain http", () => vi.stubGlobal("navigator", {})],
+])("a confirmation answered late, %s", (_where, locks) => {
+  const lateConfirmation = async (path: string, confirm: (tab: Tab) => Promise<void>) => {
+    locks();
+    const { origin, protocol, href } = window.location;
+    vi.stubGlobal("location", { origin, protocol, href, assign: () => undefined });
+    const service = browserAndService();
+    store(tokenOf("s", 600));
+    const letGo = service.hold(path);
+    const confirming = settled(confirm(here));
+    await pass(1_000);
+    return { ...service, letGo, confirming };
+  };
+
+  it.each(CONFIRMS)("%s, never signs a browser back in that signed out meanwhile", async (_how, path, confirm) => {
+    const { state, letGo, confirming } = await lateConfirmation(path, confirm);
+    void there.signOut();
+    await pass(RENEWAL_WAIT_MS + 4_000);
+    expect(readLocalSession()).toBeNull();
+    letGo();
+    await pass(60_000);
+    expect([readLocalSession(), state.cookie, state.rows.get("s")!.ended]).toEqual([null, "none", "signed_out"]);
+    expect(String(await confirming)).toContain("signed out before Sarati answered");
+  });
+
+  it.each(CONFIRMS)("%s, leaves somebody else signed in who signed in meanwhile without a sign-out first", async (_how, path, confirm) => {
+    const { state, letGo, confirming } = await lateConfirmation(path, confirm);
+    await there.localLogin("pat@check.example", "a-passphrase");
+    await pass(3_000);
+    letGo();
+    await pass(60_000);
+    expect([localSessionId(), state.cookie]).toEqual(["t", "t.0"]);
+    expect(String(await confirming)).toContain("signed in to another account before Sarati answered");
+    expect(state.rows.get("s")!.ended).toBeNull();
+    for (const tab of [here, there]) expect(await livesOn(tab)).toBe(true);
+    expect(localSessionId()).toBe("t");
+    expect(state.rows.get("t")!.ended).toBeNull();
+  });
+});
+
 it.each(CONFIRMS)("a renewal answered while another tab still reads its confirmation %s never ends the session", async (_how, path, confirm) => {
-  webLock();
+  webLocks();
   const { state, hold, cut } = browserAndService();
   const answerRenewal = hold(REFRESH);
   void settled(there.request("/workflows"));
@@ -237,7 +280,7 @@ it.each(CONFIRMS)("a renewal answered while another tab still reads its confirma
 });
 
 it.each(CONFIRMS)("waits ten seconds in all for a renewal without an answer, its own included, before a confirmation %s says so, sending nothing", async (_how, path, confirm) => {
-  webLock();
+  webLocks();
   const { state, stick } = browserAndService();
   stick(REFRESH);
   void settled(there.request("/workflows"));
@@ -260,7 +303,7 @@ it.each(CONFIRMS)("waits ten seconds in all for a renewal without an answer, its
 });
 
 it("two tabs confirming at once take turns, so a late answer to the first never undoes the second", async () => {
-  webLock();
+  webLocks();
   const { state, hold } = browserAndService();
   store(tokenOf("s", 600));
   const letGo = hold(REVERIFY);
@@ -277,7 +320,7 @@ it("two tabs confirming at once take turns, so a late answer to the first never 
 });
 
 it("a confirmation without an answer is given up after twenty seconds, lets the other tabs renew, and one made again keeps the session", async () => {
-  webLock();
+  webLocks();
   const { state, hold } = browserAndService();
   store(tokenOf("s", 600));
   const letGo = hold(REVERIFY);
@@ -302,7 +345,7 @@ it("a confirmation without an answer is given up after twenty seconds, lets the 
 });
 
 it("a confirmation renews its own lapsing token without waiting for itself", async () => {
-  webLock();
+  webLocks();
   const { state } = browserAndService();
   void settled(here.reverifyPassword("a-passphrase"));
   await pass();
@@ -311,7 +354,7 @@ it("a confirmation renews its own lapsing token without waiting for itself", asy
 });
 
 it("a confirmation goes out at once, by the token in hand, while the service can't renew it", async () => {
-  webLock();
+  webLocks();
   const { state } = browserAndService();
   state.renews = false;
   const confirmed = settled(here.reverifyPassword("a-passphrase"));
@@ -334,7 +377,7 @@ it("without Web Locks, a confirmation still waits for this tab's own renewal", a
 });
 
 it("a refusal that takes longer than the wait for a renewal is still the one shown", async () => {
-  webLock();
+  webLocks();
   const { state, hold } = browserAndService();
   store(tokenOf("s", 600));
   state.confirms = false;
@@ -344,4 +387,88 @@ it("a refusal that takes longer than the wait for a renewal is still the one sho
   letGo();
   await pass();
   expect(String(await refused)).toContain("Wrong password");
+});
+
+describe.each(CONFIRMS)("a confirmation %s in one tab and signing out the other devices in another", (_how, path, confirm) => {
+  it("take turns, whichever comes first, and the browser stays signed in under the new id", async () => {
+    webLocks();
+    const { state, hold } = browserAndService();
+    store(tokenOf("s", 600));
+    let letGo = hold(path);
+    const confirmed = settled(confirm(there));
+    await pass(1_000);
+    const ended = settled(here.endOtherSessions());
+    await pass(5_000);
+    expect(state.asked).toEqual([path]);
+    letGo();
+    await pass();
+    expect([await confirmed, await ended]).toEqual([null, null]);
+    expect(state.cookie).toBe("s'.0");
+
+    letGo = hold(END_OTHERS);
+    const again = settled(here.endOtherSessions());
+    await pass(1_000);
+    const after = settled(confirm(there));
+    await pass(5_000);
+    letGo();
+    await pass();
+    expect([await again, await after]).toEqual([null, null]);
+    expect(localSessionId()).toBe("s''");
+    expect(state.cookie).toBe(state.rows.get("s''")!.current);
+    expect(await livesOn(there)).toBe(true);
+  });
+
+  it("never undoes the new id by an answer fifteen seconds late: the other act isn't sent before it, and says so after ten", async () => {
+    webLocks();
+    const { state, hold } = browserAndService();
+    store(tokenOf("s", 600));
+    const letGo = hold(path);
+    const confirmed = settled(confirm(there));
+    await pass(1_000);
+    const refused = settled(here.endOtherSessions());
+    await pass(RENEWAL_WAIT_MS);
+    expect(String(await refused)).toContain("Can't reach the Sarati server");
+    expect(state.asked).toEqual([path]);
+    await pass(4_000);
+    letGo();
+    await pass();
+    expect(await confirmed).toBeNull();
+    const again = settled(here.endOtherSessions());
+    await pass();
+    expect(await again).toBeNull();
+    expect(state.cookie).toBe("s'.0");
+    expect(await livesOn(there)).toBe(true);
+  });
+});
+
+it("an act that ends the other sessions waits ten seconds in all for a renewal without an answer, its own included", async () => {
+  webLocks();
+  const { state, stick } = browserAndService();
+  stick(REFRESH);
+  const refused = settled(here.endOtherSessions());
+  let over = false;
+  void refused.then(() => (over = true));
+  await pass(RENEWAL_WAIT_MS - 1);
+  expect(over).toBe(false);
+  await pass(1);
+  expect(String(await refused)).toContain("Can't reach the Sarati server");
+  expect(state.asked).toEqual([REFRESH]);
+});
+
+it("a token refused in its turn is renewed without waiting for itself, and never past the ten seconds", async () => {
+  webLocks();
+  const { state, stick } = browserAndService();
+  store(tokenOf("s", 600));
+  state.lapsed = true;
+  const confirmed = settled(here.reverifyPassword("a-passphrase"));
+  await pass(1_000);
+  expect(await confirmed).toBeNull();
+  expect(state.asked).toEqual([REVERIFY, REFRESH, REVERIFY]);
+
+  state.lapsed = true;
+  stick(REFRESH);
+  const refused = settled(here.endOtherSessions());
+  await pass(RENEWAL_WAIT_MS);
+  expect(String(await refused)).toContain("Can't reach the Sarati server");
+  expect(state.asked.slice(3)).toEqual([END_OTHERS, REFRESH]);
 });

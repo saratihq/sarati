@@ -18,9 +18,10 @@ import { factorOf, SecondFactorDto } from '../two-step/second-factor-input';
 import { isEnrolled } from '../two-step/second-factors';
 import { reverifyOneMethod, reverifyWithSecondFactor } from '../two-step/two-step-errors';
 import { TwoStepService } from '../two-step/two-step.service';
+import type { IssuedSession } from './issued-session';
 import { SessionCookieInterceptor } from './refresh-cookie';
 import { sessionEnded, sessionPrincipal } from './session-principal';
-import { type IssuedSession, SessionStore } from './session-store';
+import { SessionStore } from './session-store';
 
 class ReverifyDto extends SecondFactorDto {
   @IsOptional()

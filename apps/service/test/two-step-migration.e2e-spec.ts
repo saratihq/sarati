@@ -163,6 +163,11 @@ describe('migration 060: an authenticator and backup codes per account, and a se
       '/api/account/two-step/totp',
       '/api/account/two-step/totp/confirm',
       '/api/account/two-step/backup-codes',
+      '/api/account/password',
+      '/api/account/sessions/revoke-others',
+      '/api/auth/google/link',
+      '/api/auth/github/link',
+      '/api/auth/oidc/link',
     ]
       .flatMap((path) => [path, `${path}/`, path.toUpperCase(), `${capitalised(path)}/`])
       .map((path, i) => ({

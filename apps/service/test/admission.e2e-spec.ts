@@ -559,7 +559,7 @@ describe('account admission takes turns (e2e, isolated DB)', () => {
     }
     const [unlinked, moved] = await Promise.all([unlinking, moving]);
 
-    expect(unlinked.status).toBe(204);
+    expect(unlinked.status).toBe(200);
     expect(moved).toEqual({
       code: 0,
       out: expect.stringContaining('Linked owner@example.com to moving-sub'),

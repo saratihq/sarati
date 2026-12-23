@@ -2,10 +2,7 @@
 // Environments are curation layers over the flat connection pool: one slot per app, filled by *assigning*
 // a pool connection. Slots are references — assignment never moves the connection.
 
-import { apiBaseUrl } from "@/lib/config";
-import { ApiError, sessionHeaders } from "./client";
-
-const API_BASE = apiBaseUrl + "/api";
+import { answerTo, ApiError } from "./client";
 
 /** One assigned slot on an environment: the account `app` resolves to at run time. */
 export interface EnvironmentSlot {
@@ -73,21 +70,7 @@ export class RenameMovesUrlsError extends ApiError {
 
 // Mirrors client.ts's request(), plus the parsed error bodies this surface needs (the 409 `references` and `url_changes` payloads).
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    ...(await sessionHeaders()),
-    ...(options?.headers as Record<string, string>),
-  };
-
-  let res: Response;
-  try {
-    res = await fetch(`${API_BASE}${path}`, { ...options, headers });
-  } catch (e) {
-    if (e instanceof TypeError) {
-      throw new Error("Can't reach the Sarati server. Check your connection, or try again in a moment.");
-    }
-    throw e;
-  }
+  const res = await answerTo(path, options);
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => ({ detail: res.statusText }));
     throw toApiError(body, res.status);

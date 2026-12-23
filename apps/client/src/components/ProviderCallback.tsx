@@ -480,7 +480,7 @@ interface Ended {
   answered: boolean;
 }
 
-/** `answer`, waited for {@link api.SIGN_IN_DEADLINE_MS} at most and never stopped: a confirmation that lands later still renews this browser's session. */
+/** `answer`, waited for {@link api.SIGN_IN_DEADLINE_MS} at most and never stopped, since it may still land. */
 async function heard<T>(answer: Promise<T>): Promise<T> {
   const first = await atMost<{ value: T } | null>(answer.then((value) => ({ value })), api.SIGN_IN_DEADLINE_MS, null);
   if (!first) throw new Error(NO_ANSWER);
@@ -504,13 +504,16 @@ async function answer(
   try {
     const answer: api.ProviderAnswer = { code, state, binding: flow.binding, ...(iss ? { iss } : {}) };
     if (flow.purpose === "reverify") {
-      await heard(api.completeProviderReverify(provider, answer));
+      // Gives up by itself, once it has had its turn and then its own time for an answer.
+      await api.completeProviderReverify(provider, answer);
       forgetProviderCallback();
       toast.success("Confirmed it's you", inSettings(flow.return_to) ? "You can carry on in Settings." : undefined);
       navigate(safeReturnTo(flow.return_to));
       return null;
     }
     if (flow.purpose === "link") {
+      // Renewed for before its time starts, so a slow renewal takes none of it.
+      await api.getAuthToken();
       const { email } = await heard(api.completeProviderLink(provider, answer));
       forgetProviderCallback();
       dropConnectOffer(provider);
@@ -527,7 +530,10 @@ async function answer(
     else landSignedIn(signedIn, flow.return_to, navigate);
     return null;
   } catch (err) {
-    if (!(err instanceof api.ApiError)) return { failure: interrupted(flow, provider, NO_ANSWER), answered: false };
+    if (!(err instanceof api.ApiError)) {
+      const why = err instanceof api.LeftMeanwhile ? `${err.title}.` : NO_ANSWER;
+      return { failure: interrupted(flow, provider, why), answered: false };
+    }
     return { failure: failureFor(flow, provider, await serviceFailure(provider, err)), answered: err.code !== undefined };
   }
 }

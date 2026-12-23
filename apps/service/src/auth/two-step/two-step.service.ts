@@ -19,8 +19,9 @@ import {
 } from '../../mail/templates/two-step';
 import { type SecondFactorTurn, SignInFailures } from '../local/sign-in-failures';
 import { assertRecentlyVerified } from '../reverification';
+import type { IssuedSession } from '../sessions/issued-session';
 import { sessionEnded, type SessionPrincipal } from '../sessions/session-principal';
-import { type IssuedSession, SessionStore } from '../sessions/session-store';
+import { SessionStore } from '../sessions/session-store';
 import {
   confirmTwoStep,
   factorReadiness,
@@ -91,8 +92,11 @@ export class TwoStepService {
     return { otpauth_uri: otpauthUri(started.secret, issuer, started.email), secret: started.secret };
   }
 
-  /** Turn two-step on with the first code of the secret {@link start} gave, once the caller confirmed it's them; its backup codes, shown once, every other session ended, and the account emailed. */
-  async confirm(principal: SessionPrincipal, code: string): Promise<{ backup_codes: string[] }> {
+  /** Turn two-step on with the first code of the secret {@link start} gave, once the caller confirmed it's them; its backup codes, shown once, with the caller's session under its new id, every other session ended, and the account emailed. */
+  async confirm(
+    principal: SessionPrincipal,
+    code: string,
+  ): Promise<{ backup_codes: string[] } & IssuedSession> {
     assertRecentlyVerified(principal);
     const confirmed = await this.dataSource.transaction((em) => {
       return confirmTwoStep(sqlOver(em), {
@@ -100,12 +104,13 @@ export class TwoStepService {
         code,
         keepSessionId: principal.sessionId,
         seal: this.seal,
+        secretKey: this.config.get('env', { infer: true }).secretKey,
         openSignup: this.openSignup,
       });
     });
     if (typeof confirmed !== 'string') {
       this.notify(confirmed.mailTo, principal.user.id, 'two_step_enabled', twoStepEnabledMail);
-      return { backup_codes: confirmed.done };
+      return { backup_codes: confirmed.done.backupCodes, ...confirmed.done.kept };
     }
     if (confirmed === 'already_on') throw twoStepAlreadyOn();
     if (confirmed === 'off') throw twoStepOff();
