@@ -11,6 +11,7 @@ import { runBounded } from '../../common/bounded';
 import { withDeadline } from '../../common/deadline';
 import { DomainError } from '../../common/domain-error';
 import { errorMessage } from '../../common/error-message';
+import { whole } from '../../common/whole-json';
 import { ConnectionsService } from '../../connections/connections.service';
 import { appName } from '../../connections/app-name';
 import { heldTriggerText, type WhileHeld } from '../../connections/environment-account-texts';
@@ -844,7 +845,8 @@ export class TriggerReconcilerService {
       secret,
       registration,
     };
-    await store.put(WEBHOOK_REGISTRATION_KEY, webhook);
+    // `registrationHeld` reads into every one there is: text Postgres can't read would fail it for all of them.
+    await store.put(WEBHOOK_REGISTRATION_KEY, whole(webhook));
     await this.forgetRetiredHeldBy(webhook);
     return webhook;
   }
