@@ -139,6 +139,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - An error lane's step path `<path><source id>#error/` — in `runtime_run_steps.step_key`, the
   `orchestr:wait:` topic of a wait inside a lane, and every op name of an in-flight
   `orchestr.runPlan.v2` run.
+- The `workflows.source` value `example` and the `example: true` mark in `domain_events.payload` — the
+  first is how a person's example is found again, so renaming it makes everyone a second one; the
+  second keeps examples out of our counts.
 
 The user-visible product name is Sarati and is free to change. None of the above is user-visible except
 the reserved topic prefixes `orchestr:timer:` and `orchestr:wait:`, which the docs name as reserved and

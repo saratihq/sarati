@@ -20,3 +20,6 @@ export const ADDRESS_CODE_LOCK_SPACE = 7306;
 
 /** The sign-in record lock's space: one key per account, so its day's sign-in events are counted and written in turn; every wait for it is bounded, so it deadlocks nothing whatever its holder takes next. */
 export const ACCOUNT_EVENT_LOCK_SPACE = 7307;
+
+/** The example lock's space: one key per workspace, so two requests for its example make one between them. */
+export const EXAMPLE_LOCK_SPACE = 7308;

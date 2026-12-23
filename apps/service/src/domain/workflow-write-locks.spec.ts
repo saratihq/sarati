@@ -59,6 +59,26 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: CREATES,
   },
+  'service:templates/example.service.ts#open#workflow_branches': {
+    in: 'transaction',
+    why: CREATES,
+  },
+  'service:templates/example.service.ts#open#workflow_versions': {
+    in: 'transaction',
+    why: CREATES,
+  },
+  'service:templates/example.service.ts#open#workflow_version_tags': {
+    in: 'transaction',
+    why: CREATES,
+  },
+  'service:templates/example.service.ts#open#workflow_env_pointers': {
+    in: 'transaction',
+    why: CREATES,
+  },
+  'service:templates/example.service.ts#open#workflow_reviews': {
+    in: 'transaction',
+    why: CREATES,
+  },
   'service:environments/environments.service.ts#rename#workflow_env_pointers': {
     in: 'transaction',
     why: ENV_POINTERS,
