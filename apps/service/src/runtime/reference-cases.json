@@ -1,0 +1,538 @@
+{
+  "about": [
+    "What stands inside {{…}} and what it means: every reader in the service, the editor and the assistant is held to this one list.",
+    "text: what a person wrote, in a field of step C. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, and order what a loop calls its item.",
+    "names: the steps it names, in order; only what can be a step's id counts. becomes: the same text after each step of `replace` was replaced, as when steps are copied.",
+    "value: what C gets. missing: it gets nothing, and the run notes it. refused: C fails with this sentence. None of the three: the text stays as it is.",
+    "new: from the release that knows ??; the others are read this way today."
+  ],
+  "scope": {
+    "trigger": {
+      "email": "me@example.com",
+      "Any more??": "no"
+    },
+    "A": {
+      "text": "hello",
+      "count": 0,
+      "empty": "",
+      "no": false,
+      "nothing": null,
+      "rows": [
+        {
+          "id": 7
+        },
+        {
+          "id": 8
+        }
+      ]
+    },
+    "F": {
+      "text": "from F"
+    },
+    "X": {
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    },
+    "G": {
+      "text": "half an answer",
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    },
+    "L": [
+      {
+        "A": {
+          "text": "one"
+        },
+        "M": [
+          {
+            "A": {
+              "text": "deep"
+            }
+          },
+          {
+            "A": {
+              "error": {
+                "message": "boom"
+              },
+              "__errored": true
+            }
+          }
+        ]
+      },
+      {
+        "A": {
+          "error": {
+            "message": "boom"
+          },
+          "__errored": true
+        }
+      }
+    ],
+    "loopPrev": {
+      "A": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    "order": {
+      "name": "Tea"
+    },
+    "orderIndex": 1,
+    "loopRound": 2
+  },
+  "skipped": ["S"],
+  "loops": ["L", "M"],
+  "replace": {
+    "A": "A2",
+    "F": "F2",
+    "X": "X2",
+    "G": "G2",
+    "S": "S2",
+    "L": "L2",
+    "M": "M2"
+  },
+  "cases": [
+    {
+      "says": "no reference",
+      "text": "hello",
+      "names": [],
+      "becomes": "hello"
+    },
+    {
+      "says": "a value, with its type",
+      "text": "{{A.count}}",
+      "names": ["A"],
+      "becomes": "{{A2.count}}",
+      "value": 0
+    },
+    {
+      "says": "spaces inside, kept when a step is replaced",
+      "text": "{{ A . text }}",
+      "names": ["A"],
+      "becomes": "{{ A2 . text }}",
+      "value": "hello"
+    },
+    {
+      "says": "inside a text",
+      "text": "Say {{A.text}} {{F.text}}!",
+      "names": ["A", "F"],
+      "becomes": "Say {{A2.text}} {{F2.text}}!",
+      "value": "Say hello from F!"
+    },
+    {
+      "says": "an item of a list",
+      "text": "{{A.rows.1.id}}",
+      "names": ["A"],
+      "becomes": "{{A2.rows.1.id}}",
+      "value": 8
+    },
+    {
+      "says": "a whole step",
+      "text": "{{F}}",
+      "names": ["F"],
+      "becomes": "{{F2}}",
+      "value": {
+        "text": "from F"
+      }
+    },
+    {
+      "says": "null is a value",
+      "text": "{{A.nothing}}",
+      "names": ["A"],
+      "becomes": "{{A2.nothing}}",
+      "value": null
+    },
+    {
+      "says": "a field that isn't there",
+      "text": "{{A.other}}",
+      "names": ["A"],
+      "becomes": "{{A2.other}}",
+      "missing": true
+    },
+    {
+      "says": "a step that was skipped",
+      "text": "{{S.text}}",
+      "names": ["S"],
+      "becomes": "{{S2.text}}",
+      "missing": true
+    },
+    {
+      "says": "the trigger is no step",
+      "text": "{{trigger.email}}",
+      "names": [],
+      "becomes": "{{trigger.email}}",
+      "value": "me@example.com"
+    },
+    {
+      "says": "?? without spaces belongs to the name",
+      "text": "{{trigger.Any more??}}",
+      "names": [],
+      "becomes": "{{trigger.Any more??}}",
+      "value": "no"
+    },
+    {
+      "says": "a step's name in a text that is no reference",
+      "text": "A.text {A.text} {{A.text}",
+      "names": [],
+      "becomes": "A.text {A.text} {{A.text}",
+      "value": "A.text {A.text} {{A.text}"
+    },
+    {
+      "says": "nothing inside",
+      "text": "{{}}",
+      "names": [],
+      "becomes": "{{}}",
+      "value": "{{}}"
+    },
+    {
+      "says": "the account a step runs as is filled later",
+      "text": "{{$account.email}}",
+      "names": [],
+      "becomes": "{{$account.email}}",
+      "value": "{{$account.email}}"
+    },
+    {
+      "says": "a step this workflow doesn't have",
+      "text": "{{Z.text}}",
+      "names": ["Z"],
+      "becomes": "{{Z.text}}",
+      "refused": "Reference {{Z.text}} points at unknown step \"Z\""
+    },
+    {
+      "says": "why a step failed",
+      "text": "{{X.error.message}}",
+      "names": ["X"],
+      "becomes": "{{X2.error.message}}",
+      "value": "boom"
+    },
+    {
+      "says": "a step inside a loop, by its round",
+      "text": "{{L.0.A.text}}",
+      "names": ["L", "A"],
+      "becomes": "{{L2.0.A2.text}}",
+      "value": "one"
+    },
+    {
+      "says": "a step inside a loop inside a loop",
+      "text": "{{L.0.M.0.A.text}}",
+      "names": ["L", "M", "A"],
+      "becomes": "{{L2.0.M2.0.A2.text}}",
+      "value": "deep"
+    },
+    {
+      "says": "the item a loop is at is no step",
+      "text": "{{order.name}}",
+      "names": [],
+      "becomes": "{{order.name}}",
+      "value": "Tea"
+    },
+    {
+      "says": "nor is its place in the list",
+      "text": "{{orderIndex}}",
+      "names": [],
+      "becomes": "{{orderIndex}}",
+      "value": 1
+    },
+    {
+      "says": "nor is a While's round",
+      "text": "{{loopRound}}",
+      "names": [],
+      "becomes": "{{loopRound}}",
+      "value": 2
+    },
+    {
+      "says": "why a step failed in the round before",
+      "text": "{{loopPrev.A.error.message}}",
+      "names": ["A"],
+      "becomes": "{{loopPrev.A2.error.message}}",
+      "value": "boom"
+    },
+    {
+      "says": "the partial answer of an agent that failed",
+      "text": "{{G.text}}",
+      "names": ["G"],
+      "becomes": "{{G2.text}}",
+      "value": "half an answer"
+    },
+    {
+      "says": "the first that has a value",
+      "text": "{{A.text ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.text ?? F2.text}}",
+      "value": "hello"
+    },
+    {
+      "says": "the step before failed",
+      "text": "{{X.text ?? F.text}}",
+      "new": true,
+      "names": ["X", "F"],
+      "becomes": "{{X2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "the step before was skipped",
+      "text": "{{S.text ?? F.text}}",
+      "new": true,
+      "names": ["S", "F"],
+      "becomes": "{{S2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "the field isn't there",
+      "text": "{{A.other ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.other ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "null counts as none",
+      "text": "{{A.nothing ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.nothing ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "0 is a value",
+      "text": "{{A.count ?? 5}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.count ?? 5}}",
+      "value": 0
+    },
+    {
+      "says": "an empty text is a value",
+      "text": "{{A.empty ?? \"none\"}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.empty ?? \"none\"}}",
+      "value": ""
+    },
+    {
+      "says": "false is a value",
+      "text": "{{A.no ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.no ?? F2.text}}",
+      "value": false
+    },
+    {
+      "says": "three alternatives",
+      "text": "{{X.text ?? S.text ?? F.text}}",
+      "new": true,
+      "names": ["X", "S", "F"],
+      "becomes": "{{X2.text ?? S2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "a fixed text last",
+      "text": "{{X.text ?? \"unknown\"}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.text ?? \"unknown\"}}",
+      "value": "unknown"
+    },
+    {
+      "says": "a fixed text that looks like a reference",
+      "text": "{{X.text ?? \"F.text ?? A\"}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.text ?? \"F.text ?? A\"}}",
+      "value": "F.text ?? A"
+    },
+    {
+      "says": "a fixed empty text",
+      "text": "{{X.text ?? \"\"}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.text ?? \"\"}}",
+      "value": ""
+    },
+    {
+      "says": "a fixed number last",
+      "text": "{{X.count ?? -1.5}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.count ?? -1.5}}",
+      "value": -1.5
+    },
+    {
+      "says": "alternatives inside a text",
+      "text": "Hi {{X.name ?? \"you\"}}, {{A.text}}",
+      "new": true,
+      "names": ["X", "A"],
+      "becomes": "Hi {{X2.name ?? \"you\"}}, {{A2.text}}",
+      "value": "Hi you, hello"
+    },
+    {
+      "says": "no alternative has a value",
+      "text": "{{S.text ?? A.other}}",
+      "names": ["S", "A"],
+      "becomes": "{{S2.text ?? A2.other}}",
+      "missing": true
+    },
+    {
+      "says": "a whole step that failed",
+      "text": "{{X ?? F}}",
+      "new": true,
+      "names": ["X", "F"],
+      "becomes": "{{X2 ?? F2}}",
+      "value": {
+        "text": "from F"
+      }
+    },
+    {
+      "says": "an agent's partial answer gives way to a fallback",
+      "text": "{{G.text ?? F.text}}",
+      "new": true,
+      "names": ["G", "F"],
+      "becomes": "{{G2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "the trigger as an alternative",
+      "text": "{{X.email ?? trigger.email}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.email ?? trigger.email}}",
+      "value": "me@example.com"
+    },
+    {
+      "says": "a failed step in the round before",
+      "text": "{{loopPrev.A.text ?? \"start\"}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{loopPrev.A2.text ?? \"start\"}}",
+      "value": "start"
+    },
+    {
+      "says": "a failed step in a loop's round",
+      "text": "{{L.1.A.text ?? F.text}}",
+      "new": true,
+      "names": ["L", "A", "F"],
+      "becomes": "{{L2.1.A2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
+      "says": "an item's field that isn't there",
+      "text": "{{order.email ?? A.text}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{order.email ?? A2.text}}",
+      "value": "hello"
+    },
+    {
+      "says": "a value of a step that failed",
+      "text": "{{X.text}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2.text}}",
+      "refused": "\"C\" reads \"text\" from \"X\", which failed. Write {{X.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "the same inside a text",
+      "text": "Dear {{X.contact.name}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "Dear {{X2.contact.name}}",
+      "refused": "\"C\" reads \"contact.name\" from \"X\", which failed. Write {{X.contact.name ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed in the round before",
+      "text": "{{loopPrev.A.text}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{loopPrev.A2.text}}",
+      "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{loopPrev.A.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed in a loop's round",
+      "text": "{{L.1.A.text}}",
+      "new": true,
+      "names": ["L", "A"],
+      "becomes": "{{L2.1.A2.text}}",
+      "refused": "\"C\" reads \"text\" from \"A\", which failed. Write {{L.1.A.text ?? ...}} to say what to use then."
+    },
+    {
+      "says": "every alternative failed",
+      "text": "{{X.text ?? loopPrev.A.text}}",
+      "new": true,
+      "names": ["X", "A"],
+      "becomes": "{{X2.text ?? loopPrev.A2.text}}",
+      "refused": "\"C\" reads \"text\" from \"X\" and \"text\" from \"A\", which failed. End with a fixed value, such as ?? \"none\", to say what to use then."
+    },
+    {
+      "says": "a step this workflow doesn't have, even when it isn't needed",
+      "text": "{{A.text ?? Z.text}}",
+      "new": true,
+      "names": ["A", "Z"],
+      "becomes": "{{A2.text ?? Z.text}}",
+      "refused": "Reference {{A.text ?? Z.text}} points at unknown step \"Z\""
+    },
+    {
+      "says": "nothing after ??",
+      "text": "{{A.text ?? }}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.text ?? }}",
+      "refused": "{{A.text ?? }} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a fixed value that isn't the last",
+      "text": "{{A.text ?? \"none\" ?? F.text}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.text ?? \"none\" ?? F2.text}}",
+      "refused": "{{A.text ?? \"none\" ?? F.text}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a fixed value alone after nothing",
+      "text": "{{ ?? \"none\"}}",
+      "new": true,
+      "names": [],
+      "becomes": "{{ ?? \"none\"}}",
+      "refused": "{{ ?? \"none\"}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a sum",
+      "text": "{{A.count ?? F.count + 1}}",
+      "new": true,
+      "names": ["A", "F"],
+      "becomes": "{{A2.count ?? F2.count + 1}}",
+      "refused": "{{A.count ?? F.count + 1}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a text in single quotes",
+      "text": "{{A.text ?? 'none'}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.text ?? 'none'}}",
+      "refused": "{{A.text ?? 'none'}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "a text left open",
+      "text": "{{A.text ?? \"none}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.text ?? \"none}}",
+      "refused": "{{A.text ?? \"none}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    },
+    {
+      "says": "the account a step runs as",
+      "text": "{{A.email ?? $account.email}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{A2.email ?? $account.email}}",
+      "refused": "{{A.email ?? $account.email}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+    }
+  ],
+  "items": ["order"]
+}
