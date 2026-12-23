@@ -73,6 +73,7 @@ SARATI_TRUSTED_PROXIES=
 # "A platform's edge".
 SARATI_CLIENT_IP_HEADER=
 
+# The largest request in bytes. Sign-in and agent sign-in take 64 KB at most, whatever this says.
 MAX_REQUEST_BODY_BYTES=2097152
 
 # The Claude model the AI composer calls — change it when your Anthropic key cannot use this one.
