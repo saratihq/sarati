@@ -9,6 +9,7 @@ import {
   mailDomainOf,
   parseRecipient,
   spellingsOf,
+  takesMail,
 } from './recipient';
 
 describe('parseRecipient', () => {
@@ -163,6 +164,22 @@ describe('mailDomainOf and mailDomain', () => {
     expect(mailDomain(' Bücher.example ')).toBe('xn--bcher-kva.example');
     expect(mailDomain('127.0.0.1')).toBeNull();
     expect(asciiDomain('exa mple.com')).toBe('');
+  });
+});
+
+describe('takesMail', () => {
+  it('is false for the placeholder Clerk sign-in stored, however it is written, and for an address no mail can be sent to', () => {
+    for (const none of ['user_2AbC@users.clerk.local', 'user_2abc@USERS.Clerk.local', 'lee@host', '']) {
+      expect(takesMail(none)).toBe(false);
+    }
+    for (const some of [
+      'pat@acme.com',
+      'pat@clerk.local',
+      'users.clerk.local@acme.com',
+      'pat@bücher.example',
+    ]) {
+      expect(takesMail(some)).toBe(true);
+    }
   });
 });
 

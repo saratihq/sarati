@@ -6,13 +6,10 @@ import type { DataSource } from 'typeorm';
 import { liveAccountSql } from '../../accounts/deleted-user';
 import type { EnvConfig } from '../../config/env.config';
 import { rawQuery } from '../../database/raw-query';
+import { CLERK_PLACEHOLDER_DOMAIN } from '../../mail/recipient';
 import { ResetCodes } from '../local/reset-codes';
 import { SignInConnectors } from './sign-in-connectors';
-import {
-  CLERK_PLACEHOLDER_DOMAIN,
-  CLERK_USER_ID_PATTERN,
-  UNCONNECTED_ACCOUNTS_SQL,
-} from './unconnected-accounts';
+import { CLERK_USER_ID_PATTERN, UNCONNECTED_ACCOUNTS_SQL } from './unconnected-accounts';
 
 /** How many live accounts Clerk made with no password and no identity: those at a real address, and those at a placeholder. */
 export interface MadeByClerk {

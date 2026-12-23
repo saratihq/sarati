@@ -5,7 +5,7 @@ import { IsNull, type DataSource, type EntityManager } from 'typeorm';
 
 import { ACCOUNT_DELETED, liveAccountSql } from '../../accounts/deleted-user';
 import { recordLeaving } from '../../accounts/held-addresses';
-import { ownAddressSql } from '../../accounts/own-address';
+import { noticeTo, ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import type { EnvConfig } from '../../config/env.config';
 import { UserEntity } from '../../database/entities/user.entity';
@@ -149,7 +149,8 @@ export class ProfileService {
       });
       return { from: confirming ? null : account, to: spent.email };
     });
-    if (moved.from?.owns_address) this.mailChanged(proof.id, moved.from.email, moved.to);
+    const told = moved.from && noticeTo(moved.from.email, moved.from.owns_address);
+    if (told) this.mailChanged(proof.id, told, moved.to);
     return { email: moved.to };
   }
 

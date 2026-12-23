@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { Throttle } from '@nestjs/throttler';
 import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
@@ -37,7 +38,7 @@ import { MailError } from '../mail/mail-errors';
 import { Mailer } from '../mail/mailer';
 import { inviteMail } from '../mail/templates/invite';
 import { OrgManagementService, type CreatedInvite, type OrgSummary } from './org-management.service';
-import { Scope } from '../auth/scope.decorator';
+import { Scope, SessionOnly } from '../auth/scope.decorator';
 
 class CreateOrgDto {
   @IsString()
@@ -99,6 +100,15 @@ export class OrgsController {
     const principal = requirePrincipal(req);
     this.requireUnpinned(principal);
     return this.mgmt.createOrg(principal.user.id, body.name);
+  }
+
+  /** Whether whoever is signed in already belongs to the org a link invites to, its invite spent or not. */
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @SessionOnly()
+  @CapabilityPath()
+  @Get('invites/:token/membership')
+  membership(@Req() req: Request, @Param('token') token: string): Promise<{ org_id: string; name: string }> {
+    return this.mgmt.memberThroughInvite(requirePrincipal(req).user.id, token);
   }
 
   /** The link finds the invite; only the account at the address it was sent to joins. */

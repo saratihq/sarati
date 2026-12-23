@@ -10,6 +10,7 @@ import { useOrgs } from "@/store/useOrgs";
 import { AuthScreen } from "@/components/AuthScreen";
 import { ServiceUnreachable } from "@/components/ServiceUnreachable";
 import { Button } from "@/components/ui/button";
+import { atMost } from "@/lib/atMost";
 import { authErrorOf } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
@@ -31,8 +32,8 @@ const errorOf = (e: unknown): Error => (e instanceof Error ? e : new Error("This
 
 /**
  * Invite landing page. Mount only PREVIEWS the invite — accepting consumes the token and fires on
- * "Join" alone. Success navigates client-side (not the hard reload org-switching uses): a joiner has
- * no org-scoped caches to drop yet, and SPA nav lets the "Joined" toast survive.
+ * "Join" alone. Success navigates client-side (not the hard reload org-switching uses), so the
+ * "Joined" toast survives.
  *
  * On a self-hosted instance the invitee may have no account at all, in which case the page registers
  * them against the invite instead — confirming their address with an emailed code when the instance
@@ -48,6 +49,8 @@ export default function JoinPage() {
   const { status, error: statusError, retry } = useLocalAuthStatus();
   const [signedIn] = useState(() => Boolean(readLocalSession()));
   const [preview, setPreview] = useState<{ org_name: string; role: OrgRole } | null>(null);
+  // Whoever is signed in already belongs to the org the link names.
+  const [member, setMember] = useState<{ org_id: string; name: string } | null>(null);
   const [error, setError] = useState<string | null>(() =>
     token ? null : "This invite link is missing its token.",
   );
@@ -66,13 +69,16 @@ export default function JoinPage() {
 
   // Signed out, "accept" and "register" can't be told apart without the status, so neither card renders until it lands.
   const resolving = !signedIn && !status;
-  const unreachable = error ? null : (unanswered?.error ?? (signedIn ? null : statusError));
-  useDocumentTitle(unreachable ? authErrorOf(unreachable).title : "Join organization");
   const open = (status?.open_signup?.length ?? 0) > 0;
   // Open to sign-up without mail, anyone can make an invite to any address, so a password through one proves nothing.
   const password = status?.enabled === true && !(open && status?.email_delivery === false);
   const providers = status?.providers ?? [];
   const needsAccount = (password || providers.length > 0) && !signedIn;
+  // The sign-up form works without the invite's name, so it waits for the preview's answer or its limit, and never gives way to its failure.
+  const formReady = needsAccount && Boolean(preview || unanswered);
+  const silent = resolving ? statusError : needsAccount ? null : (unanswered?.error ?? null);
+  const unreachable = error ? null : silent;
+  useDocumentTitle(unreachable ? authErrorOf(unreachable).title : "Join organization");
   // Where sign-up is open, an invite that can't be used is not the end: the visitor can make an account of their own.
   const withoutInvite = needsAccount && open ? "/signup" : undefined;
   // A dead link names no address, so it offers an account of their own only where no allow-list narrows who may make one.
@@ -84,27 +90,45 @@ export default function JoinPage() {
     previewed.current = attempt;
     (async () => {
       try {
-        const { org_name, role } = await api.previewOrgInvite(token);
-        if (previewed.current === attempt) setPreview({ org_name, role });
+        const asked = api.previewOrgInvite(token);
+        // Asked beside the preview, whose failure is read only once it's known that no membership answers instead.
+        const [membership] = await Promise.allSettled([signedIn ? api.memberThroughInvite(token) : null, asked]);
+        if (previewed.current !== attempt) return;
+        if (membership.status === "fulfilled" && membership.value) return setMember(membership.value);
+        const { org_name, role } = await asked.catch((e: unknown) => {
+          throw refused(e) && membership.status === "rejected" ? membership.reason : e;
+        });
+        setPreview({ org_name, role });
       } catch (e) {
         if (previewed.current !== attempt) return;
         if (refused(e)) setError(errorOf(e).message);
         else setUnanswered({ asked: "preview", error: errorOf(e) });
       }
     })();
-  }, [token, attempt]);
+  }, [token, attempt, signedIn]);
 
-  const card = unreachable ? null : error ? "refusal" : preview && !resolving ? "join" : null;
+  const card = unreachable ? null : error ? "refusal" : member ? "member" : preview && !resolving ? "join" : null;
   useLayoutEffect(() => {
     if (pressed) heading.current?.focus();
   }, [pressed, card]);
+
+  // Picks up the org before the dashboard renders, which loads it itself when this takes too long.
+  const enter = async (orgId: string) => {
+    api.setActiveOrgId(orgId);
+    await atMost(fetchOrgs({ force: true }), api.ANSWER_DEADLINE_MS, undefined);
+  };
+
+  const openOrg = async (orgId: string) => {
+    setJoining(true);
+    await enter(orgId);
+    router.replace("/");
+  };
 
   const join = async () => {
     setJoining(true);
     try {
       const { org_id, name } = await api.acceptOrgInvite(token);
-      api.setActiveOrgId(org_id);
-      await fetchOrgs({ force: true }); // pick up the new org before the dashboard renders
+      await enter(org_id);
       toast.success(`Joined ${name}`, "You're now working in this organization.");
       router.replace("/");
     } catch (e) {
@@ -134,7 +158,7 @@ export default function JoinPage() {
 
   if (unreachable) return <ServiceUnreachable error={unreachable} onRetry={tryAgain} />;
 
-  if (!error && needsAccount && status) {
+  if (!error && formReady && status) {
     const here = `/join/${encodeURIComponent(token)}`;
     return (
       <AuthScreen
@@ -249,6 +273,21 @@ export default function JoinPage() {
               Go to dashboard
             </Button>
           )}
+        </div>
+      ) : member ? (
+        <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>
+          <div
+            className="w-11 h-11 rounded-xl mx-auto mb-4 flex items-center justify-center"
+            style={{ background: "var(--orchestr-accent-tint-strong)", color: "var(--orchestr-ink)" }}
+          >
+            <Building2 size={20} />
+          </div>
+          <h1 ref={heading} tabIndex={-1} className="text-[17px] font-semibold m-0 mb-6" style={{ outline: "none" }}>
+            You&apos;re already in {member.name}
+          </h1>
+          <Button variant="ai" onClick={() => openOrg(member.org_id)} pending={joining}>
+            {joining ? "Opening..." : `Open ${member.name}`}
+          </Button>
         </div>
       ) : preview && !resolving ? (
         <div className="rounded-2xl p-8 max-w-[420px] w-full text-center" style={CARD_STYLE}>

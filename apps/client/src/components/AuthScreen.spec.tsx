@@ -493,6 +493,38 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(screen.getByLabelText("Email")).toHaveValue("pat@example.com");
   });
 
+  const EXPIRED = new api.ApiError("expired", 400, "code_expired", { code: "code_expired" });
+
+  it("points to signing in when a code is refused as spent after one that got no answer, across a reload too", async () => {
+    verify.mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockRejectedValue(EXPIRED);
+    renderJoin();
+    await reachCodeStep();
+    await user.click(codeBox());
+    await user.keyboard("333333");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Can't reach your instance");
+    cleanup();
+    renderJoin();
+    await user.click(codeBox());
+    await user.keyboard("333333");
+    expect(await screen.findByRole("heading", { name: "Your account may already be made" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: "Sign in instead" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
+  });
+
+  it("offers another code first when the unanswered one had run out by itself, and signing in once none can be sent", async () => {
+    verify.mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockRejectedValue(EXPIRED);
+    resend.mockRejectedValue(EXPIRED);
+    renderJoin();
+    await reachCodeStep();
+    await user.click(codeBox());
+    await user.keyboard("333333");
+    await act(() => vi.advanceTimersByTimeAsync(PENDING.expires_in * 1000));
+    await user.click(codeBox());
+    await user.keyboard("333333");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This code has expired");
+    await user.click(screen.getByRole("button", { name: "Send a new code" }));
+    expect(await screen.findByRole("heading", { name: "Your account may already be made" })).toBeInTheDocument();
+  });
+
   it.each([
     ["the last try was wrong", "verify", new api.ApiError("wrong", 400, "code_invalid", { code: "code_invalid", attempts_left: 0, retry_after_s: 3480 }), "That code isn't right", "That was the last try for this sign-up."],
     ["the sign-up ran out of time", "resend", new api.ApiError("expired", 400, "code_expired", { code: "code_expired", retry_after_s: 3480 }), "This sign-up has expired", "Its codes can't be used any more."],
@@ -648,9 +680,27 @@ describe("AuthScreen: confirming a sign-up's address", () => {
     expect(register).toHaveBeenCalledTimes(1);
 
     await act(async () => refuse(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" })));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This sign-up isn't open");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used any more");
     expect(screen.getByRole("button", { name: "Create account & join" })).toHaveFocus();
     expect(screen.getByLabelText("Name")).toHaveAttribute("maxlength", "80");
+  });
+
+  it("points to signing in when an invite is refused as spent, at the first try too: a sign-up the browser sent twice may have made the account", async () => {
+    register.mockRejectedValue(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" }));
+    renderJoin();
+    await signUp();
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This invite can't be used any more");
+    expect(alert).toHaveTextContent("If this one just made your account, sign in with the password you chose. If not, ask whoever invited you for a new one.");
+    expect(screen.getByRole("link", { name: "Sign in instead" })).toHaveAttribute("href", "/login?redirect_url=%2Fjoin%2Finv-1");
+  });
+
+  it("says a sign-up isn't open where there is no invite", async () => {
+    register.mockRejectedValue(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" }));
+    renderJoin({ inviteToken: undefined });
+    await signUp();
+    expect(await screen.findByRole("alert")).toHaveTextContent("This sign-up isn't open");
+    expect(screen.queryByRole("link", { name: "Sign in instead" })).toBeNull();
   });
 
   it("marks a refused new password on its field, and stops calling it long enough", async () => {
@@ -666,7 +716,7 @@ describe("AuthScreen: confirming a sign-up's address", () => {
 
     register.mockRejectedValueOnce(new api.ApiError("closed", 403, "signup_closed", { code: "signup_closed" }));
     await user.click(screen.getByRole("button", { name: "Create account & join" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This sign-up isn't open");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This invite can't be used any more");
     expect(screen.getByLabelText("Password")).not.toHaveAttribute("aria-invalid");
     expect(screen.getByText("Long enough.")).toBeInTheDocument();
   });

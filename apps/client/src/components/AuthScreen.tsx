@@ -86,7 +86,7 @@ export interface AuthScreenProps {
   signInHref: string;
   /** Where "Continue without the invite" goes when the invite refuses the address; set where sign-up is open. */
   withoutInviteHref?: string;
-  /** It follows a "Try again", which held focus and is gone, so its heading takes it. */
+  /** It follows a "Try again", which held focus and is gone, so its heading takes it, unless the email form is here, whose email field does. */
   retried?: boolean;
   footer?: ReactNode;
   /** Called once it signs in: with the grant, or null when a second step carried on in the session this browser already holds. */

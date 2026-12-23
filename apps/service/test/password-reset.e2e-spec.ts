@@ -594,6 +594,29 @@ describe('password reset, breached passwords and the sign-in pause (e2e, isolate
         expect(mailTo(vouched.email)).toEqual([]);
       });
 
+      it('tells an account at a Clerk placeholder address the same, and never mails that address a code asked for either', async () => {
+        const email = 'user_placeholderbreached01@users.clerk.local';
+        const holder = await insertAccount(db, 'breached-placeholder', SECRET_KEY, { email });
+        await db.query(`UPDATE users SET hashed_password = $2, password_checked_at = NULL WHERE id = $1`, [
+          holder.id,
+          await passwords.hashPassword(breached),
+        ]);
+        const res = await login(email, breached).expect(403);
+        expect(res.body.detail).toContain('Ask an owner of this Sarati to set a new one for you.');
+        expect(res.body).not.toHaveProperty('challenge_id');
+        const asked = await http().post('/api/auth/local/password-reset').send({ email });
+        const unknown = await http()
+          .post('/api/auth/local/password-reset')
+          .send({ email: unique('nobody') });
+        expect([asked.status, Object.keys(asked.body as object)]).toEqual([
+          unknown.status,
+          Object.keys(unknown.body as object),
+        ]);
+        expect(asked.status).toBe(202);
+        await pause(500);
+        expect(mailTo(email)).toEqual([]);
+      });
+
       it('carries the code already on its way at the next sign-in, and once no more codes can be sent, still answers breached, saying how long to wait', async () => {
         const kay = await withBreached('breached-kay');
         const first = await login(kay.email, kay.password).expect(403);

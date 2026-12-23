@@ -368,6 +368,73 @@ describe('organizations (e2e, isolated DB, two users signed in and their keys)',
     ]);
   });
 
+  it('an invite link names its org to a signed-in member, spent or not, and answers everyone else exactly as an unknown link does', async () => {
+    const membershipOf = (token: string, session?: string): request.Test => {
+      const asked = http().get(`/api/orgs/invites/${token}/membership`);
+      return session === undefined ? asked : asked.set('Authorization', `Bearer ${session}`);
+    };
+    const [stranger, left] = [randomUUID(), randomUUID()];
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at)
+       VALUES ($1, 'stranger@e2e.local', 'Stranger', now(), now()), ($2, 'left@e2e.local', 'Left', now(), now())`,
+      [stranger, left],
+    );
+    const [strangerSession, leftSession] = [
+      await sessionFor(db, stranger, SECRET_KEY),
+      await sessionFor(db, left, SECRET_KEY),
+    ];
+    const open = await asA(
+      http().post(`/api/orgs/${orgId}/invites`).send({ email: 'left@e2e.local', role: 'member' }),
+    ).expect(201);
+    const openToken = open.body.token as string;
+    const unknown = await membershipOf('0'.repeat(48), sessionB).expect(404);
+    const invites = async (): Promise<unknown[]> =>
+      (await db.query(`SELECT * FROM org_invites WHERE org_id = $1 ORDER BY id`, [orgId])).rows;
+    const before = await invites();
+
+    for (const session of [sessionA, sessionB]) {
+      for (const token of [inviteToken, openToken]) {
+        expect((await membershipOf(token, session).expect(200)).body).toEqual({
+          org_id: orgId,
+          name: 'Acme Corp',
+        });
+      }
+    }
+    expect(await invites()).toEqual(before);
+    for (const token of [inviteToken, openToken]) {
+      expect((await membershipOf(token, strangerSession).expect(404)).body).toEqual(unknown.body);
+    }
+    expect((await membershipOf(inviteToken).expect(401)).body).toEqual(
+      (await membershipOf('0'.repeat(48)).expect(401)).body,
+    );
+
+    await http()
+      .post(`/api/orgs/invites/${openToken}/accept`)
+      .set('Authorization', `Bearer ${leftSession}`)
+      .expect(200);
+    await membershipOf(openToken, leftSession).expect(200);
+    await asA(http().delete(`/api/orgs/${orgId}/members/${left}`)).expect(200);
+    expect((await membershipOf(openToken, leftSession).expect(404)).body).toEqual(unknown.body);
+
+    const personalToken = randomUUID();
+    await db.query(
+      `INSERT INTO org_invites (id, org_id, email, role, token, expires_at, created_at)
+       SELECT gen_random_uuid(), m.org_id, 'x@e2e.local', 'member', $2, now() + interval '1 day', now()
+         FROM org_members m JOIN organizations o ON o.id = m.org_id AND o.is_personal
+         JOIN auth_sessions s ON s.user_id = m.user_id WHERE s.id = $1`,
+      [JSON.parse(Buffer.from(sessionB.split('.')[1]!, 'base64url').toString()).sid, personalToken],
+    );
+    expect((await db.query(`SELECT 1 FROM org_invites WHERE token = $1`, [personalToken])).rowCount).toBe(1);
+    expect((await membershipOf(personalToken, sessionB).expect(404)).body).toEqual(unknown.body);
+
+    const key = await asB(
+      http()
+        .post('/api/api-keys')
+        .send({ name: 'member key', scopes: ['org:manage'] }),
+    );
+    await membershipOf(inviteToken, key.body.key as string).expect(403);
+  });
+
   it('members: every member sees the roster with email/name/joined_at', async () => {
     const res = await asB(http().get(`/api/orgs/${orgId}/members`)).expect(200);
     expect(res.body.members).toHaveLength(2);

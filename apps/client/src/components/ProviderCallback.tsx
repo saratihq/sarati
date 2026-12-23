@@ -17,6 +17,7 @@ import {
   useLeavingState,
   type PendingFlow,
 } from "@/lib/providerFlow";
+import { atMost } from "@/lib/atMost";
 import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { localSessionId } from "@/lib/localSession";
@@ -40,6 +41,7 @@ import {
 
 const ACTIONS = [
   "restart",
+  "start_again",
   "choose_account",
   "login",
   "sign_in_to_connect",
@@ -52,6 +54,9 @@ const ACTIONS = [
 ] as const;
 
 type Action = (typeof ACTIONS)[number];
+
+/** The actions that begin the sign-in again from here. */
+const RESTARTS: ReadonlySet<Action> = new Set(["restart", "start_again", "choose_account"]);
 
 interface Failure {
   title: string;
@@ -70,6 +75,7 @@ type Provider = api.SignInProvider;
 const actionLabel = (action: Action, provider: Provider): string =>
   ({
     restart: "Try again",
+    start_again: "Start sign-in again",
     choose_account: `Choose another ${PROVIDER_TITLE[provider]} account`,
     login: "Back to sign in",
     sign_in_to_connect: "Sign in",
@@ -143,23 +149,29 @@ function providerFailure(provider: Provider, error: string): Failure {
   };
 }
 
-/** What a reload of this page shows when it came while the service was still answering. */
-function interrupted({ purpose, back_to, back_label }: Pick<PendingFlow, "purpose" | "back_to" | "back_label">, provider: Provider): Failure {
-  const answering = "The page reloaded before Sarati answered.";
+const RELOADED = "The page reloaded before Sarati answered.";
+const NO_ANSWER = "Sarati didn't answer.";
+
+/** What this page shows for a flow whose answer never reached it, so nobody can say whether it finished: `why`, and where to look or start again. */
+function interrupted(
+  { purpose, back_to, back_label }: Pick<PendingFlow, "purpose" | "back_to" | "back_label">,
+  provider: Provider,
+  why: string,
+): Failure {
   if (purpose === "link") {
     return {
       title: `Connecting ${PROVIDER_TITLE[provider]} was interrupted`,
-      body: `${answering} Settings shows whether ${PROVIDER_NAME[provider]} is connected.`,
+      body: `${why} Settings shows whether ${PROVIDER_NAME[provider]} is connected.`,
       action: "settings",
     };
   }
   if (purpose === "reverify" && back_to) {
-    return { title: "Confirming it's you was interrupted", body: `${answering} Go back and try again.`, action: "back", backLabel: back_label };
+    return { title: "Confirming it's you was interrupted", body: `${why} Go back and try again.`, action: "back", backLabel: back_label };
   }
   if (purpose === "reverify") {
-    return { title: "Confirming it's you was interrupted", body: `${answering} Go back to Settings and try again.`, action: "settings" };
+    return { title: "Confirming it's you was interrupted", body: `${why} Go back to Settings and try again.`, action: "settings" };
   }
-  return { title: "This sign-in was interrupted", body: `${answering} Sign in again.`, action: "restart" };
+  return { title: "This sign-in was interrupted", body: `${why} Sign in again.`, action: "start_again" };
 }
 
 /** A sign-in's state and binding, which let the tab that began it give it up. */
@@ -456,7 +468,7 @@ async function finish(
   keepTaken(flow, null, kept);
   const ended = await answer(provider, flow, params, navigate, onStep);
   if (!ended) return null;
-  const shown = failureFor(flow, provider, ended.failure);
+  const shown = ended.failure;
   if (ended.answered) keepTaken(flow, shown);
   else if (kept && (await giveUp(provider, { flow, failure: null }, kept, shown, navigate)) === "signed_in") return null;
   return shown;
@@ -466,6 +478,13 @@ async function finish(
 interface Ended {
   failure: Failure;
   answered: boolean;
+}
+
+/** `answer`, waited for {@link api.SIGN_IN_DEADLINE_MS} at most and never stopped: a confirmation that lands later still renews this browser's session. */
+async function heard<T>(answer: Promise<T>): Promise<T> {
+  const first = await atMost<{ value: T } | null>(answer.then((value) => ({ value })), api.SIGN_IN_DEADLINE_MS, null);
+  if (!first) throw new Error(NO_ANSWER);
+  return first.value;
 }
 
 async function answer(
@@ -479,18 +498,20 @@ async function answer(
   const code = params.get("code");
   const providerError = params.get("error");
   const iss = params.get("iss");
-  if (providerError || !code) return { failure: providerFailure(provider, providerError ?? ""), answered: true };
+  if (providerError || !code) {
+    return { failure: failureFor(flow, provider, providerFailure(provider, providerError ?? "")), answered: true };
+  }
   try {
     const answer: api.ProviderAnswer = { code, state, binding: flow.binding, ...(iss ? { iss } : {}) };
     if (flow.purpose === "reverify") {
-      await api.completeProviderReverify(provider, answer);
+      await heard(api.completeProviderReverify(provider, answer));
       forgetProviderCallback();
       toast.success("Confirmed it's you", inSettings(flow.return_to) ? "You can carry on in Settings." : undefined);
       navigate(safeReturnTo(flow.return_to));
       return null;
     }
     if (flow.purpose === "link") {
-      const { email } = await api.completeProviderLink(provider, answer);
+      const { email } = await heard(api.completeProviderLink(provider, answer));
       forgetProviderCallback();
       dropConnectOffer(provider);
       toast.success(
@@ -506,13 +527,14 @@ async function answer(
     else landSignedIn(signedIn, flow.return_to, navigate);
     return null;
   } catch (err) {
-    return { failure: await serviceFailure(provider, err), answered: err instanceof api.ApiError && err.code !== undefined };
+    if (!(err instanceof api.ApiError)) return { failure: interrupted(flow, provider, NO_ANSWER), answered: false };
+    return { failure: failureFor(flow, provider, await serviceFailure(provider, err)), answered: err.code !== undefined };
   }
 }
 
 /** A reload that came before the service answered: a sign-in is given up, carrying on in the session this browser holds, if any. */
 async function resume(provider: Provider, taken: Taken, navigate: (path: string) => void): Promise<Failure | null> {
-  const shown = interrupted(taken.flow, provider);
+  const shown = interrupted(taken.flow, provider, RELOADED);
   if (!taken.answer) return shown;
   return (await giveUp(provider, taken, taken.answer, shown, navigate)) === "signed_in" ? null : shown;
 }
@@ -598,7 +620,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     }
     const returnTo = flow.current?.return_to ?? "/";
     const invite = flow.current?.invite_token;
-    if (action !== "restart" && action !== "choose_account") forgetProviderCallback();
+    if (!RESTARTS.has(action)) forgetProviderCallback();
     if (action === "settings") return router.replace(settingsPageOf(flow.current?.return_to));
     if (action === "back") return router.replace(safeReturnTo(flow.current?.back_to ?? returnTo));
     if (action === "login") return router.replace("/login");
@@ -658,7 +680,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     );
   }
 
-  const restarts = failure.action === "restart" || failure.action === "choose_account";
+  const restarts = RESTARTS.has(failure.action);
   const label = () => {
     if (checking) return "Checking you're a person...";
     if (restarting) return "Redirecting...";
