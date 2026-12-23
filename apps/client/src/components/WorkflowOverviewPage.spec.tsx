@@ -71,7 +71,7 @@ describe("WorkflowOverviewPage: publishing by keyboard", () => {
     vi.mocked(api.getWorkflow).mockReturnValue(refetched.promise);
     expect(within(dialog).getByRole("button", { name: "Publish v2" })).toHaveFocus();
     await user.keyboard("{Enter}");
-    expect(publish).toHaveFocus();
+    await waitFor(() => expect(publish).toHaveFocus());
 
     await act(async () => refetched.resolve(workflow(2)));
     expect(screen.queryByRole("button", { name: "Publish v2" })).not.toBeInTheDocument();
