@@ -4,11 +4,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as api from "@/api/client";
 import type { ConnectionTestResult } from "@/api/client";
 import ByoConnectForm from "@/components/ByoConnectForm";
+import type * as byo from "@/lib/byoConnect";
 import type { ByoApp } from "@/lib/byoConnect";
 import { useToasts } from "@/lib/toast";
 
 vi.mock("@/components/NodeIcon", () => ({ default: () => null }));
-const { createTokenConnection, testConnection } = vi.hoisted(() => ({
+const { connectByoOAuth, createTokenConnection, testConnection } = vi.hoisted(() => ({
+  connectByoOAuth: vi.fn(),
   createTokenConnection: vi.fn(async () => ({ id: "c1" })),
   testConnection: vi.fn(async (): Promise<ConnectionTestResult> => ({ ok: true, status: "active" })),
 }));
@@ -17,6 +19,8 @@ vi.mock("@/api/client", async (importOriginal) => ({
   createTokenConnection,
   testConnection,
 }));
+
+vi.mock("@/lib/byoConnect", async (importOriginal) => ({ ...(await importOriginal<typeof byo>()), connectByoOAuth }));
 
 const ZENDESK_USERNAME = "{email}/token — your Zendesk email followed by /token, e.g. me@acme.com/token";
 
@@ -96,6 +100,16 @@ describe("ByoConnectForm, a token made in the app", () => {
     await userEvent.click(screen.getByRole("button", { name: "Paste a token instead" }));
     expect(screen.getByTestId("byo-token")).toBeVisible();
     expect(screen.queryByTestId("byo-client-id")).not.toBeInTheDocument();
+  });
+
+  it("says why a sign-in through your own OAuth app failed", async () => {
+    useToasts.setState({ toasts: [] });
+    connectByoOAuth.mockResolvedValue({ ok: false, reason: "cancelled", message: "The app is unknown" });
+    await openForm(app("asana", "Asana"), ["asana"]);
+    await userEvent.click(screen.getByRole("button", { name: "Connect with Asana" }));
+    expect(useToasts.getState().toasts).toMatchObject([
+      { kind: "error", title: "Couldn't connect Asana", description: "The app is unknown" },
+    ]);
   });
 
   it("is not offered where an app only takes a sign-in", async () => {

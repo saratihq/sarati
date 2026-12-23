@@ -18,6 +18,7 @@ import {
   sendRunEvent,
   setActiveOrgId,
   signOut,
+  startIntegrationOAuth,
   startProviderSignIn,
   requestPasswordReset,
   unlinkProvider,
@@ -1068,5 +1069,19 @@ describe("previewOrgInvite", () => {
     await previewOrgInvite("t");
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([`${API}/orgs/invites/t`]);
     expect(headersOf(fetchMock)).not.toHaveProperty("Authorization");
+  });
+});
+
+describe("signing in to an app", () => {
+  const own = { client_id: "id", client_secret: "secret", auth_url: "https://a.example.com", token_url: "https://t.example.com" };
+
+  it.each([
+    { through: "the operator's app", app: undefined, sent: {} },
+    { through: "the person's own", app: own, sent: { oauth_client: own } },
+    { through: "the one an earlier connection was made with", app: { same_app_as: "c1" }, sent: { same_app_as: "c1" } },
+  ])("asks for it through $through", async ({ app, sent }) => {
+    const fetchMock = mockFetch(jsonResponse(201, { authorize_url: "https://a", state: "s" }));
+    await startIntegrationOAuth("asana", app);
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ provider: "asana", ...sent });
   });
 });

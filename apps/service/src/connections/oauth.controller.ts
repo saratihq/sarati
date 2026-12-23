@@ -2,7 +2,15 @@ import { Body, Controller, Get, HttpException, Post, Req, UseGuards } from '@nes
 import { ActionError } from '@sarati/actions-sdk';
 import { Throttle } from '@nestjs/throttler';
 import { Type } from 'class-transformer';
-import { IsArray, IsBoolean, IsNotEmpty, IsOptional, IsString, ValidateNested } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  ValidateNested,
+} from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -52,6 +60,11 @@ class AuthorizeDto {
   @ValidateNested()
   @Type(() => ByoOAuthClientDto)
   oauth_client?: ByoOAuthClientDto;
+
+  /** One of the caller's own connections: sign in through the app that one was made with, unless `oauth_client` names one. */
+  @IsOptional()
+  @IsUUID()
+  same_app_as?: string;
 }
 
 class CallbackDto {
@@ -110,7 +123,7 @@ export class OAuthController {
       const { authorizeUrl, state } = await this.oauth.startAuthorization(
         this.userId(req),
         body.provider,
-        byoClient,
+        byoClient ?? body.same_app_as,
       );
       return { authorize_url: authorizeUrl, state };
     } catch (err) {

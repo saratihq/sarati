@@ -419,6 +419,9 @@ it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade
   upgrade checks no key by itself: one you connected before is asked about when you test it.
 - **Reconnect on a connection with a pasted key** now asks for the new key. Until now it opened one-click
   sign-in. A new key the app refuses isn't kept, and the old connection stays as it was.
+- **Reconnect on a connection made through an OAuth app of your own, or one the operator set up,** now signs in
+  through that app again, with nothing to enter. Until now it opened one-click sign-in, which connected through
+  a different app or, without a Composio key, failed.
 - **Every Reconnect** now keeps the old connection if it works again by then, and names the environments that
   still use it. Until now the first was removed, and the second stayed without a word.
 

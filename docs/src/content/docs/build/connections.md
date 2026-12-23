@@ -186,8 +186,12 @@ There a mistyped key still tests `active`, and the first step that uses it shows
 
 ### Putting a new key in place of an old one
 
-**Reconnect** on a connection that stopped working connects a new account: with a new key where you pasted
-one, with a new sign-in elsewhere.
+**Reconnect** on a connection that stopped working connects a new account the way the old one was made: with a
+new key where you pasted one, with a new sign-in elsewhere. A sign-in goes the same way as before: one-click,
+the OAuth app your operator set up, or your own.
+
+For your own OAuth app, Sarati still has the client ID and secret, so you only sign in again. If the app
+refuses them, choose **Change your OAuth app's details**. The secret is never shown, so enter it again there.
 
 - **If the app refuses the new key,** Sarati doesn't keep it, and the old connection stays as it was.
 - **Once the new one works,** the old one is removed.

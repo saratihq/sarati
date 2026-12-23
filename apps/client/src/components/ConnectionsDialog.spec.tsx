@@ -401,6 +401,103 @@ describe("ConnectionsDialog: Reconnect", () => {
     expect(said()).toEqual([["success", "Connected HubSpot", "Sales"]]);
   });
 
+  const OWN = {
+    client_id: "my-own-app",
+    auth_url: "https://asana.example.com/authorize",
+    token_url: "https://asana.example.com/token",
+    scopes: ["tasks:read", "tasks:write"],
+    use_pkce: false,
+  };
+
+  describe("of a sign-in, through the app it was made with", () => {
+    const own = { provider: "asana", auth_type: "oauth2", oauth_client: OWN } as const;
+
+    beforeEach(() => {
+      vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
+      vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true });
+    });
+
+    it("asks nothing again for the person's own app, and says which one that is", async () => {
+      const { user } = await reconnect(own);
+      expect(screen.getByText(/my-own-app/)).toBeVisible();
+      expect(screen.queryByTestId("byo-client-id")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Sign in again" }));
+      expect(byo.connectByoOAuth).toHaveBeenCalledExactlyOnceWith("asana", { same_app_as: "old" });
+      expect(managed.connectAppWithFeedback).not.toHaveBeenCalled();
+    });
+
+    it("goes to the operator's app for a connection made through that", async () => {
+      const { user } = await reconnect({ ...own, oauth_client: undefined });
+      await user.click(screen.getByRole("button", { name: "Connect with Asana" }));
+      expect(byo.connectByoOAuth).toHaveBeenCalledExactlyOnceWith("asana", undefined);
+      expect(managed.connectAppWithFeedback).not.toHaveBeenCalled();
+    });
+
+    it("says why it was refused, and takes a new secret beside the details it has", async () => {
+      vi.mocked(byo.connectByoOAuth).mockResolvedValueOnce({ ok: false, reason: "cancelled", message: "The app is unknown" });
+      const { user } = await reconnect(own);
+      await user.click(screen.getByRole("button", { name: "Sign in again" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("The app is unknown. Nothing changed: “Sales” is still there.");
+      expect(ids()).toEqual(["old"]);
+
+      await user.click(screen.getByRole("button", { name: "Change your OAuth app’s details →" }));
+      expect(screen.getByLabelText("Client ID")).toHaveValue("my-own-app");
+      expect(screen.getByLabelText("Client secret")).toHaveValue("");
+      expect(screen.getByLabelText("Authorization URL")).toHaveValue(OWN.auth_url);
+      expect(screen.getByLabelText("Token URL")).toHaveValue(OWN.token_url);
+      expect(screen.getByLabelText("Scopes")).toHaveValue("tasks:read tasks:write");
+      expect(screen.getByText(/enter it again/)).toBeVisible();
+
+      await user.type(screen.getByLabelText("Client secret"), "made-up-secret");
+      await user.click(screen.getByRole("button", { name: "Connect" }));
+      expect(byo.connectByoOAuth).toHaveBeenLastCalledWith("asana", { ...OWN, client_secret: "made-up-secret" });
+      await waitFor(() => expect(ids()).toEqual([]));
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    it("asks for the details of an own app that can no longer be read", async () => {
+      await reconnect({ ...own, oauth_client: {} });
+      expect(screen.getByLabelText("Client ID")).toHaveValue("");
+      expect(screen.queryByRole("button", { name: /again/ })).not.toBeInTheDocument();
+    });
+
+    it("works for an app that has no form of its own here", async () => {
+      const { user } = await reconnect({ ...own, provider: "hubspot" });
+      expect(screen.queryByTestId("byo-token")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Sign in again" }));
+      expect(byo.connectByoOAuth).toHaveBeenCalledExactlyOnceWith("hubspot", { same_app_as: "old" });
+      expect(managed.connectAppWithFeedback).not.toHaveBeenCalled();
+    });
+
+    it("opens the form while it isn't known yet whether the operator has an app, and then leads with that", async () => {
+      let known!: (answer: never) => void;
+      vi.mocked(api.listIntegrationProviders).mockReturnValue(new Promise((resolve) => (known = resolve)));
+      await reconnect({ ...own, oauth_client: undefined });
+      expect(screen.getByTestId("byo-token")).toBeVisible();
+      await act(async () => known({ providers: [{ provider: "asana" }] } as never));
+      expect(screen.getByRole("button", { name: "Connect with Asana" })).toBeVisible();
+      expect(managed.connectAppWithFeedback).not.toHaveBeenCalled();
+    });
+
+    it("opens the form where the operator's app is gone and there is no one-click", async () => {
+      vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [] } as never);
+      vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: false } as never);
+      await reconnect({ ...own, oauth_client: undefined });
+      expect(screen.getByTestId("byo-token")).toBeVisible();
+    });
+
+    it("asks for a new token where one was pasted, though the operator has an app", async () => {
+      await reconnect({ provider: "asana" });
+      expect(screen.getByTestId("byo-token")).toBeVisible();
+    });
+  });
+
+  it("goes to one-click where the operator's app is gone", async () => {
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [] } as never);
+    await reconnect({ provider: "asana", auth_type: "oauth2" });
+    expect(managed.connectAppWithFeedback).toHaveBeenCalledExactlyOnceWith("asana", "Asana");
+  });
+
   describe("by a sign-in", () => {
     const signIns: {
       by: string;
@@ -416,9 +513,15 @@ describe("ConnectionsDialog: Reconnect", () => {
       },
       {
         by: "through the operator's app",
-        old: { provider: "asana" },
+        old: { provider: "asana", auth_type: "oauth2" },
         app: "Asana",
         sign: (user) => user.click(screen.getByRole("button", { name: "Connect with Asana" })),
+      },
+      {
+        by: "through the person's own app",
+        old: { provider: "asana", auth_type: "oauth2", oauth_client: OWN },
+        app: "Asana",
+        sign: (user) => user.click(screen.getByRole("button", { name: "Sign in again" })),
       },
     ];
     let signedIn: () => void;

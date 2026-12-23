@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -6,10 +7,12 @@ import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
+import { ConnectionEntity } from '../src/database/entities/connection.entity';
 import { listenOnLoopback } from './support/listen';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
@@ -585,5 +588,118 @@ describe('oauth connection flow (e2e, isolated DB, mock auth)', () => {
       })
       .expect(400);
     expect(res.body.detail).toMatch(/authorization_url must use https/);
+  });
+
+  describe('signing in again through the app a connection was made with', () => {
+    const rows = () => app.get(DataSource).getRepository(ConnectionEntity);
+    const again = (id: string, provider = 'byoapp') =>
+      request(app.getHttpServer())
+        .post('/api/connections/oauth/authorize')
+        .send({ provider, same_app_as: id });
+    const listed = async (id: string) => {
+      const res = await request(app.getHttpServer()).get('/api/connections').expect(200);
+      expect(JSON.stringify(res.body)).not.toContain('byo-secret');
+      return (res.body as Array<{ id: string }>).find((c) => c.id === id);
+    };
+
+    it("uses the person's own app, its secret and all, and keeps it for the new connection", async () => {
+      const old = await mintByoConnection('auth-code-1');
+      const res = await again(old).expect(201);
+      const url = new URL(res.body.authorize_url);
+      expect(url.origin + url.pathname).toBe(`${providerUrl}/authorize`);
+      expect(url.searchParams.get('client_id')).toBe('byo-client');
+      expect(url.searchParams.get('scope')).toBe('read:data');
+      expect(JSON.stringify(res.body)).not.toContain('byo-secret');
+
+      const done = await request(app.getHttpServer())
+        .post('/api/connections/oauth/callback')
+        .send({ code: 'auth-code-again', state: res.body.state })
+        .expect(201);
+      expect(Object.fromEntries(new URLSearchParams(lastTokenBody))).toMatchObject({
+        code: 'auth-code-again',
+        client_id: 'byo-client',
+        client_secret: 'byo-secret',
+      });
+      expect(done.body.connection.id).not.toBe(old);
+      expect(await listed(done.body.connection.id as string)).toHaveProperty(
+        'oauth_client.client_id',
+        'byo-client',
+      );
+    });
+
+    it("uses the operator's app for a connection made through that", async () => {
+      const auth = await request(app.getHttpServer())
+        .post('/api/connections/oauth/authorize')
+        .send({ provider: 'acme' })
+        .expect(201);
+      const cb = await request(app.getHttpServer())
+        .post('/api/connections/oauth/callback')
+        .send({ code: 'auth-code-1', state: auth.body.state })
+        .expect(201);
+      const id = cb.body.connection.id as string;
+      expect(await listed(id)).not.toHaveProperty('oauth_client');
+      const res = await again(id, 'acme').expect(201);
+      expect(new URL(res.body.authorize_url as string).searchParams.get('client_id')).toBe('acme-client');
+    });
+
+    it('says in the list what the own app is, all but its secret', async () => {
+      expect(await listed(await mintByoConnection('auth-code-1'))).toHaveProperty('oauth_client', {
+        client_id: 'byo-client',
+        auth_url: `${providerUrl}/authorize`,
+        token_url: `${providerUrl}/token`,
+        scopes: ['read:data'],
+        use_pkce: true,
+      });
+    });
+
+    it('lists a connection whose own app can no longer be read, and asks for its details again', async () => {
+      const id = await mintByoConnection('auth-code-1');
+      const { oauthClient } = await rows().findOneByOrFail({ id });
+      await rows().update({ id }, { oauthClient: `${oauthClient!.slice(0, -4)}AAA=` });
+      expect(await listed(id)).toHaveProperty('oauth_client', {});
+      const res = await again(id).expect(409);
+      expect(res.body.detail).toBe(
+        'The details of your own OAuth app can no longer be read — enter them again.',
+      );
+    });
+
+    it("refuses someone else's connection, one of an organization, one of another app and one that is gone", async () => {
+      const [theirs, shared, mine] = [
+        await mintByoConnection('auth-code-1'),
+        await mintByoConnection('auth-code-1'),
+        await mintByoConnection('auth-code-1'),
+      ];
+      const { userId } = await rows().findOneByOrFail({ id: theirs });
+      const em = app.get(DataSource).manager;
+      const [other] = await em.query<Array<{ id: string }>>(
+        `INSERT INTO users (id, email, name) VALUES (gen_random_uuid(), 'someone-else@example.com', 'Else') RETURNING id`,
+      );
+      const [org] = await em.query<Array<{ id: string }>>(
+        `SELECT org_id AS id FROM org_members WHERE user_id = $1 LIMIT 1`,
+        [userId],
+      );
+      await rows().update({ id: theirs }, { userId: other!.id });
+      await rows().update({ id: shared }, { orgId: org!.id });
+
+      const before = providerHits;
+      await again(theirs).expect(404);
+      await again(shared).expect(404);
+      await again(mine, 'acme').expect(404);
+      await again(randomUUID()).expect(404);
+      await again('not-an-id').expect(400);
+      expect(providerHits).toBe(before);
+    });
+
+    it('checks the endpoints again, which an operator may have closed since', async () => {
+      const id = await mintByoConnection('auth-code-1');
+      const saved = process.env.ORCHESTR_HTTP_ALLOWED_HOSTS;
+      process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = '';
+      try {
+        const res = await again(id).expect(400);
+        expect(res.body.detail).toMatch(/^OAuth token_url must use https/);
+      } finally {
+        process.env.ORCHESTR_HTTP_ALLOWED_HOSTS = saved;
+      }
+    });
   });
 });

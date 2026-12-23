@@ -48,13 +48,18 @@ export class OAuthService {
 
   /**
    * Start the authorization-code flow. A `byoClient` runs the identical flow against the user's OWN OAuth
-   * app, persisting the encrypted client on the state so the callback and later refresh redeem against the same client.
+   * app, persisting the encrypted client on the state so the callback and later refresh redeem against the same client;
+   * the id of one of their connections in its place means the app that one was made with.
    */
   async startAuthorization(
     userId: string,
     provider: string,
-    byoClient?: ByoOAuthClient,
+    through?: ByoOAuthClient | string,
   ): Promise<{ authorizeUrl: string; state: string }> {
+    const byoClient =
+      typeof through === 'string'
+        ? await this.connections.clientToSignInAgain(userId, through, provider)
+        : through;
     let cfg: OAuthProviderConfig;
     let encClient: string | null = null;
     if (byoClient) {

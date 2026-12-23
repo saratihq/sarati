@@ -74,6 +74,7 @@ const STATUS_META: Record<
 };
 // Attention-first band order: broken first, then pending, then the healthy actives.
 const STATUS_ORDER: Record<string, number> = { failed: 0, expired: 1, pending: 2, active: 3 };
+const NO_PROVIDERS = new Set<string>();
 
 /** The connect-an-app picker: connected band on top, searchable catalog below; never navigates. */
 export default function ConnectionsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -95,14 +96,15 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     null,
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
-  /** The connection whose pasted key a new one is being entered for. */
+  /** The connection whose form is open for a new one in its place. */
   const [replacing, setReplacing] = useState<{ id: string; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
   const [byoApps, setByoApps] = useState<ByoApp[] | null>(null);
   const [byoError, setByoError] = useState<string | null>(null);
-  const [envProviders, setEnvProviders] = useState<Set<string>>(new Set());
+  // Null while unknown: a guess could sign someone in through the wrong app.
+  const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
 
   // The band shows EVERY connection with its status: pending/failed rows would otherwise be
   // invisible and unrecoverable. The grid's de-dup reads the same list.
@@ -180,7 +182,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         api
           .listIntegrationProviders()
           .then(({ providers }) => setEnvProviders(new Set(providers.map((p) => p.provider))))
-          .catch(() => setEnvProviders(new Set())),
+          .catch(() => setEnvProviders(null)),
       ]),
     [],
   );
@@ -253,10 +255,15 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     }
   };
 
-  // Reconnect asks for a new key where one was pasted; else it re-runs the hosted connect flow, then retires the row the fresh account takes the place of.
+  /** One-click made it, or an operator's app that is gone since, which one-click stands in for. */
+  const isOneClick = (c: Connection) =>
+    c.auth_type === "managed" ||
+    (c.auth_type === "oauth2" && !c.oauth_client && envProviders?.has(c.provider) === false && managedAvailable !== false);
+
+  // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
     if (reconnectingId) return;
-    if (c.auth_type === "token") {
+    if (!isOneClick(c)) {
       setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
       setMode("byo");
       return;
@@ -440,7 +447,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
                   key={replacing?.asked}
                   replaces={replaced && { ...replaced, account: accounts[replaced.id] ?? replaced.account }}
                   apps={byoApps}
-                  envProviders={envProviders}
+                  envProviders={envProviders ?? NO_PROVIDERS}
                   onConnected={refreshConnections}
                   onBack={
                     managedAvailable

@@ -82,12 +82,12 @@ export type ByoOAuthOutcome =
     };
 
 /**
- * Run the OAuth code flow in a popup; `ownClient` runs it against the user's OWN app. The callback page
+ * Run the OAuth code flow in a popup; `ownClient` runs it against the user's OWN app, new or kept. The callback page
  * posts back to `window.opener`, so the editor underneath stays put. Must be called inside a click gesture.
  */
 export async function connectByoOAuth(
   provider: string,
-  ownClient?: api.ByoOAuthClient,
+  ownClient?: api.ByoOAuthClient | api.SameOAuthApp,
 ): Promise<ByoOAuthOutcome> {
   const popup = window.open(
     "about:blank",

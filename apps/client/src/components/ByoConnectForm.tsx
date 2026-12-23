@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Check, ChevronLeft, Copy, Search } from "lucide-react";
 import * as api from "@/api/client";
-import type { ByoOAuthClient, Connection } from "@/api/client";
+import type { ByoOAuthClient, Connection, SameOAuthApp } from "@/api/client";
 import { deleteConnection } from "@/api/environments";
 import {
   connectByoOAuth,
@@ -12,7 +12,7 @@ import {
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
-import { activeConnections } from "@/lib/connections";
+import { activeConnections, appDisplayName } from "@/lib/connections";
 import { pointAt, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
@@ -39,7 +39,7 @@ export default function ByoConnectForm({
   onBack?: () => void;
 }) {
   const [chosen, setChosen] = useState<ByoApp | null>(
-    () => apps.find((app) => app.slug === replaces?.provider) ?? null,
+    () => (replaces ? appToReconnect(replaces, apps) : null),
   );
   // Only the form its Reconnect opened takes its place, never another app's.
   const [replacing, setReplacing] = useState(chosen !== null);
@@ -60,6 +60,13 @@ export default function ByoConnectForm({
       onReplaced={() => setReplacing(false)}
     />
   );
+}
+
+/** The app whose form a connection is made again in: one made by a sign-in gets that form, whatever its app takes here. */
+function appToReconnect({ provider, auth_type }: Connection, apps: ByoApp[]): ByoApp | null {
+  const app = apps.find(({ slug }) => slug === provider);
+  if (auth_type !== "oauth2" || app?.scheme.type === "oauth2") return app ?? null;
+  return { slug: provider, name: app?.name ?? appDisplayName(provider), scheme: { type: "oauth2", scopes: [] } };
 }
 
 /** Searchable list of BYO-able apps. */
@@ -169,8 +176,15 @@ function AppPicker({
   );
 }
 
-/** How an OAuth app is connected: through the operator's app, with a token made in it, or through the person's own app. */
-type OAuthWay = "sign-in" | "token" | "own-app";
+/** How an OAuth app is connected: through the person's own app as kept, the operator's app, a token made in it, or the person's own app newly entered. */
+type OAuthWay = "again" | "sign-in" | "token" | "own-app";
+
+/** The way a connection was made. */
+function wayOf({ auth_type, oauth_client }: Connection): OAuthWay {
+  if (auth_type === "token") return "token";
+  if (!oauth_client) return "sign-in";
+  return oauth_client.client_id ? "again" : "own-app";
+}
 
 /** The per-app credential form, rendered from the app's auth scheme. */
 function AppCredentialForm({
@@ -196,20 +210,24 @@ function AppCredentialForm({
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  // One way at a time, the easiest first; the others are links.
+  const kept = replaces?.oauth_client;
+  // One way at a time, the one it was made by or else the easiest first; the others are links.
   const oauthWays: OAuthWay[] =
     scheme.type === "oauth2"
       ? [
+          ...(kept?.client_id ? (["again"] as const) : []),
           ...(hasEnvProvider ? (["sign-in"] as const) : []),
           ...(personalToken ? (["token"] as const) : []),
           "own-app",
         ]
       : [];
-  const [oauthWay, setOauthWay] = useState(oauthWays[0]);
+  const [picked, setPicked] = useState<OAuthWay>();
+  const oauthWay = [picked, replaces && wayOf(replaces)].find((way) => way && oauthWays.includes(way)) ?? oauthWays[0];
   const wayLabels: Record<OAuthWay, string> = {
+    again: "Sign in through your own OAuth app again",
     "sign-in": `Sign in with ${app.name} instead`,
     token: "Paste a token instead",
-    "own-app": "Use your own OAuth app →",
+    "own-app": kept?.client_id ? "Change your OAuth app’s details →" : "Use your own OAuth app →",
   };
   const [own, setOwn] = useState<ByoOAuthClient>(() => ({
     client_id: "",
@@ -218,10 +236,9 @@ function AppCredentialForm({
     token_url: scheme.type === "oauth2" ? (scheme.tokenUrl ?? "") : "",
     scopes: scheme.type === "oauth2" ? scheme.scopes : [],
     use_pkce: true,
+    ...kept,
   }));
-  const [scopesText, setScopesText] = useState(
-    scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
-  );
+  const [scopesText, setScopesText] = useState((own.scopes ?? []).join(" "));
 
   const [refusal, setRefusal] = useState<string | null>(null);
   const shown = useRef(false);
@@ -233,7 +250,8 @@ function AppCredentialForm({
   }, []);
 
   const refuse = (old: Connection, why = "") => {
-    const text = `${why} Nothing changed: ${pointAt(old)} is still there.`.trim();
+    const reason = why && !/[.!?]$/.test(why) ? `${why}.` : why;
+    const text = `${reason} Nothing changed: ${pointAt(old)} is still there.`.trim();
     // The answer can come after the dialog was closed.
     if (shown.current) setRefusal(text);
     else toast.error(`${app.name} isn't reconnected`, text);
@@ -293,9 +311,10 @@ function AppCredentialForm({
     }
   };
 
-  const startOAuth = async (ownClient?: ByoOAuthClient) => {
+  const startOAuth = async (ownClient?: ByoOAuthClient | SameOAuthApp) => {
     if (busy) return;
     setBusy(true);
+    setRefusal(null);
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
@@ -312,6 +331,10 @@ function AppCredentialForm({
         toast.error(`Couldn't start connecting ${app.name}`, outcome.message);
       } else if (outcome.reason === "timeout") {
         toast.error(`${app.name} sign-in timed out`, "Try again.");
+      } else if (outcome.message && replaces) {
+        refuse(replaces, outcome.message);
+      } else if (outcome.message) {
+        toast.error(`Couldn't connect ${app.name}`, outcome.message);
       } else {
         toast.info(
           "Sign-in window closed",
@@ -452,6 +475,23 @@ function AppCredentialForm({
       {/* oauth2: our app (if configured) and/or the user's own client */}
       {scheme.type === "oauth2" && (
         <>
+          {oauthWay !== "token" && refused}
+          {oauthWay === "again" && replaces && (
+            <>
+              <Hint>
+                Through your own OAuth app, with the client ID{" "}
+                <code className="[overflow-wrap:anywhere]">{kept?.client_id}</code> and the secret saved with it.
+              </Hint>
+              <Button
+                variant="ai"
+                size="sm"
+                disabled={busy}
+                onClick={() => void startOAuth({ same_app_as: replaces.id })}
+              >
+                {busy ? "Connecting…" : "Sign in again"}
+              </Button>
+            </>
+          )}
           {oauthWay === "sign-in" && (
             <Button
               variant="ai"
@@ -465,7 +505,9 @@ function AppCredentialForm({
           )}
           {oauthWay === "own-app" && (
             <div className="flex flex-col gap-3 pt-1">
-              {!hasEnvProvider && (
+              {kept?.client_id ? (
+                <Hint>The client secret is never shown, so enter it again.</Hint>
+              ) : !hasEnvProvider && (
                 <Hint>
                   Register an OAuth app with {app.name}, set its redirect URL to
                   the address below, and paste the client details.
@@ -536,7 +578,7 @@ function AppCredentialForm({
             .map((way) => (
               <button
                 key={way}
-                onClick={() => setOauthWay(way)}
+                onClick={() => setPicked(way)}
                 className="self-start text-[12px] bg-transparent border-none cursor-pointer px-0"
                 style={{ color: "var(--orchestr-accent)" }}
               >

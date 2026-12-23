@@ -2605,6 +2605,8 @@ export interface Connection {
   created_at?: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account?: AccountIdentity | null;
+  /** Of one made through the person's own OAuth app: that app without its secret, or `{}` when it can't be read. */
+  oauth_client?: Partial<Omit<ByoOAuthClient, "client_secret">>;
 }
 
 export async function listIntegrationProviders(): Promise<{
@@ -2694,6 +2696,11 @@ export interface ByoOAuthClient {
   use_pkce?: boolean;
 }
 
+/** The OAuth app one of the person's own connections was made with, in place of its details. */
+export interface SameOAuthApp {
+  same_app_as: string;
+}
+
 /** Rename a personal connection — the label that tells two accounts apart. */
 export async function renameConnection(
   id: string,
@@ -2707,15 +2714,17 @@ export async function renameConnection(
 
 /**
  * Start the OAuth flow; redirect the browser to the returned consent URL. `oauthClient` runs it against
- * the user's OWN app — its secret is sent once, stored encrypted keyed by `state`, and never returned.
+ * the user's OWN app — its secret is sent once, stored encrypted keyed by `state`, and never returned —
+ * or through the app an earlier connection was made with.
  */
 export async function startIntegrationOAuth(
   provider: string,
-  oauthClient?: ByoOAuthClient,
+  oauthClient?: ByoOAuthClient | SameOAuthApp,
 ): Promise<{ authorize_url: string; state: string }> {
+  const through = oauthClient && "same_app_as" in oauthClient ? oauthClient : { oauth_client: oauthClient };
   return request("/connections/oauth/authorize", {
     method: "POST",
-    body: JSON.stringify(oauthClient ? { provider, oauth_client: oauthClient } : { provider }),
+    body: JSON.stringify({ provider, ...through }),
   });
 }
 

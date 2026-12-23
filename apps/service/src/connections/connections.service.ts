@@ -12,6 +12,7 @@ import { ILike, In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
 import { EncryptionService } from '../common/crypto/encryption.service';
+import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { ConnectionEntity } from '../database/entities/connection.entity';
 import { isIdShape, newId, now } from '../database/ids';
@@ -33,6 +34,7 @@ import { sdkAuthScheme } from '../providers/sdk-actions.registry';
 import { isAppSlug } from '../runtime/app-slug';
 import { TriggerSignalsService } from '../triggers/trigger-signals.service';
 import {
+  type ByoOAuthClient,
   byoClientToConfig,
   OAuthProvidersService,
   type OAuthProviderConfig,
@@ -83,6 +85,17 @@ export interface ConnectionSummary {
   last_checked_at: string | null;
   /** Which account the provider says this is; null until it has answered. */
   account: AccountIdentity | null;
+  /** In the owner's list, of one made through their own OAuth app: that app, or `{}` when it can't be read. */
+  oauth_client?: Partial<OwnOAuthApp>;
+}
+
+/** A person's own OAuth app as they entered it, all but its secret. */
+export interface OwnOAuthApp {
+  client_id: string;
+  auth_url: string;
+  token_url: string;
+  scopes: string[];
+  use_pkce: boolean;
 }
 
 /** A connection that has just become usable — what the account behind it can be asked of. */
@@ -416,13 +429,39 @@ export class ConnectionsService implements RunAsAccounts {
    * A corrupt stored client degrades to null ("not configured") rather than throwing into a run.
    */
   private oauthCfgForRow(row: ConnectionEntity): OAuthProviderConfig | null {
-    if (row.oauthClient) {
+    if (!row.oauthClient) return this.oauthProviders?.get(row.provider) ?? null;
+    const byo = this.ownClient(row);
+    return byo && byoClientToConfig(row.provider, byo, this.oauthProviders?.redirectUri ?? '');
+  }
+
+  /** The person's own OAuth app a row was made through; null without one, or when it can't be read. */
+  private ownClient(row: ConnectionEntity): ByoOAuthClient | null {
+    if (!row.oauthClient) return null;
+    let why = 'it is not a complete client';
+    try {
       const byo = parseByoClient(this.encryption.decryptToken(row.oauthClient));
-      if (byo) return byoClientToConfig(row.provider, byo, this.oauthProviders?.redirectUri ?? '');
-      this.logger.warn(`Connection ${row.id} (${row.provider}): stored BYO OAuth client is unreadable`);
-      return null;
+      if (byo) return byo;
+    } catch (err) {
+      why = errorMessage(err);
     }
-    return this.oauthProviders?.get(row.provider) ?? null;
+    this.logger.warn(`Connection ${row.id} (${row.provider}): stored BYO OAuth client is unreadable: ${why}`);
+    return null;
+  }
+
+  /** The app to sign in through again for one of the user's own connections; null means the operator's. */
+  async clientToSignInAgain(userId: string, id: string, provider: string): Promise<ByoOAuthClient | null> {
+    const row = await this.dataSource.manager.findOne(ConnectionEntity, {
+      where: { id, userId, provider, orgId: IsNull() },
+    });
+    if (!row) throw new DomainError('Connection not found', 404);
+    const byo = this.ownClient(row);
+    if (row.oauthClient && !byo) {
+      throw new DomainError(
+        'The details of your own OAuth app can no longer be read — enter them again.',
+        409,
+      );
+    }
+    return byo;
   }
 
   /** Rename a PERSONAL connection (null/empty clears back to the provider name). */
@@ -443,7 +482,10 @@ export class ConnectionsService implements RunAsAccounts {
       where: { userId, orgId: IsNull(), ...(app ? { provider: In(providersServing(app)) } : {}) },
       order: { createdAt: 'DESC' },
     });
-    return rows.map(toSummary);
+    return rows.map((row) => ({
+      ...toSummary(row),
+      ...(row.oauthClient ? { oauth_client: withoutSecret(this.ownClient(row)) } : {}),
+    }));
   }
 
   /**
@@ -485,15 +527,8 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** The BYO OAuth client's authorize HOST and nothing else; an unreadable blob costs a hostname, never the listing. */
   private byoHost(row: ConnectionEntity): string | undefined {
-    if (!row.oauthClient) return undefined;
-    try {
-      const byo = parseByoClient(this.encryption.decryptToken(row.oauthClient));
-      return byo ? new URL(byo.authUrl).hostname || undefined : undefined;
-    } catch (err) {
-      const message = errorMessage(err);
-      this.logger.warn(`Connection ${row.id}: BYO OAuth host is unreadable: ${message}`);
-      return undefined;
-    }
+    const byo = this.ownClient(row);
+    return (byo && URL.parse(byo.authUrl)?.hostname) || undefined;
   }
 
   async delete(userId: string, id: string): Promise<boolean> {
@@ -962,6 +997,17 @@ function parsedCredential(decrypted: string): unknown {
 /** The credential's absolute expiry in epoch ms, or NaN when absent/unparseable. */
 function oauthExpiryOf(credential: Record<string, unknown>): number {
   return typeof credential.expires_at === 'string' ? Date.parse(credential.expires_at) : NaN;
+}
+
+function withoutSecret(byo: ByoOAuthClient | null): Partial<OwnOAuthApp> {
+  if (!byo) return {};
+  return {
+    client_id: byo.clientId,
+    auth_url: byo.authUrl,
+    token_url: byo.tokenUrl,
+    scopes: byo.scopes,
+    use_pkce: byo.usePkce,
+  };
 }
 
 function toSummary(e: ConnectionEntity): ConnectionSummary {
