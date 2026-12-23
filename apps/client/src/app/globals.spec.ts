@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { describe, expect, it } from "vitest";
 import { contrast, css, over, rgbaOf, ringRoom, tokensOf } from "./tokens.testing";
@@ -20,6 +20,19 @@ describe("globals.css: the sticky page header", () => {
     expect(css).toMatch(
       /html:has\(\[data-page-header\]\) \{\s*scroll-padding-top: calc\(var\(--orchestr-page-header-height\) \+ 4px\);\s*\}/,
     );
+  });
+});
+
+describe("globals.css: fields on a phone", () => {
+  it("writes them at 16px, below which Safari on an iPhone zooms in on one, outside every layer so no smaller size of a field's own wins, and lets them shrink beside a button", () => {
+    const [, fields] = /\n@media \(pointer: coarse\) and \(max-width: 639px\) \{\s*([^{}]+?)\s*\{\s*min-width: 0;\s*font-size: 16px;\s*\}\s*\}/.exec(css) ?? [];
+    expect(fields?.split(/,\s*/)).toEqual(["input", "textarea", "select", ".cm-editor .cm-scroller"]);
+  });
+
+  it("has no field that forces a size of its own at every width, which would win over it", () => {
+    const src = `${process.cwd()}/src/`;
+    const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && !file.includes(".spec."));
+    expect(files.filter((file) => /(?<![\w:-])!text-(xs|sm|\[\d)/.test(readFileSync(src + file, "utf8")))).toEqual([]);
   });
 });
 

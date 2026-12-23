@@ -600,6 +600,17 @@ html:has([data-page-header]) {
   background: rgba(0, 0, 0, 0.3);
 }
 
+/* Safari on an iPhone zooms the page in on a field whose text is smaller than 16px. Text that large needs a field that shrinks, or it pushes the button beside it out of its box. */
+@media (pointer: coarse) and (max-width: 639px) {
+  input,
+  textarea,
+  select,
+  .cm-editor .cm-scroller {
+    min-width: 0;
+    font-size: 16px;
+  }
+}
+
 /* A finger on a canvas scrolls the page it is on; React Flow turns that off on its pane. */
 .two-finger-canvas .react-flow__pane {
   touch-action: pan-x pan-y;
