@@ -1692,14 +1692,24 @@ describe('domain invariants (the constitution), through an API key', () => {
       [issued, home, team],
       [inTeam, team, home],
     ] as const;
+    const closed = async (r: request.Test): Promise<void> => {
+      expect((await r.expect(403)).body.code).toBe('closed_to_team_keys');
+    };
+    await closed(as(inTeam, http().post('/api/deploy')).send({ workflow_json: webhookDoc('by a team key') }));
+    expect((await db.query(`SELECT 1 FROM workflows WHERE name = 'by a team key'`)).rows).toEqual([]);
+
     const made: Record<string, string> = {};
-    for (const [key, own] of keys) {
-      const deployed = await as(key, http().post('/api/deploy'))
+    const signedIn = await sessionFor(db, ada, secret);
+    for (const [bearer, own, named] of [
+      [issued, home, {}],
+      [signedIn, team, { 'X-Org-Id': team }],
+    ] as const) {
+      const deployed = await as(bearer, http().post('/api/deploy').set(named))
         .send({ workflow_json: webhookDoc(`made in ${own}`) })
         .expect(201);
       made[own] = deployed.body.workflow_id as string;
-      expect((await db.query(`SELECT org_id FROM workflows WHERE id = $1`, [made[own]])).rows).toEqual([
-        { org_id: own },
+      expect((await db.query(`SELECT org_id, name FROM workflows WHERE id = $1`, [made[own]])).rows).toEqual([
+        { org_id: own, name: `made in ${own}` },
       ]);
     }
     for (const [key, own, other] of keys) {
@@ -1707,11 +1717,18 @@ describe('domain invariants (the constitution), through an API key', () => {
       await as(key, http().get(`/api/workflows/${made[other]}`)).expect(404);
       const refused = await as(key, http().get('/api/workflows').set('X-Org-Id', other)).expect(403);
       expect(refused.body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
-      const orgs = (await as(key, http().get('/api/orgs')).expect(200)).body.orgs as Array<{ id: string }>;
-      expect(orgs.map((o) => o.id)).toEqual([own]);
     }
-    await as(inTeam, http().patch(`/api/orgs/${home}`).send({ name: 'Renamed' })).expect(403);
-    await as(inTeam, http().post('/api/orgs').send({ name: 'Another' })).expect(403);
+    const orgs = (await as(issued, http().get('/api/orgs')).expect(200)).body.orgs as Array<{ id: string }>;
+    expect(orgs.map((o) => o.id)).toEqual([home]);
+    await closed(as(inTeam, http().get('/api/orgs')));
+    await closed(as(inTeam, http().patch(`/api/orgs/${home}`)).send({ name: 'Renamed' }));
+    await closed(as(inTeam, http().post('/api/orgs')).send({ name: 'Another' }));
+    for (const beyond of [
+      as(issued, http().patch(`/api/orgs/${team}`)).send({ name: 'Renamed' }),
+      as(issued, http().post('/api/orgs')).send({ name: 'Another' }),
+    ]) {
+      expect((await beyond.expect(403)).body.detail).toBe(KEY_SCOPED_TO_OTHER_ORG);
+    }
     expect((await db.query(`SELECT 1 FROM organizations WHERE name = 'Another'`)).rows).toEqual([]);
   });
 

@@ -220,7 +220,8 @@ describe('migration 046: every API key acts in one org, an unpinned one pinned t
     });
 
     it('a key already pinned to a team org still acts there, and a revoked or expired one nowhere', async () => {
-      expect(await orgsOf(keys.adaInTeam)).toEqual([team]);
+      const closed = await as(keys.adaInTeam, from(app).get('/api/orgs')).expect(403);
+      expect(closed.body.code).toBe('closed_to_team_keys');
       await as(keys.adaInTeam, from(app).get(`/api/workflows/${teamFlow}`)).expect(200);
       await as(keys.adaInTeam, from(app).get('/api/workflows').set('X-Org-Id', adaHome)).expect(403);
       for (const dead of [keys.adaRevoked, keys.adaExpired]) {
