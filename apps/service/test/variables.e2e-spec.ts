@@ -123,6 +123,19 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
     });
   });
 
+  it("takes an environment's id in capitals too", async () => {
+    const { org, env } = await team();
+    const [production, staging] = [env.production!, env.staging!];
+    const shouted = { [production.toUpperCase()]: '#sales' };
+    const added = await add(owner.session, org, { name: 'channel', type: 'text', values: shouted }).expect(
+      201,
+    );
+    expect(added.body.values).toEqual({ [production]: '#sales' });
+    const values = { [production.toUpperCase()]: null, [staging.toUpperCase()]: '#test' };
+    const changed = await change(owner.session, org, 'channel', { values }).expect(200);
+    expect(changed.body.values).toEqual({ [staging]: '#test' });
+  });
+
   it('changes each value named and no other; null takes one away', async () => {
     const { org, env } = await team();
     const { production, staging, uat } = env;

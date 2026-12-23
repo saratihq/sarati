@@ -47,6 +47,12 @@ interface Change {
   to: VariableValue | null;
 }
 
+/** What a request asks for in one place, not checked yet. */
+interface Asked {
+  place: Place;
+  value: unknown;
+}
+
 const DEFAULT_PLACE: Place = { id: null, name: 'Default' };
 
 /** A workspace's variables: one name and type, with a value of its own in each environment and under Default. */
@@ -146,18 +152,20 @@ export class VariablesService {
   }
 
   // FOR KEY SHARE in id order and before the variable's own row, so an environment's delete waits for the values it would take along.
-  private async lockPlaces(em: EntityManager, orgId: string, changes: ValueChanges): Promise<Place[]> {
-    const ids = Object.keys(changes.values ?? {});
+  private async lockPlaces(em: EntityManager, orgId: string, { values }: ValueChanges): Promise<Asked[]> {
+    // An id is taken in capitals too, as everywhere it is only compared by the database.
+    const asked = new Map(Object.entries(values ?? {}).map(([id, value]) => [id.toLowerCase(), value]));
+    const ids = [...asked.keys()];
     if (ids.length === 0) return [];
     const places = ids.every(isIdShape)
-      ? await rawQuery<Place>(
+      ? await rawQuery<{ id: string; name: string }>(
           em,
           `SELECT id, name FROM environments WHERE org_id = $1 AND id = ANY($2::uuid[]) ORDER BY id FOR KEY SHARE`,
           [orgId, ids],
         )
       : [];
     if (places.length !== ids.length) throw new DomainError('Environment not found', 404);
-    return places;
+    return places.map((place) => ({ place, value: asked.get(place.id) }));
   }
 
   // Read again once the row is held, so what it had is what the change before this one left.
@@ -231,16 +239,12 @@ export class VariablesService {
 }
 
 /** The changes asked for, each checked against the variable's type; the first that doesn't fit is refused, naming where. */
-function admitted(
-  type: VariableType,
-  places: Place[],
-  { default_value, values = {} }: ValueChanges,
-): Change[] {
-  const wanted = [
+function admitted(type: VariableType, inPlaces: Asked[], { default_value }: ValueChanges): Change[] {
+  const asked = [
     ...(default_value === undefined ? [] : [{ place: DEFAULT_PLACE, value: default_value }]),
-    ...places.map((place) => ({ place, value: values[place.id!] })),
+    ...inPlaces,
   ];
-  return wanted.map(({ place, value }) => {
+  return asked.map(({ place, value }) => {
     if (value === null) return { place, to: null };
     const refusal = valueRefusal(type, value);
     if (refusal) throw new DomainError(`The value for ${place.name} ${refusal}.`);
