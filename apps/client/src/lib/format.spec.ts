@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { formatDate, formatDateTime, formatDuration, formatUtcDay, humanizeKey, timeAgo } from "@/lib/format";
 
@@ -69,6 +72,13 @@ describe("formatDuration", () => {
   });
 });
 
+/** The words the list `name` in a source file shows in a casing of their own. */
+function casingIn(file: string, name: string): Record<string, string> {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8");
+  const list = new RegExp(`const ${name}: [^=]+= \\{([^}]*)\\}`).exec(source)?.[1] ?? "";
+  return Object.fromEntries([...list.matchAll(/["']?([\w-]+)["']?: ["']([^"']+)["']/g)].map(([, word, shown]) => [word!, shown!]));
+}
+
 describe("humanizeKey", () => {
   it.each([
     { key: "channel_id", out: "Channel ID" },
@@ -89,6 +99,13 @@ describe("humanizeKey", () => {
   it("returns a key it cannot split unchanged", () => {
     expect(humanizeKey("")).toBe("");
     expect(humanizeKey("___")).toBe("___");
+  });
+
+  it("cases the same words as the service, whose messages name a field as the editor does", () => {
+    const service = casingIn("../../../service/src/connections/composio-tool-mapping.ts", "LABEL_CASING");
+    expect(Object.keys(service).length).toBeGreaterThan(10);
+    expect(casingIn("format.ts", "KEY_ACRONYMS")).toEqual(service);
+    for (const [word, shown] of Object.entries(service)) expect(humanizeKey(word)).toBe(shown);
   });
 });
 

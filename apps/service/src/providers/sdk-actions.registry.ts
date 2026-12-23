@@ -34,21 +34,31 @@ export function sdkAction(type: string): AnyAction | undefined {
   return REGISTRY.get(type);
 }
 
-const declaredDefaultsCache = new Map<string, Readonly<Record<string, unknown>>>();
+/** What an SDK action declares of one field, as far as filling it in before a run goes. */
+export interface DeclaredProp {
+  required: boolean;
+  /** Takes text as typed, so blank text is a value; in any other field it is an emptied one. */
+  freeText: boolean;
+  default?: unknown;
+}
 
-/** The defaults SDK action `type` declares — what its own rail fills in for a prop left unset. */
-export function declaredDefaults(type: string): Readonly<Record<string, unknown>> {
-  let defaults = declaredDefaultsCache.get(type);
-  if (!defaults) {
-    const props = REGISTRY.get(type)?.toManifest().props ?? {};
-    defaults = Object.fromEntries(
-      Object.entries(props)
-        .filter(([, prop]) => prop.defaultValue !== undefined)
-        .map(([name, prop]) => [name, prop.defaultValue]),
+const FREE_TEXT_KINDS: ReadonlySet<string> = new Set(['SHORT_TEXT', 'LONG_TEXT']);
+
+const declaredPropsCache = new Map<string, ReadonlyMap<string, DeclaredProp>>();
+
+/** The fields SDK action `type` declares, by name; empty for an action that is not ours. */
+export function declaredProps(type: string): ReadonlyMap<string, DeclaredProp> {
+  let declared = declaredPropsCache.get(type);
+  if (!declared) {
+    declared = new Map(
+      Object.entries(REGISTRY.get(type)?.toManifest().props ?? {}).map(([name, prop]) => [
+        name,
+        { required: prop.required, freeText: FREE_TEXT_KINDS.has(prop.type), default: prop.defaultValue },
+      ]),
     );
-    declaredDefaultsCache.set(type, defaults);
+    declaredPropsCache.set(type, declared);
   }
-  return defaults;
+  return declared;
 }
 
 /** The platform catalog-row shape (name/type/category/description/parameters/auth). */
@@ -199,15 +209,22 @@ export interface ComposioCatalogTool {
   inputTypes: Record<string, string>;
   /** The arg names the schema marks `required: true` — the pre-flight validator's input. */
   required: string[];
+  /** The arg names that take one of a fixed set of choices, none of them empty. */
+  choiceInputs: string[];
 }
 
 let composioToolCache: Map<string, ComposioCatalogTool> | null = null;
+let composioToolBySlugCache: Map<string, ComposioCatalogTool> | null = null;
 
 /**
  * The EXACT Composio tool a catalog action executes as. Execution MUST route by this recorded slug, never by
  * re-deriving it from the public `type`. `undefined` (not a Composio row / no recorded slug) → caller uses the name matcher.
  */
 export function composioToolFor(type: string): ComposioCatalogTool | undefined {
+  return composioTools().get(type);
+}
+
+function composioTools(): Map<string, ComposioCatalogTool> {
   if (!composioToolCache) {
     composioToolCache = new Map();
     for (const e of loadComposioCatalog()) {
@@ -217,23 +234,32 @@ export function composioToolFor(type: string): ComposioCatalogTool | undefined {
         e.parameters && typeof e.parameters === 'object' ? (e.parameters as Record<string, unknown>) : {};
       const inputTypes: Record<string, string> = {};
       const required: string[] = [];
+      const choiceInputs: string[] = [];
       for (const [name, schema] of Object.entries(params)) {
-        const declared =
-          schema && typeof schema === 'object' ? (schema as { type?: unknown }).type : undefined;
-        if (typeof declared === 'string') inputTypes[name] = declared;
-        const isRequired =
-          schema && typeof schema === 'object' ? (schema as { required?: unknown }).required : undefined;
-        if (isRequired === true) required.push(name);
+        if (!schema || typeof schema !== 'object') continue;
+        const arg = schema as { type?: unknown; required?: unknown; options?: unknown };
+        if (typeof arg.type === 'string') inputTypes[name] = arg.type;
+        if (arg.required === true) required.push(name);
+        if (Array.isArray(arg.options) && arg.options.length > 0 && !arg.options.includes('')) {
+          choiceInputs.push(name);
+        }
       }
       composioToolCache.set(String(e.type), {
         slug,
         inputProperties: Object.keys(params),
         inputTypes,
         required,
+        choiceInputs,
       });
     }
   }
-  return composioToolCache.get(type);
+  return composioToolCache;
+}
+
+/** The recorded Composio tool `slug`, whichever catalog action runs it. */
+export function composioToolBySlug(slug: string): ComposioCatalogTool | undefined {
+  composioToolBySlugCache ??= new Map([...composioTools().values()].map((tool) => [tool.slug, tool]));
+  return composioToolBySlugCache.get(slug);
 }
 
 /** A literal date as a parameter default: a clock frozen when the tool's schema was generated. */

@@ -1,6 +1,6 @@
 import {
   composioToolFor,
-  declaredDefaults,
+  declaredProps,
   frozenClockArguments,
   isComposioCatalogType,
   isOfferable,
@@ -21,12 +21,24 @@ describe('sdk-actions registry', () => {
     expect(sdkAction('nope.nope')).toBeUndefined();
   });
 
-  it("exposes each action's declared defaults, and only those", () => {
-    expect(declaredDefaults('gmail.list_messages')).toEqual({ limit: 100 });
-    expect(declaredDefaults('gmail.gmail_search_mail')).toMatchObject({ max: 10 });
-    expect(declaredDefaults('calendar.create_google_calendar_event')).toEqual({ sendUpdates: 'all' });
-    expect(declaredDefaults('drive.create_folder')).toEqual({});
-    expect(declaredDefaults('nope.unknown')).toEqual({});
+  it("exposes each action's declared fields: defaults, what is required, and what takes free text", () => {
+    const defaults = (type: string) =>
+      Object.fromEntries(
+        [...declaredProps(type)]
+          .filter(([, p]) => p.default !== undefined)
+          .map(([name, p]) => [name, p.default]),
+      );
+    expect(defaults('gmail.list_messages')).toEqual({ limit: 100 });
+    expect(defaults('gmail.gmail_search_mail')).toMatchObject({ max: 10 });
+    expect(defaults('calendar.create_google_calendar_event')).toEqual({ sendUpdates: 'all' });
+    expect(defaults('drive.create_folder')).toEqual({});
+    expect(declaredProps('sheets.insert_row').get('values')).toMatchObject({
+      required: true,
+      freeText: false,
+    });
+    expect(declaredProps('gmail.send_email').get('body')).toMatchObject({ required: true, freeText: true });
+    expect(declaredProps('drive.create_folder').get('parentId')).toMatchObject({ required: false });
+    expect(declaredProps('nope.unknown').size).toBe(0);
   });
 
   it('projects every action to the platform catalog shape (name/type/category/parameters/auth)', () => {

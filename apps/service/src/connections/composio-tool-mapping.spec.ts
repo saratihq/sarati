@@ -1,4 +1,11 @@
-import { matchTool, tokenize, translateProps, type ComposioToolShape } from './composio-tool-mapping';
+import {
+  fieldLabel,
+  fillDeclared,
+  matchTool,
+  tokenize,
+  translateProps,
+  type ComposioToolShape,
+} from './composio-tool-mapping';
 
 const tool = (slug: string, name: string, inputProperties: string[] = []): ComposioToolShape => ({
   slug,
@@ -98,6 +105,25 @@ describe('translateProps', () => {
     expect(args).toEqual({ a: false, b: 0 });
   });
 
+  it('leaves out blank text where the argument takes none, and sends it as free text', () => {
+    const types = {
+      n: 'integer',
+      f: 'number',
+      b: 'boolean',
+      a: 'array',
+      o: 'object',
+      pick: 'string',
+      s: 'string',
+    };
+    const names = [...Object.keys(types), 'undeclared'];
+    const blanks = Object.fromEntries(names.map((name) => [name, ' ']));
+    expect(translateProps(blanks, names, types, ['pick'])).toEqual({
+      arguments: { s: ' ', undeclared: ' ' },
+      dropped: [],
+      coercionSkipped: [],
+    });
+  });
+
   it('matches an EXACT arg name over a colliding normalized key (required arg not displaced)', () => {
     // A real tool declares REQUIRED `team_Id` alongside optional `team_id`, both collapsing to `teamid`:
     // without exact-match-first the supplied value re-keys onto the wrong arg and the provider reports it missing.
@@ -189,7 +215,6 @@ describe('translateProps', () => {
       ['e5', 'e5'],
       ['1,5', '1,5'],
       ['1e999', '1e999'],
-      ['', ''],
     ])('reads %j for a number param as %j', (text, value) => {
       expect(translateProps({ ratio: text }, ['ratio'], { ratio: 'number' }).arguments).toEqual({
         ratio: value,
@@ -233,5 +258,42 @@ describe('translateProps', () => {
       );
       expect(args).toEqual({ pageSize: 100, enabled: true, name: 'ada', note: 'true' });
     });
+  });
+});
+
+describe('fillDeclared', () => {
+  const declared = new Map([
+    ['text', { required: true, freeText: true }],
+    ['list', { required: true, freeText: false }],
+    ['size', { required: true, freeText: false, default: 10 }],
+    ['order', { required: false, freeText: false }],
+    ['note', { required: false, freeText: true, default: 'none' }],
+  ]);
+
+  it('unsets an emptied field, fills in defaults, and names a required one left with nothing', () => {
+    expect(fillDeclared({ text: '', list: '', size: ' ', order: '', other: '' }, declared)).toEqual({
+      props: { text: '', size: 10, note: 'none', other: '' },
+      emptied: ['list'],
+    });
+  });
+
+  it('keeps what is given, emptied free text included, and does not name a field that was never there', () => {
+    expect(fillDeclared({ size: 0, order: false, note: '' }, declared)).toEqual({
+      props: { size: 0, order: false, note: '' },
+      emptied: [],
+    });
+    expect(fillDeclared({ size: null, note: null }, declared).props).toEqual({ size: 10, note: 'none' });
+  });
+});
+
+describe('fieldLabel', () => {
+  it.each([
+    ['spreadsheetId', 'Spreadsheet ID'],
+    ['milestone_number', 'Milestone Number'],
+    ['start', 'Start'],
+    ['record_ids', 'Record IDs'],
+    ['_', '_'],
+  ])('shows %s as %s, as the editor does', (key, label) => {
+    expect(fieldLabel(key)).toBe(label);
   });
 });

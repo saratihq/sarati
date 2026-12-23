@@ -6,10 +6,18 @@ import { ComposioProvider } from './composio.provider';
 import { directOverride, type DirectToolOverride } from './composio-direct-overrides';
 import { upstreamRejection } from './composio-upstream-rejection';
 import { requiredConstraintsFor } from './composio-required-constraints';
-import { matchTool, translateProps, type PropTranslation, type ToolMatch } from './composio-tool-mapping';
+import {
+  fieldLabel,
+  fillDeclared,
+  isBlank,
+  matchTool,
+  translateProps,
+  type PropTranslation,
+  type ToolMatch,
+} from './composio-tool-mapping';
 import { toComposioSlug } from './managed-connections.service';
 import type { PlatformKeyScope } from '../platform/platform-keys.service';
-import { declaredDefaults, frozenClockArguments } from '../providers/sdk-actions.registry';
+import { composioToolBySlug, declaredProps, frozenClockArguments } from '../providers/sdk-actions.registry';
 
 export interface ComposioExecuteInput {
   /** Whose Composio key runs this — the scope owning the connection/workflow. */
@@ -30,6 +38,7 @@ export interface ComposioExecuteInput {
     inputProperties: string[];
     inputTypes?: Record<string, string>;
     required?: string[];
+    choiceInputs?: string[];
   };
 }
 
@@ -66,10 +75,10 @@ export class ComposioExecutionProvider {
     const tool = input.tool ?? (await this.matchToolFor(input.scope, input.appSlug, input.actionName));
     if (!tool) throw noEquivalent;
 
-    const base = translateProps(input.props, tool.inputProperties, tool.inputTypes);
+    const base = translateProps(input.props, tool.inputProperties, tool.inputTypes, tool.choiceInputs);
     const warnings = this.warningsFromTranslation(publicType, tool.slug, base, base.dropped);
     // Pre-flight so a missing required input is a clean 400 before we burn a Composio call.
-    this.assertRequired(publicType, tool.slug, base.arguments, tool.required);
+    this.assertRequired(publicType, tool.slug, base.arguments, unfilled(tool.required, base.arguments));
 
     const data = await this.runTool(input.scope, publicType, tool.slug, {
       connectedAccountId: input.connectedAccountId,
@@ -89,21 +98,27 @@ export class ComposioExecutionProvider {
     override: DirectToolOverride,
     input: ComposioExecuteInput,
   ): Promise<RunActionResult> {
-    const props = withDeclaredDefaults(publicType, input.props);
+    const { props, emptied } = fillDeclared(input.props, declaredProps(publicType));
     const overlay = override.toArguments(props);
     const sameTool = input.tool?.slug === override.toolSlug ? input.tool : undefined;
 
     let args: Record<string, unknown> = overlay;
     const warnings: string[] = [];
     if (sameTool) {
-      const base = translateProps(props, sameTool.inputProperties, sameTool.inputTypes);
+      const base = translateProps(
+        props,
+        sameTool.inputProperties,
+        sameTool.inputTypes,
+        sameTool.choiceInputs,
+      );
       args = { ...base.arguments, ...overlay };
       // Only a prop the base couldn't place AND the overlay didn't rescue is a genuine silent drop.
       const genuinelyDropped = base.dropped.filter((name) => !overrideConsumes(override, name, props));
       warnings.push(...this.warningsFromTranslation(publicType, override.toolSlug, base, genuinelyDropped));
     }
-    // The tool's required flags apply only when the override targets that same tool; the one-of table always applies.
-    this.assertRequired(publicType, override.toolSlug, args, sameTool?.required);
+    const required = (sameTool ?? composioToolBySlug(override.toolSlug))?.required;
+    const missing = unfilled(required, args).map((arg) => fieldFilling(override, arg, publicType, props));
+    this.assertRequired(publicType, override.toolSlug, args, [...new Set([...emptied, ...missing])]);
 
     const data = await this.runTool(input.scope, publicType, override.toolSlug, {
       connectedAccountId: input.connectedAccountId,
@@ -136,23 +151,22 @@ export class ComposioExecutionProvider {
   }
 
   /**
-   * Throw a clean 400 for a missing required input BEFORE the Composio call — the tool's declared required args, the
-   * curated one-of groups, and any argument the tool would fill with a frozen clock. `arguments` never holds
-   * `undefined`/`null`, so an absent key IS a missing input.
+   * Throw a clean 400 for a missing required input BEFORE the Composio call — the `missing` fields, the curated one-of
+   * groups, and any argument the tool would fill with a frozen clock.
    */
   private assertRequired(
     publicType: string,
     toolSlug: string,
     args: Record<string, unknown>,
-    toolRequired: string[] | undefined,
+    missing: string[],
   ): void {
-    const absent = (name: string): boolean => args[name] === undefined || args[name] === null;
-    const missing = (toolRequired ?? []).filter(absent);
-    const unmetGroups = requiredConstraintsFor(publicType).filter((group) => group.oneOf.every(absent));
-    const frozen = frozenClockArguments(toolSlug).filter(absent);
+    // An id or a date bound left blank is no more given than one left out.
+    const notGiven = (name: string): boolean => isUnset(args[name]);
+    const unmetGroups = requiredConstraintsFor(publicType).filter((group) => group.oneOf.every(notGiven));
+    const frozen = frozenClockArguments(toolSlug).filter(notGiven);
     if (missing.length === 0 && unmetGroups.length === 0 && frozen.length === 0) return;
     const parts: string[] = [];
-    if (missing.length > 0) parts.push(`missing required input(s): ${missing.join(', ')}`);
+    if (missing.length > 0) parts.push(`missing required input(s): ${missing.map(fieldLabel).join(', ')}`);
     for (const group of unmetGroups) parts.push(`provide at least one of: ${group.label}`);
     if (frozen.length > 0) {
       parts.push(
@@ -213,13 +227,29 @@ export class ComposioExecutionProvider {
   }
 }
 
-/** The SDK rail fills a prop's declared default before it runs; an override has to map those same props. */
-function withDeclaredDefaults(publicType: string, props: Record<string, unknown>): Record<string, unknown> {
-  const out = { ...props };
-  for (const [name, value] of Object.entries(declaredDefaults(publicType))) {
-    if (out[name] === undefined || out[name] === null) out[name] = value;
-  }
-  return out;
+function isAbsent(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function isUnset(value: unknown): boolean {
+  return isAbsent(value) || isBlank(value);
+}
+
+/** The arguments a tool requires that `args` leaves out. */
+function unfilled(required: string[] | undefined, args: Record<string, unknown>): string[] {
+  return (required ?? []).filter((name) => isAbsent(args[name]));
+}
+
+/** The step's own field that fills the tool's argument `arg`, found by setting each unset one; `arg` itself when none does. */
+function fieldFilling(
+  override: DirectToolOverride,
+  arg: string,
+  publicType: string,
+  props: Record<string, unknown>,
+): string {
+  const unset = [...declaredProps(publicType).keys()].filter((name) => isUnset(props[name]));
+  // A text that reads as a list too, so it fits every kind of field.
+  return unset.find((name) => !isAbsent(override.toArguments({ ...props, [name]: '["x"]' })[arg])) ?? arg;
 }
 
 /** Whether the override consumes prop `name`, by differential probe: re-run `toArguments` with it present vs removed. */

@@ -49,7 +49,24 @@ describe('Composio slug routing (B2)', () => {
         inputProperties: paramKeys(e),
         inputTypes: paramTypes(e),
         required: paramRequired(e),
+        choiceInputs: expect.any(Array),
       });
+    }
+  });
+
+  it('names the args that take a fixed choice, but not one whose choices hold an empty one', () => {
+    const choicesOf = (type: string) => composioToolFor(type)?.choiceInputs;
+    expect(choicesOf('github.update_a_milestone')).toEqual(['state']);
+    const emptyChoice = catalog.filter((e) =>
+      Object.values((e.parameters ?? {}) as Record<string, { options?: unknown[] }>).some((arg) =>
+        arg.options?.includes(''),
+      ),
+    );
+    expect(emptyChoice.length).toBeGreaterThan(0);
+    for (const e of emptyChoice) {
+      const args = e.parameters as Record<string, { options?: unknown[] }>;
+      const held = Object.keys(args).filter((name) => args[name]!.options?.includes(''));
+      expect(choicesOf(String(e.type))!.filter((name) => held.includes(name))).toEqual([]);
     }
   });
 

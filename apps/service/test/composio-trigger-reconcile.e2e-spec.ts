@@ -58,7 +58,9 @@ const manualDoc = (name: string): Record<string, unknown> => ({
 });
 
 /** A workflow whose `<app>.<trigger>` node (marked `metadata.trigger`) classifies as `composio_subscription` (F1). */
-const composioTriggerDoc = (): Record<string, unknown> => ({
+const composioTriggerDoc = (
+  parameters: Record<string, unknown> = { pipeline: 'default' },
+): Record<string, unknown> => ({
   version: '1.0',
   name: 'composio-sub target',
   description: '',
@@ -69,7 +71,7 @@ const composioTriggerDoc = (): Record<string, unknown> => ({
       // A non-native, non-SDK, non-gmail `<app>.<trigger>` → the composio_subscription rail.
       node_type: 'acmecrm.new_deal',
       type_version: 1,
-      parameters: { pipeline: 'default' },
+      parameters,
       position: { x: 0, y: 0 },
       metadata: { trigger: true },
     },
@@ -324,6 +326,118 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
 
       expect(deleteSpy).toHaveBeenCalledWith(expect.any(Object), 'ti_orphaned');
       deleteSpy.mockRestore();
+    });
+  });
+
+  describe("a trigger's emptied setting, null once a merge has recorded it", () => {
+    const instanceOf = (config: unknown): string => `ti_${JSON.stringify(config)}`;
+    const asked: unknown[] = [];
+    const live = new Set<string>();
+    const deleted: string[] = [];
+    let spies: jest.SpyInstance[] = [];
+
+    const idOf = async (wf: string): Promise<string | null> => {
+      const { rows } = await db.query<{ composio_trigger_instance_id: string | null }>(
+        `SELECT composio_trigger_instance_id FROM runtime_trigger_activations WHERE workflow_id = $1`,
+        [wf],
+      );
+      expect(rows).toHaveLength(1);
+      return rows[0]!.composio_trigger_instance_id;
+    };
+    const sweep = (wf: string): Promise<unknown> => reconciler().reconcile(wf, { selfHeal: true });
+
+    beforeAll(async () => {
+      const connections = app.get(ConnectionsService);
+      const connection = await connections.createManaged(userId, 'acmecrm', 'ca_emptied');
+      // One instance per trigger and settings, as Composio keeps them.
+      const composio = (_scope: unknown, method: string, path: string, body?: unknown): Promise<unknown> => {
+        if (path.endsWith('/upsert')) {
+          const { trigger_config: config } = body as { trigger_config: unknown };
+          asked.push(config);
+          live.add(instanceOf(config));
+          return Promise.resolve({ trigger_id: instanceOf(config) });
+        }
+        if (method === 'DELETE') {
+          const id = decodeURIComponent(path.split('/').at(-1)!);
+          deleted.push(id);
+          live.delete(id);
+          return Promise.resolve({});
+        }
+        const items = [...live].map((id) => ({ id, connected_account_id: 'ca_emptied' }));
+        return Promise.resolve({ items, next_cursor: null });
+      };
+      spies = [
+        jest.spyOn(connections, 'resolveSlotConnection').mockResolvedValue({
+          id: connection.id,
+          ownerUserId: userId,
+          status: 'active',
+          provider: 'acmecrm',
+          managed: true,
+        }),
+        jest.spyOn(connections, 'managedRef').mockResolvedValue({
+          id: connection.id,
+          authType: 'managed',
+          status: 'active',
+          connectedAccountId: 'ca_emptied',
+        }),
+        jest
+          .spyOn(app.get<ComposioProvider, { request: typeof composio }>(ComposioProvider), 'request')
+          .mockImplementation(composio),
+      ];
+    });
+    beforeEach(() => {
+      asked.length = 0;
+      deleted.length = 0;
+      live.clear();
+    });
+    afterAll(() => spies.forEach((spy) => spy.mockRestore()));
+
+    it('is left out of what Composio is asked for; an empty text or list goes as it is', async () => {
+      await deploy(composioTriggerDoc({ pipeline: 'default', interval: null, note: '', stages: [] }));
+      expect(asked).toEqual([{ pipeline: 'default', note: '', stages: [] }]);
+    });
+
+    it('leaves a running subscription that has none as it is', async () => {
+      const wf = await deploy(composioTriggerDoc());
+      const id = await idOf(wf);
+      await sweep(wf);
+      await sweep(wf);
+      expect(asked).toEqual([{ pipeline: 'default' }, { pipeline: 'default' }, { pipeline: 'default' }]);
+      expect(await idOf(wf)).toBe(id);
+      expect([...live]).toEqual([id]);
+      expect(deleted).toEqual([]);
+    });
+
+    it('swaps a subscription made with a null once, and the one before starts no run and is deleted', async () => {
+      const wf = await deploy(composioTriggerDoc({ pipeline: 'won', interval: null }));
+      const before = instanceOf({ pipeline: 'won', interval: null });
+      live.clear();
+      live.add(before);
+      await db.query(
+        `UPDATE runtime_trigger_activations SET composio_trigger_instance_id = $2 WHERE workflow_id = $1`,
+        [wf, before],
+      );
+
+      await sweep(wf);
+      await sweep(wf);
+      const after = instanceOf({ pipeline: 'won' });
+      expect(await idOf(wf)).toBe(after);
+      expect([...live].sort()).toEqual([after, before].sort());
+
+      const triggers = app.get(TriggersService);
+      const delivery = { metadata: { trigger_id: before }, data: {} };
+      expect(
+        await triggers.fireComposioDelivery({
+          body: delivery,
+          rawBody: Buffer.from(JSON.stringify(delivery)),
+          headers: {},
+        }),
+      ).toEqual({ fired: 0 });
+
+      await triggers.reapOrphanedComposioSubscriptions();
+      await triggers.reapOrphanedComposioSubscriptions();
+      expect(deleted).toEqual([before]);
+      expect([...live]).toEqual([after]);
     });
   });
 
