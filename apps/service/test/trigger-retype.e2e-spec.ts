@@ -22,7 +22,7 @@ import { ACTIVATION_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
 import { PG_POOL } from '../src/database/tokens';
 import { ComposioTriggerProvider } from '../src/providers/composio-trigger.provider';
 import { SDK_POLLING_FETCH, SdkPollingProvider } from '../src/providers/sdk-polling.provider';
-import { SDK_WEBHOOK_FETCH } from '../src/providers/sdk-webhook.provider';
+import { SDK_WEBHOOK_FETCH, SdkWebhookProvider } from '../src/providers/sdk-webhook.provider';
 import { withActivationLock } from '../src/triggers/activation-lock';
 import { TriggerReconcilerJob } from '../src/triggers/canvas/trigger-reconciler.job';
 import {
@@ -1095,6 +1095,26 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     await reconcile(wfId);
 
     expect(githubHooks.has(hook)).toBe(false);
+    expect(await retired(wfId)).toEqual([]);
+  });
+
+  it('a delete that failed is kept and retried whatever the text of its error, which can quote what an app answered to renewing a sign-in', async () => {
+    const at = (nodeType: string) => triggerDoc(nodeType, { owner: 'acme', repo: 'odd' }, 'odd answer');
+    const wfId = await deploy(at('github.new_push'));
+    const hookId = await endpointOf((await activation(wfId)).id);
+    const disable = jest.spyOn(app.get(SdkWebhookProvider), 'disable');
+    const kept = (word: string) => [{ hook: hookId, last_error: `\ufffd ${word} \ufffd` }];
+
+    disable.mockRejectedValue(new Error('\0 first \ud83d'));
+    await commitAndPublish(wfId, at('github.new_issue'));
+    expect(await retired(wfId)).toEqual(kept('first'));
+    disable.mockRejectedValue(new Error('\0 again \ud83d'));
+    await reconcile(wfId);
+    expect(await retired(wfId)).toEqual(kept('again'));
+    disable.mockRestore();
+    await reconcile(wfId);
+
+    expect(githubHooks.has(`/repos/acme/odd/hooks/${hookId}`)).toBe(false);
     expect(await retired(wfId)).toEqual([]);
   });
 

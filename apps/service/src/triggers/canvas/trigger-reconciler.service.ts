@@ -640,7 +640,7 @@ export class TriggerReconcilerService {
         `activation ${row.id}: ${webhookLabel(webhook)} delete failed, retried by later reconciles: ${errorMessage(err)}`,
       );
     }
-    await this.retire(row, webhook, errorMessage(err));
+    await this.retire(row, webhook, storedReason(errorMessage(err)));
   }
 
   // The activation carries on as if the delete had succeeded; only a retry after its stand-up, which may take the webhook over, gives it up.
@@ -713,7 +713,7 @@ export class TriggerReconcilerService {
       await this.dataSource.manager.update(
         TriggerRetiredWebhookEntity,
         { id: entry.id },
-        { lastError: errorMessage(err), updatedAt: now() },
+        { lastError: storedReason(errorMessage(err)), updatedAt: now() },
       );
       return false;
     }
