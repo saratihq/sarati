@@ -204,7 +204,8 @@ made again, and a run it had already started does not run twice. The items one c
 their own run, and those runs go on side by side.
 
 A schedule starts its next run on time, even while its last one is still going. If two at once would
-do harm, give it more time between runs.
+do harm, give it more time between runs. An interval counts from the minute the last run started in:
+after a run at 9:00:36, *every 15 minutes* runs again at 9:15.
 
 ## Changing a live app trigger
 

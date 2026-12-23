@@ -154,9 +154,10 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     });
   };
 
-  // Makes a schedule's next tick due now; resolves the cursor it left.
+  // Makes an hourly schedule's next tick due now, though its last run began up to a minute less than an hour ago; resolves the cursor it left.
   const makeDue = async (activation: string): Promise<string> => {
-    const lastFire = new Date(Date.now() - 61 * 60_000).toISOString();
+    const minute = Math.floor(Date.now() / 60_000);
+    const lastFire = new Date((minute - 59) * 60_000 - 1).toISOString();
     await db.query(
       `UPDATE runtime_activation_store SET value = to_json($2::text) WHERE activation_id = $1 AND key = 'schedule.lastFire'`,
       [activation, lastFire],

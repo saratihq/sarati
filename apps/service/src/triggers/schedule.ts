@@ -19,7 +19,7 @@ const MAX_INTERVAL_MINUTES = 525_600;
 export type ParsedSchedule =
   /** 5-field cron expression, evaluated in `timezone` (an IANA zone, default UTC). */
   | { cron: string; intervalMinutes: null; timezone: string }
-  /** Fixed cadence in minutes (>= 1), measured from the last fire. */
+  /** Fixed cadence in minutes (>= 1), measured from the start of the last fire's minute. */
   | { cron: null; intervalMinutes: number; timezone: string };
 
 /**
@@ -62,7 +62,8 @@ export function parseScheduleProps(props: Record<string, unknown> | null): Parse
  */
 export function nextDueAt(schedule: ParsedSchedule, lastFire: Date): Date {
   if (schedule.cron === null) {
-    return new Date(lastFire.getTime() + schedule.intervalMinutes * 60_000);
+    // Each minute has one check, at any second of it: counted from the second, a check a little earlier than the last would skip its turn.
+    return new Date((Math.floor(lastFire.getTime() / 60_000) + schedule.intervalMinutes) * 60_000);
   }
   return CronExpressionParser.parse(schedule.cron, { currentDate: lastFire, tz: schedule.timezone })
     .next()

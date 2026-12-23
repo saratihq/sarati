@@ -851,7 +851,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
   it('a schedule tick whose run cannot be admitted keeps its cursor, and the next poll admits that tick exactly once', async () => {
     const activation = await activationOf(scheduleWf);
     const lastFire = new Date(Date.now() - 61 * 60_000).toISOString();
-    const tick = new Date(Date.parse(lastFire) + 60 * 60_000).toISOString();
+    const tick = new Date((Math.floor(Date.parse(lastFire) / 60_000) + 60) * 60_000).toISOString();
     await db.query(
       `UPDATE runtime_activation_store SET value = to_json($2::text) WHERE activation_id = $1 AND key = 'schedule.lastFire'`,
       [activation, lastFire],
