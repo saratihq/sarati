@@ -21,13 +21,16 @@ import {
   type ModelTurn,
 } from '../src/runtime/agent';
 import { MAX_SUB_WORKFLOW_DEPTH, MAX_SUB_WORKFLOW_INVOCATIONS } from '../src/runtime/base-plan-interpreter';
+import { OrgManagementService } from '../src/orgs/org-management.service';
 import { RunsService } from '../src/runs/runs.service';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
+const SECRET_KEY = 'an-e2e-secret-key-for-called-workflow-sessions';
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 const STRIPE_OWNER_KEY = 'sk_test_slot_owner_key'; // the CALLER env slot's key → what a run-AS-caller resolves
 const STRIPE_SUBOWNER_KEY = 'sk_test_subworkflow_owner_personal'; // the sub-workflow OWNER's personal key → must NOT appear
@@ -309,6 +312,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     process.env.DBOS_ENABLED = 'false'; // direct path so the nested run resolves synchronously
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.FERNET_KEY = TEST_FERNET_KEY;
 
@@ -611,6 +615,27 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     expect(result.outputs.callwf).toBe('SUB_RESULT:from-the-parent');
     // A later step reads it exactly like any other step's result.
     expect(result.outputs.after).toBe('GOT:SUB_RESULT:from-the-parent');
+  });
+
+  it('(S1a) testing a step or an agent in a shared workspace calls a workflow of that workspace, and none of another', async () => {
+    const session = await sessionFor(db, callerId, SECRET_KEY);
+    const team = (await app.get(OrgManagementService).createOrg(callerId, 'Team')).id;
+    const inTeam = (r: request.Test): request.Test =>
+      r.set('Authorization', `Bearer ${session}`).set('X-Org-Id', team);
+    const teamWfId = (await inTeam(http().post('/api/deploy')).send({ workflow_json: echoDoc() }).expect(201))
+      .body.workflow_id as string;
+    const testStep = (workflowId: string): request.Test =>
+      inTeam(http().post('/api/runs/test-step')).send({
+        node: wfNode('callwf', 'orchestr:call_workflow', { workflow_id: workflowId, input: { q: 'hi' } }),
+      });
+
+    expect((await testStep(teamWfId).expect(201)).body.outputs.callwf).toBe('SUB_RESULT:hi');
+    expect((await testStep(echoWfId).expect(400)).body.detail).toMatch(/not found or not accessible/);
+
+    const agent = await inTeam(http().post('/api/runs/test-agent'))
+      .send({ workflow_ir: parentDoc(teamWfId), node_id: 'agent', input: 'hi' })
+      .expect(201);
+    expect(toolStep(agent.body as { outputs: Record<string, unknown> })?.output).toMatch(/^SUB_RESULT:/);
   });
 
   it('(S1b) a child that ends in a loop hands on the list of its rounds', async () => {

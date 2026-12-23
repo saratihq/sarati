@@ -1195,6 +1195,7 @@ export class RunsService implements OnApplicationShutdown {
         externalUserId: opts.externalUserId,
         runId: this.scopedRunId(opts.externalUserId, randomUUID()),
         durable: new PassThroughDurableStep(),
+        orgId: opts.activeOrgId ?? null,
         limits: limits?.run,
         ...test,
       }),
