@@ -21,8 +21,6 @@ export interface ShownValue {
   to: number;
   /** The differing parts would look alike, so every character of them outside ASCII is named. */
   spellOut: boolean;
-  /** Where the letters are that only look Latin, each named when it is in the differing part. */
-  alike: ReadonlySet<number>;
   /** A list or an object, whose line breaks are layout; one inside its text reads `\n`. */
   isStructure: boolean;
 }
@@ -120,24 +118,54 @@ const asLatin = (text: string): string => text.replace(/\p{L}/gu, (letter) => AL
 const lookOf = (text: string): string => asLatin(text.replace(JOINERS, "").normalize("NFC"));
 
 const LATIN = /\p{Script=Latin}/u;
-const FOREIGN = [/\p{Script=Cyrillic}/u, /\p{Script=Greek}/u];
+/** The other scripts with letters that look Latin: any of a script's letters, and one that looks like no Latin letter. */
+const FOREIGN = ["Cyrillic", "Greek"].map((script) => {
+  const letter = `(?=\\p{L})\\p{Script=${script}}`;
+  return { any: new RegExp(letter, "u"), own: new RegExp(`(?![${[...ALIKE.keys()].join("")}])${letter}`, "u") };
+});
+const IN_WORD = /^[\p{L}\p{M}]/u;
 
-/** The texts in what a value reads as: the strings of a list or an object, their escapes blanked, else all of it. */
-function textsIn(shown: string, isStructured: boolean): Array<{ text: string; at: number }> {
-  if (!isStructured) return [{ text: shown, at: 0 }];
-  const unescaped = shown.replace(/\\(?:u[\da-f]{4}|.)/gi, (escape) => " ".repeat(escape.length));
-  return [...unescaped.matchAll(/"[^"]*"/g)].map(({ 0: text, index }) => ({ text, at: index }));
+/** The texts in what a value reads as that reach into `start` to `end`: the strings of a list or an object, their escapes blanked, else all of it. */
+function textsIn({ text, isStructure }: ShownValue, start: number, end: number): Array<{ text: string; at: number }> {
+  if (!isStructure) return [{ text, at: 0 }];
+  const unescaped = text.replace(/\\(?:u[\da-f]{4}|.)/gi, (escape) => " ".repeat(escape.length));
+  const found = [];
+  for (const { 0: one, index: at } of unescaped.matchAll(/"[^"]*"/g)) {
+    if (at >= end) break;
+    if (at + one.length > start) found.push({ text: one, at });
+  }
+  return found;
 }
 
-/** Where a text holds letters that only look Latin, in words that read as Latin ones: `а` in `pаypal` always, a word of nothing else only beside Latin, not in capitals (`ООО Acme`), and in a text that is not plainly written in its script. */
-function alikeLetters(text: string): number[] {
-  if (!LATIN.test(text)) return [];
-  const letters = [...text.matchAll(/\p{L}/gu)].map(([letter]) => letter);
-  const written = FOREIGN.filter((script) => letters.some((letter) => script.test(letter) && !ALIKE.has(letter)));
-  return [...text.matchAll(/[\p{L}\p{M}]+/gu)]
-    .filter(([word]) => /^[\p{Script=Latin}\p{M}]+$/u.test(asLatin(word)))
-    .filter(([word]) => LATIN.test(word) || (/\p{Ll}/u.test(word) && !written.some((script) => script.test(word))))
-    .flatMap(({ 0: word, index }) => [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => index + letter.index));
+/** Where the word that reaches over `at` starts. */
+function wordStart(text: string, at: number): number {
+  let start = at;
+  while (start > 0) {
+    const before = start - (/[\udc00-\udfff]/.test(text[start - 1]) ? 2 : 1);
+    if (!IN_WORD.test(text.slice(before, start))) break;
+    start = before;
+  }
+  return start;
+}
+
+/** Where a value holds letters from `start` to `end` that only look Latin, in words that read as Latin ones: `а` in `pаypal` always, a word of nothing else only beside Latin, not in capitals (`ООО Acme`), and in a text that is not plainly written in its script. */
+function alikeLetters(shown: ShownValue, start: number, end: number): Set<number> {
+  const part = shown.text.slice(start, end);
+  if (!FOREIGN.some(({ any }) => any.test(part))) return new Set();
+  return new Set(
+    textsIn(shown, start, end).flatMap(({ text, at }) => {
+      if (!LATIN.test(text)) return [];
+      const written = FOREIGN.filter(({ own }) => own.test(text));
+      const words = /[\p{L}\p{M}]+/gu;
+      words.lastIndex = wordStart(text, Math.max(start - at, 0));
+      const found = [];
+      for (let word = words.exec(text); word && at + word.index < end; word = words.exec(text)) found.push(word);
+      return found
+        .filter(([word]) => /^[\p{Script=Latin}\p{M}]+$/u.test(asLatin(word)))
+        .filter(([word]) => LATIN.test(word) || (/\p{Ll}/u.test(word) && !written.some(({ any }) => any.test(word))))
+        .flatMap(({ 0: word, index }) => [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => at + index + letter.index));
+    }),
+  );
 }
 
 /** Both sides of a change as they read on screen, a list or an object on one line unless `isLaidOut`: two values that differ never read the same. */
@@ -158,7 +186,6 @@ export function showChange(
     from: start,
     to: text.length - end,
     spellOut,
-    alike: new Set(textsIn(text, isStructure(value)).flatMap((one) => alikeLetters(one.text).map((index) => one.at + index))),
     isStructure: isStructure(value),
   });
   return { before: side(old, before), after: side(now, after) };
@@ -184,11 +211,11 @@ function markOf(character: string): { mark: string; name: string } {
 export function markInvisible(shown: ShownValue, start: number, end: number, isChange: boolean): TextPart[] {
   const text = shown.text.slice(start, end);
   if (isChange && ONLY_SPACES.test(text)) return [...text].map(markOf);
-  const marked = [...text.matchAll(isChange ? (shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE) : BREAKS)];
-  if (isChange && !shown.spellOut) {
-    marked.push(...[...text.matchAll(/\p{L}/gu)].filter(({ index }) => shown.alike.has(start + index)));
-    marked.sort((a, b) => a.index - b.index);
-  }
+  const alike = isChange && !shown.spellOut ? alikeLetters(shown, start, end) : new Set<number>();
+  const letters = alike.size > 0 ? [...text.matchAll(/\p{L}/gu)].filter(({ index }) => alike.has(start + index)) : [];
+  const marked = [...text.matchAll(isChange ? (shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE) : BREAKS), ...letters].sort(
+    (a, b) => a.index - b.index,
+  );
   const parts: TextPart[] = [];
   let at = 0;
   for (const match of marked) {

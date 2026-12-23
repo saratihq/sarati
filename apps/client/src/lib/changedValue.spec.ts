@@ -96,6 +96,20 @@ describe("showChange", () => {
     }
   });
 
+  it.each<[string, string, boolean]>([
+    ["a word cut where the shown part ends is Latin further on", "\u0430".repeat(100) + "pay", true],
+    ["a word cut there is Russian further on", "\u0430".repeat(100) + "\u0436 pay", false],
+    ["the text is Russian further on", `\u0430 pay ${"x ".repeat(100)}\u0436`, false],
+    ["the text is Latin further on", `\u0430\u0440 ${"1 ".repeat(100)}pay`, true],
+  ])("judges the letters it shows by the whole text: %s", (_, value, isNamed) => {
+    expect(pair(null, value)[1].includes("<character U+0430>")).toBe(isNamed);
+  });
+
+  it("judges a word the shown part starts inside of by all of it", () => {
+    const word = (last: string) => `PAY${"\u0410".repeat(100)}${last}`;
+    expect(pair(word("B"), word("\u0410"))[1]).toMatch(/^…\u0410+⟦<character U\+0410>⟧$/);
+  });
+
   it("shows where a long text changed, not only its start", () => {
     const start = "lorem ipsum ".repeat(40);
     const [before, after] = pair(`${start}ten rows`, `${start}six rows`);
