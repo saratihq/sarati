@@ -19,8 +19,13 @@ const CHANGED_IT_LAST = [409, 'changed_it_last'];
 const APPROVED = [201, false];
 const APPROVED_WITH_EVERYBODY_STOPPED = [201, true];
 
-const docSaying = (text: string, more: Record<string, unknown> = {}): Record<string, unknown> => {
-  const doc = webhookDoc('shared') as { nodes: { parameters: Record<string, unknown> }[] };
+interface Doc {
+  nodes: { name: string; parameters: Record<string, unknown> }[];
+  edges: unknown[];
+}
+
+const docSaying = (text: string, more: Record<string, unknown> = {}): Doc => {
+  const doc = webhookDoc('shared') as unknown as Doc;
   doc.nodes[1]!.parameters = { texts: [text], ...more };
   return doc;
 };
@@ -82,30 +87,36 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
       ).expect(200)
     ).body.head.version_id as string;
   /** Saves `text` to the branch; answers the version. */
-  const save = async (
-    team: Team,
-    bearer: string,
-    name: string,
-    text: string,
-    more?: Record<string, unknown>,
-  ): Promise<string> => {
+  const save = async (team: Team, bearer: string, name: string, what: string | Doc): Promise<string> => {
     await as(bearer, http().post(`/api/workflows/${team.workflow}/commit`), team.org)
-      .send({ workflow_ir: docSaying(text, more), branch: name, base_version_id: await headOf(team, name) })
+      .send({
+        workflow_ir: typeof what === 'string' ? docSaying(what) : what,
+        branch: name,
+        base_version_id: await headOf(team, name),
+      })
       .expect(201);
     return headOf(team, name);
   };
-  /** Brings `from` into the branch; where the texts conflict, `keeping` one side's. */
+  /** Moves the second step to `x` on the canvas, which rewrites the branch's newest version where it stands. */
+  const drag = async (team: Team, who: Account, name: string, x: number): Promise<void> => {
+    await as(who.session, http().patch(`/api/workflows/${team.workflow}/layout`), team.org)
+      .send({ branch: name, positions: { shape: { x, y: 0 } } })
+      .expect(200);
+  };
+  /** Brings `from` into the branch; where the texts conflict, `keeping` one side's, or the step one side deleted. */
   const update = async (
     team: Team,
     who: Account,
     name: string,
     from: string,
-    keeping?: 'source' | 'target',
+    keeping?: 'source' | 'target' | 'keep',
   ): Promise<void> => {
     const decided = keeping && {
       source_version_id: await headOf(team, from),
       target_version_id: await headOf(team, name),
-      resolutions: [{ node_id: 'shape', field_path: 'parameters.texts', choice: keeping }],
+      resolutions: [
+        { node_id: 'shape', field_path: keeping === 'keep' ? null : 'parameters.texts', choice: keeping },
+      ],
     };
     const { body } = await as(
       who.session,
@@ -157,14 +168,24 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     }
     return keys;
   };
-  /** Lands Sam's own `text` on the protected main, through a review Priya approves. */
-  const landOnMain = async (team: Team, text: string, more?: Record<string, unknown>): Promise<void> => {
+  /** Lands a change of Sam's own on the protected main, through a review Priya approves. */
+  const landOnMain = async (team: Team, what: string | Doc): Promise<void> => {
     const [sam, priya] = team.people as [Account, Account];
     await branch(team, sam.session, 'other');
-    await save(team, sam.session, 'other', text, more);
+    await save(team, sam.session, 'other', what);
     const review = await open(team, sam.session, 'other');
     expect(await approve(team, priya, review)).toEqual(APPROVED);
     expect(await merge(team, sam, review)).toEqual([201, 'merged']);
+  };
+  /** Sam's review of a branch that Priya's key changed and Sam's then took the second step out of, with main moved on elsewhere. */
+  const stepDeletedOnLane = async (team: Team): Promise<string> => {
+    const [sam, priya] = team.people as [Account, Account];
+    const [, samsKey] = await changedInTurn(team, 'lane', [priya, sam]);
+    const [trigger, step] = docSaying('ok').nodes as [Doc['nodes'][0], Doc['nodes'][0]];
+    await save(team, samsKey!, 'lane', { ...docSaying('ok'), nodes: [trigger], edges: [] });
+    const review = await open(team, sam.session, 'lane');
+    await landOnMain(team, { ...docSaying('ok'), nodes: [{ ...trigger, name: 'Start' }, step] });
+    return review;
   };
 
   beforeAll(async () => {
@@ -488,25 +509,60 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     await branch(team, key, 'lane');
     await save(team, key, 'lane', 'by a key');
     const review = await open(team, sam.session, 'lane');
-    await landOnMain(team, 'ok', { separator: '-' });
+    await landOnMain(team, docSaying('ok', { separator: '-' }));
     await update(team, sam, 'lane', 'main');
     expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
     expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
   });
 
   it.each([
-    ['is no change of theirs while nothing conflicts', '{"separator":"-"}', undefined, 'sam'],
-    ['is their change where they decided a conflict', '{}', 'target', 'priya'],
+    ['is no change of theirs while nothing conflicts', docSaying('ok', { separator: '-' }), undefined, 'sam'],
+    ['is their change where they decided a conflict', 'said on main', 'target', 'priya'],
   ] as const)('bringing main’s changes in %s', async (_what, onMain, keeping, waits) => {
     const team = await teamOf('owner', 'member');
     const [sam, priya] = team.people as [Account, Account];
     await changedInTurn(team, 'lane', [priya, sam]);
     const review = await open(team, sam.session, 'lane');
-    await landOnMain(team, keeping ? 'said on main' : 'ok', JSON.parse(onMain) as Record<string, unknown>);
+    await landOnMain(team, onMain);
     await update(team, priya, 'lane', 'main', keeping);
     const [last, other] = waits === 'sam' ? [sam, priya] : [priya, sam];
     expect(await approve(team, last, review)).toEqual(CHANGED_IT_LAST);
     expect(await approve(team, other, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('a step dragged on main afterwards makes no decision of an update in which nothing conflicted', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    await changedInTurn(team, 'lane', [priya, sam]);
+    await drag(team, sam, 'lane', 500);
+    const review = await open(team, sam.session, 'lane');
+    await landOnMain(team, docSaying('ok', { separator: '-' }));
+    await update(team, priya, 'lane', 'main');
+    expect(await approve(team, sam, review)).toEqual(CHANGED_IT_LAST);
+    await drag(team, sam, 'main', 700);
+    expect(await approve(team, sam, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, priya, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('a step the branch deleted makes no decision of an update in which nothing conflicted', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const review = await stepDeletedOnLane(team);
+    await update(team, priya, 'lane', 'main');
+    expect(await approve(team, sam, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, priya, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('a decision in an update stays one when the step it was about is dragged back afterwards', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const review = await stepDeletedOnLane(team);
+    await drag(team, sam, 'main', 700);
+    await update(team, priya, 'lane', 'main', 'keep');
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    await drag(team, priya, 'main', 300);
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
   });
 
   it('bringing in any other branch is a change of whoever did, also where nothing conflicts', async () => {
@@ -516,7 +572,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     await branch(team, priyasKey, 'lane');
     await save(team, priyasKey, 'lane', 'by Priya’s key');
     await branch(team, samsKey, 'beside');
-    await save(team, samsKey, 'beside', 'ok', { separator: '-' });
+    await save(team, samsKey, 'beside', docSaying('ok', { separator: '-' }));
     await update(team, priya, 'lane', 'beside');
     const review = await open(team, priyasKey, 'lane');
     expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);

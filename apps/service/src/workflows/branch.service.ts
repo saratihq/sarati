@@ -98,6 +98,11 @@ function assertPicksNameHeads({ resolutions, shown, byApiKey }: MergeDecision): 
   });
 }
 
+const withoutPositions = (ir: WorkflowIR): WorkflowIR => ({
+  ...ir,
+  nodes: ir.nodes.map((node) => ({ ...node, position: { x: 0, y: 0 } })),
+});
+
 /** A version by its own branch and its number there; the branch is null once deleted. */
 export interface NamedVersion {
   version_id: string;
@@ -201,13 +206,22 @@ export class BranchService {
     return null;
   }
 
-  /** Whether somebody decided conflicts in this merge: without their picks, its two parents still conflict. */
+  /** Whether somebody decided conflicts in this merge: without their picks its two parents conflict, or give something else than it holds. A drag moves steps in saved versions, so positions are left out. */
   private async conflictsDecidedIn(
     em: EntityManager,
-    { parentId, mergeParentId }: BroughtVersion,
+    { id, parentId, mergeParentId }: BroughtVersion,
   ): Promise<boolean> {
-    const merge = parentId && mergeParentId && (await this.mergeHeads(em, mergeParentId, parentId));
-    return !merge || !merge.result.success;
+    if (!parentId || !mergeParentId) return true;
+    const ancestor = await this.findCommonAncestor(em, mergeParentId, parentId);
+    const versions = await em.find(WorkflowVersionEntity, {
+      where: { id: In([id, parentId, mergeParentId]) },
+    });
+    const irOf = new Map(versions.map((v) => [v.id, withoutPositions(this.loadIrFor(v))]));
+    const [made, source, target] = [irOf.get(id), irOf.get(mergeParentId), irOf.get(parentId)];
+    if (!made || !source || !target) return true;
+    const base = ancestor ? withoutPositions(this.loadIrFor(ancestor)) : target;
+    const { merged } = threeWayMerge(base, source, target);
+    return !merged || computeDiff(merged, made).entries.length > 0;
   }
 
   async createBranch(
