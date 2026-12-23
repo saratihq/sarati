@@ -14,7 +14,11 @@ vi.mock("@/api/client", async (importOriginal) => ({
   sendRunEvent: vi.fn(),
 }));
 vi.mock("next/link", () => ({
-  default: ({ href, children }: { href: string; children: React.ReactNode }) => <a href={href}>{children}</a>,
+  default: ({ href, className, children }: { href: string; className?: string; children: React.ReactNode }) => (
+    <a href={href} className={className}>
+      {children}
+    </a>
+  ),
 }));
 
 const listWaitingRuns = vi.mocked(api.listWaitingRuns);
@@ -86,6 +90,23 @@ describe("ApprovalsInboxPage", () => {
     expect(within(rows[0]!).getByText("fork|0/manager")).toBeInTheDocument();
     expect(within(rows[1]!).getByText("fork|1/finance_lead")).toBeInTheDocument();
     expect(rows[0]!.textContent).not.toBe(rows[1]!.textContent);
+  });
+
+  it.each([
+    ["a workflow", "wf-1"],
+    ["a run of no workflow", null],
+  ])("on a phone %s is named in full above the buttons, and cut on one line only from 768 px on", async (_, workflow_id) => {
+    listWaitingRuns.mockResolvedValue({ runs: [wait({ workflow_id })] });
+    render(<ApprovalsInboxPage />);
+
+    const name = await screen.findByText("Purchase order");
+    expect(name).toHaveClass("md:truncate");
+    expect(name).not.toHaveClass("truncate");
+    expect(screen.getByText("approve")).toHaveClass("md:truncate");
+    const text = name.closest(".flex-1")!;
+    expect(text).toHaveClass("max-md:basis-full", "max-md:wrap-anywhere");
+    expect(text).not.toContainElement(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getByText("Ana").parentElement).toHaveClass("max-md:flex-wrap");
   });
 
   it("answers waits sharing one receive by topic alone, naming no step", async () => {
