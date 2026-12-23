@@ -187,10 +187,18 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await start('calls', [works], []);
     await start('rests', [rests], []);
     await parked('beside');
-    await until(async () => (await stepsOf('rests')).nap !== undefined, 'the called run asleep');
+    const asleep = async () =>
+      (
+        await db.query(
+          `SELECT 1 FROM runtime_run_steps s JOIN instance_state i ON s.begun_in = i.starts WHERE s.step_key = 'nap'`,
+        )
+      ).rows.length > 0;
+    await until(asleep, 'the called run asleep');
 
     for (let down = 1; down <= 3; down++) {
       await Promise.all(['/bad', '/round-2', '/inner'].map((path) => fixture.untilHit(path, down)));
+      // The step that calls begins again a moment before the one asleep: a crash between the two is one at work in the call.
+      await until(asleep, 'the called run asleep again');
       await service.crash();
       await boot();
     }
