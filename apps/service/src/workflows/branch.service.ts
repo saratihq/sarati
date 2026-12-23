@@ -25,6 +25,7 @@ import type { WorkflowIR } from '../ir/models';
 import type { ReviewTestSummary } from '../reviews/review-test.types';
 import { changesAskedFor, liveReviewsOf } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
+import { eventPayloadOf } from './example-workflow';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 export interface BranchMergeOutcome {
   success: boolean;
@@ -143,71 +144,82 @@ export class BranchService {
   ): Promise<WorkflowBranchEntity> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
-      const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-      if (!wf) throw new DomainError(`Workflow ${workflowId} not found`);
-
-      const existing = await em.findOne(WorkflowBranchEntity, { where: { workflowId: wf.id, name } });
-      if (existing) {
-        throw new DomainError(
-          `Branch '${name}' already exists on this workflow — commit to it, or branch under another name.`,
-        );
-      }
-
-      // Fork source: explicit version, else default-branch HEAD (latest, not prod).
-      let sourceVersionId: string | null = null;
-      if (fromVersionId) {
-        // A fork point from ANOTHER workflow would hand this branch a head it does not own.
-        const from = await em.findOne(WorkflowVersionEntity, {
-          where: { id: fromVersionId, workflowId: wf.id },
-        });
-        if (!from) {
-          throw new DomainError(`Version ${fromVersionId} does not belong to workflow ${workflowId}`, 404);
-        }
-        sourceVersionId = from.id;
-      }
-      if (!sourceVersionId && wf.defaultBranchId) {
-        const defaultBranch = await em.findOne(WorkflowBranchEntity, { where: { id: wf.defaultBranchId } });
-        sourceVersionId = defaultBranch?.headVersionId ?? null;
-      }
-      if (!sourceVersionId && wf.activeVersionId) sourceVersionId = wf.activeVersionId;
-
-      const branch = em.create(WorkflowBranchEntity, {
-        id: newId(),
-        workflowId: wf.id,
-        name,
-        createdBy: userId,
-        isDefault: false,
-        isProtected: false,
-        headVersionId: sourceVersionId,
-        createdAt: now(),
-      });
-      await em.save(WorkflowBranchEntity, branch);
-
-      // Per-branch `latest` tag at the fork point.
-      if (sourceVersionId) {
-        await em.save(
-          em.create(WorkflowVersionTagEntity, {
-            id: newId(),
-            workflowId: wf.id,
-            versionId: sourceVersionId,
-            tag: 'latest',
-            branchId: branch.id,
-            activated: true,
-            createdAt: now(),
-          }),
-        );
-      }
-
-      await this.events.emit(em, {
-        orgId: wf.orgId,
-        actorUserId: userId,
-        type: 'branch.created',
-        subjectType: 'branch',
-        subjectId: branch.id,
-        payload: { name },
-      });
-      return branch;
+      return this.createBranchIn(em, workflowId, name, fromVersionId, userId);
     });
+  }
+
+  /** Same create, inside the CALLER's transaction, which holds the workflow row. */
+  async createBranchIn(
+    em: EntityManager,
+    workflowId: string,
+    name: string,
+    fromVersionId: string | null,
+    userId: string | null,
+  ): Promise<WorkflowBranchEntity> {
+    const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
+    if (!wf) throw new DomainError(`Workflow ${workflowId} not found`);
+
+    const existing = await em.findOne(WorkflowBranchEntity, { where: { workflowId: wf.id, name } });
+    if (existing) {
+      throw new DomainError(
+        `Branch '${name}' already exists on this workflow — commit to it, or branch under another name.`,
+      );
+    }
+
+    // Fork source: explicit version, else default-branch HEAD (latest, not prod).
+    let sourceVersionId: string | null = null;
+    if (fromVersionId) {
+      // A fork point from ANOTHER workflow would hand this branch a head it does not own.
+      const from = await em.findOne(WorkflowVersionEntity, {
+        where: { id: fromVersionId, workflowId: wf.id },
+      });
+      if (!from) {
+        throw new DomainError(`Version ${fromVersionId} does not belong to workflow ${workflowId}`, 404);
+      }
+      sourceVersionId = from.id;
+    }
+    if (!sourceVersionId && wf.defaultBranchId) {
+      const defaultBranch = await em.findOne(WorkflowBranchEntity, { where: { id: wf.defaultBranchId } });
+      sourceVersionId = defaultBranch?.headVersionId ?? null;
+    }
+    if (!sourceVersionId && wf.activeVersionId) sourceVersionId = wf.activeVersionId;
+
+    const branch = em.create(WorkflowBranchEntity, {
+      id: newId(),
+      workflowId: wf.id,
+      name,
+      createdBy: userId,
+      isDefault: false,
+      isProtected: false,
+      headVersionId: sourceVersionId,
+      createdAt: now(),
+    });
+    await em.save(WorkflowBranchEntity, branch);
+
+    // Per-branch `latest` tag at the fork point.
+    if (sourceVersionId) {
+      await em.save(
+        em.create(WorkflowVersionTagEntity, {
+          id: newId(),
+          workflowId: wf.id,
+          versionId: sourceVersionId,
+          tag: 'latest',
+          branchId: branch.id,
+          activated: true,
+          createdAt: now(),
+        }),
+      );
+    }
+
+    await this.events.emit(em, {
+      orgId: wf.orgId,
+      actorUserId: userId,
+      type: 'branch.created',
+      subjectType: 'branch',
+      subjectId: branch.id,
+      payload: eventPayloadOf(wf, { name }),
+    });
+    return branch;
   }
 
   /** Where a branch starts: the version it INHERITS and that version's own branch (invariant #1 — a fork point is never renumbered). */
@@ -674,7 +686,11 @@ export class BranchService {
       type: 'workflow.merged',
       subjectType: 'version',
       subjectId: mergeVersion.id,
-      payload: { source: sourceBranchName, target: targetBranchName, version_number: nextVersion },
+      payload: eventPayloadOf(wf, {
+        source: sourceBranchName,
+        target: targetBranchName,
+        version_number: nextVersion,
+      }),
     });
 
     return { success: true, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
@@ -705,7 +721,10 @@ export class BranchService {
         type: 'review.merged',
         subjectType: 'review',
         subjectId: review.id,
-        payload: { merged_version_id: merge.mergedVersionId, ...(review.id === mergedFrom ? {} : { via }) },
+        payload: eventPayloadOf(wf, {
+          merged_version_id: merge.mergedVersionId,
+          ...(review.id === mergedFrom ? {} : { via }),
+        }),
       });
     }
     return merge.reviews.map((r) => r.id);
