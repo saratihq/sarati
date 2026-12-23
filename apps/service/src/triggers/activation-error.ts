@@ -12,6 +12,11 @@ export function activationError(err: unknown): string {
   const message = unreachable
     ? `Couldn't reach ${unreachable.origin} (${unreachable.reason}) — check the address, and any egress proxy in between.`
     : errorMessage(err).trim().replace(ERROR_CLASS_PREFIX, '');
+  return storedReason(message);
+}
+
+/** A reason at the length a `last_error` keeps; one that quotes a step's name can be of any length. */
+export function storedReason(message: string): string {
   return message.slice(0, MAX_LENGTH);
 }
 
