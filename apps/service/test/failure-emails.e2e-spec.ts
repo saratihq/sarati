@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
 import request from 'supertest';
+import { DataSource } from 'typeorm';
 
 import type { EnvConfig } from '../src/config/env.config';
 import { FailureEmailsJob } from '../src/failure-emails/failure-emails.job';
@@ -11,6 +12,8 @@ import { MailUnavailable } from '../src/mail/mail-errors';
 import { Mailer } from '../src/mail/mailer';
 import { FailedRunCounter, uncountedFailure } from '../src/runs/failed-run-counter';
 import { RunRetentionService } from '../src/runs/run-retention.service';
+import { RunsService } from '../src/runs/runs.service';
+import { rearmUnstarted } from '../src/runtime/run-recorder.service';
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
@@ -39,7 +42,14 @@ interface FailedRun {
   parent?: string;
   dryRun?: boolean;
   error?: string;
+  /** It took no step, so the same event sent again starts it anew. */
+  unstarted?: boolean;
 }
+
+const codeStep = (code: string) => ({
+  ...irNode('charge', 'orchestr:code', { language: 'js', code }),
+  name: 'Create invoice',
+});
 
 /** The emails that say a workflow failed, against real Postgres and a real SMTP server on this machine; the job's pass is called, since pg-boss is off here. */
 describe('failure emails (e2e)', () => {
@@ -99,10 +109,14 @@ describe('failure emails (e2e)', () => {
     for (let i = 0; i < times; i++) {
       const runId = `run-${randomBytes(8).toString('hex')}`;
       await db.query(
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, error, started_at, finished_at, workflow_id, source,
-                                   environment, environment_id, org_id, parent_run_id, dry_run)
-         VALUES ($1, $2, $3, 'seeded', $4, $5, now() - make_interval(secs => $6), now() - make_interval(secs => $6), $7, $8,
-                 'production', $9, $10, $11, $12)`,
+        `WITH run AS (
+           INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, error, started_at, finished_at, workflow_id, source,
+                                     environment, environment_id, org_id, parent_run_id, dry_run)
+           VALUES ($1, $2, $3, 'seeded', $4, $5, now() - make_interval(secs => $6), now() - make_interval(secs => $6), $7, $8,
+                   'production', $9, $10, $11, $12)
+           RETURNING id, status, started_at, finished_at)
+         INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, finished_at)
+         SELECT gen_random_uuid(), id, 'n1', 'n1', 'action', status, started_at, finished_at FROM run WHERE NOT $13`,
         [
           `${flow.owner}:${runId}`,
           runId,
@@ -116,6 +130,7 @@ describe('failure emails (e2e)', () => {
           flow.org,
           run.parent ?? null,
           run.dryRun ?? false,
+          run.unstarted ?? false,
         ],
       );
       ids.push(runId);
@@ -193,17 +208,16 @@ describe('failure emails (e2e)', () => {
     const maker = await person('real');
     const auth = (req: request.Test): request.Test =>
       req.set('Authorization', `Bearer ${maker.session}`).set('X-Org-Id', maker.personalOrg);
-    const step = {
-      ...irNode('charge', 'orchestr:code', {
-        language: 'js',
-        code: "throw new Error('MARKED-ERROR ' + JSON.stringify(trigger))",
-      }),
-      name: 'Create invoice',
-    };
     const deployed = await auth(http().post('/api/deploy'))
       .send({
         workflow_json: {
-          ...ir([irNode('trigger', 'orchestr:webhook', {}), step], [edgeOn('trigger', 'charge')]),
+          ...ir(
+            [
+              irNode('trigger', 'orchestr:webhook', {}),
+              codeStep("throw new Error('MARKED-ERROR ' + JSON.stringify(trigger))"),
+            ],
+            [edgeOn('trigger', 'charge')],
+          ),
           name: 'Send invoices',
         },
       })
@@ -262,6 +276,72 @@ describe('failure emails (e2e)', () => {
     await count();
     expect(await alertOf(flow)).toEqual({ failures: 2, emails: 0, last_run_id: `${maker.id}:${last}` });
   });
+
+  it('a run that took no step counts once ten minutes passed without its event being sent again, and one begun anew counts by how that ends', async () => {
+    const maker = await person('anew');
+    const silentOne = await flowOf(maker.id, maker.personalOrg, 'Never again');
+    await fail(silentOne, { unstarted: true });
+    await pass();
+    expect([await alertOf(silentOne), mailTo(maker)]).toEqual([null, []]);
+    await later(10 * 60_000);
+    await pass();
+    expect(subjectsTo(maker)).toEqual(['“Never again” failed in production']);
+
+    const runs = app.get(RunsService);
+    const code = (text: string) => ({
+      ...ir([irNode('trigger', 'orchestr:webhook', {}), codeStep(text)], [edgeOn('trigger', 'charge')]),
+      name: 'Anew',
+    });
+    const loop = { ...code('return 1'), edges: [edgeOn('trigger', 'charge'), edgeOn('charge', 'charge')] };
+    const [heals, fails] = [
+      await flowOf(maker.id, maker.personalOrg, 'Heals'),
+      await flowOf(maker.id, maker.personalOrg, 'Fails'),
+    ];
+    const deliver = (flow: Flow, runId: string, doc: unknown) =>
+      runs
+        .startIr(doc as Parameters<RunsService['startIr']>[0], {
+          externalUserId: maker.id,
+          runId,
+          initialScope: { trigger: {} },
+          startedBy: null,
+          workflowId: flow.id,
+          source: 'webhook',
+          environment: 'production',
+          environmentId: flow.environment,
+          orgId: flow.org,
+          activeOrgId: flow.org,
+        })
+        .then((run) => run.outcome());
+    for (const [flow, runId] of [
+      [heals, 'heals'],
+      [fails, 'fails'],
+    ] as const) {
+      await expect(deliver(flow, runId, loop)).rejects.toThrow(/^Workflow can't run: /);
+      // As if it had been counted before its event came again.
+      await db.query(`UPDATE runtime_runs SET failure_counted = true WHERE run_id = $1`, [runId]);
+    }
+    await expect(deliver(heals, 'heals', code('return 1'))).resolves.toMatchObject({
+      outputs: { charge: 1 },
+    });
+    await expect(deliver(fails, 'fails', code("throw new Error('no')"))).rejects.toThrow();
+    await pass();
+    expect(await alertOf(heals)).toBeNull();
+    expect(await alertOf(fails)).toMatchObject({ failures: 1, last_run_id: `${maker.id}:fails` });
+    await later(HOUR);
+    await pass();
+    expect(subjectsTo(maker).slice(1)).toEqual(['“Fails” failed in production']);
+
+    const [again] = await fail(heals, { unstarted: true });
+    await db.query(`UPDATE runtime_runs SET failure_counted = true WHERE run_id = $1`, [again]);
+    const anew = await rearmUnstarted(app.get(DataSource).manager, `${maker.id}:${again}`, null, {
+      workflowId: heals.id,
+      environmentId: heals.environment,
+    });
+    const { rows } = await db.query(`SELECT status, failure_counted FROM runtime_runs WHERE run_id = $1`, [
+      again,
+    ]);
+    expect([anew, rows]).toEqual([true, [{ status: 'running', failure_counted: false }]]);
+  }, 60_000);
 
   it('counts each failure once, however many counts run at once, from the index alone', async () => {
     const maker = await person('once');

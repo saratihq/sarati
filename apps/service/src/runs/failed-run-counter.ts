@@ -15,6 +15,10 @@ export const FORGOTTEN_AFTER = `interval '7 days'`;
 export const uncountedFailure = (run: string): string =>
   `NOT ${run}.failure_counted AND ${run}.status = 'error' AND ${run}.source IN ('trigger', 'webhook') AND ${run}.parent_run_id IS NULL AND NOT ${run}.dry_run AND ${run}.workflow_id IS NOT NULL`;
 
+// A run that took no step begins anew when its event is delivered again, so it is a failure only once that had its chance.
+const MAY_BEGIN_ANEW = `COALESCE(r.finished_at, r.started_at) > now() - interval '10 minutes'
+  AND NOT EXISTS (SELECT 1 FROM runtime_run_steps s WHERE s.run_id = r.id)`;
+
 // Shorter than PostgreSQL's deadlock check, so a count in anyone's way gives way, and one that waits never holds the pruning after it back.
 async function givesWay(tx: EntityManager): Promise<void> {
   await tx.query(`SET LOCAL lock_timeout = '500ms'`);
@@ -56,7 +60,7 @@ export class FailedRunCounter {
       const seen = await rawQuery<{ id: string; workflow_id: string; environment_id: string | null }>(
         tx,
         `SELECT r.id, r.workflow_id, r.environment_id FROM runtime_runs r
-          WHERE ${uncountedFailure('r')} ORDER BY r.finished_at, r.id LIMIT ${BATCH}`,
+          WHERE ${uncountedFailure('r')} AND NOT (${MAY_BEGIN_ANEW}) ORDER BY r.finished_at, r.id LIMIT ${BATCH}`,
       );
       if (seen.length === 0) return false;
       // Before the runs, whose rows a workflow's or an environment's delete also writes; one being deleted is left to the next call.

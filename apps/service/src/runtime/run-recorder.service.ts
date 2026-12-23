@@ -431,7 +431,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               environment_id = EXCLUDED.environment_id, workflow_version_id = EXCLUDED.workflow_version_id,
               review_id = EXCLUDED.review_id, dry_run = EXCLUDED.dry_run,
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
-              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL,
+              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
               vars = EXCLUDED.vars,
               started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
@@ -938,7 +938,8 @@ export async function rearmUnstarted(
     `UPDATE runtime_runs
         SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
-            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL, ${CLEAR_SLOT},
+            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
+            failure_counted = false, ${CLEAR_SLOT},
             started_by_kind = CASE WHEN parent_run_id IS NULL THEN $12::varchar ELSE started_by_kind END,
             started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
