@@ -15,6 +15,7 @@ export type AccountProblem =
 export type WhileHeld = 'fires' | 'may_fire' | 'polls' | 'moves' | 'changes';
 
 const WHERE = 'under Integrations → Environments';
+const NAMED_AT_MOST = 3;
 
 /** THE words for an environment whose accounts can't serve what runs there: what is wrong, what `stops`, and who does what about it. */
 export function accountProblemText(
@@ -24,6 +25,13 @@ export function accountProblemText(
 ): string {
   const facts = problems.map((problem) => factOf(place, problem)).join('; ');
   return `${capitalized(facts)}, so ${stops}. ${accountRemedy(place, problems)}`;
+}
+
+/** What an environment refuses, as its message's `stops` begins: by name, or by a pronoun where the one problem has just named it. */
+export function whoStops(problems: readonly AccountProblem[], names: readonly string[]): string {
+  const [only] = problems;
+  if (problems.length !== 1 || !only || !('runsOnly' in only)) return named(names);
+  return names.length === 1 ? 'it' : 'they';
 }
 
 /** What a trigger held while its environment's account isn't active says (constitution #11). */
@@ -47,7 +55,11 @@ export function accountRemedy(place: EnvironmentPlace, problems: readonly Accoun
   return place.personal ? capitalized(act) : `An owner or admin of the workspace ${act}`;
 }
 
-/** Items as a sentence lists them. */
+function named(names: readonly string[]): string {
+  const more = names.length - NAMED_AT_MOST;
+  return more > 0 ? `${names.slice(0, NAMED_AT_MOST).join(', ')} and ${more} more` : listed(names, 'and');
+}
+
 function listed(items: readonly string[], conjunction: 'and' | 'or'): string {
   return items.length < 2
     ? items.join('')
@@ -67,11 +79,11 @@ function factOf({ name }: EnvironmentPlace, problem: AccountProblem): string {
     case 'lacks_credential':
       return `${accounts} ${problem.lacks}`;
     case 'needs_one_click':
-      return `${accounts} ${one ? 'uses its' : 'use their'} own credentials, and ${listed(problem.runsOnly, 'and')} ${
+      return `${accounts} ${one ? 'uses its' : 'use their'} own credentials, and ${named(problem.runsOnly)} ${
         problem.runsOnly.length === 1 ? 'runs' : 'run'
       } only on a one-click (managed) one`;
     case 'needs_own_credentials':
-      return `${accounts} ${one ? 'is' : 'are'} one-click (managed), and ${listed(problem.runsOnly, 'and')} ${
+      return `${accounts} ${one ? 'is' : 'are'} one-click (managed), and ${named(problem.runsOnly)} ${
         problem.runsOnly.length === 1 ? 'runs only on one that uses its' : 'run only on ones that use their'
       } own credentials`;
   }

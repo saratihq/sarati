@@ -59,13 +59,13 @@ accounts. A refused AI Agent tool is handed back to its agent as the tool's resu
 carry on without it. An environment with no account for one of those apps, whose account can't run
 the step, or whose account for it no longer works, is refused outright rather than run:
 
-> production has no Gmail account yet, so this version can't run there. An owner or admin of the
-> workspace picks one of their own under Integrations → Environments. Or test on Default (your
+> production has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of
+> the workspace picks one of their own under Integrations → Environments. Or test on Default (your
 > connections).
 
-> The Gmail account for production no longer works, so this version can't run there. An owner or admin
-> of the workspace connects Gmail again and picks that account under Integrations → Environments. Or
-> test on Default (your connections).
+> The Gmail account for production no longer works, so "Email me the report" can't run there. An owner
+> or admin of the workspace connects Gmail again and picks that account under Integrations →
+> Environments. Or test on Default (your connections).
 
 **From v0.2.40 on**, only the versions on the card are run. If either branch has changed since you
 opened the review, nothing runs, and the card reloads with the new changes.

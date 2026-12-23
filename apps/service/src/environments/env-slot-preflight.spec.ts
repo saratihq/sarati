@@ -59,13 +59,41 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
     expect(err).toBeInstanceOf(DomainError);
     expect((err as DomainError).status).toBe(428);
     expect((err as DomainError).message).toBe(
-      "staging has no Claude or Gmail account yet, so this version can't run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.",
+      'staging has no Claude or Gmail account yet, so "think" and "mail" can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
     );
     expect((err as DomainError).details).toMatchObject({
       code: 'environment_slots_empty',
       environment: 'staging',
       apps: ['claude', 'gmail'],
     });
+  });
+
+  it('names three of the steps it refuses, and counts the rest', async () => {
+    const mails = (count: number) => ({
+      nodes: Array.from({ length: count }, (_, i) => node(`mail ${i + 1}`, 'gmail.send_email')),
+    });
+    const message = async (doc: unknown, accounts: RunAsAccounts): Promise<string> =>
+      ((await assertEnvSlotsCover(doc, staging, accounts).catch((e: unknown) => e)) as DomainError).message;
+
+    await expect(message(mails(3), slots({}))).resolves.toContain(
+      'so "mail 1", "mail 2" and "mail 3" can\'t run there.',
+    );
+    await expect(message(mails(4), slots({}))).resolves.toContain(
+      'so "mail 1", "mail 2", "mail 3" and 1 more can\'t run there.',
+    );
+    await expect(message(mails(5), slots({}))).resolves.toContain(
+      'so "mail 1", "mail 2", "mail 3" and 2 more can\'t run there.',
+    );
+
+    const reminders = {
+      nodes: Array.from({ length: 5 }, (_, i) => node(`remind ${i + 1}`, 'slack.create_a_reminder')),
+    };
+    await expect(message(reminders, slots({ slack: 's' }))).resolves.toContain(
+      'uses its own credentials, and "remind 1", "remind 2", "remind 3" and 2 more run only on a one-click (managed) one, so they can\'t run there.',
+    );
+    await expect(message({ nodes: reminders.nodes.slice(0, 1) }, slots({ slack: 's' }))).resolves.toContain(
+      'and "remind 1" runs only on a one-click (managed) one, so it can\'t run there.',
+    );
   });
 
   it('refuses a slot whose account is not active, naming it apart from an empty one', async () => {
@@ -76,7 +104,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
     ).catch((e: unknown) => e);
     expect((inactive as DomainError).status).toBe(428);
     expect((inactive as DomainError).message).toBe(
-      "The Gmail account for staging no longer works, so this version can't run there. An owner or admin of the workspace connects Gmail again and picks that account under Integrations → Environments.",
+      'The Gmail account for staging no longer works, so "mail" can\'t run there. An owner or admin of the workspace connects Gmail again and picks that account under Integrations → Environments.',
     );
     expect((inactive as DomainError).details).toMatchObject({
       code: 'environment_slots_inactive',
@@ -90,7 +118,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       slots({ claude: 'c', slack: 's', gmail: 'g' }, ['gmail', 'slack']),
     ).catch((e: unknown) => e);
     expect((several as DomainError).message).toBe(
-      "The Gmail and Slack accounts for staging no longer work, so this version can't run there. An owner or admin of the workspace connects them again and picks those accounts under Integrations → Environments.",
+      'The Gmail and Slack accounts for staging no longer work, so "post" and "mail" can\'t run there. An owner or admin of the workspace connects them again and picks those accounts under Integrations → Environments.',
     );
 
     const both = await assertEnvSlotsCover(
@@ -99,7 +127,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       slots({ slack: 's', gmail: 'g' }, ['gmail']),
     ).catch((e: unknown) => e);
     expect((both as DomainError).message).toBe(
-      "staging has no Claude account yet; the Gmail account for staging no longer works, so this version can't run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.",
+      'staging has no Claude account yet; the Gmail account for staging no longer works, so "think" and "mail" can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
     );
     expect((both as DomainError).details).toMatchObject({
       code: 'environment_slots_empty',
@@ -120,7 +148,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       slots({ claude: 'c', slack: 's', gmail: 'g' }, [], { gmail: 'slack' }),
     ).catch((e: unknown) => e);
     expect((err as DomainError).message).toBe(
-      'The Gmail account for staging is for another app; the Slack account for staging uses its own credentials, and "remind" runs only on a one-click (managed) one, so this version can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
+      'The Gmail account for staging is for another app; the Slack account for staging uses its own credentials, and "remind" runs only on a one-click (managed) one, so "mail" and "remind" can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
     );
     expect((err as DomainError).details).toMatchObject({
       code: 'environment_slots_unfit',
@@ -161,7 +189,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
         const empty = await refusal(watching(parameters), slots(covered));
         expect(empty.status).toBe(428);
         expect(empty.message).toBe(
-          "staging has no Asana account yet, so this version can't run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.",
+          'staging has no Asana account yet, so "New task" can\'t run there. An owner or admin of the workspace picks one of their own under Integrations → Environments.',
         );
         expect(empty.details).toMatchObject({
           code: 'environment_slots_empty',
@@ -172,7 +200,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
 
         const inactive = await refusal(watching(parameters), slots({ ...covered, asana: 'a' }, ['asana']));
         expect(inactive.message).toBe(
-          "The Asana account for staging no longer works, so this version can't run there. An owner or admin of the workspace connects Asana again and picks that account under Integrations → Environments.",
+          'The Asana account for staging no longer works, so "New task" can\'t run there. An owner or admin of the workspace connects Asana again and picks that account under Integrations → Environments.',
         );
         expect(inactive.details).toMatchObject({
           code: 'environment_slots_inactive',
@@ -184,7 +212,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
           slots({ ...covered, asana: 'a' }, [], { asana: 'slack' }),
         );
         expect(wrongApp.message).toBe(
-          "The Asana account for staging is for another app, so this version can't run there. An owner or admin of the workspace picks an Asana account of their own under Integrations → Environments.",
+          'The Asana account for staging is for another app, so "New task" can\'t run there. An owner or admin of the workspace picks an Asana account of their own under Integrations → Environments.',
         );
         expect(wrongApp.details).toMatchObject({
           code: 'environment_slots_unfit',
@@ -202,7 +230,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
       const doc = { nodes: [...watching({}).nodes, channel] };
       const err = await refusal(doc, slots({ ...covered, asana: 'a' }, [], {}, ['asana', 'slack']));
       expect(err.message).toBe(
-        'The Asana and Slack accounts for staging are one-click (managed), and "New task" and "New channel" run only on ones that use their own credentials, so this version can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
+        'The Asana and Slack accounts for staging are one-click (managed), and "New task" and "New channel" run only on ones that use their own credentials, so they can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
       );
       expect(err.details).toMatchObject({
         code: 'environment_slots_unfit',
@@ -217,7 +245,7 @@ describe('env slot preflight — the run-as rule, dry, under an environment', ()
     it('names a trigger and the steps its slots refuse in one refusal, the trigger first', async () => {
       const err = await refusal(watching({}), slots({ slack: 's' }));
       expect(err.message).toBe(
-        "staging has no Asana, Claude or Gmail account yet, so this version can't run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.",
+        'staging has no Asana, Claude or Gmail account yet, so "New task", "think" and "mail" can\'t run there. An owner or admin of the workspace picks one of their own for each under Integrations → Environments.',
       );
       expect(err.details).toMatchObject({
         steps: [{ node_id: 'think' }, { node_id: 'mail' }],

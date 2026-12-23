@@ -240,25 +240,25 @@ const AGAIN = (appSlug: string): string =>
 
 const REFUSED: Record<
   Fault,
-  { code: string; reason: string; promote: (env: string, app: string) => string }
+  { code: string; reason: string; promote: (env: string, app: string, name: string) => string }
 > = {
   empty: {
     code: 'environment_slots_empty',
     reason: 'empty_slot',
-    promote: (env, app) =>
-      `${env} has no ${appNamed(app)} account yet, so this version can't run there. ${PUT_RIGHT('picks one of their own')}`,
+    promote: (env, app, name) =>
+      `${env} has no ${appNamed(app)} account yet, so "${name}" can't run there. ${PUT_RIGHT('picks one of their own')}`,
   },
   inactive: {
     code: 'environment_slots_inactive',
     reason: 'inactive_slot',
-    promote: (env, app) =>
-      `The ${appNamed(app)} account for ${env} no longer works, so this version can't run there. ${AGAIN(app)}`,
+    promote: (env, app, name) =>
+      `The ${appNamed(app)} account for ${env} no longer works, so "${name}" can't run there. ${AGAIN(app)}`,
   },
   wrong_app: {
     code: 'environment_slots_unfit',
     reason: 'wrong_app_slot',
-    promote: (env, app) =>
-      `The ${appNamed(app)} account for ${env} is for another app, so this version can't run there. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
+    promote: (env, app, name) =>
+      `The ${appNamed(app)} account for ${env} is for another app, so "${name}" can't run there. ${PUT_RIGHT(`picks ${anAccount(app)} of their own`)}`,
   },
 };
 
@@ -970,7 +970,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: expected.promote('staging', appSlug),
+        detail: expected.promote('staging', appSlug, name),
         code: expected.code,
         environment: 'staging',
         apps: [appSlug],
@@ -982,7 +982,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           http().post(`/api/workflows/${wf}/${door}`).set('X-Org-Id', org).send({ version_number: 1 }),
         ).expect(428);
         expect(refused.body).toMatchObject({
-          detail: expected.promote('production', appSlug),
+          detail: expected.promote('production', appSlug, name),
           code: expected.code,
           triggers: [refusedNode],
         });
@@ -2573,7 +2573,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: `The ${appNamed(appSlug)} account for staging uses its own credentials, and ${names} only on a one-click (managed) one, so this version can't run there. ${PUT_RIGHT(`picks a one-click ${appNamed(appSlug)} account of their own`)}`,
+        detail: `The ${appNamed(appSlug)} account for staging uses its own credentials, and ${names} only on a one-click (managed) one, so ${steps.length > 0 ? 'they' : 'it'} can't run there. ${PUT_RIGHT(`picks a one-click ${appNamed(appSlug)} account of their own`)}`,
         code: 'environment_slots_unfit',
         environment: 'staging',
         triggers: [refusedTrigger],
@@ -2629,7 +2629,7 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
           .send({ environment: 'staging', version_id: v1 }),
       ).expect(428);
       expect(promoted.body).toMatchObject({
-        detail: `The ${appNamed(appSlug)} account for staging is one-click (managed), and "${name}" runs only on one that uses its own credentials, so this version can't run there. ${OWN_CREDENTIALS(appSlug)}`,
+        detail: `The ${appNamed(appSlug)} account for staging is one-click (managed), and "${name}" runs only on one that uses its own credentials, so it can't run there. ${OWN_CREDENTIALS(appSlug)}`,
         code: 'environment_slots_unfit',
         environment: 'staging',
         triggers: [refusedTrigger],

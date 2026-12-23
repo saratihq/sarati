@@ -10,7 +10,7 @@ import {
 import { AGENT_PROVIDER_LABEL, type AgentProvider } from '../runtime/agent';
 import { holdsAccountsBack, type DryRun } from '../runtime/dry-run';
 import { appName } from './app-name';
-import { type AccountProblem, accountProblemText, anAccount } from './environment-account-texts';
+import { type AccountProblem, accountProblemText, anAccount, whoStops } from './environment-account-texts';
 import type { EnvironmentPlace } from './environment-place';
 
 /** Where a run is: an `environmentId` (or the legacy NAME + `orgId`) is an environment run; none is a Default run. */
@@ -338,7 +338,7 @@ function refusalText(
   step: Pick<SlotStep, 'name' | 'isTrigger'>,
   problem: AccountProblem,
 ): string {
-  const who = 'runsOnly' in problem ? 'it' : calledIn(step);
+  const who = whoStops([problem], [calledIn(step)]);
   return accountProblemText(
     place,
     [problem],

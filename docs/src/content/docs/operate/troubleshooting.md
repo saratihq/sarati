@@ -230,10 +230,10 @@ know (`Unsupported charset "…"`) and for a body compressed with anything but `
 `br` (`unsupported content encoding "…"`). `multipart/form-data` and `application/octet-stream`
 aren't read, so a sender that can only post those can't start a run.
 
-## A promote or publish says "this version can't run there"
+## A promote or publish says a trigger or step "can't run there"
 
 ```
-The Gmail account for staging no longer works, so this version can't run there. An owner or admin of
+The Gmail account for staging no longer works, so "New email" can't run there. An owner or admin of
 the workspace connects Gmail again and picks that account under Integrations → Environments.
 ```
 

@@ -288,7 +288,7 @@ describe('a step with no account chosen is decided when it runs (e2e, DBOS on)',
     const before = await reviewRuns();
     const refused = await testBranch({ environment_id: production }).expect(428);
     expect(refused.body.detail).toBe(
-      `production has no Gmail account yet, so this version can't run there. Pick one of yours under Integrations → Environments. Or test on Default (your connections).`,
+      `production has no Gmail account yet, so "${STEP}" can't run there. Pick one of yours under Integrations → Environments. Or test on Default (your connections).`,
     );
     expect(refused.body.code).toBe('environment_slots_empty');
     expect(await reviewRuns()).toBe(before);

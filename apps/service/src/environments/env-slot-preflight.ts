@@ -1,7 +1,7 @@
 import { DomainError } from '../common/domain-error';
 import { isRecord } from '../common/json-util';
 import { appName } from '../connections/app-name';
-import { type AccountProblem, accountProblemText } from '../connections/environment-account-texts';
+import { type AccountProblem, accountProblemText, whoStops } from '../connections/environment-account-texts';
 import type { EnvironmentPlace } from '../connections/environment-place';
 import {
   planRunAs,
@@ -87,7 +87,8 @@ export function slotRefusalError(
   const refused = [...triggers, ...steps];
   const present = REASONS.filter((reason) => withReason(refused, reason).length > 0);
   const problems = present.map((reason) => problemOf(reason, withReason(refused, reason)));
-  const message = accountProblemText(place, problems, "this version can't run there");
+  const who = whoStops(problems, refused.map(quotedName));
+  const message = accountProblemText(place, problems, `${who} can't run there`);
   return new DomainError(instead ? `${message} ${instead}` : message, 428, {
     code: codeOf(new Set(present)),
     environment: place.name,
@@ -99,7 +100,7 @@ export function slotRefusalError(
 
 function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProblem {
   const apps = appsOf(steps).map(appName);
-  const runsOnly = steps.map((step) => `"${step.node_name}"`);
+  const runsOnly = steps.map(quotedName);
   switch (reason) {
     case 'empty_slot':
       return { kind: 'missing', apps };
@@ -112,6 +113,10 @@ function problemOf(reason: SlotRefusalReason, steps: StepRunAs[]): AccountProble
     case 'inactive_slot':
       return { kind: 'ended', apps };
   }
+}
+
+function quotedName(node: StepRunAs): string {
+  return `"${node.node_name}"`;
 }
 
 /** `environment` as a message names it. */

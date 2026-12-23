@@ -525,7 +525,7 @@ describe('the run-as rule, dry, answers what the run does — for every state', 
       .send({ environment_id: environment })
       .expect(428);
     expect(refused.body.detail).toBe(
-      `The Gmail account for parity no longer works, so this version can't run there. Connect Gmail again and pick that account under Integrations → Environments. Or test on Default (your connections).`,
+      `The Gmail account for parity no longer works, so "${STEP}" can't run there. Connect Gmail again and pick that account under Integrations → Environments. Or test on Default (your connections).`,
     );
     expect(refused.body.code).toBe('environment_slots_inactive');
     const after = await db.query<{ n: number }>(

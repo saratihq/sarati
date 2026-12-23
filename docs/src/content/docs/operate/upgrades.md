@@ -2683,6 +2683,9 @@ error that repeated them.
 Your install is one container or five — `docker compose ps` in the `sarati` directory tells you
 which. It matters here and almost nowhere else.
 
+**Never run two installs made from one database on the same Composio key: they delete each other's
+one-click triggers.** Turn the first off before the copy starts, or give the copy a key of its own.
+
 ### One container
 
 Everything lives in one volume, so the complete backup is that volume. Stop it first: a database

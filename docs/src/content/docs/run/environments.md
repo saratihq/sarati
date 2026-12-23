@@ -85,23 +85,25 @@ An environment takes only an account for the app it is picked for — another ap
 Promoting or publishing to an environment that has no account for a step's app, whose
 account can't run the step, or whose account for it no longer works, is refused up front:
 
-> staging has no Gmail account yet, so this version can't run there. An owner or admin of the
+> staging has no Gmail account yet, so "Email me the report" can't run there. An owner or admin of the
 > workspace picks one of their own under Integrations → Environments.
 
-The refusal lists the steps it is about under `steps`, each with its reason. In a personal workspace
-the message says it to you: "Pick one of yours under Integrations → Environments."
+It names up to three steps and counts the rest: "and 2 more". The refusal lists every one under
+`steps`, each with its reason. In a personal workspace the message says it to you: "Pick one of yours
+under Integrations → Environments."
 
 A step whose action runs only through one-click sign-in can't run on an account connected with its
 own key:
 
 > The Slack account for staging uses its own credentials, and "Remind me" runs only on a one-click
-> (managed) one, so this version can't run there. An owner or admin of the workspace picks a one-click
-> Slack account of their own under Integrations → Environments.
+> (managed) one, so it can't run there. An owner or admin of the workspace picks a one-click Slack
+> account of their own under Integrations → Environments.
 
 An account that no longer works is refused the same way:
 
-> The Gmail account for staging no longer works, so this version can't run there. An owner or admin of
-> the workspace connects Gmail again and picks that account under Integrations → Environments.
+> The Gmail account for staging no longer works, so "Email me the report" can't run there. An owner or
+> admin of the workspace connects Gmail again and picks that account under Integrations →
+> Environments.
 
 **Reconnect** connects a new account, which the environment uses only once an owner or admin picks it
 there. If the old account works again by itself, for example after the app was down, its owner's
@@ -132,16 +134,16 @@ one-click account, so an account connected with its own key is refused as it is 
 only on one:
 
 > The Gmail account for staging uses its own credentials, and "New email" runs only on a one-click
-> (managed) one, so this version can't run there. An owner or admin of the workspace picks a one-click
-> Gmail account of their own under Integrations → Environments.
+> (managed) one, so it can't run there. An owner or admin of the workspace picks a one-click Gmail
+> account of their own under Integrations → Environments.
 
 Any other app trigger — a GitHub or Stripe webhook, a polled Slack feed — signs in with the account's
 own credentials, which a one-click account never hands over, so a one-click account is refused for
 it, with the reason `needs_own_credentials_slot`:
 
 > The Stripe account for staging is one-click (managed), and "New customer" runs only on one that uses
-> its own credentials, so this version can't run there. An owner or admin of the workspace picks a
-> Stripe account of their own that uses its own credentials under Integrations → Environments.
+> its own credentials, so it can't run there. An owner or admin of the workspace picks a Stripe account
+> of their own that uses its own credentials under Integrations → Environments.
 
 A live trigger whose own account stops being active is **held**, not taken down. What it set up at
 the app stays — a GitHub or Stripe webhook, a Composio subscription — and so does how far its feed
