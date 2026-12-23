@@ -1,10 +1,4 @@
-import {
-  SHUTDOWN_WAIT_MS,
-  ShutdownDeadline,
-  ShuttingDown,
-  settlesWithin,
-  untilStopping,
-} from './shutdown-deadline';
+import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown, settlesWithin } from './shutdown-deadline';
 
 describe('ShutdownDeadline', () => {
   afterEach(() => jest.useRealTimers());
@@ -29,32 +23,6 @@ describe('ShutdownDeadline', () => {
     deadline.remainingMs();
     expect(deadline.signal.aborted).toBe(true);
     expect(deadline.signal.reason).toBeInstanceOf(ShuttingDown);
-  });
-});
-
-describe('untilStopping', () => {
-  it('settles as the work does while nothing stops it', async () => {
-    const stop = new AbortController();
-    await expect(untilStopping(Promise.resolve('done'), stop.signal)).resolves.toBe('done');
-    await expect(untilStopping(Promise.reject(new Error('failed')), stop.signal)).rejects.toThrow('failed');
-  });
-
-  it('stops waiting once the stop begins, and the work it leaves failing later raises no unhandled rejection', async () => {
-    const stop = new AbortController();
-    let fail!: (err: Error) => void;
-    const work = new Promise<string>((_, reject) => (fail = reject));
-    const waiting = untilStopping(work, stop.signal);
-
-    stop.abort();
-    await expect(waiting).rejects.toBeInstanceOf(ShuttingDown);
-    fail(new Error('failed after the stop'));
-    await new Promise((r) => setImmediate(r));
-  });
-
-  it('refuses at once once the stop has begun', async () => {
-    await expect(untilStopping(new Promise(() => undefined), AbortSignal.abort())).rejects.toBeInstanceOf(
-      ShuttingDown,
-    );
   });
 });
 

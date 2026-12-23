@@ -7,7 +7,7 @@ import { LessThan, type DataSource, type EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
-import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown, untilStopping } from '../common/shutdown-deadline';
+import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
@@ -331,8 +331,7 @@ const SHUTDOWN_POLL_MS = 25;
 /** A run recorded and started on its rail; `outcome` settles as it ends, answered as a synchronous caller is. */
 export interface AdmittedRun {
   runId: string;
-  /** Once `signal` aborts, the wait rejects with {@link ShuttingDown} and reads nothing more; the run goes on. */
-  outcome: (signal?: AbortSignal) => Promise<RunResult>;
+  outcome: () => Promise<RunResult>;
 }
 
 type PlanAdmission = RunAdmission & { plan: DagPlan };
@@ -549,10 +548,10 @@ export class RunsService implements OnApplicationShutdown {
           limits,
         });
       const durable = await this.startDurable(scoped, recorded ? null : admission, start);
-      return { runId, outcome: (signal) => this.settle(durable.result(), scoped, runId, signal) };
+      return { runId, outcome: () => this.settle(durable.result(), scoped, runId) };
     }
     const running = this.inProcess.get(scoped);
-    if (running) return { runId, outcome: (signal) => untilStopping(running.outcome, signal) };
+    if (running) return { runId, outcome: () => running.outcome };
     if (!recorded) return { runId, outcome: () => Promise.reject(alreadyRan(runId)) };
     const durable = new PassThroughDurableStep();
     const outcome = this.settle(this.runInProcess(plan, scoped, opts, durable, limits), scoped, runId);
@@ -562,7 +561,7 @@ export class RunsService implements OnApplicationShutdown {
       held?.release();
     };
     void outcome.then(forget, forget);
-    return { runId, outcome: (signal) => untilStopping(outcome, signal) };
+    return { runId, outcome: () => outcome };
   }
 
   // Asked once, as the run is admitted: what the run carries for its life, and the caps its workspace is held to.
@@ -629,15 +628,10 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   // The run's outcome as its caller is answered; on both rails the run's row decides whether a cancel landed.
-  private async settle(
-    running: Promise<RunResult>,
-    scoped: string,
-    runId: string,
-    signal?: AbortSignal,
-  ): Promise<RunResult> {
+  private async settle(running: Promise<RunResult>, scoped: string, runId: string): Promise<RunResult> {
     this.settling.set(scoped, (this.settling.get(scoped) ?? 0) + 1);
     try {
-      return await this.settleOnce(running, scoped, runId, signal);
+      return await this.settleOnce(running, scoped, runId);
     } finally {
       const left = (this.settling.get(scoped) ?? 1) - 1;
       if (left > 0) this.settling.set(scoped, left);
@@ -645,18 +639,10 @@ export class RunsService implements OnApplicationShutdown {
     }
   }
 
-  private async settleOnce(
-    running: Promise<RunResult>,
-    scoped: string,
-    runId: string,
-    signal?: AbortSignal,
-  ): Promise<RunResult> {
-    const ended = await untilStopping(
-      running.then(
-        (result) => ({ result }),
-        (error: unknown) => ({ error }),
-      ),
-      signal,
+  private async settleOnce(running: Promise<RunResult>, scoped: string, runId: string): Promise<RunResult> {
+    const ended = await running.then(
+      (result) => ({ result }),
+      (error: unknown) => ({ error }),
     );
     try {
       const row = await this.endedRow(scoped);
