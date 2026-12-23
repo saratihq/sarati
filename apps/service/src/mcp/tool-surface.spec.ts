@@ -107,6 +107,11 @@ describe('MCP tool surface', () => {
     });
   });
 
+  /** Each is a decision: a team workspace holds more than one person's work, and its keys may only propose. */
+  it('opens every tool to the keys and agents of a team workspace', () => {
+    expect(byName.filter((tool) => !tool.openToTeamKeys)).toEqual([]);
+  });
+
   it('declares a scope that exists', () => {
     for (const tool of byName) expect(API_SCOPES).toContain(tool.scope);
   });

@@ -133,6 +133,7 @@ function toStep(row: StepRow, includeOutputs: boolean): z.infer<typeof Step> {
 export class GetRunTool implements McpTool {
   readonly name = 'orchestr_get_run';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Get a run';
   readonly description =
     "Run status, per-step log — each answered wait names who answered it — the failing node and any warnings, the variables it was given — and, for a waiting run, whether it resumes on its own, waits for someone to answer it, or has a decision on its way. A key reads only runs recorded as its holder's, in a workspace the key reaches — whether one of their keys or sessions started the run or a trigger fired it as them. Reach over other members' runs belongs to a signed-in session, not to a key.";

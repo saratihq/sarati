@@ -3,8 +3,8 @@ import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 
 import { loggedUrl } from '../common/request-log-redaction';
-import type { Principal } from './principal';
-import { SCOPE_METADATA } from './scope.decorator';
+import { isTeamKey, type Principal } from './principal';
+import { SCOPE_METADATA, TEAM_KEY_METADATA } from './scope.decorator';
 import { type ApiScope, NON_GRANTABLE_SCOPE, scopeSatisfied } from './scopes';
 
 /**
@@ -16,6 +16,18 @@ export class ScopeEnforcer {
   private readonly logger = new Logger(ScopeEnforcer.name);
 
   constructor(private readonly reflector: Reflector) {}
+
+  /** Refuses a key or agent of a team workspace a route that isn't marked open to them. Asked before {@link enforce}: no scope would open it. */
+  refuseClosed(principal: Principal, context: ExecutionContext): void {
+    const targets = [context.getHandler(), context.getClass()];
+    if (!isTeamKey(principal) || this.reflector.getAllAndOverride<boolean>(TEAM_KEY_METADATA, targets))
+      return;
+    throw new ForbiddenException({
+      detail:
+        'This endpoint is not available to the API keys and agents of a team workspace. Use a signed-in session.',
+      code: 'closed_to_team_keys',
+    });
+  }
 
   enforce(principal: Principal, context: ExecutionContext): void {
     if (principal.kind !== 'api_key') return;

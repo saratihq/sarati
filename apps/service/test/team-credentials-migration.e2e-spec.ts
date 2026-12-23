@@ -22,8 +22,8 @@ const SHAPE = `
   SELECT (SELECT json_agg(json_build_array(c.conname, pg_get_constraintdef(c.oid)) ORDER BY c.conname) FROM pg_constraint c
            WHERE c.conrelid IN ('api_keys'::regclass, 'runtime_runs'::regclass)) AS constraints,
          (SELECT json_agg(i.indexdef ORDER BY i.indexname) FROM pg_indexes i WHERE i.tablename = 'api_keys') AS indexes,
-         (SELECT json_agg(json_build_array(a.column_name, a.data_type, a.is_nullable) ORDER BY a.column_name)
-            FROM information_schema.columns a WHERE a.table_name = 'runtime_runs') AS columns`;
+         (SELECT json_agg(json_build_array(a.table_name, a.column_name, a.data_type, a.is_nullable) ORDER BY a.table_name, a.column_name)
+            FROM information_schema.columns a WHERE a.table_name IN ('runtime_runs', 'idempotency_keys')) AS columns`;
 
 /** 080 on a database as the release before it left it, through `db:migrate`, which re-runs it on every boot. Scratch DBs. */
 describe('migration 080: a key goes with its holder’s membership, and a run names who started it (scratch DBs)', () => {
@@ -52,6 +52,7 @@ describe('migration 080: a key goes with its holder’s membership, and a run na
     await db.query(`ALTER TABLE api_keys DROP CONSTRAINT api_keys_membership_fkey`);
     await db.query(`DROP INDEX ix_api_keys_membership`);
     await db.query(`ALTER TABLE runtime_runs DROP COLUMN started_by_kind, DROP COLUMN started_by_id`);
+    await db.query(`ALTER TABLE idempotency_keys DROP COLUMN made_by`);
 
     await db.query(
       `INSERT INTO users (id, email, name, created_at, updated_at)
@@ -76,6 +77,11 @@ describe('migration 080: a key goes with its holder’s membership, and a run na
     await db.query(`UPDATE api_keys SET expires_at = now() - interval '1 day' WHERE name = 'bo expired'`);
     await db.query(
       `INSERT INTO runtime_runs (id, run_id, user_id, plan_id) VALUES ('from before', 'from before', $1, 'p')`,
+      [ada],
+    );
+    await db.query(
+      `INSERT INTO idempotency_keys (id, user_id, idempotency_key, method, path, completed, created_at)
+       VALUES (gen_random_uuid(), $1, 'from before', 'POST', '/api/runs', true, now())`,
       [ada],
     );
   }, 60_000);
@@ -107,6 +113,11 @@ describe('migration 080: a key goes with its holder’s membership, and a run na
     await expect(insertApiKey(db, bo, team)).rejects.toThrow('api_keys_membership_fkey');
     await db.query(`DELETE FROM org_members WHERE org_id = $1 AND user_id = $2`, [team, ada]);
     expect(await names()).toEqual(['ada at home']);
+  });
+
+  it('names nobody as the sender of an answer kept before it', async () => {
+    const kept = await db.query(`SELECT made_by FROM idempotency_keys WHERE idempotency_key = 'from before'`);
+    expect(kept.rows).toEqual([{ made_by: null }]);
   });
 
   it('keeps who started a run whole or empty, one of three kinds, and empty for a run from before', async () => {

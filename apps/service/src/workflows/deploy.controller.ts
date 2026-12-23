@@ -34,7 +34,7 @@ export class DeployController {
   async deploy(@Req() req: Request, @Body() body: DeployDto): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     const live = body.live !== false;
-    await this.access.requireCreate(principal, live ? 'deploy' : 'write');
+    await this.access.requireCreate(principal, live ? 'deploy' : 'propose');
     return this.lifecycle.deployCreateOnSarati(principal, body.workflow_json, { live });
   }
 }

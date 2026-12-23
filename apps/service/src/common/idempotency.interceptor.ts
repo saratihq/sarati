@@ -16,7 +16,7 @@ import type { DataSource } from 'typeorm';
 
 import { newId, now } from '../database/ids';
 import { IdempotencyKeyEntity } from '../database/entities/idempotency-key.entity';
-import { principalOf } from '../auth/principal';
+import { principalOf, type Principal } from '../auth/principal';
 import { retryAfterSeconds, shapeKnownError } from './all-exceptions.filter';
 import { errorMessage } from './error-message';
 
@@ -56,6 +56,16 @@ export const shownOnceRefusal = (): HttpException =>
 /** Marks a route whose answer shows a secret once — a key, a token, an authenticator secret, backup codes: an `Idempotency-Key` sent with it keeps, in place of that answer, the 409 `answer_shown_once` its replay gets. */
 export const AnswerShownOnce = (): MethodDecorator => SetMetadata(ANSWER_SHOWN_ONCE, true);
 
+const makerOf = (principal: Principal): string =>
+  principal.kind === 'api_key' ? principal.id : principal.user.id;
+
+/** Whether a kept answer may go to this caller: a key gets back only its own, a person whatever was done in their name. */
+function mayReplay(principal: Principal, { madeBy }: IdempotencyKeyEntity): boolean {
+  if (principal.kind === 'user' || madeBy === principal.id) return true;
+  // An earlier release didn't say who sent it, and accepted no key of a team workspace.
+  return madeBy === null && principal.personal;
+}
+
 /**
  * The outcome to store, shaped by the SAME function the exception filter uses — a replay must be
  * byte-identical to the original response. An unknown error only the 500 path can shape is stored
@@ -68,7 +78,7 @@ function outcomeOf(err: unknown): { status: number; body: unknown } {
 
 /**
  * Honors `Idempotency-Key` on mutating requests: the first completed response is stored
- * per (user, key) and replayed on retry. Requires the principal AuthGuard sets, so it must run after.
+ * per (user, key) and replayed on retry, to a key only if it sent it itself. Requires the principal AuthGuard sets, so it must run after.
  */
 @Injectable()
 export class IdempotencyInterceptor implements NestInterceptor {
@@ -93,8 +103,20 @@ export class IdempotencyInterceptor implements NestInterceptor {
     const shownOnce =
       this.reflector.get<boolean | undefined>(ANSWER_SHOWN_ONCE, context.getHandler()) === true;
 
-    return from(this.reserve(userId, key, req.method, req.path)).pipe(
+    return from(this.reserve(principal, key, req.method, req.path)).pipe(
       switchMap((existing) => {
+        // First: the refusal below names what the other request asked for.
+        if (existing && !mayReplay(principal, existing)) {
+          throw new HttpException(
+            {
+              detail:
+                'This Idempotency-Key was already used by another key, agent or session of this account — ' +
+                'use a fresh key for each distinct request.',
+              code: 'idempotency_key_taken',
+            },
+            422,
+          );
+        }
         // Same key, different request → refuse rather than replay the wrong endpoint's response.
         if (existing && (existing.method !== req.method || existing.path !== req.path)) {
           throw new HttpException(
@@ -207,17 +229,19 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
   /** Insert a pending row; on unique clash return the existing one (replay/in-flight). */
   private async reserve(
-    userId: string,
+    principal: Principal,
     key: string,
     method: string,
     path: string,
   ): Promise<IdempotencyKeyEntity | null> {
     const em = this.dataSource.manager;
+    const userId = principal.user.id;
     await this.collectExpired(em);
     try {
       await em.insert(IdempotencyKeyEntity, {
         id: newId(),
         userId,
+        madeBy: makerOf(principal),
         idempotencyKey: key,
         method,
         path,

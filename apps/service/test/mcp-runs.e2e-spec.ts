@@ -342,7 +342,7 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     });
   });
 
-  it('the approvals inbox is org-wide for a session and own-runs-only for a key', async () => {
+  it('the approvals inbox is org-wide for a session and closed to a key of the workspace', async () => {
     const topic = 'approve';
     const parked = asSessionB(
       http()
@@ -359,10 +359,10 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
     }
     expect(seenByA).toBeDefined();
 
-    // The same org, the same user, a bearer credential: B's parked run (and B's email) stay invisible.
-    const viaKey = await http().get('/api/runs/waiting').set('Authorization', `Bearer ${keyA}`).expect(200);
-    expect((viaKey.body.runs as Array<{ run_id: string }>).map((r) => r.run_id)).not.toContain('mcp-parked');
-    expect(JSON.stringify(viaKey.body)).not.toContain('member-b@mcp.local');
+    // The same org, the same user, a bearer credential: refused, so B's parked run and B's email stay invisible.
+    const viaKey = await http().get('/api/runs/waiting').set('Authorization', `Bearer ${keyA}`).expect(403);
+    expect(viaKey.body.code).toBe('closed_to_team_keys');
+    expect(JSON.stringify(viaKey.body)).not.toMatch(/mcp-parked|member-b@mcp\.local/);
 
     // A session member resumes another member's run, and the decision is attributed to the approver.
     const ref = encodeURIComponent(seenByA!.id as string);

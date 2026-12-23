@@ -78,6 +78,7 @@ const Output = z.object({
 export class DiffTool implements McpTool {
   readonly name = 'orchestr_diff';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Diff two versions';
   readonly description =
     'The field-level change set between two versions, keyed by node and path — never a text diff. Both sides are version ids: a version NUMBER means nothing without its branch, because numbers are per-branch. Connection changes are keyed by the endpoint tuple including port_type, so a main and an error edge between the same nodes are distinct.';

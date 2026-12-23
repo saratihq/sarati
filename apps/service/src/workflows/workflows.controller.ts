@@ -14,7 +14,7 @@ import { DiffService } from './diff.service';
 import { EnvReadinessService } from './env-readiness.service';
 import { VersionsReadService, type VersionRef } from './versions-read.service';
 import { WorkflowsReadService } from './workflows-read.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
 
 /** The workflow read surface; EVERY workflow-scoped route passes the policy check. */
@@ -33,6 +33,7 @@ export class WorkflowsController {
   ) {}
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async list(
     @Req() req: Request,
@@ -66,6 +67,7 @@ export class WorkflowsController {
 
   /** Declared BEFORE `:workflowId`, which would otherwise capture "callable" as an id. */
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('callable')
   async callable(@Req() req: Request): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
@@ -83,6 +85,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId')
   async get(@Req() req: Request, @Param('workflowId') workflowId: string): Promise<Record<string, unknown>> {
     await this.authorizeRead(req, workflowId);
@@ -90,6 +93,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/config')
   async config(
     @Req() req: Request,
@@ -100,6 +104,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/versions')
   async listVersions(
     @Req() req: Request,
@@ -111,6 +116,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/versions/:versionNumber')
   async getVersion(
     @Req() req: Request,
@@ -123,6 +129,7 @@ export class WorkflowsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':workflowId/diff')
   async diff(
     @Req() req: Request,

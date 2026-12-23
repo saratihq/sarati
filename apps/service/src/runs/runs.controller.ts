@@ -24,7 +24,7 @@ import type { RunHandle, RunOutcome, RunPlan, RunResult } from '../runtime/run-p
 import { runAccessOf, type RunAccess } from './run-access';
 import { PolicyService } from '../policy/policy.service';
 import { RunsService, type IrRunOptions, type PlanSource, type StepOutput } from './runs.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { DomainError } from '../common/domain-error';
 
 class CreateRunDto {
@@ -319,6 +319,7 @@ export class RunsController {
   // The run page asks every 3 seconds, in each tab it is open in.
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async listRuns(
     @Req() req: Request,
@@ -372,6 +373,7 @@ export class RunsController {
   // The run page asks every 3 seconds, in each tab it is open in.
   @Throttle({ default: { limit: 240, ttl: 60_000 } })
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':runId')
   async getRun(
     @Req() req: Request,

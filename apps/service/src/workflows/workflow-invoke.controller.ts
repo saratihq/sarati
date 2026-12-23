@@ -4,7 +4,7 @@ import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
 import { requirePrincipal } from '../auth/principal';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import {
   DEFAULT_INVOKE_AWAIT_MS,
   MAX_INVOKE_AWAIT_MS,
@@ -35,6 +35,7 @@ export class WorkflowInvokeController {
 
   @Scope('workflow:invoke')
   @HttpCode(200)
+  @OpenToTeamKeys()
   @Post(':workflowId/invoke')
   async invoke(
     @Req() req: Request,

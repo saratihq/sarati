@@ -43,6 +43,7 @@ function summarize(wf: WorkflowSummary): z.infer<typeof Output>['workflows'][num
 export class ListWorkflowsTool implements McpTool {
   readonly name = 'orchestr_list_workflows';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'List workflows';
   readonly description =
     'The workflows in this organization, most recently created first. Says which environments each one is live in; call orchestr_get_workflow for the graph of one.';

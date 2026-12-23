@@ -64,6 +64,7 @@ const Output = z.object({
 export class CommitTool implements McpTool {
   readonly name = 'orchestr_commit';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Commit a version to a branch';
   readonly description =
     "Append a version to a branch — the document you send REPLACES the branch head. Save is not live: this never moves an environment pointer, and the result names the versions still running. Send `base_version_id` (the head you read); if someone committed to that branch meanwhile the commit is refused, never merged for you — recover with a three-way merge mapped exactly: base = the version at base_version_id, ours = the NEW branch head (the other author's), theirs = your draft. Every field both sides changed is a conflict you must resolve yourself. Re-sending an unchanged document mints nothing.";
@@ -85,7 +86,7 @@ export class CommitTool implements McpTool {
 
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const args = Input.parse(input);
-    const wf = await this.access.require(ctx.principal, args.workflow_id, 'write');
+    const wf = await this.access.require(ctx.principal, args.workflow_id, 'propose');
 
     const { version, refWarnings, warnings, noChanges } = await this.writes.commit({
       workflowId: args.workflow_id,

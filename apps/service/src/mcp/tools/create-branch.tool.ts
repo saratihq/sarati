@@ -52,6 +52,7 @@ const Output = z.object({
 export class CreateBranchTool implements McpTool {
   readonly name = 'orchestr_create_branch';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Create a branch';
   readonly description =
     'Branch a workflow so changes can be proposed without touching main. The branch starts at the version it forks from — that version is inherited, not copied — and its own first commit is version 1, because version numbers are per-branch.';
@@ -73,7 +74,7 @@ export class CreateBranchTool implements McpTool {
 
   async run(input: unknown, ctx: McpCallContext): Promise<z.infer<typeof Output>> {
     const args = Input.parse(input);
-    const wf = await this.access.require(ctx.principal, args.workflow_id, 'write');
+    const wf = await this.access.require(ctx.principal, args.workflow_id, 'propose');
 
     const branch = await this.branches.createBranch(
       wf.id,

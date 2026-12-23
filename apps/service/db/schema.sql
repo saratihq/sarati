@@ -242,7 +242,8 @@ CREATE TABLE public.idempotency_keys (
     status_code integer,
     response_body json,
     completed boolean DEFAULT false NOT NULL,
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    made_by uuid
 );
 
 

@@ -12,6 +12,7 @@ import { insertOrg } from './insert-org';
 export interface ActiveOrg {
   orgId: string | null;
   role: OrgRole | null;
+  isPersonal: boolean;
 }
 
 /** {@link OrgsService.personalOrgOf} in SQL, for code that runs over a plain connection: the id of the org belonging to the account `userSql`. */
@@ -52,11 +53,11 @@ export class OrgsService {
     if (requested) {
       const member = isIdShape(requested) ? await this.membership(em, requested, userId) : null;
       if (!member) throw new DomainError('Not a member of this organization', 403);
-      return { orgId: member.orgId, role: member.role };
+      return { orgId: member.orgId, role: member.role, isPersonal: member.isPersonal };
     }
     const personal = await this.personalOrgOf(em, userId);
     const member = personal ? await this.membership(em, personal.id, userId) : null;
-    return member ? { orgId: member.orgId, role: member.role } : { orgId: null, role: null };
+    return { orgId: member?.orgId ?? null, role: member?.role ?? null, isPersonal: member !== null };
   }
 
   private membership(em: EntityManager, orgId: string, userId: string): Promise<OrgMemberEntity | null> {

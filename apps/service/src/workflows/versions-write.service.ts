@@ -3,7 +3,7 @@ import { repairDocumentLayout } from '../compose/apply-ops';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
-import type { Principal } from '../auth/principal';
+import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { newId, now } from '../database/ids';
@@ -41,6 +41,8 @@ export interface CommitInput {
   principal?: Principal;
   /** Optimistic-concurrency token: the head the client edited from; a moved branch is a 409, never a silent clobber. Omitted → no guard. */
   baseVersionId?: string | null;
+  /** The first version of the workflow this caller is creating: there is nothing yet to propose it against. */
+  creates?: true;
 }
 
 /** A save's outcome: the version, and what the save says about it without refusing it. */
@@ -58,6 +60,16 @@ interface CommitConflict {
   node_name: string;
   kind: 'field' | 'edit_delete';
   field_path: string | null;
+}
+
+/** Refuses a key or agent of a team workspace the branch people work from, protected or not: it may only propose. */
+function assertMayChange(principal: Principal | undefined, { name, isDefault }: WorkflowBranchEntity): void {
+  if (!isDefault || !isTeamKey(principal)) return;
+  throw new DomainError(
+    `The API keys and agents of a team workspace can't change '${name}' themselves — create a branch, commit there, and open a review`,
+    403,
+    { code: 'propose_only' },
+  );
 }
 
 const BASE_VERSION_REQUIRED =
@@ -215,6 +227,7 @@ export class VersionsWriteService {
     workflowId: string,
     branchName: string | undefined,
     positions: Record<string, { x: number; y: number }>,
+    principal: Principal,
   ): Promise<{ updated: number }> {
     const entries = Object.entries(positions ?? {});
     if (entries.length === 0) throw new DomainError('positions must contain at least one node');
@@ -235,6 +248,7 @@ export class VersionsWriteService {
       if (!wf) throw new DomainError(`Workflow ${workflowId} not found`, 404);
       const named = branchName || (await this.ensureDefaultBranch(em, wf)).name;
       const branch = await this.branches.lockBranchByName(em, workflowId, named);
+      assertMayChange(principal, branch);
       const head = await em.findOne(WorkflowVersionEntity, {
         where: { workflowId, branchId: branch.id },
         order: { versionNumber: 'DESC' },
@@ -292,6 +306,7 @@ export class VersionsWriteService {
     const wf = await em.findOne(WorkflowEntity, { where: { id: input.workflowId } });
     if (!wf) throw new DomainError(`Workflow ${input.workflowId} not found`, 404);
     const branch = await this.branches.lockBranchByName(em, wf.id, input.branchName);
+    if (!input.creates || branch.headVersionId) assertMayChange(input.principal, branch);
 
     // Rollback deliberately still lands here — it is the documented recovery path.
     if (branch.isProtected) {

@@ -99,6 +99,7 @@ function toDocument(raw: Record<string, unknown>): WorkflowIR {
 export class EditWorkflowTool implements McpTool {
   readonly name = 'orchestr_edit_workflow';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Edit a workflow document';
   readonly description =
     'Persists NOTHING: this returns the edited document and saves nothing — commit the result to save it. Applies a batch of graph operations (add, update, connect, disconnect, remove) to a workflow document and returns the new document, a line per op saying what it did, the warnings the ops brought, and why a commit would still refuse it, if it would. Positions are computed for you. Validate the result with orchestr_validate before committing it.';

@@ -13,6 +13,8 @@ export const API_SCOPES = [
   'workflow:invoke',
   'connection:read',
   'connection:write',
+  // A dry run that reads from its person's accounts. Only in a team workspace, where one without it leaves them alone.
+  'connection:use',
   'org:manage',
   'key:manage',
 ] as const;
@@ -24,7 +26,27 @@ const ALL = new Set<string>(API_SCOPES);
 /** Never grantable: a key that mints keys can mint an unscoped one. */
 export const NON_GRANTABLE_SCOPE: ApiScope = 'key:manage';
 
-export const GRANTABLE_SCOPES: readonly ApiScope[] = API_SCOPES.filter((s) => s !== NON_GRANTABLE_SCOPE);
+/** Means something only in a team workspace: a personal key's dry run reads its person's accounts as they do. */
+export const TEAM_ONLY_SCOPE: ApiScope = 'connection:use';
+
+export const GRANTABLE_SCOPES: readonly ApiScope[] = API_SCOPES.filter(
+  (s) => s !== NON_GRANTABLE_SCOPE && s !== TEAM_ONLY_SCOPE,
+);
+
+/** The most a key or agent of a team workspace holds, where it may only propose. */
+export const TEAM_SCOPES: readonly ApiScope[] = [
+  'workflow:read',
+  'workflow:write',
+  'run:dry',
+  'workflow:invoke',
+  'connection:read',
+  TEAM_ONLY_SCOPE,
+];
+
+/** What of `held` counts in a team workspace, whatever its row says; no list at all counts as nothing. */
+export function teamScopesOf(held: readonly string[] | null): string[] {
+  return (held ?? []).filter((scope) => TEAM_SCOPES.some((allowed) => allowed === scope));
+}
 
 export function isApiScope(value: string): value is ApiScope {
   return ALL.has(value);
@@ -55,6 +77,12 @@ export function grantableScopesOf(scopes: readonly string[] | null | undefined, 
   if (requested.includes(NON_GRANTABLE_SCOPE)) {
     throw new DomainError(
       `The "${NON_GRANTABLE_SCOPE}" scope cannot be granted to an ${holder} — a key that issues keys can issue an unscoped one. Manage keys from a signed-in session.`,
+      400,
+    );
+  }
+  if (requested.includes(TEAM_ONLY_SCOPE)) {
+    throw new DomainError(
+      `The "${TEAM_ONLY_SCOPE}" scope is only for a team workspace — in your personal one, "run:dry" already reads from your accounts.`,
       400,
     );
   }

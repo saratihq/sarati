@@ -5,7 +5,7 @@ import { AuthGuard } from '../auth/auth.guard';
 import { DomainError } from '../common/domain-error';
 import { requirePrincipal } from '../auth/principal';
 import { TriggersService } from './triggers.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { isIdShape } from '../database/ids';
 import { PlatformKeysService } from '../platform/platform-keys.service';
 
@@ -23,6 +23,7 @@ export class TriggersController {
 
   /** The trigger picker catalog: the native webhook + schedule kinds, then every provider trigger. */
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('catalog')
   async catalog(@Req() req: Request): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);

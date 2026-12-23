@@ -2,7 +2,8 @@
 -- the workspace it acts in, as an agent's grant does (065), so it goes when that membership goes; one whose holder is no
 -- member there is deleted, and each live one named in a WARNING. A run names who started it: a person, or the key or
 -- agent that acted for them; empty for a trigger's, and for one from before this. No foreign key there, since a run
--- outlives the key that started it. Made only while missing, so a re-run takes no lock and changes nothing.
+-- outlives the key that started it. A kept answer to an Idempotency-Key names who sent the request, so a key gets back
+-- only its own; empty for one an earlier release kept. Made only while missing, so a re-run takes no lock and changes nothing.
 
 DO $$
 DECLARE
@@ -35,5 +36,10 @@ BEGIN
       ADD CONSTRAINT runtime_runs_started_by_check CHECK (
         (started_by_kind IS NULL) = (started_by_id IS NULL)
         AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')));
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'idempotency_keys' AND column_name = 'made_by') THEN
+    ALTER TABLE public.idempotency_keys ADD COLUMN IF NOT EXISTS made_by uuid;
   END IF;
 END $$;

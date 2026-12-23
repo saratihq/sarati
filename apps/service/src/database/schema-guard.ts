@@ -368,7 +368,7 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
   {
     migration: '080_team_credentials.sql',
     probe:
-      "SELECT 1 FROM pg_constraint WHERE conname='api_keys_membership_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='runtime_runs_started_by_check')",
+      "SELECT 1 FROM pg_constraint WHERE conname='api_keys_membership_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='runtime_runs_started_by_check') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='idempotency_keys' AND column_name='made_by')",
   },
 ];
 

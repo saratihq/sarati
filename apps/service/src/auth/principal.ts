@@ -21,13 +21,22 @@ export type UserPrincipal = PrincipalBase & {
 /** A bearer credential (CI, script, MCP agent): same identity as its owner, less authority. `scopes: null` = legacy key. */
 export type ApiKeyPrincipal = PrincipalBase & {
   kind: 'api_key';
+  /** The key's own id, or that of the agent's connection. */
+  id: string;
   scopes: string[] | null;
   /** The one org the key acts in (constitution row 24). */
   keyOrgId: string;
+  /** Whether that org is its person's personal workspace; anywhere else it may only propose. */
+  personal: boolean;
   holder: KeyHolder;
 };
 
 export type Principal = UserPrincipal | ApiKeyPrincipal;
+
+/** Whether this is a key or agent of a team workspace, which may only propose. */
+export function isTeamKey(principal: Principal | undefined): boolean {
+  return principal?.kind === 'api_key' && !principal.personal;
+}
 
 /** The refusal when a key issued for one org is used against another. */
 export const KEY_SCOPED_TO_OTHER_ORG = 'This API key is scoped to a different organization';

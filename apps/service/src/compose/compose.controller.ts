@@ -23,7 +23,7 @@ import {
   type CatalogSearchPage,
 } from './compose-catalog.service';
 import { composerMerge, type ComposerMergeResult } from './compose-merge';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { PlatformKeysService, type PlatformKeyScope } from '../platform/platform-keys.service';
 import { requirePrincipal } from '../auth/principal';
 
@@ -138,6 +138,7 @@ export class ComposeController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get('catalog')
   async search(
     @Req() req: Request,

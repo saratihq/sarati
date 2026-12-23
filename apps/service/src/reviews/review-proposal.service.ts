@@ -99,7 +99,7 @@ export class ReviewProposalService {
   ) {}
 
   async open(principal: Principal, input: OpenReviewInput): Promise<ReviewProposal> {
-    await this.access.require(principal, input.workflowId, 'write');
+    await this.access.require(principal, input.workflowId, 'propose');
 
     const review = await this.reviews.createReview(
       input.workflowId,

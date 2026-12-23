@@ -37,7 +37,7 @@ import { VersionsWriteService } from './versions-write.service';
 import { WorkflowLifecycleService } from './workflow-lifecycle.service';
 import { WorkflowsReadService } from './workflows-read.service';
 import { versionResponse } from './workflow-responses';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
 
 class WorkflowUpdateDto {
@@ -165,6 +165,7 @@ export class WorkflowsWriteController {
 
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Scope('workflow:write')
+  @OpenToTeamKeys()
   @Post(':workflowId/commit')
   async commit(
     @Req() req: Request,
@@ -172,7 +173,7 @@ export class WorkflowsWriteController {
     @Body() body: CommitDto,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
-    await this.authorize(req, workflowId, 'write');
+    await this.authorize(req, workflowId, 'propose');
     const { version, refWarnings, warnings, noChanges } = await this.versionsWrite.commit({
       workflowId,
       workflowJson: body.workflow_json ?? null,
@@ -244,14 +245,15 @@ export class WorkflowsWriteController {
   /** Layout patch: node moves are presentation, not history — the branch head is updated in place, no new version. */
   @Throttle({ default: { limit: 60, ttl: 60_000 } })
   @Scope('workflow:write')
+  @OpenToTeamKeys()
   @Patch(':workflowId/layout')
   async patchLayout(
     @Req() req: Request,
     @Param('workflowId') workflowId: string,
     @Body() body: { branch?: string; positions: Record<string, { x: number; y: number }> },
   ): Promise<{ updated: number }> {
-    await this.authorize(req, workflowId, 'write');
-    return this.versionsWrite.patchLayout(workflowId, body.branch, body.positions);
+    await this.authorize(req, workflowId, 'propose');
+    return this.versionsWrite.patchLayout(workflowId, body.branch, body.positions, requirePrincipal(req));
   }
 
   /** Un-promote: remove an environment's pointer. Prod IS allowed (the client confirms "workflow goes dark"). */

@@ -80,6 +80,7 @@ function withReviewNamed(e: DomainError): DomainError {
 export class OpenReviewTool implements McpTool {
   readonly name = 'orchestr_open_review';
   readonly scope: ApiScope = 'workflow:write';
+  readonly openToTeamKeys = true;
   readonly title = 'Open a review';
   readonly description =
     "Propose a branch's changes to a human, with the field-level diff they will review. This is an agent's terminal move — no MCP tool merges. While a review of the same branch pair is under way — open, approved or with changes requested — opening another fails with `review_already_open`, that review's id and what it is waiting for. If changes were requested, commit the fix to the same branch: the review picks it up. Hand the person that id instead of retrying.";

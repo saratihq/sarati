@@ -27,13 +27,16 @@ export class WorkflowAccessService {
       throw new DomainError(`Workflow ${workflowId} not found`, 404);
     }
     if (action !== 'read' && !(await this.policy.can(principal, action, subject))) {
-      throw new DomainError(`Not authorised to ${action} this workflow`, 403);
+      throw new DomainError(
+        `Not authorised to ${action === 'propose' ? 'write' : action} this workflow`,
+        403,
+      );
     }
     return wf;
   }
 
-  /** Whether the caller may create a workflow in its active org — `write` for a draft, `deploy` for one that goes live. */
-  async requireCreate(principal: Principal, action: 'write' | 'deploy'): Promise<void> {
+  /** Whether the caller may create a workflow in its active org — `propose` for a draft, `deploy` for one that goes live. */
+  async requireCreate(principal: Principal, action: 'propose' | 'deploy'): Promise<void> {
     const orgId = principal.activeOrgId;
     if (
       !(await this.policy.can(principal, action, { orgId, ownerUserId: orgId ? null : principal.user.id }))

@@ -11,7 +11,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -307,6 +306,7 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
   describe("the service's own edits, then a restart", () => {
     const key = 'ork_e2e_derived_once_aaaaaaaaaaaaaaaaaa';
     const user = randomUUID();
+    const org = randomUUID();
     let url = '';
     let db: Client;
     let app: INestApplication | undefined;
@@ -335,7 +335,7 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
         `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'derived-once@e2e.local', 'Derived', now(), now())`,
         [user],
       );
-      await insertPersonalOrgs(db, { id: randomUUID(), userId: user, name: 'Derived' });
+      await insertPersonalOrgs(db, { id: org, userId: user, name: 'Derived' });
       process.env.DATABASE_URL = url;
       process.env.PGBOSS_ENABLED = 'false';
       process.env.MOCK_AUTH = 'false';
@@ -349,7 +349,6 @@ describe('migration 006 derives environments once (scratch DBs)', () => {
 
     it('a restart brings back no environment or slot its owner removed, whatever cluster connections still name', async () => {
       await boot();
-      const org = (await app!.get(OrgManagementService).createOrg(user, 'Restarts')).id;
       await insertApiKey(db, user, org, { key });
       await as(http().post('/api/environments'), org).send({ name: 'qa' }).expect(201);
       const [staging, qa, production] = await insertClusters(db, user, org, ['staging', 'qa', 'production']);

@@ -41,6 +41,7 @@ const Output = z.object({
 export class ContextTool implements McpTool {
   readonly name = 'orchestr_context';
   readonly scope: ApiScope = 'workflow:read';
+  readonly openToTeamKeys = true;
   readonly title = 'Sarati context';
   readonly description =
     "Who this credential is, which organization it is pinned to, which tools it may call, which environments exist, and the workspace's variables by name and type: a step reads one as {{$vars.name}}, a Code step as $vars.name, and gets the value of the environment its run is in. Call this first — a mis-issued key otherwise looks like an empty account.";

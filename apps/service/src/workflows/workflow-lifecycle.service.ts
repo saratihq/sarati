@@ -148,6 +148,7 @@ export class WorkflowLifecycleService {
         author: user.name,
         actorId: user.id,
         principal: input.principal,
+        creates: true,
       },
       facts,
     );

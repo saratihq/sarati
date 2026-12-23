@@ -10,7 +10,7 @@ import { MergeDecisionDto, mergeDecisionOf } from '../workflows/merge-decision.d
 import { WorkflowsReadService } from '../workflows/workflows-read.service';
 import { ReviewTestService } from './review-test.service';
 import { ReviewsService } from './reviews.service';
-import { Scope } from '../auth/scope.decorator';
+import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from '../workflows/workflow-access.service';
 
 class CreateReviewDto {
@@ -92,6 +92,7 @@ export class ReviewsController {
   ) {}
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get()
   async list(
     @Req() req: Request,
@@ -103,6 +104,7 @@ export class ReviewsController {
   }
 
   @Scope('workflow:write')
+  @OpenToTeamKeys()
   @Post()
   async create(
     @Req() req: Request,
@@ -110,7 +112,7 @@ export class ReviewsController {
     @Body() body: CreateReviewDto,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
-    await this.authorize(req, workflowId, 'write');
+    await this.authorize(req, workflowId, 'propose');
     const review = await this.reviews.createReview(
       workflowId,
       body.source_branch,
@@ -131,6 +133,7 @@ export class ReviewsController {
   }
 
   @Scope('workflow:read')
+  @OpenToTeamKeys()
   @Get(':reviewId')
   async detail(
     @Req() req: Request,
@@ -143,6 +146,7 @@ export class ReviewsController {
   }
 
   @Scope('workflow:write')
+  @OpenToTeamKeys()
   @Post(':reviewId/comments')
   async comment(
     @Req() req: Request,
@@ -151,7 +155,7 @@ export class ReviewsController {
     @Body() body: CommentDto,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
-    await this.authorize(req, workflowId, 'write');
+    await this.authorize(req, workflowId, 'propose');
     const comment = await this.reviews.addComment(
       workflowId,
       reviewId,
