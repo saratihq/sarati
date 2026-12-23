@@ -770,6 +770,7 @@ function buildAgentNode(node: IRNode, translate: (value: unknown) => unknown, gu
     ...(input !== undefined ? { input } : {}),
     ...(typeof connectionId === 'string' && connectionId ? { auth: { connectionId } } : {}),
     tools: [], // filled by buildScopedDag from the port_type:'tool' edges (invariant #14)
+    ...(p.onError === 'continue' ? { onError: 'continue' as const } : {}),
     guards,
   };
 }

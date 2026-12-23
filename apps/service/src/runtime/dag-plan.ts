@@ -119,6 +119,7 @@ export interface DagAgentNode {
   auth?: unknown;
   /** The bound tools — peeled from `port_type:'tool'` edges (invariant #14), attached after flatten. */
   tools: DagAgentTool[];
+  onError?: 'continue';
   /** Error lane — run when the loop exhausts `max_steps` (§7); a nested sub-plan. */
   onErrorBranch?: DagPlan;
   guards: Guard[];

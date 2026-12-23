@@ -6,6 +6,7 @@ import { TOOL_RESULT_LEFT_OUT, type AgentResult, type AgentStep, type ModelTurn 
 import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
+import type { RunResult } from './run-plan';
 import { DeterminismError } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
@@ -447,6 +448,59 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
     expect(agentOut.text).toBe('still working');
     expect(agentOut.usage.totalTokens).toBeGreaterThan(0);
     expect(agentOut.steps.length).toBeGreaterThan(0);
+  });
+
+  describe('an agent set to Continue on failure', () => {
+    const failing = (): ScriptedAgentModel => {
+      const model = new ScriptedAgentModel([modelTurn({ text: 'never' })]);
+      const call = model.call.bind(model);
+      model.call = (req, auth) => call(req, auth).then(() => Promise.reject(new Error('model is down')));
+      return model;
+    };
+    const runs = async (doc: WorkflowIR, model: ScriptedAgentModel): Promise<RunResult> =>
+      new DagInterpreter(recordingProvider([]), undefined, undefined, undefined, model).run(
+        compileWorkflowIrDag(doc),
+        { externalUserId: 'u', initialScope: { trigger: { chatInput: 'x' } } },
+      );
+
+    it('lets the run go on when it fails, and a later step reads why', async () => {
+      const result = await runs(chatAgentIr({ onError: 'continue' }), failing());
+      expect(result.outputs.agent).toEqual({ error: { message: 'model is down' }, __errored: true });
+      expect(result.outputs.reply).toEqual({ ran: 'text.concat' });
+    });
+
+    it('ends the run when it is not set, or set to anything else', async () => {
+      await expect(runs(chatAgentIr(), failing())).rejects.toThrow('model is down');
+      await expect(runs(chatAgentIr({ onError: 'stop' }), failing())).rejects.toThrow('model is down');
+    });
+
+    it('is not tried again, whatever its saved document says about retries', async () => {
+      const model = failing();
+      await runs(chatAgentIr({ onError: 'continue', retry: { maxAttempts: 3, backoffMs: 0 } }), model);
+      expect(model.callCount).toBe(1);
+    });
+
+    it('leaves the failure to its error output where one is wired', async () => {
+      const doc = chatAgentIr({ onError: 'continue' });
+      doc.nodes.push(node('handler', 'text.concat'));
+      doc.edges.push(edge('agent', 'handler', 'error'));
+      const result = await runs(doc, failing());
+      expect(Object.keys(result.outputs)).toEqual(expect.arrayContaining(['agent', 'handler']));
+      expect(result.outputs).not.toHaveProperty('reply');
+    });
+
+    it('still answers with what it has when it runs out of steps', async () => {
+      const looping = new ScriptedAgentModel([
+        modelTurn({
+          text: 'so far',
+          toolCalls: [{ id: 'c', name: 'slack_send_message', input: {} }],
+          usage: { totalTokens: 1 },
+        }),
+      ]);
+      const result = await runs(chatAgentIr({ onError: 'continue', max_steps: 2 }), looping);
+      expect(result.outputs.agent).toMatchObject({ text: 'so far', truncated: true });
+      expect(result.outputs.agent).not.toHaveProperty('error');
+    });
   });
 
   it('hands every workflow its tools run the one total of what called runs hold', async () => {

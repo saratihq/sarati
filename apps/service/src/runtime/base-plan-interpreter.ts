@@ -216,6 +216,7 @@ export interface ExecutableAgent {
   /** Test-run override (B5): `input` is a verbatim message, never resolved. */
   inputLiteral?: boolean;
   auth?: unknown;
+  onError?: 'continue';
   tools: DagAgentTool[];
 }
 
