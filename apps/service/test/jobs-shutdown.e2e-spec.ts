@@ -154,12 +154,30 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     });
   };
 
-  /** A schedule activation due now, whose run calls `path` on the fixture; resolves its workflow, activation and cursor. */
-  const dueSchedule = async (name: string, path: string) => {
+  // Makes a schedule's next tick due now; resolves the cursor it left.
+  const makeDue = async (activation: string): Promise<string> => {
+    const lastFire = new Date(Date.now() - 61 * 60_000).toISOString();
+    await db.query(
+      `UPDATE runtime_activation_store SET value = to_json($2::text) WHERE activation_id = $1 AND key = 'schedule.lastFire'`,
+      [activation, lastFire],
+    );
+    return lastFire;
+  };
+
+  /** A schedule activation due now, whose run calls `path` on the fixture, or takes `step`, in a workspace of its own; resolves its workflow, activation and cursor. */
+  const dueSchedule = async (name: string, path: string, step?: Record<string, unknown>) => {
     const http = request(app!.getHttpServer());
     const trigger = { node_type: 'orchestr:schedule', parameters: { interval_minutes: 60 } };
-    const wf = (await http.post('/api/deploy').send({ workflow_json: doc(name, trigger, `${base}${path}`) }))
-      .body.workflow_id as string;
+    const org = await http.post('/api/orgs').send({ name }).expect(201);
+    const built = doc(name, trigger, `${base}${path}`);
+    const nodes = [built.nodes[0], { ...built.nodes[1], ...step }];
+    const wf = (
+      await http
+        .post('/api/deploy')
+        .set('X-Org-Id', org.body.id as string)
+        .send({ workflow_json: { ...built, nodes } })
+        .expect(201)
+    ).body.workflow_id as string;
     await app!.get(TriggerReconcilerService).reconcile(wf);
     const activation = (
       await eventually(
@@ -178,12 +196,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
         ),
       (r) => r.rows[0]!.n === 0,
     );
-    const lastFire = new Date(Date.now() - 61 * 60_000).toISOString();
-    await db.query(
-      `UPDATE runtime_activation_store SET value = to_json($2::text) WHERE activation_id = $1 AND key = 'schedule.lastFire'`,
-      [activation, lastFire],
-    );
-    return { wf, activation, lastFire };
+    return { wf, activation, lastFire: await makeDue(activation) };
   };
 
   const activationOf = async (activation: string) =>
@@ -515,33 +528,28 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
     ['DBOS on', true],
     ['DBOS off', false],
   ])(
-    'a poll job waiting on a run it fired when the service closes stops waiting at once, and the run completes (%s)',
+    'a poll job ends while the run it fired is still going, and a stop then lets that run complete (%s)',
     async (_rail, dbos) => {
       app = await boot({ dbos });
-      const { wf, activation, lastFire } = await dueSchedule('waited on at the stop', '/gate');
-      const triggers = app.get(TriggersService);
-      let polling = 0;
-      const cycle = triggers.runActivationPollCycle.bind(triggers);
-      jest.spyOn(triggers, 'runActivationPollCycle').mockImplementation(async (signal) => {
-        polling += 1;
-        try {
-          await cycle(signal);
-        } finally {
-          polling -= 1;
-        }
-      });
-      await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {});
+      const { wf, activation, lastFire } = await dueSchedule('still going at the stop', '/gate');
+      const poll = (await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {}))!;
       await eventually(
         'the fired run reach its gate',
         () => gate.length,
         (n) => n === 1,
       );
-      expect(polling).toBe(1);
+      await eventually(
+        'the poll job end',
+        () => jobOf(poll),
+        (job) => job?.state === 'completed',
+      );
+      expect(await runsOf(wf)).toEqual([expect.objectContaining({ status: 'running' })]);
+      expect((await activationOf(activation)).cursor).not.toBe(lastFire);
       const runs = app.get(RunsService);
       const stop = runs.onApplicationShutdown.bind(runs);
-      let pollingAtRunsStop = -1;
-      jest.spyOn(runs, 'onApplicationShutdown').mockImplementation(() => {
-        pollingAtRunsStop = polling;
+      let atRunsStop: unknown;
+      jest.spyOn(runs, 'onApplicationShutdown').mockImplementation(async () => {
+        atRunsStop = await runsOf(wf);
         openGate();
         return stop();
       });
@@ -549,22 +557,42 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       await app.close();
       app = undefined;
 
-      expect(pollingAtRunsStop).toBe(0);
+      expect(atRunsStop).toEqual([expect.objectContaining({ status: 'running' })]);
       const fired = await runsOf(wf);
       expect(fired).toEqual([expect.objectContaining({ status: 'completed' })]);
       if (dbos) expect(await workflowStatus(fired[0]!.id)).toEqual([{ status: 'SUCCESS' }]);
-      const after = await activationOf(activation);
-      expect(after.last_error).toBeNull();
-      expect(after.cursor).not.toBe(lastFire);
-      expect(
-        lines.filter(
-          (line) =>
-            SHUT_OUT.test(line) || line.includes('stopped waiting') || line.includes('fired run failed'),
-        ),
-      ).toEqual([]);
+      expect((await activationOf(activation)).last_error).toBeNull();
+      expect(lines.filter((line) => SHUT_OUT.test(line) || line.includes('stopped waiting'))).toEqual([]);
     },
     60_000,
   );
+
+  it('a schedule fires at every poll job while a run of another workspace’s schedule waits for hours', async () => {
+    app = await boot();
+    const waiting = await dueSchedule('waits for hours', '/ok', {
+      node_type: 'orchestr:wait_for_duration',
+      parameters: { amount: 3, unit: 'hours' },
+    });
+    const ticking = await dueSchedule('fires on time', '/ok');
+    for (const round of [1, 2, 3]) {
+      if (round > 1) await makeDue(ticking.activation);
+      await app.get<PgBoss>(PG_BOSS).send('trigger-poll', {});
+      await eventually(
+        `run ${round} on time`,
+        () => runsOf(ticking.wf),
+        (runs) => runs.length === round && runs.every((run) => run.status === 'completed'),
+      );
+      await eventually(
+        'the other run wait',
+        () => runsOf(waiting.wf),
+        (runs) => runs.length === 1 && runs[0]!.status === 'waiting',
+      );
+    }
+    const [run] = await runsOf(waiting.wf);
+    await request(app.getHttpServer())
+      .post(`/api/runs/${run!.id.slice(MOCK_USER_ID.length + 1)}/cancel`)
+      .expect(200);
+  }, 60_000);
 
   it('a poll job the stop catches before it admits anything admits nothing, polls no further activation, keeps every cursor and leaves no error; the next boot runs each tick once', async () => {
     app = await boot();

@@ -385,6 +385,11 @@ gets only that half unless you raise the number.
 - If thousands of runs wait in one workspace, set the number higher before you upgrade, or new runs there
   may be refused until enough have finished.
 
+#### A schedule no longer waits for the last run to end
+
+A schedule starts its next run on time, even while its last one is still going. If two at once would
+do harm, give it more time between runs.
+
 ### v0.2.37
 
 There is no migration and no new setting, and v0.2.36's data works as it is.
