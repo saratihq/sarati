@@ -61,7 +61,7 @@ const Output = z.object({
   warnings: z
     .array(ValidationIssue)
     .describe(
-      "What a commit would now warn of and would not have before these ops; orchestr_validate gives every warning. Put right what the ops got wrong; anything else is the person's to decide, so tell them and leave it.",
+      "What a commit would now warn of and would not have before these ops; orchestr_validate gives the older ones too. Put right what the ops got wrong; anything else is the person's to decide, so tell them and leave it.",
     ),
   ref_warnings: z
     .array(z.string())

@@ -18,6 +18,7 @@ import { childPlans } from '../runtime/event-wait';
 import { planRefusal, PlanTooLarge } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
 import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
+import { cut, nameSaid } from '../runtime/step-warnings';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
@@ -86,7 +87,7 @@ export interface ConnectionRequirement {
   configured: boolean;
 }
 
-/** The full answer to "will this commit, compile and actually run?". */
+/** The full answer to "will this commit, compile and actually run?", its steps called by the start of their names and each list of what is wrong cut to its first {@link MOST_TOLD}. */
 export interface ValidationReport {
   valid: boolean;
   /** Blocking: a commit carrying any of these is refused. */
@@ -143,6 +144,34 @@ function nodesOf(ir: Record<string, unknown>): DocNode[] {
 function hasUsablePosition(position: unknown): boolean {
   if (!isRecord(position)) return false;
   return [position.x, position.y].every((v) => typeof v === 'number' && Number.isFinite(v));
+}
+
+/** `ir` with its steps called as a report calls them: what is said of a document is read from this one. */
+function withNamesSaid(ir: Record<string, unknown>): Record<string, unknown> {
+  if (!Array.isArray(ir.nodes)) return ir;
+  const nodes = ir.nodes.map((node: unknown) =>
+    isRecord(node) && typeof node.name === 'string' ? { ...node, name: nameSaid(node.name) } : node,
+  );
+  return { ...ir, nodes };
+}
+
+const MOST_TOLD = 100;
+
+function firstOf<T>(list: T[], more: (text: string) => T): T[] {
+  if (list.length <= MOST_TOLD) return list;
+  return [...list.slice(0, MOST_TOLD), more(`And ${counted(list.length - MOST_TOLD)} more.`)];
+}
+
+const firstProblems = (list: ValidationError[]): ValidationError[] =>
+  firstOf(list, (message) => ({ code: 'and_more', message }));
+
+function answered(report: ValidationReport): ValidationReport {
+  return {
+    ...report,
+    errors: firstProblems(report.errors),
+    warnings: firstProblems(report.warnings),
+    ref_warnings: firstOf(report.ref_warnings, String),
+  };
 }
 
 function edgesOf(ir: Record<string, unknown>): Record<string, unknown>[] {
@@ -340,7 +369,7 @@ function checkEdges(
         code: 'tool_edge_ineligible_target',
         node_id: target,
         node_name: targetNode.name,
-        message: `A tool edge's target must be an action the agent can call — "${target}" (${targetNode.node_type}) isn't tool-eligible.`,
+        message: `A tool edge's target must be an action the agent can call — "${target}" (${cut(targetNode.node_type)}) isn't tool-eligible.`,
       });
     }
   }
@@ -356,14 +385,14 @@ export function runVerdict(
   if (!plan) return { problem, warnings: [] };
   const tooLarge = called ? null : planSizeProblem(plan);
   if (tooLarge) return { problem: tooLarge, warnings: [] };
-  const warnings = nameClashWarnings(ir, plan).map(([warning]) => warning);
+  const warnings = nameClashWarnings(withNamesSaid(ir), plan).map(([warning]) => warning);
   const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
   const notes = failureNotes(ir as unknown as WorkflowIR).map(({ step, message }) => ({
     code: 'error_output_changes',
     message,
     node_id: step,
   }));
-  return { problem: stuck || null, warnings: [...warnings, ...notes] };
+  return { problem: stuck || null, warnings: firstProblems([...warnings, ...notes]) };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
@@ -719,6 +748,10 @@ export function unconfiguredConnections(
 
 /** Every save-time warning about a document's data refs: {@link lintDataRefs}, one for `{{$account…}}` on a step whose action signs in to nothing, and one for a variable the workspace doesn't have. */
 export function refWarningsOf(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
+  return firstOf(everyRefWarning(withNamesSaid(ir), facts), String);
+}
+
+function everyRefWarning(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
   const signsInToNothing = (node: Pick<DocNode, 'node_type' | 'metadata'>): boolean =>
     !isTriggerNode(node) && isRoutableActionType(node.node_type) && facts.authOf(node.node_type) === 'none';
   const accountless = nodesOf(ir).flatMap((node) => {
@@ -790,7 +823,7 @@ export function validateForSave(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
-  return judgedForSave(ir, facts, workflowId).report;
+  return answered(judgedForSave(ir, facts, workflowId).report);
 }
 
 function judgedForSave(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
@@ -813,7 +846,7 @@ export function validateAuthoredIr(
   facts: AuthoringFacts,
   workflowId?: string,
 ): ValidationReport {
-  return gate(ir, facts, workflowId).report;
+  return answered(gate(ir, facts, workflowId).report);
 }
 
 interface Judged {
@@ -824,7 +857,8 @@ interface Judged {
   told: ReadonlyMap<ValidationError, unknown>;
 }
 
-function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
+function gate(document: Record<string, unknown>, facts: AuthoringFacts, workflowId?: string): Judged {
+  const ir = withNamesSaid(document);
   const errors: ValidationError[] = [];
   const warnings: ValidationError[] = [];
   const nodes = nodesOf(ir);
@@ -832,7 +866,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
   checkNodes(nodes, facts, errors, warnings);
   checkTriggers(nodes, errors);
   checkEdges(nodes, edgesOf(ir), errors, warnings);
-  const outcome = compiled(ir, workflowId, compileForRun);
+  const outcome = compiled(document, workflowId, compileForRun);
   const { plan, problem } = outcome;
   const tooLarge = !plan && outcome.tooLarge ? problem : null;
   const lost = plan ? lostTools(ir as unknown as WorkflowIR, plan) : [];
@@ -861,7 +895,7 @@ function gate(ir: Record<string, unknown>, facts: AuthoringFacts, workflowId?: s
     valid: errors.length === 0,
     errors,
     warnings,
-    ref_warnings: refWarningsOf(ir, facts),
+    ref_warnings: everyRefWarning(ir, facts),
     unconfigured_connections: unconfiguredConnections(ir, facts),
   };
   return { report, plan, tooLarge, told };
@@ -899,10 +933,11 @@ export function verdictSince(
   const { errors, warnings, ref_warnings: refs } = judged.report;
   const news = beyond(aboutEach(judged, ir, facts), known.about);
   const fresh = news.filter((at) => at < warnings.length).map((at) => warnings[at]!);
+  const freshRefs = news.filter((at) => at >= warnings.length).map((at) => refs[at - warnings.length]!);
   return {
-    errors,
-    warnings: fresh,
-    ref_warnings: news.filter((at) => at >= warnings.length).map((at) => refs[at - warnings.length]!),
+    errors: firstProblems(errors),
+    warnings: firstProblems(fresh),
+    ref_warnings: firstOf(freshRefs, String),
     may_be_older: fresh.length > 0 && judged.plan !== null && !known.complete,
     older_warnings: warnings.length + refs.length - news.length,
   };
@@ -912,8 +947,8 @@ export function verdictSince(
 function aboutEach({ report, told }: Judged, ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
   const about = report.warnings.map((one) => JSON.stringify([one.code, one.node_id, told.get(one)]));
   if (report.ref_warnings.length === 0) return about;
-  const byId = { ...ir, nodes: nodesOf(ir).map((node) => ({ ...node, name: node.id })) };
-  return [...about, ...refWarningsOf(byId, facts).map((text) => JSON.stringify([text]))];
+  const byId = withNamesSaid({ ...ir, nodes: nodesOf(ir).map((node) => ({ ...node, name: node.id })) });
+  return [...about, ...everyRefWarning(byId, facts).map((text) => JSON.stringify([text]))];
 }
 
 /** Where in `now` stands more than `before` had: one there twice before and three times now is there once. */

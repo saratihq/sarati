@@ -1869,3 +1869,135 @@ describe('the warnings an edit brings', () => {
     expect(brought(app, more, UNLISTED)).toEqual(NOTHING);
   });
 });
+
+describe('what a report says of a large document', () => {
+  const NAME = 'Quarterly numbers '.repeat(200);
+  const SAID = 'Quarterly numbers '.repeat(5).slice(0, 79) + '…';
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:trigger', parameters: {} });
+  const reading = (count: number, text: (i: number) => string) =>
+    doc({
+      nodes: [
+        start,
+        node({ name: NAME, parameters: { texts: Array.from({ length: count }, (_, i) => text(i)) } }),
+      ],
+      edges: [
+        {
+          id: 'e',
+          source_node_id: 'start',
+          source_port: 0,
+          target_node_id: 'say',
+          target_port: 0,
+          port_type: 'main',
+        },
+      ],
+    });
+  const toolWires = (count: number, from: string, to: string) => {
+    const wire = { source_node_id: from, source_port: 0, target_node_id: to, target_port: 0 };
+    return Array.from({ length: count }, (_, i) => ({ ...wire, id: `w${i}`, port_type: 'tool' }));
+  };
+  const unknownSteps = (count: number) => reading(count, (i) => `{{gone${i}.x}}`);
+  const sizeOf = (value: unknown): number => JSON.stringify(value).length;
+
+  it('calls a step by the first 80 characters of its name', () => {
+    expect(validateForSave(unknownSteps(1), FACTS).ref_warnings).toEqual([
+      `"${SAID}" references {{gone0.x}}, but no step "gone0" exists — the run would fail there`,
+    ]);
+  });
+
+  it('names the first hundred of its warnings and says how many more there are', () => {
+    const { valid, ref_warnings } = validateForSave(unknownSteps(5_000), FACTS);
+    expect(valid).toBe(true);
+    expect(ref_warnings).toHaveLength(101);
+    expect(ref_warnings.at(-1)).toBe('And 4,900 more.');
+    expect(validateForSave(unknownSteps(100), FACTS).ref_warnings).toHaveLength(100);
+  });
+
+  it.each<[string, (count: number) => Record<string, unknown>]>([
+    ['steps that are gone', unknownSteps],
+    ['variables the workspace has not', (count) => reading(count, (i) => `{{$vars.gone${i}}}`)],
+    [
+      'wires its steps have no output for',
+      (count) => {
+        const either = node({
+          id: 'if',
+          name: NAME,
+          node_type: 'orchestr:if',
+          parameters: { left: '{{trigger.kind}}', op: 'eq', right: 'a' },
+        });
+        const wire = { source_node_id: 'if', target_node_id: 'say', target_port: 0, port_type: 'main' };
+        const wires = Array.from({ length: count }, (_, i) => ({ ...wire, id: `w${i}`, source_port: i }));
+        const first = { ...wire, id: 'e', source_node_id: 'start', source_port: 0, target_node_id: 'if' };
+        return doc({ nodes: [start, either, node({ name: NAME })], edges: [first, ...wires] });
+      },
+    ],
+    [
+      'wires to a tool an agent cannot call',
+      (count) => {
+        const agent = node({ id: 'agent', name: NAME, node_type: 'orchestr:agent', parameters: {} });
+        const tool = node({ id: 'tool', node_type: `orchestr:${NAME}`, metadata: { trigger: true } });
+        return doc({ nodes: [agent, tool], edges: toolWires(count, 'agent', 'tool') });
+      },
+    ],
+    [
+      'tool wires from a step that is no agent',
+      (count) => {
+        const app = node({ id: 'app', name: NAME, node_type: 'slack.send_channel_message', parameters: {} });
+        return doc({ nodes: [app, node({ name: NAME })], edges: toolWires(count, 'app', 'say') });
+      },
+    ],
+  ])('stays small with 900 %s', (_, of) => {
+    const ir = of(900);
+    const { errors, warnings, ref_warnings } = validateForSave(ir, FACTS);
+    expect(errors.length + warnings.length + ref_warnings.length).toBeGreaterThan(90);
+    expect(sizeOf({ errors, warnings, ref_warnings })).toBeLessThan(100_000);
+    const edited = verdictSince(warnedOf(doc(), FACTS), ir, FACTS);
+    expect(sizeOf(edited)).toBeLessThan(100_000);
+  });
+
+  it('is as short where only the variables and steps read are looked at, or whether a run can succeed', () => {
+    const refs = refWarningsOf(unknownSteps(5_000), FACTS);
+    expect(refs).toEqual(validateForSave(unknownSteps(5_000), FACTS).ref_warnings);
+    const loops = Array.from({ length: 150 }, (_, i) => `v${i}`).flatMap((id) => [
+      node({
+        id: `l-${id}`,
+        name: NAME,
+        node_type: 'orchestr:loop',
+        parameters: { items: '{{trigger.list}}', item_var: id },
+      }),
+      node({ id, name: NAME }),
+    ]);
+    const wires = loops.map(({ id }, i) => ({
+      id: `w${i}`,
+      source_node_id: i % 2 ? loops[i - 1]!.id : 'start',
+      source_port: 0,
+      target_node_id: id,
+      target_port: 0,
+      port_type: 'main',
+    }));
+    const { problem, warnings } = runVerdict(doc({ nodes: [start, ...loops], edges: wires }));
+    expect([problem, warnings.length]).toEqual([null, 101]);
+    expect(warnings[0]).toMatchObject({ code: 'reserved_node_id', node_name: SAID });
+    expect(sizeOf(warnings)).toBeLessThan(100_000);
+  });
+
+  it('counts the whole of a name in what a run has to keep', () => {
+    const named = (length: number) => doc({ nodes: [node({ name: 'N'.repeat(length) })] });
+    expect(validateForSave(named(4_000_000), FACTS).valid).toBe(true);
+    expect(validateForSave(named(4_200_000), FACTS).valid).toBe(false);
+  });
+
+  it('tells two steps apart whose names begin alike', () => {
+    const { ref_warnings } = verdictSince(
+      warnedOf(unknownSteps(1), FACTS),
+      {
+        ...unknownSteps(1),
+        nodes: [
+          ...(unknownSteps(1).nodes as object[]),
+          node({ id: 'next', name: NAME, parameters: { texts: ['{{gone0.x}}'] } }),
+        ],
+      },
+      FACTS,
+    );
+    expect(ref_warnings).toHaveLength(1);
+  });
+});
