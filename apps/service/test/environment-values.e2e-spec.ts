@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { INestApplication } from '@nestjs/common';
 import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { Test } from '@nestjs/testing';
@@ -329,6 +331,49 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       const ran = await test(t, 'where to?').expect(201);
       expect(JSON.stringify(ran.body.outputs)).toContain('to #test');
       expect(Object.keys(ran.body.outputs as object)).toEqual(['ask']);
+    });
+
+    it('a test of an AI step whose tool is also a step of the flow: not what it reads as that step', async () => {
+      const without = await team();
+      await post(without, '/api/variables', { name: 'to', type: 'text' }).expect(201);
+      const leaf = {
+        ...ir(
+          [
+            { ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } },
+            irNode('hi', 'text.concat', { texts: ['hi'], separator: '' }),
+          ],
+          [irEdge('trigger', 'hi')],
+        ),
+        name: 'greets',
+      };
+      const both = irNode('both', 'orchestr:call_workflow', {
+        tool_name: 'lookup',
+        workflow_id: await deploy(without, leaf),
+        input: { who: '{{$vars.to}}' },
+      });
+      const ask = irNode('ask', 'orchestr:agent', {
+        model: { provider: 'claude', model: 'claude-opus-4-8' },
+        max_steps: 5,
+        input: 'where to?',
+      });
+      const doc = ir(
+        [
+          irNode('trigger', 'orchestr:webhook', {}),
+          irNode('first', 'text.concat', { texts: ['a'], separator: '' }),
+          both,
+          ask,
+        ],
+        [
+          irEdge('trigger', 'first'),
+          irEdge('first', 'both'),
+          irEdge('first', 'ask', 'error'),
+          irEdge('ask', 'both', 'tool'),
+        ],
+      );
+      const ran = await post(without, '/api/runs/test-agent', { workflow_ir: doc, node_id: 'ask' });
+      expect([ran.status, ran.body.detail]).toEqual([201, undefined]);
+      const whole = await post(without, '/api/runs/from-ir', { workflow_ir: doc }).expect(409);
+      expect(whole.body).toMatchObject({ variables: ['to'] });
     });
 
     it('"Test this branch": the environment it is tested in, for both sides', async () => {
@@ -663,19 +708,265 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       expect((await ended(between)).map((run) => run.error)).toEqual([expect.stringContaining(why)]);
     });
 
-    it('starts no step when the variables it is given can not be recorded', async () => {
+    const says = (id: string, name: string) => irNode(id, 'text.concat', { texts: [name], separator: '' });
+    /** A live workflow that says `footer` alone, which is set in production and under Default. */
+    const saysFooter = async (t: Team): Promise<string> => {
+      await post(t, '/api/variables', { name: 'footer', type: 'text' }).expect(201);
+      await footer(t, 'one').expect(200);
+      return deploy(t, callable('leaf', says('foot', '{{$vars.footer}}')));
+    };
+    const calls = (id: string, workflow_id: string) => ({ ...call(workflow_id), id, name: id });
+    const waits = (id: string) => irNode(id, 'orchestr:wait_for_event', { topic: id });
+    const started = async (
+      t: Team,
+      caller: string,
+    ): Promise<{ id: string; go: (topic: string) => Promise<void> }> => {
+      await http().post(`/api/hooks/${caller}/production`).send({}).expect(202);
+      const runs = await eventually(
+        'the run to wait',
+        () => runsOf(caller),
+        (found) => found.at(-1)?.status === 'waiting',
+      );
+      const { id } = runs.at(-1)!;
+      const events = `/api/runs/${encodeURIComponent(id)}/events`;
+      return {
+        id,
+        go: async (topic) => void (await post(t, events, { topic, payload: {} }).expect(200)),
+      };
+    };
+
+    it('reads one value of a variable in every round of a loop that calls it, though it is changed halfway', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const caller = await deploy(
+        t,
+        ir(
+          [
+            irNode('trigger', 'orchestr:webhook', {}),
+            irNode('loop', 'orchestr:loop', { items: '[1, 2, 3]' }),
+            waits('ok'),
+            calls('call', leaf),
+          ],
+          [irEdge('trigger', 'loop'), irEdge('loop', 'ok'), irEdge('ok', 'call')],
+        ),
+      );
+      /** One run of the caller, its rounds let go one by one; `halfway` comes after the first. */
+      const runThrough = async (before: number, halfway: () => Promise<void>): Promise<string> => {
+        const { id, go } = await started(t, caller);
+        for (const round of [1, 2, 3]) {
+          await eventually(
+            `round ${round} to wait`,
+            () => runsOf(caller),
+            (runs) => runs.at(-1)?.status === 'waiting',
+          );
+          await go('ok');
+          await ended(leaf, before + round);
+          if (round === 1) await halfway();
+        }
+        return id;
+      };
+      const id = await runThrough(0, async () => void (await footer(t, 'two').expect(200)));
+      const rounds = await ended(leaf, 3);
+      expect(rounds.map(({ outputs }) => (outputs as { foot: string }).foot)).toEqual(['one', 'one', 'one']);
+      expect(rounds.map(({ vars }) => vars)).toEqual(Array(3).fill({ footer: 'one' }));
+      expect((await ended(caller))[0]).toMatchObject({ status: 'completed', vars: null });
+      expect((await get(t, `/api/runs/${encodeURIComponent(id)}`).expect(200)).body.variables).toBeNull();
+
+      await runThrough(3, () => Promise.resolve());
+      expect((await ended(leaf, 6)).slice(3).map(({ vars }) => vars)).toEqual(
+        Array(3).fill({ footer: 'two' }),
+      );
+    });
+
+    /** Holds each statement that settles a value before it finds the run's row, with the value it was sent, while `inside` runs. */
+    const settlingHeld = async (inside: (held: (count: number) => Promise<unknown>) => Promise<void>) => {
+      await db.query(`
+        CREATE FUNCTION hold_settling() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          PERFORM pg_advisory_xact_lock_shared(74); RETURN NULL; END $$;
+        CREATE TRIGGER hold_settling BEFORE UPDATE OF called_vars ON runtime_runs
+          FOR EACH STATEMENT EXECUTE FUNCTION hold_settling();
+        SELECT pg_advisory_lock(74)`);
+      try {
+        await inside((count) =>
+          eventually(
+            `${count} call(s) held`,
+            async () =>
+              (
+                await db.query(
+                  `SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 74 AND NOT granted`,
+                )
+              ).rows.length,
+            (found) => found === count,
+          ),
+        );
+      } finally {
+        await db.query(`SELECT pg_advisory_unlock(74); DROP FUNCTION hold_settling() CASCADE`);
+      }
+    };
+
+    it('reads one value in two calls at the same moment, though each found another one set', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const caller = await deploy(
+        t,
+        ir(
+          [
+            irNode('trigger', 'orchestr:webhook', {}),
+            ...['a', 'b'].flatMap((side) => [waits(side), calls(`call_${side}`, leaf)]),
+          ],
+          ['a', 'b'].flatMap((side) => [irEdge('trigger', side), irEdge(side, `call_${side}`)]),
+        ),
+      );
+      const { go } = await started(t, caller);
+      await settlingHeld(async (held) => {
+        await go('a');
+        await held(1);
+        await footer(t, 'two').expect(200);
+        await go('b');
+        await held(2);
+      });
+      const [run] = await ended(caller);
+      const { call_a, call_b } = run!.outputs as Record<string, string>;
+      expect(['one', 'two']).toContain(call_a);
+      expect(call_b).toBe(call_a);
+      expect((await ended(leaf, 2)).map(({ vars }) => vars)).toEqual(Array(2).fill({ footer: call_a }));
+    });
+
+    it('reads one value in two calls at the same moment of a test, which has no run on record to keep it', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const apart = await deploy(t, {
+        ...ir(
+          [
+            { ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } },
+            calls('first', leaf),
+            irNode('nap', 'orchestr:wait_for_duration', { amount: 2 / 60, unit: 'minutes' }),
+            calls('second', leaf),
+          ],
+          [irEdge('trigger', 'first'), irEdge('trigger', 'nap'), irEdge('nap', 'second')],
+        ),
+        name: 'apart',
+      });
+      let tested: Promise<request.Response> | undefined;
+      await settlingHeld(async (held) => {
+        tested = post(t, '/api/runs/test-step', { node: calls('call', apart), sample_scope: {} }).then(
+          (r) => r,
+        );
+        await held(1);
+        await footer(t, 'two').expect(200);
+        await held(2);
+      });
+      expect((await tested)!.status).toBe(201);
+      const [first, second] = await ended(leaf, 2);
+      expect(second!.vars).toEqual(first!.vars);
+    });
+
+    it('reads one value in a test of a step too, which has no run on record to keep it', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const twice = await deploy(t, {
+        ...ir(
+          [
+            { ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } },
+            calls('first', leaf),
+            calls('second', leaf),
+            says('both', '{{first}} {{second}}'),
+          ],
+          [irEdge('trigger', 'first'), irEdge('first', 'second'), irEdge('second', 'both')],
+        ),
+        name: 'twice',
+      });
+      const tested = async (): Promise<unknown> => {
+        const ran = await post(t, '/api/runs/test-step', { node: calls('call', twice), sample_scope: {} });
+        return (ran.body.outputs as Record<string, unknown> | undefined)?.call ?? ran.body;
+      };
+      await db.query(`
+        CREATE FUNCTION change_footer() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          UPDATE workspace_vars SET default_value = '"two"' WHERE name = 'footer' AND org_id = NEW.org_id;
+          RETURN NULL; END $$;
+        CREATE TRIGGER change_footer AFTER INSERT ON runtime_runs FOR EACH ROW
+          WHEN (NEW.workflow_id = '${leaf}') EXECUTE FUNCTION change_footer()`);
+      try {
+        expect(await tested()).toBe('one test one test');
+        expect(await tested()).toBe('two two');
+      } finally {
+        await db.query(`DROP FUNCTION change_footer() CASCADE`);
+      }
+    });
+
+    it('gets the values of now in a run that kept none for those it calls, as one from before they were kept', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const caller = await deploy(
+        t,
+        ir(
+          [irNode('trigger', 'orchestr:webhook', {}), waits('ok'), calls('call', leaf)],
+          [irEdge('trigger', 'ok'), irEdge('ok', 'call')],
+        ),
+      );
+      const { id, go } = await started(t, caller);
+      expect((await db.query(`SELECT called_vars FROM runtime_runs WHERE id = $1`, [id])).rows).toEqual([
+        { called_vars: null },
+      ]);
+      await footer(t, 'two').expect(200);
+      await go('ok');
+      expect((await ended(caller))[0]!.outputs).toMatchObject({ call: 'two' });
+    });
+
+    it('runs where its caller does, so one name has one value in a run', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const between = await deploy(t, callable('between', calls('call', leaf)));
+      const caller = await deploy(
+        t,
+        ir([irNode('trigger', 'orchestr:webhook', {}), calls('call', between)], [irEdge('trigger', 'call')]),
+      );
+      await as(owner.session, t.org, http().patch('/api/variables/footer'))
+        .send({ values: { [t.env.staging!]: 'staged' } })
+        .expect(200);
+      for (const wf of [leaf, between, caller]) await promote(t, wf, 'staging');
+      await http().post(`/api/hooks/${caller}/staging`).send({}).expect(202);
+      await ended(caller);
+      const { rows } = await db.query<{ environment_id: string; org_id: string }>(
+        `SELECT DISTINCT environment_id, org_id FROM runtime_runs WHERE workflow_id = ANY($1)`,
+        [[leaf, between, caller]],
+      );
+      expect(rows).toEqual([{ environment_id: t.env.staging, org_id: t.org }]);
+      expect((await ended(leaf))[0]).toMatchObject({ vars: { footer: 'staged' } });
+    });
+
+    it('reads none another run settled, as a workflow in no workspace', async () => {
+      const t = await team();
+      const leaf = await saysFooter(t);
+      const orphan = await deploy(t, callable('orphan', says('foot', '{{$vars.footer}}')));
+      await db.query(`UPDATE workflows SET org_id = NULL WHERE id = $1`, [orphan]);
+      const caller = ir(
+        [irNode('trigger', 'orchestr:webhook', {}), calls('first', leaf), calls('second', orphan)],
+        [irEdge('trigger', 'first'), irEdge('first', 'second')],
+      );
+      const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
+      expect(ran.body.detail).toContain(
+        `Sub-workflow "orphan" can't run: this workspace has no variable "footer"`,
+      );
+      expect(await ended(leaf)).toMatchObject([{ status: 'completed' }]);
+      expect(await runsOf(orphan)).toEqual([]);
+    });
+
+    it.each([
+      ['settled for the run it belongs to', 'called_vars IS NULL'],
+      ['recorded', `source <> 'sub_workflow'`],
+    ])('starts no step when the variables it is given can not be %s', async (_, check) => {
       const t = await team();
       const leaf = await saysBoth(t);
       const caller = ir([irNode('trigger', 'orchestr:webhook', {}), call(leaf)], [irEdge('trigger', 'call')]);
-      await db.query(
-        `ALTER TABLE runtime_runs ADD CONSTRAINT no_called_runs CHECK (source <> 'sub_workflow') NOT VALID`,
-      );
+      await db.query(`ALTER TABLE runtime_runs ADD CONSTRAINT not_kept CHECK (${check}) NOT VALID`);
       try {
         const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
         expect(ran.status).toBeGreaterThanOrEqual(400);
-        expect(JSON.stringify(ran.body)).toContain('no_called_runs');
+        expect(JSON.stringify(ran.body)).toContain('not_kept');
+        expect(await runsOf(leaf)).toEqual([]);
       } finally {
-        await db.query(`ALTER TABLE runtime_runs DROP CONSTRAINT no_called_runs`);
+        await db.query(`ALTER TABLE runtime_runs DROP CONSTRAINT not_kept`);
       }
     });
   });
@@ -986,5 +1277,107 @@ describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
       [workflow_id],
     );
     expect(rows.map((row) => row.vars)).toEqual([{ where: '#before' }, { where: '#after' }]);
+  }, 120_000);
+
+  it('gives a called run the value one further down got before a change and a restart', async () => {
+    const callable = (name: string, step: ReturnType<typeof irNode>) => ({
+      ...ir(
+        [{ ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } }, step],
+        [irEdge('trigger', step.id)],
+      ),
+      name,
+    });
+    const deploy = async (doc: object): Promise<unknown> =>
+      (await send('POST', '/api/deploy', { workflow_json: doc })).workflow_id;
+    const calls = (id: string, workflow_id: unknown) =>
+      irNode(id, 'orchestr:call_workflow', { workflow_id, input: {} });
+    const { environments } = (await send('GET', '/api/environments')) as {
+      environments: Array<{ id: string; name: string }>;
+    };
+    const production = environments.find(({ name }) => name === 'production')!.id;
+    await send('POST', '/api/variables', {
+      name: 'deep',
+      type: 'text',
+      default_value: 'one',
+      values: { [production]: 'live' },
+    });
+    const leaf = await deploy(
+      callable('deep leaf', irNode('say', 'text.concat', { texts: ['{{$vars.deep}}'], separator: '' })),
+    );
+    const between = await deploy(callable('deep between', calls('call', leaf)));
+    const caller = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        calls('first', between),
+        irNode('approve', 'orchestr:wait_for_event', { topic: 'ok', timeout_minutes: 10 }),
+        calls('second', leaf),
+      ],
+      [irEdge('trigger', 'first'), irEdge('first', 'approve'), irEdge('approve', 'second')],
+    );
+    await send('POST', '/api/runs/async', { workflow_ir: caller, run_id: 'deep' });
+    await run('deep', 'waiting');
+    await send('PATCH', '/api/variables/deep', { default_value: 'two' });
+    await service!.crash();
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    await send('POST', '/api/runs/deep/events', { topic: 'ok', payload: {} });
+    const done = await run('deep', 'completed');
+    expect(done.outputs).toMatchObject({ first: 'one', second: 'one' });
+    expect(done.variables).toBeNull();
+  }, 120_000);
+
+  it('gives a called run cut off after a publish what the new version reads too, and lists it on its run', async () => {
+    const naps = (names: string[]) => ({
+      ...ir(
+        [
+          { ...irNode('trigger', 'orchestr:tool_trigger', TOOL), metadata: { trigger: true } },
+          irNode('nap', 'orchestr:wait_for_duration', { amount: 4 / 60, unit: 'minutes' }),
+          irNode('say', 'text.concat', { texts: names.map((name) => `{{$vars.${name}}}`), separator: ' ' }),
+        ],
+        [irEdge('trigger', 'nap'), irEdge('nap', 'say')],
+      ),
+      name: 'naps twice',
+    });
+    const { environments } = (await send('GET', '/api/environments')) as {
+      environments: Array<{ id: string; name: string }>;
+    };
+    const production = environments.find(({ name }) => name === 'production')!.id;
+    for (const name of ['own', 'extra']) {
+      const values = { [production]: 'live' };
+      await send('POST', '/api/variables', { name, type: 'text', default_value: `${name} 1`, values });
+    }
+    const { workflow_id } = await send('POST', '/api/deploy', { workflow_json: naps(['own']) });
+    const caller = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        irNode('call', 'orchestr:call_workflow', { workflow_id, input: {} }),
+      ],
+      [irEdge('trigger', 'call')],
+    );
+    const listed = async (): Promise<unknown> =>
+      (
+        await db.query<{ vars: unknown }>(`SELECT vars FROM runtime_runs WHERE workflow_id = $1`, [
+          workflow_id,
+        ])
+      ).rows[0]?.vars;
+    const lists = async (vars: object): Promise<void> => {
+      for (let i = 0; i < 60 && !isDeepStrictEqual(await listed(), vars); i++)
+        await new Promise((r) => setTimeout(r, 50));
+      expect(await listed()).toEqual(vars);
+    };
+    const cutOffAndChange = async (name: string): Promise<void> => {
+      await service!.crash();
+      await db.query(`UPDATE workspace_vars SET default_value = $2 WHERE name = $1`, [name, `"${name} 2"`]);
+      service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    };
+    await send('POST', '/api/runs/async', { workflow_ir: caller, run_id: 'published' });
+    await lists({ own: 'own 1' });
+    const path = `/api/workflows/${workflow_id as string}`;
+    await send('POST', `${path}/commit`, { workflow_json: naps(['own', 'extra']) });
+    await send('POST', `${path}/publish`, {});
+    await cutOffAndChange('own');
+    await lists({ own: 'own 1', extra: 'extra 1' });
+    await cutOffAndChange('extra');
+    expect((await run('published', 'completed')).outputs).toMatchObject({ call: 'own 1 extra 1' });
+    expect(await listed()).toEqual({ own: 'own 1', extra: 'extra 1' });
   }, 120_000);
 });

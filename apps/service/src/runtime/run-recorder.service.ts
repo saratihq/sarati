@@ -269,7 +269,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     private readonly ends: UncleanEnds,
   ) {}
 
-  /** Record a run as started; it takes over an id only a refusal holds, and leaves any run already on it as it was. */
+  /** Record a run as started; it takes over an id only a refusal holds, and leaves any run already on it as it was, but for the variables it is given now. */
   async runStarted(
     scopedRunId: string,
     runId: string,
@@ -277,8 +277,15 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     plan: unknown,
     meta?: RunStartMeta,
   ): Promise<void> {
-    // One given variables has to be recorded: its caller's step reads them back when it runs again.
-    await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null, !meta?.vars);
+    // One given variables has to be recorded: they are the only sign of what it read.
+    const vars = meta?.vars;
+    const isNew = await this.insertRun('runStarted', scopedRunId, runId, userId, plan, meta, null, !vars);
+    if (isNew || !vars) return;
+    await rawMutate(
+      this.dataSource.manager,
+      `UPDATE runtime_runs SET vars = COALESCE(vars, '{}') || CAST($2 AS jsonb) WHERE id = $1`,
+      [scopedRunId, JSON.stringify(vars)],
+    );
   }
 
   /** Whether an earlier process began this run. Fails open: a run that waited through a restart must never end for a read that failed. */
@@ -296,14 +303,18 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     }
   }
 
-  /** The variables a run was given, by name; null for one given none or not recorded. */
-  async variablesOf(scopedRunId: string): Promise<Record<string, VariableValue> | null> {
-    const [row] = await rawQuery<{ vars: Record<string, VariableValue> | null }>(
+  /** Settles the variables the runs under `root` read that their callers lack: one settled before keeps its value, in this one statement. All that are settled now, or null when `root` is not recorded. */
+  async settleVariables(
+    root: string,
+    values: Record<string, VariableValue>,
+  ): Promise<Record<string, VariableValue> | null> {
+    const [row] = await rawMutateReturning<{ called_vars: Record<string, VariableValue> }>(
       this.dataSource.manager,
-      `SELECT vars FROM runtime_runs WHERE id = $1`,
-      [scopedRunId],
+      `UPDATE runtime_runs SET called_vars = CAST($2 AS jsonb) || COALESCE(called_vars, '{}')
+        WHERE id = $1 RETURNING called_vars`,
+      [root, JSON.stringify(values)],
     );
-    return row?.vars ?? null;
+    return row?.called_vars ?? null;
   }
 
   /** {@link runStarted} for runs admitted together into one workspace: whether each recorded its run; refuses all, recording none, when it has no room or `assertRoom`, told which it recorded, throws. */

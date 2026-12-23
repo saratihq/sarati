@@ -460,7 +460,8 @@ CREATE TABLE public.runtime_runs (
     steps_used integer DEFAULT 0 NOT NULL,
     active_since timestamp with time zone,
     failure_counted boolean DEFAULT false NOT NULL,
-    vars jsonb
+    vars jsonb,
+    called_vars jsonb
 );
 
 

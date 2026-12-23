@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import { sizeText } from './size-text';
+import type { VariableValue } from './variable-rules';
 
 /** The most lists and objects a run's data may hold inside one another, whatever the settings. */
 export const MAX_DATA_DEPTH = 200;
@@ -383,6 +384,8 @@ function placeOf(stepKey: string): Place {
 export interface CalledRunsData {
   bytes: number;
   cost: number;
+  /** The variables they read that their callers lack, by name, each with its one value for the whole tree. */
+  vars?: Record<string, VariableValue>;
 }
 
 /** What one run holds: its trigger's data and every step's output, counted as each comes back, so a replay counts alike. */

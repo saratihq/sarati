@@ -9,8 +9,7 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
-import { AGENT_TOOL_PORT_TYPE } from '../compiler/compile-ir-dag';
-import { varsUsedBy } from '../compiler/vars-used';
+import { varsUsedByAgent } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
@@ -46,7 +45,7 @@ import {
   valuesFor,
 } from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
-import { edgePortType, type WorkflowIR } from '../ir/models';
+import type { WorkflowIR } from '../ir/models';
 import { recordedMarkerOf } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
@@ -639,18 +638,31 @@ export class RunsService implements OnApplicationShutdown {
     return withVariables(sample, valuesFor(uses, place, await this.readValues(place)));
   }
 
-  // The variables a called run starts with: its caller's, and for one it reads that its caller lacks the value an earlier attempt of the call got, else the one of now.
+  // The variables a called run starts with: its caller's, and for one it reads that its caller lacks the value its run tree settled on, which is the one of now if no run of it has read it yet.
   private async calledRunVariables(
-    scoped: string,
     uses: readonly VariableUse[],
     callers: Record<string, VariableValue>,
     place: ValuePlace,
+    tree: { root: string; data: CalledRunsData },
   ): Promise<Record<string, VariableValue>> {
     const lacking = uses.filter(({ name }) => !Object.hasOwn(callers, name));
     if (lacking.length === 0) return callers;
-    const kept = (await this.recorder?.variablesOf(scoped)) ?? {};
-    const read = new Map([...(await this.readValues(place)), ...Object.entries(kept)]);
-    return { ...callers, ...valuesFor(lacking, place, read) };
+    // A workflow in no workspace has none, whatever the runs beside it read.
+    if (!place.orgId) return { ...callers, ...valuesFor(lacking, place, new Map()) };
+    let now: PlacedValues = new Map();
+    if (lacking.some(({ name }) => !Object.hasOwn(tree.data.vars ?? {}, name))) {
+      now = await this.readValues(place);
+      const found: Record<string, VariableValue> = {};
+      for (const { name } of lacking) {
+        const value = now.get(name) ?? null;
+        if (value !== null) found[name] = value;
+      }
+      const settled = await this.recorder?.settleVariables(tree.root, found);
+      // What is settled stays, here too, where the tree's root has no row to keep it on.
+      tree.data.vars = { ...found, ...settled, ...tree.data.vars };
+    }
+    const held = new Map([...now, ...Object.entries(tree.data.vars ?? {})]);
+    return { ...callers, ...valuesFor(lacking, place, held) };
   }
 
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
@@ -985,7 +997,10 @@ export class RunsService implements OnApplicationShutdown {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
     const { callers, orgId } = opts.variables;
     const uses = plan.vars ?? [];
-    const variables = await this.calledRunVariables(scoped, uses, callers, placeOf({ ...opts, orgId }));
+    const variables = await this.calledRunVariables(uses, callers, placeOf({ ...opts, orgId }), {
+      root: opts.subWorkflowRoot,
+      data: opts.calledRunsData,
+    });
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
     const calledAgain = await this.recorder?.begunEarlier(scoped);
@@ -1301,13 +1316,8 @@ export class RunsService implements OnApplicationShutdown {
     };
     const sample = { ...(opts.sampleScope ?? {}) };
     delete sample[nodeId]; // a prior run's own-output sample must not collide with the plan node
-    const isTool = (id: string): boolean =>
-      ir.edges.some(
-        (e) =>
-          e.source_node_id === nodeId && e.target_node_id === id && edgePortType(e) === AGENT_TOOL_PORT_TYPE,
-      );
     try {
-      const uses = varsUsedBy(ir).filter(({ node_id }) => (node_id === nodeId ? !input : isTool(node_id)));
+      const uses = varsUsedByAgent(ir, nodeId).filter(({ node_id }) => node_id !== nodeId || !input);
       const initialScope = await this.testScope(sample, uses, opts.activeOrgId);
       return await this.runTest({ id: `${plan.id}:agent-test`, nodes: [agent] }, opts, {
         initialScope,

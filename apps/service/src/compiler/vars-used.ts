@@ -1,7 +1,7 @@
-import type { IRNode } from '../ir/models';
+import { edgePortType, type IREdge, type IRNode } from '../ir/models';
 import type { VariableUse } from '../runtime/variable-rules';
 import { isCodeNode, isIfNode } from './compile-ir';
-import { isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
+import { AGENT_TOOL_PORT_TYPE, isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
 import { variablesIn, VARS_ROOT } from './vars-ref';
 
 /** A workflow document, whole or not. */
@@ -17,6 +17,13 @@ export function varsUsedBy(ir: Doc): VariableUse[] {
       .filter(Boolean)
       .map((name) => ({ name, node_id: node.id, node_name: node.name || node.id })),
   );
+}
+
+/** {@link varsUsedBy} for one AI step on its own: what it reads itself and what its tools read as tools, wherever else in the flow they stand. */
+export function varsUsedByAgent(ir: { nodes: IRNode[]; edges: IREdge[] }, id: string): VariableUse[] {
+  const edges = ir.edges.filter((e) => e.source_node_id === id && edgePortType(e) === AGENT_TOOL_PORT_TYPE);
+  const alone = new Set([id, ...edges.map((e) => e.target_node_id)]);
+  return varsUsedBy({ nodes: ir.nodes.filter((node) => alone.has(node.id)), edges });
 }
 
 // What a condition or a loop doesn't fill in is a side it doesn't compare, which the editor doesn't show either.

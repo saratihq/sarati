@@ -149,6 +149,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     why: ACTIVATION,
   },
   'service:runtime/run-recorder.service.ts#runStarted#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
+  'service:runtime/run-recorder.service.ts#settleVariables#runtime_runs': {
+    in: 'autocommit',
+    why: RUN_HISTORY,
+  },
   'service:runtime/run-recorder.service.ts#runRefused#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
   'service:runtime/run-recorder.service.ts#runsAdmitted#runtime_runs': {
     in: 'transaction',
