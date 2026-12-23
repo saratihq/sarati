@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as api from "@/api/client";
 import type { ConnectionTestResult } from "@/api/client";
 import ByoConnectForm from "@/components/ByoConnectForm";
 import type { ByoApp } from "@/lib/byoConnect";
@@ -11,7 +12,11 @@ const { createTokenConnection, testConnection } = vi.hoisted(() => ({
   createTokenConnection: vi.fn(async () => ({ id: "c1" })),
   testConnection: vi.fn(async (): Promise<ConnectionTestResult> => ({ ok: true, status: "active" })),
 }));
-vi.mock("@/api/client", () => ({ createTokenConnection, testConnection }));
+vi.mock("@/api/client", async (importOriginal) => ({
+  ...(await importOriginal<typeof api>()),
+  createTokenConnection,
+  testConnection,
+}));
 
 const ZENDESK_USERNAME = "{email}/token — your Zendesk email followed by /token, e.g. me@acme.com/token";
 

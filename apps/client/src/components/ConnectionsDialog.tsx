@@ -12,6 +12,7 @@ import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
 import { accountLabel, appDisplayName, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
+import { retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import ByoConnectForm from "./ByoConnectForm";
@@ -95,7 +96,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   );
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   /** The connection whose pasted key a new one is being entered for. */
-  const [replacing, setReplacing] = useState<{ connection: Connection; asked: number }>();
+  const [replacing, setReplacing] = useState<{ id: string; asked: number }>();
   // `managedAvailable` picks the lead surface; `mode` stays null until known so nothing flashes.
   const [managedAvailable, setManagedAvailable] = useState<boolean | null>(null);
   const [mode, setMode] = useState<"managed" | "byo" | null>(null);
@@ -252,11 +253,11 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     }
   };
 
-  // Reconnect asks for a new key where one was pasted; else it re-runs the hosted connect flow, then retires the dead row the fresh account supersedes.
+  // Reconnect asks for a new key where one was pasted; else it re-runs the hosted connect flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
     if (reconnectingId) return;
     if (c.auth_type === "token") {
-      setReplacing((before) => ({ connection: c, asked: (before?.asked ?? 0) + 1 }));
+      setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
       setMode("byo");
       return;
     }
@@ -264,11 +265,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
       if (!newId) return;
-      try {
-        await api.deleteConnection(c.id);
-      } catch {
-        // Best-effort: the new connection already works; the stale row just lingers.
-      }
+      await retireReplaced(c, appLabel(c.provider));
       refreshConnections();
     } finally {
       setReconnectingId(null);
@@ -287,6 +284,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     () => searchable.filter((a) => !connectedCountBySlug.has(a.slug)),
     [searchable, connectedCountBySlug],
   );
+
+  // As it stands now: a Test may find it working while its form is open.
+  const replaced = connections.find((c) => c.id === replacing?.id);
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
@@ -438,7 +438,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               ) : (
                 <ByoConnectForm
                   key={replacing?.asked}
-                  replaces={replacing?.connection}
+                  replaces={replaced && { ...replaced, account: accounts[replaced.id] ?? replaced.account }}
                   apps={byoApps}
                   envProviders={envProviders}
                   onConnected={refreshConnections}
@@ -520,7 +520,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         message={
           confirmRemove && (confirmRemove.status ?? "active") === "pending"
             ? "This connection never finished connecting and isn't used by any step."
-            : "Steps using this connection will stop working until you reconnect."
+            : "Steps and triggers using it stop working until they have another account."
         }
         confirmLabel={confirmRemove && (confirmRemove.status ?? "active") !== "active" ? "Remove" : "Disconnect"}
         destructive

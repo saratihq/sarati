@@ -159,12 +159,12 @@ the OAuth token appears nowhere in the API surface.
 
 When you paste a key for **Airtable, Asana, Calendly, HubSpot, Intercom, Linear, Notion or Stripe**, Sarati
 asks the app at once whether it takes the key, with one request that only reads. **Test** under
-**Integrations** asks again. The key is saved whatever the app answers:
+**Integrations** asks again. A key for a new connection is saved whatever the app answers:
 
 | The app | The connection |
 |---|---|
 | accepts the key | is active |
-| refuses it | is marked **Failed**: steps and triggers don't run as it until you **Reconnect** it or a **Test** finds it working |
+| refuses it | is marked **Failed**: steps and triggers don't run as it until a **Test** finds it working |
 | knows it, but won't let it read what Sarati asks for | stays active and says what the key may not read |
 | gives no clear answer within 10 seconds | stays as it was and says that the key couldn't be checked |
 
@@ -183,6 +183,19 @@ For any other app, a test only checks that the stored key can be read, **not** t
 ```
 
 There a mistyped key still tests `active`, and the first step that uses it shows whether it works.
+
+### Putting a new key in place of an old one
+
+**Reconnect** on a connection that stopped working connects a new account: with a new key where you pasted
+one, with a new sign-in elsewhere.
+
+- **If the app refuses the new key,** Sarati doesn't keep it, and the old connection stays as it was.
+- **Once the new one works,** the old one is removed.
+- **Both stay, and Sarati says so,** if the old one works again by then, if an environment still uses it, or if
+  the app gave no clear answer about the new key.
+
+The new connection doesn't take over what pointed at the old one. Pick it on each step and trigger that names
+the old one. An environment holds it only once an owner assigns it there, under **Integrations → Environments**.
 
 ## Losing the key
 

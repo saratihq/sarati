@@ -1,6 +1,13 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { ActionError, type AuthScheme, checkKey, type FetchLike } from '@sarati/actions-sdk';
+import {
+  ActionError,
+  type AuthScheme,
+  checkKey,
+  type DirectCredential,
+  type FetchLike,
+  type KeyVerdict,
+} from '@sarati/actions-sdk';
 import { ILike, In, IsNull } from 'typeorm';
 import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 
@@ -236,22 +243,30 @@ export class ConnectionsService implements RunAsAccounts {
     };
   }
 
-  /** Persist a health transition; `last_checked_at` records the verification. */
-  async setStatus(id: string, status: ConnectionHealthStatus, reason: string | null = null): Promise<void> {
+  /** Persist a health transition; false when nothing was written: the connection is gone, or a check that `asked` later than this one has written. */
+  async setStatus(
+    id: string,
+    status: ConnectionHealthStatus,
+    reason: string | null = null,
+    asked: Date | null = null,
+  ): Promise<boolean> {
     // One statement reads the status it replaces under the row lock, so a concurrent change is never missed.
     const [written] = await rawMutateReturning<{ before: string }>(
       this.dataSource.manager,
       `UPDATE connections c
           SET status = $2, status_reason = $3, last_checked_at = $4
-         FROM (SELECT id, status FROM connections WHERE id = $1 FOR NO KEY UPDATE) old
+         FROM (SELECT id, status FROM connections
+                WHERE id = $1 AND ($5::timestamptz IS NULL OR last_checked_at IS NULL OR last_checked_at <= $5)
+                  FOR NO KEY UPDATE) old
         WHERE c.id = old.id
        RETURNING old.status AS before`,
-      [id, status, reason, now()],
+      [id, status, reason, asked ?? now(), asked],
     );
     if (written && written.before !== status) {
       const em = this.dataSource.manager;
       await this.reconcileTriggers(await this.listenersOf(em, [id], await this.slotEnvironmentsOf(em, [id])));
     }
+    return written !== undefined;
   }
 
   private async slotEnvironmentsOf(em: EntityManager, connectionIds: readonly string[]): Promise<string[]> {
@@ -752,15 +767,16 @@ export class ConnectionsService implements RunAsAccounts {
    * Indeterminate outcomes (provider/Composio unreachable) persist nothing — we learned nothing about the grant.
    */
   async test(userId: string, id: string): Promise<ConnectionTestResult | null> {
+    const asked = now();
     const row = await this.dataSource.manager.findOne(ConnectionEntity, { where: { id, userId } });
     if (!row) return null;
-    if (row.authType === 'managed') return this.probeManaged(row);
+    if (row.authType === 'managed') return this.probeManaged(row, asked);
     if (row.authType === 'oauth2') return this.probeOAuth2(row);
-    return this.probeStored(row);
+    return this.probeStored(row, asked);
   }
 
   /** Managed rows: ask Composio for the connected account's current status. */
-  private async probeManaged(row: ConnectionEntity): Promise<ConnectionTestResult> {
+  private async probeManaged(row: ConnectionEntity, asked: Date): Promise<ConnectionTestResult | null> {
     const composio = this.composio;
     const scope = scopeOfConnection(row);
     if (!composio || !scope || !(await composio.isConfigured(scope))) {
@@ -771,10 +787,7 @@ export class ConnectionsService implements RunAsAccounts {
       };
     }
     const accountId = this.connectedAccountIdOf(row);
-    if (!accountId) {
-      await this.setStatus(row.id, 'failed', REASON_UNREADABLE);
-      return { ok: false, status: 'failed', detail: REASON_UNREADABLE };
-    }
+    if (!accountId) return this.found(row, asked, 'failed', REASON_UNREADABLE);
     let account: 'pending' | 'active' | 'expired' | 'failed';
     try {
       account = await composio.getAccountStatus(scope, accountId);
@@ -789,8 +802,7 @@ export class ConnectionsService implements RunAsAccounts {
       };
     }
     if (account === 'active') {
-      await this.setStatus(row.id, 'active');
-      return { ok: true, status: 'active', detail: 'The provider reports this connection as active.' };
+      return this.found(row, asked, 'active', null, 'The provider reports this connection as active.');
     }
     if (account === 'pending') {
       return {
@@ -800,8 +812,7 @@ export class ConnectionsService implements RunAsAccounts {
       };
     }
     const reason = account === 'expired' ? REASON_PROVIDER_EXPIRED : REASON_BROKEN;
-    await this.setStatus(row.id, account, reason);
-    return { ok: false, status: account, detail: reason };
+    return this.found(row, asked, account, reason);
   }
 
   /** oauth2 rows: a forced refresh when possible, else an expiry check on the stored token. */
@@ -859,50 +870,82 @@ export class ConnectionsService implements RunAsAccounts {
   }
 
   /** token/API-key rows: the app is asked where it has a read for that, else shape only. Honest about the depth. */
-  private async probeStored(row: ConnectionEntity): Promise<ConnectionTestResult> {
+  private async probeStored(row: ConnectionEntity, asked: Date): Promise<ConnectionTestResult | null> {
     let credential: unknown;
     try {
       const decrypted = this.encryption.decryptToken(row.credential);
       if (!decrypted) throw new Error('empty credential');
       credential = parsedCredential(decrypted);
     } catch {
-      return this.notOk(row, 'failed', REASON_UNREADABLE);
+      return this.found(row, asked, 'failed', REASON_UNREADABLE);
     }
     const scheme = sdkAuthScheme(row.provider);
     const key = scheme && toDirectCredential(scheme, credential);
-    const verdict = key ? await checkKey(scheme, key, { fetchImpl: this.keyCheckFetch }) : null;
+    const verdict = key ? await this.askApp(row, scheme, key) : null;
 
-    if (verdict === 'refused') return this.notOk(row, 'failed', REASON_KEY_REFUSED);
-    if (verdict === 'limited') return this.notOk(row, 'active', noteKeyLimited(scheme));
+    if (verdict === 'refused') return this.found(row, asked, 'failed', REASON_KEY_REFUSED);
+    if (verdict === 'limited') return this.found(row, asked, 'active', noteKeyLimited(scheme));
     if (verdict === 'unknown') {
-      await this.noteUnchecked(row.id);
-      return { ok: false, status: row.status, detail: NOTE_KEY_UNCHECKED };
+      await this.noteUnchecked(row.id, asked);
+      const standing = await this.standing(row.id);
+      return standing && { ok: false, status: standing.status, detail: NOTE_KEY_UNCHECKED };
     }
-    await this.setStatus(row.id, 'active');
-    return {
-      ok: true,
-      status: 'active',
-      detail: verdict
+    return this.found(
+      row,
+      asked,
+      'active',
+      null,
+      verdict
         ? 'The app accepts this key.'
         : 'The API key is stored and readable; it is verified with the provider when a step runs.',
-    };
+    );
   }
 
-  private async notOk(
+  private async askApp(
     row: ConnectionEntity,
-    status: 'active' | 'failed',
-    detail: string,
-  ): Promise<ConnectionTestResult> {
-    await this.setStatus(row.id, status, detail);
-    return { ok: false, status, detail };
+    scheme: AuthScheme,
+    key: DirectCredential,
+  ): Promise<KeyVerdict | null> {
+    try {
+      return await checkKey(scheme, key, { fetchImpl: this.keyCheckFetch });
+    } catch (err) {
+      // Its name only: what broke may quote the key.
+      const what = err instanceof Error ? err.name : typeof err;
+      this.logger.warn(`Connection ${row.id} (${row.provider}): the check of its key broke off with ${what}`);
+      return 'unknown';
+    }
   }
 
-  // Nothing was learned, so an active connection only says that, unless its last check left something to say; any other keeps its status and reason.
-  private async noteUnchecked(id: string): Promise<void> {
+  /** Records what a check found and answers with it, or with what a later one has written; null once the connection is gone. */
+  private async found(
+    row: ConnectionEntity,
+    asked: Date,
+    status: ConnectionHealthStatus,
+    reason: string | null,
+    detail = reason ?? '',
+  ): Promise<ConnectionTestResult | null> {
+    if (await this.setStatus(row.id, status, reason, asked)) {
+      return { ok: status === 'active' && reason === null, status, detail };
+    }
+    return this.standing(row.id);
+  }
+
+  private async standing(id: string): Promise<ConnectionTestResult | null> {
+    const row = await this.dataSource.manager.findOne(ConnectionEntity, { where: { id } });
+    if (!row) return null;
+    const { status, statusReason } = row;
+    const ok = status === 'active' && !statusReason;
+    return { ok, status, detail: statusReason ?? 'A check made since found it working.' };
+  }
+
+  // Nothing was learned, so an active connection only says that, unless its last check left something to say or one that asked later has written; any other keeps its status and reason.
+  private async noteUnchecked(id: string, asked: Date): Promise<void> {
     await rawQuery(
       this.dataSource.manager,
-      `UPDATE connections SET status_reason = $2 WHERE id = $1 AND status = 'active' AND status_reason IS NULL`,
-      [id, NOTE_KEY_UNCHECKED],
+      `UPDATE connections SET status_reason = $2
+        WHERE id = $1 AND status = 'active' AND status_reason IS NULL
+          AND (last_checked_at IS NULL OR last_checked_at <= $3)`,
+      [id, NOTE_KEY_UNCHECKED, asked],
     );
   }
 }

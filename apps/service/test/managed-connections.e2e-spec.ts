@@ -28,6 +28,8 @@ describe('managed connections (e2e, isolated DB, stubbed Composio, mock auth)', 
   const calls: Array<{ method: string; url: string; body: unknown }> = [];
   /** Flipped by the test to simulate the user completing the hosted flow. */
   let accountStatus = 'INITIALIZING';
+  /** Holds back the next account GET, which answers with what this gives. */
+  let slowAccount: Promise<string> | null = null;
   let authConfigCreates = 0;
   let accountDeletes = 0;
   /** What the stub answers to account DELETEs (the cleanup is best-effort). */
@@ -106,18 +108,23 @@ describe('managed connections (e2e, isolated DB, stubbed Composio, mock auth)', 
             return;
           }
           // `state.val` carries non-secret metadata (→ auth.data) plus the MASKED token (dropped).
-          json(200, {
-            id: ACCOUNT_ID,
-            status: accountStatus,
-            state: {
-              val: {
-                token_type: 'Bearer',
-                scope: 'chat:write',
-                instance_url: 'https://na1.salesforce.test',
-                access_token: 'REDACTED_masked_by_composio',
+          const says = (status: string) =>
+            json(200, {
+              id: ACCOUNT_ID,
+              status,
+              state: {
+                val: {
+                  token_type: 'Bearer',
+                  scope: 'chat:write',
+                  instance_url: 'https://na1.salesforce.test',
+                  access_token: 'REDACTED_masked_by_composio',
+                },
               },
-            },
-          });
+            });
+          const slow = slowAccount;
+          slowAccount = null;
+          if (slow) void slow.then(says);
+          else says(accountStatus);
           return;
         }
         if (req.method === 'DELETE' && url === `/api/v3/connected_accounts/${ACCOUNT_ID}`) {
@@ -310,6 +317,21 @@ describe('managed connections (e2e, isolated DB, stubbed Composio, mock auth)', 
     accountStatus = 'ACTIVE';
     const res = await request(app.getHttpServer()).post(`/api/connections/${connectionId}/test`).expect(200);
     expect(res.body).toMatchObject({ ok: true, status: 'active' });
+    expect(await listedRow(connectionId)).toMatchObject({ status: 'active', status_reason: null });
+  });
+
+  it('keeps what the test asked last found, though the answer to an earlier one comes after it', async () => {
+    let answer: (status: string) => void = () => undefined;
+    slowAccount = new Promise((resolve) => (answer = resolve));
+    const probe = async (): Promise<{ ok: boolean; status: string }> =>
+      (await request(app.getHttpServer()).post(`/api/connections/${connectionId}/test`).expect(200)).body;
+    const slow = probe();
+    for (let i = 0; i < 200 && slowAccount !== null; i += 1)
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(await probe()).toMatchObject({ ok: true, status: 'active' });
+
+    answer('EXPIRED');
+    expect(await slow).toMatchObject({ ok: true, status: 'active' });
     expect(await listedRow(connectionId)).toMatchObject({ status: 'active', status_reason: null });
   });
 

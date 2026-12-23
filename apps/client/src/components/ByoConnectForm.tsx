@@ -1,16 +1,19 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Check, ChevronLeft, Copy, Search } from "lucide-react";
 import * as api from "@/api/client";
 import type { ByoOAuthClient, Connection } from "@/api/client";
+import { deleteConnection } from "@/api/environments";
 import {
   connectByoOAuth,
   personalTokenOf,
   shapeDirectCredential,
   type ByoApp,
 } from "@/lib/byoConnect";
+import { activeConnections } from "@/lib/connections";
+import { pointAt, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -28,7 +31,7 @@ export default function ByoConnectForm({
   apps: ByoApp[];
   /** App slugs that also have an env-configured OAuth app (offer our one-click). */
   envProviders: Set<string>;
-  /** The connection a new one takes the place of: its app's form opens at once. */
+  /** The connection a new one takes the place of, as it stands now: its app's form opens at once. */
   replaces?: Connection;
   /** A connection stored, or its state changed — refresh the list. */
   onConnected: () => void;
@@ -38,15 +41,8 @@ export default function ByoConnectForm({
   const [chosen, setChosen] = useState<ByoApp | null>(
     () => apps.find((app) => app.slug === replaces?.provider) ?? null,
   );
-  const [replaced, setReplaced] = useState(chosen ? replaces : undefined);
-  const replace = async () => {
-    if (replaced) {
-      setReplaced(undefined);
-      // Best-effort: one an environment still uses stays.
-      await api.deleteConnection(replaced.id).catch(() => undefined);
-    }
-    onConnected();
-  };
+  // Only the form its Reconnect opened takes its place, never another app's.
+  const [replacing, setReplacing] = useState(chosen !== null);
 
   if (!chosen) {
     return <AppPicker apps={apps} onPick={setChosen} onBack={onBack} />;
@@ -55,13 +51,13 @@ export default function ByoConnectForm({
     <AppCredentialForm
       app={chosen}
       hasEnvProvider={envProviders.has(chosen.slug)}
-      name={replaced?.display_name ?? ""}
+      replaces={replacing ? replaces : undefined}
       onBack={() => {
         setChosen(null);
-        setReplaced(undefined);
+        setReplacing(false);
       }}
-      onConnected={replace}
-      onChecked={onConnected}
+      onConnected={onConnected}
+      onReplaced={() => setReplacing(false)}
     />
   );
 }
@@ -180,23 +176,22 @@ type OAuthWay = "sign-in" | "token" | "own-app";
 function AppCredentialForm({
   app,
   hasEnvProvider,
-  name,
+  replaces,
   onBack,
   onConnected,
-  onChecked,
+  onReplaced,
 }: {
   app: ByoApp;
   hasEnvProvider: boolean;
-  /** What the connection is called unless the person changes it. */
-  name: string;
+  replaces?: Connection;
   onBack: () => void;
-  onConnected: () => Promise<void>;
-  /** Its check left something to say on it. */
-  onChecked: () => void;
+  onConnected: () => void;
+  /** A new connection was saved for `replaces`: what is saved next stands for itself. */
+  onReplaced: () => void;
 }) {
   const { scheme } = app;
   const personalToken = personalTokenOf(app);
-  const [displayName, setDisplayName] = useState(name);
+  const [displayName, setDisplayName] = useState(replaces?.display_name ?? "");
   const [token, setToken] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -228,20 +223,45 @@ function AppCredentialForm({
     scheme.type === "oauth2" ? scheme.scopes.join(" ") : "",
   );
 
-  // Says a pasted key works only once its app was asked; the connection is saved whatever the answer.
-  const tellOfCheck = async (id: string) => {
-    try {
-      const res = await api.testConnection(id);
-      if (res.ok) {
-        toast.success(`Connected ${app.name}`, displayName.trim() || undefined);
-        return;
-      }
-      if (res.status === "active") toast.warning(`${app.name} is saved`, res.detail);
-      else toast.error(`${app.name} is saved, but doesn't work`, res.detail);
-      onChecked();
-    } catch {
-      toast.warning(`${app.name} is saved`, "It couldn't be checked just now. Test it under Connected.");
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+    return () => {
+      shown.current = false;
+    };
+  }, []);
+
+  const refuse = (old: Connection, why = "") => {
+    const text = `${why} Nothing changed: ${pointAt(old)} is still there.`.trim();
+    // The answer can come after the dialog was closed.
+    if (shown.current) setRefusal(text);
+    else toast.error(`${app.name} isn't reconnected`, text);
+  };
+
+  // Says a pasted key works only once its app was asked. It is saved whatever the answer, except that one the app refuses never takes another's place.
+  const settle = async (id: string) => {
+    const check = await api.testConnection(id).catch(() => null);
+    const refused = check !== null && check.status !== "active";
+    if (replaces && refused) {
+      const removed = await deleteConnection(id).then(
+        () => true,
+        () => false,
+      );
+      if (removed) return refuse(replaces, check.detail);
     }
+    if (refused) {
+      toast.error(`${app.name} is saved, but doesn't work`, check.detail);
+      return;
+    }
+    if (check?.ok) {
+      toast.success(`Connected ${app.name}`, displayName.trim() || undefined);
+      if (replaces) await retireReplaced(replaces, app.name);
+    } else {
+      const why = check?.detail ?? "It couldn't be checked just now. Test it under Connected.";
+      toast.warning(`${app.name} is saved`, replaces ? `${why} The old connection stays until you remove it.` : why);
+    }
+    onReplaced();
   };
 
   // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
@@ -253,14 +273,16 @@ function AppCredentialForm({
     });
     if (!credential || busy) return;
     setBusy(true);
+    setRefusal(null);
     try {
       const conn = await api.createTokenConnection({
         provider: app.slug,
         credential,
         display_name: displayName.trim() || undefined,
       });
-      await onConnected();
-      await tellOfCheck(conn.id);
+      if (!replaces) onConnected();
+      await settle(conn.id);
+      onConnected();
     } catch (e) {
       toast.error(
         `Couldn't connect ${app.name}`,
@@ -278,7 +300,9 @@ function AppCredentialForm({
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
         toast.success(`Connected ${app.name}`);
-        await onConnected();
+        if (replaces) await retireReplaced(replaces, app.name);
+        onReplaced();
+        onConnected();
       } else if (outcome.reason === "blocked") {
         toast.error(
           "Sign-in popup was blocked",
@@ -308,6 +332,12 @@ function AppCredentialForm({
   const tokenValid =
     shapeDirectCredential(scheme, { token, username, password }) !== null;
 
+  const refused = refusal && (
+    <p role="alert" className="text-[12px] m-0" style={{ color: "var(--orchestr-danger)" }}>
+      {refusal}
+    </p>
+  );
+
   return (
     <div className="flex flex-col gap-3">
       <button
@@ -324,9 +354,16 @@ function AppCredentialForm({
           className="text-[14px] font-semibold"
           style={{ color: "var(--orchestr-ink)" }}
         >
-          Connect {app.name}
+          {replaces ? "Reconnect" : "Connect"} {app.name}
         </div>
       </div>
+      {replaces && (
+        <Hint>
+          {activeConnections([replaces]).length > 0
+            ? `The new one is added beside ${pointAt(replaces)}, which works again.`
+            : `Once the new one works, it takes the place of ${pointAt(replaces)}.`}
+        </Hint>
+      )}
 
       {/* apiKey / custom / a personal token: one secret field */}
       {(scheme.type === "apiKey" || scheme.type === "custom" || oauthWay === "token") && (
@@ -355,6 +392,7 @@ function AppCredentialForm({
               {scheme.prefix ? ` with the “${scheme.prefix}” prefix` : ""}.
             </Hint>
           )}
+          {refused}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
             <Button
@@ -396,6 +434,7 @@ function AppCredentialForm({
           {scheme.passwordHint && (
             <Hint id="byo-password-hint">{scheme.passwordHint}</Hint>
           )}
+          {refused}
           <DisplayNameField value={displayName} onChange={setDisplayName} />
           <div className="flex justify-end pt-1">
             <Button

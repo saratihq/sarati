@@ -1,4 +1,4 @@
-import type { INestApplication } from '@nestjs/common';
+import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
 import type { FetchLike } from '@sarati/actions-sdk';
@@ -118,6 +118,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   it.each([
     { what: 'is asked too often', respond: () => Promise.resolve(Response.json({}, { status: 429 })) },
     { what: 'fails', respond: () => Promise.resolve(Response.json({}, { status: 500 })) },
+    { what: 'answers with a web page', respond: () => Promise.resolve(new Response('<html></html>')) },
     { what: 'is not reached', respond: () => Promise.reject(new TypeError('fetch failed')) },
   ])('says the key is not checked when the app $what, on the connection too', async ({ respond }) => {
     const id = await connect('notion', { value: 'key-4' });
@@ -169,4 +170,148 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
     expect(await test(id)).toMatchObject({ ok: true, status: 'active' });
     expect(asked[0]?.authorization).toBe('Bearer bare-key');
   });
+
+  describe('two checks at once', () => {
+    /** Starts a check and hands back how its app answers, once it was asked. */
+    const started = async <T>(run: () => Promise<T>) => {
+      const asks = asked.length;
+      let says: (status: number) => void = () => undefined;
+      const said = new Promise<Response>((resolve) => {
+        says = (status) => resolve(Response.json({}, { status }));
+      });
+      answer = () => said;
+      const result = run();
+      await eventually(() => asked.length > asks);
+      return { result, says };
+    };
+
+    it.each([
+      { first: 200, later: 401, stands: { ok: false, status: 'failed', detail: REFUSED }, reason: REFUSED },
+      { first: 503, later: 401, stands: { ok: false, status: 'failed', detail: UNCHECKED }, reason: REFUSED },
+      {
+        first: 401,
+        later: 200,
+        stands: { ok: true, status: 'active', detail: 'A check made since found it working.' },
+        reason: null,
+      },
+      { first: 503, later: 200, stands: { ok: false, status: 'active', detail: UNCHECKED }, reason: null },
+    ])(
+      'keep the word of the one asked last: $later, though the $first of the first comes after it',
+      async ({ first, later, stands, reason }) => {
+        const id = await connect('notion', { value: 'key-9' });
+        const slow = await started(() => test(id));
+        const quick = await started(() => test(id));
+        quick.says(later);
+        await quick.result;
+        const after = await listed(id);
+        expect(after?.status_reason).toBe(reason);
+
+        slow.says(first);
+        expect(await slow.result).toEqual(stands);
+        expect(await listed(id)).toEqual(after);
+      },
+    );
+
+    it('keep the word of the one asked last though the first wrote after it asked', async () => {
+      const id = await connect('notion', { value: 'key-16' });
+      const first = await started(() => test(id));
+      const later = await started(() => test(id));
+      first.says(200);
+      await first.result;
+      later.says(401);
+      expect(await later.result).toEqual({ ok: false, status: 'failed', detail: REFUSED });
+      expect(await listed(id)).toMatchObject({ status: 'failed', status_reason: REFUSED });
+    });
+
+    it('take the word of the first where the later one learnt nothing', async () => {
+      const id = await connect('notion', { value: 'key-10' });
+      const slow = await started(() => test(id));
+      const quick = await started(() => test(id));
+      quick.says(503);
+      await quick.result;
+      slow.says(401);
+      expect(await slow.result).toEqual({ ok: false, status: 'failed', detail: REFUSED });
+      expect(await listed(id)).toMatchObject({ status: 'failed', status_reason: REFUSED });
+    });
+
+    it('keep it when both write at the same moment', async () => {
+      const id = await connect('notion', { value: 'key-11' });
+      const slow = await started(() => test(id));
+      const quick = await started(() => test(id));
+      const db = app.get(DataSource);
+      const waiting = async (): Promise<number> =>
+        (
+          await db.query(
+            `SELECT count(*)::int AS n FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'UPDATE connections%'`,
+          )
+        )[0].n;
+      await db.transaction(async (held) => {
+        await held.query(`SELECT 1 FROM connections WHERE id = $1 FOR UPDATE`, [id]);
+        quick.says(401);
+        await eventually(async () => (await waiting()) === 1);
+        slow.says(200);
+        await eventually(async () => (await waiting()) === 2);
+      });
+      await Promise.all([quick.result, slow.result]);
+      expect(await listed(id)).toMatchObject({ status: 'failed', status_reason: REFUSED });
+    });
+
+    it.each([200, 503])(
+      'find nothing where the connection was deleted before the app said %d',
+      async (status) => {
+        const id = await connect('notion', { value: 'key-12' });
+        const check = await started(async () => {
+          await http().post(`/api/connections/${id}/test`).expect(404);
+        });
+        await http().delete(`/api/connections/${id}`).expect(200);
+        check.says(status);
+        await check.result;
+      },
+    );
+  });
+
+  it.each([
+    {
+      what: 'a key with half a character in it',
+      provider: 'hubspot',
+      key: 'key-\ud83d',
+      errors: [],
+      broke: 'URIError',
+    },
+    {
+      what: 'an odd list of errors from Intercom',
+      provider: 'intercom',
+      key: 'key-14',
+      errors: [null],
+      broke: 'TypeError',
+    },
+    {
+      what: 'an odd list of errors from Linear',
+      provider: 'linear',
+      key: 'key-15',
+      errors: [null],
+      broke: 'TypeError',
+    },
+  ])(
+    'says the key is not checked for $what, instead of failing',
+    async ({ provider, key, errors, broke }) => {
+      const id = await connect(provider, { value: key });
+      answers(200, { errors });
+      const warned = jest.spyOn(Logger.prototype, 'warn').mockClear();
+      expect(await test(id)).toEqual({ ok: false, status: 'active', detail: UNCHECKED });
+      expect(warned.mock.calls.map(([line]: unknown[]) => line)).toEqual([
+        `Connection ${id} (${provider}): the check of its key broke off with ${broke}`,
+      ]);
+      expect(await listed(id)).toMatchObject({ status: 'active', status_reason: UNCHECKED });
+    },
+  );
 });
+
+async function eventually(holds: () => boolean | Promise<boolean>): Promise<void> {
+  const until = Date.now() + 5_000;
+  while (!(await holds())) {
+    if (Date.now() > until) throw new Error('it never came to that');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}

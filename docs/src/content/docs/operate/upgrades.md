@@ -416,7 +416,9 @@ it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade
 - **A key the app refuses is marked Failed,** and nothing runs as that connection until it works again. The
   upgrade checks no key by itself: one you connected before is asked about when you test it.
 - **Reconnect on a connection with a pasted key** now asks for the new key. Until now it opened one-click
-  sign-in.
+  sign-in. A new key the app refuses isn't kept, and the old connection stays as it was.
+- **Every Reconnect** now keeps the old connection if it works again by then, and names the environments that
+  still use it. Until now the first was removed, and the second stayed without a word.
 
 [What each answer means](/build/connections/#is-the-key-right).
 
