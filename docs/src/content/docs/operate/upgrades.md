@@ -164,13 +164,20 @@ again. The `composio_usage` table and the new column on the table of Composio de
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
 
+**Going back to v0.2.38** undoes what [v0.2.39 changed](#v0239).
+
+- **Let a large import finish first,** until its last runs have started. v0.2.38 reads less in one check
+  and leaves out the rest for good, for example more than 200 changed Asana tasks, 50 Jira issues or 20
+  emails on a managed Gmail connection. Upgrading again doesn't bring them back.
+- **Editing an old Asana task starts a run there again.**
+
 **Going back to v0.2.37** undoes what [v0.2.38 changed](#v0238).
 
 - **Save your edits before you go back.** v0.2.37 doesn't offer a draft made in v0.2.38. It is there
   again once you upgrade.
-- **A trigger on a long list starts nothing there**, a sheet of 5,000 rows for example, or another app's
-  list of 1,000: each check fails with *object is not iterable*. What was added meanwhile starts when
-  you upgrade again.
+- **A trigger on a long list starts nothing there**, a sheet of 5,000 rows for example, another app's
+  list of 1,000, or, coming from v0.2.39, any Asana project: each check fails with *object is not
+  iterable*. What was added meanwhile starts when you upgrade again.
 - **A run that a schedule or polled trigger starts there, and that waits, can hold up all the others
   again**, for up to 15 minutes each time.
 - **Reviews follow the old rules there**: an approval by someone who has left counts again.
