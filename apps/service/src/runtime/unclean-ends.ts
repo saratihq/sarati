@@ -8,8 +8,11 @@ import { rawQuery } from '../database/raw-query';
 /** How many unclean ends a step may be running in before it isn't run again. */
 export const STRIKES_MAX = 3;
 
-/** How many rounds of one step may be given up in a run before no later one is started. */
-export const ROUNDS_GIVEN_UP_MAX = 3;
+/** How many ends of the service may each cost a step rounds that are given up in a run, none of its rounds having ended by itself since, before no later one is started. */
+export const ENDS_IN_A_ROW_MAX = 3;
+
+/** How many may in all, whatever ended between them. */
+export const ENDS_IN_ALL_MAX = 10;
 
 const MAYBE_ANOTHER = 'Another step may have been the cause.';
 
@@ -19,8 +22,9 @@ export const givenUpText = (strikes: number): string =>
     ? `The service stopped unexpectedly ${strikes} times while this step was running, so it was not tried again. ${MAYBE_ANOTHER}`
     : `The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. ${MAYBE_ANOTHER}`;
 
-/** What a round of a step says that isn't started, as many rounds of it as may be having been given up in its run. */
-export const NOT_STARTED_TEXT = `The service stopped unexpectedly while this step was running in ${ROUNDS_GIVEN_UP_MAX} earlier rounds, so it is not started again in this run. ${MAYBE_ANOTHER}`;
+/** What a round of a step says that isn't started, `ends` of the service having cost it rounds in its run: as many as may in a row, or in all. There were more, the first round being tried again. */
+export const notStartedText = (ends: number): string =>
+  `The service stopped unexpectedly at least ${ends} times${ends === ENDS_IN_A_ROW_MAX ? ' in a row' : ''} while this step was running, so it is not started again in this run. ${MAYBE_ANOTHER}`;
 
 // The most steps one line of the log names.
 const NAMED_MAX = 20;
@@ -61,17 +65,37 @@ const STRIKE = `
 // Every step with a strike in a run tree that goes on, ended called runs of it included, with the tree's root.
 const STRUCK = `
   WITH RECURSIVE struck AS (
-    SELECT id, run_id, step_key, strikes, given_up, status FROM runtime_run_steps WHERE strikes > 0
+    SELECT id, run_id, step_key, strikes, given_up, begun_in, status FROM runtime_run_steps WHERE strikes > 0
   ), up AS (
     SELECT r.id AS run_id, r.workflow_id, r.id AS root, r.parent_run_id AS parent, r.status
       FROM runtime_runs r WHERE r.id IN (SELECT run_id FROM struck)
     UNION ALL
     SELECT u.run_id, u.workflow_id, p.id, p.parent_run_id, p.status FROM up u JOIN runtime_runs p ON p.id = u.parent
   )
-  SELECT s.id, s.run_id, s.step_key, s.strikes, s.given_up, s.status = 'running' AS at_work, u.root,
+  SELECT s.id, s.run_id, s.step_key, s.strikes, s.given_up, s.begun_in, s.status = 'running' AS at_work, u.root,
          CASE WHEN u.root <> u.run_id THEN u.workflow_id::text END AS workflow
     FROM struck s JOIN up u ON u.run_id = s.run_id
    WHERE u.parent IS NULL AND u.${UNFINISHED} ORDER BY s.run_id, s.step_key`;
+
+// In how many ends of the service rounds of step $3, of the called workflow $2 or of the root's own, were cut off that were given up in the run tree $1, since one of it
+// last ended by itself, those only refused left out, and which are still at work beside round $5 of run $4. One that ended while a given up one was at work counts as having ended after it.
+const IN_A_ROW = `
+  WITH RECURSIVE tree AS (
+    SELECT id, workflow_id FROM runtime_runs WHERE id = $1
+    UNION ALL
+    SELECT r.id, r.workflow_id FROM runtime_runs r JOIN tree t ON r.parent_run_id = t.id
+  ), rounds AS (
+    SELECT s.id, s.run_id, s.step_key, s.started_at, s.finished_at, s.given_up, s.strikes, s.begun_in
+      FROM tree t JOIN runtime_run_steps s ON s.run_id = t.id
+     WHERE s.node_id = $3 AND CASE WHEN $2::text IS NULL THEN t.id = $1 ELSE t.id <> $1 AND t.workflow_id::text = $2 END
+  )
+  SELECT count(DISTINCT begun_in) FILTER (WHERE given_up AND strikes > 0 AND started_at > (
+           SELECT COALESCE(max(finished_at), '-infinity') FROM rounds WHERE NOT given_up))::int AS in_a_row,
+         COALESCE(array_agg(id) FILTER (WHERE finished_at IS NULL AND NOT given_up AND (run_id, step_key) <> ($4, $5)), '{}') AS still_at_work
+    FROM rounds`;
+
+const ONE_ENDED = `
+  SELECT 1 FROM runtime_run_steps WHERE id = ANY($1) AND finished_at IS NOT NULL AND NOT given_up LIMIT 1`;
 
 interface Begun {
   starts: string;
@@ -86,6 +110,7 @@ interface Struck {
   step_key: string;
   strikes: number;
   given_up: boolean;
+  begun_in: string;
   at_work: boolean;
   root: string;
   workflow: string | null;
@@ -99,9 +124,12 @@ export interface StepAt {
   workflow: string | null;
 }
 
-// One step of a workflow in a run tree, whichever round, call or error output it runs in. No id in a drawn workflow holds a "/".
+// No id in a drawn workflow holds a "/".
+const nodeIn = (stepKey: string): string => stepKey.slice(stepKey.lastIndexOf('/') + 1);
+
+// One step of a workflow in a run tree, whichever round, call or error output it runs in.
 const stepOfWorkflow = ({ root, workflow, stepKey }: Omit<StepAt, 'runId'>): string =>
-  JSON.stringify([root, workflow, stepKey.slice(stepKey.lastIndexOf('/') + 1)]);
+  JSON.stringify([root, workflow, nodeIn(stepKey)]);
 
 const stepOf = ({ root, workflow, step_key }: Struck): string =>
   stepOfWorkflow({ root, workflow, stepKey: step_key });
@@ -113,8 +141,11 @@ export class UncleanEnds {
   private start: string | null = null;
   // By run, then by step key.
   private readonly struck = new Map<string, Map<string, { strikes: number; givenUp: boolean }>>();
-  // By step of a workflow in a run tree, how many of its rounds were given up.
-  private readonly roundsGivenUp = new Map<string, number>();
+  // By step of a workflow in a run tree, the starts whose ends cost it rounds that were given up.
+  private readonly lostIn = new Map<string, Set<string>>();
+  // By step too, once that is so many that it matters whether they were in a row: the rounds still at work, one of which may yet
+  // end by itself, or null once one did. It holds for this start, in which no more are given up.
+  private readonly stillAtWork = new Map<string, string[] | null>();
 
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
@@ -166,12 +197,12 @@ export class UncleanEnds {
     }
   }
 
-  /** Why a step isn't run, or null: it was given up, or so many of its rounds were that no later one is started. */
+  /** Why a step isn't run, or null: it was given up, or so many ends cost it rounds that no later one is started. */
   async refusal(at: StepAt): Promise<string | null> {
     const own = this.struck.get(at.runId)?.get(at.stepKey);
     if (own?.givenUp) return givenUpText(own.strikes);
-    if ((this.roundsGivenUp.get(stepOfWorkflow(at)) ?? 0) < ROUNDS_GIVEN_UP_MAX) return null;
-    return (await this.neverStarted(at)) ? NOT_STARTED_TEXT : null;
+    const ends = await this.tooManyEnds(at);
+    return ends !== null && (await this.neverStarted(at)) ? notStartedText(ends) : null;
   }
 
   /** A part of the step ended, an agent's model turn or tool call: its count begins again. */
@@ -203,9 +234,44 @@ export class UncleanEnds {
       );
     }
     for (const step of givenUp) {
-      this.roundsGivenUp.set(stepOf(step), (this.roundsGivenUp.get(stepOf(step)) ?? 0) + 1);
+      this.lostIn.set(stepOf(step), (this.lostIn.get(stepOf(step)) ?? new Set()).add(step.begun_in));
     }
     return now;
+  }
+
+  private async tooManyEnds(at: StepAt): Promise<number | null> {
+    const step = stepOfWorkflow(at);
+    const inAll = this.lostIn.get(step)?.size ?? 0;
+    if (inAll >= ENDS_IN_ALL_MAX) return ENDS_IN_ALL_MAX;
+    if (inAll < ENDS_IN_A_ROW_MAX) return null;
+    try {
+      return (await this.endedByItself(step, at)) ? null : ENDS_IN_A_ROW_MAX;
+    } catch (err) {
+      this.logger.warn(
+        `Couldn't read which rounds of ${at.stepKey} of run ${at.runId} were given up, so it goes on: ${errorMessage(err)}`,
+      );
+      return null;
+    }
+  }
+
+  // Whether a round of the step ended by itself since as many ends as may in a row cost it some.
+  private async endedByItself(step: string, at: StepAt): Promise<boolean> {
+    const atWork = this.stillAtWork.get(step);
+    if (atWork === null) return true;
+    if (atWork) {
+      const ended =
+        atWork.length > 0 && (await rawQuery(this.dataSource.manager, ONE_ENDED, [atWork])).length > 0;
+      if (ended) this.stillAtWork.set(step, null);
+      return ended;
+    }
+    const [given] = await rawQuery<{ in_a_row: number; still_at_work: string[] }>(
+      this.dataSource.manager,
+      IN_A_ROW,
+      [...[at.root, at.workflow, nodeIn(at.stepKey)], ...[at.runId, at.stepKey]],
+    );
+    const goesOn = !given || given.in_a_row < ENDS_IN_A_ROW_MAX;
+    this.stillAtWork.set(step, goesOn ? null : given.still_at_work);
+    return goesOn;
   }
 
   // Marks the round given up unless it had ended before, as one of a called workflow that starts over: that one runs again.

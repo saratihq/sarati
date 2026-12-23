@@ -456,7 +456,9 @@ This upgrade still stops the version you have now, so it can take longer one las
 Until now a step that ended the whole service, by filling its memory for example, was run again at every
 start, and took it down each time until the run was given up after about a hundred. Now such a step fails
 after the third, with a message, and the runs beside it go on. Only a step that was running beside it all
-three times fails with it. In a loop it is five times at most for the whole run:
+three times fails with it. In a loop it is five times at most for the whole run, or twelve if it happens
+only in some rounds. A loop that runs beside such a step can lose the rounds that were running then. Its
+other rounds go on, unless three stops cost it rounds with none ending in between, or ten did in all:
 [A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down). A service that stands
 still for about three minutes now ends itself, so that it is started again.
 

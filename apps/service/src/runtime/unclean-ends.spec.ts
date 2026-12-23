@@ -3,7 +3,14 @@ import type { DataSource } from 'typeorm';
 import { DagInterpreter } from './dag-interpreter';
 import type { DagActionNode, DagNode, DagPlan } from './dag-plan';
 import type { RunRecorder } from './run-recorder.service';
-import { givenUpText, NOT_STARTED_TEXT, STRIKES_MAX, UncleanEnds } from './unclean-ends';
+import {
+  ENDS_IN_A_ROW_MAX,
+  ENDS_IN_ALL_MAX,
+  givenUpText,
+  notStartedText,
+  STRIKES_MAX,
+  UncleanEnds,
+} from './unclean-ends';
 
 const action = (id: string, extra: Partial<DagActionNode> = {}): DagNode => ({
   kind: 'action',
@@ -64,16 +71,21 @@ describe('UncleanEnds', () => {
     step_key: string;
     strikes: number;
     given_up: boolean;
+    begun_in: string;
     at_work: boolean;
     root: string;
     workflow: string | null;
   }
   const row = (step_key: string, strikes: number, extra: Partial<Row> = {}): Row => ({
-    ...{ run_id: 'r', step_key, strikes, given_up: false, at_work: false, root: 'r', workflow: null },
+    ...{ run_id: 'r', step_key, strikes, given_up: false, begun_in: '3', at_work: false },
+    ...{ root: 'r', workflow: null },
     ...extra,
   });
-  /** On a database that holds `steps`, each its own id, and knows those in `ended` to have ended before; `locked` names the statement that fails. */
-  const onSteps = (steps: Row[], { ended = [] as string[], locked = '' } = {}) => {
+  /** On a database that holds `steps`, each its own id, knows those in `ended` to have ended before and `inARow` ends to have cost them rounds in a row; `locked` names the statement that fails. */
+  const onSteps = (
+    steps: Row[],
+    { ended = [] as string[], inARow = ENDS_IN_A_ROW_MAX, locked = '' } = {},
+  ) => {
     const said: string[] = [];
     const givenUp: string[] = [];
     const query = (sql: string, params: unknown[] = []): Promise<unknown> => {
@@ -85,6 +97,7 @@ describe('UncleanEnds', () => {
       if (sql.includes('strikes + 1')) return Promise.resolve([{ struck: 1 }]);
       if (sql.includes('AS at_work'))
         return Promise.resolve(steps.map((step) => ({ ...step, id: step.step_key })));
+      if (sql.includes('AS in_a_row')) return Promise.resolve([{ in_a_row: inARow, still_at_work: [] }]);
       if (sql.includes('AS marked'))
         return Promise.resolve([{ marked: !ended.includes(params[1] as string) }]);
       if (sql.includes('given_up = true')) givenUp.push(...(params[0] as string[]));
@@ -146,27 +159,75 @@ describe('UncleanEnds', () => {
     expect(await later.refusal('loop#2/bad')).toBeNull();
   });
 
-  it('starts no round after the third given up, in that run alone, but runs again one that had ended before', async () => {
-    const steps = [
-      row('loop#1/bad', 3, { given_up: true }),
-      row('loop#2/bad', 1, { given_up: true }),
-      row('loop#3/bad', 1, { at_work: true }),
-    ];
+  /** `rounds` of a step given up, `atOnce` of them in each end of the service. */
+  const givenUp = (rounds: number, atOnce = 1) =>
+    Array.from({ length: rounds }, (_, i) =>
+      row(`loop#${i + 1}/bad`, i < atOnce ? 3 : 1, {
+        given_up: true,
+        begun_in: `before ${Math.floor(i / atOnce)}`,
+      }),
+    );
+
+  it('starts no round after three ends in a row that cost it one, in that run alone, but runs again one that had ended before', async () => {
+    const steps = [...givenUp(2), row('loop#3/bad', 1, { at_work: true })];
     const { ends, refusal } = onSteps(steps, { ended: ['loop#0/bad'] });
     await ends.begin(1);
-    expect(await refusal('loop#4/bad')).toBe(NOT_STARTED_TEXT);
+    expect(await refusal('loop#4/bad')).toBe(notStartedText(ENDS_IN_A_ROW_MAX));
     expect(await refusal('loop#0/bad')).toBeNull();
     expect(await refusal('loop#4/beside')).toBeNull();
     expect(await refusal('loop#4/bad', { runId: 'other', root: 'other' })).toBeNull();
     expect(await refusal('loop#4/bad', { workflow: 'called' })).toBeNull();
   });
 
-  it('counts the calls of one workflow in a run together, by its step', async () => {
-    const called = (run_id: string, given_up: boolean) =>
-      row('bad', 1, { ...{ run_id, given_up, at_work: !given_up }, workflow: 'w' });
-    const { ends, refusal } = onSteps([called('c1', true), called('c2', true), called('c3', false)]);
+  it('starts one after more than three that were not in a row, until the tenth, and reads that once in a start', async () => {
+    const nine = onSteps(givenUp(9), { inARow: 2 });
+    await nine.ends.begin(1);
+    const before = nine.said.length;
+    expect(await nine.refusal('loop#20/bad')).toBeNull();
+    expect(await nine.refusal('loop#21/bad')).toBeNull();
+    expect(nine.said.slice(before)).toEqual(['WITH RECURSIVE']);
+
+    const ten = onSteps(givenUp(10), { inARow: 1 });
+    await ten.ends.begin(1);
+    expect(await ten.refusal('loop#20/bad')).toBe(notStartedText(ENDS_IN_ALL_MAX));
+  });
+
+  it('counts the rounds that one end of the service cost as one', async () => {
+    const twoEnds = onSteps(givenUp(8, 4));
+    await twoEnds.ends.begin(1);
+    const before = twoEnds.said.length;
+    expect(await twoEnds.refusal('loop#20/bad')).toBeNull();
+    expect(twoEnds.said).toHaveLength(before);
+
+    const nineEnds = onSteps(givenUp(36, 4), { inARow: 2 });
+    await nineEnds.ends.begin(1);
+    expect(await nineEnds.refusal('loop#40/bad')).toBeNull();
+  });
+
+  it('reads once in a start that no later one is started, and starts one when it cannot read it', async () => {
+    const { said, ends, refusal } = onSteps(givenUp(3));
     await ends.begin(1);
-    expect(await refusal('bad', { runId: 'c4', workflow: 'w' })).toBe(NOT_STARTED_TEXT);
+    const before = said.length;
+    for (const round of [4, 5, 6]) {
+      expect(await refusal(`loop#${round}/bad`)).toBe(notStartedText(ENDS_IN_A_ROW_MAX));
+    }
+    expect(said.slice(before).filter((sql) => sql === 'WITH RECURSIVE')).toHaveLength(1);
+
+    const locked = onSteps(givenUp(3), { locked: 'AS in_a_row' });
+    await locked.ends.begin(1);
+    expect(await locked.refusal('loop#4/bad')).toBeNull();
+  });
+
+  it('counts the calls of one workflow in a run together, by its step', async () => {
+    const called = (run_id: string, begun_in: string, given_up: boolean) =>
+      row('bad', 1, { ...{ run_id, begun_in, given_up, at_work: !given_up }, workflow: 'w' });
+    const { ends, refusal } = onSteps([
+      called('c1', '1', true),
+      called('c2', '2', true),
+      called('c3', '3', false),
+    ]);
+    await ends.begin(1);
+    expect(await refusal('bad', { runId: 'c4', workflow: 'w' })).toBe(notStartedText(ENDS_IN_A_ROW_MAX));
     expect(await refusal('bad', { runId: 'c4', workflow: 'another' })).toBeNull();
   });
 

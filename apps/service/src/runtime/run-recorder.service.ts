@@ -456,11 +456,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
     // A row still running was cut off: its failed tries count on, an error on it is its last try's, and it waits on for its next, but for an agent, whose turn begins anew.
+    // One given up keeps the start it was cut off in, which says what was lost at the same time.
     await this.write('stepStarted', scopedRunId, [
       `INSERT INTO runtime_run_steps AS s (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
        VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
-       DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = $7,
+       DO UPDATE SET status = 'running', pinned = $6, continued = false, begun_in = CASE WHEN s.given_up THEN s.begun_in ELSE $7 END,
                      error = CASE WHEN s.status = 'running' THEN s.error END,
                      failed_tries = CASE WHEN s.status = 'running' THEN s.failed_tries ELSE 0 END,
                      next_try_at = CASE WHEN s.status = 'running' AND s.kind <> 'agent' THEN s.next_try_at END`,

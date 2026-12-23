@@ -378,7 +378,9 @@ In a loop, a later round can say one of these instead:
 
 *The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. Another step may have been the cause.*
 
-*The service stopped unexpectedly while this step was running in 3 earlier rounds, so it is not started again in this run. Another step may have been the cause.*
+*The service stopped unexpectedly at least 3 times in a row while this step was running, so it is not started again in this run. Another step may have been the cause.*
+
+*The service stopped unexpectedly at least 10 times while this step was running, so it is not started again in this run. Another step may have been the cause.*
 
 The service went down three times without being told to, and this step was at work each time. The service's
 log has a line at that start, `The service ended without being told to 3 times or more while these step(s) were running`,

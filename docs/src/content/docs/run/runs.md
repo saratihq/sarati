@@ -116,9 +116,19 @@ A step that was running beside it all three times fails with it, since the servi
 apart. A short step does too, if it begins each time together with one that ends the service at once.
 
 In a loop, each round runs the same step again. Once one round of it has been given up, a later round is
-given up the first time the service stops while it runs. After three rounds, no further one is started in
-that run: each fails with a message that says so. So one step ends the service five times at most in one
-run, and the next run of the workflow counts from the beginning.
+given up the first time the service stops while it runs. No further round is started in that run, and each
+fails with a message that says so:
+
+- after three stops in a row that each cost the step a round, when no round of it has ended by itself in
+  between. A step that takes the service down in every round does so five times at most in one run.
+- after ten such stops in all, for a step that does it only in some rounds. That is twelve times at most.
+
+Rounds or calls that run at the same time, and are lost in the same stop, count once.
+
+A loop that runs beside such a step can lose the rounds that were running when the service went down. Its
+other rounds go on, unless three stops cost it rounds with none ending in between, or ten did in all. The
+first happens to a loop whose rounds take longer than the other step takes to stop the service. The next
+run of the workflow counts from the beginning.
 
 A step that waits, for an approval, on a **Wait** step or for its next try, is never given up this way. A
 restart, an upgrade and a start that fails, because the port is in use for example, don't count. In a

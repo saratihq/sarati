@@ -1,7 +1,10 @@
 import { createServer, type AddressInfo } from 'node:net';
 
 import { Client } from 'pg';
+import { DataSource } from 'typeorm';
 
+import { newId } from '../src/database/ids';
+import { UncleanEnds } from '../src/runtime/unclean-ends';
 import { ir, irNode } from './support/golden-docs';
 import { callStep, chain, edgeOn, HitFixture, MOCK_USER_ID, until } from './support/limits-fixture';
 import { bootService, startService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
@@ -12,7 +15,9 @@ const GIVEN_UP =
 const GIVEN_UP_AGAIN =
   'The service stopped unexpectedly while this step was running, as it had in an earlier round, so it was not tried again. Another step may have been the cause.';
 const NOT_STARTED =
-  'The service stopped unexpectedly while this step was running in 3 earlier rounds, so it is not started again in this run. Another step may have been the cause.';
+  'The service stopped unexpectedly at least 3 times in a row while this step was running, so it is not started again in this run. Another step may have been the cause.';
+const NOT_STARTED_AFTER_TEN =
+  'The service stopped unexpectedly at least 10 times while this step was running, so it is not started again in this run. Another step may have been the cause.';
 
 interface StepRow {
   step_key: string;
@@ -82,6 +87,50 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     const { workflow_id } = await post('/api/deploy', { workflow_json: { ...drawn, name } });
     return irNode('call', 'orchestr:call_workflow', { workflow_id });
   };
+
+  const loop = (rounds: number) =>
+    irNode('loop', 'orchestr:loop', {
+      mode: 'while',
+      condition: { left: '{{loopRound}}', op: 'lt', right: rounds - 1 },
+      max_iterations: rounds,
+    });
+
+  /** Four calls at once of a workflow whose one step asks at `/<name>-<round>`, for each round of a loop. */
+  const fourAtOnce = async (name: string) => {
+    const trigger = irNode('trigger', 'orchestr:tool_trigger', {
+      ...{ tool_name: name, description: name },
+      inputs: [{ name: 'round', type: 'string', description: 'which round', required: true }],
+    });
+    const step = irNode('each', 'http.send_request', {
+      ...{ method: 'GET', url: `${fixture.base}/${name}-{{trigger.round}}` },
+    });
+    const drawn = ir([trigger, step], chain(['trigger', 'each']));
+    const { workflow_id } = await post('/api/deploy', { workflow_json: { ...drawn, name } });
+    const calls = [1, 2, 3, 4].map((n) =>
+      goesOn(
+        irNode(`call${n}`, 'orchestr:call_workflow', { workflow_id, input: { round: '{{loopRound}}' } }),
+      ),
+    );
+    return { calls, edges: calls.map(({ id }) => edgeOn('loop', id)) };
+  };
+
+  /** How often each error, or none, ended the steps of the runs `runId` called. */
+  const endedInCalls = async (runId: string): Promise<Record<string, number>> => {
+    const { rows } = await db.query<{ error: string | null; steps: number }>(
+      `SELECT s.error, count(*)::int AS steps FROM runtime_run_steps s JOIN runtime_runs r ON r.id = s.run_id
+        WHERE r.parent_run_id = $1 AND s.finished_at IS NOT NULL GROUP BY s.error`,
+      [`${MOCK_USER_ID}:${runId}`],
+    );
+    return Object.fromEntries(rows.map(({ error, steps }) => [String(error), steps]));
+  };
+
+  const goesOn = (step: ReturnType<typeof irNode>) => ({
+    ...step,
+    parameters: { ...step.parameters, onError: 'continue' },
+  });
+
+  const asks = (path: string) =>
+    goesOn(irNode('asks', 'http.send_request', { method: 'GET', url: `${fixture.base}/${path}` }));
 
   const parked = (runId: string) => becomes(runId, 'waiting');
 
@@ -313,23 +362,12 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await becomes('locked', 'completed');
   }, 240_000);
 
-  it('is given up at its first strike once an earlier round of it was, and not started once three were, in a loop, in the calls of a workflow and in a loop inside one', async () => {
-    const loop = (rounds: number) =>
-      irNode('loop', 'orchestr:loop', {
-        mode: 'while',
-        condition: { left: '{{loopRound}}', op: 'lt', right: rounds - 1 },
-        max_iterations: rounds,
-      });
-    const goesOn = (step: ReturnType<typeof irNode>) => ({
-      ...step,
-      parameters: { ...step.parameters, onError: 'continue' },
-    });
-    const asks = (path: string) =>
-      goesOn(irNode('asks', 'http.send_request', { method: 'GET', url: `${fixture.base}/${path}` }));
+  it('is given up at its first strike once an earlier round of it was, and not started once three in a row were, in a loop, in the calls of a workflow, four at once too, and in a loop inside one', async () => {
     const rounds = [0, 1, 2, 3, 4, 5];
     // The first round of the loop inside the called workflow is a good one, which each start runs again.
     for (const round of rounds) fixture.hold(`/plain-${round}`);
     for (const round of rounds.slice(1)) fixture.hold(`/within-${round}`);
+    for (const round of rounds) fixture.hold(`/all-four-${round}`);
     ['/called', '/last'].forEach((path) => fixture.hold(path));
 
     const inside = irNode('trigger', 'orchestr:tool_trigger', {
@@ -343,6 +381,8 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await start('within', [irNode('call', 'orchestr:call_workflow', { workflow_id })], []);
     const called = goesOn(await callable('one-step', [callStep(fixture.base, 'called')]));
     await start('calls-each-round', [loop(6), called], chain(['loop', 'call']));
+    const four = await fourAtOnce('all-four');
+    await start('all-four', [loop(6), ...four.calls], four.edges);
     await start('plain', [loop(6), asks('plain-{{loopRound}}')], chain(['loop', 'asks']));
 
     // Three crashes in the first round that is guilty, then one in each of the next two.
@@ -352,16 +392,24 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
       await fixture.untilHit(`/plain-${round}`, nth);
       await fixture.untilHit(`/within-${round + 1}`, nth);
       await fixture.untilHit('/called', down + 1);
+      await fixture.untilHit(`/all-four-${round}`, 4 * nth);
       await service.crash();
       await boot();
     }
     await becomes('plain', 'completed');
     await becomes('calls-each-round', 'completed');
+    await becomes('all-four', 'completed');
     await fixture.untilHit('/last', 1);
 
     const sent = (path: string) => rounds.map((round) => fixture.count(`/${path}-${round}`));
     expect(sent('plain')).toEqual([3, 1, 1, 0, 0, 0]);
     expect(sent('within')).toEqual([6, 3, 1, 1, 0, 0]);
+    expect(sent('all-four')).toEqual([12, 4, 4, 0, 0, 0]);
+    expect(await endedInCalls('all-four')).toEqual({
+      [GIVEN_UP]: 4,
+      [GIVEN_UP_AGAIN]: 8,
+      [NOT_STARTED]: 12,
+    });
     expect(fixture.count('/called')).toBe(5);
     const plain = await stepsOf('plain');
     expect(rounds.map((round) => plain[`loop#${round}/asks`]!.error)).toEqual([
@@ -389,6 +437,56 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
     await start('plain-again', [loop(6), asks('plain-{{loopRound}}')], chain(['loop', 'asks']));
     await becomes('plain-again', 'completed');
     expect(sent('plain')).toEqual([4, 2, 2, 1, 1, 1]);
+  }, 300_000);
+
+  it('is started in later rounds while others of it end by themselves, so a loop beside a guilty one loses only the rounds at work then, however many at once, and no more once it lost some ten times', async () => {
+    // The round of each loop at work at each crash: guilty in every one, beside that one, and guilty in every fourth.
+    const atWork = {
+      guilty: [0, 0, 0, 1, 2],
+      blameless: [5, 5, 5, 10, 15],
+      fourth: [3, 3, 3, 7, 11, 15, 19, 23, 27, 31, 35, 39],
+    };
+    // Four calls at once in each of its rounds.
+    const four = await fourAtOnce('four');
+    const fourAtWork = [1, 1, 1, 6, 11];
+    for (const round of fourAtWork) fixture.hold(`/four-${round}`);
+    await start('four', [loop(20), ...four.calls], four.edges);
+    const loops = Object.entries(atWork);
+    for (const [name, rounds] of [...loops, ['fourth', [43]] as const]) {
+      for (const round of rounds) fixture.hold(`/${name}-${round}`);
+      if (rounds.length > 1)
+        await start(name, [loop(60), asks(`${name}-{{loopRound}}`)], chain(['loop', 'asks']));
+    }
+    for (const down of atWork.fourth.keys()) {
+      for (const [name, rounds] of loops) {
+        const round = rounds[down];
+        if (round === undefined) await becomes(name, 'completed');
+        else await fixture.untilHit(`/${name}-${round}`, down < 3 ? down + 1 : 1);
+      }
+      const fourth = fourAtWork[down];
+      if (fourth === undefined) await becomes('four', 'completed');
+      else await fixture.untilHit(`/four-${fourth}`, 4 * (down < 3 ? down + 1 : 1));
+      await service.crash();
+      await boot();
+    }
+    await becomes('fourth', 'completed');
+
+    const ended = async (name: string) => {
+      const steps = await stepsOf(name);
+      return Array.from({ length: 60 }, (_, round) => steps[`loop#${round}/asks`]!.error);
+    };
+    const expected = (rounds: number[], from: number, text: string | null) =>
+      Array.from({ length: 60 }, (_, round) => {
+        if (round >= from) return text;
+        if (round === rounds[0]) return GIVEN_UP;
+        return rounds.includes(round) ? GIVEN_UP_AGAIN : null;
+      });
+    expect(await ended('guilty')).toEqual(expected(atWork.guilty, 3, NOT_STARTED));
+    expect(await ended('blameless')).toEqual(expected(atWork.blameless, 60, null));
+    expect(await ended('fourth')).toEqual(expected(atWork.fourth, 40, NOT_STARTED_AFTER_TEN));
+    expect(loops.map(([name]) => fixture.countUnder(`/${name}-`))).toEqual([5, 62, 42]);
+    expect(await endedInCalls('four')).toEqual({ null: 68, [GIVEN_UP]: 4, [GIVEN_UP_AGAIN]: 8 });
+    expect(fixture.countUnder('/four-')).toBe(88);
   }, 300_000);
 
   it('goes on after any number of starts while it waits, and so does a run an earlier version gave up for them, but never one whose row has ended', async () => {
@@ -484,4 +582,178 @@ describe('a step running each time the service goes down (e2e, DBOS on)', () => 
       { status: 'running', error: null, strikes: 0 },
     ]);
   }, 240_000);
+});
+
+/** Which rounds count as given up in a row is read from the steps' rows, on Postgres. */
+describe('the rounds of a step given up (e2e)', () => {
+  let database: DataSource;
+  let user = '';
+  let ends: UncleanEnds;
+
+  type Round = 'given up' | 'ended' | 'at work' | 'not started';
+  const runs: Record<string, Array<[Round, number, number?, string?, number?]>> = {
+    // What became of each round, when it began, when it ended, which step it is of, and the start it was cut off in if not its own.
+    three: [
+      ['ended', 0, 1],
+      ['given up', 2, 3],
+      ['given up', 4, 5],
+      ['given up', 6, 7],
+    ],
+    between: [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['ended', 4, 5],
+      ['given up', 6, 7],
+    ],
+    after: [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['given up', 4, 5],
+      ['ended', 6, 7],
+    ],
+    beside: [
+      ['given up', 0, 9],
+      ['given up', 1, 9],
+      ['given up', 6, 9],
+      ['ended', 2, 7],
+    ],
+    'another step': [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['ended', 4, 5, 'other'],
+      ['given up', 6, 7],
+    ],
+    'not started': [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['given up', 4, 5],
+      ['not started', 6, 7],
+    ],
+    'ends well': [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['given up', 4, 5],
+      ['at work', 5],
+    ],
+    'ends too': [
+      ['given up', 0, 1],
+      ['given up', 2, 3],
+      ['given up', 4, 5],
+      ['at work', 5],
+    ],
+    nine: Array.from({ length: 18 }, (_, i) => [i % 2 ? 'ended' : 'given up', i, i + 0.5]),
+    'nine, and more not started': [
+      ...Array.from({ length: 18 }, (_, i): [Round, number, number] => [
+        i % 2 ? 'ended' : 'given up',
+        i,
+        i + 0.5,
+      ]),
+      ['not started', 18, 18.1],
+      ['not started', 18.2, 18.3],
+      ['not started', 18.4, 18.5],
+    ],
+    ten: Array.from({ length: 20 }, (_, i) => [i % 2 ? 'ended' : 'given up', i, i + 0.5]),
+    'four at once, twice': Array.from({ length: 8 }, (_, i) => ['given up', i, 9, 'asks', i < 4 ? 1 : 2]),
+    'four at once, three times': Array.from({ length: 12 }, (_, i) => [
+      ...(['given up', i, 13, 'asks', Math.floor(i / 4)] as const),
+    ]),
+    'four at once, twice since one ended': [
+      ['given up', 0, 1],
+      ['ended', 2, 3],
+      ...Array.from({ length: 8 }, (_, i): (typeof runs)[string][number] => [
+        ...(['given up', 4 + i, 13, 'asks', i < 4 ? 4 : 5] as const),
+      ]),
+    ],
+    'four at once, nine times': Array.from({ length: 45 }, (_, i) =>
+      i % 5 === 4 ? ['ended', i, i + 0.5] : ['given up', i, i + 0.5, 'asks', Math.floor(i / 5)],
+    ),
+  };
+  const insertRun = (id: string, parent: string | null = null, workflow: string | null = null) =>
+    database.query(
+      `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, parent_run_id, workflow_id)
+       VALUES ($1, $1, $2, 'p', 'running', $3, $4) ON CONFLICT DO NOTHING`,
+      [id, user, parent, workflow],
+    );
+  const insertRounds = async (run: string, rounds: (typeof runs)[string], first = 0) => {
+    for (const [i, [became, began, ended, step = 'asks', start = Math.floor(began)]] of rounds.entries()) {
+      const givenUp = became === 'given up';
+      await database.query(
+        `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, strikes, given_up, begun_in, started_at, finished_at)
+         VALUES ($1, $2, $3, $4, 'action', $5, $6, $7, $8, now() + $9 * interval '1 second', now() + $10 * interval '1 second')
+         ON CONFLICT DO NOTHING`,
+        [
+          ...[newId(), run, `loop#${first + i}/${step}`, step, became === 'at work' ? 'running' : 'error'],
+          ...[givenUp ? 1 : 0, givenUp || became === 'not started', start, began, ended],
+        ],
+      );
+    }
+  };
+
+  /** What the next round of the step is told, which has its row by then as any that begins. */
+  const refusal = async (run: string, workflow: string | null = null, runId = run) => {
+    if (runId !== run) await insertRun(runId, run, workflow);
+    await insertRounds(runId, [['at work', 20]], 99);
+    return ends.refusal({ runId, stepKey: 'loop#99/asks', root: run, workflow });
+  };
+
+  beforeAll(async () => {
+    database = await new DataSource({
+      type: 'postgres',
+      url: await createE2eDatabase(ADMIN_URL),
+    }).initialize();
+    user = newId();
+    await database.query(`INSERT INTO users (id, email, name) VALUES ($1, 'rounds@example.com', 'Rounds')`, [
+      user,
+    ]);
+    for (const [run, rounds] of Object.entries(runs)) {
+      await insertRun(run);
+      await insertRounds(run, rounds);
+    }
+    ends = new UncleanEnds(database);
+    await ends.begin(5_000);
+  }, 120_000);
+
+  afterAll(() => database.destroy());
+
+  it('count while none of it has ended by itself since the last began, whatever became of the others', async () => {
+    const answers = async (names: string[]) => Promise.all(names.map((name) => refusal(name)));
+    const stopped = ['three', 'another step', 'not started', 'four at once, three times'];
+    expect(await answers(stopped)).toEqual(stopped.map(() => NOT_STARTED));
+    const goOn = ['between', 'after', 'beside', 'nine', 'nine, and more not started'];
+    const atOnce = ['four at once, twice', 'four at once, twice since one ended', 'four at once, nine times'];
+    expect(await answers([...goOn, ...atOnce])).toEqual([...goOn, ...atOnce].map(() => null));
+    expect(await refusal('ten')).toBe(NOT_STARTED_AFTER_TEN);
+  });
+
+  it('count until one still at work ends by itself, and on if that is given up too', async () => {
+    expect(await refusal('ends well')).toBe(NOT_STARTED);
+    expect(await refusal('ends too')).toBe(NOT_STARTED);
+    await database.query(
+      `UPDATE runtime_run_steps SET finished_at = now(), given_up = (run_id = 'ends too') WHERE finished_at IS NULL AND step_key = 'loop#3/asks'`,
+    );
+    expect(await refusal('ends well')).toBeNull();
+    expect(await refusal('ends too')).toBe(NOT_STARTED);
+  });
+
+  it('are those of all calls of one workflow in a run together, and of no other', async () => {
+    const [called, other] = [newId(), newId()];
+    for (const id of [called, other]) {
+      await database.query(`INSERT INTO workflows (id, name) VALUES ($1, 'called')`, [id]);
+    }
+    for (const root of ['calls', 'calls on']) {
+      await insertRun(root);
+      for (const [i, call] of runs.three!.slice(1).entries()) {
+        await insertRun(`${root} ${i}`, root, called);
+        await insertRounds(`${root} ${i}`, [call]);
+      }
+      await insertRun(`${root} last`, root, root === 'calls' ? other : called);
+      await insertRounds(`${root} last`, [['ended', 8, 9]]);
+    }
+    ends = new UncleanEnds(database);
+    await ends.begin(5_000);
+    expect(await refusal('calls', called, 'calls next')).toBe(NOT_STARTED);
+    expect(await refusal('calls', other, 'calls other')).toBeNull();
+    expect(await refusal('calls')).toBeNull();
+    expect(await refusal('calls on', called, 'calls on next')).toBeNull();
+  });
 });
