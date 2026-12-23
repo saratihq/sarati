@@ -382,6 +382,11 @@ emailed which device it was and when, once a day at most.
   `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
   what a sign-in answers. `issuer` names the provider where its sessions share the pause.
 
+#### Sarati no longer shows inside another site's page
+
+Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
+buttons. A dashboard that showed Sarati in a frame needs a link instead.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

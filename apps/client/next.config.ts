@@ -17,10 +17,18 @@ const nextConfig: NextConfig = {
       { source: "/sso-callback", destination: "/", permanent: false },
     ];
   },
-  // A sign-in callback URL carries the provider's one-time code.
   async headers() {
     return [
       {
+        // No other site may show a page of ours in a frame, where a click could be led astray.
+        source: "/:path*",
+        headers: [
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "X-Frame-Options", value: "DENY" },
+        ],
+      },
+      {
+        // A sign-in callback URL carries the provider's one-time code.
         source: "/auth/:provider(oidc|google|github)/callback",
         headers: [
           { key: "Referrer-Policy", value: "no-referrer" },
@@ -28,11 +36,9 @@ const nextConfig: NextConfig = {
         ],
       },
       {
-        // Approving an agent is one click: no other site may frame it, and its address carries the request.
+        // The address of the page that approves an agent carries the request.
         source: "/oauth/authorize",
         headers: [
-          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
-          { key: "X-Frame-Options", value: "DENY" },
           { key: "Referrer-Policy", value: "no-referrer" },
           { key: "Cache-Control", value: "no-store" },
         ],

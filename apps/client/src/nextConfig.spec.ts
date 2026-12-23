@@ -30,10 +30,17 @@ describe("next.config redirects", () => {
 });
 
 describe("next.config headers", () => {
-  it("lets no other site frame the page that approves an agent, and leaks its request to none", async () => {
+  it.each(["/", "/login", "/join/a-token", "/settings/security", "/workflows/w1/edit", "/oauth/authorize?request=h1", "/no-such-page"])(
+    "lets no other site show %s in a frame, where a click could be led astray",
+    async (path) => {
+      const response = await unstable_getResponseFromNextConfig({ url: `${ORIGIN}${path}`, nextConfig });
+      expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
+      expect(response.headers.get("x-frame-options")).toBe("DENY");
+    },
+  );
+
+  it("leaks the request of the page that approves an agent to no other site", async () => {
     const response = await unstable_getResponseFromNextConfig({ url: `${ORIGIN}/oauth/authorize?request=h1`, nextConfig });
-    expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'none'");
-    expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
