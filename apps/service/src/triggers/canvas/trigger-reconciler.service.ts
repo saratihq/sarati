@@ -10,6 +10,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { runBounded } from '../../common/bounded';
 import { withDeadline } from '../../common/deadline';
 import { errorMessage } from '../../common/error-message';
+import { whole } from '../../common/whole-json';
 import { ConnectionsService } from '../../connections/connections.service';
 import { heldTriggerMessage, type WhileHeld } from '../../connections/run-as-account';
 import type { EnvConfig } from '../../config/env.config';
@@ -817,7 +818,8 @@ export class TriggerReconcilerService {
       secret,
       registration,
     };
-    await store.put(WEBHOOK_REGISTRATION_KEY, webhook);
+    // `registrationHeld` reads into every one there is: text Postgres can't read would fail it for all of them.
+    await store.put(WEBHOOK_REGISTRATION_KEY, whole(webhook));
     await this.forgetRetiredHeldBy(webhook);
     return webhook;
   }
