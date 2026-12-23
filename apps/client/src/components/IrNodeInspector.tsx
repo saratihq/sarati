@@ -2973,8 +2973,8 @@ function AppTriggerConfig({
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             data-testid="trigger-slot-connection"
           >
-            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span> — production&apos;s{" "}
-            {appDisplayName(app ?? "")}{" "}slot. Change it under{" "}
+            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span>{" "}
+            — the {appDisplayName(app ?? "")} account for production. Change it under{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
             </Link>
@@ -2988,8 +2988,8 @@ function AppTriggerConfig({
           >
             <AlertTriangle size={11} className="shrink-0 mt-[1px]" />
             <span>
-              No production slot for {appDisplayName(app ?? "")}
-              {" yet — this trigger can't go live until one is assigned under "}
+              Production has no {appDisplayName(app ?? "")}
+              {" account yet — this trigger can't go live until one is assigned under "}
               <Link href="/integrations" target="_blank" className="underline" style={{ color: "inherit" }}>
                 Integrations
               </Link>
@@ -3068,7 +3068,7 @@ function AppTriggerConfig({
                 fallback={plainText}
                 connectionHint={
                   needsConnection && !pickerConnectionId
-                    ? `Assign a production slot for ${appDisplayName(app ?? "")} (or connect an account) to pick from a list instead of typing an id.`
+                    ? `Assign an account for ${appDisplayName(app ?? "")} to production (or connect one) to pick from a list instead of typing an id.`
                     : undefined
                 }
               />
@@ -4117,7 +4117,8 @@ function AgentEditor({
           ))}
         </select>
         <p className="text-[10px] m-0 mt-1 leading-snug" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Runs on the {provider} account — the environment&apos;s slot on a promoted run, or the account you pick below.
+          Runs on the {group?.provider ?? provider}{" "}
+          account — the environment&apos;s on a promoted run, or the one you pick below.
         </p>
       </div>
 
@@ -4135,8 +4136,8 @@ function AgentEditor({
         helpText={
           <>
             Optional — with none chosen the model runs on your only active {group?.provider ?? provider}{" "}
-            account, and a promoted run always on its environment&apos;s {provider}{" "}
-            slot (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in{" "}
+            account, and a promoted run always on its environment&apos;s {group?.provider ?? provider}{" "}
+            account (the same kind of connection the LLM steps use). Picking one pins only a Default run. Manage accounts in{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
             </Link>

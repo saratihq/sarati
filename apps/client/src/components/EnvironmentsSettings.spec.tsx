@@ -5,8 +5,10 @@ import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
 import EnvironmentsSettings from "@/components/EnvironmentsSettings";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
+import { toast } from "@/lib/toast";
 import { useOrgs } from "@/store/useOrgs";
 
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listConnections: vi.fn(),
@@ -18,6 +20,7 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   listEnvironments: vi.fn(),
   createEnvironment: vi.fn(),
   assignSlot: vi.fn(),
+  emptySlot: vi.fn(),
   renameEnvironment: vi.fn(),
   deleteEnvironment: vi.fn(),
 }));
@@ -204,6 +207,33 @@ describe("EnvironmentsSettings delete", () => {
     settle();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Delete qa" })).not.toBeInTheDocument());
     expect(deleteEnvironment).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("EnvironmentsSettings: an account taken out of an environment", () => {
+  it("is removed from it by the app's name, as the question, the refusal and the answer say", async () => {
+    vi.mocked(envApi.emptySlot).mockRejectedValueOnce(new Error("Can't reach the Sarati server.")).mockResolvedValueOnce(undefined);
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "slack", connection_id: "c-1", account_label: "Acme", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, connected_at: null }],
+        },
+      ],
+    });
+    render(<EnvironmentsSettings />);
+    const remove = async () => {
+      await userEvent.click(await screen.findByRole("button", { name: "Remove the Slack account from qa" }));
+      const question = screen.getByRole("dialog", { name: "Remove the Slack account from qa?" });
+      expect(question).toHaveTextContent("The account itself stays in Default.");
+      await userEvent.click(within(question).getByRole("button", { name: "Remove account" }));
+    };
+
+    await remove();
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Couldn't remove the Slack account from qa", "Can't reach the Sarati server."));
+    await remove();
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Removed the Slack account from qa"));
+    expect(envApi.emptySlot).toHaveBeenLastCalledWith("e1", "slack");
   });
 });
 
