@@ -1,7 +1,7 @@
 import { writeSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 
-// Preloaded into a service under test: at each SIGUSR2 it writes what the process has loaded so far, packages by name and files of ours by path, in order.
+// Preloaded into a service under test: at each SIGWINCH, which Nest does not take for a stop as it does SIGUSR2, it writes what the process has loaded so far, packages by name and files of ours by path, in order.
 const loaded = new Set<string>();
 registerHooks({
   resolve(specifier, context, next) {
@@ -11,4 +11,4 @@ registerHooks({
     return found;
   },
 });
-process.on('SIGUSR2', () => writeSync(1, `loaded ${JSON.stringify([...loaded])}\n`));
+process.on('SIGWINCH', () => writeSync(1, `loaded ${JSON.stringify([...loaded])}\n`));

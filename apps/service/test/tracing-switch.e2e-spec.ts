@@ -7,7 +7,7 @@ const NO_ADDRESS = { OTEL_EXPORTER_OTLP_ENDPOINT: '', OTEL_EXPORTER_OTLP_TRACES_
 const isTracing = (file: string): boolean => /opentelemetry|^src\/tracing\/on\//.test(file);
 
 async function loadedBy(service: ServiceProcess): Promise<string[]> {
-  process.kill(service.pid, 'SIGUSR2');
+  process.kill(service.pid, 'SIGWINCH');
   await service.logged(/^loaded \[.*\]$/m);
   return JSON.parse(/^loaded (\[.*\])$/m.exec(service.log())![1]!) as string[];
 }

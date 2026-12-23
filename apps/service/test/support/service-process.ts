@@ -100,8 +100,8 @@ interface ServiceOptions {
   env?: Record<string, string>;
   /** The port it asks for, which may be in use; absent, it listens on one of its own. */
   port?: number;
-  /** A module of `test/support` loaded before the service. */
-  preload?: string;
+  /** Modules of `test/support` loaded before the service. */
+  preload?: string | string[];
   /** On Linux, pins it to one CPU (`taskset -c 0`, which execs it, keeping its pid); elsewhere ignored. */
   oneCpu?: boolean;
 }
@@ -119,9 +119,10 @@ export async function bootService(opts: ServiceOptions): Promise<ServiceProcess>
 /** {@link bootService} without waiting: `answered` settles once it answers, or rejects if it never does. */
 export function startService(opts: ServiceOptions): ServiceProcess & { answered: Promise<void> } {
   const entry = opts.earlier || opts.model ? join(__dirname, '..', 'golden', 'r0-boot.ts') : 'src/main.ts';
-  const preload = [opts.port ? undefined : 'any-port', opts.preload]
-    .filter((name) => name !== undefined)
-    .flatMap((name) => ['-r', join(__dirname, name)]);
+  const preload = [...(opts.port ? [] : ['any-port']), ...[opts.preload ?? []].flat()].flatMap((name) => [
+    '-r',
+    join(__dirname, name),
+  ]);
   const node = [process.execPath, '-r', 'ts-node/register/transpile-only', ...preload, entry];
   const [command, ...args] =
     opts.oneCpu && process.platform === 'linux' ? ['taskset', '-c', '0', ...node] : node;
