@@ -14,6 +14,7 @@ import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { SDK_WEBHOOK_FETCH, SdkWebhookProvider } from '../src/providers/sdk-webhook.provider';
 import { type ReapResult, RunReaperService } from '../src/runs/run-reaper.service';
 import { RunRetentionService } from '../src/runs/run-retention.service';
+import { HeldData } from '../src/runtime/held-data';
 import { ADMISSION_EPOCH_KEY } from '../src/triggers/activation-store';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
@@ -1021,6 +1022,9 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
         ...to.slice(1).map((id, i) => edge(to[i]!, id)),
       ],
     });
+    // Room for a megabyte: far less than that workflow's steps would hold, and more than one refused for its size does.
+    const held = app.get(HeldData);
+    const [others] = held.admit([{ id: 'others', workspace: 'others', size: held.max - 1024 * 1024 }]);
     try {
       feeds.set('/after', [{ id: 'large-1' }, { id: 'large-2' }]);
       await app.get(TriggersService).checkAppTriggers();
@@ -1039,6 +1043,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
       await app.get(TriggersService).checkAppTriggers();
       expect(await runsOf(pollWf)).toHaveLength(before.length + 2);
     } finally {
+      others!.release();
       await save(version!.doc);
     }
   });

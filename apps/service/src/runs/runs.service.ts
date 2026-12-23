@@ -485,7 +485,10 @@ export class RunsService implements OnApplicationShutdown {
     const starts = prepared.map(({ opts, admission: { scopedRunId, userId, plan, meta } }) => ({
       id: scopedRunId,
       workspace: heldIn(meta.orgId, userId),
-      size: startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, true),
+      // A plan no run may start on is refused as it starts, so it holds nothing.
+      size: planRefusal(plan)
+        ? 0
+        : startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, true),
     }));
     try {
       return await recorder.runsAdmitted(
