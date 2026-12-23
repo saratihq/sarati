@@ -83,7 +83,7 @@ const MAX_COORDINATE = 1_000_000;
 const TRIGGER_TYPE = 'orchestr:trigger';
 const MAX_NODE_NAME = 80;
 /** `workflows.name` is varchar(255) — a document name that could never become one is a trap. */
-const MAX_DOC_NAME = 255;
+export const MAX_DOC_NAME = 255;
 const MAX_LISTED_EDGES = 10;
 
 /** App/polling triggers (`gmail.new_email`) carry the metadata.trigger marker; native kinds don't. */
