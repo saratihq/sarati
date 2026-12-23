@@ -15,6 +15,7 @@ const field = () => screen.getByRole("textbox", { name: "text" });
 const button = () => screen.getByRole("button", { name: "Insert data from an earlier step" });
 const list = () => screen.queryByRole("menu");
 const rows = () => screen.getAllByRole("menuitem");
+const search = () => screen.queryByRole<HTMLInputElement>("textbox", { name: "Search fields" });
 
 const openPicker = async () => {
   await userEvent.click(button());
@@ -136,6 +137,14 @@ describe("the picker of an earlier step's fields", () => {
     expect(box).toHaveValue("ins");
   });
 
+  it("has no search box while its rows are in sight", async () => {
+    act(() => useStepSamples.getState().setSample("Digest", "fetch", Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, i]))));
+    await openPicker();
+
+    expect(rows()).toHaveLength(10);
+    expect(search()).toBeNull();
+  });
+
   it.each([
     ["below its button", 700, 100, { top: "132px", maxHeight: "300px" }],
     ["above a button low in the window", 700, 600, { bottom: "104px", maxHeight: "300px" }],
@@ -145,6 +154,104 @@ describe("the picker of an earlier step's fields", () => {
     vi.spyOn(window, "innerHeight", "get").mockReturnValue(height);
     vi.spyOn(button(), "getBoundingClientRect").mockReturnValue(new DOMRect(500, y, 32, 28));
 
-    expect((await openPicker()).style).toMatchObject(place);
+    expect((await openPicker()).parentElement!.style).toMatchObject(place);
+  });
+});
+
+describe("the search box of a list longer than its height", () => {
+  const names = () => screen.queryAllByRole("menuitem").map((row) => row.dataset.label ?? row.textContent);
+
+  beforeEach(() => {
+    act(() => {
+      useWorkflow.getState().resumeDraftIr({
+        name: "Digest",
+        nodes: [
+          { id: "fetch", name: "Get email", node_type: "orchestr:code", parameters: { code: "return 1;" } },
+          { id: "shape", name: "Shape", node_type: "orchestr:code", parameters: { code: "return 1;" } },
+          { id: "send", name: "Send", node_type: "slack.send", parameters: { text: "" } },
+        ],
+        edges: [
+          { id: "e1", source_node_id: "fetch", target_node_id: "shape" },
+          { id: "e2", source_node_id: "shape", target_node_id: "send" },
+        ],
+      });
+      const many = Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`f${i}`, i]));
+      useStepSamples.getState().setSample("Digest", "fetch", { ...many, user: { Email: "a@example.com" } });
+      useStepSamples.getState().setSample("Digest", "shape", { "first name": "Ana", userId: 5 });
+    });
+  });
+
+  it("narrows it by any part of a field's name, or of a step's for its whole output", async () => {
+    await openPicker();
+    const all = names();
+    await userEvent.type(search()!, "email");
+    expect(names()).toEqual(["Entire output", "user.Email"]);
+    expect(screen.queryByText("Shape")).toBeNull();
+
+    await userEvent.clear(search()!);
+    expect(names()).toEqual(all);
+    await userEvent.type(search()!, ".USER ");
+    expect(names()).toEqual(["user", "user.Email", "userId"]);
+    await userEvent.clear(search()!);
+    await userEvent.type(search()!, "first n");
+    expect(names()).toEqual(["first name"]);
+  });
+
+  it("says when nothing matches, and starts empty the next time", async () => {
+    await openPicker();
+    await userEvent.type(search()!, "nope");
+    expect(screen.getByRole("status")).toHaveTextContent("No matching fields.");
+    expect(list()).toBeNull();
+    await userEvent.keyboard("{Enter}{ArrowDown}");
+    expect(search()).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(search()).toBeNull();
+    expect(field()).toHaveFocus();
+
+    await openPicker();
+    expect(search()).toHaveValue("");
+  });
+
+  it("takes what is typed on a row, a space aside, and gives the focus back with the arrows", async () => {
+    await openPicker();
+    expect(rows()[0]).toHaveFocus();
+    await userEvent.keyboard("userI");
+    expect(search()).toHaveFocus();
+    expect(search()).toHaveValue("userI");
+    await userEvent.keyboard("{ArrowDown}");
+    expect(rows()[0]).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(search()).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(rows()[0]).toHaveFocus();
+    await userEvent.keyboard(" ");
+
+    expect(field()).toHaveValue("{{shape.userId}}");
+  });
+
+  it.each([{ isComposing: true }, { shiftKey: true }, { metaKey: true }])("keeps a key that isn't a plain Enter: %j", async (more) => {
+    await openPicker();
+    act(() => search()!.focus());
+    fireEvent.keyDown(search()!, { key: "Enter", ...more });
+    expect(search()).toHaveFocus();
+  });
+
+  it("is before the first row for Tab, and Shift+Tab from it closes the list", async () => {
+    await openPicker();
+    await userEvent.tab({ shift: true });
+    expect(search()).toHaveFocus();
+    await userEvent.tab({ shift: true });
+
+    expect(list()).toBeNull();
+    expect(field()).toHaveFocus();
+  });
+
+  it("stays where it is while the rows under it get fewer", async () => {
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(700);
+    vi.spyOn(button(), "getBoundingClientRect").mockReturnValue(new DOMRect(500, 600, 32, 28));
+    const { style } = (await openPicker()).parentElement!;
+    expect(style).toMatchObject({ bottom: "104px", height: "300px" });
+    await userEvent.type(search()!, "userId");
+    expect(style).toMatchObject({ bottom: "104px", height: "300px" });
   });
 });

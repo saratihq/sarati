@@ -561,7 +561,7 @@ describe("Delete and Backspace where the canvas was not the last thing touched",
 
   it.each([
     ["Escape", () => userEvent.keyboard("{Escape}")],
-    ["a click beside it", async () => press(screen.getByRole("menu").previousElementSibling!)],
+    ["a click beside it", async () => press(screen.getByRole("menu").parentElement!.previousElementSibling!)],
   ])("a field's data menu closed by %s hands the focus back to the field, whose text the key edits", async (_, close) => {
     vi.mocked(catalogEntryFor).mockResolvedValue(typed("SHORT_TEXT"));
     await openTyped("abc", "late");
