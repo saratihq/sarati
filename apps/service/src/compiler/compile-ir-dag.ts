@@ -251,16 +251,15 @@ function buildScopedDag(
 
   // ── Loop body edges (a loop node's `source_port: 0` outgoing main edges) ────────
   const loopIds = new Set(nodes.filter(isLoopNode).map((n) => n.id));
-  const bodyEdges = scopeMain.filter(
-    (e) => loopIds.has(e.source_node_id) && e.source_port === LOOP_BODY_PORT,
-  );
+  const startsBody = (e: IREdge): boolean =>
+    loopIds.has(e.source_node_id) && e.source_port === LOOP_BODY_PORT;
+  const bodyEdges = scopeMain.filter(startsBody);
   const bodyStartsByLoop = successorsOf(bodyEdges);
   const allBodyStarts = new Set(bodyEdges.map((e) => e.target_node_id));
-  const bodyEdgeIds = new Set(bodyEdges.map((e) => e.id));
 
   // ── The parent (structural) flow: everything reachable WITHOUT descending a loop
   //    body port or an error edge. ─────────────────────────────────────────────────
-  const structuralMain = scopeMain.filter((e) => !bodyEdgeIds.has(e.id));
+  const structuralMain = scopeMain.filter((e) => !startsBody(e));
   const structuralSucc = successorsOf(structuralMain);
   // Sub-graph gathering follows main + error + tool edges, so a nested lane/agent inside a
   // body is pulled into that body and peeled by the recursion rather than orphaned.

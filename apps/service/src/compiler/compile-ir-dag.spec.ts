@@ -197,6 +197,20 @@ describe('compileWorkflowIrDag — Loop-Over-Items (slice 6)', () => {
     assertGuardsPrecede(plan);
   });
 
+  it('reads the edges by their endpoints: ids that repeat give the plan unique ids give', () => {
+    const nodes = [act('seed'), loopNode('loop'), act('work'), act('done')];
+    const edges = [edge('seed', 'loop'), edge('loop', 'work', 0), edge('loop', 'done', 1)];
+    const relabelled = (ids: string[]) => edges.map((e, i) => ({ ...e, id: ids[i]! }));
+    const plan = compileWorkflowIrDag(ir(nodes, edges));
+    for (const ids of [
+      ['e', 'e', 'e'],
+      ['body', 'body', 'after'],
+      ['before', 'body', 'body'],
+    ]) {
+      expect(compileWorkflowIrDag(ir(nodes, relabelled(ids)))).toEqual(plan);
+    }
+  });
+
   it('defaults item_var to "item" and carries a multi-node body sub-graph', () => {
     // loop --body--> b1 → b2 (a two-step body chain)
     const plan = compileWorkflowIrDag(

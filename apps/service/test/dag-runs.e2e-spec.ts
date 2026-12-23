@@ -245,6 +245,61 @@ describe('runs endpoint on the general-DAG engine (e2e, isolated DB)', () => {
     expect(String(res.body.outputs.after)).toContain('errored: ');
   });
 
+  it('a step after a loop waits for its own source when its edge has the id of the edge into the loop body', async () => {
+    const say = (id: string, texts: string[]) => ({
+      op: 'add_node',
+      node: { id, node_type: 'text.concat', parameters: { texts, separator: '' } },
+    });
+    const connect = (source: string, target: string, source_port = 0) => ({
+      op: 'connect',
+      source_node_id: source,
+      target_node_id: target,
+      source_port,
+    });
+    const built = await request(app.getHttpServer())
+      .post('/api/compose/apply-ops')
+      .send({
+        ir: null,
+        ops: [
+          {
+            op: 'add_node',
+            node: {
+              id: 'list',
+              node_type: 'orchestr:code',
+              parameters: { language: 'js', code: 'return [1, 2];' },
+            },
+          },
+          {
+            op: 'add_node',
+            node: { id: 'loop', node_type: 'orchestr:loop', parameters: { items: '{{list}}' } },
+          },
+          say('send-mail', ['one']),
+          say('loop-send', ['all sent']),
+          say('mail', ['after: ', '{{loop-send}}']),
+          connect('list', 'loop'),
+          connect('loop', 'send-mail'),
+          connect('loop', 'loop-send', 1),
+          connect('loop-send', 'mail'),
+        ],
+      })
+      .expect(201);
+    const ids = (built.body.ir.edges as Array<{ id: string }>).map((e) => e.id);
+    expect(ids).toEqual(['e-list-loop', 'e-loop-send-mail', 'e-loop-p1-loop-send', 'e-loop-send-mail']);
+
+    const res = await request(app.getHttpServer())
+      .post('/api/runs/from-ir')
+      .send({ workflow_ir: built.body.ir, run_id: 'dag-repeated-edge-id' })
+      .expect(201);
+    expect(res.body.outputs.mail).toBe('after: all sent');
+    expect((res.body.trace as Array<{ node: string }>).map((t) => t.node)).toEqual([
+      'list',
+      'send-mail',
+      'send-mail',
+      'loop-send',
+      'mail',
+    ]);
+  });
+
   it('DAG path: a raw POST /runs plan (nested-tree) lowers through runPlanToDag onto the one engine', async () => {
     // A client-supplied nested-tree RunPlan is lowered to a DagPlan and runs on the same engine.
     const plan = {
