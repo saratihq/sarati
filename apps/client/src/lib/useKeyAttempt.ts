@@ -12,6 +12,7 @@ import {
   type KeyOutcome,
 } from "@/lib/issueApiKey";
 import { dropAttempt, isHeld } from "@/lib/keptAttempts";
+import { localSessionUserId } from "@/lib/localSession";
 
 /** Why the last send made no key the screen can show. */
 export type KeyProblem =
@@ -44,6 +45,7 @@ export function useKeyAttempt() {
   const [leaving, setLeaving] = useState(false);
   const open = useRef<KeyAttempt | null>(null);
   const inFlight = useRef<Promise<KeyOutcome | null> | null>(null);
+  const sentBy = useRef<string | null>(null);
   const gone = useRef(false);
 
   useEffect(() => {
@@ -59,6 +61,8 @@ export function useKeyAttempt() {
     if (!sending && !pending) return;
     // A sign-out settles what this page holds before it leaves, so the page goes without asking.
     const holdTheTab = (e: BeforeUnloadEvent) => {
+      // Its person has left this browser: what it holds is settled at their next sign-in.
+      if (localSessionUserId() !== sentBy.current) return;
       if (inFlight.current || (open.current && isHeld(open.current))) e.preventDefault();
     };
     window.addEventListener("beforeunload", holdTheTab);
@@ -82,6 +86,7 @@ export function useKeyAttempt() {
 
   /** Sends the pending attempt, else a new one named by `nameFor`; null when none could begin, or the screen was left. */
   const send = async (nameFor: (taken: ReadonlySet<string>) => string, scopes: readonly string[]): Promise<KeyOutcome | null> => {
+    sentBy.current = localSessionUserId();
     setSending(true);
     setProblem(null);
     const run = trackSend(begin(nameFor, scopes));

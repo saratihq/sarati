@@ -37,7 +37,8 @@ export function onSigningOut(listener: () => void): () => void {
   return onChange(SIGNING_OUT, listener);
 }
 
-function onChange(change: string, listener: () => void): () => void {
+/** Call `listener` whenever `change` is announced in this tab or stored by another; answers how to stop. */
+export function onChange(change: string, listener: () => void): () => void {
   // A tab never hears what it stored itself.
   const stored = (e: StorageEvent) => {
     if (e.key === change) listener();

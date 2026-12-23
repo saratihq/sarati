@@ -7,6 +7,7 @@ import JoinPage from "@/app/join/[token]/page";
 import Layout from "@/components/Layout";
 import LocalAuthGate from "@/components/LocalAuthGate";
 import ProviderCallback from "@/components/ProviderCallback";
+import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
 import { writePending } from "@/lib/providerFlow";
@@ -262,6 +263,32 @@ describe("keepToOneAccount", () => {
     hold(YANN);
     elsewhere();
     expect(loaded).toEqual(["reload"]);
+  });
+
+  const signsOutElsewhere = ({ id }: { id: string }) => window.dispatchEvent(new StorageEvent("storage", { key: signedOutKey(id) }));
+
+  it("loads the page again once its account signs out on purpose in another tab", () => {
+    clearLocalSession();
+    signsOutElsewhere(XENIA);
+    expect(loaded).toEqual(["reload"]);
+  });
+
+  it("leaves it be when somebody else signed out, or its own account or another is signed in by then", () => {
+    signsOutElsewhere(XENIA);
+    hold(YANN);
+    signsOutElsewhere(XENIA);
+    clearLocalSession();
+    signsOutElsewhere(YANN);
+    expect(loaded).toEqual([]);
+  });
+
+  it("leaves a sign-in screen be when somebody signs out in another tab", () => {
+    stop();
+    clearLocalSession();
+    stop = keepToOneAccount();
+    signsOutElsewhere(XENIA);
+    signsOutElsewhere({ id: "null" });
+    expect(loaded).toEqual([]);
   });
 
   it("loads a page the Back button brings back again once its account has left, somebody else here or nobody", () => {
