@@ -334,6 +334,31 @@ describe('one field of a step, as people write it', () => {
     },
   );
 
+  it.each<[string, (ir: WorkflowIR, value: unknown) => void, (ir: WorkflowIR) => unknown]>([
+    ["a step's parameters", (ir, v) => (ir.nodes[0]!.parameters = v as Rec), (ir) => ir.nodes[0]!.parameters],
+    ["a step's metadata", (ir, v) => (ir.nodes[0]!.metadata = v as Rec), (ir) => ir.nodes[0]!.metadata],
+    ['the settings', (ir, v) => (ir.settings.extra = v as Rec), (ir) => ir.settings.extra],
+  ])(
+    '%s stored as a list take a change like empty ones, and stay as they are without one',
+    (_name, put, read) => {
+      const holding = (value: unknown): WorkflowIR => {
+        const ir = withData();
+        put(ir, value);
+        return ir;
+      };
+      const base = holding(['x']);
+      const changed = threeWayMerge(base, holding({ k: 1 }), holding(['x']));
+      expect(changed.conflicts).toEqual([]);
+      expect(read(changed.merged!)).toStrictEqual({ k: 1 });
+      expect(read(threeWayMerge(base, holding(['x']), holding(['x'])).merged!)).toStrictEqual(['x']);
+
+      const sides = [base, holding({ k: 1 }), holding({ k: 2 })] as const;
+      const { node_id, field_path } = only(threeWayMerge(...sides).conflicts);
+      const picked = threeWayMerge(...sides, [{ node_id, field_path, choice: 'source' }]);
+      expect(read(picked.merged!)).toStrictEqual({ k: 1 });
+    },
+  );
+
   it.each<[string, Json, Json]>([
     ['one of them', 0, { x: 1 }],
     ['what stands beside every level', 0, 'replaced'],
@@ -371,7 +396,9 @@ describe('one field of a step, as people write it', () => {
 
   it('refuses a change that has nowhere to go instead of dropping it', () => {
     const inside = computeDiff(withData({ x: { y: 1 } }), withData({ x: { y: 2 } }));
-    expect(() => applyDiff(withData({ x: 'text' }), inside)).toThrow("A change can't be applied");
+    for (const inTheWay of [{ x: 'text' }, 'text', ['x']]) {
+      expect(() => applyDiff(withData(inTheWay), inside)).toThrow("A change can't be applied");
+    }
     expect(() => applyDiff({ ...withData(), nodes: [] }, inside)).toThrow('Step · parameters.data.x.y');
   });
 });

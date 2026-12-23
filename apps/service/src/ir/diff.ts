@@ -567,9 +567,12 @@ export function valueAt(ir: WorkflowIR, targetId: string, keys: Place): unknown 
 /** Puts `value` at a place, or removes its key when `undefined`; false when something other than a record is in the way. */
 export function setAt(holder: object, keys: Place, value: unknown): boolean {
   let record = holder as Record<string, unknown>;
-  for (const key of keys.slice(0, -1)) {
-    const next = own(record, key) ?? {};
-    if (!isPlainRecord(next)) return false;
+  // Up to here a stored value that is no record reads as an empty one, so it is written as one too.
+  const wholeFields = keys[0] === 'settings' ? 2 : 1;
+  for (const [depth, key] of keys.slice(0, -1).entries()) {
+    const held = own(record, key) ?? {};
+    const next = isPlainRecord(held) ? held : depth < wholeFields ? {} : null;
+    if (!next) return false;
     put(record, key, next);
     record = next;
   }
