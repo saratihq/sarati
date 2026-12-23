@@ -4,6 +4,8 @@ import { query, type Query, type SDKAssistantMessageError } from '@anthropic-ai/
 
 import { settlesWithin, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
+import { aiCallBegins } from '../tracing/load';
+import type { AiCallEnd } from '../tracing/on/ai-calls';
 import { buildComposerServer, COMPOSER_TOOL_NAMES, summarizeDraft } from './agent-tools';
 import { DISABLED_MESSAGE, noKeyReason } from './composer-availability.service';
 import { EventChannel } from './event-channel';
@@ -429,6 +431,8 @@ export class ComposerService implements BeforeApplicationShutdown {
 
     let sawResult = false;
     let sawText = false;
+    let callOver: ((end: AiCallEnd) => void) | null = null;
+    let callEnd: AiCallEnd = { failed: true };
     let providerError: SDKAssistantMessageError | null = null;
     const failure = (): string => {
       if (!abort.aborted) return providerFailureMessage(providerError, this.env.composerModel);
@@ -445,6 +449,7 @@ export class ComposerService implements BeforeApplicationShutdown {
         endWithError(DISABLED_MESSAGE[noKeyReason(keyRead)]);
         return;
       }
+      callOver = aiCallBegins('invoke_agent', this.env.composerModel);
       q = this.startQuery(session, message, missing, keyRead.key, emit);
       abort.addEventListener('abort', onAbort, { once: true });
       for await (const msg of q) {
@@ -469,6 +474,7 @@ export class ComposerService implements BeforeApplicationShutdown {
           providerError = msg.error;
         } else if (msg.type === 'result') {
           sawResult = true;
+          callEnd = { failed: msg.subtype !== 'success' || msg.is_error, usage: msg.usage };
           if (msg.subtype !== 'success') {
             this.logger.error(`turn ended with ${msg.subtype} (session ${session.id})`);
             emit({
@@ -505,6 +511,7 @@ export class ComposerService implements BeforeApplicationShutdown {
       // The SDK throws after an error result it has already delivered; that turn is closed.
       if (!sawResult) endWithError(failure());
     } finally {
+      callOver?.(callEnd);
       abort.removeEventListener('abort', onAbort);
       session.turnAbort = null;
       if (session.orphanTimer) {

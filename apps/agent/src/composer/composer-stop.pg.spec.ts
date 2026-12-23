@@ -4,6 +4,7 @@ import { connect } from 'node:net';
 
 import { Client } from 'pg';
 
+import { Collector } from '../../../service/test/support/collector';
 import { ADMIN_URL, createE2eDatabase } from '../../../service/test/support/test-db';
 import { SHUTDOWN_WAIT_MS } from '../common/shutdown-deadline';
 import { AgentProcess, readToEnd, ServiceStub, type SseEvent } from '../testing/composer-harness';
@@ -15,6 +16,7 @@ const SECRET = 'shared-secret-off-the-data-volume';
 const RESTARTED = 'Sarati was restarted, so the composer stopped here. Send another message to go on.';
 /** What the service's own stop may take over the deadline too; Docker kills at 10 s. */
 const GONE_BY_MS = SHUTDOWN_WAIT_MS + 1_000;
+const KILLED_AT_MS = 10_000;
 
 const said = (events: SseEvent[]) =>
   events.flatMap((e) => (e.event === 'assistant_text' ? [e.data.text] : []));
@@ -25,8 +27,8 @@ describe('an agent told to stop (e2e, throwaway Postgres database)', () => {
   let agent: AgentProcess | undefined;
   let db: Client;
 
-  const boot = (): Promise<AgentProcess> =>
-    AgentProcess.start({ SECRET_KEY: SECRET, WORKFLOW_SERVICE_URL: stub.url, DATABASE_URL: url });
+  const boot = (env: Record<string, string> = {}): Promise<AgentProcess> =>
+    AgentProcess.start({ SECRET_KEY: SECRET, WORKFLOW_SERVICE_URL: stub.url, DATABASE_URL: url, ...env });
 
   /** An answer under way: its first words are out, and it says no more until the stub releases it. */
   async function answering(person: string, reader?: AbortSignal) {
@@ -195,6 +197,30 @@ describe('an agent told to stop (e2e, throwaway Postgres database)', () => {
     expect(gone).toBeGreaterThan(SHUTDOWN_WAIT_MS - 500);
     expect(gone).toBeLessThan(GONE_BY_MS);
   }, 30_000);
+
+  it('is gone before Docker kills it when neither its database nor the receiver of its traces answers', async () => {
+    const receiver = new Collector();
+    await agent!.terminate();
+    agent = await boot({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${await receiver.listen()}` });
+    const { rest } = await answering('all-stuck');
+    await db.query('BEGIN');
+    await db.query('LOCK TABLE composer_thread_events IN ACCESS EXCLUSIVE MODE');
+    try {
+      const gone = agent.terminate();
+      agent = undefined;
+      expect((await rest).events.at(-1)!.event).toBe('done');
+      expect(await gone).toBeLessThan(KILLED_AT_MS);
+      expect(receiver.deliveries).toHaveLength(1);
+      // The answer it cut off is in there, as one that failed.
+      const answer = { 'gen_ai.operation.name': 'invoke_agent', 'error.type': 'error' };
+      expect(receiver.entries()).toContainEqual(
+        expect.objectContaining({ failed: true, attributes: expect.objectContaining(answer) as unknown }),
+      );
+    } finally {
+      await db.query('ROLLBACK');
+      receiver.close();
+    }
+  }, 60_000);
 
   it('is gone in time when the database no longer answers', async () => {
     const { rest } = await answering('stuck-database');

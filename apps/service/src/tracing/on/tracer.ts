@@ -8,13 +8,16 @@ import { QuerySums, watchQueries } from './queries';
 import { watchRequests } from './requests';
 import { Sender } from './sender';
 
-/** Puts tracing in place for the whole process, sending a `share` of its requests to `address`; headers, time limit and compression the package takes from its own settings. */
-export function startTracing({ address, share }: { address: string; share: number }): Sender {
+/** Puts tracing in place for the whole process, `service`, sending a `share` of its requests to `address`; headers, time limit and compression the package takes from its own settings. */
+export function startTracing(
+  service: string,
+  { address, share }: { address: string; share: number },
+): Sender {
   const sender = new Sender(new OTLPTraceExporter({ url: address }));
   const provider = new TracerProvider({
     // Written out rather than detected: the packages' detectors send the machine's name, its user and the full command line.
     resource: resourceFromAttributes({
-      'service.name': process.env.OTEL_SERVICE_NAME?.trim() || 'sarati-service',
+      'service.name': process.env.OTEL_SERVICE_NAME?.trim() || service,
     }),
     sampler: new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(share) }),
     spanProcessors: [new QuerySums(), sender],

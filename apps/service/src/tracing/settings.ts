@@ -1,5 +1,16 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { parseEnv } from 'node:util';
+
 /** Where this process sends its traces and which share of its requests, over 0 and up to 1; no address while tracing is off, with `problem` when the settings ask for what it cannot do. */
 export type TracingSettings = { address: string; share: number } | { address: null; problem?: string };
+
+/** Adds to `env` what a clone's `.env` sets of OpenTelemetry's; Nest reads that file only after tracing has to be in place. What `env` holds already stays, as it does for Nest. */
+export function addEnvFile(env: Record<string, string | undefined>, file = '.env'): void {
+  if (!existsSync(file)) return;
+  for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
+    if (name.startsWith('OTEL_')) env[name] ??= value;
+  }
+}
 
 /** Reads OpenTelemetry's own settings. They belong to every program on the machine, so one Sarati cannot use keeps tracing off and never stops the start. */
 export function tracingSettings(env: Record<string, string | undefined>): TracingSettings {

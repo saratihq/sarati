@@ -395,8 +395,9 @@ buttons. A dashboard that showed Sarati in a frame needs a link instead.
 #### Requests can be traced with OpenTelemetry
 
 **An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
-set starts sending traces there with this version:** each request's route, status and time, and its slow
-and failed database queries without their values. `OTEL_SDK_DISABLED=true` keeps it off. With no
+set starts sending traces there with this version:** each request's route, status and time, its slow
+and failed database queries without their values, and the model, time and tokens of each answer of the
+AI composer, never what was written or answered. `OTEL_SDK_DISABLED=true` keeps it off. With no
 address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
 settings, what is never sent, and what it costs.
 

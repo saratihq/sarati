@@ -27,6 +27,16 @@ const PLACES = [
   'sarati.queries.count',
   'sarati.queries.ms',
   'sarati.queries.failed',
+  'gen_ai.operation.name',
+  'gen_ai.provider.name',
+  'gen_ai.request.model',
+  'gen_ai.usage.input_tokens',
+  'gen_ai.usage.cache_read.input_tokens',
+  'gen_ai.usage.cache_write.input_tokens',
+  'gen_ai.usage.output_tokens',
+  'gen_ai.input.messages',
+  'gen_ai.output.messages',
+  'gen_ai.system_instructions',
   'trace state',
   'parent trace state',
   'event name',
@@ -75,7 +85,9 @@ const sentBytes = (span: Parameters<typeof filtered>[0]): string =>
 describe('the filter, the only way out of the process', () => {
   it('lets no secret out, wherever in an entry it stands', () => {
     const fields = Object.fromEntries(
-      PLACES.slice(1, 12).map((place) => [place, secret(place)] as [string, string]),
+      PLACES.slice(1, PLACES.indexOf('trace state')).map(
+        (place) => [place, secret(place)] as [string, string],
+      ),
     );
     fields['http.route'] = `/api/hooks/:id?key=${secret('http.route')}`;
     fields['db.query.text'] = `SELECT a FROM t WHERE b = '${secret('db.query.text')}'`;
@@ -129,6 +141,36 @@ describe('the filter, the only way out of the process', () => {
     });
     expect(filtered(span).attributes).toEqual(fields);
     expect(filtered(span).resource.attributes).toEqual({ 'service.name': 'sarati-service' });
+  });
+
+  it('sends an AI call as its model, tokens and failure', () => {
+    const fields = {
+      'gen_ai.operation.name': 'invoke_agent',
+      'gen_ai.provider.name': 'anthropic',
+      'gen_ai.request.model': 'claude-opus-4-8',
+      'gen_ai.usage.input_tokens': 3210,
+      'gen_ai.usage.cache_read.input_tokens': 200,
+      'gen_ai.usage.cache_write.input_tokens': 3000,
+      'gen_ai.usage.output_tokens': 40,
+      'error.type': 'error',
+    };
+    const sent = filtered(
+      entry({ ...fields, 'gen_ai.conversation.id': 'b602e6c9', 'gen_ai.output.length': 12 }),
+    );
+    expect(sent.name).toBe('invoke_agent claude-opus-4-8');
+    expect(sent.attributes).toEqual(fields);
+  });
+
+  it.each([
+    ['claude-opus-4-8', 'claude-opus-4-8'],
+    ['claude-sonnet-5-5[1m]', 'claude-sonnet-5-5[1m]'],
+    ['claude-', '_OTHER'],
+    ['claude-opus of our customer', '_OTHER'],
+    ['my-own-gateway/secret', '_OTHER'],
+  ])('sends the model %j as %j', (model, sent) => {
+    expect(filtered(entry({ 'gen_ai.request.model': model })).attributes).toEqual({
+      'gen_ai.request.model': sent,
+    });
   });
 
   it('sends of a statement it cannot read for certain only its kind', () => {

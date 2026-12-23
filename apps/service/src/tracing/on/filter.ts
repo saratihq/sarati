@@ -26,12 +26,22 @@ const FIELDS: Record<string, Rule> = {
   'sarati.queries.count': number,
   'sarati.queries.ms': number,
   'sarati.queries.failed': number,
+  // Of a call to an AI model only which one, its tokens and whether it failed: never what was asked or answered, nor how long that was.
+  'gen_ai.operation.name': matching(/^(?:chat|invoke_agent)$/),
+  'gen_ai.provider.name': matching(/^anthropic$/),
+  'gen_ai.request.model': matching(/^claude-[a-z\d.-]{1,60}(?:\[1m\])?$/, '_OTHER'),
+  'gen_ai.usage.input_tokens': number,
+  'gen_ai.usage.cache_read.input_tokens': number,
+  'gen_ai.usage.cache_write.input_tokens': number,
+  'gen_ai.usage.output_tokens': number,
 };
 
 /** Made from what leaves, since a package's own name for an entry can carry the database's name or an address. */
 function nameOf(sent: Record<string, string | number>): string {
   const method = sent['http.request.method'];
   if (method) return [method, sent['http.route']].filter(Boolean).join(' ');
+  const call = sent['gen_ai.operation.name'];
+  if (call) return [call, sent['gen_ai.request.model']].filter(Boolean).join(' ');
   return String(sent['db.operation.name'] ?? 'entry');
 }
 

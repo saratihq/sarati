@@ -10,10 +10,12 @@ import { validateEnv } from './config/env.config';
 import { ComposerModule } from './composer/composer.module';
 import { HealthController } from './health/health.controller';
 import { requestLogLevel } from './health/request-log-level';
+import { TracingModule } from './tracing/tracing.module';
 
 @Module({
   imports: [
     LogOutputModule,
+    TracingModule,
     ConfigModule.forRoot({
       isGlobal: true,
       load: [() => ({ env: validateEnv(process.env) })],

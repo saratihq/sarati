@@ -7,7 +7,7 @@ registerHooks({
   resolve(specifier, context, next) {
     const found = next(specifier, context);
     const inPackage = /.*\/node_modules\/((?:@[^/]+\/)?[^/]+)\//.exec(found.url)?.[1];
-    loaded.add(inPackage ?? found.url.replace(/^.*\/apps\/service\//, ''));
+    loaded.add(inPackage ?? found.url.replace(/^.*\/apps\/[^/]+\//, ''));
     return found;
   },
 });

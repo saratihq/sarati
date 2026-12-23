@@ -819,8 +819,9 @@ without retrying and names where it pointed, so neither the key nor the request 
 ## Tracing
 
 Sarati can send an OpenTelemetry trace of each request it answers to a receiver you run or rent, such
-as Jaeger, Grafana Tempo or Axiom: which route, how long it took, and which database queries were
-slow or failed. It is off until you set an address, and what it sends goes to that address only.
+as Jaeger, Grafana Tempo or Axiom: which route, how long it took, which database queries were slow or
+failed, and how many tokens an answer of the AI composer used. It is off until you set an address, and
+what it sends goes to that address only.
 
 | Variable | What it sets |
 |---|---|
@@ -828,7 +829,7 @@ slow or failed. It is off until you set an address, and what it sends goes to th
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The whole address for traces, used as it is. Goes before the one above. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | What the receiver wants with each delivery, usually its key: `authorization=Bearer%20<key>`. Separate several with commas. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Which requests are traced. All of them unless set; `traceidratio` and `0.1` trace one in ten. |
-| `OTEL_SERVICE_NAME` | The name the traces carry, `sarati-service` unless set. |
+| `OTEL_SERVICE_NAME` | The name the traces carry. Unless set, it is `sarati-agent` for the AI composer and `sarati-service` for the rest; once set, both carry yours. |
 | `OTEL_SDK_DISABLED` | `true` turns tracing off, whatever else is set. |
 
 These are OpenTelemetry's own names, so **a server that already has an address set for its other
@@ -842,13 +843,18 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
 - **What is sent of a query:** its SQL with every value taken out, its time and its error code. Only
   a request's two slowest queries from 5 ms and its first three failed ones are sent; the rest are
   counted. SQL that Sarati can't read to its end is left out.
-- **What is never sent:** names, emails, visitors' addresses, web addresses, headers, keys, what a
-  request or its answer held, the text of an error, and anything about the machine.
+- **What is sent of an answer of the AI composer:** which model gave it, how long it took, how many
+  tokens it read and wrote, and whether it failed.
+- **What is never sent:** what you write to the composer and what it answers, names, emails, visitors'
+  addresses, web addresses, headers, keys, what a request or its answer held, the text of an error,
+  and anything about the machine.
 - **Health checks** aren't traced, nor is a trace that a caller started carried on.
-- **What it costs:** requests and runs take about 10 to 20% more processor time, and the service 20
-  to 30 MB more memory. Tracing one request in ten sends a tenth as much, but saves only part of that.
-- **A receiver that is slow or down** never holds up a request or a run. Up to 8,192 entries wait
-  in memory, and what comes on top is dropped. The log says how many were lost, at most once a minute.
+- **What it costs:** requests and runs take about 10 to 20% more processor time. The service takes 20
+  to 30 MB more memory, and the AI composer's program 30 to 40 MB. Tracing one request in ten sends a
+  tenth as much, but saves only part of that.
+- **A receiver that is slow or down** never holds up a request or a run. In each of the two programs
+  up to 8,192 entries wait in memory, and what comes on top is dropped. The log says how many were
+  lost, at most once a minute.
 
 ## Container defaults differ from the source template
 

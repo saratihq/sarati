@@ -1,11 +1,13 @@
+import '../tracing/load';
+
 import { ConfigService } from '@nestjs/config';
 import { Test } from '@nestjs/testing';
-import type { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
+import { query, type createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk';
 
 import { AppModule } from '../app.module';
 import { trustProxies } from '../common/trust-proxies';
 import type { EnvConfig } from '../config/env.config';
-import { QUERY_FN } from '../composer/composer.service';
+import { QUERY_FN, type QueryFn } from '../composer/composer.service';
 import { SCRIPT_ROUTE, TURN_SCRIPT } from './turn-script';
 
 type ComposerServer = ReturnType<typeof createSdkMcpServer>;
@@ -83,11 +85,17 @@ function scriptedQuery({
   return Object.assign(turn, { close });
 }
 
-// The agent's AppModule in a process of its own, with a scripted Agent SDK; it sends its URL once it listens.
+/** The real Agent SDK, its model the one at ANTHROPIC_BASE_URL, which the agent itself never passes on to it. */
+const queryAtModel: QueryFn = ({ prompt, options }) => {
+  const { ANTHROPIC_BASE_URL } = process.env;
+  return query({ prompt, options: { ...options, env: { ...options?.env, ANTHROPIC_BASE_URL } } });
+};
+
+// The agent's AppModule in a process of its own, with a scripted Agent SDK unless its environment names a model's address; it sends its URL once it listens.
 async function boot(): Promise<void> {
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
     .overrideProvider(QUERY_FN)
-    .useValue(scriptedQuery)
+    .useValue(process.env.ANTHROPIC_BASE_URL ? queryAtModel : scriptedQuery)
     .compile();
   const app = moduleRef.createNestApplication();
   const env = app.get(ConfigService<{ env: EnvConfig }, true>).get('env', { infer: true });

@@ -1,6 +1,7 @@
 import type { Sender } from './on/sender';
-import { tracingSettings } from './settings';
+import { addEnvFile, tracingSettings } from './settings';
 
+addEnvFile(process.env);
 const settings = tracingSettings(process.env);
 
 /** Why tracing is off although the settings ask for it, for the log once there is one. */
@@ -11,4 +12,4 @@ export const tracing: Pick<Sender, 'lost' | 'shutdown'> | null =
   settings.address === null
     ? null
     : // eslint-disable-next-line @typescript-eslint/no-require-imports -- import() would load it after the rest of main.ts
-      (require('./on/tracer') as typeof import('./on/tracer')).startTracing(settings);
+      (require('./on/tracer') as typeof import('./on/tracer')).startTracing('sarati-service', settings);
