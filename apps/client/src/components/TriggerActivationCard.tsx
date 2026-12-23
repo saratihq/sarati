@@ -5,12 +5,6 @@ import type { TriggerActivationHealth } from "@/api/client";
 import { timeAgo } from "@/lib/format";
 import { findTriggerNode, isManualTrigger, triggerKindLabel } from "@/lib/triggerKind";
 
-/** Cap a runtime error so one gnarly stack/message can't blow out the card. */
-function truncateError(message: string): string {
-  const oneLine = message.replace(/\s+/g, " ").trim();
-  return oneLine.length > 120 ? `${oneLine.slice(0, 119)}…` : oneLine;
-}
-
 /** The environments some of a trigger's activations are in, and whether that is every one. */
 interface Scope {
   environments: string[];
@@ -26,7 +20,9 @@ interface HealthView {
   notListening: Scope;
   /** Where it is held while still taking what its app sends. */
   held: Scope;
-  error: string | null;
+  /** Where its last check failed, so it starts nothing until one works. */
+  failing: Scope;
+  errors: string[];
 }
 
 function scopeOf(some: TriggerActivationHealth[], all: TriggerActivationHealth[]): Scope {
@@ -46,7 +42,7 @@ function lastSign(running: TriggerActivationHealth[]): string | null {
   return running.some((h) => POLLED_KINDS.has(h.kind)) ? "Not polled yet" : null;
 }
 
-/** Runtime health across ACTIVE activations: where it listens, why any is held back or held, the most recent poll of those running unheld, and the last failure. */
+/** Runtime health across ACTIVE activations: where it listens, why any is held back or held, the most recent poll of those running unheld, where its checks fail, and each one's last failure. */
 function healthView(health: TriggerActivationHealth[] | null): HealthView | null {
   const active = (health ?? []).filter((h) => h.active);
   if (active.length === 0) return null;
@@ -57,30 +53,20 @@ function healthView(health: TriggerActivationHealth[] | null): HealthView | null
     .map((h) => ({ environment: h.environment, reason: h.last_error ?? "" }));
   const notListening = scopeOf(active.filter((h) => !h.listening), active);
   const held = scopeOf(active.filter((h) => h.listening && h.held_back_by_slot), active);
-  const view = { checked: null, heldBack, notListening, held, error: null };
   const running = active.filter((h) => !h.held_back_by_slot);
-  if (running.length === 0) return view;
-
-  const checked = lastSign(running);
-
   const failed = running.filter((h) => h.last_error);
-  if (failed.length === 0) return { ...view, checked };
-
-  // Show the most-recently-polled failure; prefix the env only when several are live.
-  const worst = failed.reduce((a, b) =>
-    (b.last_polled_at ?? "") >= (a.last_polled_at ?? "") ? b : a,
-  );
+  // An app's event that couldn't start a run says nothing of the next one, so only a trigger we check is failing.
+  const failing = scopeOf(failed.filter((h) => h.listening && POLLED_KINDS.has(h.kind)), active);
   const multiEnv = new Set(active.map((h) => h.environment)).size > 1;
-  const detail = truncateError(worst.last_error ?? "");
-  const error = `Trigger error: ${multiEnv ? `${worst.environment}: ${detail}` : detail}`;
-  return { ...view, checked, error };
+  const errors = failed.map((h) => `Trigger error: ${multiEnv ? `${h.environment}: ` : ""}${h.last_error}`);
+  return { checked: lastSign(running), heldBack, notListening, held, failing, errors };
 }
 
 function scoped(text: string, scope: Scope): string {
   return scope.everywhere ? text : `${text} in ${scope.environments.join(", ")}`;
 }
 
-// Live, not listening or held by its environment's account in some or every environment, or not live yet.
+// Live, not listening, held by its environment's account or failing in some or every environment, or not live yet.
 function statusOf(
   manual: boolean,
   liveVersion: number | null,
@@ -96,6 +82,9 @@ function statusOf(
   }
   if (runtime && runtime.held.environments.length > 0) {
     return { dot: "var(--orchestr-warning)", text: scoped("Held", runtime.held) };
+  }
+  if (runtime && runtime.failing.environments.length > 0) {
+    return { dot: "var(--orchestr-warning)", text: scoped("Live, but its trigger is failing", runtime.failing) };
   }
   return {
     dot: "var(--orchestr-success)",
@@ -190,13 +179,18 @@ export default function TriggerActivationCard({
               {runtime.checked}
             </span>
           )}
-          {runtime.error && (
+          {runtime.errors.map((error, i) => (
             <span
-              className="text-[11px] leading-snug"
+              key={i}
+              className="text-[11px] leading-snug [overflow-wrap:anywhere]"
               style={{ color: "var(--orchestr-danger)" }}
-              title={runtime.error}
             >
-              {runtime.error}
+              {error}
+            </span>
+          ))}
+          {runtime.failing.environments.length > 0 && (
+            <span className="text-[11px] leading-snug" style={{ color: "var(--orchestr-ink-muted)" }}>
+              {scoped("No runs start", runtime.failing)} until a check works.
             </span>
           )}
         </div>

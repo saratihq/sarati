@@ -190,6 +190,10 @@ listening**, and is retried every fifteen minutes, and when the service starts. 
 started, the trigger fires nothing: a polled trigger whose feed could not be read when it started is
 not checked, so it never fires the items that were already in its feed.
 
+When a check of a polled trigger or a schedule fails, the overview reads **Live, but its trigger is
+failing** and gives the error. No runs start until a check works. That check clears the error by
+itself and picks up from where the trigger stopped.
+
 ## Localhost and inbound triggers
 
 A webhook is a push. A service on the internet cannot reach `http://localhost`.
