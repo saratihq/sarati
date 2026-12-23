@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type * as api from "@/api/client";
 import { DOCS_URL } from "@/components/HeaderLinks";
 import LocalAuthGate, { type LocalAuthVariant } from "@/components/LocalAuthGate";
@@ -8,8 +8,7 @@ import { termsLine, visibleText } from "@/components/SignInTerms.testing";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
-const router = { replace: vi.fn(), push: vi.fn() };
-vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("@/lib/useLocalAuthStatus", () => ({ useLocalAuthStatus: vi.fn() }));
 
 const statusHook = vi.mocked(useLocalAuthStatus);
@@ -26,7 +25,6 @@ function offer(status: Partial<api.LocalAuthStatus>) {
 const primaries = () => document.querySelectorAll('[data-slot="button"][data-variant="ai"]');
 const linkHrefs = () => screen.queryAllByRole("link").map((link) => link.getAttribute("href"));
 
-beforeEach(() => router.replace.mockReset());
 afterEach(() => window.history.replaceState(null, "", "/"));
 
 describe("LocalAuthGate: exactly one primary action on every screen", () => {
@@ -219,16 +217,20 @@ describe("LocalAuthGate: single sign-on", () => {
 
   it("keeps the reset open to a browser still signed in, as for an address whose sign-in is paused, and sends it on from sign-in", () => {
     writeLocalSession("token", new Date(Date.now() + 3_600_000).toISOString());
+    const { origin, protocol, href, search } = window.location;
+    const load = vi.fn();
+    vi.stubGlobal("location", { origin, protocol, href, search, replace: load });
     try {
       offer({ enabled: true, password_reset: true });
       const { unmount } = render(<LocalAuthGate variant="reset" />);
       expect(screen.getByRole("heading", { name: "Reset your password" })).toBeInTheDocument();
-      expect(router.replace).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
       unmount();
 
       render(<LocalAuthGate variant="signin" />);
-      expect(router.replace).toHaveBeenCalledWith("/");
+      expect(load.mock.calls).toEqual([["/"]]);
     } finally {
+      vi.unstubAllGlobals();
       clearLocalSession();
     }
   });

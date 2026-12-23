@@ -6,15 +6,13 @@ import { useParams, useRouter } from "next/navigation";
 import { AlertTriangle, Building2, MailCheck } from "lucide-react";
 import * as api from "@/api/client";
 import type { OrgRole } from "@/api/client";
-import { useOrgs } from "@/store/useOrgs";
 import { AuthScreen } from "@/components/AuthScreen";
 import { ServiceUnreachable } from "@/components/ServiceUnreachable";
 import { Button } from "@/components/ui/button";
-import { atMost } from "@/lib/atMost";
 import { authErrorOf } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { readLocalSession } from "@/lib/localSession";
-import { toast } from "@/lib/toast";
+import { openWorkspace } from "@/lib/ownPage";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { providerList } from "@/lib/signInProviders";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
@@ -32,8 +30,7 @@ const errorOf = (e: unknown): Error => (e instanceof Error ? e : new Error("This
 
 /**
  * Invite landing page. Mount only PREVIEWS the invite — accepting consumes the token and fires on
- * "Join" alone. Success navigates client-side (not the hard reload org-switching uses), so the
- * "Joined" toast survives.
+ * "Join" alone.
  *
  * On a self-hosted instance the invitee may have no account at all, in which case the page registers
  * them against the invite instead — confirming their address with an emailed code when the instance
@@ -44,7 +41,6 @@ export default function JoinPage() {
   const params = useParams();
   const token = typeof params.token === "string" ? params.token : "";
   const router = useRouter();
-  const fetchOrgs = useOrgs((s) => s.fetchOrgs);
 
   const { status, error: statusError, retry } = useLocalAuthStatus();
   const [signedIn] = useState(() => Boolean(readLocalSession()));
@@ -112,25 +108,15 @@ export default function JoinPage() {
     if (pressed) heading.current?.focus();
   }, [pressed, card]);
 
-  // Picks up the org before the dashboard renders, which loads it itself when this takes too long.
-  const enter = async (orgId: string) => {
-    api.setActiveOrgId(orgId);
-    await atMost(fetchOrgs({ force: true }), api.ANSWER_DEADLINE_MS, undefined);
-  };
-
-  const openOrg = async (orgId: string) => {
+  const openOrg = (orgId: string) => {
     setJoining(true);
-    await enter(orgId);
-    router.replace("/");
+    openWorkspace(orgId);
   };
 
   const join = async () => {
     setJoining(true);
     try {
-      const { org_id, name } = await api.acceptOrgInvite(token);
-      await enter(org_id);
-      toast.success(`Joined ${name}`, "You're now working in this organization.");
-      router.replace("/");
+      openWorkspace((await api.acceptOrgInvite(token)).org_id);
     } catch (e) {
       setJoining(false);
       if (!refused(e)) return setUnanswered({ asked: "join", error: errorOf(e) });
@@ -150,11 +136,8 @@ export default function JoinPage() {
     retry();
   };
 
-  // Registration already accepted the invite; scoping to its org is a full reload (see useOrgs).
-  const enterAsNewMember = (grant: api.LocalSessionGrant | null) => {
-    api.setActiveOrgId(grant?.joined_org_id ?? null);
-    window.location.assign("/");
-  };
+  // The sign-in already accepted the invite.
+  const enterAsNewMember = (grant: api.LocalSessionGrant | null) => openWorkspace(grant?.joined_org_id ?? null);
 
   if (unreachable) return <ServiceUnreachable error={unreachable} onRetry={tryAgain} />;
 

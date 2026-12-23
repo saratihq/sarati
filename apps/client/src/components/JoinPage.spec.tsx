@@ -10,10 +10,9 @@ import { useTitle } from "@/lib/useDocumentTitle";
 import { useLocalAuthStatus } from "@/lib/useLocalAuthStatus";
 
 const push = vi.fn();
-const replace = vi.fn();
 vi.mock("next/navigation", () => ({
   useParams: () => ({ token: "inv-1" }),
-  useRouter: () => ({ replace, push }),
+  useRouter: () => ({ push }),
 }));
 vi.mock("@/lib/useLocalAuthStatus", () => ({ useLocalAuthStatus: vi.fn() }));
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -21,7 +20,6 @@ vi.mock("@/api/client", async (importOriginal) => ({
   previewOrgInvite: vi.fn(),
   memberThroughInvite: vi.fn(),
   acceptOrgInvite: vi.fn(),
-  listOrgs: vi.fn(),
 }));
 vi.mock("@/lib/providerFlow", async (importOriginal) => ({
   ...(await importOriginal<typeof flow>()),
@@ -48,7 +46,6 @@ function offer(
 beforeEach(() => {
   vi.mocked(api.previewOrgInvite).mockResolvedValue({ org_id: "org-1", org_name: "Acme", role: "member" });
   vi.mocked(api.memberThroughInvite).mockResolvedValue(null);
-  vi.mocked(api.listOrgs).mockResolvedValue({ orgs: [{ id: "org-1", name: "Acme", is_personal: false, role: "member" }] });
   beginFlow.mockResolvedValue();
 });
 
@@ -218,6 +215,19 @@ describe("JoinPage: a signed-in account", () => {
 
   afterEach(() => clearLocalSession());
 
+  const realLocation = window.location;
+  let loaded: string[];
+
+  beforeEach(() => {
+    loaded = [];
+    // jsdom's `location.replace` refuses to navigate, so swap the whole object.
+    const { origin, protocol, href, search } = realLocation;
+    const replace = (path: string) => void loaded.push(path);
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin, protocol, href, search, replace } });
+  });
+
+  afterEach(() => Object.defineProperty(globalThis, "location", { configurable: true, value: realLocation }));
+
   it("says the invite is for another address without sending them for a fresh link", async () => {
     vi.mocked(api.acceptOrgInvite).mockRejectedValue(
       new api.ApiError(
@@ -257,9 +267,9 @@ describe("JoinPage: a signed-in account", () => {
     expect(await screen.findByRole("heading", { name: "Can't reach your instance" })).toHaveFocus();
     await user.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("heading", { name: "Something went wrong" })).toHaveFocus();
-    expect(replace).not.toHaveBeenCalled();
+    expect(loaded).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+    await waitFor(() => expect(loaded).toEqual(["/"]));
     expect(api.getActiveOrgId()).toBe("org-1");
     expect(api.acceptOrgInvite).toHaveBeenCalledTimes(3);
     expect(api.previewOrgInvite).toHaveBeenCalledTimes(1);
@@ -271,12 +281,12 @@ describe("JoinPage: a signed-in account", () => {
     for (const spent of [false, true]) {
       if (spent) vi.mocked(api.previewOrgInvite).mockRejectedValue(new api.ApiError("Invite not found or expired", 404));
       api.setActiveOrgId(null);
-      replace.mockClear();
+      loaded = [];
       const { unmount } = render(<JoinPage />);
       expect(await screen.findByRole("heading", { name: "You're already in Acme" })).not.toHaveFocus();
       expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Open Acme"]);
       await userEvent.click(screen.getByRole("button", { name: "Open Acme" }));
-      await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+      expect(loaded).toEqual(["/"]);
       expect(api.getActiveOrgId()).toBe("org-1");
       unmount();
     }
@@ -287,22 +297,6 @@ describe("JoinPage: a signed-in account", () => {
     vi.mocked(api.memberThroughInvite).mockRejectedValue(new api.ApiError("API error 502", 502));
     render(<JoinPage />);
     expect(await screen.findByRole("button", { name: "Join Acme" })).toBeInTheDocument();
-  });
-
-  it("goes on into the workspace when the list of workspaces never answers after a Join", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      vi.mocked(api.listOrgs).mockReturnValueOnce(new Promise(() => undefined));
-      vi.mocked(api.acceptOrgInvite).mockResolvedValueOnce({ org_id: "org-1", name: "Acme" });
-      render(<JoinPage />);
-      const join = await screen.findByRole("button", { name: "Join Acme" });
-      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(join);
-      expect(replace).not.toHaveBeenCalled();
-      await act(() => vi.advanceTimersByTimeAsync(api.ANSWER_DEADLINE_MS));
-      expect(replace).toHaveBeenCalledWith("/");
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it("says a Join sent again was refused, and hands focus to it", async () => {

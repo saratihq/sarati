@@ -21,6 +21,7 @@ import { atMost } from "@/lib/atMost";
 import { ownAccountOf, ownerAsk } from "@/lib/authErrors";
 import { confirmEmailHref, needsConfirmedEmail } from "@/lib/confirmEmail";
 import { localSessionId } from "@/lib/localSession";
+import { landSignedIn } from "@/lib/ownPage";
 import { resetHrefFor } from "@/lib/resetEmail";
 import { toast } from "@/lib/toast";
 import { safeReturnTo, sameOriginPath, signInHrefFor } from "@/lib/returnTo";
@@ -442,16 +443,6 @@ async function serviceFailure(provider: Provider, err: unknown): Promise<Failure
   }
 }
 
-/** Where a sign-in lands once it has a session: the org an invite just joined, by a full reload, or where its flow was headed. */
-function landSignedIn(grant: api.LocalSessionGrant | null, returnTo: string, navigate: (path: string) => void): void {
-  if (grant?.joined_org_id) {
-    api.setActiveOrgId(grant.joined_org_id);
-    window.location.assign("/"); // scoping to a different org is a full reload (see useOrgs)
-    return;
-  }
-  navigate(safeReturnTo(returnTo));
-}
-
 /** Send the provider's answer to the service and go where the flow was headed, or to the second step its account waits at; the failure to show otherwise, kept for a reload to show again. */
 async function finish(
   provider: Provider,
@@ -470,7 +461,7 @@ async function finish(
   if (!ended) return null;
   const shown = ended.failure;
   if (ended.answered) keepTaken(flow, shown);
-  else if (kept && (await giveUp(provider, { flow, failure: null }, kept, shown, navigate)) === "signed_in") return null;
+  else if (kept && (await giveUp(provider, { flow, failure: null }, kept, shown)) === "signed_in") return null;
   return shown;
 }
 
@@ -527,7 +518,7 @@ async function answer(
     const signedIn = await api.completeProviderSignIn(provider, answer);
     forgetProviderCallback();
     if (api.isSecondFactorRequired(signedIn)) onStep(keepSecondFactorStep(signedIn, provider, flow.return_to));
-    else landSignedIn(signedIn, flow.return_to, navigate);
+    else landSignedIn(signedIn, flow.return_to);
     return null;
   } catch (err) {
     if (!(err instanceof api.ApiError)) {
@@ -539,10 +530,10 @@ async function answer(
 }
 
 /** A reload that came before the service answered: a sign-in is given up, carrying on in the session this browser holds, if any. */
-async function resume(provider: Provider, taken: Taken, navigate: (path: string) => void): Promise<Failure | null> {
+async function resume(provider: Provider, taken: Taken): Promise<Failure | null> {
   const shown = interrupted(taken.flow, provider, RELOADED);
   if (!taken.answer) return shown;
-  return (await giveUp(provider, taken, taken.answer, shown, navigate)) === "signed_in" ? null : shown;
+  return (await giveUp(provider, taken, taken.answer, shown)) === "signed_in" ? null : shown;
 }
 
 /** Give up a sign-in whose answer never reached this tab, ending any session it opened but the one this browser holds: once the service took the give-up, carry on in that one or keep `shown` — till then, or while it is unknown whether this browser holds one, the answer stays kept, so the next try gives it up again. */
@@ -551,7 +542,6 @@ async function giveUp(
   taken: Taken,
   answer: Answer,
   shown: Failure,
-  navigate: (path: string) => void,
 ): Promise<"signed_in" | "given_up" | "unanswered"> {
   try {
     const held = await resumeSession();
@@ -559,7 +549,7 @@ async function giveUp(
     await api.abandonProviderSignIn(provider, { ...answer, keepSessionId: held === "held" ? localSessionId() : null });
     if (held === "held") {
       forgetProviderCallback();
-      navigate(safeReturnTo(taken.flow.return_to));
+      landSignedIn(null, taken.flow.return_to);
       return "signed_in";
     }
     keepTaken(taken.flow, shown);
@@ -608,7 +598,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     const settled = reloaded
       ? reloaded.failure
         ? Promise.resolve(reloaded.failure)
-        : resume(provider, reloaded, navigate)
+        : resume(provider, reloaded)
       : finish(provider, pending, params, navigate, (answered) => setStep({ kept: answered, restored: false }));
     void settled.then((failed) => {
       if (failed) show(failed);
@@ -619,7 +609,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
     const unsettled = readTaken(provider);
     if (unsettled?.answer && failure) {
       setRestarting(true);
-      const settled = await giveUp(provider, unsettled, unsettled.answer, failure, (path) => router.replace(path));
+      const settled = await giveUp(provider, unsettled, unsettled.answer, failure);
       setRestarting(false);
       if (settled === "signed_in") return;
       if (settled === "unanswered") return show(failure);
@@ -668,7 +658,7 @@ export default function ProviderCallback({ provider }: { provider: Provider }) {
           key={step.kept.token}
           step={step.kept}
           restored={step.restored}
-          onSignedIn={(grant) => landSignedIn(grant, returnTo, (path) => router.replace(path))}
+          onSignedIn={(grant) => landSignedIn(grant, returnTo)}
           backHref={signInHrefFor(safeReturnTo(returnTo))}
         />
       </AuthShell>

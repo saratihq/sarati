@@ -29,6 +29,19 @@ describe("AppProviders", () => {
     expect(fireEvent.keyDown(screen.getByRole("button", { name: "Delete account" }), { key: "Enter", code: "Enter", repeat: true })).toBe(false);
   });
 
+  it("loads the page again once another account signs in to this browser from another tab", () => {
+    const signedIn = (id: string) => writeLocalSession(`h.${btoa(JSON.stringify({ sub: id }))}.s`, new Date(Date.now() + 3_600_000).toISOString());
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    signedIn("u-xenia");
+    renderInApp(<main>page</main>);
+
+    signedIn("u-yann");
+    window.dispatchEvent(new StorageEvent("storage", { key: "sarati:sessions-changed" }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it("revokes, on a signed-in page, the key an attempt a reloaded or closed page never settled made", async () => {
     vi.mocked(api.createApiKey).mockResolvedValue({ id: "k-left", name: "Build agent", key: "ork_left_secret", prefix: "ork_left", created_at: null });
     vi.mocked(api.revokeApiKey).mockResolvedValue(undefined);
