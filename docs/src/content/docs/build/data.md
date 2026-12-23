@@ -66,8 +66,8 @@ Until then you are typing paths from memory.
 
 ## Expressions
 
-The `fx` toggle on a dropdown, checkbox or number field turns it into a text field, so it can hold
-a `{{…}}` reference instead of a fixed value. References are substituted as they are; nothing is
+The `fx` toggle on a dropdown, checkbox, number or JSON field turns it into a text field, so it can
+hold a `{{…}}` reference instead of a fixed value. References are substituted as they are; nothing is
 computed.
 
 ## Emptied fields
@@ -77,7 +77,8 @@ if it has one. An emptied text field stays an empty text. A field marked `*` has
 you can save.
 
 While what you type in a JSON field isn't valid JSON yet, the last valid value stays in use, also
-when you save. The field says so.
+when you save. With `fx` on, the text itself is used and saved, finished or not. The field says
+which.
 
 ## Pinned data
 

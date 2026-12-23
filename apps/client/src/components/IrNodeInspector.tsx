@@ -245,24 +245,46 @@ function jsonIn(text: string): object | null {
   return typeof value === "object" ? value : null;
 }
 
-/** Under a JSON field that holds a text meant as JSON: what the step gets, and the way out. */
-function JsonTextHint({ text, onUse, ariaLabel }: { text: unknown; onUse: (json: object) => void; ariaLabel: string }) {
-  if (typeof text !== "string" || !/^\s*(\[|\{\s*[^{\s])/.test(text)) return null;
-  const json = jsonIn(text);
-  // What is left once the texts in quotes are out holds the references that stand without them.
-  const [bare] = text.replace(/"(?:[^"\\]|\\.)*"/g, "").match(REFERENCE) ?? [];
-  const lacksQuotes = bare && jsonIn(text.replace(REFERENCE, "0"));
+/** A JSON text taken apart: the names in it, and what stands without quotes. */
+function partsOfJson(text: string) {
+  const names: string[] = [];
+  const bare = text.replace(/"(?:[^"\\]|\\.)*"(\s*:)?/g, (quoted, colon) => (colon && names.push(quoted), ""));
+  return { names: names.join(), bare };
+}
+
+/** The first whole number in `bare` that has other digits once it is read as a number. */
+function numberThatChanges(bare: string): string | undefined {
+  const digits = (n: string) => n.replace(/\.|e.*$/g, "").replace(/0+$/, "");
+  return bare.match(/-?\d[\d.eE+-]*/g)?.find((n) => /^-?\d{16,}$/.test(n) && digits(n) !== digits(String(Number(n))));
+}
+
+/** Under a JSON field that shows `text`: what the step gets where that isn't what it looks like, and the way out. */
+function JsonTextHint({ value, text, onUse, ariaLabel }: { value: unknown; text: string; onUse: (json: object) => void; ariaLabel: string }) {
+  const asText = typeof value === "string";
+  if (asText && !/^\s*(\[|\{\s*[^{\s])/.test(value)) return null;
+  const json = asText ? jsonIn(value) : null;
+  const { names, bare } = partsOfJson(asText ? value : text);
+  const [unquoted] = bare.match(REFERENCE) ?? [];
+  const [inName] = names.match(REFERENCE) ?? [];
+  const long = asText && !json ? undefined : numberThatChanges(bare);
+  const says = [
+    asText &&
+      (unquoted && jsonIn(value.replace(REFERENCE, "0"))
+        ? `Put quotes around ${unquoted}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.`
+        : json
+          ? "The step gets this as text, not as JSON."
+          : "Not valid JSON yet, so the step gets this as text."),
+    long && `Put quotes around ${long}, or its last digits change.`,
+    !asText && inName && `A reference in a name isn't filled in: ${inName} is sent as it stands.`,
+  ].filter(Boolean);
+  if (says.length === 0) return null;
   return (
     <p
       className="text-[10px] m-0 mt-1 leading-snug"
       style={{ color: "var(--orchestr-warning)" }}
       data-testid={`json-text-hint-${ariaLabel}`}
     >
-      {lacksQuotes
-        ? `Put quotes around ${bare}, or the step gets all of this as text, not as JSON. In quotes, a number stays a number.`
-        : json
-          ? "The step gets this as text, not as JSON."
-          : "Not valid JSON yet, so the step gets this as text."}
+      {says.join(" ")}
       {json && (
         <>
           {" "}
@@ -366,7 +388,7 @@ function JsonParamField({
             : hint}
         </p>
       )}
-      {!malformed && <JsonTextHint text={value} onUse={onChange} ariaLabel={ariaLabel} />}
+      {!malformed && <JsonTextHint value={value} text={text} onUse={onChange} ariaLabel={ariaLabel} />}
     </>
   );
 }
@@ -4548,21 +4570,19 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
       ? (connections?.find((c) => c.id === account.connection_id)?.account ?? null)
       : null;
 
-  // The default control, the dropdown's degrade path, and the fx-mode widget; objects render as JSON.
-  const textInputFor = (key: string, multiline = false) => {
+  /** What a text control shows of the param: JSON as it was typed, or spelled out. */
+  const shownText = (key: string): string => {
     const value = params[key];
-    const asTyped = typedJson?.key === key && irCanvasKey(typedJson.json) === irCanvasKey(value) ? typedJson.text : null;
-    const str =
-      typeof value === "string"
-        ? value
-        : value === undefined || value === null
-          ? ""
-          : typeof value === "object"
-            ? (asTyped ?? JSON.stringify(value))
-            : String(value);
+    if (value === undefined || value === null) return "";
+    if (typeof value !== "object") return String(value);
+    const asTyped = typedJson?.key === key && irCanvasKey(typedJson.json) === irCanvasKey(value);
+    return asTyped ? typedJson.text : JSON.stringify(value);
+  };
+  // The default control, the dropdown's degrade path, and the fx-mode widget.
+  const textInputFor = (key: string, multiline = false) => {
     return (
       <ReferenceTextInput
-        value={str}
+        value={shownText(key)}
         onChange={(v) => {
           const json = fieldKindFor(key) === "json" ? jsonIn(v) : null;
           setTypedJson(json && { key, text: v, json });
@@ -4644,7 +4664,9 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
       return (
         <>
           {textInputFor(key)}
-          {family === "json" && <JsonTextHint text={value} onUse={(json) => commit(key, json)} ariaLabel={key} />}
+          {family === "json" && (
+            <JsonTextHint value={value} text={shownText(key)} onUse={(json) => commit(key, json)} ariaLabel={key} />
+          )}
         </>
       );
     }
