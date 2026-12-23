@@ -23,7 +23,7 @@ import { computeDiff } from '../ir/diff';
 import { threeWayMerge, type ConflictEntry, type MergeResolution, type MergeResult } from '../ir/merge';
 import type { WorkflowIR } from '../ir/models';
 import type { ReviewTestSummary } from '../reviews/review-test.types';
-import { liveReviewsOf } from '../reviews/standing-decisions';
+import { changesAskedFor, liveReviewsOf } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 export interface BranchMergeOutcome {
@@ -575,6 +575,16 @@ export class BranchService {
           `Branch '${targetBranchName}' is protected — merge it through an approved review`,
         );
       }
+      const held = (await liveReviewsOf(em, workflowId, source.id, target.id)).find(
+        (review) => review.status === 'rejected',
+      );
+      if (held) {
+        throw new DomainError(
+          `Branch '${targetBranchName}' is protected — another review of these branches, "${held.title}", is still under way: ${changesAskedFor(held.decisions, sourceBranchName)}, or close that review.`,
+          409,
+          { code: CHANGES_REQUESTED, review_id: held.id },
+        );
+      }
       if (standing !== 'current') {
         const why =
           standing === 'moved'
@@ -670,6 +680,37 @@ export class BranchService {
     return { success: true, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
   }
 
+  /**
+   * Mark merged every review of the pair this merge has held since before its gate read them; `mergedFrom` is the
+   * one it was made from, null for a merge of the branches. Answers their ids.
+   */
+  async endReviewsMerged(
+    em: EntityManager,
+    workflowId: string,
+    merge: Pick<BranchMergeOutcome, 'reviews' | 'mergedVersionId'>,
+    actorId: string,
+    mergedFrom: string | null = null,
+  ): Promise<string[]> {
+    if (merge.reviews.length === 0) return [];
+    const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
+    for (const review of merge.reviews) {
+      review.status = 'merged';
+      review.mergedVersionId = merge.mergedVersionId;
+      review.updatedAt = now();
+      await em.save(WorkflowReviewEntity, review);
+      const via = mergedFrom === null ? 'branch_merge' : 'other_review';
+      await this.events.emit(em, {
+        orgId: wf?.orgId ?? null,
+        actorUserId: actorId,
+        type: 'review.merged',
+        subjectType: 'review',
+        subjectId: review.id,
+        payload: { merged_version_id: merge.mergedVersionId, ...(review.id === mergedFrom ? {} : { via }) },
+      });
+    }
+    return merge.reviews.map((r) => r.id);
+  }
+
   /** Per-branch `latest` find-or-create. */
   async moveLatestTag(
     em: EntityManager,
@@ -719,7 +760,11 @@ export const MERGE_TEST_FAILING = 'merge_test_failing';
 export const APPROVAL_STALE = 'approval_stale';
 
 /** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
-export type ApprovalStanding = 'current' | 'moved' | 'unversioned';
+export type ApprovalStanding = 'current' | StaleApproval;
+export type StaleApproval = 'moved' | 'unversioned';
+
+/** The refusal code when another review of the same branches still asks for changes. */
+export const CHANGES_REQUESTED = 'changes_requested';
 
 /** The refusal code when a merge into a protected branch would need conflicts resolved at merge time. */
 export const PROTECTED_MERGE_CONFLICTS = 'protected_merge_conflicts';

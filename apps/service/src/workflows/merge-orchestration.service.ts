@@ -1,12 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import type { DataSource, EntityManager } from 'typeorm';
+import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
-import { WorkflowReviewEntity } from '../database/entities/review.entity';
-import { WorkflowEntity } from '../database/entities/workflow.entity';
-import { EventsService } from '../events/events.service';
-import { now } from '../database/ids';
 import type { ConflictEntry, MergeResolution } from '../ir/merge';
 import { BranchService, type MergePair } from './branch.service';
 import { lockWorkflowForWrite } from './workflow-row-lock';
@@ -20,7 +16,6 @@ export class MergeOrchestrationService {
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly branches: BranchService,
-    private readonly events: EventsService,
   ) {}
 
   async mergeAndCleanup(
@@ -63,13 +58,7 @@ export class MergeOrchestrationService {
         };
 
         // A resolved review keeps its source: `workflow_reviews.source_branch_id` is ON DELETE CASCADE.
-        const resolvedReviewIds = await this.resolveHeldReviews(
-          em,
-          workflowId,
-          result.reviews,
-          result.mergedVersionId,
-          userId,
-        );
+        const resolvedReviewIds = await this.branches.endReviewsMerged(em, workflowId, result, userId);
         if (resolvedReviewIds.length > 0) {
           return {
             ...merged,
@@ -127,34 +116,6 @@ export class MergeOrchestrationService {
           : { status: 'merged', merged_version_id: result.mergedVersionId, warnings: result.warnings };
       }),
     );
-  }
-
-  /** Mark merged the pair's reviews the merge has held since before its gate read them. */
-  private async resolveHeldReviews(
-    em: EntityManager,
-    workflowId: string,
-    reviews: WorkflowReviewEntity[],
-    mergedVersionId: string,
-    actorId: string,
-  ): Promise<string[]> {
-    if (reviews.length === 0) return [];
-
-    const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-    for (const review of reviews) {
-      review.status = 'merged';
-      review.mergedVersionId = mergedVersionId;
-      review.updatedAt = now();
-      await em.save(WorkflowReviewEntity, review);
-      await this.events.emit(em, {
-        orgId: wf?.orgId ?? null,
-        actorUserId: actorId,
-        type: 'review.merged',
-        subjectType: 'review',
-        subjectId: review.id,
-        payload: { merged_version_id: mergedVersionId, via: 'branch_merge' },
-      });
-    }
-    return reviews.map((r) => r.id);
   }
 }
 
