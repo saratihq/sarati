@@ -46,7 +46,7 @@ describe(`a team workspace's keys and agents on going back to ${BEFORE_080.tag} 
     return { status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> };
   };
 
-  it('open nothing there, while a personal key does what it did', async () => {
+  it('open nothing there, while a personal key does what it did, and one made there and its run are read here again', async () => {
     const db = rollback.db();
     await rollback.migrate('this');
     let service = await rollback.boot('this', ENV);
@@ -128,5 +128,33 @@ describe(`a team workspace's keys and agents on going back to ${BEFORE_080.tag} 
         )
       ).status,
     ).toBe(200);
+
+    const session = await sessionFor(db, member.id, SECRET_KEY);
+    const there = await call('POST', '/api/api-keys', session, {
+      name: 'made there',
+      scopes: ['workflow:read', 'run:execute'],
+    });
+    expect(there.status).toBe(201);
+    const madeThere = there.body.key as string;
+    const run = await call('POST', '/api/runs/from-ir', madeThere, {
+      workflow_ir: webhookDoc('a run'),
+      dry_run: true,
+    });
+    expect(run.status).toBe(201);
+    const runId = run.body.run_id as string;
+    await service.crash();
+
+    await rollback.migrate('this');
+    base = (await rollback.boot('this', ENV)).base;
+    expect(await call('GET', `/api/runs/${runId}`, madeThere)).toMatchObject({
+      status: 200,
+      body: { dry_run: true, outputs: { shape: 'ok' } },
+    });
+    expect((await call('GET', `/api/workflows/${id}`, teamKey)).status).toBe(200);
+    const { rows: started } = await db.query(
+      `SELECT started_by_kind, started_by_id FROM runtime_runs WHERE user_id = $1`,
+      [member.id],
+    );
+    expect(started).toEqual([{ started_by_kind: null, started_by_id: null }]);
   }, 300_000);
 });
