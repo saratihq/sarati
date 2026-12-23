@@ -38,10 +38,10 @@ DECLARE
     || '|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})';
 BEGIN
   UPDATE public.workflow_reviews
-     SET last_test = regexp_replace(last_test::text, broken, '\1' || U&'\FFFD', 'gi')::json
+     SET last_test = regexp_replace(last_test::text, broken, '\1�', 'gi')::json
    WHERE last_test::text LIKE '%\\u%' AND last_test::text ~* broken;
   UPDATE public.review_test_results
-     SET summary = regexp_replace(summary::text, broken, '\1' || U&'\FFFD', 'gi')::json
+     SET summary = regexp_replace(summary::text, broken, '\1�', 'gi')::json
    WHERE summary::text LIKE '%\\u%' AND summary::text ~* broken;
 END $$;
 

@@ -42,107 +42,122 @@ const TEXTS: Array<[string, string, string]> = [
   ['another control character', String.raw`{"name":"\u0001"}`, String.raw`{"name":"\u0001"}`],
 ];
 
-describe(`upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoji as it came (e2e)`, () => {
-  let db: Client;
-  let url = '';
-  const [workflow, review, events] = [randomUUID(), randomUUID(), TEXTS.map(() => randomUUID())];
-  const cut = 'cut \ud83d';
-  const tested = {
-    verdict: 'red',
-    tested_at: '2026-12-20T10:00:00.000Z',
-    source_version_id: randomUUID(),
-    target_version_id: randomUUID(),
-    base: { run_id: 'before', status: 'completed', error: null },
-    head: { run_id: 'after', status: 'error', error: cut },
-    regression: { changed: [{ node_id: 'code', path: 'msg', before: 'whole 😀', after: cut }] },
-  };
-  const whole = { ...tested, head: { ...tested.head, error: 'cut �' } };
-  whole.regression = { changed: [{ ...tested.regression.changed[0]!, after: 'cut �' }] };
+/** A server set up without a locale makes its databases in SQL_ASCII, which knows no character by its number. */
+const ENCODINGS = [
+  ['UTF8', '', ''],
+  [
+    'SQL_ASCII',
+    `ENCODING 'SQL_ASCII' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0`,
+    String.raw`WHERE payload::text !~ '\\ud83d\\ude00'`,
+  ],
+] as const;
 
-  const upgrade = () =>
-    promisify(execFile)(process.execPath, ['scripts/migrate-db.mjs'], {
-      cwd: THIS_SERVICE,
-      env: { PATH: process.env.PATH, DATABASE_URL: url },
-    });
-  const versionsOfRows = async (): Promise<unknown[]> =>
-    (
-      await db.query(
-        `SELECT id::text, xmin::text FROM domain_events UNION ALL SELECT id::text, xmin::text FROM workflow_reviews
+describe.each(ENCODINGS)(
+  `upgrading from ${BEFORE_077.tag}, which stored text cut inside an emoji as it came, in a %s database (e2e)`,
+  (_encoding, options, readable) => {
+    let db: Client;
+    let url = '';
+    const [workflow, review, events] = [randomUUID(), randomUUID(), TEXTS.map(() => randomUUID())];
+    const cut = 'cut \ud83d';
+    const tested = {
+      verdict: 'red',
+      tested_at: '2026-12-20T10:00:00.000Z',
+      source_version_id: randomUUID(),
+      target_version_id: randomUUID(),
+      base: { run_id: 'before', status: 'completed', error: null },
+      head: { run_id: 'after', status: 'error', error: cut },
+      regression: { changed: [{ node_id: 'code', path: 'msg', before: 'whole 😀', after: cut }] },
+    };
+    const whole = { ...tested, head: { ...tested.head, error: 'cut �' } };
+    whole.regression = { changed: [{ ...tested.regression.changed[0]!, after: 'cut �' }] };
+
+    const upgrade = () =>
+      promisify(execFile)(process.execPath, ['scripts/migrate-db.mjs'], {
+        cwd: THIS_SERVICE,
+        env: { PATH: process.env.PATH, DATABASE_URL: url },
+      });
+    const versionsOfRows = async (): Promise<unknown[]> =>
+      (
+        await db.query(
+          `SELECT id::text, xmin::text FROM domain_events UNION ALL SELECT id::text, xmin::text FROM workflow_reviews
          UNION ALL SELECT id::text, xmin::text FROM review_test_results ORDER BY 1`,
-      )
-    ).rows;
+        )
+      ).rows;
 
-  beforeAll(async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'sarati-schema-'));
-    const schema = join(dir, 'schema.sql');
-    writeFileSync(schema, fileIn(BEFORE_077, 'apps/service/db/schema.sql'));
-    url = await createE2eDatabase(ADMIN_URL, schema);
-    rmSync(dir, { recursive: true });
-    db = new Client({ connectionString: url });
-    await db.connect();
-    for (const [i, [what, text]] of TEXTS.entries()) {
+    beforeAll(async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'sarati-schema-'));
+      const schema = join(dir, 'schema.sql');
+      writeFileSync(schema, fileIn(BEFORE_077, 'apps/service/db/schema.sql'));
+      url = await createE2eDatabase(ADMIN_URL, schema, options);
+      rmSync(dir, { recursive: true });
+      db = new Client({ connectionString: url });
+      await db.connect();
+      for (const [i, [what, text]] of TEXTS.entries()) {
+        await db.query(
+          `INSERT INTO domain_events (id, actor_type, type, payload, created_at) VALUES ($1, 'user', $2, $3::json, now())`,
+          [events[i], what, text],
+        );
+      }
+      const [author, source, target] = [randomUUID(), randomUUID(), randomUUID()];
       await db.query(
-        `INSERT INTO domain_events (id, actor_type, type, payload, created_at) VALUES ($1, 'user', $2, $3::json, now())`,
-        [events[i], what, text],
+        `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'cut@e2e.local', 'Cut', now(), now())`,
+        [author],
       );
-    }
-    const [author, source, target] = [randomUUID(), randomUUID(), randomUUID()];
-    await db.query(
-      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'cut@e2e.local', 'Cut', now(), now())`,
-      [author],
-    );
-    await db.query(
-      `INSERT INTO workflows (id, name, created_at, updated_at) VALUES ($1, 'wf', now(), now())`,
-      [workflow],
-    );
-    await db.query(
-      `INSERT INTO workflow_branches (id, workflow_id, name) VALUES ($1, $3, 'lane'), ($2, $3, 'main')`,
-      [source, target, workflow],
-    );
-    await db.query(
-      `INSERT INTO workflow_reviews (id, workflow_id, source_branch_id, target_branch_id, title, author_id, last_test)
+      await db.query(
+        `INSERT INTO workflows (id, name, created_at, updated_at) VALUES ($1, 'wf', now(), now())`,
+        [workflow],
+      );
+      await db.query(
+        `INSERT INTO workflow_branches (id, workflow_id, name) VALUES ($1, $3, 'lane'), ($2, $3, 'main')`,
+        [source, target, workflow],
+      );
+      await db.query(
+        `INSERT INTO workflow_reviews (id, workflow_id, source_branch_id, target_branch_id, title, author_id, last_test)
        VALUES ($1, $2, $3, $4, 'r', $5, $6::json)`,
-      [review, workflow, source, target, author, JSON.stringify(tested)],
-    );
-    await db.query(
-      `INSERT INTO review_test_results (id, workflow_id, review_id, source_version_id, target_version_id, verdict, decisive, tested_at, summary)
+        [review, workflow, source, target, author, JSON.stringify(tested)],
+      );
+      await db.query(
+        `INSERT INTO review_test_results (id, workflow_id, review_id, source_version_id, target_version_id, verdict, decisive, tested_at, summary)
        VALUES (gen_random_uuid(), $1, $2, $3, $4, 'red', true, $5, $6::json)`,
-      [
-        workflow,
-        review,
-        tested.source_version_id,
-        tested.target_version_id,
-        tested.tested_at,
-        JSON.stringify(tested),
-      ],
-    );
-  }, 60_000);
+        [
+          workflow,
+          review,
+          tested.source_version_id,
+          tested.target_version_id,
+          tested.tested_at,
+          JSON.stringify(tested),
+        ],
+      );
+    }, 60_000);
 
-  afterAll(() => db.end());
+    afterAll(() => db.end());
 
-  it('goes through, repairs what no query could read and nothing else, and changes nothing the second time', async () => {
-    expect((await db.query(CANARY)).rowCount).toBe(0);
-    await upgrade();
-    expect((await db.query(CANARY)).rowCount).toBe(1);
-    const { rows } = await db.query<{ type: string; text: string }>(
-      `SELECT type, payload::text AS text FROM domain_events WHERE id = ANY($1::uuid[])`,
-      [events],
-    );
-    expect(Object.fromEntries(rows.map((row) => [row.type, row.text]))).toEqual(
-      Object.fromEntries(TEXTS.map(([what, , repaired]) => [what, repaired])),
-    );
-    const stored = await db.query(
-      `SELECT r.last_test::jsonb AS last_test, t.summary::jsonb AS summary, r.last_test -> 'head' ->> 'run_id' AS run_id
+    it('goes through, repairs what no query could read and nothing else, and changes nothing the second time', async () => {
+      expect((await db.query(CANARY)).rowCount).toBe(0);
+      await upgrade();
+      expect((await db.query(CANARY)).rowCount).toBe(1);
+      const { rows } = await db.query<{ type: string; text: string }>(
+        `SELECT type, payload::text AS text FROM domain_events WHERE id = ANY($1::uuid[])`,
+        [events],
+      );
+      expect(Object.fromEntries(rows.map((row) => [row.type, row.text]))).toEqual(
+        Object.fromEntries(TEXTS.map(([what, , repaired]) => [what, repaired])),
+      );
+      const stored = await db.query(
+        `SELECT r.last_test::jsonb AS last_test, t.summary::jsonb AS summary, r.last_test -> 'head' ->> 'run_id' AS run_id
          FROM workflow_reviews r JOIN review_test_results t ON t.review_id = r.id`,
-    );
-    expect(stored.rows).toEqual([{ last_test: whole, summary: whole, run_id: 'after' }]);
-    await db.query(`SELECT payload::jsonb FROM domain_events`);
+      );
+      expect(stored.rows).toEqual([{ last_test: whole, summary: whole, run_id: 'after' }]);
+      await db.query(`SELECT payload::jsonb FROM domain_events ${readable}`);
 
-    const before = await versionsOfRows();
-    await upgrade();
-    expect(await versionsOfRows()).toEqual(before);
-  }, 60_000);
+      const before = await versionsOfRows();
+      await upgrade();
+      expect(await versionsOfRows()).toEqual(before);
+    }, 60_000);
+  },
+);
 
+describe('what 077 repairs', () => {
   it('the start-up check looks for just what 077 repairs', () => {
     const migration = readFileSync(
       join(THIS_SERVICE, 'db', 'migrations', '077_event_text_whole.sql'),

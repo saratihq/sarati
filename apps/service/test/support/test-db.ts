@@ -33,13 +33,17 @@ export interface StaleReap {
  * `db/schema.sql`, which the run's globalTeardown drops. Refresh the schema when the live DDL changes:
  *   docker exec orchestr-postgres-1 pg_dump -U orchestr -d orchestr --schema-only > db/schema.sql
  */
-export async function createE2eDatabase(adminUrl: string, schemaPath = SCHEMA_PATH): Promise<string> {
+export async function createE2eDatabase(
+  adminUrl: string,
+  schemaPath = SCHEMA_PATH,
+  options = '',
+): Promise<string> {
   const dbName = e2eDatabaseName();
 
   const admin = new Client({ connectionString: adminUrl });
   await admin.connect();
   try {
-    await admin.query(`CREATE DATABASE ${dbName}`);
+    await admin.query(`CREATE DATABASE ${dbName} ${options}`);
   } finally {
     await admin.end();
   }
