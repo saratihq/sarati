@@ -267,6 +267,10 @@ function noListIn(items: string): string | null {
   const text = items.trim();
   const [first] = text.match(REFERENCE) ?? [];
   if (text === "" || first === text || Array.isArray(jsonIn(text))) return null;
+  // Quotes would make it a list of one: the list itself.
+  if (first && text.replace(first, "").replace(/\s/g, "") === "[]") {
+    return `Not a list yet, so a run fails here. Remove the brackets to go through ${first}.`;
+  }
   const [unquoted] = partsOfJson(text).bare.match(REFERENCE) ?? [];
   return unquoted && Array.isArray(jsonIn(text.replace(REFERENCE, "0")))
     ? `Put quotes around ${unquoted}, or this isn't a list and a run fails here.`

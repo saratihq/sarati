@@ -66,6 +66,11 @@ describe("a Loop's Items", () => {
     expect(problem()).toBe("Put quotes around {{trigger.name}}, or this isn't a list and a run fails here.");
   });
 
+  it.each(["[{{fetch.rows}}]", " [ {{fetch.rows}} ]"])("says to take the brackets off a reference alone in them: %s", async (items) => {
+    await openLoop(items);
+    expect(problem()).toBe("Not a list yet, so a run fails here. Remove the brackets to go through {{fetch.rows}}.");
+  });
+
   it("stops saying so once the list is whole, and keeps it as it was typed", async () => {
     const field = await openLoop('["ana"');
     expect(problem()).not.toBeNull();
