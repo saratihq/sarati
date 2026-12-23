@@ -197,6 +197,55 @@ describe("the search box of a list longer than its height", () => {
     expect(names()).toEqual(["first name"]);
   });
 
+  const sampled = (step: string, output: unknown) => act(() => useStepSamples.getState().setSample("Digest", step, output));
+  const numbered = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, i]));
+
+  it("finds a field past the rows shown, at any depth, and says how many there are", async () => {
+    sampled("fetch", { user: numbered(1300), a: { b: { c: { d: { e: { f: { deepest: 1 } } } } } }, customer_email: "a@example.com" });
+    await openPicker();
+    expect(names().slice(0, 3)).toEqual(["Entire output", "user", "user.f0"]);
+    expect(names()).toHaveLength(1 + 60 + 3);
+    expect(screen.getByText("60 of 1,309 shown, type to narrow.")).toBeInTheDocument();
+
+    await userEvent.type(search()!, "customer_email");
+    expect(names()).toEqual(["customer_email"]);
+    expect(screen.queryByText(/shown, type to narrow/)).toBeNull();
+    await userEvent.clear(search()!);
+    await userEvent.type(search()!, "deepest");
+    await userEvent.keyboard("{Enter}{Enter}");
+    expect(field()).toHaveValue("{{fetch.a.b.c.d.e.f.deepest}}");
+  });
+
+  it("shows sixty fields without a word about more", async () => {
+    sampled("fetch", numbered(60));
+    await openPicker();
+    expect(names()).toHaveLength(1 + 60 + 3);
+    expect(screen.queryByText(/shown, type to narrow/)).toBeNull();
+  });
+
+  it.each([
+    ["nothing it couldn't look through", {}, "No matching fields."],
+    ["a list", { rows: [{ nope: 1 }] }, "No matching fields. Not searched: what's inside a list."],
+    ["an empty list", { rows: [] }, "No matching fields."],
+    ["a step not tested yet", undefined, "No matching fields. Not searched: steps not tested yet."],
+  ])("says where it couldn't look when nothing matches: %s", async (_, output, says) => {
+    act(() => useStepSamples.getState().clearSample("shape"));
+    if (output) sampled("shape", output);
+    await openPicker();
+    await userEvent.type(search()!, "nope");
+    expect(screen.getByRole("status")).toHaveTextContent(new RegExp(`^${says}$`));
+  });
+
+  it("asks to test only a step that wasn't", async () => {
+    sampled("shape", [1, 2]);
+    await openPicker();
+    expect(screen.queryByText(/Open this step and Test it/)).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    act(() => useStepSamples.getState().clearSample("shape"));
+    await openPicker();
+    expect(screen.getByText(/Open this step and Test it/)).toBeInTheDocument();
+  });
+
   it("says when nothing matches, and starts empty the next time", async () => {
     await openPicker();
     await userEvent.type(search()!, "nope");

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -495,11 +495,10 @@ function DynamicOptionsField({
   );
 }
 
-/** A pickable field discovered in a step's live sample — the keys that lead to it + a value preview. */
+/** A pickable field discovered in a step's live sample — the keys that lead to it, and what it holds. */
 interface SampleField {
   keys: string[];
-  /** A short, one-line preview of the value at that path. */
-  preview: string;
+  value: unknown;
 }
 
 /** An earlier step whose output the current node may reference. */
@@ -513,8 +512,8 @@ interface UpstreamStep {
   isTrigger: boolean;
   /** The trigger's kind; absent on a step. */
   triggerKind?: TriggerKind;
-  /** Pick targets flattened from the live sample; absent until the step has been tested. */
-  fields?: SampleField[];
+  /** Its live output; absent until the step has been tested. */
+  sample?: unknown;
 }
 
 /** A compact one-line preview of a sample value for the picker menu. */
@@ -530,27 +529,17 @@ function previewValue(v: unknown): string {
   return String(v);
 }
 
-/**
- * Flattens a sample into pickable paths, offering every level. Arrays are leaves, and depth/count
- * are bounded, so a large collection can't flood the menu.
- */
-function sampleFields(sample: unknown): SampleField[] {
-  const out: SampleField[] = [];
-  const MAX = 60;
-  const MAX_DEPTH = 5;
-  const walk = (value: unknown, keys: string[]): void => {
-    if (out.length >= MAX) return;
-    if (keys.length > 0) out.push({ keys, preview: previewValue(value) });
-    const isPlainObject = value !== null && typeof value === "object" && !Array.isArray(value);
-    if (isPlainObject && keys.length < MAX_DEPTH) {
-      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-        if (out.length >= MAX) break;
-        walk(v, [...keys, k]);
-      }
-    }
-  };
-  walk(sample, []);
-  return out;
+/** The fields of a sample at every depth, each before those inside it, up to `limit`; a list is one field, whatever it holds. */
+function sampleFields(sample: unknown, limit = Infinity): SampleField[] {
+  const found: SampleField[] = [];
+  const left: SampleField[] = [{ keys: [], value: sample }];
+  for (let field = left.pop(); field && found.length < limit; field = left.pop()) {
+    const { keys, value } = field;
+    if (keys.length > 0) found.push(field);
+    if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+    for (const [key, inner] of Object.entries(value).slice(0, limit).reverse()) left.push({ keys: [...keys, key], value: inner });
+  }
+  return found;
 }
 
 /** The way through `keys` as code: `.name`, or `["first name"]` for a key that isn't a plain name. */
@@ -958,17 +947,246 @@ const ROWS_IN_SIGHT = 10;
 /** `text` with `query` anywhere in it, in either case. */
 const holds = (text: string, query: string) => text.toLowerCase().includes(query.trim().toLowerCase());
 
-/** The steps the picker shows for `query`: a step's fields by their names, its whole output by the step's. */
-function pickerSteps(upstream: UpstreamStep[], query: string) {
-  return upstream
-    .map((step) => {
-      const label = step.isTrigger ? "Trigger payload" : step.name;
-      // `{{step.}}` is the whole output, so a key without a name can't be written here.
-      const all = (step.fields ?? []).filter((f) => !f.keys.includes(""));
-      const fields = all.filter((f) => holds(`.${f.keys.join(".")}`, query));
-      return { step, label, fields, isTested: all.length > 0, hasOutput: holds(label, query) };
-    })
-    .filter(({ fields, hasOutput }) => hasOutput || fields.length > 0);
+// The rows a step gets at most: the search goes through all of them.
+const ROWS_A_STEP = 60;
+
+/** Says that a search of the fields in `steps` found nothing, and where it couldn't look. */
+function NoMatchingFields({ steps }: { steps: { step: UpstreamStep; all: SampleField[] }[] }) {
+  const notSearched = [
+    steps.some(({ all }) => all.some(({ value }) => Array.isArray(value) && value.length > 0)) && "what's inside a list",
+    steps.some(({ step }) => step.sample === undefined) && "steps not tested yet",
+  ].filter(Boolean);
+  return (
+    <p role="status" className="text-[12px] m-0 px-3 py-3" style={{ color: "var(--orchestr-ink-muted)" }}>
+      No matching fields.{notSearched.length > 0 && ` Not searched: ${notSearched.join(", ")}.`}
+    </p>
+  );
+}
+
+/** The open list of a {@link ReferenceTextInput}: the account the step runs as, then every earlier step's output and the fields in it. */
+function ReferencePicker({
+  ref,
+  place,
+  me,
+  upstream,
+  onPick,
+  onTriggerSample,
+}: {
+  ref: Ref<HTMLDivElement>;
+  place: CSSProperties;
+  me: ReturnType<typeof accountFields>;
+  upstream: UpstreamStep[];
+  /** Takes a reference, and whether the caret goes inside its braces. */
+  onPick: (reference: string, caretInside: boolean) => void;
+  onTriggerSample: (payload: unknown) => void;
+}) {
+  const searchRef = useRef<HTMLInputElement>(null);
+  const typeahead = useTypeahead();
+  const [query, setQuery] = useState("");
+  const steps = useMemo(
+    () =>
+      upstream.map((step) => ({
+        step,
+        label: step.isTrigger ? "Trigger payload" : step.name,
+        // `{{step.}}` is the whole output, so a key without a name can't be written here.
+        all: sampleFields(step.sample)
+          .filter(({ keys }) => !keys.includes(""))
+          .map((field) => ({ ...field, name: field.keys.join(".") })),
+      })),
+    [upstream],
+  );
+  const isSearchable = steps.reduce((rows, { all }) => rows + 1 + all.length, me.length) > ROWS_IN_SIGHT;
+  const shownMe = me.filter((f) => holds(f.label, query));
+  // A field is found by its name, a step's whole output by the step's.
+  const shown = useMemo(
+    () =>
+      steps
+        .map(({ step, label, all }) => ({
+          step,
+          label,
+          hasFields: all.length > 0,
+          hasOutput: holds(label, query),
+          fields: all.filter(({ name }) => holds(`.${name}`, query)),
+        }))
+        .filter(({ fields, hasOutput }) => hasOutput || fields.length > 0),
+    [steps, query],
+  );
+
+  // A row's keys and the search box's: those typed into the box for a trigger's payload are its own.
+  const onPickerKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const search = searchRef.current;
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = rows.indexOf(e.target as HTMLElement);
+    const inSearch = e.target === search;
+    if (at < 0 && !inSearch) return;
+    const moves: Record<string, HTMLElement | null | undefined> = inSearch
+      ? { ArrowDown: rows[0], Enter: rows[0] }
+      : { ArrowDown: rows[at + 1], ArrowUp: rows[at - 1] ?? search, Home: rows[0], End: rows.at(-1) };
+    const isPlain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing;
+    if (e.key in moves) {
+      if (!isPlain || e.shiftKey) return;
+      e.preventDefault();
+      moves[e.key]?.focus();
+    } else if (!search) {
+      typeahead.onKeyDownCapture(e);
+    } else if (isPlain && e.key.length === 1 && e.key !== " ") {
+      search.focus();
+    }
+  };
+
+  return (
+    <div
+      ref={ref}
+      onKeyDownCapture={onPickerKey}
+      className="fixed z-50 rounded-xl flex flex-col overflow-hidden"
+      style={{
+        ...place,
+        // As high as it opened, so the box stays where it is while the rows under it get fewer.
+        height: isSearchable ? place.maxHeight : undefined,
+        background: "var(--orchestr-surface-card)",
+        border: "1px solid var(--orchestr-line)",
+        boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
+      }}
+    >
+      {isSearchable && (
+        <div className="relative shrink-0 p-2" style={{ borderBottom: "1px solid var(--orchestr-line)" }}>
+          <Search
+            size={12}
+            className="absolute left-4.5 top-1/2 -translate-y-1/2 pointer-events-none"
+            style={{ color: "var(--orchestr-ink-subtle)" }}
+          />
+          <input
+            ref={searchRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search fields…"
+            aria-label="Search fields"
+            className="w-full h-8 pl-7 pr-2 rounded-lg text-[12px] outline-none"
+            style={FIELD_STYLE}
+          />
+        </div>
+      )}
+      {shownMe.length + shown.length === 0 ? (
+        <NoMatchingFields steps={steps} />
+      ) : (
+        <div
+          role="menu"
+          aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
+          className="min-h-0 py-1.5 overflow-y-auto overscroll-contain"
+        >
+          {shownMe.length > 0 && (
+            <div style={shown.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
+              <div className="px-3 pt-1 pb-0.5">
+                <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
+                  Me
+                </span>
+                <p className="text-[10px] leading-snug m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
+                  The account this step runs as — in an environment, the account assigned there.
+                </p>
+              </div>
+              {shownMe.map((f) => (
+                <button
+                  key={f.field}
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  onClick={() => onPick(accountRefToken(f.field), false)}
+                  className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  <span className="text-[11px]">{f.label}</span>
+                  <span
+                    className="text-[10px] font-mono shrink-0 truncate max-w-[170px]"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  >
+                    {f.value}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {upstream.length > 0 && !isSearchable && (
+            <div
+              className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
+              style={{ color: "var(--orchestr-ink-subtle)" }}
+            >
+              Insert data from an earlier step. Test a step to pick its individual{" "}
+              <span className="font-mono">.field</span>s.
+            </div>
+          )}
+          {shown.map(({ step: s, label, fields, hasFields, hasOutput }, i) => (
+            <div
+              key={s.id}
+              style={i > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}
+            >
+              <div className="px-3 pt-1.5 pb-0.5 flex items-baseline justify-between gap-2">
+                <span
+                  className="text-[11px] font-medium truncate"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  {label}
+                </span>
+                <span
+                  className="text-[9px] font-mono shrink-0"
+                  style={{ color: "var(--orchestr-ink-subtle)" }}
+                >{`{{${s.refKey}}}`}</span>
+              </div>
+              {hasOutput && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  onClick={() => onPick(`{{${s.refKey}}}`, true)}
+                  className="w-full text-left px-3 py-1 text-[12px] cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  {hasFields ? "Entire output" : s.isTrigger ? "Insert payload" : "Insert output"}
+                </button>
+              )}
+              {fields.slice(0, ROWS_A_STEP).map((f) => (
+                <button
+                  key={codePath(f.keys)}
+                  type="button"
+                  role="menuitem"
+                  data-menu-item
+                  data-label={f.name}
+                  onClick={() => onPick(`{{${s.refKey}.${f.name}}}`, false)}
+                  className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
+                  style={{ color: "var(--orchestr-ink)" }}
+                >
+                  <span className="text-[11px] font-mono truncate" title={`.${f.name}`}>
+                    .{f.name}
+                  </span>
+                  <span
+                    className="text-[10px] font-mono shrink-0 truncate max-w-[110px]"
+                    style={{ color: "var(--orchestr-ink-subtle)" }}
+                  >
+                    {previewValue(f.value)}
+                  </span>
+                </button>
+              ))}
+              {fields.length > ROWS_A_STEP && (
+                <p className="px-3 pb-1.5 pt-0.5 m-0 text-[10px]" style={{ color: "var(--orchestr-ink-muted)" }}>
+                  {ROWS_A_STEP} of {fields.length.toLocaleString("en-US")} shown, type to narrow.
+                </p>
+              )}
+              {!hasFields && s.isTrigger && (
+                <TriggerCatch onSample={onTriggerSample} pasteOnly={s.triggerKind !== "webhook"} />
+              )}
+              {s.sample === undefined && !s.isTrigger && (
+                <div
+                  className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
+                  style={{ color: "var(--orchestr-ink-subtle)" }}
+                >
+                  Open this step and Test it to list its fields.
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** A text field whose picker drops a `{{stepId}}` reference to an upstream step — or to the step's own account — at the cursor. */
@@ -1002,11 +1220,8 @@ function ReferenceTextInput({
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-  const searchRef = useRef<HTMLInputElement>(null);
   const caretRef = useRef<number | null>(null);
   const [menu, setMenu] = useState<CSSProperties | null>(null);
-  const [query, setQuery] = useState("");
-  const typeahead = useTypeahead();
 
   // The value round-trips through the store, so the caret can only be restored after it re-renders.
   useLayoutEffect(() => {
@@ -1062,40 +1277,12 @@ function ReferenceTextInput({
     setMenu(null);
   };
 
-  // A row's keys and the search box's: those typed into the box for a trigger's payload are its own.
-  const onPickerKey = (e: ReactKeyboardEvent<HTMLElement>) => {
-    const search = searchRef.current;
-    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-    const at = rows.indexOf(e.target as HTMLElement);
-    const inSearch = e.target === search;
-    if (at < 0 && !inSearch) return;
-    const moves: Record<string, HTMLElement | null | undefined> = inSearch
-      ? { ArrowDown: rows[0], Enter: rows[0] }
-      : { ArrowDown: rows[at + 1], ArrowUp: rows[at - 1] ?? search, Home: rows[0], End: rows.at(-1) };
-    const isPlain = !e.ctrlKey && !e.altKey && !e.metaKey && !e.nativeEvent.isComposing;
-    if (e.key in moves) {
-      if (!isPlain || e.shiftKey) return;
-      e.preventDefault();
-      moves[e.key]?.focus();
-    } else if (!search) {
-      typeahead.onKeyDownCapture(e);
-    } else if (isPlain && e.key.length === 1 && e.key !== " ") {
-      search.focus();
-    }
-  };
-
   const openMenu = () => {
-    typeahead.reset();
-    setQuery("");
     if (btnRef.current) setMenu(pickerPlace(btnRef.current.getBoundingClientRect()));
   };
 
   const me = accountFields(account);
   const myEmail = me.find((f) => f.field === "email");
-  const rowCount = me.length + upstream.reduce((count, s) => count + 1 + (s.fields?.length ?? 0), 0);
-  const isSearchable = rowCount > ROWS_IN_SIGHT;
-  const shownMe = me.filter((f) => holds(f.label, query));
-  const shownSteps = pickerSteps(upstream, query);
   const preview = resolveRefsPreview(value, samples, account);
   return (
     <div className="flex flex-col gap-0.5">
@@ -1145,152 +1332,7 @@ function ReferenceTextInput({
         createPortal(
           <>
             <div className="fixed inset-0 z-40" onClick={backToField} />
-            <div
-              ref={menuRef}
-              onKeyDownCapture={onPickerKey}
-              className="fixed z-50 rounded-xl flex flex-col overflow-hidden"
-              style={{
-                ...menu,
-                // As high as it opened, so the box stays where it is while the rows under it get fewer.
-                height: isSearchable ? menu.maxHeight : undefined,
-                background: "var(--orchestr-surface-card)",
-                border: "1px solid var(--orchestr-line)",
-                boxShadow: "0 10px 30px rgba(0,0,0,0.35)",
-              }}
-            >
-              {isSearchable && (
-                <div className="relative shrink-0 p-2" style={{ borderBottom: "1px solid var(--orchestr-line)" }}>
-                  <Search
-                    size={12}
-                    className="absolute left-4.5 top-1/2 -translate-y-1/2 pointer-events-none"
-                    style={{ color: "var(--orchestr-ink-subtle)" }}
-                  />
-                  <input
-                    ref={searchRef}
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search fields…"
-                    aria-label="Search fields"
-                    className="w-full h-8 pl-7 pr-2 rounded-lg text-[12px] outline-none"
-                    style={FIELD_STYLE}
-                  />
-                </div>
-              )}
-              {shownMe.length + shownSteps.length === 0 ? (
-                <p role="status" className="text-[12px] m-0 px-3 py-3" style={{ color: "var(--orchestr-ink-muted)" }}>
-                  No matching fields.
-                </p>
-              ) : (
-                <div
-                  role="menu"
-                  aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
-                  className="min-h-0 py-1.5 overflow-y-auto overscroll-contain"
-                >
-                {shownMe.length > 0 && (
-                  <div style={shownSteps.length > 0 ? { borderBottom: "1px solid var(--orchestr-line)" } : undefined}>
-                    <div className="px-3 pt-1 pb-0.5">
-                      <span className="text-[11px] font-medium" style={{ color: "var(--orchestr-ink)" }}>
-                        Me
-                      </span>
-                      <p className="text-[10px] leading-snug m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                        The account this step runs as — in an environment, the account assigned there.
-                      </p>
-                    </div>
-                    {shownMe.map((f) => (
-                      <button
-                        key={f.field}
-                        type="button"
-                        role="menuitem"
-                        data-menu-item
-                        onClick={() => insertToken(accountRefToken(f.field), false)}
-                        className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        <span className="text-[11px]">{f.label}</span>
-                        <span
-                          className="text-[10px] font-mono shrink-0 truncate max-w-[170px]"
-                          style={{ color: "var(--orchestr-ink-subtle)" }}
-                        >
-                          {f.value}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {upstream.length > 0 && !isSearchable && (
-                  <div
-                    className="px-3 pt-1 pb-1.5 text-[10px] leading-snug"
-                    style={{ color: "var(--orchestr-ink-subtle)" }}
-                  >
-                    Insert data from an earlier step. Test a step to pick its individual{" "}
-                    <span className="font-mono">.field</span>s.
-                  </div>
-                )}
-                {shownSteps.map(({ step: s, label, fields, isTested, hasOutput }, i) => (
-                  <div
-                    key={s.id}
-                    style={i > 0 ? { borderTop: "1px solid var(--orchestr-line)" } : undefined}
-                  >
-                    <div className="px-3 pt-1.5 pb-0.5 flex items-baseline justify-between gap-2">
-                      <span
-                        className="text-[11px] font-medium truncate"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        {label}
-                      </span>
-                      <span
-                        className="text-[9px] font-mono shrink-0"
-                        style={{ color: "var(--orchestr-ink-subtle)" }}
-                      >{`{{${s.refKey}}}`}</span>
-                    </div>
-                    {hasOutput && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        data-menu-item
-                        onClick={() => insertToken(`{{${s.refKey}}}`, true)}
-                        className="w-full text-left px-3 py-1 text-[12px] cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        {isTested ? "Entire output" : s.isTrigger ? "Insert payload" : "Insert output"}
-                      </button>
-                    )}
-                    {fields.map((f) => (
-                      <button
-                        key={codePath(f.keys)}
-                        type="button"
-                        role="menuitem"
-                        data-menu-item
-                        data-label={f.keys.join(".")}
-                        onClick={() => insertToken(`{{${s.refKey}.${f.keys.join(".")}}}`, false)}
-                        className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
-                        style={{ color: "var(--orchestr-ink)" }}
-                      >
-                        <span className="text-[11px] font-mono truncate">.{f.keys.join(".")}</span>
-                        <span
-                          className="text-[10px] font-mono shrink-0 truncate max-w-[110px]"
-                          style={{ color: "var(--orchestr-ink-subtle)" }}
-                        >
-                          {f.preview}
-                        </span>
-                      </button>
-                    ))}
-                    {!isTested && s.isTrigger && (
-                      <TriggerCatch onSample={onTriggerSample} pasteOnly={s.triggerKind !== "webhook"} />
-                    )}
-                    {!isTested && !s.isTrigger && (
-                      <div
-                        className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
-                        style={{ color: "var(--orchestr-ink-subtle)" }}
-                      >
-                        Open this step and Test it to list its fields.
-                      </div>
-                    )}
-                  </div>
-                ))}
-                </div>
-              )}
-            </div>
+            <ReferencePicker ref={menuRef} place={menu} me={me} upstream={upstream} onPick={insertToken} onTriggerSample={onTriggerSample} />
           </>,
           document.body,
         )}
@@ -3334,7 +3376,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
         style={{ border: "1px solid var(--orchestr-line)", background: "var(--orchestr-field)" }}
       >
         {upstream.map((s) => {
-          const fields = (s.fields ?? []).slice(0, FIELD_CAP);
+          const fields = sampleFields(s.sample, FIELD_CAP);
           return (
             <div key={s.id} className="min-w-0">
               <button
@@ -3357,7 +3399,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                       key={codePath(f.keys)}
                       type="button"
                       onClick={() => copy(tokenFor(s, f.keys))}
-                      title={`Copy ${tokenFor(s, f.keys)} — ${f.preview}`}
+                      title={`Copy ${tokenFor(s, f.keys)} — ${previewValue(f.value)}`}
                       className="bg-transparent border-none p-0 cursor-pointer text-[9.5px] font-mono"
                       style={{ color: copied === tokenFor(s, f.keys) ? "var(--orchestr-ink)" : "var(--orchestr-ink-subtle)" }}
                     >
@@ -4484,10 +4526,7 @@ export default function IrNodeInspector({ nodeId, onClose }: { nodeId: string; o
   // The data-picker's reference targets, augmented with field-level picks once a sample exists.
   const upstream = useMemo(() => {
     const base = workflowJson ? upstreamStepsFor(workflowJson, nodeId) : [];
-    return base.map((s) => {
-      const sample = samples[s.refKey];
-      return sample !== undefined ? { ...s, fields: sampleFields(sample) } : s;
-    });
+    return base.map((s) => ({ ...s, sample: samples[s.refKey] }));
   }, [workflowJson, nodeId, samples]);
   const [schema, setSchema] = useState<NodeTypeEntry | null>(null);
   // A null `schema` can't distinguish "not in the catalog" from "not fetched yet", so the
