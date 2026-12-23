@@ -29,7 +29,7 @@ import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { withSharedNames } from './conflict-names';
 import { withStepsLeftAlone } from './steps-left-alone';
-import { historyOf } from './version-history';
+import { historyOf, versionsBrought, type BroughtVersion } from './version-history';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 /** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
 export interface ShownHeads {
@@ -187,6 +187,27 @@ export class BranchService {
       },
       targetIr,
     };
+  }
+
+  /** The newest change `headId` brings to `targetHeadId`, null where it brings none: taking the target's changes is one only where conflicts were decided in it. */
+  async lastChangeBrought(
+    em: EntityManager,
+    headId: string | null,
+    targetHeadId: string | null,
+  ): Promise<BroughtVersion | null> {
+    for (const version of await versionsBrought(em, headId, targetHeadId)) {
+      if (!version.updatesFromTarget || (await this.conflictsDecidedIn(em, version))) return version;
+    }
+    return null;
+  }
+
+  /** Whether somebody decided conflicts in this merge: without their picks, its two parents still conflict. */
+  private async conflictsDecidedIn(
+    em: EntityManager,
+    { parentId, mergeParentId }: BroughtVersion,
+  ): Promise<boolean> {
+    const merge = parentId && mergeParentId && (await this.mergeHeads(em, mergeParentId, parentId));
+    return !merge || !merge.result.success;
   }
 
   async createBranch(

@@ -7,11 +7,8 @@ import {
   type ReviewStatus,
 } from '../database/entities/review.entity';
 import { rawQuery } from '../database/raw-query';
-import { rolesThatMay } from '../policy/policy.service';
-import { madeByTheirAgent, makersBrought } from '../workflows/version-history';
-
-/** The roles that may decide a review: approving one takes the right to write its workflow. */
-export const REVIEWER_ROLES = rolesThatMay('write');
+import { makersBrought } from '../workflows/version-history';
+import { approvalStop, REVIEWER_ROLES } from './who-may-approve';
 
 /** A reviewer's decision that still counts on a review. */
 export interface StandingDecision {
@@ -21,8 +18,8 @@ export interface StandingDecision {
   reviewerName: string | null;
   /** Whether the review's own author made it. */
   byAuthor: boolean;
-  /** A request for changes on a review that holds what its maker's own agent or key made. */
-  onOwnAgentsWork: boolean;
+  /** A request for changes somebody else's later approval clears, since a rule stops its maker from approving. */
+  clearedByOthers: boolean;
   /** The source head it was made on; null when it was made before approvals recorded one. */
   sourceVersionId: string | null;
 }
@@ -43,8 +40,8 @@ export interface LiveReview {
 
 /**
  * The decisions that stand on each review (constitution #15): each reviewer's latest, while they are in the
- * workflow's workspace and may still decide a review there. A request for changes by the author, or on what its
- * maker's own agent or key made, stands only until someone else approves after it: they may not approve themselves.
+ * workflow's workspace and may still decide a review there. A request for changes by somebody a rule stops from
+ * approving what the review brings now stands only until someone else approves after it.
  */
 export async function standingDecisions(
   em: EntityManager,
@@ -66,9 +63,9 @@ async function decidedOn(
     id: string;
     review_id: string;
     reviewer_id: string;
+    author_id: string;
     decision: StandingDecision['decision'];
     reviewer_name: string | null;
-    by_author: boolean;
     source_version_id: string | null;
     source_head: string | null;
     target_head: string | null;
@@ -78,7 +75,7 @@ async function decidedOn(
     `WITH latest AS (
        SELECT DISTINCT ON (a.review_id, a.reviewer_id)
               a.id, a.review_id, a.reviewer_id, a.decision, a.source_version_id, a.created_at,
-              u.name AS reviewer_name, a.reviewer_id = r.author_id AS by_author,
+              u.name AS reviewer_name, r.author_id,
               COALESCE(merged.merge_parent_id, source.head_version_id) AS source_head,
               COALESCE(merged.parent_id, target.head_version_id) AS target_head
          FROM review_approvals a
@@ -108,12 +105,14 @@ async function decidedOn(
     reviewIds.map((id) => [id, { standing: [] as StandingDecision[], answered: new Set<string>() }]),
   );
   for (const row of rows) {
-    const onOwnAgentsWork =
+    const clearedByOthers =
       row.decision === 'rejected' &&
-      !row.by_author &&
-      madeByTheirAgent(row.reviewer_id, await makersBrought(em, row.source_head, row.target_head));
+      approvalStop(row.reviewer_id, {
+        authorId: row.author_id,
+        makers: await makersBrought(em, row.source_head, row.target_head),
+      }) !== null;
     const { standing, answered } = decided.get(row.review_id)!;
-    if (row.answered && (row.by_author || onOwnAgentsWork)) {
+    if (row.answered && clearedByOthers) {
       answered.add(row.reviewer_id);
       continue;
     }
@@ -122,8 +121,8 @@ async function decidedOn(
       reviewerId: row.reviewer_id,
       decision: row.decision,
       reviewerName: row.reviewer_name,
-      byAuthor: row.by_author,
-      onOwnAgentsWork,
+      byAuthor: row.reviewer_id === row.author_id,
+      clearedByOthers,
       sourceVersionId: row.source_version_id,
     });
   }
@@ -150,7 +149,6 @@ export function lapseOf(
   decisions: ReadonlyArray<Pick<ReviewApprovalEntity, 'id' | 'reviewerId' | 'decision' | 'sourceVersionId'>>,
   at: number,
   { standing, answered }: Decided,
-  authorId: string,
   source: { headVersionId: string | null } | null,
 ): Lapse | null {
   const { id, reviewerId, decision, sourceVersionId } = decisions[at]!;
@@ -158,12 +156,7 @@ export function lapseOf(
   if (standing.some((d) => d.approvalId === id)) {
     return decision === 'approved' && source ? staleness(sourceVersionId, source.headVersionId) : null;
   }
-  const isReplaced =
-    standing.some((d) => d.reviewerId === reviewerId) ||
-    answered.has(reviewerId) ||
-    (reviewerId === authorId &&
-      decisions.slice(at + 1).some((d) => d.decision === 'approved' && d.reviewerId !== authorId));
-  return isReplaced ? 'replaced' : 'left';
+  return answered.has(reviewerId) || standing.some((d) => d.reviewerId === reviewerId) ? 'replaced' : 'left';
 }
 
 /** Whether a review was merged or closed, which keeps the decisions it ended with. */
@@ -203,7 +196,7 @@ export async function liveReviewsOf(
 /** Who asked for the changes a rejected review waits for, and what clears it. */
 export function changesAskedFor(decisions: readonly StandingDecision[], source: string): string {
   const asked = decisions.filter((d) => d.decision === 'rejected');
-  const reviewers = asked.filter((d) => !d.byAuthor && !d.onOwnAgentsWork);
+  const reviewers = asked.filter((d) => !d.clearedByOthers);
   const names = new Intl.ListFormat('en').format(
     (reviewers.length > 0 ? reviewers : asked).map((d) => d.reviewerName || 'Someone'),
   );

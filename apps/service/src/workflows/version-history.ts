@@ -37,6 +37,43 @@ export async function makersBrought(
   return rows.map((row) => ({ personId: row.author_id, byCredential: row.by_credential }));
 }
 
+/** A version a review brings: who is answerable for it, null where nobody recorded them, and whether it takes the target's own changes. */
+export interface BroughtVersion {
+  personId: string | null;
+  parentId: string | null;
+  mergeParentId: string | null;
+  updatesFromTarget: boolean;
+}
+
+/** The versions that `headId` has in its history and `targetHeadId` doesn't, the newest first; of two as new, always the same one. */
+export async function versionsBrought(
+  em: EntityManager,
+  headId: string | null,
+  targetHeadId: string | null,
+): Promise<BroughtVersion[]> {
+  const rows = await rawQuery<{
+    author_id: string | null;
+    parent_id: string | null;
+    merge_parent_id: string | null;
+    updates_from_target: boolean;
+  }>(
+    em,
+    `WITH RECURSIVE ${historyOf('brought', '$1')}, ${historyOf('there', '$2')}
+     SELECT v.author_id, v.parent_id, v.merge_parent_id,
+            EXISTS (SELECT 1 FROM there WHERE there.id = v.merge_parent_id) AS updates_from_target
+       FROM workflow_versions v
+      WHERE v.id IN (SELECT id FROM brought EXCEPT SELECT id FROM there)
+      ORDER BY v.created_at DESC NULLS LAST, v.id`,
+    [headId, targetHeadId],
+  );
+  return rows.map((row) => ({
+    personId: row.author_id,
+    parentId: row.parent_id,
+    mergeParentId: row.merge_parent_id,
+    updatesFromTarget: row.updates_from_target,
+  }));
+}
+
 /** Whether a key or agent of `personId` is among `makers`. */
 export const madeByTheirAgent = (personId: string, makers: readonly VersionMaker[]): boolean =>
   makers.some((maker) => maker.byCredential && maker.personId === personId);

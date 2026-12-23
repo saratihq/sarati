@@ -2,8 +2,11 @@ import type { EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { rawQuery } from '../database/raw-query';
-import { madeByTheirAgent, type VersionMaker } from '../workflows/version-history';
-import { REVIEWER_ROLES } from './standing-decisions';
+import { rolesThatMay } from '../policy/policy.service';
+import { madeByTheirAgent, type BroughtVersion, type VersionMaker } from '../workflows/version-history';
+
+/** The roles that may decide a review: approving one takes the right to write its workflow. */
+export const REVIEWER_ROLES = rolesThatMay('write');
 
 /** What decides who may approve a review: who opened it, and who made each version it brings. */
 export interface Proposed {
@@ -20,6 +23,9 @@ const STOPPED: Record<ApprovalStop, string> = {
   self_approval_blocked: 'Your own review needs someone else to approve it',
 };
 
+const CHANGED_IT_LAST =
+  'Everybody’s work is in this change and you changed it last, so someone else needs to approve it. You can still request changes';
+
 /** What stops `personId` from approving: a version their own agent or key made, or having opened it, unless it holds an agent's or key's work and nothing of theirs (constitution #15). */
 export function approvalStop(personId: string, { authorId, makers }: Proposed): ApprovalStop | null {
   if (madeByTheirAgent(personId, makers)) return 'own_agents_work';
@@ -29,14 +35,16 @@ export function approvalStop(personId: string, { authorId, makers }: Proposed): 
 }
 
 /**
- * Refuses `reviewerId`'s approval while somebody whom nothing stops could give it. Answers whether the approval stands
- * only because everybody else who may approve is stopped too; nobody alone in a workspace is told so.
+ * Refuses `reviewerId`'s approval while somebody whom nothing stops could give it; where everybody is stopped, only
+ * whoever made the `lastChange` still waits for somebody else. Answers whether the approval stands because everybody
+ * else who may approve is stopped too; nobody alone in a workspace is told so.
  */
 export async function assertMayApprove(
   em: EntityManager,
   orgId: string | null,
   reviewerId: string,
   proposed: Proposed,
+  lastChange: () => Promise<Pick<BroughtVersion, 'personId'> | null>,
 ): Promise<{ nobodyElseCould: boolean }> {
   const stop = approvalStop(reviewerId, proposed);
   if (!stop) return { nobodyElseCould: false };
@@ -49,5 +57,10 @@ export async function assertMayApprove(
   if (others.some(({ id }) => !approvalStop(id, proposed))) {
     throw new DomainError(STOPPED[stop], 409, { code: stop });
   }
-  return { nobodyElseCould: others.length > 0 };
+  if (others.length === 0) return { nobodyElseCould: false };
+  const last = await lastChange();
+  if (last && (last.personId ?? proposed.authorId) === reviewerId) {
+    throw new DomainError(CHANGED_IT_LAST, 409, { code: 'changed_it_last' });
+  }
+  return { nobodyElseCould: true };
 }

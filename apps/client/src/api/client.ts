@@ -1936,7 +1936,7 @@ export interface ReviewApproval {
   created_at?: string | null;
   /** Why it no longer counts: out of date, `replaced` by a later decision, or `left` — its maker can't decide reviews here any more. */
   lapsed?: StaleApproval | "replaced" | "left" | null;
-  /** Given though a rule stops its maker, because it stopped everybody else who may approve as well. */
+  /** Given though a rule stops its maker, because it stopped everybody else who may approve as well: everybody's work is in the review. */
   nobody_else_could?: boolean;
 }
 
@@ -2008,11 +2008,12 @@ export interface ReviewTestReadiness {
   blocked: BlockedStep[];
 }
 
-/** A request for changes that still holds a review: its reviewer's own approval clears it, or anyone's when they may not approve: the review's author, or somebody whose own agent or key made part of it. */
+/** A request for changes that still holds a review: its reviewer's own approval clears it, or anybody else's while they may not approve it themselves. */
 export interface ChangesRequest {
   reviewer_name: string | null;
   is_author: boolean;
-  is_own_agents_work?: boolean;
+  /** Whether anybody else's next approval clears it. */
+  cleared_by_others: boolean;
   /** Whether it is the person asking. */
   is_you: boolean;
 }

@@ -15,12 +15,13 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 const SECRET_KEY = 'own-agents-work-e2e-secret-key-long-enough';
 const OWN_AGENT = [409, 'own_agents_work'];
 const OWN_REVIEW = [409, 'self_approval_blocked'];
+const CHANGED_IT_LAST = [409, 'changed_it_last'];
 const APPROVED = [201, false];
-const APPROVED_AS_NOBODY_ELSE_COULD = [201, true];
+const APPROVED_WITH_EVERYBODY_STOPPED = [201, true];
 
-const docSaying = (text: string): Record<string, unknown> => {
+const docSaying = (text: string, more: Record<string, unknown> = {}): Record<string, unknown> => {
   const doc = webhookDoc('shared') as { nodes: { parameters: Record<string, unknown> }[] };
-  doc.nodes[1]!.parameters = { texts: [text] };
+  doc.nodes[1]!.parameters = { texts: [text], ...more };
   return doc;
 };
 
@@ -81,11 +82,39 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
       ).expect(200)
     ).body.head.version_id as string;
   /** Saves `text` to the branch; answers the version. */
-  const save = async (team: Team, bearer: string, name: string, text: string): Promise<string> => {
+  const save = async (
+    team: Team,
+    bearer: string,
+    name: string,
+    text: string,
+    more?: Record<string, unknown>,
+  ): Promise<string> => {
     await as(bearer, http().post(`/api/workflows/${team.workflow}/commit`), team.org)
-      .send({ workflow_ir: docSaying(text), branch: name, base_version_id: await headOf(team, name) })
+      .send({ workflow_ir: docSaying(text, more), branch: name, base_version_id: await headOf(team, name) })
       .expect(201);
     return headOf(team, name);
+  };
+  /** Brings `from` into the branch; where the texts conflict, `keeping` one side's. */
+  const update = async (
+    team: Team,
+    who: Account,
+    name: string,
+    from: string,
+    keeping?: 'source' | 'target',
+  ): Promise<void> => {
+    const decided = keeping && {
+      source_version_id: await headOf(team, from),
+      target_version_id: await headOf(team, name),
+      resolutions: [{ node_id: 'shape', field_path: 'parameters.texts', choice: keeping }],
+    };
+    const { body } = await as(
+      who.session,
+      http().post(`/api/workflows/${team.workflow}/branches/${name}/update`),
+      team.org,
+    )
+      .send({ from_branch: from, ...decided })
+      .expect(201);
+    expect(body.status).toBe('merged');
   };
   const open = async ({ org, workflow }: Team, bearer: string, source: string): Promise<string> =>
     (
@@ -104,6 +133,38 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
   const merge = async (team: Team, who: Account, review: string): Promise<unknown[]> => {
     const { status, body } = await post(team, who, review, 'merge').send({});
     return [status, body.status ?? body.code];
+  };
+
+  const detailOf = async (
+    { org, workflow, people }: Team,
+    review: string,
+  ): Promise<Record<string, unknown>> =>
+    (
+      await as(people[0]!.session, http().get(`/api/workflows/${workflow}/reviews/${review}`), org).expect(
+        200,
+      )
+    ).body;
+  /** A branch `name` holding a change by a key of each of `makers`, the last one's on top; their keys, in that order. */
+  const changedInTurn = async (team: Team, name: string, makers: Account[]): Promise<string[]> => {
+    const keys: string[] = [];
+    for (const [at, who] of makers.entries()) {
+      const key = await keyOf(who, team.org);
+      const own = at === makers.length - 1 ? name : `${name}-${at}`;
+      await branch(team, key, own);
+      if (at > 0) await update(team, who, own, `${name}-${at - 1}`);
+      await save(team, key, own, `${name}, change ${at}`);
+      keys.push(key);
+    }
+    return keys;
+  };
+  /** Lands Sam's own `text` on the protected main, through a review Priya approves. */
+  const landOnMain = async (team: Team, text: string, more?: Record<string, unknown>): Promise<void> => {
+    const [sam, priya] = team.people as [Account, Account];
+    await branch(team, sam.session, 'other');
+    await save(team, sam.session, 'other', text, more);
+    const review = await open(team, sam.session, 'other');
+    expect(await approve(team, priya, review)).toEqual(APPROVED);
+    expect(await merge(team, sam, review)).toEqual([201, 'merged']);
   };
 
   beforeAll(async () => {
@@ -164,7 +225,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     await askForChanges(priya);
     expect(await detail()).toMatchObject({
       status: 'rejected',
-      changes_requested_by: [{ reviewer_name: priya.name, is_author: false, is_own_agents_work: true }],
+      changes_requested_by: [{ reviewer_name: priya.name, is_author: false, cleared_by_others: true }],
     });
     const second = await as(key, http().post(`/api/workflows/${team.workflow}/reviews`), team.org)
       .send({ source_branch: 'lane', title: 'again' })
@@ -190,7 +251,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     expect(await approve(team, sam, review)).toEqual(APPROVED);
     expect(await detail()).toMatchObject({
       status: 'rejected',
-      changes_requested_by: [{ reviewer_name: ana.name, is_own_agents_work: false }],
+      changes_requested_by: [{ reviewer_name: ana.name, cleared_by_others: false }],
     });
     expect(await approve(team, ana, review)).toEqual(APPROVED);
     expect(await merge(team, priya, review)).toEqual([201, 'merged']);
@@ -216,19 +277,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
 
     // Priya's agent makes one, so Priya can't approve any more, and Ana's approval clears the request.
     await save(team, key, 'agents', 'by a key');
-    const updated = await as(
-      priya.session,
-      http().post(`/api/workflows/${team.workflow}/branches/lane/update`),
-      team.org,
-    )
-      .send({
-        from_branch: 'agents',
-        source_version_id: await headOf(team, 'agents'),
-        target_version_id: await headOf(team, 'lane'),
-        resolutions: [{ node_id: 'shape', field_path: 'parameters.texts', choice: 'source' }],
-      })
-      .expect(201);
-    expect(updated.body.status).toBe('merged');
+    await update(team, priya, 'lane', 'agents', 'source');
     expect(await approve(team, priya, review)).toEqual(OWN_AGENT);
     expect(await statusOf()).toBe('approved');
 
@@ -290,9 +339,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     await branch(team, key, 'agents');
     await save(team, key, 'agents', 'by a key');
     await branch(team, priya.session, 'hers');
-    await as(priya.session, http().post(`/api/workflows/${team.workflow}/branches/hers/update`), team.org)
-      .send({ from_branch: 'agents' })
-      .expect(201);
+    await update(team, priya, 'hers', 'agents');
     const [{ made_by_kind: byHand }] = (
       await db.query<{ made_by_kind: string }>(`SELECT made_by_kind FROM workflow_versions WHERE id = $1`, [
         await headOf(team, 'hers'),
@@ -320,9 +367,7 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     expect(await approve(team, sam, first)).toEqual(APPROVED);
     expect(await merge(team, sam, first)).toEqual([201, 'merged']);
 
-    await as(sam.session, http().post(`/api/workflows/${team.workflow}/branches/behind/update`), team.org)
-      .send({ from_branch: 'main' })
-      .expect(201);
+    await update(team, sam, 'behind', 'main');
     await save(team, ana.session, 'behind', 'Ana’s own');
     const second = await open(team, sam.session, 'behind');
     // Only people's versions are in it, so the rule between people stands: whoever opened it can't, everybody else can.
@@ -367,51 +412,159 @@ describe('who may approve an agent’s work (e2e, real MCP client, isolated DB)'
     expect(await merge(team, priya, review)).toEqual([201, 'merged']);
   });
 
-  it('two people who are both stopped may each approve, and the review says so; it stands when somebody joins, and falls when the branch moves', async () => {
+  it('of two people who are both stopped, whoever changed it last waits for the other, and the review says so; the approval stands when somebody joins, and falls when the branch moves', async () => {
     const team = await teamOf('owner', 'member');
     const [sam, priya] = team.people as [Account, Account];
-    const [samsKey, priyasKey] = [await keyOf(sam, team.org), await keyOf(priya, team.org)];
-    const both = async (name: string): Promise<string> => {
-      await branch(team, samsKey, `${name}-sams`);
-      await save(team, samsKey, `${name}-sams`, `${name} by Sam’s key`);
-      await branch(team, priyasKey, name);
-      await as(
-        priya.session,
-        http().post(`/api/workflows/${team.workflow}/branches/${name}/update`),
-        team.org,
-      )
-        .send({ from_branch: `${name}-sams` })
-        .expect(201);
-      await save(team, priyasKey, name, `${name} by Priya’s key`);
-      return open(team, priyasKey, name);
-    };
-    const [stands, falls] = [await both('stands'), await both('falls')];
-    // Their own approval clears their own request, or this way out would end in the next trap.
+    const [, priyasKey] = await changedInTurn(team, 'stands', [sam, priya]);
+    const stands = await open(team, priyasKey!, 'stands');
+    const [, againPriyas] = await changedInTurn(team, 'falls', [sam, priya]);
+    const falls = await open(team, againPriyas!, 'falls');
     await post(team, priya, stands, 'approve').send({ decision: 'rejected' }).expect(201);
     expect(await merge(team, sam, stands)).toEqual([400, undefined]);
-    expect(await approve(team, priya, stands)).toEqual(APPROVED_AS_NOBODY_ELSE_COULD);
-    expect(await approve(team, sam, falls)).toEqual(APPROVED_AS_NOBODY_ELSE_COULD);
+    const refused = await post(team, priya, stands, 'approve').send({ decision: 'approved' }).expect(409);
+    expect(refused.body).toMatchObject({
+      code: 'changed_it_last',
+      detail: expect.stringContaining('Everybody’s work is in this change and you changed it last'),
+    });
+    expect(await approve(team, sam, stands)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+    // Their own approval clears their own request, or this way out would end in the next trap.
+    await post(team, sam, falls, 'approve').send({ decision: 'rejected' }).expect(201);
+    expect(await approve(team, sam, falls)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+    expect(await detailOf(team, falls)).toMatchObject({ status: 'approved', changes_requested_by: [] });
 
     const ana = await insertAccount(db, 'ana', SECRET_KEY);
     await addMember(db, team.org, ana.id, 'member');
-    const detail = await as(
-      ana.session,
-      http().get(`/api/workflows/${team.workflow}/reviews/${stands}`),
-      team.org,
-    );
-    expect(detail.body).toMatchObject({
+    expect(await detailOf(team, stands)).toMatchObject({
       status: 'approved',
       approval_current: true,
       changes_requested_by: [],
       approvals: [
         { reviewer_name: priya.name, decision: 'rejected', nobody_else_could: false, lapsed: 'replaced' },
-        { reviewer_name: priya.name, decision: 'approved', nobody_else_could: true, lapsed: null },
+        { reviewer_name: sam.name, decision: 'approved', nobody_else_could: true, lapsed: null },
       ],
     });
-    await save(team, priyasKey, 'falls', 'moved on');
+    await save(team, againPriyas!, 'falls', 'moved on');
     expect(await merge(team, sam, falls)).toEqual([409, 'approval_stale']);
     expect(await approve(team, sam, falls)).toEqual(OWN_AGENT);
     expect(await merge(team, sam, stands)).toEqual([201, 'merged']);
+  });
+
+  it('of three who are all stopped, only whoever changed it last waits', async () => {
+    const team = await teamOf('owner', 'member', 'member');
+    const [sam, priya, ana] = team.people as [Account, Account, Account];
+    await changedInTurn(team, 'lane', [sam, ana, priya]);
+    const review = await open(team, sam.session, 'lane');
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, ana, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+    expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('bringing in an old branch of the reviewer’s agent stops the reviewer too, but not from deciding: what they refused stays refused', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const [samsKey, priyasKey] = [await keyOf(sam, team.org), await keyOf(priya, team.org)];
+    await branch(team, samsKey, 'old');
+    await save(team, samsKey, 'old', 'long ago, by Sam’s key');
+    await branch(team, priyasKey, 'lane');
+    await save(team, priyasKey, 'lane', 'by Priya’s key');
+    const review = await open(team, priyasKey, 'lane');
+    await post(team, sam, review, 'approve').send({ decision: 'rejected' }).expect(201);
+
+    await update(team, priya, 'lane', 'old', 'target');
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    expect(await detailOf(team, review)).toMatchObject({
+      status: 'rejected',
+      changes_requested_by: [{ reviewer_name: sam.name }],
+    });
+    expect(await merge(team, priya, review)).toEqual([400, undefined]);
+    expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+    expect(await merge(team, priya, review)).toEqual([201, 'merged']);
+  });
+
+  it('whoever opened a review and brings main’s changes in changes nothing by it: the agent’s person still waits', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const key = await keyOf(priya, team.org);
+    await branch(team, key, 'lane');
+    await save(team, key, 'lane', 'by a key');
+    const review = await open(team, sam.session, 'lane');
+    await landOnMain(team, 'ok', { separator: '-' });
+    await update(team, sam, 'lane', 'main');
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it.each([
+    ['is no change of theirs while nothing conflicts', '{"separator":"-"}', undefined, 'sam'],
+    ['is their change where they decided a conflict', '{}', 'target', 'priya'],
+  ] as const)('bringing main’s changes in %s', async (_what, onMain, keeping, waits) => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    await changedInTurn(team, 'lane', [priya, sam]);
+    const review = await open(team, sam.session, 'lane');
+    await landOnMain(team, keeping ? 'said on main' : 'ok', JSON.parse(onMain) as Record<string, unknown>);
+    await update(team, priya, 'lane', 'main', keeping);
+    const [last, other] = waits === 'sam' ? [sam, priya] : [priya, sam];
+    expect(await approve(team, last, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, other, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('bringing in any other branch is a change of whoever did, also where nothing conflicts', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const [samsKey, priyasKey] = [await keyOf(sam, team.org), await keyOf(priya, team.org)];
+    await branch(team, priyasKey, 'lane');
+    await save(team, priyasKey, 'lane', 'by Priya’s key');
+    await branch(team, samsKey, 'beside');
+    await save(team, samsKey, 'beside', 'ok', { separator: '-' });
+    await update(team, priya, 'lane', 'beside');
+    const review = await open(team, priyasKey, 'lane');
+    expect(await approve(team, priya, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, sam, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
+  });
+
+  it('whoever opened a review and may approve it clears their own request for changes; once they may not, somebody else’s approval does', async () => {
+    const team = await teamOf('owner', 'member', 'member');
+    const [sam, priya, ana] = team.people as [Account, Account, Account];
+    const key = await keyOf(priya, team.org);
+    await branch(team, key, 'lane');
+    await save(team, key, 'lane', 'by a key');
+    const review = await open(team, sam.session, 'lane');
+    await post(team, sam, review, 'approve').send({ decision: 'rejected' }).expect(201);
+    expect(await approve(team, ana, review)).toEqual(APPROVED);
+    expect(await detailOf(team, review)).toMatchObject({
+      status: 'rejected',
+      changes_requested_by: [{ reviewer_name: sam.name, is_author: true, cleared_by_others: false }],
+      approvals: [{ lapsed: null }, { lapsed: null }],
+    });
+    const second = await as(key, http().post(`/api/workflows/${team.workflow}/reviews`), team.org)
+      .send({ source_branch: 'lane', title: 'again' })
+      .expect(409);
+    expect(second.body.detail).toContain(
+      `${sam.name} asked for changes. Fix 'lane' and have them approve it`,
+    );
+    expect(await merge(team, ana, review)).toEqual([400, undefined]);
+
+    await save(team, sam.session, 'lane', 'Sam’s own now');
+    expect(await approve(team, sam, review)).toEqual(OWN_REVIEW);
+    expect(await approve(team, ana, review)).toEqual(APPROVED);
+    expect(await detailOf(team, review)).toMatchObject({ status: 'approved', changes_requested_by: [] });
+  });
+
+  it('where everybody is stopped and nobody is recorded for the last change, whoever opened the review waits', async () => {
+    const team = await teamOf('owner', 'member');
+    const [sam, priya] = team.people as [Account, Account];
+    const key = await keyOf(priya, team.org);
+    await branch(team, key, 'lane');
+    await save(team, key, 'lane', 'early');
+    const late = await save(team, key, 'lane', 'late');
+    await db.query(
+      `UPDATE workflow_versions SET author_id = NULL, made_by_kind = NULL, made_by_name = NULL WHERE id = $1`,
+      [late],
+    );
+    const review = await open(team, sam.session, 'lane');
+    expect(await approve(team, sam, review)).toEqual(CHANGED_IT_LAST);
+    expect(await approve(team, priya, review)).toEqual(APPROVED_WITH_EVERYBODY_STOPPED);
   });
 
   it('who else could is asked once the approval has its turn: somebody who joined while it waited can, so it is refused', async () => {

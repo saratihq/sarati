@@ -1241,44 +1241,48 @@ describe("ActivityFeed protected merges", () => {
   });
 
   it.each([
-    [[{ reviewer_name: "Maya", is_author: false, is_you: false }], "Maya asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false }], "Maya asked for changes — their approval clears it."],
     [
       [
-        { reviewer_name: "Maya", is_author: false, is_you: false },
-        { reviewer_name: "Ben", is_author: false, is_you: false },
-        { reviewer_name: "Ana", is_author: true, is_you: false },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: false },
       ],
       "Maya and Ben asked for changes — each clears theirs by approving.",
     ],
     [
-      [{ reviewer_name: "Ana", is_author: true, is_you: false }],
+      [{ reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: false }],
       "Ana asked for changes on their own review — the next approval clears it.",
     ],
-    [[{ reviewer_name: null, is_author: false, is_you: false }], "Someone asked for changes — their approval clears it."],
-    [[{ reviewer_name: "Maya", is_author: false, is_you: true }], "You asked for changes — your approval clears it."],
+    [[{ reviewer_name: null, is_author: false, cleared_by_others: false, is_you: false }], "Someone asked for changes — their approval clears it."],
+    [[{ reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: true }], "You asked for changes — your approval clears it."],
     [
       [
-        { reviewer_name: "Maya", is_author: false, is_you: false },
-        { reviewer_name: "Ben", is_author: false, is_you: true },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
+        { reviewer_name: "Ben", is_author: false, cleared_by_others: false, is_you: true },
       ],
       "You and Maya asked for changes — each clears theirs by approving.",
     ],
     [
-      [{ reviewer_name: "Ana", is_author: true, is_you: true }],
+      [{ reviewer_name: "Ana", is_author: true, cleared_by_others: true, is_you: true }],
       "You asked for changes on your own review — the next approval clears it.",
     ],
     [
-      [{ reviewer_name: "Priya", is_author: false, is_own_agents_work: true, is_you: true }],
+      [{ reviewer_name: "Sam", is_author: true, cleared_by_others: false, is_you: false }],
+      "Sam asked for changes — their approval clears it.",
+    ],
+    [
+      [{ reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: true }],
       "You asked for changes on your own work — the next approval clears it.",
     ],
     [
-      [{ reviewer_name: "Priya", is_author: false, is_own_agents_work: true, is_you: false }],
+      [{ reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: false }],
       "Priya asked for changes on their own work — the next approval clears it.",
     ],
     [
       [
-        { reviewer_name: "Priya", is_author: false, is_own_agents_work: true, is_you: false },
-        { reviewer_name: "Maya", is_author: false, is_own_agents_work: false, is_you: false },
+        { reviewer_name: "Priya", is_author: false, cleared_by_others: true, is_you: false },
+        { reviewer_name: "Maya", is_author: false, cleared_by_others: false, is_you: false },
       ],
       "Maya asked for changes — their approval clears it.",
     ],
@@ -1606,7 +1610,7 @@ describe("ActivityFeed on an approval that no longer counts", () => {
     expect(within(row).getByText("approved")).toHaveStyle({ color: "var(--orchestr-ink-subtle)" });
   });
 
-  it("says of an approval that nobody else could give it, and nothing of any other", async () => {
+  it("says of an approval given where every rule stops everybody that everybody’s work is in it, and nothing of any other", async () => {
     const approval = { id: "a1", reviewer_name: "Priya", decision: "approved", created_at: null, lapsed: null };
     vi.mocked(api.getReview).mockResolvedValue({
       ...approvedDetail,
@@ -1617,7 +1621,7 @@ describe("ActivityFeed on an approval that no longer counts", () => {
     });
     show("r1");
 
-    expect((await screen.findByText("Priya")).parentElement!).toHaveTextContent("nobody else could approve");
-    expect(screen.getByText("Ben").parentElement!).not.toHaveTextContent("nobody else could");
+    expect((await screen.findByText("Priya")).parentElement!).toHaveTextContent("everybody’s work is in it");
+    expect(screen.getByText("Ben").parentElement!).not.toHaveTextContent("everybody’s work");
   });
 });

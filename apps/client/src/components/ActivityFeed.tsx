@@ -97,7 +97,7 @@ function cardLinkProps(href: string, label: string, navigate: (to: string) => vo
 /** Who still holds a review by asking for changes, first the person reading it, and what clears it; null when nobody does. */
 function changesRequestedText(requests: ChangesRequest[]): string | null {
   if (requests.length === 0) return null;
-  const reviewers = requests.filter((r) => !r.is_author && !r.is_own_agents_work).sort((a, b) => Number(b.is_you) - Number(a.is_you));
+  const reviewers = requests.filter((r) => !r.cleared_by_others).sort((a, b) => Number(b.is_you) - Number(a.is_you));
   const names = reviewers.map((r) => (r.is_you ? "You" : r.reviewer_name || "Someone"));
   if (names.length > 1) {
     return `${names.slice(0, -1).join(", ")} and ${names.at(-1)} asked for changes — each clears theirs by approving.`;
@@ -168,7 +168,7 @@ function ApprovalRow({ approval }: { approval: ReviewApproval }) {
         <span style={{ color }}>{label}</span>
         <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {timeAgo(approval.created_at)}
-          {approval.nobody_else_could && " · nobody else could approve"}
+          {approval.nobody_else_could && " · everybody’s work is in it"}
           {approval.lapsed && ` · no longer counts: ${LAPSED_BECAUSE[approval.lapsed]}`}
         </span>
         {approval.comment && (
