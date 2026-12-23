@@ -84,6 +84,21 @@ describe("a step copied together with the step it reads", () => {
   });
 });
 
+describe("wires copied together with their steps", () => {
+  it("get the ids they would have if they were drawn, so no two between the same steps share one", () => {
+    const lanes = [["main", 0], ["main", 1], ["error", 0], ["tool", 0]] as const;
+    open([step("a"), step("b")]);
+    for (const [lane, port] of lanes) useWorkflow.getState().addWorkflowConnection("a", "b", port, lane);
+    const { nodes, edges } = useWorkflow.getState().workflowJson as { nodes: IrNode[]; edges: ReturnType<typeof wire>[] };
+    paste(nodes, edges);
+    const ids = getIrEdges(useWorkflow.getState().workflowJson!).map((e) => e.id);
+    expect(ids.slice(4)).toEqual(["e-a_2-b_2", "e-a_2-p1-b_2", "e-a_2-err-b_2", "e-a_2-tool-b_2"]);
+    for (const [lane, port] of lanes) useWorkflow.getState().addWorkflowConnection("a_2", "b_2", port, lane);
+    expect(getIrEdges(useWorkflow.getState().workflowJson!).map((e) => e.id)).toEqual(ids);
+    expect(new Set(ids).size).toBe(8);
+  });
+});
+
 describe("a Code step copied together with the step it reads", () => {
   it.each([
     ["return steps.a.text + steps.c.a;", "return steps.a_2.text + steps.c.a;"],

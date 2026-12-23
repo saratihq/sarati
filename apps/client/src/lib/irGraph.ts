@@ -50,9 +50,10 @@ export function countIrEdges(doc: IrDocument): number {
   return getIrEdges(doc).length;
 }
 
-/** The ONE definition site for a main edge's id, so a re-ported edge re-ids exactly as a fresh one. */
-function mainEdgeId(sourceId: string, targetId: string, port: number): string {
-  return port > 0 ? `e-${sourceId}-p${port}-${targetId}` : `e-${sourceId}-${targetId}`;
+/** THE id of a wire: its two steps and its lane, a main one's port included (mirrors the server's edge key — invariant #4). */
+export function irEdgeId(sourceId: string, targetId: string, port: number, portType = "main"): string {
+  const lane = portType === "error" ? "err-" : portType === "tool" ? "tool-" : port > 0 ? `p${port}-` : "";
+  return `e-${sourceId}-${lane}${targetId}`;
 }
 
 /**
@@ -78,15 +79,8 @@ export function addIrEdge(
   ) {
     return doc;
   }
-  // An error/tool edge is DISTINCT from a main one, so its id carries `port_type` to avoid colliding
-  // with a main edge between the same nodes (mirrors the server's edge key — invariant #4).
   const edge: IrEdge = {
-    id:
-      portType === "error"
-        ? `e-${sourceId}-err-${targetId}`
-        : portType === "tool"
-          ? `e-${sourceId}-tool-${targetId}`
-          : mainEdgeId(sourceId, targetId, port),
+    id: irEdgeId(sourceId, targetId, port, portType),
     source_node_id: sourceId,
     source_port: port,
     target_node_id: targetId,
@@ -125,7 +119,7 @@ export function remapOutgoingMainPorts(
       continue;
     }
     changed = true;
-    next.push({ ...e, source_port: to, id: mainEdgeId(sourceId, e.target_node_id, to) });
+    next.push({ ...e, source_port: to, id: irEdgeId(sourceId, e.target_node_id, to) });
   }
   return changed ? { ...doc, edges: next } : doc;
 }

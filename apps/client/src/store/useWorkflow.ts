@@ -1022,10 +1022,9 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       .map((e) => {
         const src = idMap.get(String(e.source_node_id))!;
         const tgt = idMap.get(String(e.target_node_id))!;
-        const port = Number(e.source_port ?? 0);
         return {
           ...e,
-          id: port > 0 ? `e-${src}-p${port}-${tgt}` : `e-${src}-${tgt}`,
+          id: irGraph.irEdgeId(src, tgt, Number(e.source_port ?? 0), e.port_type as string | undefined),
           source_node_id: src,
           target_node_id: tgt,
         };
