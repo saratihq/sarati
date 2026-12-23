@@ -20,9 +20,14 @@ export class HitFixture {
   private readonly holding = new Set<string>();
   private readonly held = new Map<string, ServerResponse[]>();
   private readonly failing = new Set<string>();
+  private readonly failingOnce = new Set<string>();
   private readonly server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://fixture').pathname;
     this.hits.set(path, this.count(path) + 1);
+    if (this.failingOnce.delete(path)) {
+      answer(res, 500);
+      return;
+    }
     if (this.holding.has(path)) {
       this.held.set(path, [...(this.held.get(path) ?? []), res]);
       return;
@@ -63,6 +68,11 @@ export class HitFixture {
   /** Answer every request on `path` with a 500. */
   fail(path: string): void {
     this.failing.add(path);
+  }
+
+  /** Answer the next request on `path` with a 500, and those after it as if this had not been asked. */
+  failOnce(path: string): void {
+    this.failingOnce.add(path);
   }
 
   /** Answer requests on `path` with a 200 again. */
