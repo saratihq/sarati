@@ -127,8 +127,10 @@ interface ParsedEdge {
 }
 
 /** Keyed as the server tells connections apart, so one moved to another output is one removed and one added here too. */
-function parsedEdge(source: string, target: string, port = 0, portType = "main", targetPort = 0): ParsedEdge {
-  return { key: JSON.stringify([source, port, target, targetPort, portType]), source, target, port, portType };
+function parsedEdge(source: string, target: string, output?: number | null, lane?: string | null, input?: number | null): ParsedEdge {
+  const port = output ?? 0;
+  const portType = lane ?? "main";
+  return { key: JSON.stringify([source, port, target, input ?? 0, portType]), source, target, port, portType };
 }
 
 const rawNodesOf = (json: Record<string, unknown> | undefined) => (json?.nodes as Array<Record<string, unknown>>) ?? [];

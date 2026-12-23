@@ -80,8 +80,11 @@ describe("edge identity", () => {
     expect(lines(graph.head.edges)).toEqual(["error 0 unchanged", "main 0 removed ghost", "main 1 added"]);
   });
 
-  it("takes a connection that names no output for one from the first normal one, as the server does", () => {
-    const bare = { id: "any", source_node_id: "check", target_node_id: "mail" };
+  it.each([
+    ["names no output", {}],
+    ["has null for its output, input and kind", { source_port: null, target_port: null, port_type: null }],
+  ])("takes a connection that %s for one from the first normal output, as the server does", (_, ports) => {
+    const bare = { id: "any", source_node_id: "check", target_node_id: "mail", ...ports };
     expect(lines(compared([bare], [wire(0)]).head.edges)).toEqual(["main 0 unchanged"]);
   });
 });

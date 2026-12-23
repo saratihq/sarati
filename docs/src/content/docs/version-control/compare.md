@@ -49,7 +49,8 @@ shows `null`.
   collapsed into one.
 - **From v0.2.39 on**, a **connection moved to another output** shows on the canvases too: from one side
   of an If to the other, from one case of a Switch to the next, or from the normal path to the error
-  path. The old line is red where it was, the new one green where it is now.
+  path. The old line is red where it was, the new one green where it is now. A faint dashed line on an
+  output the step doesn't have, such as a case removed from a Switch, leads nowhere: no run follows it.
 
 ## Nothing to show
 

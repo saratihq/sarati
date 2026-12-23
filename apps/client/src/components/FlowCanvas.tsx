@@ -258,24 +258,36 @@ function hasIrNodes(ir: Record<string, unknown> | null | undefined): boolean {
   return Array.isArray(ir?.nodes) && (ir!.nodes as unknown[]).length > 0;
 }
 
-// Diff mode: solid strokes, arrows, status colors.
-function styleForUnifiedEdge(e: UnifiedEdge): {
+const DIFF_FAINT_STROKE = {
+  added: "rgba(85, 201, 138, 0.4)",
+  removed: "rgba(239, 112, 112, 0.4)",
+  unchanged: "rgba(133, 133, 138, 0.4)",
+} as const;
+
+// Diff mode: solid strokes, arrows, status colors; faint and dashed for a wire no run of this version follows.
+function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
   stroke: string;
   strokeWidth: number;
   strokeDasharray?: string;
   arrow: boolean;
 } {
-  if (e.status === "added") {
-    return e.isGhost
-      ? { stroke: "rgba(85, 201, 138, 0.4)", strokeWidth: 1.5, strokeDasharray: "4 4", arrow: false }
-      : { stroke: DIFF_COLORS.added, strokeWidth: 2, arrow: true };
+  if (e.isGhost || leadsNowhere(e, from)) {
+    return { stroke: DIFF_FAINT_STROKE[e.status], strokeWidth: 1.5, strokeDasharray: "4 4", arrow: false };
   }
+  if (e.status === "added") return { stroke: DIFF_COLORS.added, strokeWidth: 2, arrow: true };
   if (e.status === "removed") {
-    return e.isGhost
-      ? { stroke: "rgba(239, 112, 112, 0.4)", strokeWidth: 1.5, strokeDasharray: "4 4", arrow: false }
-      : { stroke: DIFF_COLORS.removed, strokeWidth: 1.75, strokeDasharray: "6 4", arrow: false };
+    return { stroke: DIFF_COLORS.removed, strokeWidth: 1.75, strokeDasharray: "6 4", arrow: false };
   }
   return { stroke: DIFF_EDGE_STROKE, strokeWidth: 1.75, arrow: true };
+}
+
+/** Whether a wire leaves an output its step doesn't have. Only an If or a Switch goes by the number of a normal one: a run follows every normal wire of any other step. */
+function leadsNowhere({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): boolean {
+  if (!from) return false;
+  if (portType === "error") return getNodeCategory(from.type) === "trigger";
+  if (portType === "tool") return from.type !== "orchestr:agent";
+  const routes = from.type === "orchestr:if" || from.type === "orchestr:switch";
+  return routes && port >= outputPortCount(from.type, from.parameters);
 }
 
 /** The handle a wire leaves its card from. React Flow leaves out a wire whose handle the card lacks, so one of an output this version doesn't have leaves from the last there is. */
@@ -309,11 +321,12 @@ function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge
 
   const cards = new Map(unifiedNodes.map((n) => [n.key, n]));
   const edges: Edge[] = unifiedEdges.map((e) => {
-    const style = styleForUnifiedEdge(e);
+    const from = cards.get(e.source);
+    const style = styleForUnifiedEdge(e, from);
     return {
       id: e.key,
       source: e.source,
-      sourceHandle: handleDrawn(e, cards.get(e.source)),
+      sourceHandle: handleDrawn(e, from),
       target: e.target,
       type: "default",
       style: { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeDasharray: style.strokeDasharray },

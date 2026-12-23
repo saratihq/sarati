@@ -91,6 +91,29 @@ describe("FlowCanvas showing one side of a comparison", () => {
     await waitFor(() => expect(drawnFrom(container)).toEqual(expected));
   });
 
+  it.each([
+    ["one a run follows", cases(2), wire(2), "solid"],
+    ["one of a case the Switch has lost", cases(0), wire(1), "faint"],
+    ["one of the last case a Switch lost", cases(2), wire(3), "faint"],
+    ["one added on an output the Switch doesn't have", cases(0), wire(1, "main", { status: "added" }), "faint"],
+    ["one of a third way of an If", router("orchestr:if"), wire(2), "faint"],
+    ["one of a tool of a step that is no agent any more", step("from", "Post"), wire(0, "tool"), "faint"],
+    ["one of an error of a trigger", router("orchestr:webhook"), wire(0, "error"), "faint"],
+    ["one of any other step, which has a single output whatever its number", step("from", "Post"), wire(2), "solid"],
+    ["one of a loop past its second, which runs after it", router("orchestr:loop"), wire(2), "solid"],
+    ["an agent's tool", router("orchestr:agent"), wire(0, "tool"), "solid"],
+    ["one the other side alone has", router("orchestr:if"), wire(0, "main", { status: "removed", isGhost: true }), "faint"],
+  ])("draws a wire no run of this version follows faint, dashed and without an arrow: %s", async (_, from, edge, expected) => {
+    const { container } = render(canvas(from, [edge]));
+    const line = await waitFor(() => {
+      const path = container.querySelector<SVGPathElement>(".react-flow__edge-path");
+      expect(path).not.toBeNull();
+      return path!;
+    });
+    const looks = { faint: line.style.stroke.endsWith("0.4)"), dashed: line.style.strokeDasharray !== "", arrow: line.hasAttribute("marker-end") };
+    expect(looks).toEqual(expected === "faint" ? { faint: true, dashed: true, arrow: false } : { faint: false, dashed: false, arrow: true });
+  });
+
   it("finds the outputs of a step again when the version chosen next has it where this one has a placeholder", async () => {
     const { container, rerender } = render(canvas({ ...router("orchestr:if"), isGhost: true }, [wire(1)]));
     await waitFor(() => expect(drawnFrom(container)).toEqual({ "main 1": "plain" }));
