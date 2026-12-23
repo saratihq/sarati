@@ -52,12 +52,12 @@ export async function strandedConnections(sql: Sql, orgId: string, userId: strin
   return row?.count ?? 0;
 }
 
-/** Why somebody can't leave, be removed or become a member while a workspace's environments run on `count` accounts of theirs, and what frees them; `self` when they are the one asking. */
-export function strandedText(count: number, self: boolean): string {
+/** Why somebody can't leave, be removed, become a member or delete their account while a workspace's environments run on `count` accounts of theirs, and what frees them; `own` when they are the one asking: what they can't do yet, and the workspace by name where it isn't the one they act in. */
+export function strandedText(count: number, own?: { before: string; workspace?: string }): string {
   const one = count === 1;
-  const used = `This workspace's environments use ${one ? 'an account' : `${count} accounts`} of ${self ? 'yours' : 'this person'}.`;
+  const used = `${own?.workspace ? `The environments of "${own.workspace}"` : "This workspace's environments"} use ${one ? 'an account' : `${count} accounts`} of ${own ? 'yours' : 'this person'}.`;
   const them = one ? 'it' : 'them';
-  return self
-    ? `${used} Before you can leave, an owner or admin replaces or removes ${them} under Integrations → Environments, or you disconnect ${them} under Integrations.`
+  return own
+    ? `${used} Before ${own.before}, an owner or admin replaces or removes ${them} under Integrations → Environments, or you disconnect ${them} under Integrations.`
     : `${used} Replace or remove ${one ? 'that account' : 'those accounts'} under Integrations → Environments first.`;
 }

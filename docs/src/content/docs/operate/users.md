@@ -861,8 +861,8 @@ Deleting is refused, naming each reason and changing nothing, while the account:
 
 - is the last owner of a workspace that has other members — they make another member an owner
   first;
-- owns connections a workspace's environments use — they remove them, or an owner or admin
-  reconnects or picks other accounts there;
+- has a connected account that a workspace's environments use — an owner or admin replaces or removes
+  it under **Integrations → Environments**, or they disconnect it under **Integrations**;
 - is the only account on the instance.
 
 From the moment they confirm, the account is refused everywhere: every device it is signed in on,

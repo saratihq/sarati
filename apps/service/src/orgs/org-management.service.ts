@@ -226,7 +226,7 @@ export class OrgManagementService {
       if (role === 'member' && target.role !== 'member') {
         const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
         if (strandCount > 0) {
-          throw new DomainError(strandedText(strandCount, false), 409);
+          throw new DomainError(strandedText(strandCount), 409);
         }
       }
       const previous = target.role;
@@ -297,7 +297,10 @@ export class OrgManagementService {
       // Env steps run AS the connection owner: leaving with one intact would run the org on an ex-member's grant.
       const strandCount = await strandedConnections(sqlOver(em), orgId, targetUserId);
       if (strandCount > 0) {
-        throw new DomainError(strandedText(strandCount, isSelf), 409);
+        throw new DomainError(
+          strandedText(strandCount, isSelf ? { before: 'you can leave' } : undefined),
+          409,
+        );
       }
       await endCredentialsIn(sqlOver(em), orgId, targetUserId);
       await em.delete(OrgMemberEntity, { orgId, userId: targetUserId });

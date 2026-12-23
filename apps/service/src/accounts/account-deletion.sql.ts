@@ -5,7 +5,13 @@ import type { OrgRole } from '../database/entities/organization.entity';
 import { now } from '../database/ids';
 import type { Sql } from '../database/sql-port';
 import { mailboxOf } from '../mail/recipient';
-import { isLastOwner, leaveRows, strandedConnections, type LeaveRow } from '../orgs/leave-rules';
+import {
+  isLastOwner,
+  leaveRows,
+  strandedConnections,
+  strandedText,
+  type LeaveRow,
+} from '../orgs/leave-rules';
 import { personalOrgIdSql } from '../orgs/orgs.service';
 import { DELETED_USER_NAME, placeholderEmailSql } from './deleted-user';
 import { ownAddressSql } from './own-address';
@@ -225,7 +231,7 @@ async function leaveBlockers(sql: Sql, org: OrgRow, rows: LeaveRow[], userId: st
       blocker(
         'stranded_connections',
         org,
-        `You own ${stranded} connection(s) that "${org.name}"'s environments rely on — remove them, or have an owner or admin reconnect or reassign them, first.`,
+        strandedText(stranded, { before: 'your Sarati account can be deleted', workspace: org.name }),
       ),
     );
   }
