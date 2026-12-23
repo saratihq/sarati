@@ -12,7 +12,7 @@ to.
 | Column | |
 |---|---|
 | Status | Running, Waiting, Completed, Failed or Cancelled. Over the API a failed run is `error`. |
-| Source | What started it — webhook, schedule, manual, chat — and who, when a teammate did. |
+| Source | What started it — webhook, schedule, manual, chat. **From v0.2.38 on** also who, when a teammate did. |
 | Environment | Which environment's pointer was used. |
 | Version | The exact version that ran. |
 | Started · Duration | |
@@ -31,8 +31,8 @@ id is at the bottom.
 
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
-Link straight to a run by adding `?run=<run-id>` to the Runs URL. One older than the 50 listed opens
-above the list; one that has been deleted says it is gone.
+Link straight to a run by adding `?run=<run-id>` to the Runs URL. **From v0.2.38 on**, one older
+than the 50 listed opens above the list, and one that has been deleted says it is gone.
 
 **From v0.2.38 on**, `GET /api/runs` gives each run an `id` as well as its `run_id`. Use the `id` to
 open, cancel or answer a teammate's run; a `run_id` finds only your own. `started_by=me` lists only the

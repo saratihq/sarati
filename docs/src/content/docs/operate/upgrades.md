@@ -70,7 +70,7 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26
+**To v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26
 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
 engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
@@ -163,6 +163,18 @@ through the instance's account, which lives in the instance's Composio project, 
 again. The `composio_usage` table and the new column on the table of Composio deliveries stay,
 unread. A delivery this version took but could not start every run for is dropped there as a
 duplicate if Composio sends it again.
+
+**Going back to v0.2.37** undoes what [v0.2.38 changed](#v0238).
+
+- **Save your edits before you go back.** v0.2.37 doesn't offer a draft made in v0.2.38. It is there
+  again once you upgrade.
+- **A trigger on a long list starts nothing there**, a sheet of 5,000 rows for example, or another app's
+  list of 1,000: each check fails with *object is not iterable*. What was added meanwhile starts when
+  you upgrade again.
+- **A run that a schedule or polled trigger starts there, and that waits, can hold up all the others
+  again**, for up to 15 minutes each time.
+- **Reviews follow the old rules there**: an approval by someone who has left counts again.
+- **A public chat there answers with every step's result again**, not only the reply.
 
 **Going back to v0.2.36** needs nothing else. What [v0.2.37 changed](#v0237) ends with it.
 
@@ -332,13 +344,70 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.38
 
-**Not released yet.** The newest version is v0.2.37. What follows comes with v0.2.38, and some other
-pages here already describe it.
-
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a
 trigger's and a teammate's test included, with what each step returned. Until now the list held only
 your own runs. This goes for the runs already kept, too: a test that read someone's own mail is then
 there for their teammates to open. **Runs I started** on that page lists only yours.
+
+#### A public chat answers with its reply only
+
+- **The answer has `run_id`, `session_id` and `reply`, and nothing else.** `outputs`, the result of every
+  step, is gone, and an AI Agent's reply comes without the tool calls it made. A site that read either
+  has to read the run instead, signed in or with a key that holds `workflow:read`.
+- **`reply` is always there.** It is `null` when the last step didn't run or returned nothing, where the
+  field was missing until now. A failed step set to *Continue* reads `{"__errored":true}` in it, without
+  its error. [What a visitor reads](/build/triggers/#what-a-visitor-reads) has the rest.
+- **A chat whose run fails says only that it couldn't answer**, with the run's id. So does one whose last
+  step fails and is set to *Continue*. The reason is on the run, in Runs. A live version that can't run
+  now shows up there too.
+- **An agent's live steps need a sign-in** and the right to open the workflow. An editor tab left open
+  over the upgrade shows none until it is reloaded; the reply still comes.
+- **A key that holds only `workflow:invoke`** gets the answer or the error, without the steps. Over MCP,
+  the error of a failed run now has the run's id, for every key.
+- **If your site picks its own chat session ids, make them random and secret.**
+
+#### A Loop whose last step leads back to it no longer runs
+
+v0.2.37 ran the steps inside once, not once for each item, and still said *Completed*. Now its webhook
+answers `422`, and no run is recorded. Remove that connection and publish again: a Loop repeats by itself.
+
+To list the live workflows this stops, before you upgrade (on one container,
+`exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
+`docker exec sarati psql -h 127.0.0.1 -U sarati sarati -c "…"`):
+
+```bash
+cd sarati && docker compose exec -T db psql -U sarati sarati -c "WITH RECURSIVE live AS (SELECT w.name, p.environment, v.id, coalesce(v.workflow_ir, v.workflow_json) AS doc FROM workflow_env_pointers p JOIN workflow_versions v ON v.id = p.version_id JOIN workflows w ON w.id = p.workflow_id), line AS (SELECT DISTINCT id, e->>'source_node_id' AS a, e->>'target_node_id' AS b, coalesce(e->>'source_port', '0') AS port FROM live, json_array_elements(doc->'edges') e), body AS (SELECT l.id, n->>'id' AS loop, n->>'name' AS loop_name, line.b AS at FROM live l, json_array_elements(l.doc->'nodes') n, line WHERE n->>'node_type' = 'orchestr:loop' AND line.id = l.id AND line.a = n->>'id' AND line.port = '0' UNION SELECT body.id, loop, loop_name, line.b FROM body JOIN line ON line.id = body.id AND line.a = at WHERE at <> loop) SELECT DISTINCT live.name AS workflow, environment, loop_name AS loop FROM body JOIN live ON live.id = body.id WHERE at = loop ORDER BY 1, 2"
+```
+
+`(0 rows)` means there is none.
+
+#### Triggers
+
+- **A long run no longer holds up other triggers.** A schedule or polled trigger starts its runs on time,
+  even while an earlier run is still going, its own or another workflow's. Before, one run that waited, on
+  an approval for example, could hold up every schedule and polled trigger on the server. If two runs of a
+  schedule at once would do harm, give it more time between runs.
+- **Runs that wait now add up.** Once the workspace holds
+  [the most it may](/operate/configuration/#run-limits), its webhooks and chats are refused too.
+- **Schedules no longer skip a turn.** *Every N minutes* did so most: *every minute* ran about 4 times in 5.
+  Cron did now and then. Now each minute is checked, so expect more runs from short intervals.
+- **A trigger no longer starts runs again for old rows** once a sheet has more than 5,000 rows, or an
+  HTTP or RSS list more than 1,000 items. Right after the upgrade, some old items may start one more
+  run, or a row added at that moment may not start one. Todoist's *New task* now sees every task, not
+  only the first 200.
+- **A workflow's page says when its trigger is failing:** a warning dot, the whole error, and that no
+  runs start until a check works. Until now it kept reading *Live*.
+
+#### Reviews count each reviewer's latest decision
+
+- **An approval by someone who has left the workspace no longer counts.** Into a protected branch, such a
+  review needs another approval before it merges.
+- **A request for changes also holds any other open review of the same two branches.** The refused merge
+  names that review and what it needs.
+- **A reviewer who asked for changes and approved later no longer holds the review.** In v0.2.37 it
+  stayed held for good.
+
+[Approve](/version-control/reviews/#approve) has the rules.
 
 #### Signing out your other devices also stops a copy of this one
 
@@ -371,8 +440,8 @@ once wherever they connect from. [Rate limits](/operate/configuration/#rate-limi
 
 #### Running and waiting runs share one maximum of memory
 
-A new run is refused with `429` once all of them
-together hold a quarter of the memory Node gives the service, or those of one workspace half of that
+A new run is refused with `429` once all of them together hold a quarter of the memory Node gives the
+service, or those of one workspace half of that
 ([`UNFINISHED_RUNS_MAX_BYTES`](/operate/configuration/#run-limits)). An instance with a single workspace
 gets only that half unless you raise the number.
 
@@ -385,16 +454,25 @@ gets only that half unless you raise the number.
 - If thousands of runs wait in one workspace, set the number higher before you upgrade, or new runs there
   may be refused until enough have finished.
 
-#### A schedule no longer waits for the last run to end
+#### Check JSON fields that a merge changed
 
-A schedule starts its next run on time, even while its last one is still going. If two at once would
-do harm, give it more time between runs.
+When a branch removes a key from inside a JSON field, the merge writes `null` there instead. When a key
+has a dot in its name, `"user.name"` arrives as `"user": {"name": …}`. The review shows neither. Every
+version so far does this, v0.2.38 too, so open the step on main after such a merge and look at the field.
 
-#### A schedule set to *every N minutes* keeps to it
+To put it right, work on a branch: copy the step, paste it, correct the field in the copy, delete the old
+step and connect the copy in its place. A new step is merged exactly as it is written. It has a new id, so
+change the references to the old one; saving names each step that still reads it.
 
-It used to skip a turn when a check came a few seconds early: *every minute* ran about 4 times in 5, and
-*every 15 minutes* fell a little further behind with each hour. Now it doesn't, so expect more runs from
-short intervals.
+#### Also changed
+
+- **A merge asks when one branch deletes a step and the other connects something to it.** Until now that
+  connection was dropped without a word, so a step put behind a deleted *If* ran every time. Look at
+  workflows merged that way: a step with nothing leading to it runs on every start.
+- **Signing out closes your work in every other tab of that browser too.** It first names the workflows
+  with unsaved edits and asks.
+- **An app step whose answer is too large fails and says so,** through Composio past 17 MB unless
+  `STEP_OUTPUT_MAX_BYTES` is set. It isn't tried again, since a change it made may already be done.
 
 ### v0.2.37
 
