@@ -26,7 +26,7 @@ interface SigningOut {
   /** Sign out of this browser: at once, or after the question when that would delete unsaved edits. */
   signOutHere: () => Promise<void>;
   signingOut: boolean;
-  /** The question, to render wherever the caller is; null until it is asked. */
+  /** The question once it is asked, and what is said aloud while it signs out: to render, always, wherever the caller is. */
   question: ReactNode;
 }
 
@@ -68,6 +68,7 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null): SigningOut
   };
 
   const signOutHere = async () => {
+    if (signingOut) return returnFocusTo?.()?.focus();
     // Who the page is of: their session may have ended, or somebody else may have signed in from another tab.
     const userId = useAuth.getState().user?.id ?? localSessionUserId();
     const names = unsavedWorkflows(userId);
@@ -76,19 +77,26 @@ export function useSignOut(returnFocusTo?: () => HTMLElement | null): SigningOut
     await leave(userId);
   };
 
-  const question = asked ? (
-    <ConfirmDialog
-      open
-      title="Sign out?"
-      message={`Your unsaved edits to ${listed(asked.names)} will be deleted from this browser.`}
-      destructive
-      busy={signingOut}
-      confirmLabel="Sign out and delete"
-      returnFocusTo={returnFocusTo}
-      onConfirm={() => void leave(asked.of)}
-      onCancel={() => setAsked(null)}
-    />
-  ) : null;
+  const question = (
+    <>
+      <p className="sr-only" aria-live="polite">
+        {signingOut && "Signing out…"}
+      </p>
+      {asked && (
+        <ConfirmDialog
+          open
+          title="Sign out?"
+          message={`Your unsaved edits to ${listed(asked.names)} will be deleted from this browser.`}
+          destructive
+          busy={signingOut}
+          confirmLabel={signingOut ? "Signing out…" : "Sign out and delete"}
+          returnFocusTo={returnFocusTo}
+          onConfirm={() => void leave(asked.of)}
+          onCancel={() => setAsked(null)}
+        />
+      )}
+    </>
+  );
 
   return { signOutHere, signingOut, question };
 }
