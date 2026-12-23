@@ -2137,14 +2137,17 @@ export async function testReviewBranch(
   });
 }
 
-/** The branch's steps a test would refuse for want of an account — asked before anything runs. */
+/** The steps of the version in `shown` a test would refuse for want of an account — asked before anything runs. */
 export async function getReviewTestReadiness(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   environmentId?: string,
 ): Promise<ReviewTestReadiness> {
-  const query = environmentId ? `?environment_id=${encodeURIComponent(environmentId)}` : "";
-  return request(`/workflows/${workflowId}/reviews/${reviewId}/test/readiness${query}`);
+  const query = new URLSearchParams();
+  if (shown.source) query.set("source_version_id", shown.source);
+  if (environmentId) query.set("environment_id", environmentId);
+  return request(`/workflows/${workflowId}/reviews/${reviewId}/test/readiness${query.size > 0 ? `?${query}` : ""}`);
 }
 
 // ── Built-in engine runs (the Sarati runtime) ──

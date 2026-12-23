@@ -242,7 +242,7 @@ export class ReviewsController {
     return { ...summary };
   }
 
-  /** What "Test this branch" can tell before it runs: the branch's steps that would have no account to run as; it reads your accounts, so a key needs `connection:read` too. */
+  /** What "Test this branch" can tell before it runs: the steps of the version the caller was shown, or of the branch's head, that would have no account to run as; it reads your accounts, so a key needs `connection:read` too. */
   @Scope('workflow:read')
   @Get(':reviewId/test/readiness')
   async testReadiness(
@@ -250,14 +250,17 @@ export class ReviewsController {
     @Param('workflowId') workflowId: string,
     @Param('reviewId') reviewId: string,
     @Query('environment_id') environmentId?: string,
+    @Query('source_version_id') sourceVersionId?: string,
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     requireScopeToo(principal, 'connection:read');
     await this.authorize(req, workflowId, 'read');
-    const readiness = await this.reviewTest.readiness(workflowId, reviewId, {
-      principal,
-      environmentId: environmentId || null,
-    });
+    const readiness = await this.reviewTest.readiness(
+      workflowId,
+      reviewId,
+      { principal, environmentId: environmentId || null },
+      sourceVersionId || null,
+    );
     return { ...readiness };
   }
 

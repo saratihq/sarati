@@ -166,7 +166,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
   it("names nothing when every step has an account to run as", async () => {
     renderRunnable();
     expect(await screen.findByRole("button", { name: "Test this branch" })).toBeEnabled();
-    expect(getReviewTestReadiness).toHaveBeenCalledWith("wf", "rev", undefined);
+    expect(getReviewTestReadiness).toHaveBeenCalledWith("wf", "rev", { source: "v-head" }, undefined);
     expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
   });
 
@@ -231,7 +231,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "env-prod" } });
 
     const box = await screen.findByTestId("test-readiness");
-    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", "env-prod");
+    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
     expect(box).toHaveTextContent(/^production has no gmail account assigned/);
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeDisabled();
   });
@@ -334,7 +334,7 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     });
 
     await waitFor(() => expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument());
-    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", "env-prod");
+    expect(getReviewTestReadiness).toHaveBeenLastCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
     expect(screen.getByRole("button", { name: "Test this branch" })).toBeEnabled();
   });
 
@@ -356,11 +356,36 @@ describe("ReviewTestPanel — what the test would refuse, before it runs", () =>
     const { rerender } = render(panel("v-1"));
     await screen.findByTestId("test-readiness");
 
-    getReviewTestReadiness.mockResolvedValue(clean);
+    getReviewTestReadiness.mockReturnValue(new Promise(() => {}));
     rerender(panel("v-2"));
 
-    await waitFor(() => expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument());
-    expect(getReviewTestReadiness).toHaveBeenCalledTimes(2);
+    // Gone at once: what was said of the version before never stands beside this one.
+    expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
+    expect(getReviewTestReadiness.mock.calls).toEqual([
+      ["wf", "rev", { source: "v-1" }, undefined],
+      ["wf", "rev", { source: "v-2" }, undefined],
+    ]);
+  });
+
+  it("never lets one environment's answer stand beside another pick", async () => {
+    getReviewTestReadiness.mockResolvedValue({ environment: null, blocked: [blocked({ reason: "several" })] });
+    renderRunnable();
+    await screen.findByTestId("test-readiness");
+
+    getReviewTestReadiness.mockReturnValue(new Promise(() => {}));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "env-prod" } });
+    expect(screen.queryByTestId("test-readiness")).not.toBeInTheDocument();
+  });
+
+  it("asks nothing until the card has the version to ask about", async () => {
+    const panel = (shown: api.ShownVersions | null) => (
+      <ReviewTestPanel workflowId="wf" reviewId="rev" sourceBranch="add-email" shown={shown} {...unused} environments={null} result={null} onResult={vi.fn()} canRun />
+    );
+    const { rerender } = render(panel(null));
+    expect(getReviewTestReadiness).not.toHaveBeenCalled();
+
+    rerender(panel(onCard));
+    await waitFor(() => expect(getReviewTestReadiness).toHaveBeenCalledExactlyOnceWith("wf", "rev", { source: "v-head" }, undefined));
   });
 
   it("says when it couldn't check, and leaves the run available", async () => {
@@ -408,7 +433,7 @@ describe("ReviewTestPanel — an environment takes the right to promote there", 
     await runOn("env-prod");
 
     expect(testReviewBranch).toHaveBeenCalledWith("wf", "rev", onCard, {});
-    expect(getReviewTestReadiness).not.toHaveBeenCalledWith("wf", "rev", "env-prod");
+    expect(getReviewTestReadiness).not.toHaveBeenCalledWith("wf", "rev", { source: "v-head" }, "env-prod");
   });
 
   it("offers an admin every environment and runs under the one picked", async () => {

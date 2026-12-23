@@ -13,6 +13,7 @@ import {
   listCallableWorkflows,
   forgetDeletedSession,
   getActiveOrgId,
+  getReviewTestReadiness,
   request,
   sendRunEvent,
   setActiveOrgId,
@@ -789,6 +790,18 @@ describe("a review's merge and test", () => {
     await ask();
     expect(requestedUrl(asked)).toBe(`${API}/workflows/wf-1/reviews/r-1/${door}`);
     expect(JSON.parse(asked.mock.calls[0][1]!.body as string)).toEqual(body);
+  });
+});
+
+describe("the note before a review's test", () => {
+  it.each([
+    ["the version on the card", { source: "v-lane" }, undefined, "?source_version_id=v-lane"],
+    ["it under an environment", { source: "v-lane" }, "env-1", "?source_version_id=v-lane&environment_id=env-1"],
+    ["the branch as it is when the card has no version", {}, undefined, ""],
+  ])("asks about %s", async (_, shown, environment, query) => {
+    const asked = mockFetch(jsonResponse(200, {}));
+    await getReviewTestReadiness("wf-1", "r-1", shown, environment);
+    expect(requestedUrl(asked)).toBe(`${API}/workflows/wf-1/reviews/r-1/test/readiness${query}`);
   });
 });
 

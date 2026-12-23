@@ -22,6 +22,7 @@ import type { WorkflowIR } from '../ir/models';
 import { isRunCancelled, RunsService } from '../runs/runs.service';
 import { assertHeadShown, isDecisiveTest, isNewerTest, type ShownHeads } from '../workflows/branch.service';
 import { EnvPointersService } from '../workflows/env-pointers.service';
+import { VersionsReadService } from '../workflows/versions-read.service';
 import { lockWorkflowRow } from '../workflows/workflow-row-lock';
 import { type NamedReviewTest, ReviewsService } from './reviews.service';
 import { diffRunOutputs } from './run-output-diff';
@@ -75,17 +76,25 @@ export class ReviewTestService {
     private readonly connections: ConnectionsService,
     private readonly envPointers: EnvPointersService,
     private readonly environments: EnvironmentsService,
+    private readonly versionsRead: VersionsReadService,
   ) {}
 
-  /** The branch head's steps a test would refuse for want of an account — the run-as rule, dry, for this tester and environment. */
-  async readiness(workflowId: string, reviewId: string, scope: TestScope): Promise<ReviewTestReadiness> {
+  /** The steps a test of `shownVersionId` (the branch's head, if none is named) would refuse for want of an account — the run-as rule, dry, for this tester and environment. */
+  async readiness(
+    workflowId: string,
+    reviewId: string,
+    scope: TestScope,
+    shownVersionId: string | null = null,
+  ): Promise<ReviewTestReadiness> {
     const wf = await this.runs.runnableWorkflow(workflowId, scope.principal.activeOrgId);
     const review = await this.reviews.getReviewScoped(workflowId, reviewId);
     const em = this.dataSource.manager;
     const environment = await this.environmentOf(em, wf, scope.environmentId);
-    const headIr = await this.headIr(em, (await this.headsOf(em, review)).source);
+    const ir = shownVersionId
+      ? await this.versionIr(workflowId, shownVersionId)
+      : await this.headIr(em, (await this.headsOf(em, review)).source);
     const plan = await planRunAs(
-      headIr,
+      ir,
       {
         externalUserId: scope.principal.user.id,
         environmentId: environment?.id ?? null,
@@ -228,6 +237,12 @@ export class ReviewTestService {
     }
     const version = await em.findOne(WorkflowVersionEntity, { where: { id: branch.headVersionId } });
     if (!version) throw new DomainError(`Head version of '${branch.name}' not found`);
+    return version.workflowJson as unknown as WorkflowIR;
+  }
+
+  private async versionIr(workflowId: string, versionId: string): Promise<WorkflowIR> {
+    const version = await this.versionsRead.resolveVersion(workflowId, { id: versionId });
+    if (!version) throw new DomainError('Version not found', 404);
     return version.workflowJson as unknown as WorkflowIR;
   }
 

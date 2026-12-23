@@ -322,9 +322,9 @@ export default function ReviewTestPanel({
   // Kept from the press on, so a card that refreshes under the question can't change what is run.
   const [confirming, setConfirming] = useState<ShownVersions | null>(null);
   const [running, setRunning] = useState(false);
-  // Keyed by the environment it was asked for, so a stale answer never speaks for a new pick.
+  // Keyed by what it was asked for, so a stale answer never speaks for a new pick or another version.
   const [readiness, setReadiness] = useState<
-    { envId: string; value: ReviewTestReadiness } | { envId: string; error: string } | null
+    { asked: string; value: ReviewTestReadiness } | { asked: string; error: string } | null
   >(null);
   // A slot assigned or a step picked in another tab is seen once this one has focus back.
   const [focused, setFocused] = useState(0);
@@ -336,24 +336,26 @@ export default function ReviewTestPanel({
     return () => window.removeEventListener("focus", askAgain);
   }, [canRun]);
 
+  const loaded = shown !== null;
   const sourceHead = shown?.source;
+  const asked = `${sourceHead}:${envId}`;
   useEffect(() => {
-    if (!canRun) return;
+    if (!canRun || !loaded) return;
     let cancelled = false;
     api
-      .getReviewTestReadiness(workflowId, reviewId, envId === DEFAULT_ENV ? undefined : envId)
+      .getReviewTestReadiness(workflowId, reviewId, { source: sourceHead }, envId === DEFAULT_ENV ? undefined : envId)
       .then((value) => {
-        if (!cancelled) setReadiness({ envId, value });
+        if (!cancelled) setReadiness({ asked, value });
       })
       .catch((e: unknown) => {
-        if (!cancelled) setReadiness({ envId, error: e instanceof Error ? e.message : "unknown error" });
+        if (!cancelled) setReadiness({ asked, error: e instanceof Error ? e.message : "unknown error" });
       });
     return () => {
       cancelled = true;
     };
-  }, [workflowId, reviewId, envId, canRun, result, sourceHead, focused]);
-  const ready = readiness?.envId === envId && "value" in readiness ? readiness.value : null;
-  const readinessError = readiness?.envId === envId && "error" in readiness ? readiness.error : null;
+  }, [workflowId, reviewId, envId, canRun, result, loaded, sourceHead, asked, focused]);
+  const ready = readiness?.asked === asked && "value" in readiness ? readiness.value : null;
+  const readinessError = readiness?.asked === asked && "error" in readiness ? readiness.error : null;
   // An environment whose slot can't run a step refuses the test outright, so it isn't offered.
   const slotRefuses = (ready?.blocked ?? []).some((step) => step.reason.endsWith("_slot"));
 

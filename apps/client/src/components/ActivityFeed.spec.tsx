@@ -804,6 +804,7 @@ describe("ActivityFeed tests what it showed", () => {
     await user.click(screen.getByRole("button", { name: "Run test" }));
   };
   const show = () => {
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
     const onChanged = vi.fn();
     render(
       <ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={onChanged} onMerged={vi.fn()} initialReviewId="r1" />,
@@ -846,6 +847,194 @@ describe("ActivityFeed tests what it showed", () => {
 
     expect(await screen.findByTestId("test-standing")).toHaveTextContent("tested earlier versions");
     expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+  });
+});
+
+describe("ActivityFeed keeps the versions a person read", () => {
+  const read = { ...approvedDetail, status: "open", target_protected: false, approval_stale_reason: null };
+  const theirs = { ...read, source_head_version_id: "v-theirs" };
+  const LINE = "'lane' has changed since you loaded this review.";
+  const feed = (refreshKey = 0) => (
+    <ActivityFeed workflowId="wf" branch="main" refreshKey={refreshKey} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />
+  );
+  const back = () => act(() => void window.dispatchEvent(new Event("focus")));
+  const changes = () => screen.getByRole("group", { name: "Changes" });
+  const shownDiffs = () => vi.mocked(api.getVersionDiff).mock.calls.map(([, , , ids]) => [ids?.fromVersionId, ids?.toVersionId]);
+  const open = async (detail: api.ReviewDetail = read) => {
+    vi.mocked(api.listVersions).mockResolvedValue(laneVersions);
+    vi.mocked(api.getReview).mockResolvedValue(detail);
+    const { rerender } = render(feed());
+    await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]));
+    return { user: userEvent.setup(), refresh: () => rerender(feed(1)) };
+  };
+
+  it("says a branch has changed once the person is back on the tab, and an approval still names the version they read, until the refusal loads the newer one", async () => {
+    const reason = "'lane' has changed since you loaded this review — look over the new changes, then approve again";
+    vi.mocked(api.approveReview).mockRejectedValue(new api.ApiError(reason, 409, "review_moved"));
+    const { user } = await open();
+    vi.mocked(api.getReview).mockResolvedValue(theirs);
+    back();
+
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]);
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(api.approveReview).toHaveBeenLastCalledWith("wf", "r1", "approved", undefined, "v-lane-2");
+
+    await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"], ["v-main", "v-theirs"]]));
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+  });
+
+  it("loads the newer changes when asked by keyboard, moves the focus to them, and names them from then on", async () => {
+    vi.mocked(api.approveReview).mockResolvedValue({ review_status: "approved" } as never);
+    const { user } = await open();
+    vi.mocked(api.getReview).mockResolvedValue(theirs);
+    back();
+    (await screen.findByRole("button", { name: "Show the changes" })).focus();
+    await user.keyboard("{Enter}");
+
+    expect(screen.queryByText(LINE)).not.toBeInTheDocument();
+    expect(changes()).toHaveFocus();
+    await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"], ["v-main", "v-theirs"]]));
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    expect(api.approveReview).toHaveBeenLastCalledWith("wf", "r1", "approved", undefined, "v-theirs");
+  });
+
+  it("refreshes the rest and leaves the changes alone when nothing has moved", async () => {
+    await open();
+    const comment = { id: "c1", body: "Looks good", author_name: "Maya", created_at: "2026-10-08T10:00:00.000Z" };
+    vi.mocked(api.getReview).mockResolvedValue({ ...read, comments: [comment] as never });
+    const before = changes().innerHTML;
+    back();
+
+    expect(await screen.findByText("Looks good")).toBeInTheDocument();
+    expect(changes().innerHTML).toBe(before);
+    expect(shownDiffs()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Show the changes" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the card as it was when it can't be read again", async () => {
+    await open();
+    vi.mocked(api.getReview).mockRejectedValue(new Error("offline"));
+    back();
+    await vi.waitFor(() => expect(api.getReview).toHaveBeenCalledTimes(2));
+    await act(async () => void (await vi.mocked(api.getReview).mock.results[1].value.catch(() => undefined)));
+
+    expect(screen.queryByText(/Couldn't load this review/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Approve" })).toBeEnabled();
+  });
+
+  it.each([
+    ["the target", { target_head_version_id: "v-main-2" }, "'main' has changed since you loaded this review."],
+    ["both", { source_head_version_id: "v-theirs", target_head_version_id: "v-main-2" }, "'lane' and 'main' have changed since you loaded this review."],
+  ])("names what moved when the page's own refresh finds %s moved", async (_, heads, line) => {
+    const { refresh } = await open();
+    vi.mocked(api.getReview).mockResolvedValue({ ...read, ...heads });
+    refresh();
+
+    expect(await screen.findByText(line)).toBeInTheDocument();
+    expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]);
+  });
+
+  it("says so when the answer after a finished test finds a branch moved, and the test then counts as an earlier one", async () => {
+    const tested = { ...failing, verdict: "green" as const, head: failing.base, source_version_id: "v-lane-2" };
+    vi.mocked(api.testReviewBranch).mockResolvedValue(tested);
+    const { user } = await open();
+    vi.mocked(api.getReview).mockResolvedValue({ ...theirs, last_test: tested, last_test_current: false });
+    await user.click(screen.getByRole("button", { name: "Test this branch" }));
+    await user.click(screen.getByRole("button", { name: "Run test" }));
+
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    expect(screen.getByTestId("test-standing")).toHaveTextContent("tested earlier versions");
+    expect(screen.getByTestId("test-verdict")).toHaveStyle({ color: "var(--orchestr-ink-muted)" });
+    expect(shownDiffs()).toEqual([["v-main", "v-lane-2"]]);
+  });
+
+  it("still shows the changes read when the newer ones leave nothing to review", async () => {
+    await open();
+    vi.mocked(api.getReview).mockResolvedValue({ ...theirs, up_to_date: true });
+    back();
+
+    expect(await screen.findByText(LINE)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing to review/)).not.toBeInTheDocument();
+  });
+
+  describe("takes the newer versions without the line", () => {
+    const mergeable = { ...read, status: "approved", target_protected: true, approval_current: true };
+    const moved = new api.ApiError("'lane' has changed since you loaded this review — look over the new changes", 409, "review_moved");
+    const refused = new api.ApiError("'main' is protected", 409, "protected_merge_conflicts");
+    const conflict: api.ConflictInfo = {
+      node_id: "announce",
+      node_name: "Announce",
+      kind: "field",
+      field_path: "parameters.texts",
+      source_value: ["lane"],
+      target_value: ["main"],
+      ancestor_value: ["base"],
+    };
+    const conflicts = { status: "conflicts" as const, conflicts: [conflict], source_version_id: "s-9", target_version_id: "t-9" };
+    type User = ReturnType<typeof userEvent.setup>;
+    const click = async (user: User, name: string) => user.click(await screen.findByRole("button", { name }));
+    const merge = async (user: User) => {
+      await click(user, "Merge");
+      await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Merge" }));
+    };
+    const pick = async (user: User) => {
+      await user.click(await screen.findByRole("radio", { name: /Use theirs/ }));
+      await click(user, "Complete merge");
+    };
+
+    it.each<[string, () => void, (user: User) => Promise<void>]>([
+      ["a refused request for changes", () => vi.mocked(api.approveReview).mockRejectedValue(moved), (user) => click(user, "Request changes")],
+      [
+        "a refused test",
+        () => vi.mocked(api.testReviewBranch).mockRejectedValue(moved),
+        async (user) => {
+          await click(user, "Test this branch");
+          await click(user, "Run test");
+        },
+      ],
+      ["a refused merge", () => vi.mocked(api.mergeReview).mockRejectedValue(moved), merge],
+      [
+        "a merge whose picks were refused",
+        () => vi.mocked(api.mergeReview).mockResolvedValueOnce(conflicts).mockRejectedValueOnce(moved),
+        async (user) => {
+          await merge(user);
+          await pick(user);
+        },
+      ],
+      [
+        "an update from the target",
+        () => {
+          vi.mocked(api.mergeReview).mockRejectedValue(refused);
+          vi.mocked(api.updateBranch).mockResolvedValue({ status: "merged" });
+        },
+        async (user) => {
+          await merge(user);
+          await click(user, "Update lane from main");
+        },
+      ],
+      [
+        "an update landed through picks",
+        () => {
+          vi.mocked(api.mergeReview).mockRejectedValue(refused);
+          vi.mocked(api.updateBranch).mockResolvedValueOnce(conflicts).mockResolvedValueOnce({ status: "merged" });
+        },
+        async (user) => {
+          await merge(user);
+          await click(user, "Update lane from main");
+          await pick(user);
+        },
+      ],
+    ])("after %s", async (_, answers, press) => {
+      answers();
+      const { user } = await open(mergeable);
+      vi.mocked(api.getReview).mockResolvedValue({ ...mergeable, source_head_version_id: "v-theirs" });
+      await press(user);
+
+      await vi.waitFor(() => expect(shownDiffs()).toEqual([["v-main", "v-lane-2"], ["v-main", "v-theirs"]]));
+      expect(screen.queryByRole("button", { name: "Show the changes" })).not.toBeInTheDocument();
+    });
   });
 });
 
