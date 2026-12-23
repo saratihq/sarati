@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { X, Target, ChevronDown, ChevronRight } from "lucide-react";
 import { DIFF_COLORS } from "@/lib/constants";
 import type { NodeDiffDetail, NodeParamChange } from "@/lib/diffHelpers";
+import ChangedValue from "./ChangedValue";
 import NodeIcon from "./NodeIcon";
 import { Button } from "@/components/ui/button";
 
@@ -37,53 +38,9 @@ const COLORS = {
   divider: "var(--orchestr-line)",
 };
 
-function formatValue(val: unknown): string {
-  if (val === undefined) return "—";
-  if (val === null) return "null";
-  if (typeof val === "string") return val;
-  if (typeof val === "number" || typeof val === "boolean") return String(val);
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
-  }
-}
-
-function truncate(s: string, max = 120): { text: string; truncated: boolean } {
-  if (s.length <= max) return { text: s, truncated: false };
-  return { text: s.slice(0, max) + "…", truncated: true };
-}
-
-function ValuePill({ value, variant }: { value: unknown; variant: "old" | "new" }) {
-  const [expanded, setExpanded] = useState(false);
-  const raw = formatValue(value);
-  const { text, truncated } = expanded ? { text: raw, truncated: false } : truncate(raw);
-  const color = variant === "old" ? COLORS.remove : COLORS.add;
-  const bg = variant === "old" ? "var(--orchestr-danger-tint)" : "var(--orchestr-success-tint)";
-  const prefix = variant === "old" ? "−" : "+";
-  return (
-    <div
-      className="font-mono text-[11px] leading-relaxed px-2 py-1 rounded break-all whitespace-pre-wrap"
-      style={{ background: bg, color }}
-    >
-      <span style={{ color: COLORS.muted, marginRight: 6 }}>{prefix}</span>
-      {text}
-      {truncated && (
-        <button
-          type="button"
-          className="ml-2 underline"
-          style={{ color: COLORS.muted, fontSize: 10 }}
-          onClick={() => setExpanded(true)}
-        >
-          show full
-        </button>
-      )}
-    </div>
-  );
-}
-
 function ChangeRow({ change }: { change: NodeParamChange }) {
   const accent = change.kind === "added" ? COLORS.add : change.kind === "removed" ? COLORS.remove : COLORS.modify;
+  const { oldValue: before, newValue: after } = change;
   const symbol = change.kind === "added" ? "+" : change.kind === "removed" ? "−" : "~";
   return (
     <div className="pl-3 py-2" style={{ borderLeft: `2px solid ${accent}` }}>
@@ -96,8 +53,8 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
         </span>
       </div>
       <div className="space-y-1">
-        {change.kind !== "added" && <ValuePill value={change.oldValue} variant="old" />}
-        {change.kind !== "removed" && <ValuePill value={change.newValue} variant="new" />}
+        {change.kind !== "added" && <ChangedValue before={before} after={after} side="before" block />}
+        {change.kind !== "removed" && <ChangedValue before={before} after={after} side="after" block />}
       </div>
     </div>
   );

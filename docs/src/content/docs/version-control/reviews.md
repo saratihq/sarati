@@ -145,6 +145,7 @@ when you want it live — see [Save, version, publish](/version-control/save-ver
 
 ## Conflicts
 
-If both branches changed the same field of the same step, the merge stops and opens the resolver —
-see [Merge conflicts](/version-control/conflicts/). Into a protected branch it is refused instead, and
-you resolve them on your branch with **Update *your-branch* from *target***.
+If both branches changed the same field of the same step, or one edited a step the other deleted, the
+merge stops and opens the resolver — see [Merge conflicts](/version-control/conflicts/). Into a
+protected branch it is refused instead, and you resolve them on your branch with
+**Update *your-branch* from *target***, on the review's card.

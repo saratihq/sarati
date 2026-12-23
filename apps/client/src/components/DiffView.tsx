@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus, Minus, RefreshCw, ArrowRight } from "lucide-react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
+import ChangedValue from "./ChangedValue";
 import { SaratiLoader } from "./SaratiLogo";
 
 interface DiffViewProps {
@@ -43,46 +44,15 @@ function OperationLabel({ op }: { op: string }) {
   );
 }
 
-function formatValue(val: unknown): string {
-  if (val === null || val === undefined) return "null";
-  if (typeof val === "object") return JSON.stringify(val, null, 2);
-  return String(val);
-}
-
-const VALUE_TRUNCATE = 80;
-
-/** Diff value pill: long values truncate behind a "show full" toggle rather than losing their tail. */
-function ValuePill({ value, variant }: { value: unknown; variant: "old" | "new" }) {
-  const [expanded, setExpanded] = useState(false);
-  const raw = formatValue(value);
-  const truncated = raw.length > VALUE_TRUNCATE;
-  const text = expanded || !truncated ? raw : raw.slice(0, VALUE_TRUNCATE);
-  const isOld = variant === "old";
+/** Both sides of one changed field; a side with no value shows none, as the server counts null and absent as one. */
+function ChangedPair({ entry }: { entry: DiffEntry }) {
+  const { old_value: before, new_value: after } = entry;
   return (
-    <span
-      className={`inline-block py-0.5 px-1.5 rounded font-mono text-[10px] ${isOld ? "mr-1" : ""} ${
-        expanded ? "whitespace-pre-wrap break-all align-top" : ""
-      }`}
-      style={{
-        background: isOld ? "var(--orchestr-danger-tint)" : "var(--orchestr-success-tint)",
-        color: isOld ? "var(--orchestr-danger)" : "var(--orchestr-success)",
-      }}
-    >
-      <span style={{ textDecoration: isOld ? "line-through" : undefined }}>
-        {text}
-        {truncated && !expanded && "…"}
-      </span>
-      {truncated && (
-        <button
-          type="button"
-          className="ml-1.5 underline"
-          style={{ color: "var(--orchestr-ink-subtle)" }}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          {expanded ? "show less" : "show full"}
-        </button>
-      )}
-    </span>
+    <>
+      {before != null && <ChangedValue before={before} after={after} side="before" />}
+      {before != null && after != null && " "}
+      {after != null && <ChangedValue before={before} after={after} side="after" />}
+    </>
   );
 }
 
@@ -188,8 +158,8 @@ export default function DiffView({
                 <span className="text-[12px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
                   {name}
                 </span>
-                {changes.map((e, i) => (
-                  <OperationLabel key={i} op={e.operation} />
+                {[...new Set(changes.map((e) => e.operation))].map((op) => (
+                  <OperationLabel key={op} op={op} />
                 ))}
               </div>
 
@@ -201,12 +171,7 @@ export default function DiffView({
                         {entry.path}
                       </span>
                     )}
-                    {entry.old_value !== undefined && entry.old_value !== null && (
-                      <ValuePill value={entry.old_value} variant="old" />
-                    )}
-                    {entry.new_value !== undefined && entry.new_value !== null && (
-                      <ValuePill value={entry.new_value} variant="new" />
-                    )}
+                    <ChangedPair entry={entry} />
                   </div>
                 ))}
                 {moves.length > 0 && (

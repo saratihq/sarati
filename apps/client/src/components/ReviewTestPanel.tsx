@@ -6,6 +6,7 @@ import { AlertTriangle, ArrowRight, CheckCircle2, ExternalLink, FlaskConical, XC
 import * as api from "@/api/client";
 import type { ReviewTestReadiness, ReviewTestRun, ReviewTestSummary } from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
+import ChangedValue from "@/components/ChangedValue";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { timeAgo } from "@/lib/format";
@@ -16,7 +17,6 @@ import { canMoveEnvPointers, ENV_POINTER_GATE, useOrgs } from "@/store/useOrgs";
 // Sentinel for the "Default (your connections)" option — an empty string can
 // never collide with a real env id.
 const DEFAULT_ENV = "";
-const VALUE_TRUNCATE = 60;
 
 interface ReviewTestPanelProps {
   workflowId: string;
@@ -39,38 +39,12 @@ interface ReviewTestPanelProps {
   canRun: boolean;
 }
 
-function formatValue(val: unknown): string {
-  if (val === null || val === undefined) return "null";
-  if (typeof val === "object") return JSON.stringify(val);
-  return String(val);
-}
-
-// A before → after value pair, reusing the review diff-cell colors.
-function ValueCell({ value, side }: { value: unknown; side: "before" | "after" }) {
-  const raw = formatValue(value);
-  const truncated = raw.length > VALUE_TRUNCATE;
-  const text = truncated ? `${raw.slice(0, VALUE_TRUNCATE)}…` : raw;
-  const isBefore = side === "before";
-  return (
-    <span
-      className="inline-block py-0.5 px-1.5 rounded font-mono text-[10px] align-middle"
-      title={truncated ? raw : undefined}
-      style={{
-        background: isBefore ? "var(--orchestr-danger-tint)" : "var(--orchestr-success-tint)",
-        color: isBefore ? "var(--orchestr-danger)" : "var(--orchestr-success)",
-      }}
-    >
-      <span style={{ textDecoration: isBefore ? "line-through" : undefined }}>{text}</span>
-    </span>
-  );
-}
-
 // A collapsed run of array entries — one row instead of one per index.
 function EntryCountCell({ count, added, sample }: { count: number; added: boolean; sample: unknown }) {
   return (
     <span
       className="inline-block py-0.5 px-1.5 rounded text-[10px] align-middle"
-      title={formatValue(sample)}
+      title={JSON.stringify(sample)}
       style={{
         background: added ? "var(--orchestr-success-tint)" : "var(--orchestr-danger-tint)",
         color: added ? "var(--orchestr-success)" : "var(--orchestr-danger)",
@@ -281,9 +255,9 @@ function TestResult({
               </span>
               {c.count === undefined ? (
                 <>
-                  <ValueCell value={c.before} side="before" />
+                  <ChangedValue before={c.before} after={c.after} side="before" />
                   <ArrowRight size={11} style={{ color: "var(--orchestr-ink-subtle)" }} />
-                  <ValueCell value={c.after} side="after" />
+                  <ChangedValue before={c.before} after={c.after} side="after" />
                 </>
               ) : (
                 <EntryCountCell

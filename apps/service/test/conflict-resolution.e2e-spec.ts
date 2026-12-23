@@ -13,9 +13,11 @@ type Doc = Record<string, unknown>;
 interface Step {
   id: string;
   subject?: string;
+  /** Nothing leads to it, as when the step before it was deleted. */
+  loose?: boolean;
 }
 
-/** A trigger wired to each of `steps` in turn. */
+/** A trigger wired to each of `steps` in turn, but for a loose one. */
 const chain = (steps: Step[]): Doc => ({
   version: '1',
   name: 'Conflicts',
@@ -29,19 +31,29 @@ const chain = (steps: Step[]): Doc => ({
       parameters: { subject: s.subject ?? 'base' },
     })),
   ].map((n, i) => ({ type_version: 1, position: { x: i * 300, y: 0 }, metadata: {}, ...n })),
-  edges: steps.map((s, i) => ({
-    id: `to-${s.id}`,
-    source_node_id: steps[i - 1]?.id ?? 'trigger',
-    source_port: 0,
-    target_node_id: s.id,
-    target_port: 0,
-    port_type: 'main',
-  })),
+  edges: steps.flatMap((s, i) =>
+    s.loose
+      ? []
+      : {
+          id: `to-${s.id}`,
+          source_node_id: steps[i - 1]?.id ?? 'trigger',
+          source_port: 0,
+          target_node_id: s.id,
+          target_port: 0,
+          port_type: 'main',
+        },
+  ),
   settings: { execution_order: 'v1', extra: {} },
   metadata: { engine: 'orchestr' },
 });
 
 const DOORS = ['the review', 'Merge into main'] as const;
+
+interface BranchState {
+  version: string;
+  steps: string[];
+  wires: string[];
+}
 
 /** What each pick in the conflict resolver lands, through both merge doors. */
 describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
@@ -98,6 +110,23 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
         .expect(201)
     ).body.id as string;
 
+    /** A branch's steps as `id=subject`, and its wires as `from>to`. */
+    const stateOf = async (branch: string): Promise<BranchState> => {
+      const { head } = (await http().get(`${url}/branches/${branch}/head`).expect(200)).body;
+      const doc = head as {
+        nodes: Array<{ id: string; parameters: { subject?: string } }>;
+        edges: Array<{ source_node_id: string; target_node_id: string }>;
+      };
+      return {
+        version: head.version_id,
+        steps: doc.nodes
+          .filter((n) => n.id !== 'trigger')
+          .map((n) => `${n.id}=${n.parameters.subject}`)
+          .sort(),
+        wires: doc.edges.map((e) => `${e.source_node_id}>${e.target_node_id}`).sort(),
+      };
+    };
+
     return {
       merge: async (door: (typeof DOORS)[number], resolutions?: Doc[]): Promise<Doc> =>
         (
@@ -109,22 +138,11 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
         ).body,
       reviewStatus: async (): Promise<string> =>
         (await http().get(`${url}/reviews/${review}`).expect(200)).body.status,
-      /** Main's steps as `id=subject`, and its wires as `from>to`. */
-      main: async (): Promise<{ version: string; steps: string[]; wires: string[] }> => {
-        const { head } = (await http().get(`${url}/branches/main/head`).expect(200)).body;
-        const doc = head as {
-          nodes: Array<{ id: string; parameters: { subject?: string } }>;
-          edges: Array<{ source_node_id: string; target_node_id: string }>;
-        };
-        return {
-          version: head.version_id,
-          steps: doc.nodes
-            .filter((n) => n.id !== 'trigger')
-            .map((n) => `${n.id}=${n.parameters.subject}`)
-            .sort(),
-          wires: doc.edges.map((e) => `${e.source_node_id}>${e.target_node_id}`).sort(),
-        };
-      },
+      main: () => stateOf('main'),
+      heads: async (): Promise<{ lane: BranchState; main: BranchState }> => ({
+        lane: await stateOf('lane'),
+        main: await stateOf('main'),
+      }),
     };
   }
 
@@ -143,12 +161,12 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
           ],
           [{ id: 'send', subject: 'ours' }, { id: 'log' }],
         );
-        const before = await m.main();
+        const before = await m.heads();
         expect(await m.merge(door)).toMatchObject({
           status: 'conflicts',
           conflicts: [{ node_id: 'send', kind: 'field', field_path: 'parameters.subject' }],
         });
-        expect(await m.main()).toEqual(before);
+        expect(await m.heads()).toEqual(before);
         expect(await m.reviewStatus()).toBe('open');
 
         expect(
@@ -183,6 +201,40 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
       },
     );
 
+    describe.each(['source', 'target'])(
+      'a step with another after it, edited on one side and deleted on the %s',
+      (deletedOn) => {
+        const base = [{ id: 'send' }, { id: 'log' }];
+        const edited = [{ id: 'send', subject: 'edited' }, { id: 'log' }];
+
+        it.each([
+          ['keep', 'left loose', [{ id: 'log', loose: true }], ['send>log', 'trigger>send']],
+          ['delete', 'left loose', [{ id: 'log', loose: true }], []],
+          ['delete', 'joined to the step before', [{ id: 'log' }], ['trigger>log']],
+        ] as Array<[string, string, Step[], string[]]>)(
+          '%s, with the next step %s by the deletion',
+          async (choice, _, deleted, wires) => {
+            const [lane, main] = deletedOn === 'source' ? [deleted, edited] : [edited, deleted];
+            const m = await diverged(base, lane, main);
+            const before = await m.heads();
+            expect(await m.merge(door)).toMatchObject({
+              status: 'conflicts',
+              conflicts: [{ node_id: 'send', kind: 'edit_delete', deleted_on: deletedOn }],
+            });
+            expect(await m.heads()).toEqual(before);
+
+            expect(await m.merge(door, [{ node_id: 'send', field_path: null, choice }])).toMatchObject({
+              status: 'merged',
+            });
+            expect(await m.main()).toMatchObject({
+              steps: choice === 'keep' ? ['log=base', 'send=edited'] : ['log=base'],
+              wires,
+            });
+          },
+        );
+      },
+    );
+
     it('resolving only some of the conflicts lands nothing, until every one is resolved', async () => {
       const m = await diverged(
         [{ id: 'send' }, { id: 'log' }],
@@ -192,12 +244,12 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
           { id: 'log', subject: 'edited' },
         ],
       );
-      const before = await m.main();
+      const before = await m.heads();
       const send = { node_id: 'send', field_path: 'parameters.subject', choice: 'target' };
       const partial = await m.merge(door, [send]);
       expect(partial.status).toBe('conflicts');
       expect(partial.conflicts).toEqual([expect.objectContaining({ node_id: 'log', kind: 'edit_delete' })]);
-      expect(await m.main()).toEqual(before);
+      expect(await m.heads()).toEqual(before);
       expect(await m.reviewStatus()).toBe('open');
 
       expect(await m.merge(door, [send, { node_id: 'log', field_path: null, choice: 'keep' }])).toMatchObject(
