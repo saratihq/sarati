@@ -1,11 +1,12 @@
 "use client";
 
-import { memo, useEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
+import { memo, useEffect, useLayoutEffect, useState, useMemo, useCallback, useRef, type KeyboardEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
   useStoreApi,
   Controls,
   MarkerType,
@@ -22,7 +23,7 @@ import "@xyflow/react/dist/style.css";
 import WorkflowNodeComponent from "./WorkflowNode";
 import { AddStepEdge, AppendGhostNode, EmptyStateNode } from "./AddStepAffordances";
 import { failureSettingsOf, getNodeColor, getNodeCategory, outputPortCount, DIFF_COLORS } from "@/lib/constants";
-import { addedStepView, FRAME } from "@/lib/addedStepView";
+import { addedStepView, FRAME, isNarrowScreen, openingView, type Placed } from "@/lib/addedStepView";
 import { NODE_WIDTH, type ErrorOutput } from "./WorkflowNode";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import type { NodePositions } from "@/store/useWorkflow";
@@ -107,6 +108,8 @@ interface FlowCanvasProps {
   onNodeKeyOpen?: (nodeId: string) => void;
   /** How many px of the canvas's right a panel floating over it covers now. */
   coveredWidth?: () => number;
+  /** The step a phone's canvas opens on, where it can't show all of them; the first one when left out. */
+  opensOn?: Placed;
   /** Skip node entrance springs, for a settled canvas that would otherwise replay them on mount. */
   staticEntrance?: boolean;
 }
@@ -377,6 +380,7 @@ function FlowCanvasInner({
   onNodeClick,
   onNodeKeyOpen,
   coveredWidth,
+  opensOn,
   staticEntrance = false,
 }: FlowCanvasProps) {
   const fetchIcons = useNodeIcons((s) => s.fetchIcons);
@@ -504,9 +508,22 @@ function FlowCanvasInner({
     const fresh = parsed.nodes.filter((n) => !prev.has(n.id));
     if (fresh.length === 0) return;
     const { width, height } = rfStoreApi.getState();
-    const view = addedStepView(parsed.nodes, fresh, { width, height, covered: coveredWidth?.() ?? 0 }, getViewport());
+    const canvas = { width, height, covered: coveredWidth?.() ?? 0, narrow: isNarrowScreen() };
+    const view = addedStepView(parsed.nodes, fresh, canvas, getViewport());
     if (view) setViewport(view, { duration: 300 });
   }, [parsed, editable, usePreparsed, getViewport, setViewport, rfStoreApi, coveredWidth]);
+
+  // React Flow opens a canvas on the whole workflow. On a phone that can be too small to read, so the view is chosen here.
+  const [opensOnPhone] = useState(() => !syncedViewport && isNarrowScreen());
+  const hasOpenedRef = useRef(false);
+  const hasSize = useStore((s) => s.panZoom !== null && s.width > 0 && s.height > 0);
+  useLayoutEffect(() => {
+    if (!opensOnPhone || !hasSize || hasOpenedRef.current) return;
+    hasOpenedRef.current = true;
+    const view = openingView(parsed.nodes, rfStoreApi.getState(), opensOn);
+    if (view) setViewport(view);
+    else fitView(FRAME);
+  }, [opensOnPhone, hasSize, parsed, opensOn, fitView, setViewport, rfStoreApi]);
 
   // The "add step" affordances layer on top of `parsed`, leaving the node cache above untouched.
   const handleInsert = useCallback(
@@ -956,7 +973,7 @@ function FlowCanvasInner({
         onNodesChange={canDrag ? onNodesChange : undefined}
         onEdgesChange={editable ? onEdgesChange : undefined}
         deleteKeyCode={editable ? ["Backspace", "Delete"] : null}
-        fitView={!syncedViewport}
+        fitView={!syncedViewport && !opensOnPhone}
         fitViewOptions={FRAME}
         minZoom={FRAME.minZoom}
         maxZoom={2}

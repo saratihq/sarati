@@ -287,6 +287,15 @@ export function buildUnifiedGraph(
   };
 }
 
+/** Where a comparison opens: the leftmost step that changed or that a changed connection leaves, or the nearest one before it where a version lacks it. */
+export function firstChange({ base, head }: UnifiedGraph): UnifiedNode | undefined {
+  const rewired = new Set([...base.edges, ...head.edges].filter((e) => e.status !== "unchanged").map((e) => e.source));
+  const steps = [...head.nodes].sort((a, b) => a.position.x - b.position.x || a.position.y - b.position.y);
+  const at = steps.findIndex((n) => n.status !== "unchanged" || rewired.has(n.key));
+  const isInBoth = steps[at]?.status !== "added" && steps[at]?.status !== "removed";
+  return isInBoth ? steps[at] : (steps[at - 1] ?? steps[at]);
+}
+
 /** Top-line counters used by the diff page header chip row. */
 export function summarizeDiff(diff: DiffResponse): {
   added: number;

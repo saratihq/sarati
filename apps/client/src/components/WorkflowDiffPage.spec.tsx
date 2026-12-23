@@ -1,5 +1,5 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowDiffPage from "@/components/WorkflowDiffPage";
 import type { UnifiedNode } from "@/lib/diffHelpers";
@@ -11,10 +11,10 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/workflows/wf-1/compare",
   useRouter: () => nav.router,
 }));
-type CanvasProps = { preparsedNodes: UnifiedNode[]; highlightedNodeId: string | null; onNodeClick: (key: string) => void };
+type CanvasProps = { preparsedNodes: UnifiedNode[]; highlightedNodeId: string | null; onNodeClick: (key: string) => void; opensOn?: UnifiedNode };
 vi.mock("@/components/FlowCanvas", () => ({
-  default: ({ preparsedNodes, highlightedNodeId, onNodeClick }: CanvasProps) => (
-    <ul aria-label="canvas">
+  default: ({ preparsedNodes, highlightedNodeId, onNodeClick, opensOn }: CanvasProps) => (
+    <ul aria-label="canvas" data-opens-on={opensOn?.name}>
       {preparsedNodes.map((n) => (
         <li key={n.key} aria-current={n.key === highlightedNodeId}>
           <button onClick={() => onNodeClick(n.key)}>{`${n.key} ${n.name} ${n.status}`}</button>
@@ -111,6 +111,40 @@ describe("WorkflowDiffPage with two steps of one name", () => {
     fireEvent.click(await screen.findByRole("button", { name: "new Send modified-old" }));
     expect(screen.getByRole("dialog", { name: "Diff for Send email" })).toBeInTheDocument();
     expect(lit()).toEqual([["new Send modified-old"], ["new Send email modified-new"]]);
+  });
+});
+
+describe("WorkflowDiffPage while the changes load", () => {
+  const steps = ["Read", "Check", "Charge"].map((name, i) => ({ id: name, name, node_type: "orchestr:code", position: { x: i * 300, y: 0 } }));
+  const canvases = () => screen.queryAllByRole("list", { name: "canvas" });
+  const open = async (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    const holding = (n: number) => ({ ...version(n), workflow_json: { nodes: steps, edges: [] } });
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf-1", versions: [holding(1), holding(2)] });
+    const answer = Promise.withResolvers<api.DiffResponse>();
+    vi.mocked(api.getVersionDiff).mockReturnValue(answer.promise);
+    render(<WorkflowDiffPage />);
+    await screen.findAllByText("Head");
+    return () => {
+      const entries = [{ operation: "modify_node", target_id: "Charge", target_name: "Charge", path: "parameters.code" } as api.DiffEntry];
+      answer.resolve({ from_version: 1, to_version: 2, entries, summary: "" });
+    };
+  };
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("holds a phone's canvases back until the first change is known, with a loader in their place, and opens both on it", async () => {
+    const load = await open(390);
+    expect(canvases()).toHaveLength(0);
+    expect(screen.getByRole("status", { name: "Loading" })).toBeInTheDocument();
+
+    load();
+    await waitFor(() => expect(canvases().map((c) => c.dataset.opensOn)).toEqual(["Charge", "Charge"]));
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows a wider screen's at once", async () => {
+    await open(1024);
+    expect(canvases()).toHaveLength(2);
   });
 });
 

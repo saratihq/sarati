@@ -13,7 +13,8 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
 import { DIFF_COLORS } from "@/lib/constants";
-import { buildNodeDiffDetail, buildUnifiedGraph, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
+import { isNarrowScreen } from "@/lib/addedStepView";
+import { buildNodeDiffDetail, buildUnifiedGraph, firstChange, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
 
 function VersionLabel({ version, branchName }: { version: WorkflowVersionSummary; branchName?: string }) {
   return (
@@ -225,6 +226,9 @@ export default function WorkflowDiffPage() {
   // for the other side's exclusives.
   const unified = useMemo(() => buildUnifiedGraph(baseJson, headJson, diff), [baseJson, headJson, diff]);
   const summary = useMemo(() => (diff ? summarizeDiff(diff) : null), [diff]);
+  const opensOn = useMemo(() => firstChange(unified), [unified]);
+  // On a phone the canvases open on the first change, so they wait until it is known.
+  const isDrawn = diff !== null || !isNarrowScreen();
 
   const focusedDetail: NodeDiffDetail | null = useMemo(() => {
     if (!focusedNodeKey || !diff) return null;
@@ -460,7 +464,12 @@ export default function WorkflowDiffPage() {
             Base
           </div>
           <div className="flex-1 min-h-0">
-            {baseJson && (
+            {!isDrawn && (
+              <div className="h-full flex items-center justify-center">
+                <SaratiLoader size={32} />
+              </div>
+            )}
+            {baseJson && isDrawn && (
               <TwoFingerCanvas>
                 <FlowCanvas
                   preparsedNodes={unified.base.nodes}
@@ -469,6 +478,7 @@ export default function WorkflowDiffPage() {
                   syncedViewport={sharedViewport}
                   onViewportChange={handleViewportChange}
                   onNodeClick={handleNodeClick}
+                  opensOn={opensOn}
                   fill
                 />
               </TwoFingerCanvas>
@@ -480,7 +490,7 @@ export default function WorkflowDiffPage() {
             Head
           </div>
           <div className="flex-1 min-h-0">
-            {headJson && (
+            {headJson && isDrawn && (
               <TwoFingerCanvas>
                 <FlowCanvas
                   preparsedNodes={unified.head.nodes}
@@ -491,6 +501,7 @@ export default function WorkflowDiffPage() {
                   syncedViewport={sharedViewport}
                   onViewportChange={handleViewportChange}
                   onNodeClick={handleNodeClick}
+                  opensOn={opensOn}
                   fill
                 />
               </TwoFingerCanvas>

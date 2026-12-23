@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { DiffEntry, DiffResponse } from "@/api/client";
-import { buildNodeDiffDetail, buildUnifiedGraph, summarizeDiff, type UnifiedEdge, type UnifiedNode } from "@/lib/diffHelpers";
+import { buildNodeDiffDetail, buildUnifiedGraph, firstChange, summarizeDiff, type UnifiedEdge, type UnifiedNode } from "@/lib/diffHelpers";
 
 const diff = (entries: DiffEntry[], renames?: DiffResponse["renames"]): DiffResponse => ({
   from_version: 1,
@@ -236,6 +236,40 @@ describe("buildUnifiedGraph", () => {
     expect(graph.base.nodes.find((n) => n.name === "C")).toMatchObject({ status: "added", isGhost: true });
     expect(graph.base.edges.find((e) => e.target === "c")).toMatchObject({ status: "added", isGhost: true });
     expect(graph.head.edges.find((e) => e.target === "c")).toMatchObject({ status: "added", isGhost: false });
+  });
+
+  describe("where a comparison opens", () => {
+    const row = (...names: string[]) => names.map((name) => irNode(name, "ABCDE".indexOf(name) * 300, 0));
+    const chain = (...names: string[]) => names.slice(1).map((name, i): [string, string] => [names[i]!.toLowerCase(), name.toLowerCase()]);
+    const opensOn = (base: Record<string, unknown>, head: Record<string, unknown>, entries: DiffEntry[] = []) =>
+      firstChange(buildUnifiedGraph(base, head, diff(entries)))?.name;
+    const all = irDoc(row("A", "B", "C", "D"), chain("A", "B", "C", "D"));
+    const changed = (id: string) => ({ operation: "modify_node", target_id: id, target_name: id, path: "parameters.to" }) as DiffEntry;
+
+    it("is the changed step furthest left, wherever it stands in the list", () => {
+      expect(opensOn(all, irDoc(row("D", "C", "B", "A"), chain("A", "B", "C", "D")), [changed("d"), changed("c")])).toBe("C");
+    });
+
+    it("is the step a moved connection leaves", () => {
+      expect(opensOn(all, irDoc(row("A", "B", "C", "D"), [["a", "b"], ["b", "d"], ["c", "d"]]))).toBe("B");
+    });
+
+    it("is the nearest step before one that only one of the versions has, connected or not", () => {
+      const without = irDoc(row("A", "B", "D"), chain("A", "B", "D"));
+      expect(opensOn(without, all)).toBe("B");
+      expect(opensOn(all, without)).toBe("B");
+      const [short, loose] = [irDoc(row("A", "B"), chain("A", "B")), irDoc(row("A", "B", "D"), chain("A", "B"))];
+      expect(opensOn(short, loose)).toBe("B");
+      expect(opensOn(loose, short)).toBe("B");
+    });
+
+    it("is that step itself with none before it", () => {
+      expect(opensOn(irDoc(row("B", "C")), irDoc(row("A", "B", "C")))).toBe("A");
+    });
+
+    it("is nowhere in particular when nothing changed", () => {
+      expect(opensOn(all, all)).toBeUndefined();
+    });
   });
 
   it("suppresses a ghost that would land on top of a real node", () => {

@@ -1,6 +1,8 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FlowCanvas from "@/components/FlowCanvas";
+import { FRAME, READABLE_ZOOM } from "@/lib/addedStepView";
 import type { UnifiedEdge, UnifiedNode } from "@/lib/diffHelpers";
 
 const step = (key: string, name: string, over: Partial<UnifiedNode> = {}): UnifiedNode => ({
@@ -119,5 +121,68 @@ describe("FlowCanvas showing one side of a comparison", () => {
     await waitFor(() => expect(drawnFrom(container)).toEqual({ "main 1": "plain" }));
     rerender(canvas(router("orchestr:if"), [wire(1)]));
     await waitFor(() => expect(drawnFrom(container)).toEqual({ "main 1": "p1" }));
+  });
+});
+
+describe("FlowCanvas when it opens", () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("react-flow__renderer") ? 390 : 100;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("react-flow__renderer") ? 560 : 56;
+    });
+  });
+
+  const steps = Array.from({ length: 6 }, (_, i) => step(`s${i}`, `Step ${i}`, { position: { x: 80 + i * 300, y: 200 } }));
+  const open = async (width: number, props: Partial<ComponentProps<typeof FlowCanvas>> = {}) => {
+    vi.stubGlobal("innerWidth", width);
+    const { container, rerender } = render(<FlowCanvas preparsedNodes={steps} preparsedEdges={[]} {...props} />);
+    const zoom = () => Number(/scale\(([\d.]+)\)/.exec(container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform)?.[1]);
+    await waitFor(() => expect(zoom()).not.toBe(1));
+    return { container, rerender, zoom };
+  };
+
+  it("shows the first steps at a size that can be read on a phone, and all of them on the button for that", async () => {
+    const { container, zoom } = await open(390);
+    expect(zoom()).toBe(READABLE_ZOOM);
+
+    fireEvent.click(container.querySelector(".react-flow__controls-fitview")!);
+    await waitFor(() => expect(zoom()).toBe(FRAME.minZoom));
+  });
+
+  it("shows the step it is given on a phone, and goes back to it for nobody", async () => {
+    const { container, rerender } = await open(390, { opensOn: steps[3] });
+    const left = () => Number(/translate\(([-\d.]+)px/.exec(container.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform)![1]);
+    const onFourth = 16 - steps[3]!.position.x * READABLE_ZOOM;
+    expect(left()).toBeCloseTo(onFourth);
+
+    rerender(<FlowCanvas preparsedNodes={steps} preparsedEdges={[]} opensOn={steps[5]} />);
+    expect(left()).toBeCloseTo(onFourth);
+  });
+
+  it("frames a workflow small enough to read whole on a phone", async () => {
+    expect((await open(390, { preparsedNodes: steps.slice(0, 1) })).zoom()).toBe(FRAME.maxZoom);
+  });
+
+  it("goes to a step added on a phone, at a size that can be read", async () => {
+    const holding = (count: number) => ({
+      nodes: steps.slice(0, count).map((s) => ({ id: s.key, name: s.name, node_type: "orchestr:code", position: s.position, parameters: {} })),
+      edges: [],
+    });
+    const canvas = (count: number) => ({ preparsedNodes: undefined, preparsedEdges: undefined, editable: true, workflowIr: holding(count) });
+    const { rerender, zoom } = await open(390, canvas(2));
+    expect(zoom()).toBe(READABLE_ZOOM);
+
+    rerender(<FlowCanvas {...canvas(3)} />);
+    await waitFor(() => expect(zoom()).toBe(FRAME.maxZoom));
+  });
+
+  it("leaves a wider screen to React Flow, which frames every step", async () => {
+    expect((await open(768)).zoom()).not.toBe(READABLE_ZOOM);
+  });
+
+  it("leaves a view it is handed as it is", async () => {
+    expect((await open(390, { syncedViewport: { x: 5, y: 6, zoom: 0.4 } })).zoom()).toBe(0.4);
   });
 });
