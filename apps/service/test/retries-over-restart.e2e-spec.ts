@@ -97,7 +97,7 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
 
   it('count on, each loop round’s and each called workflow’s of its own, and the next still waits its time', async () => {
     ['/round-0', '/round-1', '/inner', '/waits'].forEach((path) => fixture.fail(path));
-    await start('calls', [await callable('called', [tries('inner', 3, 2_000)])]);
+    await start('calls', [await callable('called', [tries('inner', 3, 5_000)])]);
     await start(
       'loops',
       [
@@ -106,7 +106,7 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
           condition: { left: '{{loopRound}}', op: 'lt', right: 1 },
           max_iterations: 2,
         }),
-        tries('asks', 3, 2_000, 'round-{{loopRound}}'),
+        tries('asks', 3, 5_000, 'round-{{loopRound}}'),
       ],
       chain(['loop', 'asks']),
     );
@@ -131,18 +131,26 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
   }, 180_000);
 
   it('are all made though the service goes down again and again while the step waits for its next, and one at work then counts', async () => {
-    fixture.fail('/between');
-    await start('between', [tries('between', 3, 45_000)]);
-    await failed('between', 'between', 1);
-    fixture.mend('/between');
+    fixture.failOnce('/between');
     fixture.hold('/between');
+    await start('between', [tries('between', 3, 60_000)]);
+    await failed('between', 'between', 1);
+    const nextTryIn = (wait: string) =>
+      db.query(
+        `UPDATE runtime_run_steps SET next_try_at = now() + $1::interval WHERE step_key = 'between' AND next_try_at IS NOT NULL`,
+        [wait],
+      );
     for (let down = 1; down <= 3; down++) {
       await service.crash();
+      expect((await nextTryIn('1 hour')).rowCount).toBe(1);
       await boot();
     }
     expect(fixture.count('/between')).toBe(1);
     expect(await stepsOf('between')).toMatchObject({ between: { status: 'running', strikes: 0 } });
-    await until(() => Promise.resolve(fixture.count('/between') === 2), 'the second try', 2_400);
+    await service.crash();
+    expect((await nextTryIn('0')).rowCount).toBe(1);
+    await boot();
+    await fixture.untilHit('/between', 2);
     await service.crash();
     await boot();
     await fixture.untilHit('/between', 3);
@@ -153,10 +161,9 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
   }, 180_000);
 
   it('are made again when cut off, so a step on its last one still makes it', async () => {
-    fixture.fail('/cut');
-    await start('cut', [tries('cut', 2, 1_000)]);
-    await failed('cut', 'cut', 1);
+    fixture.failOnce('/cut');
     fixture.hold('/cut');
+    await start('cut', [tries('cut', 2, 1_000)]);
     for (let cut = 2; cut <= 3; cut++) {
       await fixture.untilHit('/cut', cut);
       await service.crash();
@@ -174,12 +181,8 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
   it('begin anew for steps that had ended, when the workflow they are in starts over', async () => {
     fixture.hold('/after');
     const steps = [tries('worse', 2, 1_000), tries('better', 2, 1_000), tries('after', 2, 0)];
-    ['/worse', '/better'].forEach((path) => fixture.fail(path));
+    ['/worse', '/better'].forEach((path) => fixture.failOnce(path));
     await start('over', [await callable('over', steps)]);
-    for (const step of ['worse', 'better']) {
-      await failed('over', step, 1);
-      fixture.mend(`/${step}`);
-    }
     await fixture.untilHit('/after');
     const twice = { status: 'completed', attempts: 2, failed_tries: 1 };
     expect(await stepsOf('over')).toMatchObject({ worse: twice, better: twice });
@@ -198,7 +201,7 @@ describe('the tries of a step over a restart (e2e, DBOS on)', () => {
 
   it('are over once all have failed, also when the service ends before the run took note of it', async () => {
     fixture.fail('/spent');
-    await start('spent', [tries('spent', 2, 2_000)]);
+    await start('spent', [tries('spent', 2, 5_000)]);
     await failed('spent', 'spent', 1);
     // No step's end can be taken note of while this holds.
     await dbos.query('BEGIN');
