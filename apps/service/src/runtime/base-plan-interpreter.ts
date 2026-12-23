@@ -45,7 +45,7 @@ import {
   type UnresolvedRefSink,
 } from './reference-resolver';
 import { eventTopicFor } from './event-wait';
-import { assertAnswerableTopic } from './timer-wait';
+import { assertAnswerableTopic, WAKE_POLL_MS } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { headWhenLarge, type RunRecorder } from './run-recorder.service';
@@ -607,7 +607,7 @@ export abstract class BasePlanInterpreter {
       // A fatal error, a cancel among them, unwinds the run: no error lane or continue-on-fail may absorb it.
       if (ctx.durable.isFatal(err)) throw err;
       ctx.durable.throwIfCancelled();
-      await this.stopIfRowCancelled(ctx);
+      await this.stopIfRowEnded(ctx);
       // With neither an error lane nor continue-on-fail the throw halts the run.
       if (!runErrorLane && node.onError !== 'continue') throw err;
       // Capture the error into scope so `{{node.error.message}}` resolves. An agent that
@@ -1249,23 +1249,33 @@ export abstract class BasePlanInterpreter {
         }
         // Counted before the wait, so a cancel that ends the retries still leaves how many went out.
         await this.recordAttempts(ctx, stepKey, tries);
-        if (backoffMs > 0) await ctx.durable.waitInStep(backoffMs);
-        // No attempt starts after a cancel, on either rail, its caller's included.
-        ctx.durable.throwIfCancelled();
-        await this.stopIfRowCancelled(ctx);
+        await this.waitForNextTry(backoffMs, ctx);
       }
     }
+  }
+
+  /** Wait `ms` before the next try, unless a cancel or a limit ends the run: one that lands meanwhile is seen within a poll. */
+  private async waitForNextTry(ms: number, ctx: RunContext): Promise<void> {
+    let left = ms;
+    do {
+      const wait = Math.min(left, WAKE_POLL_MS);
+      if (wait > 0) await ctx.durable.waitInStep(wait);
+      left -= wait;
+      // No attempt starts after either, on either rail, its caller's included.
+      ctx.durable.throwIfCancelled();
+      await this.stopIfRowEnded(ctx);
+    } while (left > 0);
   }
 
   private async replayPin(ctx: RunContext, nodeId: string): Promise<unknown> {
     // A replay fires nothing, but nothing replays after a cancel either: it would read as the run going on.
     ctx.durable.throwIfCancelled();
-    await this.stopIfRowCancelled(ctx);
+    await this.stopIfRowEnded(ctx);
     return ctx.pins!.get(nodeId);
   }
 
-  private async stopIfRowCancelled(ctx: RunContext): Promise<void> {
-    if (ctx.record && (await ctx.record.recorder.isCancelled(ctx.record.runId))) {
+  private async stopIfRowEnded(ctx: RunContext): Promise<void> {
+    if (ctx.record && (await ctx.record.recorder.isStopped(ctx.record.runId))) {
       throw ctx.durable.cancelSeenOnRow();
     }
   }

@@ -15,6 +15,7 @@ import type { DagActionNode, DagNode, DagPlan, Guard } from './dag-plan';
 import { FatalStepDurable } from './fatal-step.testkit';
 import type { CalledRunsData } from './stored-data';
 import { calledLoopTooLarge } from './sub-workflow-runner';
+import { WAKE_POLL_MS } from './timer-wait';
 
 /**
  * The gating scheduler's OWN semantics, on hand-built DagPlans: run/skip gating, IF port routing,
@@ -192,7 +193,7 @@ describe('DagInterpreter (gating scheduler)', () => {
         runStarted: () => Promise.resolve(),
         runFinished: () => Promise.resolve(),
         runUnwoundByCancel: () => Promise.resolve(),
-        isCancelled: () => Promise.resolve(false),
+        isStopped: () => Promise.resolve(false),
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepWaiting: (_runId: string, stepKey: string, topic: string) => {
@@ -1053,7 +1054,7 @@ describe('a fatal error is never absorbed', () => {
         runStarted: () => Promise.resolve(),
         runFinished: () => Promise.resolve(void ended.push('finished')),
         runUnwoundByCancel: () => Promise.resolve(void ended.push('cancelled')),
-        isCancelled: () => Promise.resolve(cancelled),
+        isStopped: () => Promise.resolve(cancelled),
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepAttempts: () => Promise.resolve(),
@@ -1077,6 +1078,34 @@ describe('a fatal error is never absorbed', () => {
       expect(calls).toEqual(['act.boom', 'act.flaky', 'act.handler']);
     },
   );
+
+  it.each([
+    ['cancelled', 2],
+    ['not ended', 3],
+  ])('reads during a long wait whether its run ended: %s, it makes %i tries', async (_, tries) => {
+    jest.useFakeTimers();
+    try {
+      let polls = 0;
+      const isStopped = (): Promise<boolean> => Promise.resolve(tries === 2 && ++polls > 9);
+      const none = (): Promise<void> => Promise.resolve();
+      const recorder = {
+        ...{ runStarted: none, runFinished: none, runUnwoundByCancel: none, stepStarted: none },
+        ...{ stepFinished: none, stepAttempts: none, isStopped },
+      } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
+      const ended = new DagInterpreter(provider)
+        .run(plan([action('boom', {}, [], { retry: { maxAttempts: 3, backoffMs: 60_000 } })]), {
+          externalUserId: 'u',
+          runId: 'run-1',
+          recorder,
+        })
+        .catch((err: unknown) => err);
+      await jest.advanceTimersByTimeAsync(tries === 2 ? 60_000 + 4 * WAKE_POLL_MS : 120_000);
+      expect(calls).toHaveLength(tries);
+      expect(await ended).toEqual(tries === 2 ? new RunCancelledError() : new Error('boom'));
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   const laneThenFatal = (): DagNode[] => [action('boom', {}, [], { onErrorBranch: lane }), action('late')];
   it.each([

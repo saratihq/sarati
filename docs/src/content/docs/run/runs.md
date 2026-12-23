@@ -122,8 +122,8 @@ finished in.
 
 The run is listed as **Cancelled** at once and stops at its next step. A step already making its
 call finishes, because a request that has gone out can't be taken back, and that includes the HTTP
-client retrying that one request. The step's own retry setting makes no further attempt, and nothing
-after it starts. A caller still waiting on the run's answer gets `409` with the code
+client retrying that one request. The step's own retry setting makes no further attempt, a step waiting
+for its next one ends within about ten seconds, and nothing after it starts. A caller still waiting on the run's answer gets `409` with the code
 `run_cancelled`.
 
 Every wait or delay the run is parked on ends and says *Cancelled before it finished*, and a

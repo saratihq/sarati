@@ -104,7 +104,7 @@ so the workspace limits bound what runs at once in one workspace, not what one p
   history names the run that called it.
 - **A run past its time** is ended at its next step, or by the reaper within five minutes when a step
   is still in flight. The step in flight finishes, because a request that has gone out can't be taken
-  back; nothing after it starts.
+  back; it isn't tried again, and nothing after it starts.
 - **A run the workspace has no room for** is refused before anything is recorded: the caller gets
   `429` with a `Retry-After` header, a webhook is answered `429`, and a schedule or polling trigger
   keeps its place and takes the event on its next poll. A Composio event several workspaces' triggers

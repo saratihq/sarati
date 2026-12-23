@@ -298,6 +298,31 @@ describe('run limits: time in flight (e2e, DBOS on)', () => {
     expect(await runRow(limits.db, 'reaped-live')).toMatchObject({ status: 'error', error: TIME_LIMIT });
   }, 60_000);
 
+  it('a step waiting between two tries makes none once its run is stopped past its time limit', async () => {
+    fixture.fail('/retried');
+    const step = callStep(fixture.base, 'retried');
+    const answered = start(
+      'stopped-retry',
+      [{ ...step, parameters: { ...step.parameters, retry: { maxAttempts: 10, backoffMs: 500 } } }],
+      [],
+    );
+    await fixture.untilHit('/retried', 2);
+    await untilInFlightFor('stopped-retry', MAX_ACTIVE_SECONDS + 0.2);
+
+    expect((await reap()).stoppedRuns).toBe(1);
+    expect((await answered).body).toMatchObject({ code: 'run_limit_reached', detail: TIME_LIMIT });
+    await until(
+      async () => (await stepError('stopped-retry', 'retried')).status === 'error',
+      'the retried step ended',
+    );
+    const made = fixture.count('/retried');
+    await new Promise((r) => setTimeout(r, 1_500));
+
+    expect(fixture.count('/retried')).toBe(made);
+    expect(await stepError('stopped-retry', 'retried')).toEqual({ status: 'error', error: STOPPED_STEP });
+    expect(await runRow(limits.db, 'stopped-retry')).toMatchObject({ status: 'error', error: TIME_LIMIT });
+  }, 60_000);
+
   it('a stop decided while a lane was busy stands when that lane’s last step finishes as DBOS is told: the run reads the limit, never a cancel', async () => {
     fixture.hold('/racebusy');
     const answered = start(

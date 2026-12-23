@@ -14,11 +14,12 @@ import { ADMIN_URL, createE2eDatabase } from './test-db';
 /** The user every request runs as under mock auth. */
 export const MOCK_USER_ID = '00000000-0000-0000-0000-000000000001';
 
-/** A loopback fixture that counts the requests on each path and holds those on a held path until it is released. */
+/** A loopback fixture that counts the requests on each path, holds those on a held path until it is released, and fails those on a failing one. */
 export class HitFixture {
   private readonly hits = new Map<string, number>();
   private readonly holding = new Set<string>();
   private readonly held = new Map<string, ServerResponse[]>();
+  private readonly failing = new Set<string>();
   private readonly server = createServer((req, res) => {
     const path = new URL(req.url ?? '/', 'http://fixture').pathname;
     this.hits.set(path, this.count(path) + 1);
@@ -26,7 +27,7 @@ export class HitFixture {
       this.held.set(path, [...(this.held.get(path) ?? []), res]);
       return;
     }
-    answer(res);
+    answer(res, this.failing.has(path) ? 500 : 200);
   });
 
   /** The fixture's address. */
@@ -59,6 +60,11 @@ export class HitFixture {
     this.holding.add(path);
   }
 
+  /** Answer every request on `path` with a 500. */
+  fail(path: string): void {
+    this.failing.add(path);
+  }
+
   /** Answer every request held on `path`, and every later one at once. */
   release(path: string): void {
     this.holding.delete(path);
@@ -82,9 +88,9 @@ export class HitFixture {
   }
 }
 
-function answer(res: ServerResponse): void {
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end('{"ok":true}');
+function answer(res: ServerResponse, status = 200): void {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ ok: status === 200 }));
 }
 
 /** A step that calls the fixture at `/<id>`. */

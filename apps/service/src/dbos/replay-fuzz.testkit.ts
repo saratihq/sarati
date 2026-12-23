@@ -639,7 +639,7 @@ class FuzzRecorder implements RunRecorder {
     return this.endWrite();
   }
 
-  async isCancelled(): Promise<boolean> {
+  async isStopped(): Promise<boolean> {
     return (await this.runStatus()) === 'cancelled';
   }
 
