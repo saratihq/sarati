@@ -21,7 +21,7 @@ import { useComposerAvailable } from "@/lib/useComposerAvailable";
 import { SaratiLoader } from "./SaratiLogo";
 import ComposerBar from "./ComposerBar";
 import ComposerPanelHeader from "./ComposerPanelHeader";
-import ComposerOpener from "./ComposerOpener";
+import ComposerOpener, { BESIDE_OPENER } from "./ComposerOpener";
 import MissingFields from "./MissingFields";
 import PreviewPanel, { type CanvasHandle } from "./PreviewPanel";
 import SetupChecklist from "./SetupChecklist";
@@ -349,7 +349,7 @@ export default function WorkflowEditPage() {
 
       {/* Body — composer-first when the composer serves this canvas, the classic editor otherwise. */}
       {composerHere && workflowJson ? (
-        <div className="flex-1 min-h-0 flex">
+        <div className="relative flex-1 min-h-0 flex">
           {/* Display-toggled, never unmounted — collapsing must not drop the composer stream or thread. */}
           <aside
             className="shrink-0 flex flex-col min-h-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none"
@@ -373,7 +373,7 @@ export default function WorkflowEditPage() {
             </div>
           </aside>
           <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />
-          <main className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
+          <main className={`flex-1 min-w-0 px-2 pb-2 flex flex-col ${BESIDE_OPENER}`}>
             <PreviewPanel ref={canvas} bare />
           </main>
         </div>

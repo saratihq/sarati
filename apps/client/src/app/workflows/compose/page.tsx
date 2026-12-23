@@ -9,7 +9,7 @@ import { adoptSessionForWorkflow } from "@/store/useComposer";
 import { Button } from "@/components/ui/button";
 import ComposerBar from "@/components/ComposerBar";
 import ComposerPanelHeader from "@/components/ComposerPanelHeader";
-import ComposerOpener from "@/components/ComposerOpener";
+import ComposerOpener, { BESIDE_OPENER } from "@/components/ComposerOpener";
 import InlineRename from "@/components/InlineRename";
 import MissingFields from "@/components/MissingFields";
 import PreviewPanel, { type CanvasHandle } from "@/components/PreviewPanel";
@@ -264,7 +264,7 @@ function ComposeNewWorkflow() {
           </Button>
         </div>
       </header>
-      <div className="flex-1 min-h-0 flex">
+      <div className="relative flex-1 min-h-0 flex">
         {/* Width-animated, never unmounted — collapsing must not drop the composer stream or thread. */}
         <aside
           className="shrink-0 flex flex-col min-h-0 overflow-hidden transition-[width] duration-200 ease-out motion-reduce:transition-none"
@@ -290,7 +290,7 @@ function ComposeNewWorkflow() {
           </div>
         </aside>
         {composerHere && <ComposerOpener open={panelOpen} onOpen={() => setPanelOpen(true)} />}
-        <main ref={canvasArea} className="flex-1 min-w-0 pt-4 px-2 pb-2 flex flex-col">
+        <main ref={canvasArea} className={`flex-1 min-w-0 px-2 pb-2 flex flex-col ${composerHere ? BESIDE_OPENER : "pt-4"}`}>
           {seeded && <PreviewPanel ref={canvas} scratch bare />}
           {!seeded && templateSlug && template.state === "loading" && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3">

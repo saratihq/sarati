@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Ref } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import * as templatesApi from "@/api/templates";
@@ -23,7 +23,8 @@ vi.mock("@/api/templates", async (importOriginal) => ({
   getTemplate: vi.fn(),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
-vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: true }) }));
+let composer = true;
+vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: composer }) }));
 vi.mock("@/components/ComposerBar", () => ({ default: () => null }));
 const openStep = vi.hoisted(() => vi.fn());
 vi.mock("@/components/PreviewPanel", async () => {
@@ -95,6 +96,29 @@ beforeEach(() => {
         parameters: { to: { type: "STRING", required: true }, subject: { type: "STRING", required: true } },
       },
     ],
+  });
+});
+
+describe("the Composer button on the compose page", () => {
+  afterEach(() => void (composer = true));
+
+  it("stands beside the canvas, which leaves it a row of its own on a phone", () => {
+    render(<ComposeNewWorkflowPage />);
+
+    const opener = screen.getByTestId("composer-panel-toggle").parentElement!;
+    expect(opener).toHaveClass("absolute");
+    expect(opener.parentElement).toBe(screen.getByRole("main").parentElement);
+    expect(opener.parentElement).toHaveClass("relative");
+    expect(screen.getByRole("main")).toHaveClass("pt-14", "sm:pt-4");
+  });
+
+  it("takes no room where there is no composer", () => {
+    composer = false;
+    render(<ComposeNewWorkflowPage />);
+
+    expect(screen.queryByTestId("composer-panel-toggle")).toBeNull();
+    expect(screen.getByRole("main")).toHaveClass("pt-4");
+    expect(screen.getByRole("main")).not.toHaveClass("pt-14");
   });
 });
 

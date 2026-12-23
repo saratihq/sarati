@@ -21,7 +21,9 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(search),
 }));
 vi.mock("@/lib/useSessionUserId", () => ({ useSessionUserId: () => "user-1" }));
-vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: false }) }));
+let composer = false;
+vi.mock("@/lib/useComposerAvailable", () => ({ useComposerAvailable: () => ({ available: composer }) }));
+vi.mock("./ComposerBar", () => ({ default: () => null }));
 // The canvas itself needs a layout engine jsdom lacks; the banner is the part that reads the document.
 const openStep = vi.hoisted(() => vi.fn());
 vi.mock("./PreviewPanel", async () => {
@@ -94,6 +96,7 @@ const runsAs = (state: api.StepAccountState, accounts: string[]) =>
 beforeEach(() => {
   vi.clearAllMocks();
   search = "";
+  composer = false;
   localStorage.clear();
   useWorkflow.getState().reset();
   vi.mocked(api.getWorkflow).mockResolvedValue({ name: "Report", live_version: 1 } as Awaited<
@@ -663,6 +666,20 @@ describe("WorkflowEditPage opened from a saved template", () => {
     expect(screen.queryByRole("button", { name: "Setup for daily-digest" })).toBeNull();
     expect(replaceState).toHaveBeenCalledWith(null, "", "/workflows/wf-1/edit");
     search = "";
+  });
+
+  it("keeps the Composer button beside the canvas, under the setup steps and never over them", async () => {
+    search = "setup=daily-digest";
+    composer = true;
+    render(<WorkflowEditPage />);
+
+    const opener = (await screen.findByRole("button", { name: "Show composer panel" })).parentElement!;
+    const canvas = screen.getByRole("main");
+    expect(opener).toHaveClass("absolute");
+    expect(opener.parentElement).toBe(canvas.parentElement);
+    expect(opener.parentElement).toHaveClass("relative");
+    expect(opener.parentElement).not.toContainElement(screen.getByRole("button", { name: "Setup for daily-digest" }));
+    expect(canvas).toHaveClass("pt-14", "sm:pt-4");
   });
 
   it("shows no setup steps on a branch", async () => {
