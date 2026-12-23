@@ -432,6 +432,31 @@ describe("ApiKeysSettings", () => {
     expect(tabHeld()).toBe(false);
   });
 
+  it.each([
+    ["is still running", "has signed out", null],
+    ["is still running", "is replaced", "yann"],
+    ["went unanswered", "has signed out", null],
+    ["went unanswered", "is replaced", "yann"],
+  ])("holds the tab while a send %s, and lets it go without asking once its person %s", async (state, _, next) => {
+    const signIn = (sub: string) => writeLocalSession(`h.${btoa(JSON.stringify({ sub }))}.s`, new Date(Date.now() + 3_600_000).toISOString());
+    const tabHeld = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    const answer = Promise.withResolvers<api.IssuedApiKey>();
+    createApiKey.mockReturnValueOnce(answer.promise);
+    signIn("xenia");
+    render(<ApiKeysSettings />);
+    await sendForm();
+    if (state === "went unanswered") {
+      await act(async () => answer.reject(DROPPED));
+      await screen.findByRole("alert");
+    }
+    expect(tabHeld()).toBe(true);
+
+    clearLocalSession();
+    if (next) signIn(next);
+    expect(tabHeld()).toBe(false);
+    await act(async () => answer.resolve(ISSUED));
+  });
+
   it("keeps Try again on the same attempt when Sarati is too busy to say whether it made the key", async () => {
     createApiKey
       .mockRejectedValueOnce(DROPPED)

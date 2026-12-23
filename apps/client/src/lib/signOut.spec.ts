@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
+import { draftKeyOf, loadDrafts, saveDraft, signedOutKey } from "@/lib/drafts";
 import { keepAttempt } from "@/lib/keptAttempts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
 import { signOut } from "@/lib/signOut";
@@ -63,10 +63,19 @@ describe("signOut", () => {
     expect(drafts()).toBe(0);
   });
 
-  it("keeps every draft when the session didn't end", async () => {
+  it("tells the person's other tabs only once their session has ended", async () => {
+    const told = () => localStorage.getItem(signedOutKey("u1")) !== null;
+    let before = true;
+    vi.mocked(api.signOut).mockImplementation(async () => void (before = told()));
+    await signOut("u1");
+    expect([before, told()]).toEqual([false, true]);
+  });
+
+  it("keeps every draft, and tells no other tab, when the session didn't end", async () => {
     keepDraft();
     vi.mocked(api.signOut).mockRejectedValue(new Error("Can't reach the Sarati server."));
     await expect(signOut("u1")).rejects.toThrow("Can't reach");
     expect(drafts()).toBe(1);
+    expect(localStorage.getItem(signedOutKey("u1"))).toBeNull();
   });
 });

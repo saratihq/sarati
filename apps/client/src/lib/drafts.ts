@@ -51,7 +51,8 @@ function storage(userId: string | null | undefined): Storage | null {
   }
 }
 
-const signedOutKey = (userId: string) => `orchestr:drafts-deleted:${userId}`;
+/** What this browser stores once this account signed out here on purpose: its session has ended and its drafts are deleted. */
+export const signedOutKey = (userId: string) => `orchestr:drafts-deleted:${userId}`;
 
 /** Whether this account signed out here on purpose, deleting its drafts, since `seenSignedIn`, and hasn't come back. */
 export function draftsDeletedSince(userId: string, seenSignedIn: number): boolean {
