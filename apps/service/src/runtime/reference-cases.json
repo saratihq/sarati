@@ -1,9 +1,10 @@
 {
   "about": [
     "What stands inside {{…}} and what it means: every reader in the service, the editor and the assistant is held to this one list.",
-    "text: what a person wrote, in a field of step C. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, and order what a loop calls its item.",
+    "text: what a person wrote, in a field of step C, which also runs when nothing fails; by: \"handler\" where a step that only runs after a failure reads it. scope: what the run knows then. X failed and was handled, G is an agent that failed with a partial answer, K failed and is set to Continue, S was skipped, L is a loop whose second round had a failed A, M a loop inside it, and order what a loop calls its item.",
     "names: the steps it names, in order; only what can be a step's id counts. becomes: the same text after each step of `replace` was replaced, as when steps are copied.",
     "value: what C gets. missing: it gets nothing, and the run notes it. refused: C fails with this sentence. None of the three: the text stays as it is.",
+    "warns: what saving says about it; it is saved all the same.",
     "new: from the release that knows ??; the others are read this way today."
   ],
   "scope": {
@@ -84,7 +85,13 @@
       "name": "Tea"
     },
     "orderIndex": 1,
-    "loopRound": 2
+    "loopRound": 2,
+    "K": {
+      "error": {
+        "message": "boom"
+      },
+      "__errored": true
+    }
   },
   "skipped": ["S"],
   "loops": ["L", "M"],
@@ -95,7 +102,8 @@
     "G": "G2",
     "S": "S2",
     "L": "L2",
-    "M": "M2"
+    "M": "M2",
+    "K": "K2"
   },
   "cases": [
     {
@@ -259,6 +267,112 @@
       "names": ["G"],
       "becomes": "{{G2.text}}",
       "value": "half an answer"
+    },
+    {
+      "says": "a loop's rounds, one of them with a failed step",
+      "text": "{{L}}",
+      "names": ["L"],
+      "becomes": "{{L2}}",
+      "value": [
+        {
+          "A": {
+            "text": "one"
+          },
+          "M": [
+            {
+              "A": {
+                "text": "deep"
+              }
+            },
+            {
+              "A": {
+                "error": {
+                  "message": "boom"
+                },
+                "__errored": true
+              }
+            }
+          ]
+        },
+        {
+          "A": {
+            "error": {
+              "message": "boom"
+            },
+            "__errored": true
+          }
+        }
+      ]
+    },
+    {
+      "says": "a whole step that failed, read by its handler",
+      "text": "{{X}}",
+      "by": "handler",
+      "names": ["X"],
+      "becomes": "{{X2}}",
+      "value": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "the same with a partial answer",
+      "text": "{{G}}",
+      "by": "handler",
+      "names": ["G"],
+      "becomes": "{{G2}}",
+      "value": {
+        "text": "half an answer",
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "a value of a step set to Continue that failed",
+      "text": "{{K.text}}",
+      "names": ["K"],
+      "becomes": "{{K2.text}}",
+      "missing": true
+    },
+    {
+      "says": "a whole step set to Continue that failed",
+      "text": "{{K}}",
+      "names": ["K"],
+      "becomes": "{{K2}}",
+      "value": {
+        "error": {
+          "message": "boom"
+        },
+        "__errored": true
+      }
+    },
+    {
+      "says": "?? without spaces, before a step",
+      "text": "{{A.text??F.text}}",
+      "names": ["A"],
+      "becomes": "{{A2.text??F.text}}",
+      "missing": true,
+      "warns": "\"C\" uses {{A.text??F.text}}. Put a space on each side of ??: {{A.text ?? F.text}}"
+    },
+    {
+      "says": "?? with a space on one side only",
+      "text": "{{A.other ??\"none\"}}",
+      "names": ["A"],
+      "becomes": "{{A2.other ??\"none\"}}",
+      "missing": true,
+      "warns": "\"C\" uses {{A.other ??\"none\"}}. Put a space on each side of ??: {{A.other ?? \"none\"}}"
+    },
+    {
+      "says": "?? without spaces between two whole steps",
+      "text": "{{A??F}}",
+      "names": [],
+      "becomes": "{{A??F}}",
+      "refused": "Reference {{A??F}} points at unknown step \"A??F\"",
+      "warns": "\"C\" uses {{A??F}}. Put a space on each side of ??: {{A ?? F}}"
     },
     {
       "says": "the first that has a value",
@@ -430,6 +544,14 @@
       "value": "hello"
     },
     {
+      "says": "a step set to Continue that failed gives way to a fallback",
+      "text": "{{K.text ?? F.text}}",
+      "new": true,
+      "names": ["K", "F"],
+      "becomes": "{{K2.text ?? F2.text}}",
+      "value": "from F"
+    },
+    {
       "says": "a value of a step that failed",
       "text": "{{X.text}}",
       "new": true,
@@ -438,7 +560,31 @@
       "refused": "\"C\" reads \"text\" from \"X\", which failed. Write {{X.text ?? ...}} to say what to use then."
     },
     {
-      "says": "the same inside a text",
+      "says": "a whole step that failed, read by a step that also runs when nothing fails",
+      "text": "{{X}}",
+      "new": true,
+      "names": ["X"],
+      "becomes": "{{X2}}",
+      "refused": "\"C\" reads \"X\", which failed. Write {{X ?? ...}} to say what to use then."
+    },
+    {
+      "says": "the same with a partial answer, all of it",
+      "text": "{{G}}",
+      "new": true,
+      "names": ["G"],
+      "becomes": "{{G2}}",
+      "refused": "\"C\" reads \"G\", which failed. Write {{G ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a whole step that failed in the round before",
+      "text": "{{loopPrev.A}}",
+      "new": true,
+      "names": ["A"],
+      "becomes": "{{loopPrev.A2}}",
+      "refused": "\"C\" reads \"A\", which failed. Write {{loopPrev.A ?? ...}} to say what to use then."
+    },
+    {
+      "says": "a value of a step that failed, inside a text",
       "text": "Dear {{X.contact.name}}",
       "new": true,
       "names": ["X"],
@@ -531,8 +677,17 @@
       "new": true,
       "names": ["A"],
       "becomes": "{{A2.email ?? $account.email}}",
-      "refused": "{{A.email ?? $account.email}} can't be read. After ?? comes another reference or, as the last one, a number or a text in double quotes."
+      "refused": "{{A.email ?? $account.email}} can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
+    },
+    {
+      "says": "the same, first",
+      "text": "{{$account.email ?? \"none\"}}",
+      "new": true,
+      "names": [],
+      "becomes": "{{$account.email ?? \"none\"}}",
+      "refused": "{{$account.email ?? \"none\"}} can't be read. An account's {{$account...}} is filled in later, so it can't stand beside ??. Use one or the other."
     }
   ],
-  "items": ["order"]
+  "items": ["order"],
+  "continued": ["K"]
 }
