@@ -60,7 +60,7 @@ import {
   RunsService,
 } from '../runs/runs.service';
 import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
-import { extractChatReply, isContinuedFailure, withoutAgentSteps } from '../runtime/terminal-output';
+import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
   INCOMING_CHAT_PUBLIC,
@@ -95,7 +95,7 @@ export interface InboundChat {
 export interface ChatReply {
   runId: string;
   sessionId: string;
-  /** The terminal node's output (unknown shape), without an AI Agent's steps — see {@link extractChatReply}. */
+  /** The terminal node's output (unknown shape) as a visitor may read it — see {@link visitorReply}. */
   reply: unknown;
 }
 
@@ -282,7 +282,7 @@ export class TriggersService {
 
       const reply = extractChatReply(ir, result);
       if (isContinuedFailure(reply)) throw chatRunFailed(runId);
-      return { runId, sessionId, reply: withoutAgentSteps(reply) };
+      return { runId, sessionId, reply: visitorReply(reply) };
     } finally {
       this.agentStepBus.close(chatChannelKey);
     }

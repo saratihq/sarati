@@ -93,9 +93,9 @@ export class WorkflowInvokeTool {
           });
         } catch (err) {
           const message = errorMessage(err);
-          const code = err instanceof DomainError ? err.details?.code : undefined;
+          const { code, run_id } = (err instanceof DomainError && err.details) || {};
           this.logger.warn(`invoking "${tool.name}" failed: ${message}`);
-          return toToolError(message, typeof code === 'string' ? code : undefined);
+          return toToolError(message, typeof code === 'string' ? code : undefined, run_id ? { run_id } : {});
         }
       },
     );

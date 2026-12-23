@@ -31,15 +31,36 @@ export function isContinuedFailure(reply: unknown): boolean {
 
 /**
  * A reply for someone who may not read its run: an AI Agent's answer without its steps, which hold what
- * every tool was sent and gave back, wherever in the reply it is — a loop's rounds hold one each.
+ * every tool was sent and gave back, wherever in the reply it is.
  */
 export function withoutAgentSteps(reply: unknown): unknown {
-  if (Array.isArray(reply)) return reply.map(withoutAgentSteps);
-  // A date, say, has its own JSON form.
-  if (!isRecord(reply) || typeof reply.toJSON === 'function') return reply;
-  const shown = Object.entries(reply).filter(([key]) => key !== 'steps' || !isAgentResult(reply));
-  return Object.fromEntries(shown.map(([key, value]) => [key, withoutAgentSteps(value)]));
+  return eachRecord(reply, agentStepsDropped);
 }
+
+/** A reply for a chat's visitor: {@link withoutAgentSteps}, and no failure its step was set to Continue past says why; null for none. */
+export function visitorReply(reply: unknown): unknown {
+  const told = eachRecord(reply, (record) =>
+    isContinuedFailure(record) ? dropped(agentStepsDropped(record), 'error') : agentStepsDropped(record),
+  );
+  return told ?? null;
+}
+
+type JsonRecord = Record<string, unknown>;
+
+function eachRecord(value: unknown, shown: (record: JsonRecord) => JsonRecord): unknown {
+  if (Array.isArray(value)) return value.map((entry) => eachRecord(entry, shown));
+  // A date, say, has its own JSON form.
+  if (!isRecord(value) || typeof value.toJSON === 'function') return value;
+  return Object.fromEntries(
+    Object.entries(shown(value)).map(([key, entry]) => [key, eachRecord(entry, shown)]),
+  );
+}
+
+const agentStepsDropped = (record: JsonRecord): JsonRecord =>
+  isAgentResult(record) ? dropped(record, 'steps') : record;
+
+const dropped = (record: JsonRecord, field: string): JsonRecord =>
+  Object.fromEntries(Object.entries(record).filter(([key]) => key !== field));
 
 function isAgentResult({ text, usage, steps }: Partial<Record<keyof AgentResult, unknown>>): boolean {
   return typeof text === 'string' && isRecord(usage) && Array.isArray(steps) && steps.every(isAgentStep);

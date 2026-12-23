@@ -360,4 +360,24 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
       await Promise.all(Object.values(clients).map((client) => client.close()));
     }
   }, 60_000);
+
+  it('a published tool whose run fails tells an invoke-only key why and which run, without its steps', async () => {
+    const failing = toolDoc('unused', 'always_fails');
+    const [trigger, say] = failing.nodes as Array<Record<string, unknown>>;
+    const breaks = { node_type: 'orchestr:code', parameters: { code: 'throw new Error("no such person")' } };
+    await publish({ ...failing, nodes: [trigger, { ...say, ...breaks }] });
+
+    const client = await connect(invokeKey);
+    const failed = await client.callTool({ name: 'always_fails', arguments: { who: 'ada' } });
+    await client.close();
+
+    expect(failed.isError).toBe(true);
+    const { error, run_id: runId, ...rest } = failed.structuredContent as Record<string, unknown>;
+    expect(error).toContain('no such person');
+    expect(rest).not.toHaveProperty('steps');
+    const { rows } = await db.query(`SELECT status FROM runtime_runs WHERE id = $1`, [
+      `${userId}:${String(runId)}`,
+    ]);
+    expect(rows).toEqual([{ status: 'error' }]);
+  });
 });

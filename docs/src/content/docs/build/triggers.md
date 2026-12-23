@@ -148,9 +148,8 @@ curl -X POST http://localhost:8080/api/chat/<workflow-id>/production \
 {"run_id":"13000cf9-…","session_id":"b1f7c0de-…","reply":{"text":"It left our warehouse this morning."}}
 ```
 
-The answer is these three fields and nothing else: no other step's output is in it, and an AI Agent's
-answer comes without the tool calls it made. The message is `{{trigger.chatInput}}`. It can also be
-sent as form fields, or as the text alone.
+A reply is always these three fields and nothing else. The message is `{{trigger.chatInput}}`. It
+can also be sent as form fields, or as the text alone.
 
 Other answers:
 
@@ -161,6 +160,24 @@ Other answers:
 | `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
 | `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
+
+### What a visitor reads
+
+`reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
+loop with nothing after it gives `null` too: draw the step that answers after the loop. Of the other
+steps, `reply` holds only what that last step puts into it, so look at that step before you give the
+address to anyone:
+
+- **An AI Agent's answer comes without the tool calls it made.** A text that holds the whole answer,
+  `{{agent}}`, has them in it: write `{{agent.text}}`.
+- **A step that failed and is set to *Continue* reads `{"__errored":true}`**, without its error. The
+  error does reach the visitor when you write it into a text, as `{{risky}}` does, or copy it into
+  something new in a Code step.
+
+**With more than one last step, the one that ends last answers.** When two ways run side by side,
+that can be another one for each message, and the visitor may read what a step that saves a record
+returned. To have one step always answer, make it the only last one: draw the other steps before it,
+or lead every way into it. The two ways of an If are no problem, since only one of them runs.
 
 ### The session id must be random and secret
 

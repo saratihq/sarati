@@ -288,6 +288,59 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     expect(run.steps.at(-1)?.error).toContain('no card for [hello]');
   });
 
+  const risky = {
+    node_type: 'orchestr:code',
+    parameters: { code: 'throw new Error("no card for Ann")', onError: 'continue' },
+  };
+  /** `doc` with its second node failing past Continue, and its third handing that on. */
+  const handingOn = (doc: Record<string, unknown>): Record<string, unknown> => {
+    const nodes = doc.nodes as Array<Record<string, unknown>>;
+    nodes[1] = { ...nodes[1], ...risky };
+    nodes[2] = {
+      ...nodes[2],
+      node_type: 'orchestr:code',
+      parameters: { code: 'return { result: steps.step, kept: "yes" }' },
+    };
+    return doc;
+  };
+  const deploy = async (doc: Record<string, unknown>): Promise<string> =>
+    (await asA(http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: doc })).expect(201))
+      .body.workflow_id as string;
+  const answerOf = async (workflowId: string): Promise<Record<string, unknown>> =>
+    (await http().post(`/api/chat/${workflowId}/production`).send({ chatInput: 'hello' }).expect(200))
+      .body as Record<string, unknown>;
+
+  it('a failure set to Continue that a reply hands on says only that it failed, a called workflow’s too', async () => {
+    const told = { result: { __errored: true }, kept: 'yes' };
+    expect((await answerOf(await deploy(handingOn(chatDoc())))).reply).toEqual(told);
+
+    const tool = handingOn(chatDoc());
+    (tool.nodes as Array<Record<string, unknown>>)[0] = {
+      ...(tool.nodes as Array<Record<string, unknown>>)[0],
+      node_type: 'orchestr:tool_trigger',
+      parameters: { tool_name: 'hands_on', description: 'Hands on what failed', inputs: [] },
+    };
+    const calling = chatDoc();
+    (calling.nodes as Array<Record<string, unknown>>)[2] = {
+      ...(calling.nodes as Array<Record<string, unknown>>)[2],
+      node_type: 'orchestr:call_workflow',
+      parameters: { workflow_id: await deploy(tool), input: {} },
+    };
+    expect((await answerOf(await deploy(calling))).reply).toEqual(told);
+  });
+
+  it('a chat whose last step did not run answers with a reply of null, not without one', async () => {
+    const doc = chatDoc();
+    const nodes = doc.nodes as Array<Record<string, unknown>>;
+    nodes[1] = {
+      ...nodes[1],
+      node_type: 'orchestr:if',
+      parameters: { left: '{{trigger.chatInput}}', op: 'eq', right: 'something else' },
+    };
+    const body = await answerOf(await deploy(doc));
+    expect(body).toEqual({ run_id: body.run_id, session_id: body.session_id, reply: null });
+  });
+
   it('a live version that can’t run says no more to its visitor, and is a failed run its owner reads', async () => {
     const deployed = await asA(
       http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: chatDoc() }),
