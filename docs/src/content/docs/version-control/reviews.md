@@ -145,6 +145,10 @@ that has moved on gets `409` with the code `review_moved`. Without them, whateve
 at that moment is merged. What you picked on conflicts, sent as `resolutions`, always needs both:
 without them the merge is refused with `400` and the code `merge_versions_required`.
 
+`POST /api/workflows/<id>/branches/<name>/update`, which brings another branch's changes into
+`<name>`, follows the same rules. There `source_version_id` is the version of the branch the changes
+come from, and `target_version_id` the one of `<name>`.
+
 A merge is checked as a save is. When the merged workflow is one a save would refuse — a step whose
 action is no longer in the catalog, a Code step in a language the sandbox does not run, a trigger
 type the trigger picker does not offer — the merge is refused `422` with the reason, nothing is
