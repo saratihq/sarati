@@ -341,8 +341,8 @@ export type RunDetail = RunStatus & {
   /** The env the run executed under (historical name snapshot) — null = Default. */
   environment: string | null;
   environment_id: string | null;
-  /** The variables the run was given as it started, by name; null for one that uses none. */
-  variables: Record<string, VariableValue> | null;
+  /** The variables the run was given as it started, by name; null for one that uses none, absent where a team key is not shown its steps. */
+  variables?: Record<string, VariableValue> | null;
   source: string | null;
   /** Dry run (preview): this run fired no state-changing external call. */
   dry_run: boolean;
@@ -1476,7 +1476,6 @@ export class RunsService implements OnApplicationShutdown {
       workflow_version_id: row.workflowVersionId,
       environment: row.environment,
       environment_id: row.environmentId,
-      variables: shown ? row.vars : null,
       source: row.source,
       dry_run: row.dryRun,
       duration_ms: durationMs(row.startedAt, row.finishedAt),
@@ -1511,6 +1510,7 @@ export class RunsService implements OnApplicationShutdown {
       })),
       ...(em ? await this.subWorkflowLinks(em, row, scoped, access) : { called_by: null, calls: [] }),
       ...facts,
+      variables: row.vars,
     };
   }
 

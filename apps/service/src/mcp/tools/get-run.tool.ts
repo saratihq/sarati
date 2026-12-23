@@ -66,8 +66,11 @@ const Output = z.object({
   workflow_name: z.string().nullable(),
   workflow_version_id: z.string().nullable(),
   environment: z.string().nullable(),
-  /** The `{{$vars.…}}` values the run was given as it started, which later changes leave alone; null for one that uses none. */
-  variables: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).nullable(),
+  /** The `{{$vars.…}}` values the run was given as it started, which later changes leave alone; null for one that uses none, absent where its steps are not shown. */
+  variables: z
+    .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+    .nullable()
+    .optional(),
   source: z.string().nullable(),
   /** The run fired no state-changing external call. */
   dry_run: z.boolean(),
@@ -178,7 +181,7 @@ export class GetRunTool implements McpTool {
       workflow_name: detail.workflow_name,
       workflow_version_id: detail.workflow_version_id,
       environment: detail.environment,
-      variables: detail.variables,
+      ...(told ? {} : { variables: detail.variables }),
       source: detail.source,
       dry_run: detail.dry_run,
       started_at: detail.started_at ?? null,

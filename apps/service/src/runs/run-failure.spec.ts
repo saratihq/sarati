@@ -84,7 +84,7 @@ describe('toldFailure', () => {
     expect(ended({}).message).not.toContain(APP_TEXT);
   });
 
-  it.each(['run_limit_reached', 'run_cancelled', 'run_exists', 'compile_failed'])(
+  it.each(['run_limit_reached', 'run_cancelled', 'run_exists', 'compile_failed', 'variables_not_set'])(
     'keeps the words of %s, without the steps',
     (code) => {
       const told = ended({ code, steps: [{ error: APP_TEXT }] }, 'Ours');

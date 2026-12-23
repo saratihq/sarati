@@ -4,6 +4,7 @@ import { Client } from 'pg';
 import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
+import { TEAM_SCOPES } from '../src/auth/scopes';
 import { configureApp } from '../src/bootstrap';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
@@ -159,42 +160,60 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
     expect((await read(owner.session, org)).body.variables).toEqual([{ ...expected, default_value: null }]);
   });
 
-  it("everyone in the workspace reads them; only an owner or admin, with a key's workflow:deploy, changes them", async () => {
+  it('everyone in the workspace reads them, only an owner or admin changes them, and its keys do neither', async () => {
     const { org } = await team();
     await add(owner.session, org, { name: 'channel', type: 'text', default_value: '#test' }).expect(201);
-    const key = (account: Account, ...scopes: string[]): Promise<string> =>
-      insertApiKey(db, account.id, org, { scopes });
-    const memberKey = await key(member, 'workflow:read', 'workflow:deploy');
-    const readingKey = await key(owner, 'workflow:read');
-    const callingKey = await key(owner, 'workflow:invoke');
-    const deployKey = await key(owner, 'workflow:deploy');
-
-    for (const token of [member.session, memberKey, readingKey]) {
-      expect((await read(token, org).expect(200)).body.variables).toHaveLength(1);
+    const changes = (token: string): request.Test[] => [
+      add(token, org, { name: 'other', type: 'text' }),
+      change(token, org, 'channel', { default_value: '#mine' }),
+      remove(token, org, 'channel'),
+    ];
+    const before = [{ name: 'channel', type: 'text', default_value: '#test', values: {} }];
+    for (const token of [owner.session, admin.session, member.session]) {
+      expect((await read(token, org).expect(200)).body.variables).toEqual(before);
     }
-    for (const token of [callingKey, deployKey]) {
+    for (const sent of changes(member.session)) {
+      expect((await sent.expect(403)).body.detail).toBe('Only owners and admins can manage variables');
+    }
+    const key = await insertApiKey(db, owner.id, org, { scopes: Object.keys(TEAM_SCOPES) });
+    for (const sent of [read(key, org), ...changes(key)]) {
+      const { body } = await sent.expect(403);
+      expect(body.code).toBe('closed_to_team_keys');
+      expect(JSON.stringify(body)).not.toMatch(/channel|#test/);
+    }
+    expect((await read(owner.session, org)).body.variables).toEqual(before);
+    await change(admin.session, org, 'channel', { default_value: '#live' }).expect(200);
+  });
+
+  it("a personal workspace's key reads them with workflow:read and changes them with workflow:deploy", async () => {
+    const org = owner.personalOrg;
+    await add(owner.session, org, { name: 'channel', type: 'text', default_value: '#test' }).expect(201);
+    const key = (scope: string): Promise<string> => insertApiKey(db, owner.id, org, { scopes: [scope] });
+    const [reading, calling, deploying] = [
+      await key('workflow:read'),
+      await key('workflow:invoke'),
+      await key('workflow:deploy'),
+    ];
+
+    expect((await read(reading, org).expect(200)).body.variables).toHaveLength(1);
+    for (const token of [calling, deploying]) {
       const refused = await read(token, org).expect(403);
       expect(JSON.stringify(refused.body)).not.toContain('channel');
     }
-    for (const [token, why] of [
-      [member.session, 'Only owners and admins can manage variables'],
-      [memberKey, 'Only owners and admins can manage variables'],
-      [readingKey, 'workflow:deploy'],
-      [callingKey, 'workflow:deploy'],
-    ] as const) {
+    for (const token of [reading, calling]) {
       const answers = [
         await add(token, org, { name: 'other', type: 'text' }),
         await change(token, org, 'channel', { default_value: '#mine' }),
         await remove(token, org, 'channel'),
       ];
       for (const { status, body } of answers) {
-        expect([status, body.detail]).toEqual([403, expect.stringContaining(why)]);
+        expect([status, body.detail]).toEqual([403, expect.stringContaining('workflow:deploy')]);
       }
     }
     expect((await read(owner.session, org)).body.variables).toEqual([
       { name: 'channel', type: 'text', default_value: '#test', values: {} },
     ]);
-    await change(deployKey, org, 'channel', { default_value: '#live' }).expect(200);
+    await change(deploying, org, 'channel', { default_value: '#live' }).expect(200);
     expect((await recorded('channel', org)).at(-1)).toMatchObject({
       actor_user_id: owner.id,
       actor_type: 'api_key',
@@ -205,18 +224,22 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
   it('someone removed from the workspace, and someone never in it, reads and changes none', async () => {
     const { org } = await team();
     await add(owner.session, org, { name: 'channel', type: 'text', default_value: '#test' }).expect(201);
-    const key = await insertApiKey(db, member.id, org, { scopes: ['workflow:read'] });
+    const key = await insertApiKey(db, member.id, org, { scopes: ['workflow:view'] });
     await read(member.session, org).expect(200);
     await as(owner.session, org, http().delete(`/api/orgs/${org}/members/${member.id}`)).expect(200);
 
-    for (const token of [member.session, key, stranger.session]) {
+    for (const [token, status] of [
+      [member.session, 403],
+      [key, 401],
+      [stranger.session, 403],
+    ] as const) {
       const answers = [
         await read(token, org),
         await change(token, org, 'channel', { default_value: 'x' }),
         await remove(token, org, 'channel'),
       ];
       for (const refused of answers) {
-        expect(refused.status).toBe(403);
+        expect(refused.status).toBe(status);
         expect(JSON.stringify(refused.body)).not.toMatch(/channel|#test/);
       }
     }

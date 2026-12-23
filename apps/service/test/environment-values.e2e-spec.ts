@@ -124,11 +124,11 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
   const setValue = (t: Team, value: object): request.Test =>
     as(owner.session, t.org, http().patch('/api/variables/channel')).send(value);
 
-  /** Takes the value of `channel` in production away as nothing in the service does while a live version reads it. */
-  const loseValue = async (t: Team): Promise<void> => {
+  /** Takes a variable's value in production away as nothing in the service does while a live version reads it. */
+  const loseValue = async (t: Team, name = 'channel'): Promise<void> => {
     await db.query(
-      `DELETE FROM workspace_var_values WHERE org_id = $1 AND name = 'channel' AND environment_id = $2`,
-      [t.org, t.env.production],
+      `DELETE FROM workspace_var_values WHERE org_id = $1 AND name = $3 AND environment_id = $2`,
+      [t.org, t.env.production, name],
     );
   };
   const liveWithout = async (t: Team, doc: object): Promise<string> => {
@@ -274,7 +274,7 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       ]);
 
       const tool = await deploy(t, says('orchestr:tool_trigger', TOOL));
-      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:invoke'] });
+      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:call'] });
       const called = await callTool(key, 'say_where', { who: 'ada' });
       expect(JSON.stringify(called.content)).toContain('to #sales');
       expect(JSON.stringify(called)).not.toContain('vars');
@@ -490,13 +490,37 @@ describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () 
       const doc = says('orchestr:tool_trigger', TOOL);
       doc.nodes[1] = irNode('say', 'text.concat', { ...SAYS, texts: ['{{$vars.team}} {{$vars.channel}}'] });
       const wf = await liveWithout(t, doc);
-      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:invoke'] });
+      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:call'] });
       const failed = await callTool(key, 'say_where', { who: 'ada' });
       expect(failed.isError).toBe(true);
       expect(JSON.stringify(failed)).toContain('no value for the variable');
       expect(JSON.stringify(failed)).not.toContain('a value of no concern');
       const [run] = await ended(wf);
       expect((await get(t, `/api/runs/${run!.run_id}`, key)).status).toBe(403);
+    });
+
+    it("tells a personal workspace's key the same: production's value, then the missing name alone, and none of the run", async () => {
+      const own = { org: owner.personalOrg, env: await envsOf(owner.personalOrg) };
+      const desk = { default_value: 'the test desk', values: { [own.env.production!]: 'the real desk' } };
+      await post(own, '/api/variables', { name: 'desk', type: 'text', ...desk }).expect(201);
+      const doc = says('orchestr:tool_trigger', TOOL);
+      doc.nodes[1] = irNode('say', 'text.concat', { ...SAYS, texts: ['to {{$vars.desk}}'] });
+      const wf = await deploy(own, doc);
+      const key = await insertApiKey(db, owner.id, own.org, { scopes: ['workflow:invoke'] });
+      const called = await callTool(key, 'say_where', { who: 'ada' });
+      expect(JSON.stringify(called.content)).toContain('to the real desk');
+      expect(JSON.stringify(called)).not.toContain('vars');
+
+      await loseValue(own, 'desk');
+      const failed = await callTool(key, 'say_where', { who: 'ada' });
+      expect(failed.isError).toBe(true);
+      expect(failed.structuredContent).toMatchObject({
+        error: `Workflow can't run: production has no value for the variable "desk", which "say" uses`,
+      });
+      expect(JSON.stringify(failed)).not.toMatch(/the (test|real) desk/);
+      for (const run of await ended(wf, 2)) {
+        expect((await get(own, `/api/runs/${run.run_id}`, key)).status).toBe(403);
+      }
     });
 
     it('refuses a run from the editor and a test of a step by name', async () => {

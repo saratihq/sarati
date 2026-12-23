@@ -554,23 +554,25 @@ describe('Platform MCP: runs + connections (e2e, real client, isolated DB)', () 
   });
 
   it('gives the variables a run was given, as the REST read does, and null for one that uses none', async () => {
-    const ofA = (r: request.Test): request.Test => asSessionA(r.set('X-Org-Id', orgId));
+    const ofA = (r: request.Test): request.Test => asSessionA(r.set('X-Org-Id', personalA));
     await ofA(
       http().post('/api/variables').send({ name: 'channel', type: 'text', default_value: '#before' }),
     ).expect(201);
     const runId = 'mcp-with-a-variable';
     const uses = markerIr('mcp run workflow', '{{$vars.channel}}');
     await ofA(
-      http().post('/api/runs/from-ir').send({ workflow_ir: uses, workflow_id: workflowId, run_id: runId }),
+      http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir: uses, workflow_id: homeWorkflowId, run_id: runId }),
     ).expect(201);
     await ofA(http().patch('/api/variables/channel').send({ default_value: '#after' })).expect(200);
 
     const ref = `${userA}:${runId}`;
     const rest = await ofA(http().get(`/api/runs/${encodeURIComponent(ref)}`)).expect(200);
     expect(rest.body.variables).toEqual({ channel: '#before' });
-    const given = await call(keyA, 'orchestr_get_run', { run_id: ref });
+    const given = await call(homeKey, 'orchestr_get_run', { run_id: ref });
     expect(given.structuredContent).toMatchObject({ variables: { channel: '#before' } });
-    const without = await call(keyA, 'orchestr_get_run', { run_id: refA() });
+    const without = await call(homeKey, 'orchestr_get_run', { run_id: homeRef });
     expect(without.structuredContent).toMatchObject({ variables: null });
   });
 

@@ -422,6 +422,54 @@ describe('a team workspace’s keys and agents and its runs (e2e, real MCP clien
     }
   });
 
+  it('knows the workspace’s variables by name and type, and a value only where it is shown what the steps returned', async () => {
+    const LIVE = 'channel-of-production-4714';
+    const MINE = 'channel-of-default-4715';
+    const { environments } = (await as(owner.session, http().get('/api/environments')).expect(200)).body as {
+      environments: { id: string; name: string }[];
+    };
+    const production = environments.find((env) => env.name === 'production')!.id;
+    await as(owner.session, http().post('/api/variables'))
+      .send({ name: 'channel', type: 'text', default_value: MINE, values: { [production]: LIVE } })
+      .expect(201);
+    const doc = callable('told', say('post', 'Post', 'to {{$vars.channel}}'), say('end', 'End', 'posted'));
+    const id = await deploy(doc);
+
+    for (const bearer of [starter, onlooker, caller, reader]) {
+      const { body, text } = await as(bearer, http().get('/api/variables')).expect(403);
+      expect([body.code, text.includes(MINE), text.includes(LIVE)]).toEqual([
+        'closed_to_team_keys',
+        false,
+        false,
+      ]);
+      const context = await callWithKey(baseUrl, bearer, 'orchestr_context');
+      expect(context.structuredContent).toMatchObject({ variables: [{ name: 'channel', type: 'text' }] });
+      expect(JSON.stringify(context)).not.toMatch(new RegExp(`${MINE}|${LIVE}`));
+    }
+
+    const real = (await invoke(starter, id).expect(200)).body;
+    expect(real).toMatchObject({ status: 'completed', output: 'posted' });
+    const whole = await read(owner.session, real.run_id).expect(200);
+    expect(whole.body).toMatchObject({ variables: { channel: LIVE }, outputs: { post: `to ${LIVE}` } });
+    for (const bearer of [starter, onlooker, reader]) {
+      const { body } = await read(bearer, real.run_id).expect(200);
+      const byTool = (await readByTool(bearer, real.run_id)).structuredContent;
+      expect([Object.hasOwn(body, 'variables'), Object.hasOwn(byTool!, 'variables')]).toEqual([false, false]);
+      expect(JSON.stringify([real, body, byTool])).not.toContain(LIVE);
+    }
+
+    const dry = await dryRun(starter, doc);
+    for (const bearer of [starter, reader]) {
+      const { body } = await read(bearer, dry).expect(200);
+      expect(body).toMatchObject({ variables: { channel: MINE }, outputs: { post: `to ${MINE}` } });
+      expect((await readByTool(bearer, dry)).structuredContent).toMatchObject({
+        variables: { channel: MINE },
+      });
+    }
+    const outline = await read(onlooker, dry).expect(200);
+    expect([Object.hasOwn(outline.body, 'variables'), outline.text.includes(MINE)]).toEqual([false, false]);
+  });
+
   it('is told Sarati’s own reasons as they are: a limit, a refusal before any step, no published version', async () => {
     const id = await deploy(callable('limited', failing()));
     const runId = (await invoke(starter, id).expect(400)).body.run_id as string;

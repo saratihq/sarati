@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import { recordedRunLimit, RUN_LIMIT_REACHED } from '../entitlements/run-limits';
+import { VARIABLES_NOT_SET } from '../environments/run-values';
 import { REFUSED_RUN_ERROR_PREFIX } from '../runtime/run-recorder.service';
 
 /** The structured payload a failed run's error carries, so the failure is debuggable without a second lookup. */
@@ -59,8 +60,14 @@ export function toldRunError(
   return took?.failed ? stepFailed(took.failed) : 'The run did not finish. Someone signed in can see why.';
 }
 
-// Ours by their code: a limit, a cancel, an id already taken, a workflow that doesn't compile.
-const OWN_REFUSALS: readonly unknown[] = [RUN_LIMIT_REACHED, 'run_cancelled', 'run_exists', 'compile_failed'];
+// Ours by their code: a limit, a cancel, an id already taken, a workflow that doesn't compile, a variable with no value there.
+const OWN_REFUSALS: readonly unknown[] = [
+  RUN_LIMIT_REACHED,
+  'run_cancelled',
+  'run_exists',
+  'compile_failed',
+  VARIABLES_NOT_SET,
+];
 
 /** {@link toldRunError} for a caller still waiting: a failed run's error by the step `nameOf` names, without its steps. One of no run is as it was. */
 export function toldFailure(err: unknown, nameOf: (nodeId: string) => string): unknown {
