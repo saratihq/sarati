@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -27,6 +27,7 @@ import { refusalFor, useStepAccount } from "@/store/useStepAccounts";
 import { isEmpty as isFieldEmpty } from "@/lib/workflow-validation";
 import ConnectAppButton from "./ConnectAppButton";
 import { Button } from "./ui/button";
+import { useTypeahead } from "./ui/menu";
 import { SaratiLoader } from "./SaratiLogo";
 import { RetryRegion } from "./ui/retry-region";
 
@@ -967,6 +968,7 @@ function ReferenceTextInput({
   const menuRef = useRef<HTMLDivElement>(null);
   const caretRef = useRef<number | null>(null);
   const [menu, setMenu] = useState<CSSProperties | null>(null);
+  const typeahead = useTypeahead();
 
   // The value round-trips through the store, so the caret can only be restored after it re-renders.
   useLayoutEffect(() => {
@@ -1021,7 +1023,23 @@ function ReferenceTextInput({
     setMenu(null);
   };
 
+  // Only a row's keys: those typed into the box for a trigger's payload are its own.
+  const onRowKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    const rows = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = rows.indexOf(e.target as HTMLElement);
+    if (at < 0) return;
+    const moves: Record<string, number> = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: rows.length - 1 };
+    const to = moves[e.key];
+    if (to === undefined) {
+      typeahead.onKeyDownCapture(e);
+    } else if (!e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      rows[to]?.focus();
+    }
+  };
+
   const openMenu = () => {
+    typeahead.reset();
     if (btnRef.current) setMenu(pickerPlace(btnRef.current.getBoundingClientRect()));
   };
 
@@ -1080,6 +1098,7 @@ function ReferenceTextInput({
               ref={menuRef}
               role="menu"
               aria-label={upstream.length > 0 ? "Insert a reference to an earlier step" : "Insert your account's details"}
+              onKeyDownCapture={onRowKey}
               className="fixed z-50 rounded-xl py-1.5 overflow-y-auto overscroll-contain"
               style={{
                 ...menu,
@@ -1103,6 +1122,7 @@ function ReferenceTextInput({
                       key={f.field}
                       type="button"
                       role="menuitem"
+                      data-menu-item
                       onClick={() => insertToken(accountRefToken(f.field), false)}
                       className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
                       style={{ color: "var(--orchestr-ink)" }}
@@ -1151,6 +1171,7 @@ function ReferenceTextInput({
                     <button
                       type="button"
                       role="menuitem"
+                      data-menu-item
                       onClick={() => insertToken(`{{${s.refKey}}}`, true)}
                       className="w-full text-left px-3 py-1 text-[12px] cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
                       style={{ color: "var(--orchestr-ink)" }}
@@ -1162,6 +1183,8 @@ function ReferenceTextInput({
                         key={codePath(f.keys)}
                         type="button"
                         role="menuitem"
+                        data-menu-item
+                        data-label={f.keys.join(".")}
                         onClick={() => insertToken(`{{${s.refKey}.${f.keys.join(".")}}}`, false)}
                         className="w-full text-left pl-5 pr-3 py-1 flex items-baseline justify-between gap-2 cursor-pointer hover:bg-[color:var(--orchestr-accent-tint)]"
                         style={{ color: "var(--orchestr-ink)" }}

@@ -20,7 +20,8 @@ function nextMatch(items: HTMLElement[], search: string, current: Element | null
   return (prefix.length === 1 ? order.filter((item) => item !== current) : order).find((item) => nameOf(item).startsWith(prefix));
 }
 
-function useTypeahead() {
+/** Typing in a list of `menuitem` rows moves the focus to the one whose `data-label`, or text, starts with what was typed. */
+export function useTypeahead() {
   const search = useRef("");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const reset = () => {

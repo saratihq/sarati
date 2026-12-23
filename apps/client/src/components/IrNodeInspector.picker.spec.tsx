@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NodeTypeEntry } from "@/api/client";
@@ -79,6 +79,31 @@ describe("the picker of an earlier step's fields", () => {
     expect(list()).toBeNull();
   });
 
+  it("moves with the arrow keys, Home and End, and stops at either end", async () => {
+    await openPicker();
+    const all = rows();
+    const after = async (key: string) => {
+      await userEvent.keyboard(`{${key}}`);
+      return all.indexOf(document.activeElement as HTMLElement);
+    };
+
+    expect([await after("ArrowDown"), await after("ArrowDown"), await after("ArrowUp")]).toEqual([1, 2, 1]);
+    expect([await after("End"), await after("ArrowDown")]).toEqual([3, 3]);
+    expect([await after("Home"), await after("ArrowUp")]).toEqual([0, 0]);
+  });
+
+  it("goes to the row whose name starts with what is typed, and starts over when it opens again", async () => {
+    await openPicker();
+    await userEvent.keyboard("s");
+    expect(rows()[2]).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(field()).toHaveValue("{{fetch.second}}");
+
+    await openPicker();
+    await userEvent.keyboard("l");
+    expect(rows()[3]).toHaveFocus();
+  });
+
   it.each([
     ["Tab from its last row", 3, false],
     ["Shift+Tab from its first", 0, true],
@@ -89,6 +114,26 @@ describe("the picker of an earlier step's fields", () => {
 
     expect(list()).toBeNull();
     expect(field()).toHaveFocus();
+  });
+
+  it("leaves what is typed into its box for a trigger's payload to that box", async () => {
+    act(() =>
+      useWorkflow.getState().resumeDraftIr({
+        name: "Digest",
+        nodes: [
+          { id: "hook", name: "Hook", node_type: "orchestr:webhook", parameters: {} },
+          { id: "send", name: "Send", node_type: "slack.send", parameters: { text: "" } },
+        ],
+        edges: [{ id: "e1", source_node_id: "hook", target_node_id: "send" }],
+      }),
+    );
+    const menu = await openPicker();
+    await userEvent.click(within(menu).getByRole("button", { name: /paste/i }));
+    const box = within(menu).getByRole("textbox");
+    await userEvent.type(box, "in{Home}{ArrowDown}{End}s");
+
+    expect(box).toHaveFocus();
+    expect(box).toHaveValue("ins");
   });
 
   it.each([
