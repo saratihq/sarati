@@ -9,6 +9,7 @@ import { RuntimeModule } from '../runtime/runtime.module';
 import { CatchController } from './catch.controller';
 import { CatchStore } from './catch-store';
 import { ChatController } from './chat.controller';
+import { ChatEventsController } from './chat-events.controller';
 import { RunsModule } from '../runs/runs.module';
 import { WorkflowsModule } from '../workflows/workflows.module';
 import { HooksController } from './hooks.controller';
@@ -46,6 +47,7 @@ import { WebhookSampleController } from './webhook-sample.controller';
     TriggersController,
     HooksController,
     ChatController,
+    ChatEventsController,
     CatchController,
     WebhookSampleController,
     WebhookSecretsController,

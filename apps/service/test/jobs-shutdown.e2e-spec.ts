@@ -1034,9 +1034,13 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
   it('an agent-step stream open when the service stops ends as the stop begins, one opened while it drains ends at once, and neither holds the rest of the stop', async () => {
     app = await boot({ dbos: false });
     const port = (app.getHttpServer().address() as AddressInfo).port;
+    const chat = doc('streamed', { node_type: 'orchestr:chat', parameters: {} }, `${base}/any`);
+    const deployed = await request(app.getHttpServer()).post('/api/deploy').send({ workflow_json: chat });
+    const wf = deployed.body.workflow_id as string;
     const events = (session: string) =>
-      openStream(`http://127.0.0.1:${port}/api/chat/${randomUUID()}/production/events?session_id=${session}`);
+      openStream(`http://127.0.0.1:${port}/api/chat/${wf}/production/events?session_id=${session}`);
     const open = await events('open');
+    expect(open.status).toBe(200);
     const held = await holdJob();
     const runs = app.get(RunsService);
     const runsStop = jest.spyOn(runs, 'onApplicationShutdown');
@@ -1049,6 +1053,7 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       'the open stream’s end',
     );
     const during = await events('during');
+    expect(during.status).toBe(200);
     await reached(
       during.ended.then(() => undefined),
       'the end of the stream opened during the stop',

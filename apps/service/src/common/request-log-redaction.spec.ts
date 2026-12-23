@@ -9,6 +9,7 @@ import request from 'supertest';
 import '../orgs/invite-preview.controller';
 import '../orgs/orgs.controller';
 import '../triggers/catch.controller';
+import '../triggers/chat-events.controller';
 import '../triggers/chat.controller';
 import '../triggers/hooks.controller';
 import { INTERNAL_TOKEN_HEADER } from '../platform/internal-token';

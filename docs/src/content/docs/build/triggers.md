@@ -133,6 +133,52 @@ handy? Paste a sample event instead: it is read as a delivery's body and shaped 
 
 Catching a sample does not run the workflow.
 
+## Chat
+
+A chat has its own address in each environment, and answers with what the workflow's last step gave.
+Anyone who knows the address can send it a message.
+
+```bash
+curl -X POST http://localhost:8080/api/chat/<workflow-id>/production \
+  -H 'Content-Type: application/json' \
+  -d '{"chatInput":"Where is my order?","sessionId":"b1f7c0de-…"}'
+```
+
+```json
+{"run_id":"13000cf9-…","session_id":"b1f7c0de-…","reply":{"text":"It left our warehouse this morning."}}
+```
+
+The answer is these three fields and nothing else: no other step's output is in it, and an AI Agent's
+answer comes without the tool calls it made. The message is `{{trigger.chatInput}}`. It can also be
+sent as form fields, or as the text alone.
+
+Other answers:
+
+| | |
+|---|---|
+| `400` | There is no message in the request. |
+| `404 Chat workflow not found` | No version with a Chat trigger is live in that environment, or the id is wrong. |
+| `422` with a `run_id` | The run failed, or its last step did and is set to *Continue*. The answer says only that the workflow couldn't answer. The reason is on that run, in [Runs](/run/runs/), for people who may open it. |
+| `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
+| `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
+
+### The session id must be random and secret
+
+`sessionId` groups the messages of one conversation, and reaches the workflow as
+`{{trigger.sessionId}}`. Leave it out of the first message and Sarati makes a random one, which the
+answer returns as `session_id`; send that one with the messages after it.
+
+If your site picks its own, make it random and tell it only to that visitor. **Never use a customer
+number, an email address or anything else that can be guessed.** Sarati itself keeps no memory of a
+conversation from one message to the next, but a workflow that saves or looks up something by
+`{{trigger.sessionId}}` treats whoever sends that id as the same visitor.
+
+### An agent's steps while it works
+
+The editor's **Try it** shows each tool an AI Agent calls while it works. Those steps carry what the
+tools were sent and what they returned, so only a signed-in person who may open the workflow can
+follow them. A visitor to the chat address can't, and neither can an API key.
+
 ## Schedules and polled app triggers
 
 A schedule, or an app trigger that checks a feed, moves on (past the time it fired, or past the items

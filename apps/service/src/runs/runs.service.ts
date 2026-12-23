@@ -876,7 +876,7 @@ export class RunsService implements OnApplicationShutdown {
   }
 
   /** Guard, compile and admit a WorkflowIR; the caller decides how long to wait on the run. */
-  private async startIr(ir: WorkflowIR, opts: IrRunOptions): Promise<AdmittedRun> {
+  async startIr(ir: WorkflowIR, opts: IrRunOptions): Promise<AdmittedRun> {
     const { plan, dispatch } = await this.compileIr(ir, opts);
     return this.admit(plan, dispatch);
   }
