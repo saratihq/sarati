@@ -103,6 +103,16 @@ describe('the one author-time gate', () => {
     expect(NODE_ID_RE.test('send_email-2')).toBe(true);
   });
 
+  it('rejects a node name that is no text, which no screen can draw; one with none is fine', () => {
+    for (const name of [{ a: 1 }, ['a'], 7, true]) {
+      const report = validateAuthoredIr(doc({ nodes: [{ ...node(), name }] }), FACTS);
+      expect(report.errors).toEqual([expect.objectContaining({ code: 'invalid_node_name' })]);
+    }
+    for (const name of [undefined, null, '']) {
+      expect(codesOf(doc({ nodes: [{ ...node(), name }] }))).toEqual([]);
+    }
+  });
+
   it('rejects two nodes sharing an id — ids are identity', () => {
     expect(codesOf(doc({ nodes: [node(), node({ name: 'Other' })] }))).toContain('duplicate_node_id');
   });

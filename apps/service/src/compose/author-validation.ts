@@ -110,6 +110,8 @@ export interface AuthoringFacts extends CatalogFacts {
 interface DocNode {
   id: string;
   name: string;
+  /** RAW, as `position` is. */
+  givenName: unknown;
   node_type: string;
   parameters: Record<string, unknown>;
   /** RAW, never defaulted: the gate's job is to say whether the author supplied a usable one. */
@@ -122,6 +124,7 @@ function nodesOf(ir: Record<string, unknown>): DocNode[] {
   return raw.filter(isRecord).map((node) => ({
     id: typeof node.id === 'string' ? node.id : '',
     name: typeof node.name === 'string' ? node.name : '',
+    givenName: node.name,
     node_type: typeof node.node_type === 'string' ? node.node_type : '',
     parameters: isRecord(node.parameters) ? node.parameters : {},
     position: node.position,
@@ -159,6 +162,13 @@ function checkNodes(
       });
     }
     seen.add(node.id);
+    if (typeof (node.givenName ?? '') !== 'string') {
+      errors.push({
+        code: 'invalid_node_name',
+        node_id: node.id,
+        message: `Node "${node.id}" has a name that isn't text — set "name" to a string, or leave it out.`,
+      });
+    }
 
     // Layout is presentation, not history — the engine runs such a node fine, so this never blocks.
     if (!hasUsablePosition(node.position)) {
