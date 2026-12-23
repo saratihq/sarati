@@ -69,7 +69,7 @@ async function* oldestFirst(
     let asked = 0;
     do {
       const page = await read(next);
-      items.push(...spec.extractItems(page));
+      items.push(...spec.extractItems(page, props));
       next = spec.nextPage(page);
       asked += 1;
     } while (next && (asked < most || span === 1));

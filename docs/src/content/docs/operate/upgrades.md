@@ -453,6 +453,13 @@ that is months ago. If the workflow sends emails, those go out too.
 - **A schedule starts on time while an app answers slowly** or a trigger works through a large import.
   Before, all triggers were checked one after another.
 
+#### New Email on a one-click Gmail connection watches the inbox
+
+- **It no longer starts for mail you sent yourself,** meaning mail to others. A workflow that answers new mail
+  could start itself with its own answers.
+- **Nor for mail that a Gmail filter keeps out of the inbox,** unless you choose its label in the
+  trigger. With a label chosen, all mail that gets the label counts, except what you only sent.
+
 #### New task in Asana starts for new tasks only
 
 - **Editing an old task starts nothing.** Before, a task that was already in the project started a run

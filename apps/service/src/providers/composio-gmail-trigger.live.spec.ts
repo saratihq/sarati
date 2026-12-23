@@ -46,7 +46,7 @@ const LIVE =
       userId: process.env.COMPOSIO_LIVE_GMAIL_USER!,
       arguments: spec.buildArguments({}, { from: Math.floor(dayAgo / 1000), size: 20 }),
     });
-    const items = spec.extractItems(data).sort((a, b) => a.epochMilliSeconds - b.epochMilliSeconds);
+    const items = spec.extractItems(data, {}).sort((a, b) => a.epochMilliSeconds - b.epochMilliSeconds);
     // Every item must carry a usable epoch from the span asked for.
     expect(items.length).toBeGreaterThan(0);
     for (const item of items) expect(item.epochMilliSeconds).toBeGreaterThan(dayAgo - 60_000);

@@ -49,8 +49,8 @@ export interface ComposioTriggerSpec {
   subscribedInstead: { type: string; name: string };
   /** Tool arguments for one page, from the trigger's props; the answer may hold items from just outside its span too. */
   buildArguments(props: ConfiguredProps, page: ComposioPage): Record<string, unknown>;
-  /** Items out of the tool's `data` envelope, in any order. */
-  extractItems(data: unknown): ComposioTriggerItem[];
+  /** Items out of the tool's `data` envelope that the trigger's props ask for, in any order. */
+  extractItems(data: unknown, props: ConfiguredProps): ComposioTriggerItem[];
   /** The token of the page after this one, if there is one. */
   nextPage(data: unknown): string | undefined;
 }
@@ -66,14 +66,14 @@ function labelNameOf(label: unknown): string | null {
   return null;
 }
 
-/** The provider's exact query grammar: from/to/subject/label/category + after:<seconds> + before:<seconds>. */
+/** The provider's exact query grammar: from/to/subject/category + after:<seconds> + before:<seconds>, over the inbox, or over a label, which a filter may give to mail it keeps out of the inbox. */
 function gmailQuery(props: ConfiguredProps, { from, to }: ComposioPage): string {
   const parts: string[] = [];
   if (typeof props.from === 'string' && props.from) parts.push(`from:(${props.from})`);
   if (typeof props.to === 'string' && props.to) parts.push(`to:(${props.to})`);
   if (typeof props.subject === 'string' && props.subject) parts.push(`subject:(${props.subject})`);
   const label = labelNameOf(props.label);
-  if (label) parts.push(`label:${label}`);
+  parts.push(label ? `label:${label}` : 'in:inbox');
   if (typeof props.category === 'string' && props.category) parts.push(`category:${props.category}`);
   // Gmail doesn't say whether these seconds belong to the span, so both ends lie one further out.
   parts.push(`after:${from - 1}`);
@@ -95,11 +95,17 @@ function gmailEpochMs(message: Record<string, unknown>): number | null {
   return null;
 }
 
-function gmailItems(data: unknown): ComposioTriggerItem[] {
+/** Whether a message only went out: one sent to oneself is in the inbox too. */
+function onlySent({ labelIds }: Record<string, unknown>): boolean {
+  return Array.isArray(labelIds) && labelIds.includes('SENT') && !labelIds.includes('INBOX');
+}
+
+function gmailItems(data: unknown, props: ConfiguredProps): ComposioTriggerItem[] {
+  const wantsSent = labelNameOf(props.label)?.toLowerCase() === 'sent';
   const messages = isRecord(data) && Array.isArray(data.messages) ? data.messages : [];
   const items: ComposioTriggerItem[] = [];
   for (const message of messages) {
-    if (!isRecord(message)) continue;
+    if (!isRecord(message) || (onlySent(message) && !wantsSent)) continue;
     const id = typeof message.messageId === 'string' ? message.messageId : null;
     const epoch = gmailEpochMs(message);
     if (epoch === null) {
@@ -131,7 +137,8 @@ const GMAIL_NEW_EMAIL: ComposioTriggerSpec = {
       },
       label: {
         type: 'SHORT_TEXT',
-        description: 'Optional Gmail label to filter on; leave empty for any',
+        description:
+          'Optional Gmail label to filter on, outside the inbox too; leave empty for the whole inbox',
         required: false,
       },
       category: {

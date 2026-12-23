@@ -626,7 +626,7 @@ describe('ActionRouterProvider trigger routing', () => {
     expect(executeBySlug).toHaveBeenCalledWith(SCOPE, 'GMAIL_FETCH_EMAILS', {
       connectedAccountId: 'ca__1',
       userId: 'user-1',
-      arguments: { query: `subject:(invoice) after:${cursor / 1000 - 1}`, max_results: 20 },
+      arguments: { query: `subject:(invoice) in:inbox after:${cursor / 1000 - 1}`, max_results: 20 },
     });
     expect(events.map((e) => (e.payload as { subject: string }).subject)).toEqual([
       'invoice #1',
@@ -636,6 +636,46 @@ describe('ActionRouterProvider trigger routing', () => {
     expect(await inp.store.get<number>(POLL_CURSOR_KEY)).toBe(cursor + 8_000);
     expect(await router.pollTrigger(inp)).toEqual({ events: [], more: false }); // same items again → deduped
   });
+
+  // Gmail's system labels: INBOX on what arrives there, SENT on what goes out, both on mail to oneself.
+  it.each([
+    { name: 'the inbox', label: undefined, starts: ['received', 'to myself', 'to myself, labelled'] },
+    { name: 'a label', label: 'Work', starts: ['kept out of the inbox by a filter', 'to myself, labelled'] },
+    {
+      name: 'the label Sent',
+      label: 'Sent',
+      starts: ['to a customer', 'to a customer, labelled', 'to myself', 'to myself, labelled'],
+    },
+  ])(
+    'watching $name starts a run for the mail in it, and for mail that only went out if that is what it holds',
+    async ({ label, starts }) => {
+      const { router, executeBySlug } = build({ managedRef: managed() });
+      const cursor = Date.UTC(2026, 6, 12, 12, 0, 0);
+      const mails: Array<[string, string[]]> = [
+        ['received', ['INBOX', 'UNREAD']],
+        ['to a customer', ['SENT']],
+        ['kept out of the inbox by a filter', ['WORK', 'UNREAD']],
+        ['to a customer, labelled', ['SENT', 'WORK']],
+        ['to myself', ['SENT', 'INBOX']],
+        ['to myself, labelled', ['SENT', 'INBOX', 'WORK']],
+      ];
+      executeBySlug.mockImplementation((_scope: unknown, _tool: unknown, params: unknown) => {
+        const { query } = (params as { arguments: { query: string } }).arguments;
+        const place = /(?:in|label):(\S+)/.exec(query)?.[1]?.toUpperCase();
+        return Promise.resolve({
+          messages: mails.flatMap(([subject, labelIds], i) =>
+            !place || labelIds.includes(place)
+              ? [{ ...message(cursor + (i + 1) * 1000, subject), labelIds }]
+              : [],
+          ),
+        });
+      });
+      const inp = triggerInput({ props: label ? { label } : {} });
+      await inp.store.put(POLL_CURSOR_KEY, cursor);
+      const { events } = await router.pollTrigger(inp);
+      expect(events.map((e) => (e.payload as { subject: string }).subject)).toEqual(starts);
+    },
+  );
 
   it('an empty poll is a no-op: no events, cursor unchanged', async () => {
     const { router, executeBySlug } = build({ managedRef: managed() });
