@@ -139,6 +139,26 @@ describe("ConnectionsDialog: a connected account that has expired", () => {
   });
 });
 
+describe("ConnectionsDialog: accounts of one app", () => {
+  it("carry the day they were connected only where they would read the same, in their buttons and in the question too", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockResolvedValue([]);
+    listManagedApps.mockResolvedValue({ apps: [] });
+    const row = (id: string, day: string, over: Partial<api.Connection> = {}) =>
+      ({ id, provider: "airtable", display_name: null, auth_type: "token", status: "active", account: null, created_at: `2026-12-${day}T12:00:00Z`, ...over }) as api.Connection;
+    const connections = [row("c1", "20"), row("c2", "21"), row("c3", "22", { display_name: "Orders" }), row("c4", "22", { provider: "slack" })];
+    vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+
+    const tests = (await screen.findAllByRole("button", { name: /^Test / })).map((button) => button.getAttribute("aria-label"));
+    expect(tests).toEqual(["Test Airtable, connected Dec 20, 2026", "Test Airtable, connected Dec 21, 2026", "Test Orders", "Test Slack"]);
+    expect(screen.getAllByText(/^connected /).map((day) => day.textContent)).toEqual(["connected Dec 20, 2026", "connected Dec 21, 2026"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect Airtable, connected Dec 21, 2026" }));
+    expect(screen.getByRole("dialog", { name: "Disconnect Airtable, connected Dec 21, 2026?" })).toBeInTheDocument();
+  });
+});
+
 describe("ConnectionsDialog: a pasted key", () => {
   const HUBSPOT: byo.ByoApp = { slug: "hubspot", name: "HubSpot", scheme: { type: "custom" } };
   const REFUSED = "The app refuses this key — connect again with a new one.";

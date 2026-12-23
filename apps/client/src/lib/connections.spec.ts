@@ -191,6 +191,13 @@ describe("connectionInSlot", () => {
       created_at: "2026-12-20T12:00:00Z",
     });
   });
+
+  it("leaves the day out where the slot has none", () => {
+    const dateless = connectionInSlot({ ...slot, connected_at: null });
+    expect(connectionDetails(dateless)).toEqual([]);
+    expect(accountInWords(dateless)).toBe("this account");
+    expect(accountInWords(connectionInSlot({ ...slot, account_label: "Sam's", connected_at: null }))).toBe("“Sam's”");
+  });
 });
 
 describe("connectionHealth", () => {

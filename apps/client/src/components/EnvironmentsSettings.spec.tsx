@@ -214,7 +214,7 @@ describe("EnvironmentsSettings assign picker", () => {
     const connections = [
       airtable("c-1", "2026-12-20T12:00:00Z"),
       airtable("c-2", "2026-12-21T12:00:00Z", { status_reason: "This key couldn't be checked." }),
-      airtable("c-3", "2026-12-22T12:00:00Z", { status: "failed", status_reason: "The app refuses this key." }),
+      airtable("c-3", "2026-12-22T12:00:00Z", { status: "failed", status_reason: "The app refuses this key — connect again with a new one." }),
     ];
     vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
     vi.mocked(envApi.assignSlot).mockResolvedValue({ replaced_connection_id: "c-1", also_in_environments: [] });
@@ -235,12 +235,20 @@ describe("EnvironmentsSettings assign picker", () => {
     await within(picker).findByRole("button", { name: "Airtable · connected Dec 20, 2026" });
     const dotOf = (row: HTMLElement) => row.querySelector<HTMLElement>("[aria-hidden]")!.style.background;
     expect(dotOf(within(picker).getByRole("button", { name: /Dec 20, 2026/ }))).toBe("var(--orchestr-success)");
-    expect(dotOf(within(picker).getByRole("button", { name: /Dec 22, 2026Failed · The app refuses this key\./ }))).toBe("var(--orchestr-danger)");
+    expect(dotOf(within(picker).getByRole("button", { name: /Dec 22, 2026Failed · The app refuses this key — / }))).toBe("var(--orchestr-danger)");
     const unchecked = within(picker).getByRole("button", { name: /Dec 21, 2026This key couldn't be checked\./ });
     expect(dotOf(unchecked)).toBe("var(--orchestr-warning)");
 
-    await userEvent.click(unchecked);
+    await userEvent.click(within(picker).getByRole("button", { name: /Dec 22, 2026/ }));
+    const warned = screen.getByRole("dialog", { name: "Assign to qa?" });
+    expect(warned).toHaveTextContent("in qa. The app refuses this key, so qa's Airtable steps will fail until it's reconnected.");
+    expect(within(warned).getByRole("button", { name: "Assign" })).toBeEnabled();
+    await userEvent.click(within(warned).getByRole("button", { name: "Cancel" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Replace Airtable in qa" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Dec 21, 2026This key couldn't be checked\./ }));
     const question = screen.getByRole("dialog", { name: "Assign to qa?" });
+    expect(question).not.toHaveTextContent("will fail");
     expect(question).toHaveTextContent("The account connected Dec 21, 2026 will handle Airtable in qa.");
     expect(question).toHaveTextContent("Replacing the account connected Dec 20, 2026 — qa runs will be affected.");
     await userEvent.click(within(question).getByRole("button", { name: "Assign" }));

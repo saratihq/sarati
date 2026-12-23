@@ -581,6 +581,14 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         connected_at: connected.rows[0]!.created_at.toISOString(),
       },
     ]);
+    // An imported connection may have no date: its slot is listed without one.
+    await db.query(`UPDATE connections SET created_at = NULL WHERE id = $1`, [c1]);
+    const dateless = (await listEnvs()).find((e) => e.id === stagingId)!;
+    expect(dateless.slots).toEqual([expect.objectContaining({ connection_id: c1, connected_at: null })]);
+    await db.query(`UPDATE connections SET created_at = $2 WHERE id = $1`, [
+      c1,
+      connected.rows[0]!.created_at,
+    ]);
 
     // Replace names what was replaced; re-assigning the same account replaces nothing.
     const replaced = await asA(

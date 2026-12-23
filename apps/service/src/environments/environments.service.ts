@@ -37,7 +37,7 @@ export interface SlotView {
   status: string;
   /** Why it isn't active, or what its last check left open: one of the service's own sentences. */
   status_reason: string | null;
-  connected_at: string;
+  connected_at: string | null;
 }
 
 export interface EnvironmentView {
@@ -136,7 +136,7 @@ export class EnvironmentsService {
       owner_email: string | null;
       status: string;
       status_reason: string | null;
-      created_at: Date;
+      created_at: Date | null;
     }>(
       em,
       `SELECT ec.environment_id, ec.app, ec.connection_id, c.display_name, c.provider, c.account,
@@ -164,7 +164,7 @@ export class EnvironmentsService {
           owner_label: s.owner_email ?? s.owner_user_id,
           status: s.status,
           status_reason: s.status_reason,
-          connected_at: s.created_at.toISOString(),
+          connected_at: s.created_at?.toISOString() ?? null,
         })),
       pointer_count: e.pointer_count,
       trigger_count: e.trigger_count,

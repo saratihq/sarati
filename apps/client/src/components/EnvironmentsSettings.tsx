@@ -349,6 +349,9 @@ const sentence = (words: string) => words.charAt(0).toUpperCase() + words.slice(
 
 function assignMessage({ env, app, connection, alsoIn }: PendingAssign, pool: Connection[]): string {
   const parts = [`${sentence(accountInWords(connection, pool))} will handle ${appDisplayName(app)} in ${env.name}.`];
+  const { trouble, reason } = connectionHealth(connection);
+  const why = reason?.split(" — ")[0]!.replace(/\.$/, "");
+  if (trouble) parts.push(`${why}, so ${env.name}'s ${appDisplayName(app)} steps will fail until it's reconnected.`);
   if (alsoIn.length > 0) {
     const list = alsoIn.join(", ");
     parts.push(`This account is also ${list}'s — ${list} tests/runs share its data. Assign anyway?`);

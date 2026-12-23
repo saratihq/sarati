@@ -34,12 +34,24 @@ export function connectionName(c: Connection): string | null {
 
 const accountBesideName = (c: Connection): string | null => (c.display_name && c.account ? accountLabel(c.account) : null);
 
-/** What tells `c` apart beside its name: its account and the day it was connected, to the second where one of `among` reads the same. */
+const readsAs = (c: Connection) => JSON.stringify([appDisplayName(c.provider), connectionName(c), accountBesideName(c)]);
+
+/** The day `c` was connected, to the second where one of `among` would read the same. */
+function connectedOn(c: Connection, among: Connection[]): string | null {
+  if (!c.created_at) return null;
+  const day = formatDate(c.created_at);
+  const alike = among.some((o) => o.id !== c.id && readsAs(o) === readsAs(c) && formatDate(o.created_at) === day);
+  return `connected ${alike ? formatExactTime(c.created_at) : day}`;
+}
+
+/** What tells `c` apart beside its name: its account and the day it was connected. */
 export function connectionDetails(c: Connection, among: Connection[] = []): string[] {
-  const reads = (o: Connection) => JSON.stringify([connectionName(o), accountBesideName(o), formatDate(o.created_at)]);
-  const alike = among.some((o) => o.id !== c.id && reads(o) === reads(c));
-  const connected = c.created_at ? `connected ${(alike ? formatExactTime : formatDate)(c.created_at)}` : null;
-  return [accountBesideName(c), connected].filter((part) => part !== null);
+  return [accountBesideName(c), connectedOn(c, among)].filter((part) => part !== null);
+}
+
+/** The day `c` was connected, only where one of `among` has the same app, name and account. */
+export function connectedWhereAlike(c: Connection, among: Connection[]): string | null {
+  return among.some((o) => o.id !== c.id && readsAs(o) === readsAs(c)) ? connectedOn(c, among) : null;
 }
 
 /** `c` in one line for a list: its app and its name, with its details where one of `among` is called the same. */
