@@ -20,6 +20,7 @@ import type { DagPlan } from './dag-plan';
 import { childPlans } from './event-wait';
 import { MAX_PLAN_BYTES } from './plan-size';
 import { jsonBytesExceed } from './stored-data';
+import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
@@ -156,6 +157,8 @@ export interface RunStartMeta {
   parentStepKey?: string | null;
   /** The caller's org, recorded when the run has no workflow of its own to take it from. */
   orgId?: string | null;
+  /** The variables the run was given, by name; none for one that uses none. */
+  vars?: Record<string, VariableValue> | null;
 }
 
 /** What follows a failed try of a step. */
@@ -345,15 +348,16 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     return row?.org_id ?? null;
   }
 
-  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was. */
-  async runRefused(
+  /** Record a run refused before any step ran, as already failed; it replaces an earlier refusal on the id, and leaves any run on it as it was, which answers false. */
+  runRefused(
     scopedRunId: string,
     runId: string,
     userId: string,
     error: string,
     meta?: RunStartMeta,
-  ): Promise<void> {
-    await this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error);
+    failOpen = true,
+  ): Promise<boolean> {
+    return this.insertRun('runRefused', scopedRunId, runId, userId, null, meta, error, failOpen);
   }
 
   private async insertRun(
@@ -372,12 +376,12 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
-               ${workspaceSql('$6', '$15')}, CAST($18 AS json))
+               ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb))
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -386,7 +390,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               environment_id = EXCLUDED.environment_id, workflow_version_id = EXCLUDED.workflow_version_id,
               review_id = EXCLUDED.review_id, dry_run = EXCLUDED.dry_run,
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
-              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL
+              org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL,
+              vars = EXCLUDED.vars
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -410,6 +415,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           error,
           REFUSED_RUN_ERROR_PREFIX,
           limits ? JSON.stringify(limits) : null,
+          meta?.vars ? JSON.stringify(meta.vars) : null,
         ],
       ],
       failOpen,
@@ -873,7 +879,7 @@ async function deriveRunWait(
   );
 }
 
-/** Under {@link lockRunRow}: whether a run that took no step, ended in error or left running with no workflow, runs again from now with `plan` and `limits`; a dry run, or one of another workflow or environment, does not. */
+/** Under {@link lockRunRow}: whether a run that took no step, ended in error or left running with no workflow, runs again from now with `plan`, `limits` and the variables in `meta`; a dry run, or one of another workflow or environment, does not. */
 export async function rearmUnstarted(
   em: EntityManager,
   scopedRunId: string,
@@ -887,7 +893,7 @@ export async function rearmUnstarted(
     `UPDATE runtime_runs
         SET status = 'running', error = NULL, outputs = NULL, finished_at = NULL, started_at = now(),
             plan_id = $2, plan = CAST($3 AS json), source = $4, environment = $5, workflow_version_id = $6,
-            review_id = $7, limits = CAST($10 AS json), active_since = NULL, ${CLEAR_SLOT}
+            review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL, ${CLEAR_SLOT}
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
         AND workflow_id IS NOT DISTINCT FROM $8 AND environment_id IS NOT DISTINCT FROM $9`,
     [
@@ -901,6 +907,7 @@ export async function rearmUnstarted(
       meta.workflowId ?? null,
       meta.environmentId ?? null,
       limits ? JSON.stringify(limits) : null,
+      meta.vars ? JSON.stringify(meta.vars) : null,
     ],
   );
   return rearmed === 1;

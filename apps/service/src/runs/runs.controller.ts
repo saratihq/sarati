@@ -393,6 +393,7 @@ export class RunsController {
       workflow_version_id: s.workflow_version_id,
       environment: s.environment,
       environment_id: s.environment_id,
+      variables: s.variables,
       status: s.status,
       source: s.source,
       dry_run: s.dry_run,

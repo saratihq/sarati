@@ -1,5 +1,7 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
+import type { VariableValue } from '../../runtime/variable-rules';
+
 export type RuntimeRunStatus = 'running' | 'waiting' | 'completed' | 'error' | 'cancelled';
 /** The statuses a run has ended in, from which it never moves on. */
 export const ENDED_RUN_STATUSES = [
@@ -96,6 +98,10 @@ export class RuntimeRunEntity {
   /** The org the run executed in — its workflow's, else the caller's; kept when the workflow is deleted. */
   @Column({ name: 'org_id', type: 'uuid', nullable: true })
   orgId!: string | null;
+
+  /** The variables the run was given as it was admitted, by name; null for one that uses none. */
+  @Column({ type: 'jsonb', nullable: true })
+  vars!: Record<string, VariableValue> | null;
 }
 
 /** One executed step (action/delay/waitForEvent); `step_key` is loop-iteration-unique. */

@@ -45,6 +45,7 @@ const FACTS: AuthoringFacts = {
   authOf: (type) => (type === 'slack.send_channel_message' ? 'oauth2' : 'none'),
   isTriggerType: (type) => type === 'rss.new_item',
   offersTrigger: (type) => OFFERED.has(type),
+  variables: new Set(['channel']),
 };
 
 /** One whose Composio listing failed or ran late: only what is offered without it is decided. */
@@ -535,6 +536,28 @@ describe('the one author-time gate', () => {
     ];
     expect(validateAuthoredIr(ir, FACTS).ref_warnings).toEqual(expected);
     expect(refWarningsOf(ir, FACTS)).toEqual(expected);
+  });
+
+  it("warns on a variable the workspace doesn't have, naming it and the step, and saves the workflow", () => {
+    const post = (text: string): Record<string, unknown> =>
+      doc({
+        nodes: [
+          node({
+            id: 'post',
+            name: 'Post it',
+            node_type: 'slack.send_channel_message',
+            parameters: { text },
+          }),
+        ],
+      });
+    const report = validateAuthoredIr(post('{{$vars.channel}} {{$vars.chanel}} {{ $vars.chanel }}'), FACTS);
+    expect(report).toMatchObject({
+      valid: true,
+      ref_warnings: [
+        '"Post it" uses {{$vars.chanel}}, but this workspace has no variable "chanel" — add it, or write the value itself',
+      ],
+    });
+    expect(validateAuthoredIr(post('{{$vars.channel}}'), FACTS).ref_warnings).toEqual([]);
   });
 
   it('throws the first error as a 422 carrying its machine code, for the commit path', () => {
@@ -1259,6 +1282,19 @@ describe('the warnings an edit brings', () => {
     expect(validateAuthoredIr(more, FACTS).warnings).toHaveLength(1);
     expect(brought(chat, more)).toEqual(NOTHING);
     expect(brought(chat, chat)).toEqual(NOTHING);
+  });
+
+  it("name a variable the workspace doesn't have with the edit that first uses it, and with none after", () => {
+    const uses = (...steps: ReturnType<typeof say>[]) => ({
+      ...chat,
+      nodes: [start('orchestr:trigger'), ...steps],
+    });
+    const used = uses(say('post', '{{$vars.gone}}'));
+    expect(brought(uses(say('post')), used).ref_warnings).toEqual([
+      expect.stringContaining('this workspace has no variable "gone"'),
+    ]);
+    expect(brought(used, uses({ ...say('post', 'To {{$vars.gone}}'), name: 'Tell sales' }))).toEqual(NOTHING);
+    expect(brought(used, uses(say('post', '{{$vars.gone}}'), say('next')))).toEqual(NOTHING);
   });
 
   it('name a step that was there before when the edit is what makes a save warn of it', () => {

@@ -1,5 +1,4 @@
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
-import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import { compileWorkflowIrDag } from './compile-ir-dag';
 import { assertReadsNoVariable, varsLeftAsText, varsUsedBy } from './vars-used';
 
@@ -235,7 +234,7 @@ describe('which variables a workflow reads', () => {
     }
   });
 
-  it('is refused until a run can be given their values', () => {
+  it('is refused where a workflow is called, until a called one can be given their values', () => {
     expect(refusalOf(() => assertReadsNoVariable(doc([step({ text: v('channel') })])))).toMatchObject({
       message:
         '"Post to Slack" uses {{$vars.channel}}, which needs a newer Sarati. Update Sarati, or write the value into the step itself.',
@@ -243,8 +242,5 @@ describe('which variables a workflow reads', () => {
       details: { code: 'needs_newer_version', node_id: 'post' },
     });
     expect(() => assertReadsNoVariable(doc([step({ text: '{{trigger.x}}' })]))).not.toThrow();
-    expect(() => new RuntimeCompiler().compile(doc([step({ text: v('channel') })]))).toThrow(
-      'needs a newer Sarati',
-    );
   });
 });

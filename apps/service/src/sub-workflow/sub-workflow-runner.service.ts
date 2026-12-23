@@ -5,6 +5,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
+import { assertReadsNoVariable } from '../compiler/vars-used';
 import { errorMessage } from '../common/error-message';
 import { isIdShape } from '../database/ids';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
@@ -99,6 +100,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
     let plan: DagPlan;
     try {
       plan = this.compiler.compile(ir, wf.id);
+      assertReadsNoVariable(ir);
     } catch (err) {
       throw new DomainError(`Sub-workflow "${wf.name}" can't run: ${errorMessage(err)}`);
     }

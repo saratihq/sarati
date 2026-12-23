@@ -1,5 +1,6 @@
 import { PARK_DELAY_ABOVE_MS } from '../src/runtime/timer-wait';
 import { lastRelease } from './support/earlier-build';
+import { ir, irEdge, irNode } from './support/golden-docs';
 import { MOCK_USER_ID, rollbackSuite, type RunRow } from './support/rollback';
 
 const WINDOW_MS = 10 * 60_000;
@@ -33,7 +34,7 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
       ).rows.map((r) => [r.step_key, r.decided_by]),
     );
 
-  it('carries on there — decided, woken and its in-flight step run once more — and is picked up where it was on coming back, a run killed there as it completed ending as it completed', async () => {
+  it('carries on there — decided, woken and its in-flight step run once more — and is picked up where it was on coming back with the variables it was given, a run killed there as it completed ending as it completed', async () => {
     const approve = (id: string, topic: string) => ({
       kind: 'waitForEvent',
       id,
@@ -67,6 +68,19 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
         (await post('/api/runs/async', { run_id: runId, plan: { id: `plan-${runId}`, nodes } })).status,
       ).toBe(201);
     }
+    const variable = { name: 'channel', type: 'text', default_value: '#sales' };
+    expect((await post('/api/variables', variable)).status).toBe(201);
+    const says = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        irNode('approve', 'orchestr:wait_for_event', { topic: 'where', timeout_minutes: 10 }),
+        irNode('say', 'text.concat', { texts: ['to ', '{{$vars.channel}}'], separator: '' }),
+      ],
+      [irEdge('trigger', 'approve'), irEdge('approve', 'say')],
+    );
+    for (const run_id of ['valued there', 'valued back']) {
+      expect((await post('/api/runs/async', { workflow_ir: says, run_id })).status).toBe(201);
+    }
     await eventually(
       () =>
         rollback.db().query<{ topic: string }>(
@@ -74,10 +88,10 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
             WHERE waiting_topic IS NOT NULL AND finished_at IS NULL`,
         ),
       (res) =>
-        res.rows.filter((r) => r.topic === '').length === 4 &&
+        res.rows.filter((r) => r.topic === '').length === 6 &&
         res.rows.filter((r) => r.topic === 'timer').length === 1 &&
         calls === 1,
-      'four approvals and a Wait step parked, and the call in flight',
+      'six approvals and a Wait step parked, and the call in flight',
     );
     await service.crash();
 
@@ -92,6 +106,8 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
       'fanned fork|0/legal',
       'fanned fork|1/finance',
       'untouched approve',
+      'valued back approve',
+      'valued there approve',
     ]);
     // Held, DBOS can't record the decided run's end on its status row: the run completes there, and the kill lands before DBOS records that.
     const holder = await rollback.systemDb();
@@ -103,11 +119,13 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
       ]);
       await decide('decided', 'approval', 'approve');
       await decide('fanned', 'legal', 'fork|0/legal');
+      await decide('valued%20there', 'where', 'approve');
       there = await eventually(
         runs,
         (now) =>
           now.decided?.status === 'completed' &&
           now.called?.status === 'completed' &&
+          now['valued there']?.status === 'completed' &&
           now.timed?.status === 'completed',
         `the decided run, the called run and the Wait step finishing on ${LAST_RELEASE.tag}`,
         PARKED_DELAY_MS / 100,
@@ -123,13 +141,14 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
     }
     expect((await workflows()).decided).toBe('PENDING');
 
-    await rollback.boot('this');
+    service = await rollback.boot('this');
     await decide('untouched', 'approval', 'approve');
     await decide('fanned', 'finance', 'fork|1/finance');
+    await decide('valued%20back', 'where', 'approve');
     const back = await eventually(
       runs,
-      (now) => now.untouched?.status === 'completed' && now.fanned?.status === 'completed',
-      'the untouched and the fanned run completing',
+      (now) => ['untouched', 'fanned', 'valued back'].every((id) => now[id]?.status === 'completed'),
+      'the untouched, the fanned and the valued run completing',
     );
     expect(back).toMatchObject({
       decided: there.decided,
@@ -139,6 +158,22 @@ describe(`a run this version starts, across a rollback to ${LAST_RELEASE.tag} an
     });
     expect(await forkDeciders()).toEqual({ 'fork|0/legal': MOCK_USER_ID, 'fork|1/finance': MOCK_USER_ID });
     expect(calls).toBe(2);
+    const said = await rollback
+      .db()
+      .query<{ say: string; vars: unknown }>(
+        `SELECT outputs->>'say' AS say, vars FROM runtime_runs WHERE vars IS NOT NULL`,
+      );
+    expect(said.rows).toEqual([1, 2].map(() => ({ say: 'to #sales', vars: { channel: '#sales' } })));
+    // The earlier release saved them with what the run returned; nobody is shown them there.
+    for (const id of ['valued%20there', 'valued%20back']) {
+      type Shown = { outputs: Record<string, unknown>; variables?: unknown };
+      const shown = (await (await fetch(`${service.base}/api/runs/${id}`)).json()) as Shown;
+      expect(shown.variables).toEqual({ channel: '#sales' });
+      const again = await post('/api/runs/from-ir', { workflow_ir: says, run_id: decodeURIComponent(id) });
+      for (const { outputs } of [shown, (await again.json()) as Shown]) {
+        expect(Object.keys(outputs).sort()).toEqual(['approve', 'say']);
+      }
+    }
     await eventually(
       workflows,
       (now) => Object.keys(plans).every((runId) => now[runId] === 'SUCCESS'),

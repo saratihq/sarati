@@ -1,0 +1,690 @@
+import type { INestApplication } from '@nestjs/common';
+import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
+import type { FetchLike } from '@sarati/actions-sdk';
+import { Client } from 'pg';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+
+import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/bootstrap';
+import { valuesAt } from '../src/environments/run-values';
+import { OrgManagementService } from '../src/orgs/org-management.service';
+import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
+import { AGENT_MODEL_CALL } from '../src/runtime/agent';
+import { RunRecorderService } from '../src/runtime/run-recorder.service';
+import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
+import { TriggersService } from '../src/triggers/triggers.service';
+import { type Account, addMember, insertAccount } from './support/accounts';
+import { insertApiKey } from './support/api-keys';
+import { ir, irEdge, irNode } from './support/golden-docs';
+import { listenOnLoopback } from './support/listen';
+import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+
+const SECRET_KEY = 'an-e2e-secret-key-for-environment-values';
+// Loopback, so the SDK's SSRF guard skips its DNS lookup; `feedFetch` answers the request itself.
+const FEED_URL = 'http://127.0.0.1/items';
+const SAYS = { texts: ['to ', '{{$vars.channel}}'], separator: '' };
+const NOT_SET = (where: string): string =>
+  `Workflow can't run: ${where} has no value for the variable "channel", which "say" uses`;
+
+let feed: unknown[] = [];
+const feedFetch: FetchLike = () =>
+  Promise.resolve({
+    status: 200,
+    headers: { forEach: (cb) => cb('application/json', 'content-type') },
+    text: () => Promise.resolve(JSON.stringify(feed)),
+    arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+  });
+
+/** A workflow of `trigger` whose one step says where the variable `channel` sends it. */
+const says = (trigger: string, parameters: Record<string, unknown> = {}) => ({
+  ...ir(
+    [
+      { ...irNode('trigger', trigger, parameters), metadata: { trigger: true } },
+      irNode('say', 'text.concat', SAYS),
+    ],
+    [irEdge('trigger', 'say')],
+  ),
+  name: `says ${trigger}`,
+});
+
+const TOOL = {
+  tool_name: 'say_where',
+  description: 'Says where.',
+  inputs: [{ name: 'who', type: 'string', description: 'who', required: false }],
+};
+
+interface RunRow {
+  id: string;
+  run_id: string;
+  status: string;
+  error: string | null;
+  source: string | null;
+  environment: string | null;
+  vars: unknown;
+  outputs: unknown;
+}
+
+describe("a run's values are its environment's (e2e, isolated DB, DBOS on)", () => {
+  let app: INestApplication;
+  let db: Client;
+  let owner: Account;
+  let member: Account;
+  let n = 0;
+
+  /** A workspace of the owner's with one member, and its environments' ids by name. */
+  interface Team {
+    org: string;
+    env: Record<string, string>;
+  }
+
+  const http = (): ReturnType<typeof request> => request(app.getHttpServer());
+  const as = (token: string, org: string, r: request.Test): request.Test =>
+    r.set('Authorization', `Bearer ${token}`).set('X-Org-Id', org);
+  const post = (t: Team, path: string, body: object, token = owner.session): request.Test =>
+    as(token, t.org, http().post(path)).send(body);
+  const get = (t: Team, path: string, token = owner.session): request.Test =>
+    as(token, t.org, http().get(path));
+
+  const team = async (): Promise<Team> => {
+    const org = (await app.get(OrgManagementService).createOrg(owner.id, `Values ${++n}`)).id;
+    await addMember(db, org, member.id, 'member');
+    const { rows } = await db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM environments WHERE org_id = $1`,
+      [org],
+    );
+    return { org, env: Object.fromEntries(rows.map(({ id, name }) => [name, id])) };
+  };
+
+  /** The team's variable `channel`, with a value under Default and one in each environment named. */
+  const channel = async (
+    t: Team,
+    { byDefault, ...inEach }: { byDefault?: string; production?: string; staging?: string },
+  ): Promise<void> => {
+    await post(t, '/api/variables', {
+      name: 'channel',
+      type: 'text',
+      ...(byDefault === undefined ? {} : { default_value: byDefault }),
+      values: Object.fromEntries(Object.entries(inEach).map(([name, value]) => [t.env[name]!, value])),
+    }).expect(201);
+  };
+  const setValue = (t: Team, value: object): request.Test =>
+    as(owner.session, t.org, http().patch('/api/variables/channel')).send(value);
+
+  const deploy = async (t: Team, doc: object): Promise<string> =>
+    (await post(t, '/api/deploy', { workflow_json: doc }).expect(201)).body.workflow_id as string;
+
+  const promote = async (t: Team, workflowId: string, environment: string): Promise<void> => {
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+      [workflowId],
+    );
+    const version = { environment_id: t.env[environment], version_id: rows[0]!.id };
+    await post(t, `/api/workflows/${workflowId}/promote`, version).expect(201);
+  };
+
+  const runsOf = async (workflowId: string): Promise<RunRow[]> =>
+    (
+      await db.query<RunRow>(
+        `SELECT id, run_id, status, error, source, environment, vars, outputs FROM runtime_runs
+          WHERE workflow_id = $1 ORDER BY started_at, id`,
+        [workflowId],
+      )
+    ).rows;
+
+  async function eventually<T>(what: string, read: () => Promise<T>, done: (value: T) => boolean) {
+    for (let i = 0; i < 300; i++) {
+      const value = await read();
+      if (done(value)) return value;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    throw new Error(`never saw ${what}`);
+  }
+  const ended = (workflowId: string, count = 1): Promise<RunRow[]> =>
+    eventually(
+      `${count} ended run(s) of ${workflowId}`,
+      () => runsOf(workflowId),
+      (runs) => runs.length === count && runs.every((r) => ['completed', 'error'].includes(r.status)),
+    );
+  const poll = (): Promise<unknown> => app.get(TriggersService).checkAppTriggers();
+
+  async function callTool(key: string, name: string, args: Record<string, unknown>) {
+    const { port } = app.getHttpServer().address() as { port: number };
+    const client = new McpClient({ name: 'e2e', version: '1.0.0' });
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+        requestInit: { headers: { Authorization: `Bearer ${key}` } },
+      }),
+    );
+    try {
+      return await client.callTool({ name, arguments: args });
+    } finally {
+      await client.close();
+    }
+  }
+
+  beforeAll(async () => {
+    const url = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: url });
+    await db.connect();
+    process.env.DATABASE_URL = url;
+    process.env.SECRET_KEY = SECRET_KEY;
+    process.env.PGBOSS_ENABLED = 'false';
+    process.env.THROTTLE_LIMIT = '10000';
+    process.env.MOCK_AUTH = 'false';
+    process.env.DBOS_ENABLED = 'true';
+    process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
+    owner = await insertAccount(db, 'owner', SECRET_KEY);
+    member = await insertAccount(db, 'member', SECRET_KEY);
+
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(SDK_POLLING_FETCH)
+      .useValue(feedFetch)
+      .overrideProvider(AGENT_MODEL_CALL)
+      .useValue(
+        new ScriptedAgentModel([
+          { text: 'looking', toolCalls: [{ id: 'c1', name: 'lookup', input: {} }] },
+          { text: 'done', toolCalls: [] },
+        ]),
+      )
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
+    app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
+    configureApp(app);
+    await app.init();
+    await listenOnLoopback(app);
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.close();
+    await db?.end();
+    process.env.DATABASE_URL = ADMIN_URL;
+    process.env.DBOS_ENABLED = 'false';
+  });
+
+  describe('where a run takes them from', () => {
+    let t: Team;
+    const kept = (run: RunRow | undefined) => ({
+      environment: run?.environment,
+      vars: run?.vars,
+      status: run?.status,
+    });
+
+    beforeAll(async () => {
+      t = await team();
+      await channel(t, { byDefault: '#test', production: '#sales', staging: '#staging' });
+    });
+
+    it('a webhook: the environment it is sent to, and none of it in what the run returns', async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      await promote(t, wf, 'staging');
+      for (const env of ['production', 'staging'])
+        await http().post(`/api/hooks/${wf}/${env}`).send({}).expect(202);
+      const runs = await ended(wf, 2);
+      expect(runs.map(kept)).toEqual([
+        { environment: 'production', vars: { channel: '#sales' }, status: 'completed' },
+        { environment: 'staging', vars: { channel: '#staging' }, status: 'completed' },
+      ]);
+      expect(runs[0]!.outputs).toEqual({ trigger: expect.anything() as unknown, say: 'to #sales' });
+    });
+
+    it('a chat, a polled event and a call by an agent: production', async () => {
+      const chat = await deploy(t, says('orchestr:chat'));
+      const answer = await http().post(`/api/chat/${chat}/production`).send({ chatInput: 'hi' }).expect(200);
+      expect(answer.body.reply).toBe('to #sales');
+
+      feed = [{ id: 'primed' }];
+      const polled = await deploy(t, says('http.new_item', { url: FEED_URL }));
+      await poll();
+      feed = [{ id: 'primed' }, { id: 'one' }];
+      await poll();
+      expect((await ended(polled)).map(kept)).toEqual([
+        { environment: 'production', vars: { channel: '#sales' }, status: 'completed' },
+      ]);
+
+      const tool = await deploy(t, says('orchestr:tool_trigger', TOOL));
+      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:invoke'] });
+      const called = await callTool(key, 'say_where', { who: 'ada' });
+      expect(JSON.stringify(called.content)).toContain('to #sales');
+      expect(JSON.stringify(called)).not.toContain('vars');
+      expect((await ended(tool)).map(kept)).toEqual([
+        { environment: 'production', vars: { channel: '#sales' }, status: 'completed' },
+      ]);
+    });
+
+    it('the editor, and a test of a step: Default, whatever values the sample brings', async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      const ran = await post(t, '/api/runs/from-ir', {
+        workflow_ir: says('orchestr:webhook'),
+        workflow_id: wf,
+        trigger_payload: { hello: 1 },
+      }).expect(201);
+      expect(ran.body.outputs).toEqual({ trigger: { hello: 1 }, say: 'to #test' });
+      expect((await ended(wf)).map(kept)).toEqual([
+        { environment: null, vars: { channel: '#test' }, status: 'completed' },
+      ]);
+
+      const step = await post(t, '/api/runs/test-step', {
+        node: { id: 'say', node_type: 'text.concat', name: 'say', parameters: SAYS },
+        sample_scope: { trigger: {}, vars$: { channel: '#made-up' } },
+      }).expect(201);
+      expect(step.body.outputs).toEqual({ trigger: {}, say: 'to #test' });
+    });
+
+    it("a test of an AI step: Default, for the step's own words unless they are given, and for its tools", async () => {
+      const without = await team();
+      const agent = (input: string) =>
+        ir(
+          [
+            irNode('trigger', 'orchestr:webhook', {}),
+            irNode('ask', 'orchestr:agent', {
+              model: { provider: 'claude', model: 'claude-opus-4-8' },
+              max_steps: 5,
+              input,
+            }),
+            irNode('where', 'text.concat', { tool_name: 'lookup', ...SAYS }),
+            irNode('after', 'text.concat', { texts: ['{{$vars.not_in_the_test}}'], separator: '' }),
+          ],
+          [irEdge('trigger', 'ask'), irEdge('ask', 'where', 'tool'), irEdge('ask', 'after')],
+        );
+      const test = (at: Team, input?: string) =>
+        post(at, '/api/runs/test-agent', {
+          workflow_ir: agent('{{$vars.task}}'),
+          node_id: 'ask',
+          ...(input ? { input } : {}),
+        });
+      const own = await test(t).expect(409);
+      expect(own.body).toMatchObject({ variables: ['task'] });
+      const tool = await test(without, 'where to?').expect(409);
+      expect(tool.body).toMatchObject({ variables: ['channel'] });
+      const ran = await test(t, 'where to?').expect(201);
+      expect(JSON.stringify(ran.body.outputs)).toContain('to #test');
+      expect(Object.keys(ran.body.outputs as object)).toEqual(['ask']);
+    });
+
+    it('"Test this branch": the environment it is tested in, for both sides', async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      const changed = says('orchestr:webhook');
+      changed.nodes[1] = irNode('say', 'text.concat', { ...SAYS, separator: '-' });
+      await post(t, `/api/workflows/${wf}/branches`, { name: 'dash' }).expect(201);
+      await post(t, `/api/workflows/${wf}/commit`, { workflow_json: changed, branch: 'dash' }).expect(201);
+      const review = await post(t, `/api/workflows/${wf}/reviews`, { source_branch: 'dash', title: 'Dash' });
+      const tested = await post(t, `/api/workflows/${wf}/reviews/${review.body.id}/test`, {
+        environment_id: t.env.staging,
+      }).expect(201);
+      expect(tested.body.verdict).toBe('green');
+      expect((await ended(wf, 2)).map(kept)).toEqual([
+        { environment: 'staging', vars: { channel: '#staging' }, status: 'completed' },
+        { environment: 'staging', vars: { channel: '#staging' }, status: 'completed' },
+      ]);
+    });
+
+    it('a plan a caller made: none, and a run whose steps read none keeps none', async () => {
+      const plan = {
+        id: 'made',
+        vars: [{ name: 'channel', node_id: 'say', node_name: 'say' }],
+        nodes: [
+          {
+            kind: 'action',
+            id: 'say',
+            actionId: 'text.concat',
+            props: { texts: ['{{vars$.channel}}'], separator: '' },
+          },
+        ],
+      };
+      const answer = await post(t, '/api/runs', { plan, run_id: 'made' });
+      expect(JSON.stringify(answer.body)).not.toContain('#');
+
+      const plain = says('orchestr:webhook');
+      plain.nodes[1] = irNode('say', 'text.concat', { texts: ['hello'], separator: '' });
+      const wf = await deploy(t, plain);
+      await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+      const { rows } = await db.query<{ vars: unknown; plan: object }>(
+        `SELECT vars, plan FROM runtime_runs WHERE id = $1`,
+        [(await ended(wf))[0]!.id],
+      );
+      expect(rows[0]!.vars).toBeNull();
+      expect(rows[0]!.plan).not.toHaveProperty('vars');
+    });
+  });
+
+  describe('a value that is not set where the run is', () => {
+    let t: Team;
+    beforeAll(async () => {
+      t = await team();
+      await channel(t, { byDefault: '#test', staging: '' });
+    });
+
+    it("refuses a webhook's run before any step, recorded once with the reason, which its sender is not told", async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      const refused = await http().post(`/api/hooks/${wf}/production`).send({}).expect(422);
+      expect(JSON.stringify(refused.body)).not.toMatch(/channel|say|value/);
+      const [run, ...more] = await ended(wf);
+      expect(more).toEqual([]);
+      expect(run).toMatchObject({
+        run_id: refused.body.run_id as string,
+        status: 'error',
+        error: NOT_SET('production'),
+        environment: 'production',
+        vars: null,
+      });
+      const { rows } = await db.query(`SELECT 1 FROM runtime_run_steps WHERE run_id = $1`, [run!.id]);
+      expect(rows).toEqual([]);
+    });
+
+    it('takes an empty text for a value', async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      await promote(t, wf, 'staging');
+      await http().post(`/api/hooks/${wf}/staging`).send({}).expect(202);
+      expect((await ended(wf)).map((r) => [r.status, r.vars])).toEqual([['completed', { channel: '' }]]);
+    });
+
+    it("tells a chat's visitor that it failed and not why, and records why", async () => {
+      const wf = await deploy(t, says('orchestr:chat'));
+      const answer = await http().post(`/api/chat/${wf}/production`).send({ chatInput: 'hi' });
+      expect(answer.status).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(answer.body)).not.toMatch(/channel|value/);
+      expect((await ended(wf)).map((r) => r.error)).toEqual([NOT_SET('production')]);
+    });
+
+    it('leaves one failed run of a polled event and goes on: the next event is seen, and the first never again', async () => {
+      feed = [{ id: 'primed' }];
+      const wf = await deploy(t, says('http.new_item', { url: FEED_URL }));
+      await poll();
+      feed = [{ id: 'primed' }, { id: 'one' }];
+      await poll();
+      await poll();
+      expect((await ended(wf)).map((r) => r.error)).toEqual([NOT_SET('production')]);
+
+      await setValue(t, { values: { [t.env.production!]: '#sales' } }).expect(200);
+      feed = [...feed, { id: 'two' }];
+      await poll();
+      const runs = await ended(wf, 2);
+      expect(runs.map((r) => [r.status, r.vars])).toEqual([
+        ['error', null],
+        ['completed', { channel: '#sales' }],
+      ]);
+      await setValue(t, { values: { [t.env.production!]: null } }).expect(200);
+    });
+
+    it('tells an agent the name that is missing and no value, and gives a key that can only call none of the run', async () => {
+      await post(t, '/api/variables', {
+        name: 'team',
+        type: 'text',
+        values: { [t.env.production!]: 'a value of no concern' },
+      }).expect(201);
+      const doc = says('orchestr:tool_trigger', TOOL);
+      doc.nodes[1] = irNode('say', 'text.concat', { ...SAYS, texts: ['{{$vars.team}} {{$vars.channel}}'] });
+      const wf = await deploy(t, doc);
+      const key = await insertApiKey(db, owner.id, t.org, { scopes: ['workflow:invoke'] });
+      const failed = await callTool(key, 'say_where', { who: 'ada' });
+      expect(failed.isError).toBe(true);
+      expect(JSON.stringify(failed)).toContain('no value for the variable');
+      expect(JSON.stringify(failed)).not.toContain('a value of no concern');
+      const [run] = await ended(wf);
+      expect((await get(t, `/api/runs/${run!.run_id}`, key)).status).toBe(403);
+    });
+
+    it('refuses a run from the editor and a test of a step by name', async () => {
+      const without = await team();
+      await channel(without, { production: '#sales' });
+      const ran = await post(without, '/api/runs/from-ir', { workflow_ir: says('orchestr:webhook') }).expect(
+        409,
+      );
+      expect(ran.body).toMatchObject({
+        code: 'variables_not_set',
+        variables: ['channel'],
+        detail: NOT_SET('Default'),
+      });
+      const step = await post(without, '/api/runs/test-step', {
+        node: { id: 'say', node_type: 'text.concat', name: 'say', parameters: SAYS },
+      }).expect(409);
+      expect(step.body.detail).toBe('Default has no value for the variable "channel", which "say" uses');
+    });
+
+    it('refuses "Test this branch" with no run and no verdict', async () => {
+      const wf = await deploy(t, says('orchestr:webhook'));
+      const changed = says('orchestr:webhook');
+      changed.nodes[1] = irNode('say', 'text.concat', { ...SAYS, separator: '-' });
+      await post(t, `/api/workflows/${wf}/branches`, { name: 'dash' }).expect(201);
+      await post(t, `/api/workflows/${wf}/commit`, { workflow_json: changed, branch: 'dash' }).expect(201);
+      const review = await post(t, `/api/workflows/${wf}/reviews`, { source_branch: 'dash', title: 'Dash' });
+      const path = `/api/workflows/${wf}/reviews/${review.body.id}`;
+      const tested = await post(t, `${path}/test`, { environment_id: t.env.production }).expect(409);
+      expect(tested.body).toMatchObject({ code: 'variables_not_set', variables: ['channel'] });
+      expect(await runsOf(wf)).toEqual([]);
+      const { rows } = await db.query(`SELECT 1 FROM review_test_results WHERE review_id = $1`, [
+        review.body.id,
+      ]);
+      expect(rows).toEqual([]);
+    });
+
+    it('ends a run recorded before and never started when its start comes again, and no run of another workflow', async () => {
+      const without = await team();
+      await channel(without, { production: '#sales' });
+      const [mine, other] = [
+        await deploy(without, says('orchestr:webhook')),
+        await deploy(without, says('orchestr:webhook')),
+      ];
+      const left = (id: string) =>
+        db.query(
+          `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, started_at, workflow_id, org_id, source, dry_run)
+           VALUES ($1, $2, $3, 'p', '{"id":"p","nodes":[]}', 'running', now(), $4, $5, 'webhook', false)`,
+          [`${owner.id}:${id}`, id, owner.id, id === 'mine' ? mine : other, without.org],
+        );
+      const start = (run_id: string) =>
+        post(without, '/api/runs/from-ir', {
+          workflow_ir: says('orchestr:webhook'),
+          workflow_id: mine,
+          run_id,
+        });
+      await left('mine');
+      await left('other');
+      expect((await start('mine').expect(409)).body).toMatchObject({
+        detail: NOT_SET('Default'),
+        code: 'variables_not_set',
+        run_id: 'mine',
+      });
+      await start('other').expect(409);
+      // The run on the id is deleted right after it was found there.
+      jest.spyOn(app.get(RunRecorderService), 'runRefused').mockResolvedValueOnce(false);
+      await start('gone').expect(409);
+      expect((await runsOf(mine)).map((r) => [r.status, r.error])).toEqual([['error', NOT_SET('Default')]]);
+      expect((await runsOf(other)).map((r) => [r.status, r.error])).toEqual([['running', null]]);
+    });
+
+    it('gives a start sent again the values of now, unless its run began', async () => {
+      const at = await team();
+      await channel(at, { production: '#sales' });
+      const wf = await deploy(at, says('orchestr:webhook'));
+      const start = (run_id: string) =>
+        post(at, '/api/runs/from-ir', { workflow_ir: says('orchestr:webhook'), workflow_id: wf, run_id });
+      await start('refused').expect(409);
+      await db.query(
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, started_at, workflow_id, org_id, source, dry_run, vars)
+         VALUES ($1, 'unbegun', $2, 'p', '{"id":"p","nodes":[]}', 'running', now(), $3, $4, 'api', false, '{"channel":"#old"}')`,
+        [`${owner.id}:unbegun`, owner.id, wf, at.org],
+      );
+      await setValue(at, { default_value: '#now' }).expect(200);
+      expect((await start('refused').expect(201)).body.outputs.say).toBe('to #now');
+      expect((await start('unbegun').expect(201)).body.outputs.say).toBe('to #now');
+
+      for (const value of ['#later', null]) {
+        await setValue(at, { default_value: value }).expect(200);
+        expect((await start('refused').expect(201)).body.outputs.say).toBe('to #now');
+      }
+      const runs = await ended(wf, 2);
+      expect(runs.map((r) => [r.status, r.vars])).toEqual([
+        ['completed', { channel: '#now' }],
+        ['completed', { channel: '#now' }],
+      ]);
+    });
+
+    it('fails the admission when the refusal can not be recorded, so that the event comes again', async () => {
+      feed = [{ id: 'primed' }];
+      const wf = await deploy(t, says('http.new_item', { url: FEED_URL }));
+      await poll();
+      feed = [{ id: 'primed' }, { id: 'one' }];
+      await db.query(
+        `ALTER TABLE runtime_runs ADD CONSTRAINT e2e_no_refusal CHECK (status <> 'error') NOT VALID`,
+      );
+      await poll().finally(() => db.query(`ALTER TABLE runtime_runs DROP CONSTRAINT e2e_no_refusal`));
+      expect(await runsOf(wf)).toEqual([]);
+      await poll();
+      expect((await ended(wf)).map((r) => r.error)).toEqual([NOT_SET('production')]);
+    });
+
+    it('still refuses to call a workflow that uses one', async () => {
+      const child = await deploy(t, says('orchestr:tool_trigger', TOOL));
+      const caller = ir(
+        [
+          irNode('trigger', 'orchestr:webhook', {}),
+          irNode('call', 'orchestr:call_workflow', { workflow_id: child, input: {} }),
+        ],
+        [irEdge('trigger', 'call')],
+      );
+      const ran = await post(t, '/api/runs/from-ir', { workflow_ir: caller });
+      expect(ran.status).toBeGreaterThanOrEqual(400);
+      expect(JSON.stringify(ran.body)).toContain('needs a newer Sarati');
+    });
+  });
+
+  it('shows the values a run was given to members of its workspace, and to nobody removed from it', async () => {
+    const t = await team();
+    await channel(t, { production: '#sales' });
+    const wf = await deploy(t, says('orchestr:webhook'));
+    await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+    const [run] = await ended(wf);
+    const path = `/api/runs/${encodeURIComponent(run!.id)}`;
+    const seen = await get(t, path, member.session).expect(200);
+    expect(seen.body.variables).toEqual({ channel: '#sales' });
+    expect(Object.keys(seen.body.outputs as object).sort()).toEqual(['say', 'trigger']);
+
+    // As an earlier release saves a run it ends.
+    await db.query(
+      `UPDATE runtime_runs SET outputs = (outputs::jsonb || '{"vars$":{"channel":"#sales"}}')::json WHERE id = $1`,
+      [run!.id],
+    );
+    const again = await get(t, path, member.session).expect(200);
+    expect(again.body.outputs).toEqual(seen.body.outputs);
+    const { body } = await get(t, `/api/runs/samples?workflow_id=${wf}`).expect(200);
+    expect(Object.keys(body.sample.outputs as object).sort()).toEqual(['say', 'trigger']);
+
+    await as(owner.session, t.org, http().delete(`/api/orgs/${t.org}/members/${member.id}`)).expect((r) =>
+      expect(r.status).toBeLessThan(300),
+    );
+    const after = await get(
+      { ...t, org: member.personalOrg },
+      `/api/runs/${encodeURIComponent(run!.id)}`,
+      member.session,
+    );
+    expect(after.body).toMatchObject({ status: 'not_found', variables: null });
+    expect(JSON.stringify(after.body)).not.toContain('#sales');
+  });
+
+  it('keeps them out of what a run saves when an error lane ends it, too', async () => {
+    const t = await team();
+    await channel(t, { byDefault: '#test', production: '#sales' });
+    const doc = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        irNode('boom', 'orchestr:code', { language: 'js', code: 'throw new Error("boom");' }),
+        irNode('say', 'text.concat', SAYS),
+        irNode('look', 'orchestr:code', { language: 'js', code: 'return Object.keys(steps);' }),
+      ],
+      [irEdge('trigger', 'boom'), irEdge('boom', 'say', 'error'), irEdge('say', 'look')],
+    );
+    const wf = await deploy(t, doc);
+    await http().post(`/api/hooks/${wf}/production`).send({}).expect(202);
+    const [run] = await ended(wf);
+    expect(run).toMatchObject({ status: 'completed', vars: { channel: '#sales' } });
+    expect(JSON.stringify(run!.outputs)).not.toContain('vars$');
+    expect(run!.outputs).toMatchObject({ say: 'to #sales' });
+
+    const ran = await post(t, '/api/runs/from-ir', { workflow_ir: doc }).expect(201);
+    expect(ran.body.outputs).toMatchObject({ say: 'to #test' });
+    expect(JSON.stringify(ran.body)).not.toContain('vars$');
+  });
+
+  it("never reads Default's for an environment it has no id of", async () => {
+    const t = await team();
+    await channel(t, { byDefault: '#test', production: '#sales' });
+    const at = { orgId: t.org, environment: 'production', environmentId: null };
+    expect([...(await valuesAt(app.get(DataSource).manager, at))]).toEqual([['channel', null]]);
+  });
+});
+
+/** The real service in its own process, so a restart is one. */
+describe('a run in progress (e2e, child process, DBOS on, mock auth)', () => {
+  let db: Client;
+  let databaseUrl: string;
+  let service: ServiceProcess | undefined;
+
+  const send = async (method: string, path: string, body?: unknown): Promise<Record<string, unknown>> => {
+    const res = await fetch(`${service!.base}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const answer = (await res.json()) as Record<string, unknown>;
+    if (!res.ok) throw new Error(`${method} ${path} ${res.status} ${JSON.stringify(answer)}`);
+    return answer;
+  };
+  const run = async (runId: string, status: string): Promise<Record<string, unknown>> => {
+    for (let i = 0; i < 300; i++) {
+      const now = await send('GET', `/api/runs/${runId}`).catch(() => ({ status: 'unreachable' }));
+      if (now.status === status) return now;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error(`${runId} never was ${status}\n${service?.log().slice(-4_000) ?? ''}`);
+  };
+
+  beforeAll(async () => {
+    databaseUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+  }, 90_000);
+
+  afterAll(async () => {
+    await service?.crash();
+    await db.end();
+  }, 30_000);
+
+  it('keeps its values through a change of them and a restart, while the next run gets the new ones', async () => {
+    const doc = ir(
+      [
+        irNode('trigger', 'orchestr:webhook', {}),
+        irNode('approve', 'orchestr:wait_for_event', { topic: 'ok', timeout_minutes: 10 }),
+        irNode('say', 'text.concat', SAYS),
+      ],
+      [irEdge('trigger', 'approve'), irEdge('approve', 'say')],
+    );
+    await send('POST', '/api/variables', { name: 'channel', type: 'text', default_value: '#before' });
+    await send('POST', '/api/runs/async', { workflow_ir: doc, run_id: 'first' });
+    await run('first', 'waiting');
+    await send('PATCH', '/api/variables/channel', { default_value: '#after' });
+    await send('POST', '/api/runs/async', { workflow_ir: doc, run_id: 'second' });
+    await run('second', 'waiting');
+
+    await service!.crash();
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+    for (const [id, channel] of [
+      ['first', '#before'],
+      ['second', '#after'],
+    ] as const) {
+      await send('POST', `/api/runs/${id}/events`, { topic: 'ok', payload: {} });
+      const done = await run(id, 'completed');
+      expect(done.variables).toEqual({ channel });
+      expect(done.outputs).toMatchObject({ say: `to ${channel}` });
+      expect(done.outputs).not.toHaveProperty(['vars$']);
+    }
+  }, 120_000);
+});

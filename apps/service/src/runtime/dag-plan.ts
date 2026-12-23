@@ -1,6 +1,7 @@
 import type { AgentProvider, DagAgentTool } from './agent';
 import type { Condition } from './conditions';
 import type { ActionNode, CodeNode, DelayNode, WaitForEventNode } from './run-plan';
+import type { VariableUse } from './variable-rules';
 
 /**
  * DagPlan — the FLAT general-DAG executable shape, and the ONE plan the runtime executes (
@@ -175,6 +176,8 @@ export type DagNode = (
 export interface DagPlan {
   id: string;
   nodes: DagNode[];
+  /** Each variable a workflow's steps read, with the first step that does; absent when they read none. */
+  vars?: VariableUse[];
 }
 
 // No step can have this id: a "#" is refused in one.

@@ -1,3 +1,5 @@
+import type { DataSource } from 'typeorm';
+
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import type { VectorStore } from '../generation/vector-store';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
@@ -53,7 +55,12 @@ const stubVectorStore = {
 const stubTriggerCatalog = { list: () => Promise.resolve([]) } as unknown as TriggerCatalogService;
 
 describe('control-node schema parity — palette (node-types controller) vs composer (compose-catalog)', () => {
-  const catalog = new ComposeCatalogService(stubVectorStore, stubTriggerCatalog, {} as PlatformKeysService);
+  const catalog = new ComposeCatalogService(
+    stubVectorStore,
+    stubTriggerCatalog,
+    {} as PlatformKeysService,
+    {} as DataSource,
+  );
 
   it('the palette serves exactly the 8 shared control constructs', () => {
     expect([...CONTROL_NODE_SCHEMAS].map((s) => s.type).sort()).toEqual([...SHARED_CONTROL_TYPES].sort());

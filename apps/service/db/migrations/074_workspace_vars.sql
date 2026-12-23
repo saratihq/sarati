@@ -1,5 +1,6 @@
 -- 074 — a workspace's variables: one row per name, with its type and the value under Default, and one row per value an
--- environment has of its own. A value that is not set has no row (NULL under Default); an empty text is a value. Idempotent.
+-- environment has of its own. A value that is not set has no row (NULL under Default); an empty text is a value. A run keeps
+-- the values it was given. Idempotent.
 
 CREATE TABLE IF NOT EXISTS public.workspace_vars (
     org_id uuid NOT NULL,
@@ -24,3 +25,5 @@ CREATE TABLE IF NOT EXISTS public.workspace_var_values (
 );
 
 CREATE INDEX IF NOT EXISTS ix_workspace_var_values_environment_id ON public.workspace_var_values USING btree (environment_id);
+
+ALTER TABLE public.runtime_runs ADD COLUMN IF NOT EXISTS vars jsonb;

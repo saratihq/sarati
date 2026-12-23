@@ -8,6 +8,13 @@ export type VariableType = (typeof VARIABLE_TYPES)[number];
 /** A value that is set; an empty text is one. */
 export type VariableValue = string | number | boolean;
 
+/** A variable one step of a workflow reads. */
+export interface VariableUse {
+  name: string;
+  node_id: string;
+  node_name: string;
+}
+
 /** The most variables one workspace has. */
 export const MAX_VARIABLES = 100;
 

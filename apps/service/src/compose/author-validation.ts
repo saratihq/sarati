@@ -2,7 +2,8 @@ import { isTriggerNode } from '../compiler/compile-ir';
 import { AGENT_TOOL_PORT_TYPE, compileWorkflowIrDag, ROUTED_PORT_TYPES } from '../compiler/compile-ir-dag';
 import { ignoredErrorWires } from '../compiler/ignored-wires';
 import { lintDataRefs } from '../compiler/ref-lint';
-import { assertReadsNoVariable } from '../compiler/vars-used';
+import { VARS_ROOT } from '../compiler/vars-ref';
+import { varsUsedBy } from '../compiler/vars-used';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
@@ -106,6 +107,8 @@ export interface CatalogFacts {
 export interface AuthoringFacts extends CatalogFacts {
   /** Whether the trigger picker offers `type` there, or why it can't say: only Composio's listing could, and it can't be read now. */
   offersTrigger: (nodeType: string) => boolean | UnreadListing;
+  /** The names of the variables the workspace has. */
+  variables: ReadonlySet<string>;
 }
 
 interface DocNode {
@@ -570,9 +573,7 @@ function compiled(
     });
   }
   try {
-    const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId);
-    assertReadsNoVariable(ir);
-    return { plan, problem: null };
+    return { plan: compileWorkflowIrDag(ir as unknown as WorkflowIR, workflowId), problem: null };
   } catch (err) {
     const details = err instanceof DomainError ? (err.details ?? {}) : {};
     const nodeId = typeof details.node_id === 'string' ? details.node_id : undefined;
@@ -628,8 +629,8 @@ export function unconfiguredConnections(
   return connectionRequirements(ir, facts).filter((req) => !req.configured);
 }
 
-/** Every save-time warning about a document's data refs: {@link lintDataRefs}, and one for `{{$account…}}` on a step whose action signs in to nothing. */
-export function refWarningsOf(ir: Record<string, unknown>, facts: CatalogFacts): string[] {
+/** Every save-time warning about a document's data refs: {@link lintDataRefs}, one for `{{$account…}}` on a step whose action signs in to nothing, and one for a variable the workspace doesn't have. */
+export function refWarningsOf(ir: Record<string, unknown>, facts: AuthoringFacts): string[] {
   const signsInToNothing = (node: Pick<DocNode, 'node_type' | 'metadata'>): boolean =>
     !isTriggerNode(node) && isRoutableActionType(node.node_type) && facts.authOf(node.node_type) === 'none';
   const accountless = nodesOf(ir).flatMap((node) => {
@@ -639,7 +640,13 @@ export function refWarningsOf(ir: Record<string, unknown>, facts: CatalogFacts):
       `"${node.name}" uses ${accountRefText(field)}, but its action signs in to nothing, so nothing can fill it`,
     ];
   });
-  return [...lintDataRefs(ir, signsInToNothing), ...accountless];
+  const unknown = varsUsedBy(ir)
+    .filter(({ name }) => !facts.variables.has(name))
+    .map(
+      ({ name, node_name }) =>
+        `"${node_name}" uses {{${VARS_ROOT}.${name}}}, but this workspace has no variable "${name}" — add it, or write the value itself`,
+    );
+  return [...lintDataRefs(ir, signsInToNothing), ...accountless, ...unknown];
 }
 
 /** The most steps, the trigger included, and connections a saved workflow may hold, and cases one Switch may. */

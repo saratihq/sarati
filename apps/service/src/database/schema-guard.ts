@@ -354,7 +354,7 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
   {
     migration: '074_workspace_vars.sql',
     probe:
-      "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_workspace_var_values_environment_id'",
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_runs' AND column_name='vars'",
   },
   {
     migration: '076_unclean_ends.sql',

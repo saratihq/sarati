@@ -1,5 +1,6 @@
 import { DomainError } from '../common/domain-error';
 import type { IRNode } from '../ir/models';
+import type { VariableUse } from '../runtime/variable-rules';
 import { isCodeNode, isIfNode } from './compile-ir';
 import { isLoopNode, isSwitchNode, valuesFilledIn } from './compile-ir-dag';
 import { variablesIn, VARS_ROOT } from './vars-ref';
@@ -8,13 +9,6 @@ import { variablesIn, VARS_ROOT } from './vars-ref';
 interface Doc {
   nodes?: unknown;
   edges?: unknown;
-}
-
-/** A variable one step of a workflow reads. */
-export interface VariableUse {
-  name: string;
-  node_id: string;
-  node_name: string;
 }
 
 /** Every variable a workflow reads, once for each step that does, in the document's order: the one answer for the compiler's doors and for whoever moves, lists or deletes. A Code step's text is not read. */

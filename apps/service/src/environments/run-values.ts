@@ -1,0 +1,80 @@
+import type { EntityManager } from 'typeorm';
+
+import { DomainError } from '../common/domain-error';
+import { rawQuery } from '../database/raw-query';
+import type { VariableUse, VariableValue } from '../runtime/variable-rules';
+
+/** Where a run takes its values from: an environment of a workspace, or Default when it names none. */
+export interface ValuePlace {
+  orgId: string | null;
+  environment: string | null;
+  environmentId: string | null;
+}
+
+/** Every variable of a workspace with its value in one place, null where it is not set there. */
+export type PlacedValues = ReadonlyMap<string, VariableValue | null>;
+
+const MISSING = 'variables_not_set';
+const MOST_NAMED = 3;
+
+/** The workspace's variables with their values in `place`; an environment's own only, never Default's instead. */
+export async function valuesAt(em: EntityManager, place: ValuePlace): Promise<PlacedValues> {
+  if (!place.orgId) return new Map();
+  const rows = await rawQuery<{ name: string; value: VariableValue | null }>(
+    em,
+    `SELECT v.name, CASE WHEN $3::boolean THEN v.default_value ELSE x.value END AS value
+       FROM workspace_vars v
+       LEFT JOIN workspace_var_values x ON x.org_id = v.org_id AND x.name = v.name AND x.environment_id = $2::uuid
+      WHERE v.org_id = $1`,
+    [place.orgId, place.environmentId, place.environment === null && place.environmentId === null],
+  );
+  return new Map(rows.map(({ name, value }) => [name, value]));
+}
+
+/** The values `uses` name, out of those a workspace has in `place`; refused when one is not set there. */
+export function valuesFor(
+  uses: readonly VariableUse[],
+  place: ValuePlace,
+  held: PlacedValues,
+): Record<string, VariableValue> {
+  const missing = uses.filter(({ name }) => (held.get(name) ?? null) === null);
+  if (missing.length > 0) throw valuesMissing(missing, place, held);
+  return Object.fromEntries(uses.map(({ name }) => [name, held.get(name)!]));
+}
+
+/** Whether `err` refuses a run because a variable it uses has no value where it runs. */
+export function isValueMissing(err: unknown): err is DomainError {
+  return err instanceof DomainError && err.details?.code === MISSING;
+}
+
+/** The names of all the variables a workspace has: the one a workflow is in, or `orgId`. */
+export async function variableNames(
+  em: EntityManager,
+  at: { workflowId: string } | { orgId: string | null },
+): Promise<ReadonlySet<string>> {
+  const [where, id] =
+    'workflowId' in at
+      ? ['org_id = (SELECT org_id FROM workflows WHERE id = $1)', at.workflowId]
+      : ['org_id = $1', at.orgId];
+  const rows = await rawQuery<{ name: string }>(em, `SELECT name FROM workspace_vars WHERE ${where}`, [id]);
+  return new Set(rows.map(({ name }) => name));
+}
+
+function valuesMissing(missing: VariableUse[], place: ValuePlace, held: PlacedValues): DomainError {
+  const byName = [...new Map(missing.map((use) => [use.name, use])).values()];
+  const unknown = byName.filter(({ name }) => !held.has(name));
+  const unset = byName.filter(({ name }) => held.has(name));
+  const why = [
+    ...(unknown.length > 0 ? [`this workspace has no ${named(unknown)}`] : []),
+    ...(unset.length > 0 ? [`${place.environment ?? 'Default'} has no value for the ${named(unset)}`] : []),
+  ];
+  return new DomainError(why.join('; '), 409, { code: MISSING, variables: byName.map(({ name }) => name) });
+}
+
+function named(uses: VariableUse[]): string {
+  const shown = uses
+    .slice(0, MOST_NAMED)
+    .map(({ name, node_name }) => `"${name}", which "${node_name}" uses`);
+  const more = uses.length - shown.length;
+  return `variable${uses.length > 1 ? 's' : ''} ${[...shown, ...(more > 0 ? [`${more} more`] : [])].join(', and ')}`;
+}

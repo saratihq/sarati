@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import type { DataSource } from 'typeorm';
 
 import { DomainError } from '../common/domain-error';
 import { type AuthoringFacts, type CatalogFacts, triggerTypesOf } from './author-validation';
+import { variableNames } from '../environments/run-values';
 import { CONTROL_NODE_SCHEMAS } from '../generation/control-node-types';
 import { VectorStore } from '../generation/vector-store';
 import { CODE_LANGUAGE_CHOICES, DEFAULT_CODE_LANGUAGE } from '../runtime/run-plan';
@@ -91,6 +94,7 @@ export class ComposeCatalogService {
     private readonly vectorStore: VectorStore,
     private readonly triggerCatalog: TriggerCatalogService,
     private readonly platformKeys: PlatformKeysService,
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   /**
@@ -121,9 +125,13 @@ export class ComposeCatalogService {
   async authoringFactsFor(triggerTypes: readonly string[], at: AuthoringScope): Promise<AuthoringFacts> {
     const decided = (type: string): boolean | null => this.triggerCatalog.offeredWithoutComposio(type);
     const asksComposio = triggerTypes.some((type) => decided(type) === null && isAppTriggerType(type));
-    const live = asksComposio ? await this.liveTriggerTypes(at) : 'listing_unavailable';
+    const [live, variables] = await Promise.all([
+      asksComposio ? this.liveTriggerTypes(at) : ('listing_unavailable' as const),
+      variableNames(this.dataSource.manager, at),
+    ]);
     return {
       ...this.facts(),
+      variables,
       offersTrigger: (type) => decided(type) ?? (typeof live === 'string' ? live : live.has(type)),
     };
   }

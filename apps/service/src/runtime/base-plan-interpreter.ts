@@ -56,7 +56,7 @@ import {
   headWhenLarge,
   type RunRecorder,
 } from './run-recorder.service';
-import { itemRound, whileRound } from './run-names';
+import { itemRound, whileRound, withoutVariables } from './run-names';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
@@ -429,8 +429,8 @@ export abstract class BasePlanInterpreter {
       } catch (err) {
         // An error lane ran to completion — the run is DONE and SUCCESSFUL.
         if (err instanceof ErrorLaneHalt) {
-          await ctx.record?.recorder.runFinished(ctx.record.runId, scope, null);
-          return { planId: plan.id, outputs: scope, trace: ctx.trace };
+          await ctx.record?.recorder.runFinished(ctx.record.runId, withoutVariables(scope), null);
+          return { planId: plan.id, outputs: withoutVariables(scope), trace: ctx.trace };
         }
         // Terminal state is written HERE, not by the caller, so a DBOS crash-resume
         // that finishes the workflow also finishes the record.
@@ -441,8 +441,8 @@ export abstract class BasePlanInterpreter {
         }
         throw err;
       }
-      await ctx.record?.recorder.runFinished(ctx.record.runId, scope, null);
-      return { planId: plan.id, outputs: scope, trace: ctx.trace };
+      await ctx.record?.recorder.runFinished(ctx.record.runId, withoutVariables(scope), null);
+      return { planId: plan.id, outputs: withoutVariables(scope), trace: ctx.trace };
     } finally {
       ctx.held.release();
       heldRun.release();
@@ -1003,7 +1003,7 @@ export abstract class BasePlanInterpreter {
     stepKey: string,
     ctx: RunContext,
   ): Promise<unknown> {
-    const input: CodeInput = { steps: scope, trigger: scope.trigger };
+    const input: CodeInput = { steps: withoutVariables(scope), trigger: scope.trigger };
     const recorded = await this.inStep(ctx, stepKey, () => {
       stepIs('code');
       return this.runWithRetry(node.retry, ctx, this.triesOf(stepKey, ctx), () =>

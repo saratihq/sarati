@@ -138,6 +138,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
         authOf: () => 'none',
         isTriggerType: () => false,
         offersTrigger: (type) => type.startsWith('orchestr:'),
+        variables: new Set(),
       };
       return applyOpsJudged(ir, ops.map(parseOp), new Set(['text.concat']), facts, { known });
     });

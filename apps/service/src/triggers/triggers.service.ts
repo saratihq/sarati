@@ -25,6 +25,7 @@ import { PG_POOL } from '../database/tokens';
 import { canonicalEnvName } from '../environments/env-name';
 import { isWorkspaceRunLimit, recordedWorkspaceRunLimit } from '../entitlements/run-limits';
 import { EnvironmentsService } from '../environments/environments.service';
+import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
 import {
@@ -227,9 +228,14 @@ export class TriggersService implements OnModuleInit {
     const { environmentId } = resolved;
     const called = environmentId ? { workflowId, environmentId, triggerNodeId: node.id } : null;
     const plan = await this.webhookPlan(wf, ir, called);
-    const runIds = [await this.admitWebhookRun(wf, resolved, plan, trigger, newId())];
+    const runId = newId();
+    try {
+      await this.admitWebhookRun(wf, resolved, plan, trigger, runId);
+    } catch (err) {
+      throw isValueMissing(err) ? webhookRunFailed(runId) : err;
+    }
     await this.acceptedCall(called);
-    return { runIds };
+    return { runIds: [runId] };
   }
 
   /**
@@ -1116,9 +1122,9 @@ export class TriggersService implements OnModuleInit {
   }
 }
 
-// An app's event refused for its own data is done too: its run is recorded as failed, and a resend or the next poll can't change it.
+// An app's event refused for its own data, or for a variable with no value, is done too: its run is recorded as failed, and a resend or the next poll can't change it.
 function settledForAnApp(err: unknown): err is DomainError {
-  return isRunExists(err) || isDataRefusal(err);
+  return isRunExists(err) || isDataRefusal(err) || isValueMissing(err);
 }
 
 /** Map an SDK `handleRequest` throw to the intake's status: 401 for a bad signature, else 400. */
@@ -1142,6 +1148,13 @@ export function coerceWebhookBody(body: unknown): Record<string, unknown> {
 
 function chatRunFailed(runId: string): DomainError {
   return new DomainError("This workflow couldn't answer. Its owner can see why in its runs.", 422, {
+    run_id: runId,
+  });
+}
+
+// As for a chat's visitor: the reason names a step and a variable, which are not the sender's to know.
+function webhookRunFailed(runId: string): DomainError {
+  return new DomainError("This workflow couldn't run. Its owner can see why in its runs.", 422, {
     run_id: runId,
   });
 }

@@ -9,6 +9,22 @@ export const TRIGGER_NAME = 'trigger';
 /** The name every run keeps its workflow's variables under — persisted in plans and in runs in progress. No step and no loop's item can have it. */
 export const VARS_NAME = 'vars$';
 
+/** What a run holds without its variables, which never leave it; `scope` itself when it has none. */
+export function withoutVariables(scope: Record<string, unknown>): Record<string, unknown> {
+  if (!Object.hasOwn(scope, VARS_NAME)) return scope;
+  const rest = { ...scope };
+  delete rest[VARS_NAME];
+  return rest;
+}
+
+/** What a run starts with: `scope`, with `values` as its variables and no others. */
+export function withVariables(
+  scope: Record<string, unknown> | undefined,
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  return { ...withoutVariables(scope ?? {}), [VARS_NAME]: values };
+}
+
 const DEFAULT_ITEM_VAR = 'item';
 
 /** What a loop over items calls its current item. */

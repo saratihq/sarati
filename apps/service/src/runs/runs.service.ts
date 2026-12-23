@@ -9,6 +9,8 @@ import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import { nodeIdProblem, sizeProblem, validateAuthoredIr } from '../compose/author-validation';
+import { AGENT_TOOL_PORT_TYPE } from '../compiler/compile-ir-dag';
+import { varsUsedBy } from '../compiler/vars-used';
 import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { POSITION_PATH } from '../compose/compose-merge';
 import type { EnvConfig } from '../config/env.config';
@@ -36,8 +38,15 @@ import {
 import { isDurableCancellation, isUnknownDurableRun } from '../dbos/dbos-durable-step';
 import { DbosRuntime, type DurableRun } from '../dbos/dbos-runtime';
 import { callInStep } from '../dbos/runs-under-way';
+import {
+  isValueMissing,
+  type PlacedValues,
+  type ValuePlace,
+  valuesAt,
+  valuesFor,
+} from '../environments/run-values';
 import { computeDiff } from '../ir/diff';
-import type { WorkflowIR } from '../ir/models';
+import { edgePortType, type WorkflowIR } from '../ir/models';
 import { recordedMarkerOf } from '../providers/dry-run-marker';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
 import type { AgentWorkflowCatalog } from '../runtime/agent';
@@ -65,6 +74,7 @@ import {
   truncatedValueOf,
   withRunLock,
 } from '../runtime/run-recorder.service';
+import { withoutVariables, withVariables } from '../runtime/run-names';
 import type { RunMeter } from '../runtime/run-meter';
 import type { SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
@@ -73,6 +83,7 @@ import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
+import type { VariableUse, VariableValue } from '../runtime/variable-rules';
 import { runBegins } from '../tracing/load';
 import {
   reachesRun,
@@ -322,6 +333,8 @@ export type RunDetail = RunStatus & {
   /** The env the run executed under (historical name snapshot) — null = Default. */
   environment: string | null;
   environment_id: string | null;
+  /** The variables the run was given as it started, by name; null for one that uses none. */
+  variables: Record<string, VariableValue> | null;
   source: string | null;
   /** Dry run (preview): this run fired no state-changing external call. */
   dry_run: boolean;
@@ -364,6 +377,14 @@ export interface AdmittedRun {
   outcome: (forHandle?: boolean) => Promise<RunResult>;
 }
 
+function placeOf(meta: Pick<RunStartMeta, 'orgId' | 'environment' | 'environmentId'>): ValuePlace {
+  return {
+    orgId: meta.orgId ?? null,
+    environment: meta.environment ?? null,
+    environmentId: meta.environmentId ?? null,
+  };
+}
+
 type PlanAdmission = RunAdmission & { plan: DagPlan };
 
 interface PreparedAdmission {
@@ -371,6 +392,18 @@ interface PreparedAdmission {
   admission: PlanAdmission;
   /** What it was counted as, once its admission recorded it. */
   held?: HeldRun;
+  /** Why it can't start, where its id already holds a run: one that began answers as ever. */
+  refusal?: DomainError;
+}
+
+/** What the caller of a run refused for its variables is told, for one recorded under `runId`. */
+function refusedRun(err: DomainError, runId: string): DomainError {
+  return new DomainError(`${REFUSED_RUN_ERROR_PREFIX}${err.message}`, err.status, {
+    ...err.details,
+    run_id: runId,
+    failed_node_id: null,
+    steps: [],
+  });
 }
 
 interface InProcessRun {
@@ -483,17 +516,18 @@ export class RunsService implements OnApplicationShutdown {
     runs: ReadonlyArray<{ plan: DagPlan; opts: RunDispatchOptions }>,
   ): Promise<Array<PromiseSettledResult<AdmittedRun>>> {
     if (runs.length === 0) return [];
-    const prepared = await this.prepareAdmissions(runs);
-    const recorded = this.recorder
-      ? await this.recordWithRoom(this.recorder, prepared)
-      : prepared.map(() => true);
+    const prepared = await this.withTheirVariables(await this.prepareAdmissions(runs));
+    const recorded =
+      this.recorder && !prepared.some(({ refusal }) => refusal)
+        ? await this.recordWithRoom(this.recorder, prepared)
+        : prepared.map(({ refusal }) => !refusal);
     return Promise.allSettled(
       prepared.map(async (run, i) => {
         try {
           return await this.startAdmitted(run, recorded[i]!);
         } catch (err) {
           run.held?.release();
-          throw err;
+          throw isValueMissing(err) ? refusedRun(err, run.admission.runId) : err;
         }
       }),
     );
@@ -555,9 +589,59 @@ export class RunsService implements OnApplicationShutdown {
     });
   }
 
+  // Each run with the values its plan names, read once for those that start together. One with a value missing starts none of them, and alone is recorded as refused; a failure to record that fails the admission (row 23).
+  private async withTheirVariables(prepared: PreparedAdmission[]): Promise<PreparedAdmission[]> {
+    const read = new Map<string, Promise<PlacedValues>>();
+    const at = (place: ValuePlace): Promise<PlacedValues> => {
+      const key = JSON.stringify(place);
+      const values = read.get(key) ?? this.readValues(place);
+      read.set(key, values);
+      return values;
+    };
+    try {
+      return await Promise.all(
+        prepared.map(async (run) => {
+          const { plan, meta } = run.admission;
+          if (!plan.vars) return run;
+          const place = placeOf(meta);
+          const vars = valuesFor(plan.vars, place, await at(place));
+          return {
+            opts: { ...run.opts, initialScope: withVariables(run.opts.initialScope, vars) },
+            admission: { ...run.admission, meta: { ...meta, vars } },
+          };
+        }),
+      );
+    } catch (err) {
+      if (!isValueMissing(err) || prepared.length > 1) throw err;
+      const [run] = prepared;
+      const { scopedRunId, runId, userId, meta } = run!.admission;
+      const message = `${REFUSED_RUN_ERROR_PREFIX}${err.message}`;
+      const held =
+        (await this.recorder?.runRefused(scopedRunId, runId, userId, message, meta, false)) === false;
+      if (!held) throw refusedRun(err, runId);
+      return [{ ...run!, refusal: err }];
+    }
+  }
+
+  private readValues(place: ValuePlace): Promise<PlacedValues> {
+    if (!this.dataSource) throw new Error('no database to read the variables from');
+    return valuesAt(this.dataSource.manager, place);
+  }
+
+  // What a test of a step starts with: the sample it was sent, and Default's values for the variables `uses` names.
+  private async testScope(
+    sample: Record<string, unknown>,
+    uses: readonly VariableUse[],
+    orgId: string | null | undefined,
+  ): Promise<Record<string, unknown>> {
+    if (uses.length === 0) return sample;
+    const place = placeOf({ orgId });
+    return withVariables(sample, valuesFor(uses, place, await this.readValues(place)));
+  }
+
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
   private async startAdmitted(
-    { opts, admission, held }: PreparedAdmission,
+    { opts, admission, held, refusal }: PreparedAdmission,
     recorded: boolean,
   ): Promise<AdmittedRun> {
     const { scopedRunId: scoped, runId, plan } = admission;
@@ -568,8 +652,9 @@ export class RunsService implements OnApplicationShutdown {
     }
     // DBOS can't inject our dry-run http client, so a dry run must take the in-process path.
     if (this.dbosEnabled && !opts.dryRun) {
-      const start = (): Promise<DurableRun> =>
-        this.dbos.startDurably(plan, {
+      const start = async (): Promise<DurableRun> => {
+        if (refusal && !(await this.dbos.holdsWorkflow(scoped))) throw refusal;
+        return this.dbos.startDurably(plan, {
           externalUserId: opts.externalUserId,
           runId: scoped,
           initialScope: opts.initialScope,
@@ -580,6 +665,7 @@ export class RunsService implements OnApplicationShutdown {
           chatChannelKey: opts.chatChannelKey,
           limits,
         });
+      };
       const durable = await this.startDurable(scoped, recorded ? null : admission, start);
       return { runId, outcome: (forHandle) => this.settle(durable.result(forHandle), scoped, runId) };
     }
@@ -653,7 +739,8 @@ export class RunsService implements OnApplicationShutdown {
       await em.transaction(async (tx) => {
         await lockRunRow(tx, scoped);
         if (this.dbosEnabled && (await this.dbos.holdsWorkflow(scoped))) return;
-        await refuseUnstarted(tx, scoped, `it could not be started: ${errorMessage(cause)}`);
+        const why = isValueMissing(cause) ? cause.message : `it could not be started: ${errorMessage(cause)}`;
+        await refuseUnstarted(tx, scoped, why);
       });
     } catch (err) {
       this.logger.error(`run ${scoped} could not be started, nor recorded as refused: ${errorMessage(err)}`);
@@ -683,7 +770,7 @@ export class RunsService implements OnApplicationShutdown {
       const stopped = limitEnded(row);
       if ('error' in ended) throw isRunLimitReached(ended.error) ? ended.error : (stopped ?? ended.error);
       if (stopped) throw stopped;
-      return { ...ended.result, run_id: runId };
+      return { ...ended.result, outputs: withoutVariables(ended.result.outputs), run_id: runId };
     } catch (err) {
       throw await this.failureOf(err, scoped, runId);
     }
@@ -1143,7 +1230,8 @@ export class RunsService implements OnApplicationShutdown {
     }
 
     try {
-      return await this.runTest(plan, opts, { initialScope: sampleScope });
+      const initialScope = await this.testScope(sampleScope, plan.vars ?? [], opts.activeOrgId);
+      return await this.runTest(plan, opts, { initialScope });
     } catch (err) {
       if (err instanceof DomainError) throw err;
       throw new DomainError(`Test step failed: ${errorMessage(err)}`, 422);
@@ -1189,9 +1277,16 @@ export class RunsService implements OnApplicationShutdown {
       ...bare,
       ...(input ? { input, inputLiteral: true } : {}),
     };
-    const initialScope = { ...(opts.sampleScope ?? {}) };
-    delete initialScope[nodeId]; // a prior run's own-output sample must not collide with the plan node
+    const sample = { ...(opts.sampleScope ?? {}) };
+    delete sample[nodeId]; // a prior run's own-output sample must not collide with the plan node
+    const isTool = (id: string): boolean =>
+      ir.edges.some(
+        (e) =>
+          e.source_node_id === nodeId && e.target_node_id === id && edgePortType(e) === AGENT_TOOL_PORT_TYPE,
+      );
     try {
+      const uses = varsUsedBy(ir).filter(({ node_id }) => (node_id === nodeId ? !input : isTool(node_id)));
+      const initialScope = await this.testScope(sample, uses, opts.activeOrgId);
       return await this.runTest({ id: `${plan.id}:agent-test`, nodes: [agent] }, opts, {
         initialScope,
         chatChannelKey: opts.chatChannelKey ?? null,
@@ -1279,6 +1374,7 @@ export class RunsService implements OnApplicationShutdown {
         workflow_version_id: null,
         environment: null,
         environment_id: null,
+        variables: null,
         source: null,
         dry_run: false,
         duration_ms: null,
@@ -1301,6 +1397,8 @@ export class RunsService implements OnApplicationShutdown {
       const live = await liveStatus();
       if (live.status !== 'not_found') status = { ...live, runId };
     }
+    // An earlier release saves them with the outputs of a run it ends.
+    if (status.outputs) status.outputs = withoutVariables(status.outputs);
 
     const workflow =
       row.workflowId && em ? await em.findOne(WorkflowEntity, { where: { id: row.workflowId } }) : null;
@@ -1325,6 +1423,7 @@ export class RunsService implements OnApplicationShutdown {
       workflow_version_id: row.workflowVersionId,
       environment: row.environment,
       environment_id: row.environmentId,
+      variables: row.vars,
       source: row.source,
       dry_run: row.dryRun,
       duration_ms: durationMs(row.startedAt, row.finishedAt),
@@ -1392,7 +1491,7 @@ export class RunsService implements OnApplicationShutdown {
       );
     const row = rows[0];
     if (!row) return null;
-    const stored = Object.entries(row.outputs ?? {});
+    const stored = Object.entries(withoutVariables(row.outputs ?? {}));
     const whole = stored.filter(([, output]) => truncatedValueOf(output) === null);
     return {
       run_id: row.run_id,

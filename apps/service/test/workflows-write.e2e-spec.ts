@@ -867,7 +867,7 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     await request(app.getHttpServer()).delete(`/api/workflows/${cwf}`).expect(200);
   });
 
-  it('a step that uses {{$vars…}} is refused at deploy, naming the step; other text in double braces saves as it is', async () => {
+  it('a step that uses {{$vars…}} saves, with a warning naming the step for a variable the workspace lacks; other text in double braces saves as it is', async () => {
     const doc = (text: string) => ({
       version: '1',
       name: 'vars',
@@ -881,9 +881,20 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
       request(app.getHttpServer())
         .post('/api/deploy')
         .send({ workflow_json: doc(text) });
-    const refused = await deploy('To {{ $vars.channel }}').expect(422);
-    expect(refused.body).toMatchObject({ code: 'needs_newer_version', node_id: 'post' });
-    expect(String(refused.body.detail)).toMatch(/uses \{\{\$vars\.channel\}\}, which needs a newer Sarati\./);
+    const warned = await deploy('To {{ $vars.channel }}').expect(201);
+    expect(warned.body.ref_warnings).toEqual([
+      expect.stringMatching(
+        /^"post" uses \{\{\$vars\.channel\}\}, but this workspace has no variable "channel"/,
+      ),
+    ]);
+    const made = { name: 'channel', type: 'text' };
+    await request(app.getHttpServer()).post('/api/variables').send(made).expect(201);
+    const known = await deploy('To {{ $vars.channel }}').expect(201);
+    expect(known.body.ref_warnings).toEqual([]);
+    for (const { body } of [warned, known]) {
+      await request(app.getHttpServer()).delete(`/api/workflows/${body.workflow_id}`).expect(200);
+    }
+    await request(app.getHttpServer()).delete('/api/variables/channel').expect(200);
 
     const nameless = await deploy('{{$vars.channel.id}}').expect(422);
     expect(nameless.body).toMatchObject({ code: 'names_no_variable', node_id: 'post' });
