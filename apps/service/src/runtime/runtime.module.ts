@@ -8,6 +8,7 @@ import { AgentStepBus } from './agent-step-bus';
 import { BlobStoreModule } from './blob-store.module';
 import { CodeRunner } from './code-runner';
 import { DagInterpreter } from './dag-interpreter';
+import { HeldData } from './held-data';
 import { RunRecorderService } from './run-recorder.service';
 import { RuntimeCompiler } from './runtime-compiler';
 import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
@@ -34,7 +35,13 @@ import { STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
       useFactory: (config: ConfigService<{ env: EnvConfig }, true>): number =>
         config.get('env', { infer: true }).stepOutputMaxBytes,
     },
+    {
+      provide: HeldData,
+      inject: [ConfigService],
+      useFactory: (config: ConfigService<{ env: EnvConfig }, true>): HeldData =>
+        new HeldData(config.get('env', { infer: true }).unfinishedRunsMaxBytes),
+    },
   ],
-  exports: [DagInterpreter, RunRecorderService, RuntimeCompiler, CodeRunner, AgentStepBus],
+  exports: [DagInterpreter, RunRecorderService, RuntimeCompiler, CodeRunner, AgentStepBus, HeldData],
 })
 export class RuntimeModule {}

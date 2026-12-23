@@ -5,6 +5,7 @@ import {
   isDataRefusal,
   MAX_DATA_DEPTH,
   RunDataTotal,
+  StoredStartCost,
   triggerRefusal,
 } from './stored-data';
 
@@ -204,5 +205,49 @@ describe('RunDataTotal', () => {
   it('sets no maximum where a step has none', () => {
     const total = new RunDataTotal(0, undefined);
     for (let i = 0; i < 200; i++) total.hold('step', 'x'.repeat(1_000_000));
+  });
+});
+
+describe('StoredStartCost', () => {
+  const STEP_MAX = 4_194_304;
+  const MAX = 2 * 4 * costMaximum(STEP_MAX);
+  // The text of lists nested `levels` deep, `times` over.
+  const nests = (levels: number, times: number): string =>
+    `[${Array.from({ length: times }, () => '['.repeat(levels) + ']'.repeat(levels)).join()}]`;
+  const costOf = (levels: number): number => (levels * (levels + 1)) / 2 + 49 * levels;
+  const exceeds = (text: string, part = text.length, stepMax = STEP_MAX): boolean => {
+    const start = new StoredStartCost(stepMax);
+    for (let from = 0; from < text.length; from += part) {
+      if (start.exceedsWith(text.slice(from, from + part))) return true;
+    }
+    return false;
+  };
+
+  it('counts every list and object by its depth and 48 more, up to twice what one run may cost', () => {
+    const fits = Math.floor((MAX - 49) / costOf(1_000));
+    expect(exceeds(nests(1_000, fits))).toBe(false);
+    expect(exceeds(nests(1_000, fits + 1))).toBe(true);
+    expect(
+      exceeds(
+        nests(1_000, fits + 1)
+          .replaceAll('[', '{')
+          .replaceAll(']', '}'),
+      ),
+    ).toBe(true);
+  });
+
+  it('counts no bracket inside a text, wherever the text is cut into parts', () => {
+    const quoted = JSON.stringify([`"${'[{'.repeat(700_000)}\\`, '\\"[', { '[': 'x' }]);
+    for (const part of [quoted.length, 999, 2]) expect(exceeds(quoted, part)).toBe(false);
+    const fits = Math.floor((MAX - 49) / costOf(1_000));
+    expect(exceeds(nests(1_000, fits + 1), 777)).toBe(true);
+  });
+
+  it('knows from the size alone which text can never be over, and has no maximum where a step has none', () => {
+    const start = new StoredStartCost(STEP_MAX);
+    const levels = Math.floor(Math.sqrt(2 * MAX));
+    expect(start.couldExceed(20_000)).toBe(false);
+    expect(start.couldExceed(2 * levels)).toBe(true);
+    expect(new StoredStartCost(0).couldExceed(1e12)).toBe(false);
   });
 });

@@ -6,6 +6,7 @@ import {
   forEachLimitReached,
   RUN_LOOP_ROUNDS,
   RUN_STEPS,
+  unfinishedCallRefused,
   whileLimitReached,
   type RunLimits,
 } from '../entitlements/run-limits';
@@ -53,7 +54,8 @@ import type { RunResult, TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
-import { type CalledRunsData, RunDataTotal } from './stored-data';
+import { HeldData, heldIn } from './held-data';
+import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import type { SubWorkflowCall, SubWorkflowRunner } from './sub-workflow-runner';
 
 export interface RunOptions {
@@ -102,6 +104,8 @@ export interface RunOptions {
   meter?: RunMeter;
   /** What the run tree's called runs hold together; absent at a top level, which starts one for those it calls. */
   calledRunsData?: CalledRunsData;
+  /** Whether an earlier process began this called run, which then runs again whole inside its caller's step. */
+  calledAgain?: boolean;
 }
 
 /** Threaded through the recursion so nested action ids stay durable-key-unique. */
@@ -308,6 +312,7 @@ export abstract class BasePlanInterpreter {
     agentToolCatalog?: AgentToolCatalog,
     agentStepSink?: AgentStepSink,
     private readonly stepOutputMaxBytes: number = DEFAULT_STEP_OUTPUT_MAX_BYTES,
+    private readonly heldData: HeldData = new HeldData(0),
   ) {
     this.provider = provider;
     this.codeRunner = codeRunner ?? defaultCodeRunner();
@@ -338,8 +343,18 @@ export abstract class BasePlanInterpreter {
     const limits = opts.limits ?? null;
     const meter = limits ? (opts.meter ?? this.meterFor(record, subWorkflowRoot, limits)) : null;
     const substrate = opts.durable ?? new PassThroughDurableStep();
-    const capped = new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes);
     const runId = opts.runId ?? plan.id;
+    const called = opts.calledRunsData !== undefined;
+    const startSize = (): number =>
+      startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, !called);
+    const workspace = heldIn(opts.orgId, opts.externalUserId);
+    const heldRun = this.heldData.open(
+      runId,
+      workspace,
+      called ? () => 0 : startSize,
+      called ? { root: subWorkflowRoot, again: opts.calledAgain === true } : undefined,
+    );
+    const capped = new OutputCappedDurableStep(substrate, this.stepOutputMaxBytes, heldRun);
     const ctx: RunContext = {
       durable: meter ? new MeteredDurableStep(capped, meter, subWorkflowRoot !== runId) : capped,
       externalUserId: opts.externalUserId,
@@ -375,6 +390,8 @@ export abstract class BasePlanInterpreter {
     try {
       try {
         ctx.held.start();
+        // No admission counted a called run's start: it is judged as a result is, inside its caller's step, which records a refusal.
+        if (called) heldRun.take(startSize(), unfinishedCallRefused);
         await ctx.durable.root(() => schedule(plan.nodes, scope, '', ctx));
       } catch (err) {
         // An error lane ran to completion — the run is DONE and SUCCESSFUL.
@@ -395,6 +412,7 @@ export abstract class BasePlanInterpreter {
       return { planId: plan.id, outputs: scope, trace: ctx.trace };
     } finally {
       ctx.held.release();
+      heldRun.release();
       // Only reached at true completion: a `waitForEvent` pause is still awaiting inside
       // `schedule`, and a crash never runs `finally`, so a durable resume still finds the blobs.
       await this.cleanupBlobs(ctx.runId);

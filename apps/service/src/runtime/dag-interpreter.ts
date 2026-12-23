@@ -19,6 +19,7 @@ import { CodeRunner } from './code-runner';
 import { routedPort } from './conditions';
 import type { DagIfNode, DagNode, DagPlan, DagSwitchNode, Guard } from './dag-plan';
 import { everyWait, waitsRoutedByStep } from './event-wait';
+import { HeldData } from './held-data';
 import type { RunResult } from './run-plan';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES, STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 
@@ -53,8 +54,18 @@ export class DagInterpreter extends BasePlanInterpreter {
     @Optional() @Inject(AGENT_TOOL_CATALOG) agentToolCatalog?: AgentToolCatalog,
     @Optional() @Inject(AGENT_STEP_SINK) agentStepSink?: AgentStepSink,
     @Optional() @Inject(STEP_OUTPUT_MAX_BYTES) stepOutputMaxBytes: number = DEFAULT_STEP_OUTPUT_MAX_BYTES,
+    @Optional() heldData?: HeldData,
   ) {
-    super(provider, blobStore, codeRunner, agentModel, agentToolCatalog, agentStepSink, stepOutputMaxBytes);
+    super(
+      provider,
+      blobStore,
+      codeRunner,
+      agentModel,
+      agentToolCatalog,
+      agentStepSink,
+      stepOutputMaxBytes,
+      heldData,
+    );
     this.concurrency = Math.max(1, concurrency);
   }
 

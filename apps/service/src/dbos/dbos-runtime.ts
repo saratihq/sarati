@@ -8,6 +8,7 @@ import type { DurableStep } from '../providers/durable-step';
 import type { RunOptions } from '../runtime/base-plan-interpreter';
 import type { DagPlan } from '../runtime/dag-plan';
 import { DagInterpreter } from '../runtime/dag-interpreter';
+import { HeldData } from '../runtime/held-data';
 import { RunRecorderService } from '../runtime/run-recorder.service';
 import type { RunResult, RunStatus } from '../runtime/run-plan';
 import { planRefusal } from '../runtime/plan-size';
@@ -24,6 +25,7 @@ import { SequencedDurableStep, dbosOps } from './sequenced-durable-step';
 let activeInterpreter: DagInterpreter | null = null;
 let activeRecorder: RunRecorderService | null = null;
 let activeGuard: RecoveryGuard | null = null;
+let activeHeld: HeldData | null = null;
 const durableStep = new DbosDurableStep();
 
 /** The plain-data args the durable workflow checkpoints. */
@@ -54,6 +56,7 @@ async function runPlan(
   const { runId } = args;
   const recorder = activeRecorder;
   const interpreter = activeInterpreter;
+  const held = activeHeld?.of(runId);
   const gated =
     runId && recorder ? new RowGatedDurableStep(substrate, () => recorder.runStatus(runId)) : null;
   const enter = async (): Promise<void> => {
@@ -66,7 +69,8 @@ async function runPlan(
   try {
     await enter();
   } catch (err) {
-    // It never reaches the plan, whose end is what drops a run's file blobs.
+    // It never reaches the plan, whose end is what drops a run's file blobs and what it holds.
+    held?.release();
     await interpreter.cleanupBlobs(runId!);
     // Only its own workflow completes a run: this one ran to its end, and its process stopped before DBOS recorded that.
     if (err instanceof RunAlreadyEnded && err.status === 'completed' && recorder) {
@@ -171,11 +175,13 @@ export class DbosRuntime {
     @Optional() recorder?: RunRecorderService,
     @Optional() guard?: RecoveryGuard,
     @Optional() config?: ConfigService<{ env: EnvConfig }, true>,
+    @Optional() held?: HeldData,
   ) {
     this.maxBytes = config?.get('env', { infer: true }).maxRequestBodyBytes ?? 0;
     activeInterpreter = interpreter;
     activeRecorder = recorder ?? null;
     activeGuard = guard ?? null;
+    activeHeld = held ?? null;
     this.launch = new Promise<void>((launched, refused) => (this.settleLaunch = { launched, refused }));
     this.launch.catch(() => undefined);
   }

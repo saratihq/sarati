@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 
 import { Client } from 'pg';
 
+import { START_TOO_LARGE } from '../src/dbos/launch-guard';
 import { ir, irEdge, irNode } from './support/golden-docs';
 import { LEGACY_BUILD, restoreGoldenHistory } from './support/golden-history';
 import { deploy } from './support/golden-outcome';
@@ -1172,4 +1173,52 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
     expect(Date.parse(paused.finished_at as string)).toBeGreaterThanOrEqual(Date.parse(sleptUntil));
     await completed('call-again');
   }, 240_000);
+
+  it('ends a waiting run whose stored start is too deep to load again before anything loads it, and takes up every other one', async () => {
+    const start = async (runId: string, trigger: unknown): Promise<void> => {
+      const nodes = [{ kind: 'waitForEvent', id: 'approve', topic: 'approval', timeoutMs: WINDOW_MS }];
+      const plan = { id: `plan-${runId}`, nodes };
+      expect((await post('/api/runs/async', { run_id: runId, plan, trigger_payload: trigger })).status).toBe(
+        201,
+      );
+      await eventually(
+        () => parkedIn(runId),
+        (p) => p.length === 1,
+        `${runId} parked`,
+      );
+    };
+    const [deep, small, large] = ['start-too-deep', 'start-small', 'start-large'];
+    await start(deep, { name: 'Ada' });
+    await start(small, { name: 'Ada' });
+    await start(large, { rows: Array.from({ length: 20_000 }, (_, id) => ({ id, name: 'Ada Lovelace' })) });
+    const byId = [large, small, deep];
+    const before = await recoveries(byId);
+
+    await crash();
+    // As a release before v0.2.36 could store one.
+    const nest = `${'['.repeat(2_500)}${']'.repeat(2_500)}`;
+    await dbos.query(
+      `UPDATE dbos.workflow_status SET inputs = replace(inputs, '"Ada"', $2) WHERE workflow_uuid = $1`,
+      [`${MOCK_USER_ID}:${deep}`, `[${Array.from({ length: 30 }, () => nest).join()}]`],
+    );
+    await boot();
+
+    const ended = await json(`/api/runs/${deep}`);
+    expect(ended).toMatchObject({ status: 'error', error: START_TOO_LARGE });
+    expect((ended.steps as Array<{ status: string }>).map((s) => s.status)).not.toContain('waiting');
+    const { rows } = await dbos.query<{ status: string }>(
+      `SELECT status FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+      [`${MOCK_USER_ID}:${deep}`],
+    );
+    expect(rows).toEqual([{ status: 'CANCELLED' }]);
+    expect(service!.log().split('was ended before the launch').length - 1).toBe(1);
+
+    expect(await recoveries(byId)).toEqual([before[0]! + 1, before[1]! + 1, before[2]]);
+    for (const runId of [small, large]) {
+      expect(
+        (await post(`/api/runs/${runId}/events`, { topic: 'approval', payload: { ok: true } })).status,
+      ).toBe(200);
+      await completed(runId);
+    }
+  }, 120_000);
 });

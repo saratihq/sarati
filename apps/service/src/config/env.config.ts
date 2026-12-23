@@ -4,7 +4,12 @@ import { Logger } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsString, Max, Min, validateSync } from 'class-validator';
 
-import { RUN_LIMIT_MAX, RUN_LIMITS, type RunLimitMetric } from '../entitlements/run-limits';
+import {
+  RUN_LIMIT_MAX,
+  RUN_LIMITS,
+  type RunLimitMetric,
+  UNFINISHED_RUNS_MAX_BYTES,
+} from '../entitlements/run-limits';
 import { asciiDomain, parseRecipient } from '../mail/recipient';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from '../runtime/step-output-cap';
 import { DEFAULT_DATABASE_URL } from './default-database-url';
@@ -293,6 +298,9 @@ export class EnvConfig {
   /** Each run-budget metric's number from its operator variable, else its default; 0 is none. */
   runLimits!: Readonly<Record<RunLimitMetric, number>>;
 
+  /** UNFINISHED_RUNS_MAX_BYTES: the most memory the unfinished runs may hold together, 0 for no limit; null takes its default from the heap. */
+  unfinishedRunsMaxBytes!: number | null;
+
   /** How this instance sends mail: SMTP_* or RESEND_API_KEY with EMAIL_FROM, else none. */
   mailTransport!: MailTransportConfig;
 
@@ -384,6 +392,18 @@ function runLimitsOf(raw: Record<string, string | undefined>): Readonly<Record<R
     limits[metric] = value;
   }
   return Object.freeze(limits);
+}
+
+function unfinishedRunsMaxBytesOf(raw: Record<string, string | undefined>): number | null {
+  const set = raw[UNFINISHED_RUNS_MAX_BYTES]?.trim();
+  if (!set) return null;
+  const value = asInt(UNFINISHED_RUNS_MAX_BYTES, set, 0);
+  if (value < 0) {
+    throw new Error(
+      `${UNFINISHED_RUNS_MAX_BYTES} must be 0 (no limit) or a whole number of bytes, got ${value}`,
+    );
+  }
+  return value;
 }
 
 function oidcTrioSet(raw: Record<string, string | undefined>): boolean {
@@ -1065,6 +1085,7 @@ export function validateEnv(raw: Record<string, string | undefined>): EnvConfig 
   cfg.corsOriginList = Object.freeze(parseCorsOrigins(cfg.corsOrigins));
   assertFrontendUrl(cfg.frontendUrl);
   cfg.runLimits = runLimitsOf(raw);
+  cfg.unfinishedRunsMaxBytes = unfinishedRunsMaxBytesOf(raw);
   cfg.mailTransport = mailTransportOf(raw, cfg.environment === 'production');
   if (cfg.mailTransport.kind !== 'none') assertMailOrigin(cfg.frontendUrl);
   applyOpenSignup(cfg, raw);

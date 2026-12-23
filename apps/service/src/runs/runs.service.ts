@@ -41,6 +41,7 @@ import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-
 import type { AgentWorkflowCatalog } from '../runtime/agent';
 import { AgentStepBus } from '../runtime/agent-step-bus';
 import { DagInterpreter } from '../runtime/dag-interpreter';
+import { HeldData, heldIn, type HeldRun } from '../runtime/held-data';
 import type { DagAgentNode, DagPlan } from '../runtime/dag-plan';
 import { rawQuery } from '../database/raw-query';
 import {
@@ -66,7 +67,7 @@ import { RuntimeCompiler } from '../runtime/runtime-compiler';
 import type { RunNode, RunOutcome, RunPlan, RunResult, RunStatus } from '../runtime/run-plan';
 import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
-import type { CalledRunsData } from '../runtime/stored-data';
+import { type CalledRunsData, heldBytes, startHeldBytes } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
 import {
   reachesRun,
@@ -339,6 +340,8 @@ type PlanAdmission = RunAdmission & { plan: DagPlan };
 interface PreparedAdmission {
   opts: RunDispatchOptions;
   admission: PlanAdmission;
+  /** What it was counted as, once its admission recorded it. */
+  held?: HeldRun;
 }
 
 interface InProcessRun {
@@ -410,6 +413,7 @@ export class RunsService implements OnApplicationShutdown {
     @Optional() private readonly agentStepBus?: AgentStepBus,
     @Optional() private readonly catalog?: ComposeCatalogService,
     @Optional() @Inject(ENTITLEMENTS_PROVIDER) private readonly entitlements?: EntitlementsProvider,
+    @Optional() private readonly held: HeldData = new HeldData(0),
   ) {
     this.dbosEnabled = config.get('env', { infer: true }).dbosEnabled;
   }
@@ -452,9 +456,42 @@ export class RunsService implements OnApplicationShutdown {
     if (runs.length === 0) return [];
     const prepared = await this.prepareAdmissions(runs);
     const recorded = this.recorder
-      ? await this.recorder.runsAdmitted(prepared.map(({ admission }) => admission))
+      ? await this.recordWithRoom(this.recorder, prepared)
       : prepared.map(() => true);
-    return Promise.allSettled(prepared.map((run, i) => this.startAdmitted(run, recorded[i]!)));
+    return Promise.allSettled(
+      prepared.map(async (run, i) => {
+        try {
+          return await this.startAdmitted(run, recorded[i]!);
+        } catch (err) {
+          run.held?.release();
+          throw err;
+        }
+      }),
+    );
+  }
+
+  // Counted as they are recorded, so an id already holding a run is never counted, and taken back when nothing is.
+  private async recordWithRoom(
+    recorder: RunRecorderService,
+    prepared: PreparedAdmission[],
+  ): Promise<boolean[]> {
+    const starts = prepared.map(({ opts, admission: { scopedRunId, userId, plan, meta } }) => ({
+      id: scopedRunId,
+      workspace: heldIn(meta.orgId, userId),
+      size: startHeldBytes({ plan, pins: opts.pins, initialScope: opts.initialScope }, true),
+    }));
+    try {
+      return await recorder.runsAdmitted(
+        prepared.map(({ admission }) => admission),
+        (recorded) => {
+          const admitted = this.held.admit(starts.filter((_, i) => recorded[i]));
+          prepared.filter((_, i) => recorded[i]).forEach((run, i) => (run.held = admitted[i]));
+        },
+      );
+    } catch (err) {
+      for (const run of prepared) run.held?.release();
+      throw err;
+    }
   }
 
   // What runs admitted together are admitted as: each its workspace, one for them all, and the limits asked for it there once.
@@ -488,12 +525,13 @@ export class RunsService implements OnApplicationShutdown {
 
   // Starts a run its admission recorded, or, `recorded` false, one whose id already held a run.
   private async startAdmitted(
-    { opts, admission }: PreparedAdmission,
+    { opts, admission, held }: PreparedAdmission,
     recorded: boolean,
   ): Promise<AdmittedRun> {
     const { scopedRunId: scoped, runId, plan } = admission;
     const limits = admission.limits?.run;
     if (await this.cancelled(scoped)) {
+      held?.release();
       return { runId, outcome: () => this.settle(Promise.reject(new RunCancelledError()), scoped, runId) };
     }
     // DBOS can't inject our dry-run http client, so a dry run must take the in-process path.
@@ -521,6 +559,7 @@ export class RunsService implements OnApplicationShutdown {
     this.inProcess.set(scoped, { durable, outcome });
     const forget = (): void => {
       this.inProcess.delete(scoped);
+      held?.release();
     };
     void outcome.then(forget, forget);
     return { runId, outcome: (signal) => untilStopping(outcome, signal) };
@@ -802,6 +841,7 @@ export class RunsService implements OnApplicationShutdown {
     const scoped = this.scopedRunId(opts.externalUserId, opts.runId);
     // A called run runs again whole after its caller's step is cut off: its earlier attempt's charges go first.
     if (opts.budgetCharged) await this.recorder?.forgetSubWorkflowCharges(opts.subWorkflowRoot, scoped);
+    const calledAgain = await this.recorder?.begunEarlier(scoped);
     await this.recorder?.runStarted(scoped, opts.runId, opts.externalUserId, plan, {
       workflowId: opts.workflowId,
       workflowVersionId: opts.workflowVersionId,
@@ -839,6 +879,7 @@ export class RunsService implements OnApplicationShutdown {
           limits: opts.limits,
           ...(opts.meter ? { meter: opts.meter } : {}),
           calledRunsData: opts.calledRunsData,
+          calledAgain,
         });
       } finally {
         this.waiters.delete(scoped);
@@ -1427,6 +1468,26 @@ export class RunsService implements OnApplicationShutdown {
     }
     const { row } = await this.resolveActionableRun(em, runId, access);
     if (!row) throw new DomainError(`Run ${runId} not found`, 404);
+    const scoped = row.id;
+    // Before it is claimed: a decision once taken is sent until its run has it.
+    const notSent = this.held.of(scoped)?.expect(heldBytes(payload)!);
+    try {
+      return await this.sendTo(em, row, runId, topic, payload, access, stepKey);
+    } catch (err) {
+      notSent?.();
+      throw err;
+    }
+  }
+
+  private async sendTo(
+    em: EntityManager,
+    row: RuntimeRunEntity,
+    runId: string,
+    topic: string,
+    payload: unknown,
+    access: RunAccess,
+    stepKey: string | undefined,
+  ): Promise<string | null> {
     const scoped = row.id;
     // A run still waiting whose workflow nothing will resume, as when its recovery gave up, has nothing left to take a decision.
     const stopped = row.status === 'waiting' && this.dbosEnabled && (await this.dbos.wontResume(scoped));

@@ -346,6 +346,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_workflow_started'",
   },
+  {
+    migration: '073_instance_state.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='instance_state' AND column_name='unsettled_starts'",
+  },
 ];
 
 /**

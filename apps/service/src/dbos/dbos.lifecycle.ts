@@ -10,6 +10,7 @@ import { JobsLifecycle } from '../jobs/jobs.module';
 import { CodeRunner } from '../runtime/code-runner';
 import { launchDbos } from './dbos-config';
 import { DbosRuntime } from './dbos-runtime';
+import { LaunchGuard } from './launch-guard';
 import { RecoveryGuard } from './recovery-guard';
 import { recoveryIdentityOf } from './recovery-identity';
 import { systemDatabaseUrlOf } from './system-db-url';
@@ -26,6 +27,7 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
     private readonly jobs: JobsLifecycle,
     private readonly code: CodeRunner,
     @Optional() private readonly guard?: RecoveryGuard,
+    @Optional() private readonly launchGuard?: LaunchGuard,
   ) {}
 
   async onApplicationBootstrap(): Promise<void> {
@@ -36,6 +38,7 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
       return;
     }
     const { applicationVersion, executorId } = recoveryIdentityOf(env);
+    await this.endWhatStopsTheLaunch();
     await this.logRunsInFlight();
     try {
       await launchDbos({
@@ -50,12 +53,23 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
     }
     this.launched = true;
     this.runtime.launched();
+    this.launchGuard?.launched();
     this.logger.log(`DBOS launched (appVersion=${applicationVersion}, executorId=${executorId})`);
   }
 
   // A stop that comes before the launch fails every call still waiting for it, so nothing waits on DBOS past the stop.
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     this.runtime.notLaunched(new ShuttingDown());
+    await this.launchGuard?.lasted();
+  }
+
+  // Right before the launch, and before the count below, which loads the start of each run it judges.
+  private async endWhatStopsTheLaunch(): Promise<void> {
+    try {
+      await this.launchGuard?.beforeLaunch();
+    } catch (err) {
+      this.logger.warn(`Couldn't look for runs that would stop this start: ${errorMessage(err)}`);
+    }
   }
 
   // Counted before launch starts recovering them, so the counts cover every legacy-engine run this launch recovers; each is judged again then.

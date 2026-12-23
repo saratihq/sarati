@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { sizeText } from '../runtime/size-text';
 
 /** Every step a run tree runs, its called runs' included; a wait or a delay is never one. */
 export const RUN_STEPS = 'run.steps';
@@ -163,9 +164,60 @@ export function workspaceRunLimit(metric: WorkspaceMetric, max: number): DomainE
   });
 }
 
-/** Whether a trigger's recorded `last_error` is {@link workspaceRunLimit}'s refusal, whose words are all that is kept. */
+/** The operator's variable for the most bytes of memory the unfinished runs may hold together: unset, a quarter of the service's heap; 0, none. */
+export const UNFINISHED_RUNS_MAX_BYTES = 'UNFINISHED_RUNS_MAX_BYTES';
+
+/** The `code` of a result, or a decision's data, the unfinished runs have no room for. */
+export const UNFINISHED_RUNS_FULL = 'unfinished_runs_full';
+
+/** The refusal of a run the unfinished ones leave no room for: all of the `instance`'s together, or its `workspace`'s; it records nothing. */
+export function unfinishedDataFull(whose: 'instance' | 'workspace', max: number): DomainError {
+  const message =
+    whose === 'instance'
+      ? `The unfinished runs on this server — running, or waiting on an approval or a timer — hold as much data as it has room for (${sizeText(max)}). Try again when some have finished; an operator can raise ${UNFINISHED_RUNS_MAX_BYTES}.`
+      : `This workspace's unfinished runs — running, or waiting on an approval or a timer — hold as much data as one workspace may (${sizeText(max)}). Finish or cancel some, then try again; an operator can raise ${UNFINISHED_RUNS_MAX_BYTES}.`;
+  return new DomainError(message, 429, {
+    code: WORKSPACE_RUN_LIMIT,
+    limit: `${whose}.unfinished_bytes`,
+    max,
+    retry_after_s: WORKSPACE_RETRY_AFTER_SECONDS,
+  });
+}
+
+const noRoomLeft = (max: number): string =>
+  `the unfinished runs on this server hold as much data as it has room for (${sizeText(max)}), and this run has taken more than an even share since`;
+
+/** The refusal of a decision's data for a run that has taken more than an even share since the runs together passed `max`. */
+export function unfinishedDecisionRefused(max: number): DomainError {
+  return new DomainError(
+    `This decision was not taken: ${noRoomLeft(max)}. Send less data with it, or decide when others have finished; an operator can raise ${UNFINISHED_RUNS_MAX_BYTES}.`,
+    422,
+    { code: UNFINISHED_RUNS_FULL },
+  );
+}
+
+/** The refusal of the start of a called run, for a caller that has taken more than an even share since the runs together passed `max`. */
+export function unfinishedCallRefused(max: number): DomainError {
+  return new DomainError(
+    `The called workflow was not started: ${noRoomLeft(max)}. Send it less data, or call it when others have finished; an operator can raise ${UNFINISHED_RUNS_MAX_BYTES}.`,
+    422,
+    { code: UNFINISHED_RUNS_FULL },
+  );
+}
+
+/** The refusal of a result for a run that has taken more than an even share since the runs together passed `max`: its step has done its work. */
+export function unfinishedResultRefused(max: number): DomainError {
+  return new DomainError(
+    `This step did its work, but its result was not kept: ${noRoomLeft(max)}. Running it again does that work a second time. Return less from each step; an operator can raise ${UNFINISHED_RUNS_MAX_BYTES}.`,
+    422,
+    { code: UNFINISHED_RUNS_FULL },
+  );
+}
+
+/** Whether a trigger's recorded `last_error` is {@link workspaceRunLimit}'s refusal or {@link unfinishedDataFull}'s, whose words are all that is kept. */
 export function recordedWorkspaceRunLimit(error: string): boolean {
-  return WORKSPACE_METRICS.some((metric) => error.endsWith(`raise ${RUN_LIMITS[metric].env}.`));
+  const raisedBy = [...WORKSPACE_METRICS.map((metric) => RUN_LIMITS[metric].env), UNFINISHED_RUNS_MAX_BYTES];
+  return raisedBy.some((env) => error.endsWith(`raise ${env}.`));
 }
 
 /** The step tests a workspace held to `caps` may run at once: its runs' maximum, and never more than {@link MAX_RUNNING_TESTS}. */

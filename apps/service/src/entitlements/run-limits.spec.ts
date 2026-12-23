@@ -15,6 +15,7 @@ import {
   recordedRunLimit,
   recordedWorkspaceRunLimit,
   stepLimitReached,
+  unfinishedDataFull,
   whileLimitReached,
   WORKSPACE_RUNNING_RUNS,
   WORKSPACE_UNFINISHED_RUNS,
@@ -156,15 +157,20 @@ describe('run limits: the one definition site', () => {
     }
   });
 
-  it.each([WORKSPACE_RUNNING_RUNS, WORKSPACE_UNFINISHED_RUNS] as const)(
-    'knows a recorded refusal at %s by its words, and no other error',
-    (metric) => {
-      expect(recordedWorkspaceRunLimit(workspaceRunLimit(metric, 3).message)).toBe(true);
-      for (const other of ['HTTP 401 invalid credentials', stepLimitReached(6).message]) {
-        expect(recordedWorkspaceRunLimit(other)).toBe(false);
-      }
-    },
-  );
+  it.each([
+    workspaceRunLimit(WORKSPACE_RUNNING_RUNS, 3),
+    workspaceRunLimit(WORKSPACE_UNFINISHED_RUNS, 3),
+    unfinishedDataFull('instance', 1_024),
+    unfinishedDataFull('workspace', 1_024),
+  ])('knows a recorded refusal for want of room among the runs by its words: $message', ({ message }) => {
+    expect(recordedWorkspaceRunLimit(message)).toBe(true);
+  });
+
+  it('knows no other recorded error for one', () => {
+    for (const other of ['HTTP 401 invalid credentials', stepLimitReached(6).message]) {
+      expect(recordedWorkspaceRunLimit(other)).toBe(false);
+    }
+  });
 
   it('knows a per-run refusal by its code wherever it came from, and a workspace refusal for what it is', () => {
     const refusal = stepLimitReached(5);
