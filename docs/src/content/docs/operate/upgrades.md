@@ -70,8 +70,8 @@ Set `SARATI_VERSION` to the earlier version and upgrade again. Running it by han
 on the image in both commands, `sarati/sarati:0.2.26` for example. What carries on there depends on
 the version you go back to.
 
-**To v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28, v0.2.27, v0.2.26
-or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
+**To v0.2.38, v0.2.37, v0.2.36, v0.2.35, v0.2.34, v0.2.33, v0.2.32, v0.2.31, v0.2.30, v0.2.29, v0.2.28,
+v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
 engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
 
@@ -170,6 +170,8 @@ duplicate if Composio sends it again.
   and leaves out the rest for good, for example more than 200 changed Asana tasks, 50 Jira issues or 20
   emails on a managed Gmail connection. Upgrading again doesn't bring them back.
 - **Editing an old Asana task starts a run there again.**
+- **The [records](/operate/users/#what-is-recorded) of sign-ins stay**, and nothing deletes them after 90
+  days until you upgrade again. Deleting an account there deletes its records.
 
 **Going back to v0.2.37** undoes what [v0.2.38 changed](#v0238).
 
@@ -370,8 +372,11 @@ that is months ago. If the workflow sends emails, those go out too.
   ```
 
 - **To skip what a trigger missed,** publish a version with another trigger before you upgrade, for
-  example a schedule, and publish the version you want after it. A new trigger only looks at what is
-  created from then on.
+  example a schedule, and publish the version you want after it. In an environment other than
+  production, promote both instead. A new trigger only looks at what is created from then on.
+
+Before you upgrade, also list [the steps whose first wire now counts](#a-steps-first-wire-always-counts):
+after it they run every time, in live workflows too.
 
 #### Five containers: re-run the installer
 
@@ -491,6 +496,13 @@ emailed which device it was and when, once a day at most.
   for the tenth wrong password or code within an hour, and for every one in the hour after it. That was
   `401` `invalid_credentials`, `400` `current_password_invalid` or `429` `two_step_paused`, which stays
   what a sign-in answers. `issuer` names the provider where its sessions share the pause.
+
+#### Sign-ins, agents and API keys are recorded
+
+Sarati now keeps [a record](/operate/users/#what-is-recorded) of what happens to an account's access:
+sign-ins, devices signed out and pauses for 90 days, agents and API keys until the account is deleted.
+None holds an IP address, the device, or any part of a password, code or key. If you run Sarati for other
+people, your own privacy policy, the page you set as `PRIVACY_POLICY_URL`, may have to say so.
 
 #### Sarati no longer shows inside another site's page
 
