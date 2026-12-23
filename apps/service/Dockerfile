@@ -8,6 +8,7 @@ WORKDIR /repo
 
 FROM base AS build
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json ./
+COPY patches patches
 COPY apps/service/package.json apps/service/
 # The bridge is a workspace member, so its manifest must exist for --frozen-lockfile to match.
 COPY apps/service/packages/mcp-bridge/package.json apps/service/packages/mcp-bridge/

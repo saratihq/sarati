@@ -134,6 +134,10 @@ jobs:
           echo "stack up: service, agent and client all reachable through the proxy"
           docker compose exec -T service node -e "process.exitCode = 1; const { CodeRunner } = require('./dist/runtime/code-runner.js'); const r = new CodeRunner(); (async () => { const v = await r.run({ code: 'return steps.n * 2', input: { steps: { n: 21 }, trigger: null } }); const t = await r.run({ code: 'while (true) {}', input: { steps: {}, trigger: null }, timeoutMs: 300 }).then(() => '', (e) => e.message); if (v === 42 && /timed out after 300ms/.test(t)) process.exitCode = 0; else console.error('code sandbox probe:', v, t); })().finally(() => r.stop())" \
             || { echo "::error::a Code step does not run on its sandbox thread in the service image"; exit 1; }
+          for app in service agent; do
+            docker compose exec -T "$app" grep -q 'new Set(keys)' node_modules/class-transformer/cjs/TransformOperationExecutor.js \
+              || { echo "::error::the $app image runs class-transformer without its patch"; exit 1; }
+          done
       - name: An agent can sign in through the real proxy
         run: sh docker/check-agent-sign-in.sh http://localhost:8080 https://hooks.example.com
       - name: Rate limits count per visitor through the real proxy, and a visitor cannot name their own address
