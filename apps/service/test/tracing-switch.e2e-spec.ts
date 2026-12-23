@@ -1,4 +1,4 @@
-import { bootService, startService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
+import { bootService, pinoLines, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** Set empty as compose passes an unset setting on, whatever the machine running this suite has. */
@@ -98,15 +98,22 @@ describe('the tracing switch (e2e, spawned service)', () => {
     }
   }, 120_000);
 
-  it('refuses to start on an address that is none, naming the setting and never the address', async () => {
-    const starting = startService({
-      service: THIS_SERVICE,
-      databaseUrl,
-      env: { ...NO_ADDRESS, OTEL_EXPORTER_OTLP_ENDPOINT: 'otel.example.test/key-7' },
-    });
-    service = starting;
-    await expect(starting.answered).rejects.toThrow('the service exited as it booted');
-    expect(starting.log()).toContain('OTEL_EXPORTER_OTLP_ENDPOINT must be an http(s) URL');
-    expect(starting.log()).not.toContain('key-7');
-  }, 120_000);
+  it.each<Record<string, string>>([
+    { OTEL_EXPORTER_OTLP_ENDPOINT: 'collector:4317/key-7' },
+    { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:2/key-7', OTEL_EXPORTER_OTLP_PROTOCOL: 'grpc' },
+  ])(
+    'runs with tracing off on settings it cannot use, and says so in one line: %j',
+    async (env) => {
+      service = await boot({ ...NO_ADDRESS, ...env });
+      expect((await loadedBy(service)).filter(isTracing)).toEqual([]);
+      await service.terminate();
+      const said = pinoLines<{ level: number; msg: string }>(service.log()).filter(
+        (line) => line.level >= 50,
+      );
+      expect(said).toEqual([expect.objectContaining({ level: 50, context: 'Tracing' })]);
+      expect(said[0]!.msg).toContain(`Tracing is off: ${Object.keys(env).at(-1)} `);
+      expect(service.log()).not.toContain('key-7');
+    },
+    120_000,
+  );
 });
