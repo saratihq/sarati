@@ -67,6 +67,8 @@ export const useToasts = create<ToastState>((set, get) => ({
   },
 }));
 
+const noticeOf = new Map<string, number>();
+
 export const toast = {
   success: (title: string, description?: string) => useToasts.getState().push("success", title, description),
   error: (title: string, description?: string) => useToasts.getState().push("error", title, description),
@@ -82,6 +84,16 @@ export const toast = {
   info: (title: string, description?: string) => useToasts.getState().push("info", title, description),
   warning: (title: string, description?: string) => useToasts.getState().push("warning", title, description),
   dismiss: (id: number) => useToasts.getState().dismiss(id),
+  /** A notice about `subject`, in place of the one before it; it goes once `settled` is called for that subject. */
+  about: (subject: string, kind: ToastKind, title: string, description?: string) => {
+    toast.settled(subject);
+    noticeOf.set(subject, useToasts.getState().push(kind, title, description));
+  },
+  settled: (subject: string) => {
+    const id = noticeOf.get(subject);
+    if (id !== undefined) toast.dismiss(id);
+    noticeOf.delete(subject);
+  },
   /** Undo window: commits only when the toast leaves un-undone, or the page goes away first. Exactly one of onCommit/onUndo runs. */
   undoable: (title: string, description: string | undefined, handlers: { onCommit: () => void; onUndo: () => void }) => {
     const id = nextId++;

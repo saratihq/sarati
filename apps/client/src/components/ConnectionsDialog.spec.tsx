@@ -18,6 +18,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   getNodeIconsBatch: vi.fn(),
   createTokenConnection: vi.fn(),
   testConnection: vi.fn(),
+  renameConnection: vi.fn(),
   connectionAccount: vi.fn(async () => ({ account: null })),
 }));
 vi.mock("@/api/environments", async (importOriginal) => ({
@@ -231,12 +232,276 @@ describe("ConnectionsDialog: a pasted key", () => {
   });
 });
 
+describe("ConnectionsDialog: several tries in one form", () => {
+  const AIRTABLE: byo.ByoApp = { slug: "airtable", name: "Airtable", scheme: { type: "custom" } };
+  const ASANA: byo.ByoApp = { slug: "asana", name: "Asana", scheme: { type: "oauth2", scopes: [] } };
+  const REFUSED = "The app refuses this key — connect again with a new one.";
+  const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
+  const DOESNT_WORK = ["Airtable is saved, but doesn't work", `${REFUSED} It takes this one's place.`];
+  /** What the app says to a key, by the key. */
+  let verdicts: Record<string, api.ConnectionTestResult>;
+  let list: (api.Connection & { key: string })[];
+  let made: number;
+
+  const verdictOf = (key: string): api.ConnectionTestResult =>
+    verdicts[key] ??
+    ({
+      good: { ok: true, status: "active" },
+      wrong: { ok: false, status: "failed", detail: REFUSED },
+      busy: { ok: false, status: "active", detail: OPEN },
+    }[key] as api.ConnectionTestResult);
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useToasts.setState({ toasts: [] });
+    verdicts = {};
+    list = [];
+    made = 0;
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: false } as never);
+    vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
+    listManagedApps.mockResolvedValue({ apps: [] });
+    loadByoApps.mockResolvedValue([AIRTABLE, ASANA]);
+    vi.mocked(api.listConnections).mockImplementation(async () => ({ connections: list }) as never);
+    vi.mocked(api.createTokenConnection).mockImplementation(async ({ provider, credential, display_name }) => {
+      made += 1;
+      const row = { id: `c${made}`, provider, display_name: display_name ?? null, auth_type: "token", status: "active" } as const;
+      list = [...list, { ...row, key: (credential as { value: string }).value }];
+      return row;
+    });
+    vi.mocked(api.testConnection).mockImplementation(async (id) => {
+      const verdict = verdictOf(list.find((c) => c.id === id)!.key);
+      const says = { status: verdict.status as "active", status_reason: verdict.ok ? null : verdict.detail };
+      list = list.map((c) => (c.id === id ? { ...c, ...says } : c));
+      return verdict;
+    });
+    vi.mocked(api.renameConnection).mockImplementation(async (id, display_name) => {
+      list = list.map((c) => (c.id === id ? { ...c, display_name } : c));
+      return list.find((c) => c.id === id)!;
+    });
+    vi.mocked(envApi.deleteConnection).mockImplementation(async (id) => {
+      list = list.filter((c) => c.id !== id);
+    });
+  });
+
+  const keys = () => list.map(({ key }) => key);
+  const said = () => [...(screen.queryByTestId("byo-outcome")?.children ?? [])].map((line) => line.textContent);
+  const toasts = () => useToasts.getState().toasts.map(({ title }) => title);
+  const field = () => screen.getByTestId("byo-token");
+
+  async function open(app = "airtable") {
+    const user = userEvent.setup();
+    const view = render(<ConnectionsDialog open onClose={vi.fn()} />);
+    await user.click(await screen.findByTestId(`byo-app-${app}`));
+    if (app === "asana") await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    const enter = async (key: string) => {
+      await user.clear(field());
+      await user.type(field(), key);
+    };
+    return {
+      user,
+      enter,
+      connect: async (key: string) => {
+        await enter(key);
+        await user.click(screen.getByRole("button", { name: "Connect" }));
+      },
+      ...view,
+    };
+  }
+
+  it("puts a working key in the place of the refused one it saved, says so in the form, and empties the field", async () => {
+    const { connect } = await open();
+    await connect("wrong");
+    expect(said()).toEqual(DOESNT_WORK);
+    expect(keys()).toEqual(["wrong"]);
+    expect(field()).toHaveValue("wrong");
+
+    await connect("good");
+    expect(said()).toEqual(["Connected Airtable"]);
+    expect(keys()).toEqual(["good"]);
+    expect(field()).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Connect" })).toBeDisabled();
+    expect(toasts()).toEqual([]);
+  });
+
+  it("connects a second account beside the first that works", async () => {
+    const { user, connect } = await open();
+    await user.type(screen.getByLabelText("Name (optional)"), "Work");
+    await connect("good");
+    expect(said()).toEqual(["Connected Airtable as Work"]);
+    expect(screen.getByLabelText("Name (optional)")).toHaveValue("");
+    await connect("good");
+    expect(keys()).toEqual(["good", "good"]);
+    expect(said()).toEqual(["Connected Airtable"]);
+  });
+
+  it("names the account a key belongs to once the app has said it", async () => {
+    vi.mocked(api.connectionAccount).mockResolvedValue({
+      account: { subject: "user", email: "nina@example.com", handle: null, name: null, id: "7" },
+      detail: "",
+    });
+    const { connect } = await open();
+    await connect("good");
+    await waitFor(() => expect(said()).toEqual(["Connected Airtable as nina@example.com"]));
+    vi.mocked(api.connectionAccount).mockResolvedValue({ account: null } as never);
+  });
+
+  it("doesn't keep a second refused key beside the first", async () => {
+    const { connect } = await open();
+    await connect("wrong");
+    verdicts.typo = verdictOf("wrong");
+    await connect("typo");
+    expect(keys()).toEqual(["wrong"]);
+    expect(said()).toEqual([
+      "Airtable isn't connected",
+      `${REFUSED} Nothing changed: the old connection is still there.`,
+    ]);
+    await connect("good");
+    expect(keys()).toEqual(["good"]);
+  });
+
+  it.each(["wrong", "busy"])("checks the saved one again when the same %s key is sent again, and adds none", async (key) => {
+    const { user, connect } = await open();
+    await connect(key);
+    verdicts[key] = verdictOf("good");
+    await user.type(screen.getByLabelText("Name (optional)"), "Work");
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(said()).toEqual(["Connected Airtable as Work"]);
+    expect(list).toMatchObject([{ id: "c1", key, display_name: "Work" }]);
+    expect(field()).toHaveValue("");
+  });
+
+  it("removes a refused one once the next is saved, though that one couldn't be checked", async () => {
+    const { connect } = await open();
+    await connect("wrong");
+    await connect("busy");
+    expect(keys()).toEqual(["busy"]);
+    expect(said()).toEqual(["Airtable is saved", OPEN]);
+  });
+
+  it.each([
+    { then: "refused", becomes: "wrong", left: ["good"], text: undefined },
+    {
+      then: "still not checked",
+      becomes: "busy",
+      left: ["unsure", "good"],
+      text: "The old connection is still there. It still counts as connected, so it wasn't removed. You now have both: remove the one you don't need.",
+    },
+  ])("asks about one that couldn't be checked again before a working one takes its place: $then", async ({ becomes, left, text }) => {
+    const { connect } = await open();
+    verdicts.unsure = verdictOf("busy");
+    await connect("unsure");
+    verdicts.unsure = verdictOf(becomes);
+    await connect("good");
+    expect(keys()).toEqual(left);
+    expect(said()).toEqual(["Connected Airtable", ...(text ? [text] : [])]);
+  });
+
+  it("says no more of an old one that stayed once it is removed", async () => {
+    const { user, connect } = await open();
+    await connect("busy");
+    await connect("good");
+    expect(said()).toHaveLength(2);
+    await user.click(screen.getAllByRole("button", { name: "Disconnect Airtable" })[0]!);
+    await user.click(screen.getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(said()).toEqual(["Connected Airtable"]));
+  });
+
+  it("forgets one that is removed under Connected, and leaves a new key in the field", async () => {
+    const { user, enter, connect } = await open();
+    await connect("wrong");
+    await enter("good");
+    await user.click(screen.getByRole("button", { name: "Remove Airtable" }));
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(said()).toEqual([]));
+    expect(field()).toHaveValue("good");
+    await user.click(screen.getByRole("button", { name: "Connect" }));
+    expect(keys()).toEqual(["good"]);
+    expect(said()).toEqual(["Connected Airtable"]);
+  });
+
+  it("empties the field and says no more of one that a Test under Connected finds working", async () => {
+    const { user, connect } = await open();
+    await connect("busy");
+    verdicts.busy = verdictOf("good");
+    await user.click(screen.getByRole("button", { name: "Test Airtable" }));
+    await waitFor(() => expect(said()).toEqual([]));
+    expect(field()).toHaveValue("");
+    await connect("good");
+    expect(keys()).toEqual(["busy", "good"]);
+    expect(said()).toEqual(["Connected Airtable"]);
+  });
+
+  it("lets a sign-in take the place of a refused token too", async () => {
+    const { user, connect } = await open("asana");
+    vi.mocked(byo.connectByoOAuth).mockResolvedValue({ ok: true });
+    await connect("wrong");
+    await user.click(screen.getByRole("button", { name: "Sign in with Asana instead" }));
+    await user.click(screen.getByRole("button", { name: "Connect with Asana" }));
+    await waitFor(() => expect(said()).toEqual(["Connected Asana"]));
+    expect(keys()).toEqual([]);
+
+    // The refused one is gone, so the next token stands for itself.
+    await user.click(screen.getByRole("button", { name: "Paste a token instead" }));
+    await connect("wrong");
+    expect(keys()).toEqual(["wrong"]);
+    expect(said()[0]).toBe("Asana is saved, but doesn't work");
+  });
+
+  it("says it in a notice when the dialog is closed by then", async () => {
+    const { connect, unmount } = await open();
+    const answer = Promise.withResolvers<api.ConnectionTestResult>();
+    vi.mocked(api.testConnection).mockReturnValueOnce(answer.promise);
+    await connect("wrong");
+    unmount();
+    await act(async () => answer.resolve(verdictOf("wrong")));
+    await waitFor(() => expect(toasts()).toEqual(["Airtable is saved, but doesn't work"]));
+  });
+
+  describe("a notice about a connection", () => {
+    const failing = async () => {
+      list = [{ id: "old", provider: "airtable", display_name: null, auth_type: "token", status: "failed", key: "wrong" }];
+      const { user } = await open();
+      const test = () => user.click(screen.getByRole("button", { name: "Test Airtable" }));
+      await test();
+      expect(toasts()).toEqual(["Airtable needs attention"]);
+      return { user, test };
+    };
+
+    it("is said once, however often it is tested", async () => {
+      const { test } = await failing();
+      await test();
+      expect(toasts()).toEqual(["Airtable needs attention"]);
+    });
+
+    it("goes when it works", async () => {
+      const { test } = await failing();
+      verdicts.wrong = verdictOf("good");
+      await test();
+      expect(toasts()).toEqual(["Airtable is working"]);
+    });
+
+    it("goes when it is removed", async () => {
+      const { user } = await failing();
+      await user.click(screen.getByRole("button", { name: "Remove Airtable" }));
+      await user.click(screen.getByRole("button", { name: "Remove" }));
+      await waitFor(() => expect(toasts()).toEqual(["Disconnected Airtable"]));
+    });
+
+    it("goes when its Reconnect opens, so that it covers nothing there", async () => {
+      const { user } = await failing();
+      await user.click(screen.getByRole("button", { name: "Reconnect Airtable" }));
+      expect(toasts()).toEqual([]);
+    });
+  });
+});
+
 describe("ConnectionsDialog: Reconnect", () => {
   const HUBSPOT: byo.ByoApp = { slug: "hubspot", name: "HubSpot", scheme: { type: "custom" } };
   const ASANA: byo.ByoApp = { slug: "asana", name: "Asana", scheme: { type: "oauth2", scopes: [] } };
   const REFUSED = "The app refuses this key — connect again with a new one.";
   const OPEN = "This key couldn't be checked, because the app gave no clear answer — test it again later.";
   const BOTH = "It works again, so it wasn't removed. You now have both: remove the one you don't need.";
+  const STAYS = "The old connection is still there. ";
   let list: api.Connection[];
 
   beforeEach(() => {
@@ -272,7 +537,9 @@ describe("ConnectionsDialog: Reconnect", () => {
     await user.click(screen.getByRole("button", { name: "Connect" }));
   };
   const ids = () => list.map(({ id }) => id);
-  const said = () => useToasts.getState().toasts.map(({ kind, title, description }) => [kind, title, description]);
+  const toasts = () => useToasts.getState().toasts.map(({ kind, title, description }) => [kind, title, description]);
+  /** What the form says of the last try: its title, then its text. */
+  const said = () => [...(screen.queryByTestId("byo-outcome")?.children ?? [])].map((line) => line.textContent);
 
   it.each([
     { what: "its name", old: {}, called: "“Sales”" },
@@ -300,10 +567,8 @@ describe("ConnectionsDialog: Reconnect", () => {
 
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual([
-      ["success", "Connected HubSpot", "Sales"],
-      ["warning", "The old HubSpot connection is still there", BOTH],
-    ]);
+    expect(said()).toEqual(["Connected HubSpot as Sales", STAYS + BOTH]);
+    expect(toasts()).toEqual([]);
   });
 
   it("takes a refused key back, leaves the list as it was and the form open, and then takes one that works", async () => {
@@ -312,14 +577,15 @@ describe("ConnectionsDialog: Reconnect", () => {
     await save(user, "a-typo");
     expect(screen.getByRole("alert")).toHaveTextContent(`${REFUSED} Nothing changed: “Sales” is still there.`);
     expect(ids()).toEqual(["old"]);
-    expect(said()).toEqual([]);
+    expect(said()[0]).toBe("HubSpot isn't reconnected");
     expect(screen.getByText("Reconnect HubSpot")).toBeVisible();
 
     await user.clear(screen.getByTestId("byo-token"));
     await save(user);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(ids()).toEqual(["new"]);
-    expect(said()).toEqual([["success", "Connected HubSpot", "Sales"]]);
+    expect(said()).toEqual(["Connected HubSpot as Sales"]);
+    expect(toasts()).toEqual([]);
     // What is saved next stands for itself.
     expect(screen.getByText("Connect HubSpot")).toBeVisible();
   });
@@ -330,7 +596,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(envApi.deleteConnection).mockRejectedValue(new Error("offline"));
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual([["error", "HubSpot is saved, but doesn't work", REFUSED]]);
+    expect(said()).toEqual(["HubSpot is saved, but doesn't work", REFUSED]);
   });
 
   it("says a key was refused though the dialog is closed by then", async () => {
@@ -342,7 +608,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     unmount();
     await act(async () => answer.resolve({ ok: false, status: "failed", detail: REFUSED }));
     await waitFor(() =>
-      expect(said()).toEqual([
+      expect(toasts()).toEqual([
         ["error", "HubSpot isn't reconnected", `${REFUSED} Nothing changed: “Sales” is still there.`],
       ]),
     );
@@ -361,9 +627,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(api.testConnection).mockImplementation(check);
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual([
-      ["warning", "HubSpot is saved", `${why} The old connection stays until you remove it.`],
-    ]);
+    expect(said()).toEqual(["HubSpot is saved", `${why} The old connection stays until you remove it.`]);
   });
 
   const inUse = (...environments: string[]) =>
@@ -382,10 +646,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     vi.mocked(envApi.deleteConnection).mockRejectedValue(refuses);
     await save(user);
     expect(ids()).toEqual(["old", "new"]);
-    expect(said()).toEqual([
-      ["success", "Connected HubSpot", "Sales"],
-      ["warning", "The old HubSpot connection is still there", why],
-    ]);
+    expect(said()).toEqual(["Connected HubSpot as Sales", STAYS + why]);
     // What is saved next stands for itself.
     expect(screen.getByText("Connect HubSpot")).toBeVisible();
   });
@@ -398,7 +659,7 @@ describe("ConnectionsDialog: Reconnect", () => {
     });
     await save(user);
     expect(envApi.deleteConnection).not.toHaveBeenCalled();
-    expect(said()).toEqual([["success", "Connected HubSpot", "Sales"]]);
+    expect(said()).toEqual(["Connected HubSpot as Sales"]);
   });
 
   const OWN = {
@@ -525,6 +786,11 @@ describe("ConnectionsDialog: Reconnect", () => {
       },
     ];
     let signedIn: () => void;
+    /** Why the old one stays: said in the form, or in a notice where one-click has none. */
+    const stays = (app: string) =>
+      app === "Slack"
+        ? toasts().find(([, title]) => title === `The old ${app} connection is still there`)?.[2]
+        : said()[1]?.replace(STAYS, "");
 
     beforeEach(() => {
       vi.mocked(api.listIntegrationProviders).mockResolvedValue({ providers: [{ provider: "asana" }] } as never);
@@ -547,14 +813,15 @@ describe("ConnectionsDialog: Reconnect", () => {
       const { user } = await reconnect(old);
       await sign(user);
       await waitFor(() => expect(ids()).toEqual(["new"]));
-      expect(said().filter(([kind]) => kind !== "success")).toEqual([]);
+      expect(toasts()).toEqual([]);
+      expect(screen.queryByText(new RegExp(STAYS))).not.toBeInTheDocument();
     });
 
     it.each(signIns)("$by, keeps the old one that works by then, and says there are both", async ({ old, app, sign }) => {
       signedIn = oldWorks;
       const { user } = await reconnect(old);
       await sign(user);
-      await waitFor(() => expect(said()).toContainEqual(["warning", `The old ${app} connection is still there`, BOTH]));
+      await waitFor(() => expect(stays(app)).toBe(BOTH));
       expect(ids()).toEqual(["old", "new"]);
     });
 
@@ -562,13 +829,7 @@ describe("ConnectionsDialog: Reconnect", () => {
       vi.mocked(envApi.deleteConnection).mockRejectedValue(inUse("Production"));
       const { user } = await reconnect(old);
       await sign(user);
-      await waitFor(() =>
-        expect(said()).toContainEqual([
-          "warning",
-          `The old ${app} connection is still there`,
-          `Production still uses it. ${ASSIGN}`,
-        ]),
-      );
+      await waitFor(() => expect(stays(app)).toBe(`Production still uses it. ${ASSIGN}`));
     });
   });
 });

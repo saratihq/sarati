@@ -105,6 +105,12 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   const [byoError, setByoError] = useState<string | null>(null);
   // Null while unknown: a guess could sign someone in through the wrong app.
   const [envProviders, setEnvProviders] = useState<Set<string> | null>(null);
+  /** Connections removed here, or found working: what was said of one before no longer holds. */
+  const [settled, setSettled] = useState<ReadonlySet<string>>(new Set());
+  const settle = (id: string) => {
+    toast.settled(id);
+    setSettled((before) => new Set(before).add(id));
+  };
 
   // The band shows EVERY connection with its status: pending/failed rows would otherwise be
   // invisible and unrecoverable. The grid's de-dup reads the same list.
@@ -217,6 +223,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     setConnections((prev) => prev.filter((x) => x.id !== c.id));
     try {
       await envApi.deleteConnection(c.id, force);
+      settle(c.id);
       toast.success(`Disconnected ${c.display_name || appLabel(c.provider)}`);
     } catch (e) {
       if (e instanceof envApi.ConnectionInUseError) {
@@ -237,19 +244,20 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     try {
       const res = await api.testConnection(c.id);
       if (res.ok) {
+        settle(c.id);
         // Health is not identity: a valid token on the WRONG workspace passes every check, so ask again.
         const named = await api.connectionAccount(c.id, true).catch(() => null);
         toast.success(`${label} is working`, named?.detail ?? res.detail);
         const identity = named?.account;
         if (identity) setAccounts((prev) => ({ ...prev, [c.id]: identity }));
       } else if (res.status === "active") {
-        toast.warning(`${label} is still connected`, res.detail);
+        toast.about(c.id, "warning", `${label} is still connected`, res.detail);
       } else {
-        toast.error(`${label} needs attention`, res.detail);
+        toast.about(c.id, "error", `${label} needs attention`, res.detail);
       }
       refreshConnections();
     } catch (e) {
-      toast.error(`Couldn't check ${label}`, e instanceof Error ? e.message : undefined);
+      toast.about(c.id, "error", `Couldn't check ${label}`, e instanceof Error ? e.message : undefined);
     } finally {
       setTestingId(null);
     }
@@ -263,6 +271,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
   // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
     if (reconnectingId) return;
+    toast.settled(c.id);
     if (!isOneClick(c)) {
       setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
       setMode("byo");
@@ -272,7 +281,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     try {
       const newId = await connectAppWithFeedback(c.provider, appLabel(c.provider));
       if (!newId) return;
-      await retireReplaced(c, appLabel(c.provider));
+      const stays = await retireReplaced(c);
+      if (stays) toast.warning(`The old ${appLabel(c.provider)} connection is still there`, stays);
       refreshConnections();
     } finally {
       setReconnectingId(null);
@@ -292,8 +302,12 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
     [searchable, connectedCountBySlug],
   );
 
+  const named = useMemo(
+    () => connections.map((c) => ({ ...c, account: accounts[c.id] ?? c.account })),
+    [connections, accounts],
+  );
   // As it stands now: a Test may find it working while its form is open.
-  const replaced = connections.find((c) => c.id === replacing?.id);
+  const replaced = named.find((c) => c.id === replacing?.id);
 
   const needle = q.trim().toLowerCase();
   const results = useMemo(
@@ -445,7 +459,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
               ) : (
                 <ByoConnectForm
                   key={replacing?.asked}
-                  replaces={replaced && { ...replaced, account: accounts[replaced.id] ?? replaced.account }}
+                  replaces={replaced}
+                  connections={named}
+                  settled={settled}
                   apps={byoApps}
                   envProviders={envProviders ?? NO_PROVIDERS}
                   onConnected={refreshConnections}

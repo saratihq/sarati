@@ -111,6 +111,7 @@ async function runConnect(appSlug: string): Promise<ConnectOutcome> {
 /** connectManagedApp + the ONE set of outcome toasts; returns the connection id, or null (already toasted). */
 export async function connectAppWithFeedback(app: string, appName: string): Promise<string | null> {
   const { toast } = await import("@/lib/toast");
+  toast.settled(app);
   const outcome = await connectManagedApp(app);
   if (outcome.ok) {
     // Say WHICH account was just linked: a connection authorized against the wrong workspace is
@@ -125,25 +126,25 @@ export async function connectAppWithFeedback(app: string, appName: string): Prom
   }
   switch (outcome.reason) {
     case "blocked":
-      toast.error("Sign-in popup was blocked", "Allow popups for this site, then try Connect again.");
+      toast.about(app, "error", "Sign-in popup was blocked", "Allow popups for this site, then try Connect again.");
       break;
     case "busy":
       toast.info("Another sign-in is in progress", "Finish (or close) that window first.");
       break;
     case "start-failed":
-      toast.error(`Couldn't start connecting ${appName}`, outcome.message);
+      toast.about(app, "error", `Couldn't start connecting ${appName}`, outcome.message);
       break;
     case "failed":
-      toast.error(`${appName} didn't connect`, "The sign-in didn't complete. Try again.");
+      toast.about(app, "error", `${appName} didn't connect`, "The sign-in didn't complete. Try again.");
       break;
     case "cancelled":
       toast.info("Sign-in window closed", `No ${appName} connection was added.`);
       break;
     case "timeout":
-      toast.error(`${appName} sign-in timed out`, "The sign-in window sat open for over 3 minutes. Try again.");
+      toast.about(app, "error", `${appName} sign-in timed out`, "The sign-in window sat open for over 3 minutes. Try again.");
       break;
     case "lost":
-      toast.error(`Lost track of the ${appName} sign-in`, outcome.message ?? "Check your connection and try again.");
+      toast.about(app, "error", `Lost track of the ${appName} sign-in`, outcome.message ?? "Check your connection and try again.");
       break;
   }
   return null;

@@ -168,6 +168,9 @@ asks the app at once whether it takes the key, with one request that only reads.
 | knows it, but won't let it read what Sarati asks for | stays active and says what the key may not read |
 | gives no clear answer within 10 seconds | stays as it was and says that the key couldn't be checked |
 
+The form says which of these it was. Enter another key there, and it takes the place of the one the app refused.
+With the same key the button reads **Check again**: that repeats the check and adds nothing.
+
 Over the API, `POST /api/connections/<id>/test` does the same:
 
 ```json
