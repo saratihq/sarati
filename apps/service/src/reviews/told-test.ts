@@ -33,7 +33,7 @@ export interface TeamToldTest extends Pick<
   base: Pick<NamedReviewTest['base'], 'status'>;
   head: Pick<NamedReviewTest['head'], 'status'>;
   /** Steps by id; `changed` is null on a test kept before every changed step was named. */
-  steps: { changed: string[] | null; added: string[]; removed: string[] };
+  regression: { changed: string[] | null; added: string[]; removed: string[] };
   note: string;
 }
 
@@ -53,7 +53,7 @@ export function testToldToTeam(test: NamedReviewTest): TeamToldTest {
     target_version: test.target_version,
     base: { status: test.base.status },
     head: { status: test.head.status },
-    steps: { changed: test.changed_steps ?? null, added, removed },
+    regression: { changed: test.changed_steps ?? null, added, removed },
     note: VERDICT_ONLY,
   };
 }

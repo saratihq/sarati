@@ -143,7 +143,7 @@ describe('a review’s test as a team workspace’s key reads it (e2e, isolated 
         target_version: answer.target_version,
         base: { status: 'completed' },
         head: { status: 'completed' },
-        steps: { changed: ['a_many', 'c_last'], added: ['e_new'], removed: ['d_gone'] },
+        regression: { changed: ['a_many', 'c_last'], added: ['e_new'], removed: ['d_gone'] },
         note: NOTE,
       });
       expect(read.body.last_test_current).toBe(true);
@@ -182,7 +182,7 @@ describe('a review’s test as a team workspace’s key reads it (e2e, isolated 
         verdict: 'red',
         base: { status: 'completed' },
         head: { status: 'error' },
-        steps: { changed: [], added: [], removed: [] },
+        regression: { changed: [], added: [], removed: [] },
       });
       expect(read.text).not.toContain(APP_TEXT);
     }
@@ -195,7 +195,7 @@ describe('a review’s test as a team workspace’s key reads it (e2e, isolated 
       [review],
     );
     const read = await as(onlooker, http().get(`${at}/reviews/${review}`)).expect(200);
-    expect(read.body.last_test.steps).toEqual({ changed: null, added: [], removed: [] });
+    expect(read.body.last_test.regression).toEqual({ changed: null, added: [], removed: [] });
   });
 
   it('leaves a personal workspace’s key what its person sees', async () => {
