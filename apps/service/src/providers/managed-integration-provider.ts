@@ -66,6 +66,12 @@ export interface TriggerEvent {
   key: string;
 }
 
+export interface PolledEvents {
+  events: TriggerEvent[];
+  /** Whether more wait in the app for the next poll. */
+  more: boolean;
+}
+
 /** DI token for the runtime's action provider — the interpreter depends on this SEAM, not a concrete vendor. */
 export const MANAGED_INTEGRATION_PROVIDER = Symbol('MANAGED_INTEGRATION_PROVIDER');
 

@@ -211,6 +211,9 @@ it found) only once each run it starts is recorded and started. A check that fai
 made again, and a run it had already started does not run twice. The items one check finds each start
 their own run, and those runs go on side by side.
 
+One check starts at most 100 runs, for the oldest items first. The rest start at the next checks, a
+minute apart, and none is left out: 1,000 rows pasted into a sheet take about ten minutes.
+
 A schedule starts its next run on time, even while its last one is still going. If two at once would
 do harm, give it more time between runs. An interval counts from the minute the last run started in:
 after a run at 9:00:36, *every 15 minutes* runs again at 9:15.

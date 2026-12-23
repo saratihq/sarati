@@ -407,6 +407,22 @@ AI composer, never what was written or answered. `OTEL_SDK_DISABLED=true` keeps 
 address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
 settings, what is never sent, and what it costs.
 
+**Not released yet.** What follows comes with v0.2.39, and some other pages here already describe it.
+
+#### A trigger no longer stops for good after a large import
+
+**New record** (Salesforce), **New contact** (HubSpot) and **New conversation** (Intercom) could stop
+starting runs after a large import, while the overview still showed them as working.
+
+- **A trigger that had stopped goes on from there after the upgrade.** It starts a run for everything
+  created since, 100 a minute and oldest first, even if that is months ago.
+- **To skip what it missed,** publish a version with another trigger before you upgrade, and the
+  version you want after it: a new trigger only looks at what is created from then on.
+
+#### One check of a trigger starts at most 100 runs
+
+The rest start at the next checks, a minute apart, and none is left out.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

@@ -39,6 +39,7 @@ import { ComposioTriggerProvider } from '../providers/composio-trigger.provider'
 import {
   MANAGED_INTEGRATION_PROVIDER,
   type ManagedIntegrationProvider,
+  type PolledEvents,
   type TriggerEvent,
 } from '../providers/managed-integration-provider';
 import type { ProviderStore } from '../providers/provider-store';
@@ -748,7 +749,7 @@ export class TriggersService {
       const epoch = await activationStore.admissionEpoch();
       // The cursor moves only once every event's run is admitted, so a poll that fails part-way yields them again, each run admitted once.
       const store = new HeldWritesStore(activationStore);
-      const events = await this.pollableEvents(row, store, target.wf);
+      const { events, more } = await this.pollableEvents(row, store, target.wf);
       for (const event of events) {
         if (signal?.aborted) throw new ShuttingDown();
         await this.admitActivationRun(
@@ -759,8 +760,8 @@ export class TriggersService {
           event.payload,
         );
       }
-      // The last write, so the epoch moves only with the cursor: a key the trigger later yields again names a new run.
-      if (events.length > 0) await store.put(ADMISSION_EPOCH_KEY, newId());
+      // The last write, so the epoch moves only with the cursor: a key the trigger later yields again names a new run. While more wait it stays: a poll that failed may have admitted one of them.
+      if (events.length > 0 && !more) await store.put(ADMISSION_EPOCH_KEY, newId());
       await store.commit();
       await em.update(
         RuntimeTriggerActivationEntity,
@@ -826,8 +827,10 @@ export class TriggersService {
     row: RuntimeTriggerActivationEntity,
     store: ProviderStore,
     wf: WorkflowEntity,
-  ): Promise<TriggerEvent[]> {
-    if (row.kind === ORCHESTR_SCHEDULE_KIND) return this.scheduleActivationEvents(row, store);
+  ): Promise<PolledEvents> {
+    if (row.kind === ORCHESTR_SCHEDULE_KIND) {
+      return { events: await this.scheduleActivationEvents(row, store), more: false };
+    }
     const externalUserId = row.connectionOwnerUserId ?? wf.userId ?? '';
     if (this.sdkPolling.isPollingTrigger(row.triggerType)) {
       return this.sdkPolling.pollOne(row.triggerType, {
@@ -837,13 +840,14 @@ export class TriggersService {
         store,
       });
     }
-    return this.lifecycle.pollTrigger({
+    const events = await this.lifecycle.pollTrigger({
       externalUserId,
       triggerId: row.triggerType,
       props: row.props ?? {},
       auth: row.connectionId ? { connectionId: row.connectionId } : undefined,
       store,
     });
+    return { events, more: false };
   }
 
   /** A schedule activation's due tick — over the activation store (the canvas schedule). */

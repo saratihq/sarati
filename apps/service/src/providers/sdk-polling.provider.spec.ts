@@ -68,7 +68,7 @@ describe('SdkPollingProvider', () => {
   it('polls a no-auth trigger (http.new_item) with NO connection and returns fresh events, each keyed as its trigger dedupes it', async () => {
     const fetch = queuedFetch([[{ id: 1 }, { id: 2 }]]);
     const provider = new SdkPollingProvider(undefined, fetch);
-    const events = await provider.pollOne('http.new_item', {
+    const { events } = await provider.pollOne('http.new_item', {
       externalUserId: 'u1',
       props: HTTP_PROPS,
       auth: null, // no connection — the OSS rail
@@ -100,8 +100,8 @@ describe('SdkPollingProvider', () => {
       auth: null,
       store,
     });
-    expect(first.map((e) => e.payload)).toEqual([{ id: 1 }, { id: 2 }]);
-    expect(second.map((e) => e.payload)).toEqual([{ id: 3 }]); // 1 + 2 already seen
+    expect(first.events.map((e) => e.payload)).toEqual([{ id: 1 }, { id: 2 }]);
+    expect(second.events.map((e) => e.payload)).toEqual([{ id: 3 }]); // 1 + 2 already seen
   });
 
   it('enable primes the watermark so pre-activation items never fire on the first poll', async () => {
@@ -117,7 +117,7 @@ describe('SdkPollingProvider', () => {
       auth: null,
       store,
     });
-    const events = await provider.pollOne('http.new_item', {
+    const { events } = await provider.pollOne('http.new_item', {
       externalUserId: 'u1',
       props: HTTP_PROPS,
       auth: null,
@@ -151,9 +151,9 @@ describe('SdkPollingProvider', () => {
       auth: { connectionId: 'conn-1' },
       store,
     });
-    expect(baseline).toEqual([]); // first poll baselines the workspace, fires nothing
+    expect(baseline.events).toEqual([]); // first poll baselines the workspace, fires nothing
 
-    const events = await provider.pollOne('slack.new_channel', {
+    const { events } = await provider.pollOne('slack.new_channel', {
       externalUserId: 'user-9',
       props: {},
       auth: { connectionId: 'conn-1' },

@@ -55,7 +55,8 @@ function readBody(req: IncomingMessage): Promise<string> {
 }
 
 function issue(id: string, key: string): Record<string, unknown> {
-  return { id, key, fields: { summary: `issue ${key}`, created: '2026-10-12T09:00:00.000+0000' } };
+  const created = new Date().toISOString().replace('Z', '+0000');
+  return { id, key, fields: { summary: `issue ${key}`, created } };
 }
 
 function pollingDoc(name: string, projectKey: string): Record<string, unknown> {

@@ -1129,7 +1129,7 @@ describe('a wire from an output its step does not have', () => {
         return Promise.resolve({ output: {} });
       },
       enableTrigger: () => Promise.resolve(),
-      pollTrigger: () => Promise.resolve([]),
+      pollTrigger: () => Promise.resolve({ events: [], more: false }),
       disableTrigger: () => Promise.resolve(),
     });
     for (const kind of ['a', 'b', 'c']) {
