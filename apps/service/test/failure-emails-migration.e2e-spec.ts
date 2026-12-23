@@ -22,6 +22,7 @@ describe('migration 079: failed runs counted once, and the emails about them (sc
   let upgraded: Client;
   let writer: Client;
   let fresh: Client;
+  let upgradedPid: number;
 
   const probed = async (db: Client): Promise<boolean> =>
     ((await db.query(CANARIES.find((c) => c.migration === M079_FILE)!.probe)).rowCount ?? 0) > 0;
@@ -43,15 +44,31 @@ describe('migration 079: failed runs counted once, and the emails about them (sc
       ).rows.map((row) => [row.id, row.failure_counted]),
     );
 
+  // Asks Postgres who holds `work` up until it ends, so how long it takes says nothing.
+  const waitsOnWriter = async (work: Promise<unknown>): Promise<boolean> => {
+    let ended = false;
+    const end = (): void => void (ended = true);
+    void work.then(end, end);
+    while (!ended) {
+      const { rows } = await writer.query<{ waits: boolean }>(
+        `SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS waits`,
+        [upgradedPid],
+      );
+      if (rows[0]!.waits) return true;
+    }
+    return false;
+  };
+
   beforeAll(async () => {
     const url = await createE2eDatabase(ADMIN_URL);
     upgraded = new Client({ connectionString: url });
     writer = new Client({ connectionString: url });
     fresh = new Client({ connectionString: await createE2eDatabase(ADMIN_URL) });
     await Promise.all([upgraded.connect(), writer.connect(), fresh.connect()]);
+    upgradedPid = (await upgraded.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
     await upgraded.query(`DROP TABLE failure_email_opt_outs, failure_emails, failure_alerts`);
     await upgraded.query(`ALTER TABLE runtime_runs DROP COLUMN failure_counted`);
-  }, 30_000);
+  }, 60_000);
 
   afterAll(async () => {
     await writer.query('ROLLBACK').catch(() => undefined);
@@ -69,13 +86,10 @@ describe('migration 079: failed runs counted once, and the emails about them (sc
 
     await writer.query('BEGIN');
     await writer.query(`LOCK TABLE runtime_runs, users, workflows, environments IN ROW EXCLUSIVE MODE`);
-    await upgraded.query(`SET lock_timeout = '2s'`);
-    try {
-      await upgraded.query(M079);
-    } finally {
-      await upgraded.query(`RESET lock_timeout`);
-      await writer.query('ROLLBACK');
-    }
+    const again = upgraded.query(M079);
+    const waited = await waitsOnWriter(again).finally(() => writer.query('ROLLBACK'));
+    await again;
+    expect(waited).toBe(false);
     expect((await upgraded.query(SHAPE)).rows).toEqual((await fresh.query(SHAPE)).rows);
     expect(await counted()).toEqual({ [before]: true, [after]: false });
 
@@ -84,5 +98,5 @@ describe('migration 079: failed runs counted once, and the emails about them (sc
     await upgraded.query(`DROP TABLE failure_email_opt_outs`);
     await upgraded.query(M079);
     expect(await probed(upgraded)).toBe(true);
-  });
+  }, 60_000);
 });
