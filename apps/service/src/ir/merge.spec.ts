@@ -189,6 +189,49 @@ describe('threeWayMerge — edit_delete conflicts', () => {
   });
 });
 
+describe('threeWayMerge — one side deletes a step, the other connects something to it', () => {
+  const ancestor = ir('base', 'base-b'); // trigger → a → b
+  const deletesB = ir('base', '', { dropB: true });
+  const connected = (from: string, to: string): WorkflowIR => {
+    const side = ir('base', 'base-b');
+    side.nodes.push(node('c', 'new'));
+    side.edges.push(edge('e3', from, to));
+    return side;
+  };
+
+  it.each([
+    ['from it', connected('b', 'c')],
+    ['to it', connected('c', 'b')],
+  ])('asks, whichever side deleted it, when the new connection leads %s', (_way, connects) => {
+    const deletedOnTarget = threeWayMerge(ancestor, connects, deletesB);
+    const deletedOnSource = threeWayMerge(ancestor, deletesB, connects);
+
+    expect(deletedOnTarget.success).toBe(false);
+    expect(deletedOnTarget.conflicts).toMatchObject([
+      { node_id: 'b', kind: 'edit_delete', deleted_on: 'target' },
+    ]);
+    expect(deletedOnSource.success).toBe(false);
+    expect(deletedOnSource.conflicts).toMatchObject([
+      { node_id: 'b', kind: 'edit_delete', deleted_on: 'source' },
+    ]);
+  });
+
+  it('keep brings the step back with the new connection, delete drops both', () => {
+    const merged = (choice: 'keep' | 'delete'): WorkflowIR =>
+      threeWayMerge(ancestor, deletesB, connected('b', 'c'), [{ node_id: 'b', field_path: null, choice }])
+        .merged!;
+
+    expect(
+      edgesTouching(merged('keep'), 'b')
+        .map((e) => e.id)
+        .sort(),
+    ).toEqual(['e2', 'e3']);
+    expect(hasNode(merged('delete'), 'b')).toBe(false);
+    expect(hasNode(merged('delete'), 'c')).toBe(true);
+    expect(merged('delete').edges.map((e) => e.id)).toEqual(['e1']);
+  });
+});
+
 describe('threeWayMerge — clean / both-delete invariants', () => {
   it('both-delete of the same node stays clean (C5) — no conflict, node gone', () => {
     const ancestor = ir('base', 'base-b');
