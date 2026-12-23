@@ -8,7 +8,6 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -95,7 +94,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
     r.set('Authorization', `Bearer ${key}`).set('X-Org-Id', orgId);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
 
-  let orgId = '';
+  const orgId = randomUUID();
   let wfId = '';
   let versionId = '';
   let stagingId = '';
@@ -110,8 +109,7 @@ describe('env slot preflight (e2e, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'slot@e2e.local', 'Slot', now(), now())`,
       [userId],
     );
-    const personal = randomUUID();
-    await insertPersonalOrgs(db, { id: personal, userId: userId, name: 'Personal' });
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'Personal' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -140,8 +138,6 @@ describe('env slot preflight (e2e, isolated DB)', () => {
         displayName: 'Claude',
       })
     ).id;
-
-    orgId = (await app.get(OrgManagementService).createOrg(userId, 'Acme')).id;
     await insertApiKey(db, userId, orgId, { key });
 
     // Creating is NOT gated — only asserting "run this here" is.

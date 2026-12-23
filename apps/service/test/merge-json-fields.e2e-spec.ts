@@ -9,6 +9,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -51,6 +52,8 @@ const dataOf = (doc: Doc): unknown =>
 const DOORS = ['the review', 'Merge into main'] as const;
 type Door = (typeof DOORS)[number];
 
+const SECRET_KEY = 'an-e2e-secret-key-for-json-field-merges-sessions';
+
 /** Constitution row 5: whatever one side changed inside a JSON field is on main afterwards or in the conflicts. */
 describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)', () => {
   let app: INestApplication;
@@ -58,10 +61,14 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
   let orgId: string;
   let author: string;
   let reviewer: string;
+  let soloKey: string;
+  const soloOrg = randomUUID();
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
-  const as = (key: string, r: request.Test): request.Test =>
-    r.set('Authorization', `Bearer ${key}`).set('X-Org-Id', orgId);
+  const as = (bearer: string, r: request.Test): request.Test =>
+    r.set('Authorization', `Bearer ${bearer}`).set('X-Org-Id', bearer === soloKey ? soloOrg : orgId);
+
+  const people = (): { author: string; reviewer: string } => ({ author, reviewer });
 
   async function person(name: string, role: 'owner' | 'member'): Promise<string> {
     const id = randomUUID();
@@ -74,7 +81,7 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
       `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, $3, now())`,
       [orgId, id, role],
     );
-    return insertApiKey(db, id, orgId);
+    return sessionFor(db, id, SECRET_KEY);
   }
 
   beforeAll(async () => {
@@ -84,6 +91,7 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -106,6 +114,13 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
     await seedDefaultEnvironments(db, orgId);
     author = await person('Ana', 'owner');
     reviewer = await person('Maya', 'member');
+    const solo = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'solo@e2e.local', 'Solo', now(), now())`,
+      [solo],
+    );
+    await insertPersonalOrgs(db, { id: soloOrg, userId: solo, name: 'Solo' });
+    soloKey = await insertApiKey(db, solo, soloOrg);
   }, 30_000);
 
   afterAll(async () => {
@@ -115,7 +130,13 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
   });
 
   /** `base` on main, `lane` on a branch whose review is approved, and `main` saved to main meanwhile when it is given. */
-  async function underReview(base: Doc, lane: Doc, main?: Doc, isProtected = !main) {
+  async function underReview(
+    base: Doc,
+    lane: Doc,
+    main?: Doc,
+    isProtected = !main,
+    { author, reviewer }: { author: string; reviewer: string } = people(),
+  ) {
     const deployed = await as(author, http().post('/api/deploy')).send({ workflow_json: base }).expect(201);
     const wf = `/api/workflows/${deployed.body.workflow_id as string}`;
     const head = async (branch: string): Promise<Doc> =>
@@ -238,7 +259,10 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
 
     it('picks an API key sends without their versions are refused, and it is told what to send', async () => {
       const main = { x: 2, y: 1 };
-      const review = await underReview(withData({ x: 1, y: 1 }), withData('text'), withData(main));
+      const review = await underReview(withData({ x: 1, y: 1 }), withData('text'), withData(main), false, {
+        author: soloKey,
+        reviewer: soloKey,
+      });
       const resolutions = [{ node_id: 'send', field_path: 'parameters.data', choice: 'source' }];
       const refused = await review.attempt(door, { resolutions }).expect(400);
       expect(refused.body).toMatchObject({

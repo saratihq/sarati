@@ -32,14 +32,7 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
        VALUES ($1, 'apikey@e2e.local', 'Key Owner', now(), now())`,
       [userId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, 'Keys', false, now(), now())`,
-      [keysOrg],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'owner', now())`,
-      [keysOrg, userId],
-    );
+    await insertPersonalOrgs(db, { id: keysOrg, userId, name: 'Key Owner' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, created_at)
        VALUES (gen_random_uuid(), $1, $2, 'active', $3, 'ork_live_tes', now()),
@@ -71,15 +64,18 @@ describe('API-key authentication (e2e, isolated DB, no mock auth)', () => {
     const keys = app.get(ApiKeysService);
     await expect(keys.issue(userId, 'no scopes', null)).rejects.toThrow(/must name its scopes/);
     await expect(keys.issue(userId, 'empty scopes', [])).rejects.toThrow(/must name its scopes/);
-    await expect(keys.issue(userId, 'homeless', ['workflow:read'])).rejects.toMatchObject({ status: 409 });
+    const homeless = randomUUID();
+    await db.query(
+      `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'homeless@e2e.local', 'Homeless', now(), now())`,
+      [homeless],
+    );
+    await expect(keys.issue(homeless, 'homeless', ['workflow:read'])).rejects.toMatchObject({ status: 409 });
     expect((await db.query(`SELECT 1 FROM api_keys WHERE name = 'homeless'`)).rows).toEqual([]);
 
-    const personal = randomUUID();
-    await insertPersonalOrgs(db, { id: personal, userId, name: 'Key Owner' });
     const issued = await keys.issue(userId, 'scoped', ['workflow:read']);
     expect(issued.key).toMatch(/^ork_/);
     const row = await db.query(`SELECT scopes, org_id FROM api_keys WHERE prefix = $1`, [issued.prefix]);
-    expect(row.rows[0]).toEqual({ scopes: ['workflow:read'], org_id: personal });
+    expect(row.rows[0]).toEqual({ scopes: ['workflow:read'], org_id: keysOrg });
   });
 
   it('a valid ork_ key resolves to its owner + updates last_used_at', async () => {

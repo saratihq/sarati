@@ -47,14 +47,13 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
   const outsiders = randomUUID();
   const listed = randomUUID();
   const down = randomUUID();
-  const keys = new Map<string, string>();
-  let memberKey = '';
-  let downMemberKey = '';
+  const bearers = new Map<string, string>();
+  let memberSession = '';
   let secretBefore: string | undefined;
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (org: string, r: request.Test): request.Test =>
-    r.set('Authorization', `Bearer ${keys.get(org)!}`);
+    r.set('Authorization', `Bearer ${bearers.get(org)!}`).set('X-Org-Id', org);
 
   const doc = (triggerType: string): Record<string, unknown> => ({
     version: '1',
@@ -148,7 +147,7 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
     name: string,
     args: Record<string, unknown>,
   ): Promise<Record<string, unknown>> =>
-    callToolWith({ Authorization: `Bearer ${keys.get(org)!}` }, name, args);
+    callToolWith({ Authorization: `Bearer ${bearers.get(org)!}`, 'X-Org-Id': org }, name, args);
 
   async function toolResult(
     headers: Record<string, string>,
@@ -312,17 +311,17 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
       );
       await seedDefaultEnvironments(db, org);
     }
-    for (const org of [personal, listed, down]) keys.set(org, await insertApiKey(db, userId, org));
+    bearers.set(personal, await insertApiKey(db, userId, personal));
+    for (const org of [listed, down]) bearers.set(org, await sessionFor(db, userId, SECRET));
     await db.query(
       `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'member', now())`,
       [listed, memberId],
     );
-    memberKey = await insertApiKey(db, memberId, listed);
     await db.query(
       `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'member', now())`,
       [down, memberId],
     );
-    downMemberKey = await insertApiKey(db, memberId, down);
+    memberSession = await sessionFor(db, memberId, SECRET);
 
     Object.assign(process.env, {
       DATABASE_URL: e2eUrl,
@@ -439,7 +438,8 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
       if (org === down) {
         const memberDraft = await http()
           .post('/api/deploy')
-          .set('Authorization', `Bearer ${downMemberKey}`)
+          .set('Authorization', `Bearer ${memberSession}`)
+          .set('X-Org-Id', down)
           .send({ workflow_json: doc(TYPO) })
           .expect(201);
         expect(memberDraft.body).toMatchObject({ is_live: false, warnings: [unchecked(TYPO, down)] });
@@ -471,7 +471,8 @@ describe('a trigger type against the workspace trigger list (e2e, isolated DB, 1
     try {
       const saved = await http()
         .post('/api/deploy')
-        .set('Authorization', `Bearer ${memberKey}`)
+        .set('Authorization', `Bearer ${memberSession}`)
+        .set('X-Org-Id', listed)
         .send({ workflow_json: doc(REAL) })
         .expect(201);
       expect(saved.body).toMatchObject({ is_live: false, warnings: [] });

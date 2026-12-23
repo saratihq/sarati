@@ -8,6 +8,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -33,6 +34,8 @@ const ir = (name: string): Record<string, unknown> => ({
   metadata: { engine: 'orchestr' },
 });
 
+const SECRET_KEY = 'an-e2e-secret-key-for-self-approval-sessions';
+
 /**
  * A protected branch's review gate is only worth something if the author cannot satisfy it alone —
  * but a workspace with nobody else to ask must not deadlock. Both halves are asserted here.
@@ -47,13 +50,13 @@ describe('self-approval (e2e, isolated DB, two real users)', () => {
   const personalOwner = randomUUID();
   const personalMember = randomUUID();
   const personalSolo = randomUUID();
-  const keyOwner = 'ork_e2e_selfapp_owner_aaaaaaaaaaaa';
-  const keyMember = 'ork_e2e_selfapp_member_bbbbbbbbbb';
   const keySolo = 'ork_e2e_selfapp_solo_cccccccccccc';
+  let ownerSession = '';
+  let memberSession = '';
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
-  const asOwner = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyOwner}`);
-  const asMember = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyMember}`);
+  const asOwner = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${ownerSession}`);
+  const asMember = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${memberSession}`);
   const asSolo = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keySolo}`);
 
   beforeAll(async () => {
@@ -86,13 +89,14 @@ describe('self-approval (e2e, isolated DB, two real users)', () => {
       [orgId, owner, member],
     );
     await seedDefaultEnvironments(db, orgId);
-    await insertApiKey(db, owner, orgId, { key: keyOwner });
-    await insertApiKey(db, member, orgId, { key: keyMember });
+    ownerSession = await sessionFor(db, owner, SECRET_KEY);
+    memberSession = await sessionFor(db, member, SECRET_KEY);
     await insertApiKey(db, soloUser, personalSolo, { key: keySolo });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();

@@ -9,7 +9,7 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
-import { insertApiKey } from './support/api-keys';
+import { sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
@@ -61,13 +61,15 @@ const ir = (step: string, breaks = false): Record<string, unknown> => ({
 interface Person {
   id: string;
   name: string;
-  key: string;
+  session: string;
 }
 
 type Decision = 'approved' | 'rejected' | 'commented';
 
 const DOORS = ['the review', 'Merge into main'] as const;
 type Door = (typeof DOORS)[number];
+
+const SECRET_KEY = 'an-e2e-secret-key-for-standing-decisions-sessions';
 
 /** Constitution row 15: only each current member's latest decision stands, and the merge gate asks that same answer. */
 describe('the decisions that stand on a review (e2e, isolated DB, a workspace of real accounts)', () => {
@@ -84,6 +86,7 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -116,7 +119,7 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
       `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, $3, now())`,
       [orgId, id, role],
     );
-    return { id, name, key: await insertApiKey(db, id, orgId) };
+    return { id, name, session: await sessionFor(db, id, SECRET_KEY) };
   }
 
   /** A workspace of an owner, an author and two reviewers, with the author's branch `lane` under review into a protected main. */
@@ -133,7 +136,7 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
     const ben = await person('Ben', orgId, 'member');
 
     const as = (who: Person, r: request.Test): request.Test =>
-      r.set('Authorization', `Bearer ${who.key}`).set('X-Org-Id', orgId);
+      r.set('Authorization', `Bearer ${who.session}`).set('X-Org-Id', orgId);
     const deployed = await as(owner, http().post('/api/deploy'))
       .send({ workflow_json: ir('base') })
       .expect(201);
