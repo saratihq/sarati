@@ -344,6 +344,11 @@ describes, and the installer warns when it starts such a version.
 
 ### v0.2.39
 
+**Five containers: re-run the installer.** `docker-compose.yaml` changed, and only the installer
+refreshes it, so `docker compose pull` alone is not enough this time. With the new file the AI
+composer keeps its chats over a restart or an upgrade; until now, on five containers, each one
+emptied them. Chats from before the upgrade are gone. One container has always kept them.
+
 **A public chat that ends in a loop used to answer with nothing.** It now answers with what the last
 step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
 If they shouldn't, put a step after the loop that says what they may read.

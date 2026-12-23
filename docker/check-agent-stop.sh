@@ -103,5 +103,15 @@ until grep -q 'word-4' "$dir/answer"; do
 done
 stopped 10 'in the middle of an answer'
 wait
-grep -qF 'Sarati was restarted, so the composer stopped here.' "$dir/answer" || fail "the answer broke off without a word: $(tail -c 400 "$dir/answer")"
+ended='Sarati was restarted, so the composer stopped here.'
+grep -qF "$ended" "$dir/answer" || fail "the answer broke off without a word: $(tail -c 400 "$dir/answer")"
 echo 'ok: the answer ended in a sentence'
+
+docker compose start agent >/dev/null
+up
+curl -sS -N --max-time 30 -X POST "$base/api/composer/attach" -H "Authorization: Bearer $token" \
+  -H 'content-type: application/json' -d '{"scratch":true}' >"$dir/again"
+for said in 'Write for a minute.' 'word-4' "$ended"; do
+  grep -qF "$said" "$dir/again" || fail "after the restart the chat no longer holds '$said': $(head -c 600 "$dir/again")"
+done
+echo 'ok: after the restart the chat still holds what was asked, what was answered and how it ended'
