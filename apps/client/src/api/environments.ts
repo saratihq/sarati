@@ -2,7 +2,7 @@
 // Environments are curation layers over the flat connection pool: one slot per app, filled by *assigning*
 // a pool connection. Slots are references — assignment never moves the connection.
 
-import { answerTo, ApiError } from "./client";
+import { answerTo, ApiError, type Connection } from "./client";
 
 /** One assigned slot on an environment: the account `app` resolves to at run time. */
 export interface EnvironmentSlot {
@@ -14,8 +14,11 @@ export interface EnvironmentSlot {
   owner_user_id: string;
   /** The owning member's email — "whose account fills this slot". */
   owner_label: string | null;
-  /** Connection health — same vocabulary as the pool list (active/pending/expired/failed). */
-  status: string;
+  /** Connection health — same vocabulary as the pool list. */
+  status: NonNullable<Connection["status"]>;
+  /** As the pool list's: why it isn't active, or what its last check left open. */
+  status_reason: string | null;
+  connected_at: string;
 }
 
 export interface Environment {

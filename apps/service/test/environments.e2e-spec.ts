@@ -563,7 +563,11 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     ).expect(200);
     expect(first.body).toEqual({ replaced_connection_id: null, also_in_environments: [] });
 
-    // The list renders the slot: account + owner identity + health.
+    // The list renders the slot: account + owner identity + health and when it was connected, and nothing else of the connection.
+    const connected = await db.query<{ created_at: Date }>(
+      `UPDATE connections SET status_reason = 'Not checked yet.' WHERE id = $1 RETURNING created_at`,
+      [c1],
+    );
     const staging = (await listEnvs()).find((e) => e.id === stagingId)!;
     expect(staging.slots).toEqual([
       {
@@ -573,6 +577,8 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
         owner_user_id: userA,
         owner_label: 'env-owner-a@e2e.local',
         status: 'active',
+        status_reason: 'Not checked yet.',
+        connected_at: connected.rows[0]!.created_at.toISOString(),
       },
     ]);
 

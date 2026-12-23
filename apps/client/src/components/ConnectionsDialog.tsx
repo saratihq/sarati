@@ -9,7 +9,7 @@ import type { AccountIdentity, Connection, ManagedApp } from "@/api/client";
 import * as envApi from "@/api/environments";
 import type { ConnectionReference } from "@/api/environments";
 import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
-import { accountLabel, appDisplayName, describeAccount } from "@/lib/connections";
+import { accountLabel, appDisplayName, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
 import { retireReplaced } from "@/lib/replaceConnection";
@@ -48,30 +48,6 @@ const POPULAR_SLUGS = [
 ];
 const POPULAR_SET = new Set(POPULAR_SLUGS);
 
-// How a non-active connection reads in the band; `hint` is fallback copy — `status_reason` wins.
-const STATUS_META: Record<
-  "pending" | "expired" | "failed",
-  { label: string; color: string; tint: string; hint: string }
-> = {
-  pending: {
-    label: "Pending",
-    color: "var(--orchestr-warning)",
-    tint: "var(--orchestr-warning-tint)",
-    hint: "Sign-in wasn't finished — reconnect to complete it",
-  },
-  expired: {
-    label: "Expired",
-    color: "var(--orchestr-danger)",
-    tint: "var(--orchestr-danger-tint)",
-    hint: "Access has expired — reconnect to fix it",
-  },
-  failed: {
-    label: "Failed",
-    color: "var(--orchestr-danger)",
-    tint: "var(--orchestr-danger-tint)",
-    hint: "This connection stopped working — reconnect to fix it",
-  },
-};
 // Attention-first band order: broken first, then pending, then the healthy actives.
 const STATUS_ORDER: Record<string, number> = { failed: 0, expired: 1, pending: 2, active: 3 };
 const NO_PROVIDERS = new Set<string>();
@@ -613,10 +589,7 @@ function ConnectionChip({
   onRename: (name: string) => Promise<void>;
 }) {
   const [renaming, setRenaming] = useState(false);
-  const status = (connection.status ?? "active") as "pending" | "active" | "expired" | "failed";
-  const meta = status === "active" ? null : STATUS_META[status];
-  // The service's stored reason wins; the static hint is the fallback copy.
-  const reason = connection.status_reason || meta?.hint;
+  const { trouble: meta, dot, reason } = connectionHealth(connection);
   const checked = connection.last_checked_at ? ` — checked ${timeAgo(connection.last_checked_at)}` : "";
   const accountName = account ? accountLabel(account) : null;
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
@@ -633,7 +606,7 @@ function ConnectionChip({
           aria-hidden
           title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
           className="w-1.5 h-1.5 rounded-full shrink-0"
-          style={{ background: meta ? meta.color : connection.status_reason ? "var(--orchestr-warning)" : "var(--orchestr-success)" }}
+          style={{ background: dot }}
         />
         <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
         <span className="text-[11.5px] min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>

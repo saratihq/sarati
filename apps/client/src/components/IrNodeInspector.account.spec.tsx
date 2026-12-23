@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
@@ -227,6 +227,18 @@ describe("the step's account, as the run would decide it", () => {
     await userEvent.selectOptions(screen.getByLabelText("Account"), work.id);
     expect(stored().connectionId).toBe(work.id);
     expect(useWorkflow.getState().dirty).toBe(true);
+  });
+
+  it("tells accounts with neither name nor address apart by the day each was connected", async () => {
+    const unnamed = (row: Connection, created_at: string) => ({ ...row, account: null, created_at });
+    listConnections.mockResolvedValue({ connections: [unnamed(mine, "2026-12-20T12:00:00Z"), unnamed(work, "2026-12-21T12:00:00Z")] });
+    runAsAccounts.mockResolvedValue({
+      steps: [answer({ state: "several", connection_id: null, accounts: [mine.id, work.id], message: "pick one" })],
+    });
+    openStep({});
+
+    const options = within(await screen.findByLabelText("Account")).getAllByRole("option").map((o) => o.textContent);
+    expect(options.slice(1)).toEqual(["Gmail · connected Dec 20, 2026", "Gmail · connected Dec 21, 2026"]);
   });
 
   it("a stored account that isn't yours shows as stale, never as your first live account", async () => {

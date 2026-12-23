@@ -15,6 +15,13 @@ export function formatDate(iso: string | null | undefined): string {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
+/** "Jan 5, 2026, 3:05:09 PM" — tells two moments of one day apart. */
+export function formatExactTime(iso: string | null | undefined): string {
+  const d = parse(iso);
+  if (!d) return DASH;
+  return d.toLocaleString("en-US", { dateStyle: "medium", timeStyle: "medium" });
+}
+
 /** "December 1" on the UTC calendar — a day the server counts in UTC, never shifted into the viewer's zone. */
 export function formatUtcDay(iso: string | null | undefined): string {
   const d = parse(iso);

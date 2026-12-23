@@ -17,6 +17,7 @@ vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof envApi>()),
   listEnvironments: vi.fn(),
   createEnvironment: vi.fn(),
+  assignSlot: vi.fn(),
   renameEnvironment: vi.fn(),
   deleteEnvironment: vi.fn(),
 }));
@@ -207,6 +208,72 @@ describe("EnvironmentsSettings delete", () => {
 });
 
 describe("EnvironmentsSettings assign picker", () => {
+  it("tells three accounts of one app apart by day and health, and asks about the one picked, not about the app twice", async () => {
+    const airtable = (id: string, created_at: string, over: Partial<api.Connection> = {}) =>
+      ({ id, provider: "airtable", display_name: null, auth_type: "token", status: "active", account: null, created_at, ...over }) as api.Connection;
+    const connections = [
+      airtable("c-1", "2026-12-20T12:00:00Z"),
+      airtable("c-2", "2026-12-21T12:00:00Z", { status_reason: "This key couldn't be checked." }),
+      airtable("c-3", "2026-12-22T12:00:00Z", { status: "failed", status_reason: "The app refuses this key." }),
+    ];
+    vi.mocked(api.listConnections).mockResolvedValue({ connections } as never);
+    vi.mocked(envApi.assignSlot).mockResolvedValue({ replaced_connection_id: "c-1", also_in_environments: [] });
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [{ app: "airtable", connection_id: "c-1", account_label: "airtable", owner_user_id: "u1", owner_label: "nina@e2e.local", status: "active", status_reason: null, connected_at: "2026-12-20T12:00:00Z" }],
+        },
+      ],
+    });
+    render(<EnvironmentsSettings />);
+
+    const slot = await screen.findByTestId("slot-qa-airtable");
+    expect(slot).toHaveTextContent("Airtableconnected Dec 20, 2026 by nina@e2e.local");
+    await userEvent.click(within(slot).getByRole("button", { name: "Replace Airtable in qa" }));
+    const picker = await screen.findByRole("group", { name: "Assign Airtable in qa" });
+    await within(picker).findByRole("button", { name: "Airtable · connected Dec 20, 2026" });
+    const dotOf = (row: HTMLElement) => row.querySelector<HTMLElement>("[aria-hidden]")!.style.background;
+    expect(dotOf(within(picker).getByRole("button", { name: /Dec 20, 2026/ }))).toBe("var(--orchestr-success)");
+    expect(dotOf(within(picker).getByRole("button", { name: /Dec 22, 2026Failed · The app refuses this key\./ }))).toBe("var(--orchestr-danger)");
+    const unchecked = within(picker).getByRole("button", { name: /Dec 21, 2026This key couldn't be checked\./ });
+    expect(dotOf(unchecked)).toBe("var(--orchestr-warning)");
+
+    await userEvent.click(unchecked);
+    const question = screen.getByRole("dialog", { name: "Assign to qa?" });
+    expect(question).toHaveTextContent("The account connected Dec 21, 2026 will handle Airtable in qa.");
+    expect(question).toHaveTextContent("Replacing the account connected Dec 20, 2026 — qa runs will be affected.");
+    await userEvent.click(within(question).getByRole("button", { name: "Assign" }));
+    expect(envApi.assignSlot).toHaveBeenCalledWith("e1", "airtable", "c-2");
+  });
+
+  it("shows what another member's account left open as that member's own list does", async () => {
+    listEnvironments.mockResolvedValue({
+      environments: [
+        {
+          ...qa,
+          slots: [
+            {
+              app: "airtable",
+              connection_id: "c-sams",
+              account_label: "airtable",
+              owner_user_id: "u2",
+              owner_label: "sam@e2e.local",
+              status: "active",
+              status_reason: "This key couldn't be checked.",
+              connected_at: "2026-12-20T12:00:00Z",
+            },
+          ],
+        },
+      ],
+    });
+    render(<EnvironmentsSettings />);
+
+    const slot = await screen.findByTestId("slot-qa-airtable");
+    expect(slot).toHaveTextContent("connected Dec 20, 2026 by sam@e2e.localThis key couldn't be checked.");
+    expect(slot.querySelector<HTMLElement>("[title=\"This key couldn't be checked.\"]")!.style.background).toBe("var(--orchestr-warning)");
+  });
+
   it("offers only the accounts the service says serve the app, a family account included", async () => {
     const account = (id: string, provider: string) =>
       ({ id, provider, display_name: null, auth_type: "token", status: "active", account: null }) as api.Connection;
@@ -223,6 +290,8 @@ describe("EnvironmentsSettings assign picker", () => {
               owner_user_id: "u1",
               owner_label: "old@e2e.local",
               status: "expired",
+              status_reason: null,
+              connected_at: "2026-12-20T12:00:00Z",
             },
           ],
         },
@@ -247,7 +316,7 @@ describe("EnvironmentsSettings assign picker", () => {
       environments: [
         {
           ...qa,
-          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired" }],
+          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired", status_reason: null, connected_at: "2026-12-20T12:00:00Z" }],
         },
       ],
     });
@@ -292,7 +361,7 @@ describe("EnvironmentsSettings assign picker", () => {
       environments: [
         {
           ...qa,
-          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired" }],
+          slots: [{ app: "zoho-crm", connection_id: "c-old", account_label: "old@e2e.local", owner_user_id: "u1", owner_label: "old@e2e.local", status: "expired", status_reason: null, connected_at: "2026-12-20T12:00:00Z" }],
         },
       ],
     });

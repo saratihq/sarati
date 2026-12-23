@@ -35,6 +35,9 @@ export interface SlotView {
   owner_label: string;
   /** The connection's H4 health status (`active`/`pending`/`expired`/`failed`). */
   status: string;
+  /** Why it isn't active, or what its last check left open: one of the service's own sentences. */
+  status_reason: string | null;
+  connected_at: string;
 }
 
 export interface EnvironmentView {
@@ -132,10 +135,13 @@ export class EnvironmentsService {
       owner_user_id: string;
       owner_email: string | null;
       status: string;
+      status_reason: string | null;
+      created_at: Date;
     }>(
       em,
       `SELECT ec.environment_id, ec.app, ec.connection_id, c.display_name, c.provider, c.account,
-              c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status
+              c.user_id AS owner_user_id, ${shownEmailSql('u')} AS owner_email, c.status,
+              c.status_reason, c.created_at
          FROM environment_connections ec
          JOIN environments e ON e.id = ec.environment_id
          JOIN connections c ON c.id = ec.connection_id
@@ -157,6 +163,8 @@ export class EnvironmentsService {
           owner_user_id: s.owner_user_id,
           owner_label: s.owner_email ?? s.owner_user_id,
           status: s.status,
+          status_reason: s.status_reason,
+          connected_at: s.created_at.toISOString(),
         })),
       pointer_count: e.pointer_count,
       trigger_count: e.trigger_count,

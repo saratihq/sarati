@@ -15,7 +15,7 @@ import SupportBadge from "./SupportBadge";
 import { defaultParamsFromSchema, failureSettingsOf, getNodeTypeLabel, isNativeOrTriggerType, opDropsRight, opLabel } from "@/lib/constants";
 import { listEnvironments, type EnvironmentSlot } from "@/api/environments";
 import { accountFields, accountRefToken, accountRefValue, isAccountRef, isEmailRecipientField } from "@/lib/accountRef";
-import { accountLabel, activeConnections, appDisplayName, connectionLabel, describeAccount, matchingConnections } from "@/lib/connections";
+import { accountLabel, activeConnections, appDisplayName, connectionInSlot, connectionLabel, connectionName, describeAccount, matchingConnections } from "@/lib/connections";
 import { REFERENCE } from "@/lib/copiedReferences";
 import { leaveFocusAround } from "@/lib/focusReturn";
 import { humanizeKey } from "@/lib/format";
@@ -2970,7 +2970,7 @@ function AppTriggerConfig({
             style={{ background: "var(--orchestr-accent-tint)", color: "var(--orchestr-ink-muted)" }}
             data-testid="trigger-slot-connection"
           >
-            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{slot.account_label}</span> — production&apos;s{" "}
+            Runs as <span style={{ color: "var(--orchestr-ink)" }}>{connectionName(connectionInSlot(slot)) ?? appDisplayName(app ?? "")}</span> — production&apos;s{" "}
             {appDisplayName(app ?? "")}{" "}slot. Change it under{" "}
             <Link href="/integrations" target="_blank" className="underline">
               Integrations
@@ -3935,7 +3935,7 @@ function ConnectionSelectField({
                 <option value="">Not chosen — decided when it runs</option>
                 {offered.map((c) => (
                   <option key={c.id} value={c.id} style={{ background: "var(--orchestr-surface-card)" }}>
-                    {connectionLabel(c)}
+                    {connectionLabel(c, offered)}
                   </option>
                 ))}
               </select>

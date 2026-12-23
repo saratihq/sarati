@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import type { AccountIdentity, Connection } from "@/api/client";
+import type { EnvironmentSlot } from "@/api/environments";
 import {
+  accountInWords,
   accountLabel,
   activeConnections,
   appDisplayName,
+  connectionDetails,
+  connectionHealth,
+  connectionInSlot,
   connectionLabel,
   describeAccount,
   matchingConnections,
@@ -72,18 +77,18 @@ describe("matchingConnections", () => {
 
 describe("connectionLabel", () => {
   it("names the account when there is one, so two of the same app are told apart", () => {
-    expect(connectionLabel(conn({ id: "1", provider: "slack", display_name: "Work" }))).toBe("slack · Work");
+    expect(connectionLabel(conn({ id: "1", provider: "slack", display_name: "Work" }))).toBe("Slack · Work");
   });
 
   it("falls back to the provider alone", () => {
-    expect(connectionLabel(conn({ id: "1", provider: "slack" }))).toBe("slack");
-    expect(connectionLabel(conn({ id: "1", provider: "slack", display_name: "" }))).toBe("slack");
+    expect(connectionLabel(conn({ id: "1", provider: "slack" }))).toBe("Slack");
+    expect(connectionLabel(conn({ id: "1", provider: "slack", display_name: "" }))).toBe("Slack");
   });
 
   it("names the account the provider reported when nobody has named the connection", () => {
     const gmail = conn({ id: "1", provider: "gmail", account: person({ email: "me@e2e.local", id: "me@e2e.local" }) });
-    expect(connectionLabel(gmail)).toBe("gmail · me@e2e.local");
-    expect(connectionLabel({ ...gmail, display_name: "Work" })).toBe("gmail · Work");
+    expect(connectionLabel(gmail)).toBe("Gmail · me@e2e.local");
+    expect(connectionLabel({ ...gmail, display_name: "Work" })).toBe("Gmail · Work");
   });
 });
 
@@ -114,5 +119,88 @@ describe("appDisplayName", () => {
     { slug: "", name: "" },
   ])("renders $slug as $name", ({ slug, name }) => {
     expect(appDisplayName(slug)).toBe(name);
+  });
+});
+
+describe("two accounts of one app", () => {
+  const airtable = (id: string, created_at: string, over: Partial<Connection> = {}) => conn({ id, provider: "airtable", created_at, ...over });
+  const first = airtable("1", "2026-12-20T12:00:00Z");
+  const second = airtable("2", "2026-12-21T12:00:00Z");
+  const sameDay = airtable("3", "2026-12-21T12:00:18Z");
+  const told = person({ email: "nina@e2e.local" });
+
+  it("are told apart by the day each was connected, and by the second on one day", () => {
+    expect(connectionDetails(first, [first, second])).toEqual(["connected Dec 20, 2026"]);
+    const [a, b] = [connectionDetails(second, [first, second, sameDay]), connectionDetails(sameDay, [first, second, sameDay])];
+    expect(a[0]).toMatch(/^connected Dec 21, 2026, \d+:00:00/);
+    expect(b[0]).toMatch(/^connected Dec 21, 2026, \d+:00:18/);
+  });
+
+  it("carry the account the app told us beside a name given to it, never twice", () => {
+    expect(connectionDetails(airtable("4", first.created_at!, { display_name: "Orders", account: told }))).toEqual([
+      "nina@e2e.local",
+      "connected Dec 20, 2026",
+    ]);
+    expect(connectionDetails(airtable("4", first.created_at!, { account: told }))).toEqual(["connected Dec 20, 2026"]);
+  });
+
+  it("read apart in a list only where they would read the same", () => {
+    expect(connectionLabel(first, [first])).toBe("Airtable");
+    expect([first, second].map((c) => connectionLabel(c, [first, second]))).toEqual([
+      "Airtable · connected Dec 20, 2026",
+      "Airtable · connected Dec 21, 2026",
+    ]);
+  });
+
+  it("are named in a sentence by name, account or day, in that order", () => {
+    expect(accountInWords(airtable("4", first.created_at!, { display_name: "Orders", account: told }))).toBe(
+      "“Orders” (nina@e2e.local, connected Dec 20, 2026)",
+    );
+    expect(accountInWords(airtable("4", first.created_at!, { account: told }))).toBe("nina@e2e.local (connected Dec 20, 2026)");
+    expect(accountInWords(first)).toBe("the account connected Dec 20, 2026");
+    expect(accountInWords(conn({ id: "5", provider: "airtable" }))).toBe("this account");
+  });
+});
+
+describe("connectionInSlot", () => {
+  const slot: EnvironmentSlot = {
+    app: "zoho-crm",
+    connection_id: "1",
+    account_label: "zoho",
+    owner_user_id: "u1",
+    owner_label: "nina@e2e.local",
+    status: "expired",
+    status_reason: "Access has expired.",
+    connected_at: "2026-12-20T12:00:00Z",
+  };
+
+  it("is the pool's own row where it is there", () => {
+    const own = conn({ id: "1", provider: "zoho", display_name: "Mine" });
+    expect(connectionInSlot(slot, [own])).toBe(own);
+  });
+
+  it.each([
+    ["zoho", null],
+    ["zoho-crm", null],
+    ["Sam's", "Sam's"],
+  ])("takes another member's label %s for the name %s, never the app's slug", (account_label, display_name) => {
+    expect(connectionInSlot({ ...slot, account_label })).toMatchObject({
+      display_name,
+      status: "expired",
+      status_reason: "Access has expired.",
+      created_at: "2026-12-20T12:00:00Z",
+    });
+  });
+});
+
+describe("connectionHealth", () => {
+  it.each([
+    [{ status: undefined, status_reason: null }, undefined, "success", undefined],
+    [{ status: "active", status_reason: "Not checked yet." }, undefined, "warning", "Not checked yet."],
+    [{ status: "failed", status_reason: null }, "Failed", "danger", "This connection stopped working — reconnect to fix it"],
+    [{ status: "failed", status_reason: "The app refuses this key." }, "Failed", "danger", "The app refuses this key."],
+  ] as const)("of %o has the word %s and a %s dot", (health, label, colour, reason) => {
+    const { trouble, dot, reason: why } = connectionHealth(health);
+    expect([trouble?.label, dot, why]).toEqual([label, `var(--orchestr-${colour})`, reason]);
   });
 });
