@@ -9,7 +9,7 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const M079_FILE = '079_failure_emails.sql';
 const M079 = readFileSync(join(__dirname, '..', 'db', 'migrations', M079_FILE), 'utf8');
-const TABLES = `('runtime_runs', 'failure_alerts', 'failure_emails', 'failure_email_opt_outs')`;
+const TABLES = `('runtime_runs', 'failure_alerts', 'failure_emails', 'failure_email_opt_outs', 'refused_addresses')`;
 
 const SHAPE = `SELECT json_build_object(
    'columns', (SELECT json_agg(json_build_array(table_name, column_name, data_type, is_nullable, column_default) ORDER BY table_name, column_name)
@@ -66,7 +66,9 @@ describe('migration 079: failed runs counted once, and the emails about them (sc
     fresh = new Client({ connectionString: await createE2eDatabase(ADMIN_URL) });
     await Promise.all([upgraded.connect(), writer.connect(), fresh.connect()]);
     upgradedPid = (await upgraded.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0]!.pid;
-    await upgraded.query(`DROP TABLE failure_email_opt_outs, failure_emails, failure_alerts`);
+    await upgraded.query(
+      `DROP TABLE refused_addresses, failure_email_opt_outs, failure_emails, failure_alerts`,
+    );
     await upgraded.query(`ALTER TABLE runtime_runs DROP COLUMN failure_counted`);
   }, 60_000);
 

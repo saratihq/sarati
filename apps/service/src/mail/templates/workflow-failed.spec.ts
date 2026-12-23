@@ -54,7 +54,9 @@ describe('the email about a failed workflow', () => {
     expect(lines({ number: 2 }).join()).toContain('It comes at most once a day.');
     const third = lines({ number: 3, standsInAt: 'Acme' });
     expect(third[2]).toBe("While it keeps failing, we'll email you once a week.");
-    expect(third).toContain("You get this email because you're an owner of “Acme”.");
+    expect(third).toContain(
+      "You get this email because you're an owner of “Acme”, and whoever made this workflow can't be emailed.",
+    );
   });
 
   it('shows names as names: escaped, on one line and no link, in the subject as they were typed', () => {

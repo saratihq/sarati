@@ -39,7 +39,7 @@ const FAILURES_COUNTED =
 const FAILURE_COUNT =
   'one statement on count rows, holding nothing else a delete reaches while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
 const FAILURE_COUNT_READ =
-  'one autocommit statement that locks only day-old emails nothing else waits on, and reads the counts without a lock';
+  'one autocommit statement that locks only emails done with, which nothing else waits on, and reads the counts without a lock';
 const FAILURE_SWITCH =
   "a person's own switches, one row for each workflow: a workflow delete waits for it to commit or is waited for over that one row, never a cycle";
 const THREAD =
@@ -213,7 +213,11 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: FAILURE_COUNT,
   },
-  'service:failure-emails/failure-email-sender.ts#settle#failure_alerts': {
+  'service:failure-emails/failure-email-sender.ts#counted#failure_alerts': {
+    in: 'autocommit',
+    why: FAILURE_COUNT,
+  },
+  'service:failure-emails/failure-email-sender.ts#passOn#failure_alerts': {
     in: 'autocommit',
     why: FAILURE_COUNT,
   },

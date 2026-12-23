@@ -2328,6 +2328,17 @@ CREATE UNIQUE INDEX uq_failure_email_opt_outs_workflow ON public.failure_email_o
 CREATE INDEX ix_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (workflow_id);
 
 --
+-- Name: refused_addresses; Type: TABLE; Schema: public; Owner: orchestr
+--
+
+CREATE TABLE public.refused_addresses (
+    user_id uuid NOT NULL,
+    address_hash character varying(64) NOT NULL,
+    CONSTRAINT refused_addresses_pkey PRIMARY KEY (user_id),
+    CONSTRAINT refused_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
+);
+
+--
 -- Name: workspace_vars; Type: TABLE; Schema: public; Owner: orchestr
 --
 

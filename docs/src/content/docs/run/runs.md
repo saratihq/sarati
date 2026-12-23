@@ -291,14 +291,18 @@ email names the workflow, the environment, the time and the step, and links to t
 the error, which can contain what the run was given.
 
 - **Not for every run.** A run you start yourself or a program starts, a dry run, and a run another workflow called email
-  nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run.
+  nobody. A failure the workflow handles, with an error output or *Continue*, is not a failed run. A run that failed
+  before its first step counts after ten minutes, since the same event delivered again starts it anew.
 - **At most one a day** for each workflow and environment, saying how often it has failed since the first time. After
   the third they come once a week. A workflow that hasn't failed for 7 days starts over.
 - **Nobody gets more than 5 in 24 hours**, and the instance sends 20 at most
   ([`FAILURE_EMAILS_PER_DAY`](/operate/configuration/#emails-about-failed-workflows)). The others wait and
-  go once there is room, if the workflow failed again in the last 24 hours.
-- **If its maker can't be emailed**, because they left the workspace or never confirmed their address, the
-  workspace's owners are.
+  go once there is room, if the workflow failed again in the last 24 hours. A first failure goes before a repeat, and
+  whoever has had the fewest that day goes first.
+- **If its maker can't be emailed**, the workspace's owners are, three of them at a time, and the email says why: when the maker left
+  the workspace, never confirmed their address, or their mail server says there is no such mailbox. **Settings →
+  Preferences** then tells the maker so. Once they change the address, or enter a code Sarati emailed to it, the emails
+  go to them again.
 
 Turn them off for one workflow with **Email me when it fails** on its **Runs** page, which the email
 links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns

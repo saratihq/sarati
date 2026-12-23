@@ -47,7 +47,7 @@ export function workflowFailedMail(mail: WorkflowFailedMail): MailContent {
   const runs = `${mail.frontendUrl.replace(/\/+$/, '')}/workflows/${mail.workflowId}/runs`;
   const weekly = mail.number >= DAILY_FAILURE_EMAILS;
   const why = mail.standsInAt
-    ? `because you're an owner of “${suppliedName(mail.standsInAt)}”`
+    ? `because you're an owner of “${suppliedName(mail.standsInAt)}”, and whoever made this workflow can't be emailed`
     : 'because you made the workflow';
   return render(
     {

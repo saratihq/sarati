@@ -15,6 +15,8 @@ export interface FailureEmailSetting {
   on: boolean;
   /** Why this instance sends none, whatever they want; null while it sends them. */
   unavailable: 'no_mail' | 'turned_off' | null;
+  /** Whether a mail server refused their address for good, so these go to the workspace's owners instead. */
+  address_refused: boolean;
 }
 
 /** A person's switch for one workflow. */
@@ -37,7 +39,8 @@ export class FailureEmailSettingsService {
   ) {}
 
   async forAll(userId: string): Promise<FailureEmailSetting> {
-    return { on: !(await this.isOff(userId, null)), unavailable: this.off };
+    const [off, refused] = await Promise.all([this.isOff(userId, null), this.recipients.isRefused(userId)]);
+    return { on: !off, unavailable: this.off, address_refused: refused };
   }
 
   async setForAll(userId: string, on: boolean): Promise<FailureEmailSetting> {

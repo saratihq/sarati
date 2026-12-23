@@ -110,7 +110,7 @@ export class Mailer implements OnApplicationBootstrap {
       const paused = this.pause;
       if (paused) throw new MailPaused(paused);
       const to = parseRecipient(envelope.to);
-      if (!to) throw new MailRecipientRefused('the address is not one mail can be sent to');
+      if (!to) throw new MailRecipientRefused('the address is not one mail can be sent to', 'recipient');
       const trace = await this.transport.deliver({ ...envelope, ...compose(), to });
       this.logger.log(`Emailed ${envelope.purpose} ${envelope.ref}: ${trace}`);
       return { sent: true, trace };

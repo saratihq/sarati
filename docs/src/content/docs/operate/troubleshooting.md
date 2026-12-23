@@ -1001,6 +1001,9 @@ Look in this order:
    ([which runs count](/run/runs/#when-a-workflow-fails-youre-emailed)).
 3. **The workflow's Runs page.** Whoever the email goes to sees **Email me when it fails** there, and whether it
    is on. Somebody who sees no switch gets no email.
+4. **The log line about the email.** `Could not email workflow_failed <id>: …` says what the mail server answered. A full
+   mailbox is tried three times within about an hour. While the server itself takes no mail, it is asked every five
+   minutes, and the emails go once it does.
 4. **The service log.** `… email(s) about failed workflows are held back` means the day's emails are spent.
    `Could not email workflow_failed <id>: …` has the same reasons as an invite, just above.
 

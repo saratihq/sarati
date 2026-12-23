@@ -13,6 +13,12 @@ const UNAVAILABLE = {
   turned_off: "This Sarati doesn't send these emails.",
 } as const;
 
+function lineOf({ unavailable, address_refused }: api.FailureEmailSetting): string {
+  if (unavailable) return UNAVAILABLE[unavailable];
+  if (address_refused) return "Your mail server refused our last email to you. Check your address under Profile.";
+  return "For runs a trigger started. At most one a day for each workflow and environment.";
+}
+
 /** Preferences → Email: whether this person is emailed when a workflow of theirs fails; where the instance sends none it says so, with no switch. */
 export default function FailureEmailsSettings() {
   const id = useId();
@@ -32,9 +38,7 @@ export default function FailureEmailsSettings() {
                 <SettingsRowLine failed={failed !== null} className="text-xs mt-0.5 m-0">
                   {failed !== null
                     ? `Couldn't save that. ${failed}`
-                    : kept.unavailable
-                      ? UNAVAILABLE[kept.unavailable]
-                      : "For runs a trigger started. At most one a day for each workflow and environment."}
+                    : lineOf(kept)}
                 </SettingsRowLine>
               </div>
               {!kept.unavailable && <Switch id={id} checked={on} pending={saving} onCheckedChange={(next) => void turn(next)} />}

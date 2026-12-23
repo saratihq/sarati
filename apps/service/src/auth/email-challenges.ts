@@ -5,12 +5,13 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource, EntityManager } from 'typeorm';
 
+import { forgetRefusedAddress } from '../accounts/refused-address';
 import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import { ADDRESS_CODE_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { isIdShape, newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
-import type { Sql } from '../database/sql-port';
+import { sqlOver, type Sql } from '../database/sql-port';
 import { MailPaused } from '../mail/mail-pause';
 import { Mailer } from '../mail/mailer';
 import { mailboxOf } from '../mail/recipient';
@@ -381,6 +382,7 @@ export class EmailChallenges {
       [proof.id, proof.purpose, proof.codeHash],
     );
     if (!row) throw codeExpired();
+    if (row.user_id) await forgetRefusedAddress(sqlOver(em), row.user_id);
     return {
       email: row.email,
       userId: row.user_id,

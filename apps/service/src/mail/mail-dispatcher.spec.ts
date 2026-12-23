@@ -56,7 +56,7 @@ describe('MailDispatcher', () => {
   it('tries again after 5 and 30 seconds while the provider is unavailable or throttles it, then gives up and says so', async () => {
     send
       .mockRejectedValueOnce(new MailUnavailable('503'))
-      .mockRejectedValueOnce(new MailThrottled('451'))
+      .mockRejectedValueOnce(new MailThrottled('451', 'message'))
       .mockRejectedValueOnce(new MailUnavailable('503'));
     dispatcher.dispatch(ENVELOPE, () => Promise.resolve(CONTENT));
     await settle();
@@ -73,7 +73,7 @@ describe('MailDispatcher', () => {
 
   it('stretches each wait by up to a fifth at random, never shortening it, so sends refused together spread out', async () => {
     jitter.mockReturnValue(1 - Number.EPSILON);
-    send.mockRejectedValue(new MailThrottled('Resend answered 429 rate_limit_exceeded'));
+    send.mockRejectedValue(new MailThrottled('Resend answered 429 rate_limit_exceeded', 'everybody'));
     dispatcher.dispatch(ENVELOPE, () => Promise.resolve(CONTENT));
     await settle();
     const [first, second] = MAIL_RETRY_DELAYS_MS as [number, number];
@@ -104,7 +104,7 @@ describe('MailDispatcher', () => {
   });
 
   it.each([
-    ['throttling', [new MailUnavailable('503'), new MailThrottled('429 rate_limit_exceeded')]],
+    ['throttling', [new MailUnavailable('503'), new MailThrottled('429 rate_limit_exceeded', 'everybody')]],
     ['a refused recipient', [new MailUnavailable('503'), new MailRecipientRefused('422 validation_error')]],
   ])(
     'pauses nothing once its last try ends in %s, which is about this message alone',
@@ -168,7 +168,7 @@ describe('MailDispatcher', () => {
 
     it.each<[string, Error[]]>([
       ['three tries that reached no provider', [refusedOutright, refusedOutright, refusedOutright]],
-      ['three it asked to be tried later', Array<Error>(3).fill(new MailThrottled('451'))],
+      ['three it asked to be tried later', Array<Error>(3).fill(new MailThrottled('451', 'message'))],
       ['a refused recipient', [new MailRecipientRefused('550 5.1.1')]],
       ['a spent limit', [new MailLimitReached('429 daily_quota_exceeded', 'daily', later)]],
       ['paused mail', [new MailPaused({ reason: 'daily_limit', until: later })]],

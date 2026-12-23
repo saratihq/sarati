@@ -38,6 +38,7 @@ export const OWN_ROWS: readonly OwnRow[] = [
   { table: 'user_settings', column: 'user_id', held: byUser('user_settings') },
   { table: 'failure_emails', column: 'user_id', held: byUser('failure_emails') },
   { table: 'failure_email_opt_outs', column: 'user_id', held: byUser('failure_email_opt_outs') },
+  { table: 'refused_addresses', column: 'user_id', held: byUser('refused_addresses') },
   { table: 'platform_secrets', column: 'user_id', held: byUser('platform_secrets') },
   { table: 'composio_usage', column: 'user_id', held: byUser('composio_usage') },
   { table: 'connections', column: 'user_id', held: byUser('connections') },

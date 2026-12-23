@@ -934,6 +934,8 @@ export async function turnOffTwoStep(factor: SecondFactor | null): Promise<void>
 export interface FailureEmailSetting {
   on: boolean;
   unavailable: "no_mail" | "turned_off" | null;
+  /** Whether a mail server refused this person's address for good; an older service doesn't say. */
+  address_refused?: boolean;
 }
 
 /** The same for one workflow: `sent_as` is why its emails go to this person, null when they don't; `all_off` when they turned them off for every workflow. */

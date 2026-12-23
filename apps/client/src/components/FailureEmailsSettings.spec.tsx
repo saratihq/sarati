@@ -53,6 +53,15 @@ describe("Preferences → Email", () => {
     expect(screen.queryByRole("switch")).toBeNull();
   });
 
+  it("says so where a mail server refused this person's address, and keeps the switch", async () => {
+    get.mockResolvedValue({ on: true, unavailable: null, address_refused: true });
+    render(<FailureEmailsSettings />);
+    expect(
+      await screen.findByText("Your mail server refused our last email to you. Check your address under Profile."),
+    ).toBeInTheDocument();
+    expect(await theSwitch()).toBeChecked();
+  });
+
   it("a load that fails says so and loads again on Retry", async () => {
     get.mockRejectedValueOnce(new Error("Can't reach the service."));
     render(<FailureEmailsSettings />);

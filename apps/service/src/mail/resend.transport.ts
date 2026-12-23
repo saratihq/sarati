@@ -63,7 +63,11 @@ export class ResendTransport implements MailTransport {
       });
     } catch (err) {
       if (err instanceof BoundedRequestError) {
-        throw new MailUnavailable(cleanProviderText(err.message), err.neverSent);
+        throw new MailUnavailable(
+          cleanProviderText(err.message),
+          err.neverSent,
+          err.neverSent ? 'everybody' : 'unclear',
+        );
       }
       throw err;
     }
@@ -88,10 +92,11 @@ function failureOf(status: number, name: string | null): MailError {
       until,
     );
   }
-  if (status === 429 || (status === 409 && name === 'concurrent_idempotent_requests')) {
-    return new MailThrottled(answered);
-  }
+  if (status === 429) return new MailThrottled(answered, 'everybody');
+  if (status === 409 && name === 'concurrent_idempotent_requests')
+    return new MailThrottled(answered, 'message');
   if (MESSAGE_REFUSALS.has(status)) return new MailRecipientRefused(answered);
   // A 4xx refused it; a 5xx, a gateway's among them, or an acceptance naming no message leaves that open.
-  return new MailUnavailable(answered, status >= 400 && status < 500);
+  const refused = status >= 400 && status < 500;
+  return new MailUnavailable(answered, refused, refused ? 'everybody' : 'unclear');
 }

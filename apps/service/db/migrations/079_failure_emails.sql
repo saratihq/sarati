@@ -2,8 +2,9 @@
 -- workflow and environment's `failure_alerts` row, which goes a week after its last failure; the runs from before start as
 -- counted, so an upgrade emails nobody about them. `failure_emails` holds one row per person per email, a user id and never an
 -- address: what is sent, tried again and capped. Its `alert_id` is no foreign key, so a workflow's delete never waits on it.
--- `failure_email_opt_outs` holds who turned them off, for one workflow or, with none named, for all. The column, its default
--- and the index are made only while missing, so a re-run waits on no writer.
+-- `failure_email_opt_outs` holds who turned them off, for one workflow or, with none named, for all; `refused_addresses` whose
+-- address a mail server refused for good, as a hash of it. The column, its default and the index are made only while missing, so
+-- a re-run waits on no writer.
 
 DO $$
 BEGIN
@@ -70,3 +71,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_failure_email_opt_outs_all ON public.failur
 CREATE UNIQUE INDEX IF NOT EXISTS uq_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (user_id, workflow_id) WHERE (workflow_id IS NOT NULL);
 
 CREATE INDEX IF NOT EXISTS ix_failure_email_opt_outs_workflow ON public.failure_email_opt_outs USING btree (workflow_id);
+
+CREATE TABLE IF NOT EXISTS public.refused_addresses (
+    user_id uuid NOT NULL,
+    address_hash character varying(64) NOT NULL,
+    CONSTRAINT refused_addresses_pkey PRIMARY KEY (user_id),
+    CONSTRAINT refused_addresses_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE
+);
