@@ -2,6 +2,9 @@ import type { AccountIdentity } from '../connections/account-identity';
 import type { ComposioExecutionProvider } from '../connections/composio-execution.provider';
 import type { ConnectionsService, StoredAccount } from '../connections/connections.service';
 import type { PlatformKeysService } from '../platform/platform-keys.service';
+import { accountRefFields } from '../runtime/account-ref';
+import { resolveReferences } from '../runtime/reference-resolver';
+import { StepInputBudget } from '../runtime/step-input-budget';
 import { ActionRouterProvider } from './action-router.provider';
 import type { RunActionInput } from './managed-integration-provider';
 import type { SdkActionsProvider } from './sdk-actions.provider';
@@ -63,10 +66,18 @@ function build(
   return { router, runOurs, accountOf, recordAccount };
 }
 
-const send = (props: Record<string, unknown>, over: Partial<RunActionInput> = {}): RunActionInput => ({
+const send = (
+  props: Record<string, unknown>,
+  over: Partial<RunActionInput> = {},
+  outputMax?: number,
+): RunActionInput => ({
   externalUserId: 'u1',
   actionId: 'gmail.send_email',
   props,
+  accountRefs: {
+    fields: accountRefFields(props),
+    fill: (read) => resolveReferences(props, {}, undefined, new StepInputBudget(outputMax), read),
+  },
   auth: { connectionId: 'c1' },
   ...over,
 });
@@ -98,12 +109,24 @@ describe('{{$account…}} in the action router', () => {
   it("refuses a step whose account references fill in more than four times the run's output maximum", async () => {
     const account = { ...MAILBOX, name: 'n'.repeat(500) };
     const { router, runOurs } = build({ 'u1:c1': { provider: 'gmail', account, checkedAt: new Date() } });
-    const step = send({ body: '{{$account.name}}'.repeat(2) }, { stepOutputMaxBytes: 200 });
+    const props = { body: '{{$account.name}}'.repeat(2) };
 
-    await expect(router.runAction(step)).rejects.toMatchObject({ details: { code: 'step_input_too_large' } });
+    await expect(router.runAction(send(props, {}, 200))).rejects.toMatchObject({
+      details: { code: 'step_input_too_large' },
+    });
     expect(runOurs).not.toHaveBeenCalled();
-    await router.runAction({ ...step, stepOutputMaxBytes: 0 });
+    await router.runAction(send(props, {}, 0));
     expect(runOurs).toHaveBeenCalledTimes(1);
+  });
+
+  it('never reads the finished input for references: what it holds is data', async () => {
+    const { router, runOurs, accountOf } = build({
+      'u1:c1': { provider: 'gmail', account: MAILBOX, checkedAt: new Date() },
+    });
+    const props = { subject: 'From {{$account.email}}', body: '{{$account}}' };
+    await router.runAction({ ...send(props), accountRefs: undefined });
+    expect(sentProps(runOurs)).toEqual(props);
+    expect(accountOf).not.toHaveBeenCalled();
   });
 
   it('asks the provider when it never has, stores the answer, then fills — a dry run asks for real', async () => {

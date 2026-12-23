@@ -182,7 +182,7 @@ export const CONTROL_NODE_SCHEMAS: readonly ControlNodeSchema[] = [
       system_prompt: {
         type: 'longText',
         description:
-          'Instructions that steer the agent every turn — its role, how to use its tools, and when to stop.',
+          'Instructions that steer the agent every turn — its role, how to use its tools, and when to stop. References like {{step.field}} are not filled in here; put them in input.',
         required: false,
       },
       input: {
