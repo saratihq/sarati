@@ -74,6 +74,8 @@ the version you go back to.
 v0.2.27, v0.2.26 or v0.2.25**, runs carry on as they do here: each resumes a run this version started, on the same
 engine. Its approvals stay listed and answerable there, a **Wait** step wakes there, a step it was
 running when you went back runs again there, and coming back to this version picks it up where it was.
+A run that has been through more than a hundred starts of the service is given up there: it stays listed,
+takes no decision, and goes on once you come back to this version.
 
 **To v0.2.24**, a run v0.2.25 or later started doesn't carry on: v0.2.24 logs at boot that it can't
 recover it. It stays in flight there: its approvals stay listed, and a decision made there is taken
@@ -436,6 +438,17 @@ where it was at the next start, except for what the stop cuts off:
   waits.
 
 This upgrade still stops the version you have now, so it can take longer one last time.
+
+#### A step that takes the service down is given up after three times
+
+Until now a step that ended the whole service, by filling its memory for example, was run again at every
+start, and took it down each time until the run was given up after about a hundred. Now such a step fails
+after the third, with a message, and the runs beside it go on:
+[A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down). A service that stands
+still for about a minute now ends itself, so that it is started again.
+
+**A run that waits is no longer given up after about a hundred restarts.** One an earlier version had
+given up, and that is still listed as running or waiting, goes on once you upgrade.
 
 ### v0.2.39
 

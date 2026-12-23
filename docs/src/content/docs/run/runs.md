@@ -95,6 +95,22 @@ Killing the service outright during a ten-second HTTP step:
 
 No intervention, no retry by hand. The run picks up and finishes.
 
+### A step that takes the service down
+
+A step can end the whole service, for example by asking for more data than the server has memory for. The
+service starts again and runs the step again. If it has gone down three times while the same step was
+running, the step isn't tried a fourth time. It fails with this message, which an error output or
+*Continue* catches, and everything beside it goes on:
+
+*The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
+
+A step that waits, for an approval or on a **Wait** step, is never given up this way, and a restart or an
+upgrade doesn't count. In a workflow another one calls, only the step inside it counts. An **AI Agent**'s
+count starts again each time the model has answered or a tool has returned.
+
+A service that stands still for about a minute, without answering anything, ends itself so that it is
+started again. What it was running then counts in the same way.
+
 A run stays on the version it started with. Promoting a new version does not move work already in
 flight.
 

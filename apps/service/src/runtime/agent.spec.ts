@@ -520,6 +520,7 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       const none = (): Promise<void> => Promise.resolve();
       const recorder = {
         ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepWarnings: none },
+        ...{ stepStrikes: () => 0, stepMovedOn: none },
         isStopped: () => Promise.resolve(false),
         stepAttempts: (_run: string, _step: string, n: number) => Promise.resolve(void attempts.push(n)),
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
@@ -1057,6 +1058,8 @@ describe('references that resolve to nothing are recorded, not swallowed', () =>
       stepStarted: () => Promise.resolve(),
       stepFinished: () => Promise.resolve(),
       stepAttempts: () => Promise.resolve(),
+      stepStrikes: () => 0,
+      stepMovedOn: () => Promise.resolve(),
       stepContinued: () => Promise.resolve(),
       stepWarnings: (_runId: string, stepKey: string, warnings: string[]) => {
         persisted.push({ stepKey, warnings });

@@ -1297,8 +1297,8 @@ describe('vault: one definition site per load-bearing question', () => {
     }
   });
 
-  /** Constitution #27: DBOS forgets a workflow only through retention, and nothing takes an ended workflow up again, so the gap between asking DBOS and deleting is safe. */
-  it('only dbos-runtime deletes DBOS workflows, and nothing resumes, forks or garbage-collects one', () => {
+  /** Constitution #27: DBOS forgets a workflow only through retention, and only launch-guard resumes one: before DBOS launches and retention runs, for a run whose own row has not ended, so the gap between asking DBOS and deleting stays safe. */
+  it('only dbos-runtime deletes DBOS workflows, only launch-guard resumes one, and nothing forks or garbage-collects one', () => {
     // Only a file importing the SDK reaches DBOS (moat-dbos-confined); a Sarati workflow's delete shares the name.
     const callers = (
       name: string,
@@ -1312,7 +1312,8 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(callers('deleteWorkflows')).toEqual(['dbos/dbos-runtime.ts']);
     expect(callers('deleteWorkflow')).toEqual([]);
     expect(callers('forgetWorkflow', () => true)).toEqual(['runs/run-retention.service.ts']);
-    for (const name of ['resumeWorkflow', 'resumeWorkflows', 'forkWorkflow', 'garbageCollect']) {
+    expect(callers('resumeWorkflow')).toEqual(['dbos/launch-guard.ts']);
+    for (const name of ['resumeWorkflows', 'forkWorkflow', 'garbageCollect']) {
       expect([name, callers(name)]).toEqual([name, []]);
     }
   });

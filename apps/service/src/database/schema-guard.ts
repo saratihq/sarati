@@ -352,6 +352,10 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='instance_state' AND column_name='unsettled_starts'",
   },
   {
+    migration: '076_unclean_ends.sql',
+    probe: "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_run_steps_struck'",
+  },
+  {
     migration: '079_failure_emails.sql',
     probe:
       "SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_failures_uncounted' AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name || '.' || column_name IN ('failure_alerts.next_email_at', 'failure_emails.settled_at', 'failure_email_opt_outs.workflow_id')) = 3",

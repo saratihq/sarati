@@ -3,6 +3,7 @@ import type { DataSource } from 'typeorm';
 
 import type { EnvConfig } from '../config/env.config';
 import { HeldData } from '../runtime/held-data';
+import { UncleanEnds } from '../runtime/unclean-ends';
 import { LaunchGuard, START_LASTED_MS } from './launch-guard';
 
 jest.mock('@dbos-inc/dbos-sdk', () => ({
@@ -24,17 +25,22 @@ const env = {
 } as EnvConfig;
 const config = { get: () => env } as unknown as ConfigService<{ env: EnvConfig }, true>;
 
-// The one row, as the guard's own two statements leave it.
-function instance(): { starts: number; dataSource: DataSource } {
-  const row = { starts: 0, dataSource: {} as DataSource };
+// The one row, as the statements of a start and a stop leave it.
+function instance(): { starts: number; toldToStop: number | null; dataSource: DataSource } {
+  const row = { starts: 0, toldToStop: null as number | null, dataSource: {} as DataSource };
   const query = (sql: string): Promise<unknown> => {
-    if (sql.includes('RETURNING')) return Promise.resolve([[{ failed: row.starts++ }], 1]);
-    row.starts = 0;
+    if (sql.includes('RETURNING')) return Promise.resolve([{ starts: '7', failed: row.starts++, struck: 0 }]);
+    if (sql.includes('strikes')) return Promise.resolve([]);
+    if (sql.includes('told_to_stop')) row.toldToStop = 7;
+    else row.starts = 0;
     return Promise.resolve([[], 1]);
   };
   row.dataSource = { query, manager: { query } } as unknown as DataSource;
   return row;
 }
+
+const guardOn = (dataSource: DataSource): LaunchGuard =>
+  new LaunchGuard(dataSource, new HeldData(0), new UncleanEnds(dataSource), config);
 
 describe('LaunchGuard, on whether a start lasted', () => {
   beforeEach(() => jest.useFakeTimers());
@@ -42,7 +48,7 @@ describe('LaunchGuard, on whether a start lasted', () => {
 
   it('counts a start as failed until the service has been up for a minute, not merely until it answers', async () => {
     const row = instance();
-    const guard = new LaunchGuard(row.dataSource, new HeldData(0), config);
+    const guard = guardOn(row.dataSource);
     await guard.beforeLaunch();
     guard.launched();
 
@@ -54,20 +60,21 @@ describe('LaunchGuard, on whether a start lasted', () => {
 
   it('counts starts that end before that in a row, and none once one is stopped', async () => {
     const row = instance();
-    for (let i = 0; i < 3; i++) await new LaunchGuard(row.dataSource, new HeldData(0), config).beforeLaunch();
+    for (let i = 0; i < 3; i++) await guardOn(row.dataSource).beforeLaunch();
     expect(row.starts).toBe(3);
 
-    const stopped = new LaunchGuard(row.dataSource, new HeldData(0), config);
+    const stopped = guardOn(row.dataSource);
     await stopped.beforeLaunch();
     stopped.launched();
-    await stopped.lasted();
-    expect(row.starts).toBe(0);
+    expect(row.toldToStop).toBeNull();
+    await stopped.toldToStop();
+    expect(row).toMatchObject({ starts: 0, toldToStop: 7 });
   });
 
   it('counts a start that failed for a reason of its own as none, but not one that loading a run can have failed', async () => {
     const failing = async (err: unknown): Promise<number> => {
       const row = instance();
-      const guard = new LaunchGuard(row.dataSource, new HeldData(0), config);
+      const guard = guardOn(row.dataSource);
       await guard.beforeLaunch();
       await guard.failed(err);
       return row.starts;
@@ -90,7 +97,7 @@ describe('LaunchGuard, on whether a start lasted', () => {
 
   it('lets a start that failed end though the database never answers', async () => {
     const row = instance();
-    const guard = new LaunchGuard(row.dataSource, new HeldData(0), config);
+    const guard = guardOn(row.dataSource);
     await guard.beforeLaunch();
     row.dataSource.query = () => new Promise(() => undefined);
     let ended = false;
@@ -101,10 +108,10 @@ describe('LaunchGuard, on whether a start lasted', () => {
     expect(ended).toBe(true);
   });
 
-  it('leaves the count alone at a stop that comes before it marked its start', async () => {
+  it('leaves the row alone at a stop that comes before it marked its start', async () => {
     const row = instance();
     row.starts = 2;
-    await new LaunchGuard(row.dataSource, new HeldData(0), config).lasted();
-    expect(row.starts).toBe(2);
+    await guardOn(row.dataSource).toldToStop();
+    expect(row).toMatchObject({ starts: 2, toldToStop: null });
   });
 });

@@ -57,6 +57,7 @@ import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
+import { givenUpText, STRIKES_MAX } from './unclean-ends';
 import { HeldData, heldIn } from './held-data';
 import { type CalledRunsData, RunDataTotal, startHeldBytes } from './stored-data';
 import { isCalledLoopTooLarge, type SubWorkflowCall, type SubWorkflowRunner } from './sub-workflow-runner';
@@ -541,8 +542,9 @@ export abstract class BasePlanInterpreter {
     stepKey: string,
     call: () => SubWorkflowCall,
     admit?: () => Promise<void>,
+    agentKey?: string,
   ): Promise<unknown> {
-    return ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
+    const body = async (): Promise<unknown> => {
       stepIs('workflow');
       await admit?.();
       const called = runner.run(call(), {
@@ -568,7 +570,8 @@ export abstract class BasePlanInterpreter {
       return called.catch((err: unknown) => {
         throw callersRefusal(err, ctx.subWorkflowRoot !== ctx.runId);
       });
-    });
+    };
+    return this.inStep(ctx, stepKey, body, agentKey);
   }
 
   // Charge one agent call to the run tree's durable count, once per call however often its step runs, or refuse it.
@@ -868,6 +871,21 @@ export abstract class BasePlanInterpreter {
     }
   }
 
+  // One op of a step: refused in its recorded body once the service has gone down too often while the step ran, so a replay says the same. `agentKey` names the agent a model turn or tool call is part of, whose strikes are counted anew once one ends.
+  private inStep<T>(ctx: RunContext, opKey: string, body: () => Promise<T>, agentKey?: string): Promise<T> {
+    return ctx.durable.run(`${ctx.planId}:${opKey}`, async () => {
+      if (!ctx.record) return body();
+      const { runId, recorder } = ctx.record;
+      const strikes = recorder.stepStrikes(runId, agentKey ?? opKey);
+      if (strikes >= STRIKES_MAX) throw new Error(givenUpText(strikes));
+      try {
+        return await body();
+      } finally {
+        if (agentKey !== undefined) await recorder.stepMovedOn(runId, agentKey);
+      }
+    });
+  }
+
   /** What one step's references may fill in; `where` names a step that has no row of its own. */
   protected inputBudget(where?: string): StepInputBudget {
     return new StepInputBudget(this.stepOutputMaxBytes, where);
@@ -925,7 +943,7 @@ export abstract class BasePlanInterpreter {
     const input = this.filled(node.props, scope, unresolved);
     // The retry loop lives INSIDE the single durable step body: DBOS
     // keeps one checkpoint per node and never memoises a mid-retry throw.
-    const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
+    const result = await this.inStep(ctx, stepKey, async () => {
       const filled = input();
       return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
         this.provider.runAction({
@@ -962,7 +980,7 @@ export abstract class BasePlanInterpreter {
     ctx: RunContext,
   ): Promise<unknown> {
     const input: CodeInput = { steps: scope, trigger: scope.trigger };
-    const recorded = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () => {
+    const recorded = await this.inStep(ctx, stepKey, () => {
       stepIs('code');
       return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
         this.codeRunner.run({ code: node.code, input }),
@@ -1027,7 +1045,7 @@ export abstract class BasePlanInterpreter {
         messages: buffer,
         tools: offered,
       };
-      return ctx.durable.run(`${ctx.planId}:${stepKey}#${call}:model`, () => {
+      const body = (): Promise<ModelTurn> => {
         stepIs('model');
         return this.runWithRetry(
           node.retry,
@@ -1036,7 +1054,8 @@ export abstract class BasePlanInterpreter {
           () => model.call(request, this.agentModelAuth(node, ctx)),
           (err) => model.askAgainIn(err),
         );
-      });
+      };
+      return this.inStep(ctx, `${stepKey}#${call}:model`, body, stepKey);
     };
 
     // `max_steps` caps the rounds, so an always-tool-calling model provably terminates.
@@ -1061,7 +1080,7 @@ export abstract class BasePlanInterpreter {
         let output: unknown;
         let leftOut = TOOL_RESULT_LEFT_OUT;
         try {
-          output = await this.invokeAgentTool(node, call, scope, `${stepKey}#${round}`, ctx);
+          output = await this.invokeAgentTool(node, call, scope, stepKey, round, ctx);
         } catch (err) {
           if (ctx.durable.isFatal(err)) throw err;
           // §7: a tool error is fed back as its result — the model may recover within the budget.
@@ -1147,12 +1166,13 @@ export abstract class BasePlanInterpreter {
     node: ExecutableAgent,
     call: { id: string; name: string; input: unknown },
     scope: Record<string, unknown>,
-    roundKey: string,
+    agentKey: string,
+    round: number,
     ctx: RunContext,
   ): Promise<unknown> {
     const tool = node.tools.find((t) => t.name === call.name);
     if (!tool) throw new Error(`Agent requested an unknown tool "${call.name}"`);
-    const stepKey = `${roundKey}:tool:${call.id}`;
+    const stepKey = `${agentKey}#${round}:tool:${call.id}`;
 
     if (tool.kind === 'workflow') {
       const runner = this.subWorkflowRunner;
@@ -1167,6 +1187,7 @@ export abstract class BasePlanInterpreter {
           stepKey,
           () => target,
           () => this.chargeSubWorkflowCall(ctx, stepKey),
+          agentKey,
         );
       }
       // Check-then-decrement with NO await between, so concurrent tool calls can't both slip past.
@@ -1175,7 +1196,7 @@ export abstract class BasePlanInterpreter {
       // env scope). `callKey` + `parentRunId` seed a deterministic sub-run id so a crash re-run
       // re-issues the SAME step idempotency keys — the SDK rail dedupes on them, but the
       // Composio rail carries none, so a non-idempotent Composio sub-step is at-least-once.
-      return this.subWorkflowStep(runner, ctx, stepKey, () => target);
+      return this.subWorkflowStep(runner, ctx, stepKey, () => target, undefined, agentKey);
     }
 
     // Action tool: its own fields are filled like any action's; the model's input goes over them as the model wrote it.
@@ -1186,8 +1207,10 @@ export abstract class BasePlanInterpreter {
     const unresolved = new Set<string>();
     const input = this.filled(tool.props, scope, unresolved, modelInput);
     await this.warn(ctx, stepKey, [...unresolved].map(unresolvedNote));
-    return ctx.durable
-      .run(`${ctx.planId}:${stepKey}`, async () =>
+    const { output } = await this.inStep(
+      ctx,
+      stepKey,
+      () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: tool.actionId,
@@ -1201,8 +1224,9 @@ export abstract class BasePlanInterpreter {
           environmentId: ctx.environmentId,
           orgId: ctx.orgId,
         }),
-      )
-      .then((result) => result.output);
+      agentKey,
+    );
+    return output;
   }
 
   /**

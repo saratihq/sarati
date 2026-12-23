@@ -33,12 +33,27 @@ jest.mock('@dbos-inc/dbos-sdk', () => {
     },
     StatusString: {
       PENDING: 'PENDING',
+      ENQUEUED: 'ENQUEUED',
       SUCCESS: 'SUCCESS',
       ERROR: 'ERROR',
       CANCELLED: 'CANCELLED',
       MAX_RECOVERY_ATTEMPTS_EXCEEDED: 'MAX_RECOVERY_ATTEMPTS_EXCEEDED',
     },
   };
+});
+
+// Read as the file loads: each test clears the mocks.
+const REGISTERED = [
+  ...((DBOS.registerWorkflow as jest.Mock).mock.calls as Array<
+    [unknown, { name: string; maxRecoveryAttempts: number }]
+  >),
+];
+
+it('lets DBOS give up no run for the number of its starts', () => {
+  expect(REGISTERED.map(([, { name, maxRecoveryAttempts }]) => [name, maxRecoveryAttempts])).toEqual([
+    ['orchestr.runPlan', Number.MAX_SAFE_INTEGER],
+    ['orchestr.runPlan.v2', Number.MAX_SAFE_INTEGER],
+  ]);
 });
 
 const DBOS_CALLS = [

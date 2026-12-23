@@ -631,6 +631,14 @@ class FuzzRecorder implements RunRecorder {
     return this.stepWrite();
   }
 
+  stepStrikes(): number {
+    return 0;
+  }
+
+  stepMovedOn(): Promise<void> {
+    return Promise.resolve();
+  }
+
   stepWarnings(): Promise<void> {
     return this.stepWrite();
   }

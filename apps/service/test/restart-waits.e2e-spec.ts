@@ -1006,9 +1006,11 @@ describe('waits across a crash and a reboot (e2e, child process, DBOS on, mock a
       [[`${MOCK_USER_ID}:stranded`, `${MOCK_USER_ID}:resumable`], MOCK_USER_ID],
     );
     await crash();
-    await dbos.query(`UPDATE dbos.workflow_status SET recovery_attempts = 101 WHERE workflow_uuid = $1`, [
-      `${MOCK_USER_ID}:stranded`,
-    ]);
+    // Another application version's, as after DBOS_APP_VERSION changed: this one never recovers it.
+    await dbos.query(
+      `UPDATE dbos.workflow_status SET application_version = 'another' WHERE workflow_uuid = $1`,
+      [`${MOCK_USER_ID}:stranded`],
+    );
     // Past both waits' windows by the max the reboot runs with.
     await new Promise((r) => setTimeout(r, 4_000 + 6_000));
 

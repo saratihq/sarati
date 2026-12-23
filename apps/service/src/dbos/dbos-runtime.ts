@@ -127,6 +127,9 @@ async function runPlanOn(
   });
 }
 
+// DBOS gives a workflow up after its 101st start, a run that only waits included; here a step that takes the service down is given up instead ({@link UncleanEnds}).
+const ANY_NUMBER_OF_STARTS = Number.MAX_SAFE_INTEGER;
+
 // Registered for recovery only: a run it started resumes on it, and no new run starts on it.
 DBOS.registerWorkflow(
   (args: PlanWorkflowArgs) =>
@@ -139,13 +142,13 @@ DBOS.registerWorkflow(
       },
       activeGuard,
     ),
-  { name: RUN_PLAN_WORKFLOW },
+  { name: RUN_PLAN_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
 const runPlanV2Workflow = DBOS.registerWorkflow(
   (args: PlanWorkflowArgs) =>
     runPlan(args, new SequencedDurableStep(dbosOps()), { everyWaitByStep: true, budgetCharged: true }, null),
-  { name: RUN_PLAN_V2_WORKFLOW },
+  { name: RUN_PLAN_V2_WORKFLOW, maxRecoveryAttempts: ANY_NUMBER_OF_STARTS },
 );
 
 // A workflow in one of these has ended, on whichever build ran it.
@@ -161,10 +164,13 @@ function owned(status: WorkflowStatus): boolean {
   return RUN_PLAN_WORKFLOWS.has(status.workflowName);
 }
 
+// One a start took up again waits a moment in DBOS's own queue, at that start and at each after it.
+const LIVE: ReadonlySet<string> = new Set([StatusString.PENDING, StatusString.ENQUEUED]);
+
 // What `canResume` answers, for a workflow that exists.
 function resumable(status: WorkflowStatus): boolean {
   return (
-    status.status === StatusString.PENDING &&
+    LIVE.has(status.status) &&
     owned(status) &&
     status.executorId === DBOS.executorID &&
     status.applicationVersion === DBOS.applicationVersion
@@ -305,7 +311,7 @@ export class DbosRuntime {
     await DBOS.deleteWorkflows([runId], false);
   }
 
-  /** Whether this instance can still take a durable run on to its end: pending, a workflow it knows, and its own to recover. */
+  /** Whether this instance can still take a durable run on to its end: pending or queued, a workflow it knows, and its own to recover. */
   async canResume(runId: string): Promise<boolean> {
     await this.outsideWorkflowOnceLaunched();
     const status = await DBOS.getWorkflowStatus(runId);

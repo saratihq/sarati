@@ -370,6 +370,20 @@ held. Give the service more memory, then run it again.
 *…what it started with is nested too deeply, or in too many pieces, to load again*: run it again with less
 data, or data that is nested less.
 
+## A step reads "The service stopped unexpectedly 3 times while this step was running…"
+
+*The service stopped unexpectedly 3 times while this step was running, so it was not tried again. Another step may have been the cause.*
+
+The service went down three times without being told to, and this step was at work each time. The service's
+log has a line at that start, `The service ended without being told to 3 times or more while these step(s) were running`,
+which names every such step. If it names one, that one is most likely the cause: have it fetch or build
+less at a time, or give the service more memory, then run the workflow again. If it names several, only
+one of them may be, so look first at the one that handles the most data.
+[A step that takes the service down](/run/runs/#a-step-that-takes-the-service-down) says what counts.
+
+A last line from `Watchdog`, `The service has been frozen for 60 looks`, says it ended itself because it
+had stood still for about a minute.
+
 ## A run reads "…so it can't be resumed safely — run it again."
 
 The service stopped — a restart, a crash or an upgrade — and resuming the run, which v0.2.24 or
@@ -387,13 +401,10 @@ the run ending, not a fault in the service.
 
 The run is still listed as waiting, but its workflow is no longer running, so nothing can take a
 decision: it is refused rather than recorded. That happens when the service gives up on the run as
-it recovers it:
-
-- the recovery guard could not read the run's history and gave up after 40 tries, logging
-  `Couldn't read the history of run … in 40 tries`. That covers errors such as a lock held on the
-  history's tables; while the database can't be reached at all, the read waits instead, and DBOS
-  logs `Database connection failed` as it tries again.
-- DBOS gave up recovering the run after too many attempts.
+it recovers it: the recovery guard could not read the run's history and gave up after 40 tries, logging
+`Couldn't read the history of run … in 40 tries`. That covers errors such as a lock held on the
+history's tables; while the database can't be reached at all, the read waits instead, and DBOS logs
+`Database connection failed` as it tries again.
 
 The run stays listed until its wait's window passes; then the reaper ends it in `error` with
 *Approval window expired before a decision was recorded.* Run the workflow again.

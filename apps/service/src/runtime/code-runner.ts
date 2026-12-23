@@ -82,7 +82,8 @@ const trace = debuglog('code-sandbox');
 // Left unfinished for the next boot, as a crash leaves it.
 const unfinished = (): Promise<never> => new Promise<never>(() => undefined);
 
-function workerExecArgv(): string[] {
+/** What a thread needs to load its file: a TypeScript loader where this build runs from source. */
+export function workerExecArgv(): string[] {
   return extname(__filename) === '.ts' ? ['-r', require.resolve('ts-node/register/transpile-only')] : [];
 }
 

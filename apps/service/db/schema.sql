@@ -415,7 +415,9 @@ CREATE TABLE public.runtime_run_steps (
     claimed_payload json,
     resumed_at timestamp with time zone,
     decided_by uuid,
-    decided_at timestamp with time zone
+    decided_at timestamp with time zone,
+    begun_in bigint,
+    strikes integer DEFAULT 0 NOT NULL
 );
 
 
@@ -1184,6 +1186,13 @@ CREATE INDEX ix_runtime_run_steps_open ON public.runtime_run_steps USING btree (
 --
 
 CREATE INDEX ix_runtime_run_steps_waiting ON public.runtime_run_steps USING btree (run_id) WHERE (waiting_topic IS NOT NULL);
+
+
+--
+-- Name: ix_runtime_run_steps_struck; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_run_steps_struck ON public.runtime_run_steps USING btree (run_id) WHERE (strikes > 0);
 
 
 --
@@ -2221,6 +2230,8 @@ CREATE INDEX ix_agent_tokens_grant_id ON public.agent_tokens USING btree (grant_
 CREATE TABLE public.instance_state (
     id boolean DEFAULT true NOT NULL,
     unsettled_starts integer DEFAULT 0 NOT NULL,
+    starts bigint DEFAULT 0 NOT NULL,
+    told_to_stop bigint,
     CONSTRAINT instance_state_pkey PRIMARY KEY (id),
     CONSTRAINT instance_state_one_row_check CHECK (id)
 );

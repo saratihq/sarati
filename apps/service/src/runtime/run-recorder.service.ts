@@ -19,6 +19,7 @@ import {
 import { MAX_PLAN_BYTES } from './plan-size';
 import { jsonBytesExceed } from './stored-data';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
+import { UncleanEnds } from './unclean-ends';
 import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
@@ -176,6 +177,10 @@ export interface RunRecorder {
   stepContinued(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record how many attempts a step took (retry-on-fail); 1 unless retried. */
   stepAttempts(scopedRunId: string, stepKey: string, attempts: number): Promise<void>;
+  /** How often the service ended without being told to while the step was running. */
+  stepStrikes(scopedRunId: string, stepKey: string): number;
+  /** A part of the step ended, an agent's model turn or tool call: its strikes are counted anew. */
+  stepMovedOn(scopedRunId: string, stepKey: string): Promise<void>;
   /** Record a step's non-fatal honesty warnings (e.g. a `{{ref}}` that resolved to nothing); never fails it. */
   stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void>;
   /** Park a step on `topic` until `due`, else keeping the deadline a park on `topic` already has, else for `durationMs` from its start; resolves to its deadline. */
@@ -238,7 +243,10 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   private readonly logger = new Logger(RunRecorderService.name);
   private floor: Promise<Date> | null = null;
 
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly ends: UncleanEnds,
+  ) {}
 
   /** Record a run as started; it takes over an id only a refusal holds, and leaves any run already on it as it was. */
   async runStarted(
@@ -402,12 +410,20 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
     // `pinned` marks a REPLAYED step — set on both the insert and the crash-replay
     // UPSERT so history stays honest about which steps actually executed.
     await this.write('stepStarted', scopedRunId, [
-      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, pinned)
-       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6)
+      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, pinned, begun_in)
+       VALUES ($1, $2, $3, $4, $5, 'running', now(), $6, $7)
        ON CONFLICT (run_id, step_key)
-       DO UPDATE SET status = 'running', error = NULL, pinned = $6, continued = false, attempts = 1`,
-      [newId(), scopedRunId, stepKey, nodeId, kind, pinned],
+       DO UPDATE SET status = 'running', error = NULL, pinned = $6, continued = false, attempts = 1, begun_in = $7`,
+      [newId(), scopedRunId, stepKey, nodeId, kind, pinned, this.ends.thisStart],
     ]);
+  }
+
+  stepStrikes(scopedRunId: string, stepKey: string): number {
+    return this.ends.strikes(scopedRunId, stepKey);
+  }
+
+  stepMovedOn(scopedRunId: string, stepKey: string): Promise<void> {
+    return this.ends.movedOn(scopedRunId, stepKey);
   }
 
   async stepFinished(

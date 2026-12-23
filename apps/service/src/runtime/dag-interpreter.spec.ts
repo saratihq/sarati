@@ -1058,6 +1058,7 @@ describe('a fatal error is never absorbed', () => {
         stepStarted: () => Promise.resolve(),
         stepFinished: () => Promise.resolve(),
         stepAttempts: () => Promise.resolve(),
+        stepStrikes: () => 0,
         stepContinued: () => Promise.resolve(),
         stepWarnings: () => Promise.resolve(),
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
@@ -1090,7 +1091,7 @@ describe('a fatal error is never absorbed', () => {
       const none = (): Promise<void> => Promise.resolve();
       const recorder = {
         ...{ runStarted: none, runFinished: none, runUnwoundByCancel: none, stepStarted: none },
-        ...{ stepFinished: none, stepAttempts: none, isStopped },
+        ...{ stepFinished: none, stepAttempts: none, stepStrikes: () => 0, isStopped },
       } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
       const ended = new DagInterpreter(provider)
         .run(plan([action('boom', {}, [], { retry: { maxAttempts: 3, backoffMs: 60_000 } })]), {
