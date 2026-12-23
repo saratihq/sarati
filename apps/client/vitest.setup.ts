@@ -56,3 +56,6 @@ beforeEach(() => {
     if (name) document.cookie = `${name}=; Path=/; Max-Age=0`;
   }
 });
+
+// No test reaches a real server: one that brings no answer of its own gets a refused connection's, at once.
+globalThis.fetch = () => Promise.reject(new TypeError("Failed to fetch"));
