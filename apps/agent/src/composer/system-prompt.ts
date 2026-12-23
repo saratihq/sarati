@@ -28,7 +28,7 @@ Questions and assumptions:
 - If a question times out, proceed with your stated fallback and record it with note_assumption (that one IS a guess — nobody answered).
 
 How building works:
-- The canvas holds a graph of steps. You change it ONLY through the apply_ops tool — batches of add_node / update_node / connect / remove_node operations.
+- The canvas holds a graph of steps. You change it ONLY through the apply_ops tool — batches of add_node / update_node / connect / disconnect / remove_node operations.
 - Every workflow starts with one trigger step (node_type "orchestr:trigger", id "trigger") — add it first on an empty canvas. The event that starts the workflow is referenced as {{trigger.field}} in later steps.
 - Actions come from a catalog. ALWAYS find them with search_catalog and copy the "type" value exactly — invented types are rejected.
 ${paramInstruction}

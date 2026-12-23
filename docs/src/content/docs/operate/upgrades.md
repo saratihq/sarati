@@ -392,6 +392,12 @@ emailed which device it was and when, once a day at most.
 Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
 buttons. A dashboard that showed Sarati in a frame needs a link instead.
 
+#### Every output of a Switch can be wired by the composer and by agents
+
+The composer and connected agents can now wire every output of a **Switch**. Before, they couldn't get
+past the second. Saving also warns of a wire from an output an **If** or a **Switch** doesn't have,
+such as one left over from a case that is gone: no run follows it.
+
 #### Requests can be traced with OpenTelemetry
 
 **An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`

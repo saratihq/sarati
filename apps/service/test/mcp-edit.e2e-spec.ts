@@ -127,7 +127,7 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
     );
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'edit', $3, 'ork_mcpedit', '["workflow:read","workflow:write"]', now())`,
+       VALUES (gen_random_uuid(), $1, $2, 'edit', $3, 'ork_mcpedit', '["workflow:read","workflow:write","run:dry"]', now())`,
       [userId, orgId, createHash('sha256').update(editKey, 'utf8').digest('hex')],
     );
     await db.query(
@@ -350,6 +350,136 @@ describe('Platform MCP workflow editing (e2e, real client, isolated DB)', () => 
       channel: '#finance',
       text: 'Large expense',
       threadTs: '123',
+    });
+  });
+
+  describe("a Switch's outputs", () => {
+    const when = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
+    const say = (id: string) => ({
+      op: 'add_node',
+      node: { id, name: `Tell ${id}`, node_type: 'text.concat', parameters: { texts: [id], separator: '' } },
+    });
+    const wire = (target: string, port: number) => ({
+      op: 'connect',
+      source_node_id: 'route',
+      target_node_id: target,
+      source_port: port,
+    });
+    const cases = (...kinds: string[]) => ({
+      op: 'update_node',
+      node_id: 'route',
+      parameters: { cases: kinds.map(when) },
+    });
+
+    async function ok(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
+      const result = await call(name, args);
+      expect(result.structuredContent?.error).toBeUndefined();
+      return result.structuredContent!;
+    }
+    const editing = async (workflow_ir: unknown, ops: unknown[]): Promise<EditResult> =>
+      (await ok('orchestr_edit_workflow', { workflow_ir, ops })) as unknown as EditResult;
+
+    /** The steps beside the Switch that a run of the saved workflow took, by what started it. */
+    async function taken(workflow_id: unknown, kinds: string[]): Promise<Record<string, string[]>> {
+      const ways: Record<string, string[]> = {};
+      for (const kind of kinds) {
+        const run = await ok('orchestr_test_workflow', { workflow_id, trigger_payload: { kind } });
+        expect(run.status).toBe('completed');
+        const steps = run.steps as { node_id: string }[];
+        ways[kind] = steps.map((step) => step.node_id).filter((id) => id !== 'route');
+      }
+      return ways;
+    }
+
+    it('are all wired by an agent, all four ways run, and a new case is put right by what the answer says', async () => {
+      const built = await editing({ nodes: [], edges: [] }, [
+        { op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } },
+        {
+          op: 'add_node',
+          node: {
+            id: 'route',
+            name: 'Route',
+            node_type: 'orchestr:switch',
+            parameters: { cases: ['order', 'refund', 'question'].map(when) },
+          },
+        },
+        { op: 'connect', source_node_id: 'trigger', target_node_id: 'route' },
+        ...['sales', 'finance', 'support', 'rest'].flatMap((id, port) => [say(id), wire(id, port)]),
+      ]);
+      const saved = await ok('orchestr_create_workflow', { name: 'Route', workflow_ir: built.workflow_ir });
+      expect(saved.warnings).toEqual([]);
+      expect(await taken(saved.workflow_id, ['order', 'refund', 'question', 'spam'])).toEqual({
+        order: ['sales'],
+        refund: ['finance'],
+        question: ['support'],
+        spam: ['rest'],
+      });
+
+      const grown = await editing(built.workflow_ir, [cases('order', 'refund', 'question', 'praise')]);
+      expect(grown.applied).toEqual([
+        'updated node "route": set parameters cases. The default is now output 4; the wire from output 3 to "Tell rest" now belongs to case 3.',
+      ]);
+      const mended = await editing(grown.workflow_ir, [
+        { op: 'disconnect', source_node_id: 'route', target_node_id: 'rest', source_port: 3 },
+        wire('rest', 4),
+        say('praise'),
+        wire('praise', 3),
+      ]);
+      const next = await ok('orchestr_create_workflow', { name: 'Route', workflow_ir: mended.workflow_ir });
+      expect(await taken(next.workflow_id, ['order', 'question', 'praise', 'spam'])).toEqual({
+        order: ['sales'],
+        question: ['support'],
+        praise: ['praise'],
+        spam: ['rest'],
+      });
+    });
+
+    it('are named when one is asked for that is not there, and a wire left on one is warned about at saving', async () => {
+      const two = await editing({ nodes: [], edges: [] }, [
+        {
+          op: 'add_node',
+          node: {
+            id: 'route',
+            name: 'Route',
+            node_type: 'orchestr:switch',
+            parameters: { cases: [when('order'), when('refund')] },
+          },
+        },
+        ...['sales', 'finance', 'rest'].flatMap((id, port) => [say(id), wire(id, port)]),
+      ]);
+      const refused = await call('orchestr_edit_workflow', {
+        workflow_ir: two.workflow_ir,
+        ops: [say('more'), wire('more', 3)],
+      });
+      expect(refused.isError).toBe(true);
+      expect(refused.structuredContent?.error).toBe(
+        'ops[1] connect: no output 3 on "route" — "Route" has outputs 0 to 2: case 0, case 1, default',
+      );
+
+      const composer = await fetch(`${baseUrl}/api/compose/apply-ops`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${editKey}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ ir: two.workflow_ir, ops: [cases('order')] }),
+      });
+      const answer = (await composer.json()) as { ir: unknown; applied: string[] };
+      expect(answer.applied).toEqual([
+        'updated node "route": set parameters cases. The default is now output 1; the wire from output 1 to "Tell finance" now belongs to the default; the wire from output 2 leads nowhere now.',
+      ]);
+
+      const saved = await ok('orchestr_create_workflow', { name: 'Shrunk', workflow_ir: answer.ir });
+      expect((saved.warnings as { code: string; message: string }[]).map((w) => [w.code, w.message])).toEqual(
+        [
+          [
+            'wire_not_followed',
+            'The wire from output 2 of "Route" to "Tell rest" isn\'t followed: "Route" has outputs 0 to 1.',
+          ],
+        ],
+      );
+      expect(await taken(saved.workflow_id, ['order', 'refund', 'spam'])).toEqual({
+        order: ['sales'],
+        refund: ['finance'],
+        spam: ['finance'],
+      });
     });
   });
 });

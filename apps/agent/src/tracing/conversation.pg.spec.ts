@@ -206,7 +206,7 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
     stub.replies.set('/api/compose/catalog', {
       entry: { type: 'text.trim', name: words, parameters: { text: { type: 'STRING', description: words } } },
     });
-    stub.replies.set('/api/compose/apply-ops', { ir: canvas(words) });
+    stub.replies.set('/api/compose/apply-ops', { ir: canvas(words), applied: [`updated "${words}"`] });
     const body = { message, ir: canvas(words), branch: words, ...(session_id ? { session_id } : {}) };
     const { events, end } = await readToEnd(agent!.turn(token, body, AbortSignal.timeout(40_000)));
     expect(end).toBe('complete');

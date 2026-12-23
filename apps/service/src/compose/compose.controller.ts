@@ -6,7 +6,7 @@ import { Allow, IsArray, IsObject, IsOptional } from 'class-validator';
 import { AuthGuard } from '../auth/auth.guard';
 import type { WorkflowIR } from '../ir/models';
 
-import { ApplyOpsError, applyOps, MAX_OPS_PER_BATCH, opNodeTypes, parseOp } from './apply-ops';
+import { ApplyOpsError, applyOpsDetailed, MAX_OPS_PER_BATCH, opNodeTypes, parseOp } from './apply-ops';
 import type { DetailedCatalogEntry } from './catalog-entry';
 import {
   ComposeCatalogService,
@@ -65,7 +65,10 @@ export class ComposeController {
   @Throttle({ default: { limit: 120, ttl: 60_000 } })
   @Scope('workflow:write')
   @Post('apply-ops')
-  async applyOps(@Req() req: Request, @Body() body: ApplyOpsDto): Promise<{ ir: WorkflowIR }> {
+  async applyOps(
+    @Req() req: Request,
+    @Body() body: ApplyOpsDto,
+  ): Promise<{ ir: WorkflowIR; applied: string[] }> {
     if (body.ops.length === 0) {
       throw new HttpException({ detail: 'ops must be a non-empty array' }, 422);
     }
@@ -79,8 +82,7 @@ export class ComposeController {
         userId: principal.user.id,
         orgId: principal.activeOrgId,
       });
-      const ir = applyOps(irOrNull(body.ir), ops, this.catalog.allowedTypes(), offersTrigger);
-      return { ir };
+      return applyOpsDetailed(irOrNull(body.ir), ops, this.catalog.allowedTypes(), offersTrigger);
     } catch (err) {
       if (err instanceof ApplyOpsError) {
         // 422 with the agent-facing message — the tool echoes it into the loop.

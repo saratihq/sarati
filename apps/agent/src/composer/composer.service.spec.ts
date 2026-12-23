@@ -938,12 +938,19 @@ describe('ComposerService orphan grace (disconnect ≠ abort)', () => {
 describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: landed batch updates the draft, emits op_applied, forwards the caller token', async () => {
     const ir = { nodes: [{ id: 'trigger', node_type: 'orchestr:trigger' }], edges: [] };
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir });
+    const applied = ['added node "trigger" (orchestr:trigger)'];
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir, applied });
     const { context, session, emitted } = makeCtx({ applyOps });
     const ops = [{ op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } }];
 
     const result = await runApplyOps(context, ops);
     expect(result.isError).toBeUndefined();
+    expect(result.content).toEqual([
+      {
+        type: 'text',
+        text: 'Applied. Canvas now has 1 step(s): trigger (orchestr:trigger)\nadded node "trigger" (orchestr:trigger)',
+      },
+    ]);
     expect(session.draftIr).toBe(ir);
     expect(emitted).toEqual([{ event: 'op_applied', data: { ops, ir } }]);
     expect(applyOps).toHaveBeenCalledWith(expect.anything(), ops, SESSION_CALLER);
@@ -954,7 +961,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
    * stored label beside the real option and a human cannot tell them apart.
    */
   it('runApplyOps: a dropdown LABEL the agent wrote is stored as the option value', async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const { context } = makeCtx({
       applyOps,
       getActionSchema: jest.fn().mockResolvedValue({
@@ -1010,7 +1017,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   it('runApplyOps: with several accounts for the app, options load as none of them — never a guess', async () => {
     const loadOptions = jest.fn().mockResolvedValue([]);
     const { context } = makeCtx({
-      applyOps: jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } }),
+      applyOps: jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] }),
       getActionSchema: jest.fn().mockResolvedValue({
         type: 'slack.send_channel_message',
         parameters: { channel: { type: 'DROPDOWN' } },
@@ -1034,7 +1041,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   });
 
   it('runApplyOps: changing one field of a step that chose an account loads its options as that account', async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const accounts = ['conn-work', 'conn-personal'];
     const runAs = jest.fn((document: WorkflowIr) => {
       const [node] = document.nodes as Array<{ parameters: { connectionId?: unknown } }>;
@@ -1084,7 +1091,7 @@ describe('tool handlers (workflow-service wrappers)', () => {
   });
 
   it("runApplyOps: a trigger's options load as the account it names, else the caller's first active one for its app — never as a step's", async () => {
-    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] } });
+    const applyOps = jest.fn().mockResolvedValue({ ok: true, ir: { nodes: [], edges: [] }, applied: [] });
     const runAs = jest.fn();
     const loadOptions = jest.fn((_type: string, _prop: string, connectionId: string | null) =>
       Promise.resolve(connectionId === 'asana-work' ? [{ label: 'Marketing', value: '1201' }] : null),
@@ -1604,6 +1611,7 @@ describe('A4 tools: find_trigger / need_connection / fill_params', () => {
     const applyOps = jest.fn().mockResolvedValue({
       ok: true,
       ir: { nodes: [{ id: 'post_slack', node_type: 'slack.send_channel_message' }], edges: [] },
+      applied: [],
     });
     const { context, emitted } = makeCtx(
       {
@@ -1946,6 +1954,21 @@ describe('WorkflowServiceClient credentials', () => {
       global.fetch = realFetch;
     }
     expect(asked[1]).toMatch(/\/api\/runs\/u-ada%3Anightly$/);
+  });
+
+  it('hands on what each edit did, and does without it from a service that does not say', async () => {
+    const realFetch = global.fetch;
+    const ir = { nodes: [], edges: [] };
+    const applied = ['The default is now output 3'];
+    const answers = [{ ir, applied }, { ir }];
+    global.fetch = () => Promise.resolve(new Response(JSON.stringify(answers.shift()), { status: 201 }));
+    try {
+      const client = clientWith({ ...ENV, mockAuth: true });
+      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({ ok: true, ir, applied });
+      expect(await client.applyOps(null, [], NO_CALLER)).toEqual({ ok: true, ir, applied: [] });
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   it("runs every call in the caller's workspace, and in their personal one when they name none", async () => {

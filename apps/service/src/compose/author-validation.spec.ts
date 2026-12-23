@@ -1,4 +1,7 @@
 import { DomainError } from '../common/domain-error';
+import { compileWorkflowIrDag } from '../compiler/compile-ir-dag';
+import type { WorkflowIR } from '../ir/models';
+import { DagInterpreter } from '../runtime/dag-interpreter';
 import {
   assertAuthoredIrValid,
   connectionRequirements,
@@ -30,6 +33,7 @@ const OFFERED = new Set([...BUILT_IN, 'rss.new_item', 'gmail.new_email']);
 const FACTS: AuthoringFacts = {
   controlTypes: new Set([
     'orchestr:if',
+    'orchestr:switch',
     'orchestr:agent',
     'orchestr:loop',
     'orchestr:code',
@@ -1088,5 +1092,85 @@ describe('a step whose id is a name the run fills in', () => {
       expect(runVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
     }
     expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
+  });
+});
+
+describe('a wire from an output its step does not have', () => {
+  const equals = (right: string) => ({ left: '{{trigger.kind}}', op: 'eq', right });
+  const sources: Record<string, Record<string, unknown>> = {
+    'orchestr:if': equals('a'),
+    'orchestr:switch': { cases: [equals('a'), equals('b')] },
+    'orchestr:loop': { items: '["one"]' },
+    'text.concat': { texts: ['before'], separator: '' },
+  };
+  const wired = (type: string, port: unknown, parameters = sources[type]) =>
+    doc({
+      nodes: [
+        node({ id: 'route', name: 'Route', node_type: type, parameters }),
+        node({ id: 'sales', name: 'Tell sales', parameters: { texts: ['reached'], separator: '' } }),
+      ],
+      edges: [
+        { id: 'e', source_node_id: 'route', source_port: port, target_node_id: 'sales', target_port: 0 },
+      ],
+    });
+  const warned = (ir: Record<string, unknown>): string[] => {
+    const report = validateAuthoredIr(ir, FACTS);
+    expect(report.errors).toEqual([]);
+    return report.warnings.filter((w) => w.code === 'wire_not_followed').map((w) => w.message);
+  };
+
+  /** Whether a run gets over the wire, whichever way the If or the Switch goes. */
+  const followed = async (ir: Record<string, unknown>): Promise<boolean> => {
+    let reached = false;
+    const interpreter = new DagInterpreter({
+      key: 'spy',
+      runAction: ({ props }) => {
+        reached ||= JSON.stringify(props).includes('reached');
+        return Promise.resolve({ output: {} });
+      },
+      enableTrigger: () => Promise.resolve(),
+      pollTrigger: () => Promise.resolve([]),
+      disableTrigger: () => Promise.resolve(),
+    });
+    for (const kind of ['a', 'b', 'c']) {
+      const plan = compileWorkflowIrDag(ir as unknown as WorkflowIR);
+      await interpreter.run(plan, { externalUserId: 'u', initialScope: { trigger: { kind } } });
+    }
+    return reached;
+  };
+
+  it.each(Object.keys(sources))('of %s is warned about exactly when no run follows it', async (type) => {
+    const answers = [];
+    for (const port of [0, 1, 2, 3, -1, 0.5, '1', null, undefined]) {
+      const ir = wired(type, port);
+      answers.push([port, warned(ir).length === 0, await followed(ir)]);
+    }
+    expect(answers).toEqual(answers.map(([port, , runs]) => [port, runs, runs]));
+    const lost = answers.filter(([, , runs]) => !runs).length;
+    expect(lost).toBe({ 'orchestr:if': 7, 'orchestr:switch': 6 }[type] ?? 0);
+  });
+
+  it('is named with both steps and the outputs there are', () => {
+    const one = { cases: [equals('a')] };
+    expect(validateAuthoredIr(wired('orchestr:switch', 3, one), FACTS).warnings).toEqual([
+      {
+        code: 'wire_not_followed',
+        node_id: 'route',
+        node_name: 'Route',
+        node_type: 'orchestr:switch',
+        message:
+          'The wire from output 3 of "Route" to "Tell sales" isn\'t followed: "Route" has outputs 0 to 1.',
+      },
+    ]);
+    expect(warned(wired('orchestr:if', undefined))).toEqual([
+      'The wire from "Route" to "Tell sales" isn\'t followed: it doesn\'t say which output it leaves by, and "Route" has outputs 0 to 1.',
+    ]);
+  });
+
+  it('is not named when it is no wire of the flow, or leads to a step that is gone, which is said already', () => {
+    const ir = wired('orchestr:switch', 3);
+    const [edge] = ir.edges as Record<string, unknown>[];
+    expect(warned({ ...ir, edges: [{ ...edge, port_type: 'tool' }] })).toEqual([]);
+    expect(warned({ ...ir, edges: [{ ...edge, target_node_id: 'gone' }] })).toEqual([]);
   });
 });

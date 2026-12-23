@@ -5,7 +5,7 @@ import { lintDataRefs } from '../compiler/ref-lint';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
-import { edgePortType, type WorkflowIR } from '../ir/models';
+import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
@@ -439,6 +439,46 @@ function wiresNotFollowed(ir: Record<string, unknown>, plan: DagPlan, nodes: Doc
   );
 }
 
+const stepName = (node: Pick<DocNode, 'id' | 'name'>): string => node.name || node.id;
+
+/** What each output of an If, a Switch or a Loop stands for, as a main wire's `source_port` counts them; null for any other step, which has one. */
+export function outputsOf(node: { node_type: string; parameters?: unknown }): string[] | null {
+  if (node.node_type === 'orchestr:if') return ['then', 'else'];
+  if (node.node_type === 'orchestr:loop') return ['body', 'after'];
+  if (node.node_type !== 'orchestr:switch') return null;
+  const cases = countOf(isRecord(node.parameters) ? node.parameters.cases : undefined);
+  return [...Array.from({ length: cases }, (_, i) => `case ${i}`), 'default'];
+}
+
+/** How many outputs a step has, as a sentence says it: `"Route" has outputs 0 to 2`. */
+export function outputsText(node: Parameters<typeof outputsOf>[0] & Pick<DocNode, 'id' | 'name'>): string {
+  const last = (outputsOf(node)?.length ?? 1) - 1;
+  return `"${stepName(node)}" has ${last === 0 ? 'one output, 0' : `outputs 0 to ${last}`}`;
+}
+
+/** Each wire from an output its If or Switch doesn't have; a run follows any other step's wires whatever their number. */
+function wiresFromNoOutput(ir: Record<string, unknown>, nodes: DocNode[]): ValidationError[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const routers = nodes.filter(({ node_type: type }) => type === 'orchestr:if' || type === 'orchestr:switch');
+  const outputs = new Map(routers.map((node) => [node.id, outputsOf(node)?.length]));
+  return edgesOf(ir).flatMap((edge) => {
+    const source = byId.get(String(edge.source_node_id));
+    const target = byId.get(String(edge.target_node_id));
+    const count = source && outputs.get(source.id);
+    if (!target || !count || edgePortType(edge) !== MAIN_PORT_TYPE) return [];
+    const port = edge.source_port;
+    if (typeof port === 'number' && Number.isInteger(port) && port >= 0 && port < count) return [];
+    const from = typeof port === 'number' ? `output ${port} of ` : '';
+    const unnamed = from ? '' : "it doesn't say which output it leaves by, and ";
+    return warnAt(
+      [source],
+      'wire_not_followed',
+      () =>
+        `The wire from ${from}"${stepName(source)}" to "${stepName(target)}" isn't followed: ${unnamed}${outputsText(source)}.`,
+    );
+  });
+}
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -640,6 +680,7 @@ function gate(
     warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
     warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
+    warnings.push(...wiresFromNoOutput(ir, nodes));
   }
 
   const report = {
