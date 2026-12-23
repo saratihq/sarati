@@ -392,6 +392,14 @@ emailed which device it was and when, once a day at most.
 Every page now refuses to be put in a frame, so nobody can lay a page of their own over Sarati's
 buttons. A dashboard that showed Sarati in a frame needs a link instead.
 
+#### Requests can be traced with OpenTelemetry
+
+**An instance that already has `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`
+set starts sending traces there with this version:** each request's route, status and time, and its slow
+and failed database queries without their values. `OTEL_SDK_DISABLED=true` keeps it off. With no
+address set nothing changes and nothing is sent. [Tracing](/operate/configuration/#tracing) lists the
+settings, what is never sent, and what it costs.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

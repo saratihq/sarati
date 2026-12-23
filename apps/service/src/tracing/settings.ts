@@ -1,8 +1,5 @@
-/** Where this process sends its traces; null while tracing is off, with `problem` when the settings ask for what it cannot do. */
-export interface TracingSettings {
-  address: string | null;
-  problem?: string;
-}
+/** Where this process sends its traces and which share of its requests, over 0 and up to 1; no address while tracing is off, with `problem` when the settings ask for what it cannot do. */
+export type TracingSettings = { address: string; share: number } | { address: null; problem?: string };
 
 /** Reads OpenTelemetry's own settings. They belong to every program on the machine, so one Sarati cannot use keeps tracing off and never stops the start. */
 export function tracingSettings(env: Record<string, string | undefined>): TracingSettings {
@@ -33,5 +30,17 @@ export function tracingSettings(env: Record<string, string | undefined>): Tracin
   }
   // As OpenTelemetry defines them: the address for traces is taken as it is, the common one is where every kind has its own path.
   if (from === 'OTEL_EXPORTER_OTLP_ENDPOINT') url.pathname = `${url.pathname.replace(/\/+$/, '')}/v1/traces`;
-  return { address: url.href };
+
+  const sampler = /^(?:|(?:parentbased_)?(always_on|always_off|traceidratio))$/.exec(
+    setting('OTEL_TRACES_SAMPLER').toLowerCase(),
+  );
+  if (!sampler) {
+    return off('OTEL_TRACES_SAMPLER names a sampler Sarati does not have, see "Tracing" in its docs');
+  }
+  if (sampler[1] === 'always_off') return { address: null };
+  const share = sampler[1] === 'traceidratio' ? Number(setting('OTEL_TRACES_SAMPLER_ARG') || 1) : 1;
+  if (!(share >= 0 && share <= 1)) {
+    return off('OTEL_TRACES_SAMPLER_ARG is not a share from 0 to 1, like 0.1 for one request in ten');
+  }
+  return share === 0 ? { address: null } : { address: url.href, share };
 }

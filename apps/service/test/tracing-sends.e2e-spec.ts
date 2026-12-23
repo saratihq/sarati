@@ -1,38 +1,9 @@
-import { once } from 'node:events';
-import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { hostname, userInfo } from 'node:os';
 
 import { SHUTDOWN_WAIT_MS } from '../src/common/shutdown-deadline';
+import { Collector } from './support/collector';
 import { bootService, pinoLines, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
-
-/** What a collector on this machine was sent, byte for byte, answered with `status`, or never when it has none. */
-class Collector {
-  readonly deliveries: { url: string; headers: IncomingHttpHeaders; body: Buffer }[] = [];
-  private readonly server: Server;
-
-  constructor(status?: number) {
-    this.server = createServer((req, res) => {
-      const parts: Buffer[] = [];
-      req.on('data', (part: Buffer) => parts.push(part));
-      req.on('end', () => {
-        this.deliveries.push({ url: req.url!, headers: req.headers, body: Buffer.concat(parts) });
-        if (status) res.writeHead(status).end('key-7-answer');
-      });
-    });
-  }
-
-  async listen(): Promise<number> {
-    await once(this.server.listen(0, '127.0.0.1'), 'listening');
-    return (this.server.address() as AddressInfo).port;
-  }
-
-  close(): void {
-    this.server.close();
-    this.server.closeAllConnections();
-  }
-}
 
 describe('what tracing sends (e2e, spawned service, a collector on this machine)', () => {
   let databaseUrl: string;

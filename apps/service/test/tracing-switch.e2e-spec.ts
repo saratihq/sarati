@@ -75,25 +75,36 @@ describe('the tracing switch (e2e, spawned service)', () => {
     return (await res.json()) as Record<string, unknown>;
   };
 
-  it('with no address loads no file of tracing, as it boots or while it runs a workflow', async () => {
-    service = await boot(NO_ADDRESS);
-    const { workflow_id } = await post('/api/deploy', { workflow_json: doc });
-    const run = await post(`/api/workflows/${String(workflow_id)}/invoke`, { arguments: {} });
-    expect(JSON.stringify(run)).toContain('untraced');
+  it.each<[string, Record<string, string>]>([
+    ['with no address', {}],
+    [
+      'with always_off',
+      { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:2', OTEL_TRACES_SAMPLER: 'always_off' },
+    ],
+  ])(
+    '%s loads no file of tracing, as it boots or while it runs a workflow',
+    async (_when, env) => {
+      service = await boot({ ...NO_ADDRESS, ...env });
+      const { workflow_id } = await post('/api/deploy', { workflow_json: doc });
+      const run = await post(`/api/workflows/${String(workflow_id)}/invoke`, { arguments: {} });
+      expect(JSON.stringify(run)).toContain('untraced');
 
-    const loaded = await loadedBy(service);
-    expect(loaded).toEqual(
-      expect.arrayContaining(['src/tracing/load.ts', '@nestjs/core', 'pg', '@dbos-inc/dbos-sdk']),
-    );
-    expect(loaded.filter(isTracing)).toEqual([]);
-  }, 120_000);
+      const loaded = await loadedBy(service);
+      expect(loaded).toEqual(
+        expect.arrayContaining(['src/tracing/load.ts', '@nestjs/core', 'pg', '@dbos-inc/dbos-sdk']),
+      );
+      expect(loaded.filter(isTracing)).toEqual([]);
+    },
+    120_000,
+  );
 
   it('with an address has tracing in place before anything it watches is loaded', async () => {
     service = await boot({ ...NO_ADDRESS, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:2' });
     const loaded = await loadedBy(service);
     const last = loaded.findLastIndex(isTracing);
     expect(last).toBeGreaterThan(0);
-    for (const watched of ['@nestjs/core', 'express', 'pg', '@dbos-inc/dbos-sdk']) {
+    // Not `pg`, whose queries tracing itself follows from their prototype, whenever that is loaded.
+    for (const watched of ['@nestjs/core', 'express', '@dbos-inc/dbos-sdk']) {
       expect([watched, loaded.indexOf(watched) > last]).toEqual([watched, true]);
     }
   }, 120_000);

@@ -138,7 +138,8 @@ Everything else works without it.
 
 ## What it talks to
 
-A self-hosted Sarati sends no telemetry: no analytics, no crash reporting, no update checks. (Before
+A self-hosted Sarati sends us no telemetry: no analytics, no crash reporting, no update checks. It
+sends [traces](/operate/configuration/#tracing) of its requests only to an address you set. (Before
 v0.2.12, the composer's Claude Agent SDK could send Anthropic usage and error reports once a key was
 set.) The
 installer fetches its stack definition from GitHub and pulls the image from the registry, and after
