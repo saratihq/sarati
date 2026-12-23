@@ -241,11 +241,14 @@ function nodeIdsWithOp(diff: IRDiff, op: string): Set<string> {
   return new Set(diff.entries.filter((e) => e.operation === op).map((e) => e.target_id));
 }
 
+/** Connecting something to a node counts: were it gone, the connection would go too, and what it led to would run on every start. */
 function nodeIdsModified(diff: IRDiff): Set<string> {
   return new Set(
-    diff.entries
-      .filter((e) => e.operation === MODIFY_NODE || e.operation === RENAME_NODE)
-      .map((e) => e.target_id),
+    diff.entries.flatMap((e) => {
+      if (e.operation === MODIFY_NODE || e.operation === RENAME_NODE) return [e.target_id];
+      if (e.operation !== ADD_EDGE || !isRecord(e.new_value)) return [];
+      return [String(e.new_value.source_node_id), String(e.new_value.target_node_id)];
+    }),
   );
 }
 
