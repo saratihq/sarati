@@ -1,4 +1,5 @@
 import { isTriggerNode } from '../compiler/compile-ir';
+import { nameSaid } from '../common/said';
 import { edgeKey } from '../ir/diff';
 import type { ConflictEntry, LedStep, MergeResolution, ResolutionChoice, SidePick } from '../ir/merge';
 import { nodeById, type WorkflowIR } from '../ir/models';
@@ -36,7 +37,7 @@ export function withStepsLeftAlone(
     const unless_picked = [...picks.values()];
     // Whichever version of one step is picked, something leads here.
     if (new Set(unless_picked.map((pick) => pick.node_id)).size < unless_picked.length) continue;
-    const node_name = nameOf(step, sides, twice.get(step) ?? otherSideOf(picks, step));
+    const node_name = nameSaid(nameOf(step, sides, twice.get(step) ?? otherSideOf(picks, step)));
     for (const id of from) {
       const also_from = from.filter((other) => other !== id);
       ledTo.get(id)!.push({ node_id: step, node_name, also_from, unless_picked });

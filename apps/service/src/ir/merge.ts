@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { nameSaid } from '../common/said';
 import {
   applyDiff,
   computeDiff,
@@ -365,7 +366,7 @@ function editDeleteConflict(
   const editedDump = editingNode ? nodeDump(editingNode) : null;
   return {
     node_id: nodeId,
-    node_name: editingNode?.name ?? ancestorNode?.name ?? '',
+    node_name: nameSaid(editingNode?.name ?? ancestorNode?.name ?? ''),
     kind: 'edit_delete',
     field_path: null,
     keys: null,
