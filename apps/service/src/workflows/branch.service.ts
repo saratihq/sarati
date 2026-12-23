@@ -26,6 +26,7 @@ import type { ReviewTestSummary } from '../reviews/review-test.types';
 import { changesAskedFor, liveReviewsOf, staleness, type StaleApproval } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
+import { withSharedNames } from './conflict-names';
 import { withStepsLeftAlone } from './steps-left-alone';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 /** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
@@ -178,7 +179,10 @@ export class BranchService {
     const result = threeWayMerge(ancestorIr, sourceIr, targetIr, resolutions);
     const sides = { ancestor: ancestorIr, source: sourceIr, target: targetIr };
     return {
-      result: { ...result, conflicts: withStepsLeftAlone(result.conflicts, sides, resolutions) },
+      result: {
+        ...result,
+        conflicts: withSharedNames(withStepsLeftAlone(result.conflicts, sides, resolutions), sides),
+      },
       targetIr,
     };
   }

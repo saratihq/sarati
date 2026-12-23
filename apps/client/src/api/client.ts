@@ -1629,6 +1629,8 @@ export interface BranchListResponse {
 export interface ConflictInfo {
   node_id: string;
   node_name: string;
+  /** Whether another step of either branch has this name too, one without a conflict included. */
+  name_shared?: boolean;
   /** `field` = changed on both sides; `edit_delete` = edited on one branch, deleted on the other. */
   kind: "field" | "edit_delete";
   /** The conflicting place as text (e.g. "parameters.texts"), read by `keysOfPath`; null for edit_delete. */
@@ -1639,6 +1641,7 @@ export interface ConflictInfo {
   leads_to?: Array<{
     node_id: string;
     node_name: string;
+    name_shared?: boolean;
     /** The others that lead to it, by node id. */
     also_from: string[];
     /** Steps both branches added whose version from that side, or one written by hand, brings something that leads to it. */
@@ -1648,6 +1651,11 @@ export interface ConflictInfo {
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
+}
+
+/** What a merge refused for one of its resolutions says about itself; without `conflict`, it is about the whole merge. */
+export interface RefusedChoice {
+  conflict?: Pick<ConflictInfo, "node_id" | "field_path">;
 }
 
 /** One decision per conflict, re-POSTed to the merge endpoint; `field_path` must equal the conflict's. */

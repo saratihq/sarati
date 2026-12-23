@@ -15,6 +15,7 @@ function conflictBody(c: ConflictEntry): Record<string, unknown> {
   return {
     node_id: c.node_id,
     node_name: c.node_name,
+    name_shared: c.name_shared,
     kind: c.kind,
     field_path: c.field_path,
     deleted_on: c.deleted_on ?? null,

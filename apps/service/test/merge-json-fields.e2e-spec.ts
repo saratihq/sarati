@@ -240,6 +240,7 @@ describe('merging JSON fields (e2e, isolated DB, a workspace of real accounts)',
             {
               node_id: 'send',
               node_name: 'Send',
+              name_shared: false,
               kind: 'field',
               field_path: 'parameters.data',
               deleted_on: null,

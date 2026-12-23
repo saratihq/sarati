@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react";
-import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
+import type { ConflictInfo, MergeResolution, MergeResultResponse, RefusedChoice } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
 import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
@@ -62,17 +62,14 @@ function jsonError(text: string): string | null {
   }
 }
 
-/** The steps, by id, whose name another step named here has too. */
-function sharingAName(conflicts: ConflictInfo[]): Set<string> {
-  const idsOf = new Map<string, Set<string>>();
-  for (const { node_id, node_name } of conflicts.flatMap((c) => [c, ...(c.leads_to ?? [])])) {
-    idsOf.set(node_name, (idsOf.get(node_name) ?? new Set()).add(node_id));
-  }
-  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+/** The place in `conflicts` of the one a refusal is about, or -1 when it is about the whole merge. */
+function refusedConflict(e: unknown, conflicts: ConflictInfo[]): number {
+  const about = e instanceof ApiError ? (e.body as RefusedChoice | undefined)?.conflict : undefined;
+  return about ? conflicts.findIndex((c) => c.node_id === about.node_id && c.field_path === about.field_path) : -1;
 }
 
 /** The steps that accepting `deletion` leaves with nothing before them, given what is picked on the others. */
-function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[], shared: Set<string>): string[] {
+function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decisions: Decision[]): string[] {
   // A step's own choice, not one on a field of it.
   const choiceOn = new Map(conflicts.flatMap((c, i) => (c.field_path === null ? [[c.node_id, decisions[i].choice]] : [])));
   const isDeleted = (id: string) => choiceOn.get(id) === "delete";
@@ -82,7 +79,7 @@ function leftAloneBy(deletion: ConflictInfo, conflicts: ConflictInfo[], decision
   };
   return (deletion.leads_to ?? [])
     .filter((step) => !isDeleted(step.node_id) && step.also_from.every(isDeleted) && step.unless_picked.every(isOtherPicked))
-    .map((step) => `"${step.node_name}"${shared.has(step.node_id) ? ` (${step.node_id})` : ""}`);
+    .map((step) => `"${step.node_name}"${step.name_shared ? ` (${step.node_id})` : ""}`);
 }
 
 function ValueBlock({
@@ -169,9 +166,19 @@ function OptionRow({
   );
 }
 
+/** Why the merge refused a card's choice, brought into view when it appears. */
+function WhyRefused({ reason }: { reason: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => ref.current?.scrollIntoView?.({ block: "center" }), []);
+  return (
+    <div ref={ref} role="alert" className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
+      <AlertTriangle size={12} className="shrink-0" /> <span className="min-w-0 break-words">{reason}</span>
+    </div>
+  );
+}
+
 function ConflictCard({
   conflict,
-  nameShared,
   index,
   sourceBranch,
   targetBranch,
@@ -180,7 +187,6 @@ function ConflictCard({
   onChange,
 }: {
   conflict: ConflictInfo;
-  nameShared: boolean;
   index: number;
   sourceBranch: string;
   targetBranch: string;
@@ -190,7 +196,7 @@ function ConflictCard({
   onChange: (next: Decision) => void;
 }) {
   const set = (choice: MergeResolution["choice"]) => onChange({ ...decision, choice, error: null });
-  const spokenName = nameShared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
+  const spokenName = conflict.name_shared ? `${conflict.node_name} (${conflict.node_id})` : conflict.node_name;
 
   const cardStyle = {
     background: "var(--orchestr-surface-card)",
@@ -215,7 +221,7 @@ function ConflictCard({
           <span className="text-[13px] font-semibold truncate" style={{ color: "var(--orchestr-ink)" }}>
             {conflict.node_name}
           </span>
-          {nameShared && <StepId id={conflict.node_id} />}
+          {conflict.name_shared && <StepId id={conflict.node_id} />}
         </div>
         {conflict.kind === "field" ? (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
@@ -272,11 +278,7 @@ function ConflictCard({
             </span>
           </OptionRow>
         </div>
-        {decision.error && (
-          <div className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
-            <AlertTriangle size={12} /> {decision.error}
-          </div>
-        )}
+        {decision.error && <WhyRefused reason={decision.error} />}
       </div>
     );
   }
@@ -342,11 +344,7 @@ function ConflictCard({
           )}
         </OptionRow>
       </div>
-      {decision.error && (
-        <div className="text-[11px] mt-2 flex items-center gap-1.5" style={{ color: "var(--orchestr-danger)" }}>
-          <AlertTriangle size={12} /> {decision.error}
-        </div>
-      )}
+      {decision.error && <WhyRefused reason={decision.error} />}
     </div>
   );
 }
@@ -367,7 +365,6 @@ export default function ConflictResolver({
       error: null,
     })),
   );
-  const shared = useMemo(() => sharingAName(conflicts), [conflicts]);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -413,6 +410,7 @@ export default function ConflictResolver({
     }
 
     setSubmitting(true);
+    setDecisions((all) => all.map((d) => ({ ...d, error: null })));
     try {
       const result = await onResolve(resolutions);
       if (result.status === "merged") {
@@ -422,9 +420,7 @@ export default function ConflictResolver({
       }
     } catch (e) {
       const msg = e instanceof ApiError || e instanceof Error ? e.message : "Couldn't complete the merge.";
-      // A failing-test refusal is about the whole merge; otherwise attribute an illegal choice to the card it names.
-      const wholeMerge = e instanceof ApiError && e.code === "merge_test_failing";
-      const offending = wholeMerge ? -1 : conflicts.findIndex((c) => c.node_name && msg.includes(c.node_name));
+      const offending = refusedConflict(e, conflicts);
       if (offending >= 0) {
         setDecision(offending, { ...decisions[offending], error: msg });
       } else {
@@ -494,12 +490,11 @@ export default function ConflictResolver({
             <ConflictCard
               key={`${c.node_id}:${c.field_path ?? "deleted"}`}
               conflict={c}
-              nameShared={shared.has(c.node_id)}
               index={i}
               sourceBranch={sourceBranch}
               targetBranch={targetBranch}
               decision={decisions[i]}
-              leftAlone={leftAloneBy(c, conflicts, decisions, shared)}
+              leftAlone={leftAloneBy(c, conflicts, decisions)}
               onChange={(next) => setDecision(i, next)}
             />
           ))}
@@ -509,6 +504,7 @@ export default function ConflictResolver({
         <div className="p-4 px-5" style={{ borderTop: "1px solid var(--orchestr-line)" }}>
           {formError && (
             <div
+              role="alert"
               className="text-[12px] mb-3 py-2 px-3 rounded-lg flex items-center gap-2"
               style={{ background: "var(--orchestr-danger-tint)", color: "var(--orchestr-danger)" }}
             >

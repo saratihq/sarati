@@ -136,10 +136,22 @@ function NodeInternalsSync({ signature }: { signature: string }) {
 
 const BEADS_FLOW = "0.1 11.9";
 
+/** Which of a step's wires one is, as the workflow has it; the port only where the step has several outputs. */
+interface Lane {
+  port?: number;
+  portType: "main" | "error" | "tool";
+}
+
+const laneOf = ({ data }: Edge): Lane => (data?.lane as Lane | undefined) ?? { portType: "main" };
+
+/** The step a wire leaves from, as far as its outputs go. */
+type WireSource = Pick<UnifiedNode, "type" | "parameters"> & { isGhost?: boolean };
+type OutgoingWire = Pick<UnifiedEdge, "port" | "portType">;
+
 /** Stable edge id — identical for pending and confirmed so confirmation restyles in place. */
 const edgeId = (source: string, target: string) => `e:${source}->${target}`;
 
-/** `p{n}` → port n; undefined for the plain or error handle. THE parser for connect/delete/reconnect. */
+/** `p{n}` → port n; undefined for the plain or error handle. */
 function portFromHandle(sourceHandle?: string | null): number | undefined {
   const m = sourceHandle ? /^p(\d+)$/.exec(sourceHandle) : null;
   return m ? Number(m[1]) : undefined;
@@ -208,15 +220,8 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     };
   });
 
-  // Multi-port control nodes wire through named `p{n}` handles. The count must come from the SAME
-  // outputPortCount the renderer draws to, or edges land on handles the node never shows.
-  const multiPortIds = new Set(
-    rawNodes
-      .filter(
-        (n) =>
-          outputPortCount(String(n.node_type ?? ""), n.parameters as Record<string, unknown> | undefined) > 1,
-      )
-      .map((n) => String(n.id ?? "")),
+  const cards = new Map<string, WireSource>(
+    rawNodes.map((n) => [String(n.id ?? ""), { type: String(n.node_type ?? ""), parameters: (n.parameters as Record<string, unknown>) ?? {} }]),
   );
   const edges: Edge[] = [];
   const seenKeys = new Set<string>();
@@ -227,7 +232,8 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     // main edge between the same pair of nodes.
     const isError = e.port_type === "error";
     const isTool = e.port_type === "tool";
-    const fromMultiPort = multiPortIds.has(source);
+    const from = cards.get(source);
+    const fromMultiPort = from !== undefined && outputPortCount(from.type, from.parameters) > 1;
     const port = fromMultiPort && typeof e.source_port === "number" ? e.source_port : 0;
     const key = isError
       ? `${source}#err->${target}`
@@ -237,18 +243,21 @@ function parseFromIR(ir: Record<string, unknown>, editable: boolean): { nodes: N
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     const edge = beadEdge(source, target, "confirmed");
+    const lane: Lane = { portType: isError ? "error" : isTool ? "tool" : "main" };
+    if (fromMultiPort && lane.portType === "main") lane.port = port;
+    edge.data = { lane };
     if (isError) {
       edge.id = `${edge.id}#err`;
-      edge.sourceHandle = "err";
       edge.style = { ...edge.style, stroke: "rgba(239, 112, 112, 0.75)", strokeDasharray: "5 4" };
     } else if (isTool) {
       edge.id = `${edge.id}#tool`;
-      edge.sourceHandle = "tool";
       edge.style = { ...edge.style, stroke: "rgba(122, 162, 247, 0.8)", strokeDasharray: "2 4" };
     } else if (fromMultiPort) {
       edge.id = `${edge.id}#p${port}`;
-      edge.sourceHandle = `p${port}`;
     }
+    const wire = { port, portType: lane.portType };
+    edge.sourceHandle = handleDrawn(wire, from);
+    if (leadsNowhere(wire, from)) edge.style = { ...edge.style, ...NOT_FOLLOWED, stroke: DIFF_FAINT_STROKE.unchanged };
     edges.push(edge);
   }
 
@@ -265,6 +274,8 @@ const DIFF_FAINT_STROKE = {
   unchanged: "rgba(133, 133, 138, 0.4)",
 } as const;
 
+const NOT_FOLLOWED = { strokeWidth: 1.5, strokeDasharray: "4 4" };
+
 // Diff mode: solid strokes, arrows, status colors; faint and dashed for a wire no run of this version follows.
 function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
   stroke: string;
@@ -273,7 +284,7 @@ function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
   arrow: boolean;
 } {
   if (e.isGhost || leadsNowhere(e, from)) {
-    return { stroke: DIFF_FAINT_STROKE[e.status], strokeWidth: 1.5, strokeDasharray: "4 4", arrow: false };
+    return { stroke: DIFF_FAINT_STROKE[e.status], ...NOT_FOLLOWED, arrow: false };
   }
   if (e.status === "added") return { stroke: DIFF_COLORS.added, strokeWidth: 2, arrow: true };
   if (e.status === "removed") {
@@ -283,22 +294,24 @@ function styleForUnifiedEdge(e: UnifiedEdge, from: UnifiedNode | undefined): {
 }
 
 /** Whether a wire leaves an output its step doesn't have. Only an If or a Switch goes by the number of a normal one: a run follows every normal wire of any other step. */
-function leadsNowhere({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): boolean {
+function leadsNowhere({ port, portType }: OutgoingWire, from: WireSource | undefined): boolean {
   if (!from) return false;
   if (portType === "error") return getNodeCategory(from.type) === "trigger";
   if (portType === "tool") return from.type !== "orchestr:agent";
   const routes = from.type === "orchestr:if" || from.type === "orchestr:switch";
-  return routes && port >= outputPortCount(from.type, from.parameters);
+  return routes && !isOutput(port, outputPortCount(from.type, from.parameters));
 }
 
+const isOutput = (port: number, outputs: number) => Number.isInteger(port) && port >= 0 && port < outputs;
+
 /** The handle a wire leaves its card from. React Flow leaves out a wire whose handle the card lacks, so one of an output this version doesn't have leaves from the last there is. */
-function handleDrawn({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): string | undefined {
+function handleDrawn({ port, portType }: OutgoingWire, from: WireSource | undefined): string | undefined {
   // A placeholder has a single handle, without a name.
   if (!from || from.isGhost) return undefined;
   if (portType === "error" && getNodeCategory(from.type) !== "trigger") return "err";
   if (portType === "tool" && from.type === "orchestr:agent") return "tool";
   const outputs = outputPortCount(from.type, from.parameters);
-  return outputs > 1 ? `p${Math.min(port, outputs - 1)}` : undefined;
+  return outputs > 1 ? `p${isOutput(port, outputs) ? port : outputs - 1}` : undefined;
 }
 
 function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge[]): { nodes: Node[]; edges: Edge[] } {
@@ -809,16 +822,6 @@ function FlowCanvasInner({
     draggingRef.current = false;
   }, []);
 
-  // THE lane (port + port_type) reader, shared by connect, delete, and reconnect.
-  const laneOf = (sourceHandle?: string | null) => ({
-    port: portFromHandle(sourceHandle),
-    portType:
-      sourceHandle === "err"
-        ? ("error" as const)
-        : sourceHandle === "tool"
-          ? ("tool" as const)
-          : ("main" as const),
-  });
   const connectLane = useCallback(
     (source: string, target: string, sourceHandle?: string | null) => {
       if (sourceHandle === "err") {
@@ -865,8 +868,7 @@ function FlowCanvasInner({
     (oldEdge: Edge, conn: Connection) => {
       reconnectOk.current = true;
       if (!conn.source || !conn.target || conn.source === conn.target) return;
-      const old = laneOf(oldEdge.sourceHandle);
-      onDeleteEdges?.([{ source: oldEdge.source, target: oldEdge.target, port: old.port, portType: old.portType }]);
+      onDeleteEdges?.([{ source: oldEdge.source, target: oldEdge.target, ...laneOf(oldEdge) }]);
       connectLane(conn.source, conn.target, conn.sourceHandle);
     },
     [connectLane, onDeleteEdges],
@@ -874,8 +876,7 @@ function FlowCanvasInner({
   const handleReconnectEnd = useCallback(
     (_evt: unknown, edge: Edge) => {
       if (reconnectOk.current) return;
-      const lane = laneOf(edge.sourceHandle);
-      onDeleteEdges?.([{ source: edge.source, target: edge.target, port: lane.port, portType: lane.portType }]);
+      onDeleteEdges?.([{ source: edge.source, target: edge.target, ...laneOf(edge) }]);
     },
     [onDeleteEdges],
   );
@@ -911,19 +912,8 @@ function FlowCanvasInner({
 
   const handleEdgesDelete = useCallback(
     (deleted: Edge[]) => {
-      const pairs = deleted.map((e) => ({
-        source: e.source,
-        target: e.target,
-        // Scoped to the wire's own port so deleting one Switch case can't take its siblings.
-        port: portFromHandle(e.sourceHandle),
-        // Scoped to its own lane so a main-edge delete can't remove a co-located error/tool edge.
-        portType:
-          e.sourceHandle === "err"
-            ? ("error" as const)
-            : e.sourceHandle === "tool"
-              ? ("tool" as const)
-              : ("main" as const),
-      }));
+      // Scoped to the wire's own output and lane, so deleting one can't take another between the same two steps.
+      const pairs = deleted.map((e) => ({ source: e.source, target: e.target, ...laneOf(e) }));
       if (pairs.length > 0) onDeleteEdges?.(pairs);
     },
     [onDeleteEdges],

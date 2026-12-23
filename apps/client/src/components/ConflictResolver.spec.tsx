@@ -8,6 +8,7 @@ const fieldConflict = (over: Partial<ConflictInfo> = {}): ConflictInfo =>
   ({
     node_id: "code",
     node_name: "Code",
+    name_shared: false,
     kind: "field",
     field_path: "parameters.code",
     deleted_on: null,
@@ -198,8 +199,8 @@ describe("ConflictResolver", () => {
   });
 
   it("says which step a card and the note are about where two have one name, and only there", () => {
-    const mail = (id: string, over: Partial<ConflictInfo>) => fieldConflict({ node_id: id, node_name: "Send email", ...over });
-    const next = { node_id: "mail_3", node_name: "Send email", also_from: [], unless_picked: [] };
+    const mail = (id: string, over: Partial<ConflictInfo>) => fieldConflict({ node_id: id, node_name: "Send email", name_shared: true, ...over });
+    const next = { node_id: "mail_3", node_name: "Send email", name_shared: true, also_from: [], unless_picked: [] };
     setup([
       mail("mail_1", { field_path: "parameters.to" }),
       mail("mail_2", { kind: "edit_delete", field_path: null, deleted_on: "source", leads_to: [next] }),
@@ -226,13 +227,48 @@ describe("ConflictResolver", () => {
     expect(screen.getByText(/still reports conflicts/)).toBeInTheDocument();
   });
 
-  it("attributes a rejection that names a node to that node's card", async () => {
-    const rejects = vi.fn().mockRejectedValue(new Error("Code cannot take a custom value"));
-    setup([fieldConflict()], rejects);
-    await userEvent.click(screen.getByRole("radio", { name: /Use theirs/ }));
-    await userEvent.click(completeButton());
+  describe("a refused merge", () => {
+    /** Where the reason stands: the label of the card's choices, or `the whole merge`. */
+    const refusedAt = async (conflicts: ConflictInfo[], message: string, body?: Record<string, unknown>) => {
+      setup(conflicts, vi.fn().mockRejectedValue(new ApiError(message, 422, "resolution_refused", body)));
+      for (const theirs of screen.getAllByRole("radio", { name: /Use theirs/ })) await userEvent.click(theirs);
+      await userEvent.click(completeButton());
+      const reason = await screen.findByText(message);
+      const card = screen.getAllByRole("radiogroup").find((choices) => choices.parentElement!.contains(reason));
+      return card?.getAttribute("aria-label") ?? "the whole merge";
+    };
+    const send = fieldConflict({ node_id: "send", node_name: "Send", field_path: "parameters.to" });
+    const sendEmail = fieldConflict({ node_id: "send_email", node_name: "Send email", field_path: "name" });
 
-    expect(await screen.findByText("Code cannot take a custom value")).toBeInTheDocument();
+    it.each([
+      ["the second of two on one step", [{ ...sendEmail, field_path: "parameters.to" }, sendEmail], sendEmail, "Resolve Send email · name"],
+      ["a step whose name begins with another's", [send, sendEmail], sendEmail, "Resolve Send email · name"],
+      ["one of two steps of one name, about the same field", [{ ...sendEmail, node_id: "send", name_shared: true }, { ...sendEmail, name_shared: true }], sendEmail, "Resolve Send email (send_email) · name"],
+    ])("says why on the card it is about: %s", async (_, conflicts, about, card) => {
+      const conflict = { node_id: about.node_id, field_path: about.field_path };
+      expect(await refusedAt(conflicts, "The custom choice for 'Send email' (name) has to be a text.", { conflict })).toBe(card);
+    });
+
+    it("brings the reason into view on every press, since its card can be far from the button", async () => {
+      const seen: (string | null)[] = [];
+      Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+        configurable: true,
+        value(this: HTMLElement) { seen.push(this.textContent); },
+      });
+      try {
+        const reason = "The custom choice for 'Send email' (name) has to be a text.";
+        await refusedAt([send, sendEmail], reason, { conflict: { node_id: "send_email", field_path: "name" } });
+        await userEvent.click(completeButton());
+        expect((await screen.findByRole("alert")).textContent).toContain(reason);
+        expect(seen.map((text) => text?.trim())).toEqual([reason, reason]);
+      } finally {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+    });
+
+    it("says at the foot what is about the merged workflow, though it names a step that has a card", async () => {
+      expect(await refusedAt([send], '"Send" has no "to", so it can\'t run.', { node_id: "send" })).toBe("the whole merge");
+    });
   });
 
   it("keeps a failing-test refusal on the whole merge, even when its text names a node", async () => {

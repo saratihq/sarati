@@ -402,13 +402,20 @@ function normalizedSettings(ir: WorkflowIR): WorkflowSettings {
   };
 }
 
-/** The ids of the steps whose name another step has too, in either version. */
-export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+/** The ids of the steps of either version that have each name. */
+export function stepIdsByName(oldIr: WorkflowIR, newIr: WorkflowIR): Map<string, Set<string>> {
   const idsOf = new Map<string, Set<string>>();
   for (const { id, name } of [...normalizedNodes(oldIr).values(), ...normalizedNodes(newIr).values()]) {
     if (name) idsOf.set(name, (idsOf.get(name) ?? new Set()).add(id));
   }
-  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
+  return idsOf;
+}
+
+/** The ids of the steps whose name another step has too, in either version. */
+export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+  return new Set(
+    [...stepIdsByName(oldIr, newIr).values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]),
+  );
 }
 
 export function computeDiff(

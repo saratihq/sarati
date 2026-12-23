@@ -12,6 +12,8 @@ type Doc = Record<string, unknown>;
 
 interface Step {
   id: string;
+  /** Its id, unless it says another. */
+  name?: string;
   subject?: string;
   /** Nothing leads to it, as when the step before it was deleted. */
   loose?: boolean;
@@ -26,7 +28,7 @@ const chain = (steps: Step[]): Doc => ({
     { id: 'trigger', name: 'Trigger', node_type: 'orchestr:trigger', parameters: {} },
     ...steps.map((s) => ({
       id: s.id,
-      name: s.id,
+      name: s.name ?? s.id,
       node_type: 'text.concat',
       parameters: { subject: s.subject ?? 'base' },
     })),
@@ -128,7 +130,7 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
     };
 
     return {
-      merge: async (door: (typeof DOORS)[number], resolutions?: Doc[]): Promise<Doc> => {
+      merge: async (door: (typeof DOORS)[number], resolutions?: Doc[], status = 201): Promise<Doc> => {
         const picks = {
           source_version_id: (await stateOf('lane')).version,
           target_version_id: (await stateOf('main')).version,
@@ -140,7 +142,7 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
             : http()
                 .post(`${url}/branches/lane/merge`)
                 .send({ target_branch: 'main', ...picks });
-        return (await merged.expect(201)).body;
+        return (await merged.expect(status)).body;
       },
       reviewStatus: async (): Promise<string> =>
         (await http().get(`${url}/reviews/${review}`).expect(200)).body.status,
@@ -244,6 +246,28 @@ describe('resolving merge conflicts (e2e, isolated DB, mock auth)', () => {
         );
       },
     );
+
+    it('says which steps share a name with another, one without a conflict too, and which conflict a refused choice is about', async () => {
+      const steps = (mail: string, log: string): Step[] => [
+        { id: 'mail_1', name: 'Send', subject: mail },
+        { id: 'mail_2', name: 'Send' },
+        { id: 'log', subject: log },
+      ];
+      const m = await diverged(steps('base', 'base'), steps('theirs', 'theirs'), steps('ours', 'ours'));
+      const before = await m.heads();
+      const { conflicts } = await m.merge(door);
+      expect(conflicts).toMatchObject([
+        { node_id: 'log', node_name: 'log', name_shared: false },
+        { node_id: 'mail_1', node_name: 'Send', name_shared: true },
+      ]);
+
+      const log = { node_id: 'log', field_path: 'parameters.subject', choice: 'source' };
+      const about = { node_id: 'mail_1', field_path: 'parameters.subject' };
+      expect(await m.merge(door, [log, { ...about, choice: 'custom' }], 400)).toMatchObject({
+        conflict: about,
+      });
+      expect(await m.heads()).toEqual(before);
+    });
 
     it('resolving only some of the conflicts lands nothing, until every one is resolved', async () => {
       const m = await diverged(
