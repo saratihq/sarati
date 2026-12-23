@@ -73,8 +73,8 @@ export class EnvironmentsController {
   @Scope('workflow:deploy')
   @Post()
   create(@Req() req: Request, @Body() body: CreateEnvironmentDto): Promise<{ id: string; name: string }> {
-    const { orgId, userId } = workspaceManager(req, 'environments');
-    return this.environments.create(orgId, body.name, userId);
+    const { orgId, principal } = workspaceManager(req, 'environments');
+    return this.environments.create(orgId, body.name, principal);
   }
 
   @Scope('workflow:deploy')
@@ -84,8 +84,8 @@ export class EnvironmentsController {
     @Param('id') id: string,
     @Body() body: RenameEnvironmentDto,
   ): Promise<{ id: string; name: string }> {
-    const { orgId, userId } = workspaceManager(req, 'environments');
-    return this.environments.rename(orgId, id, body.name, userId, body.confirm_url_changes ?? null);
+    const { orgId, principal } = workspaceManager(req, 'environments');
+    return this.environments.rename(orgId, id, body.name, principal, body.confirm_url_changes ?? null);
   }
 
   @Scope('workflow:deploy')
@@ -94,8 +94,8 @@ export class EnvironmentsController {
     @Req() req: Request,
     @Param('id') id: string,
   ): Promise<{ removed_pointers: number; unbound_triggers: number }> {
-    const { orgId, userId } = workspaceManager(req, 'environments');
-    return this.environments.remove(orgId, id, userId);
+    const { orgId, principal } = workspaceManager(req, 'environments');
+    return this.environments.remove(orgId, id, principal);
   }
 
   /** Assign/replace a slot: (env, app) → one of the caller's pool connections. */
@@ -107,8 +107,8 @@ export class EnvironmentsController {
     @Param('app') app: string,
     @Body() body: AssignSlotDto,
   ): Promise<{ replaced_connection_id: string | null; also_in_environments: string[] }> {
-    const { orgId, userId } = workspaceManager(req, 'environments');
-    return this.environments.assignSlot(orgId, id, this.validApp(app), body.connection_id, userId);
+    const { orgId, principal } = workspaceManager(req, 'environments');
+    return this.environments.assignSlot(orgId, id, this.validApp(app), body.connection_id, principal.user.id);
   }
 
   @Scope('connection:write')

@@ -311,9 +311,15 @@ function RunDetailPanel({ runId, detail, error }: { runId: string; detail: RunDe
 // Only a person's own run names them: a trigger's belongs to whoever set it up, who may have been asleep.
 const STARTED_BY_A_PERSON: ReadonlySet<string | null> = new Set(["manual", "api", "mcp", "review_test"]);
 
-function teammateWhoStarted(run: ListedRun, userId: string | null): string | null {
-  if (userId === null || run.triggered_by.id === userId || !STARTED_BY_A_PERSON.has(run.source)) return null;
-  return run.triggered_by.name || run.triggered_by.email || "a teammate";
+/** "Ada", "Ada’s key Nightly" or "your agent Cursor"; null for a run you started yourself. */
+function whoStarted(run: ListedRun, userId: string | null): string | null {
+  if (userId === null || !STARTED_BY_A_PERSON.has(run.source)) return null;
+  const yours = run.triggered_by.id === userId;
+  const person = run.triggered_by.name || run.triggered_by.email || "a teammate";
+  const by = run.started_by;
+  if (!by || by.kind === "person") return yours ? null : person;
+  const what = by.kind === "agent" ? "agent" : "key";
+  return [yours ? "your" : `${person}’s`, what, by.name].filter(Boolean).join(" ");
 }
 
 /** What names a run to the API for this person: the short `run_id` only finds their own. */
@@ -321,13 +327,13 @@ const handleOf = (run: ListedRun, userId: string | null): string =>
   run.triggered_by.id === userId ? run.run_id : run.id;
 
 /** The list's columns, from 768 px on; below that a run is two lines, with its error under them. */
-const COLUMNS = "md:grid-cols-[110px_90px_90px_60px_90px_80px_1fr_20px]";
+const COLUMNS = "md:grid-cols-[110px_minmax(90px,1fr)_90px_60px_90px_80px_minmax(0,2fr)_20px]";
 
 // One run of the list; open, with its step log under it.
 function RunRow({
   run,
   handle,
-  teammate,
+  startedBy,
   isOpen,
   onToggle,
   detail,
@@ -335,7 +341,7 @@ function RunRow({
 }: {
   run: ListedRun;
   handle: string;
-  teammate: string | null;
+  startedBy: string | null;
   isOpen: boolean;
   onToggle: () => void;
   detail: RunDetail | null;
@@ -359,13 +365,13 @@ function RunRow({
                 {run.source.replace("_", " ")}
               </span>
             )}
-            {teammate && (
+            {startedBy && (
               <span
-                className="block text-[11px] truncate md:mt-0.5"
+                className="text-[11px] line-clamp-2 wrap-anywhere md:mt-0.5"
                 style={{ color: "var(--orchestr-ink-subtle)" }}
-                title={teammate}
+                title={startedBy}
               >
-                {`by ${teammate}`}
+                {`by ${startedBy}`}
               </span>
             )}
           </span>
@@ -539,7 +545,7 @@ export default function WorkflowRunsPage() {
   const rowOf = (run: ListedRun) => ({
     run,
     handle: handleOf(run, userId),
-    teammate: teammateWhoStarted(run, userId),
+    startedBy: whoStarted(run, userId),
     isOpen: expanded === run.id,
     onToggle: () => toggle(run.id),
     detail,

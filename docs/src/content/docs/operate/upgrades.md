@@ -356,6 +356,21 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.41
+
+#### History says which key or agent acted for a person
+
+A version, a review, a comment and a run made by an API key or a connected agent now name it after its person,
+for example *by Ada via Agent Cursor*. Everyone who can open the workflow sees that name, so check that your
+keys' names say nothing you want to keep to yourself. The name stays after the key is revoked. It goes when
+its person's account is deleted. What was made before the upgrade says nothing extra.
+
+#### `author` in a commit is ignored
+
+`POST /api/workflows/<id>/commit` no longer takes the name to show from `author`: a version names the person
+whose key or session saved it. A script that still sends `author` goes on working, and the version shows that
+person's name instead of the one sent. To say more about a change, use `commit_message`.
+
 ### v0.2.40
 
 **An instance that sends [traces](/operate/configuration/#tracing) now also sends one of each run of a

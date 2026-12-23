@@ -10,9 +10,10 @@ import { ComposeCatalogService } from '../compose/compose-catalog.service';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { In, type DataSource, type EntityManager } from 'typeorm';
 
+import { authorshipOf } from '../auth/made-by';
+import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { newId, now } from '../database/ids';
-import { UserEntity } from '../database/entities/user.entity';
 import { ENDED_REVIEW_STATUSES, WorkflowReviewEntity } from '../database/entities/review.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
@@ -191,11 +192,11 @@ export class BranchService {
     workflowId: string,
     name: string,
     fromVersionId: string | null,
-    userId: string | null,
+    actor: Principal,
   ): Promise<WorkflowBranchEntity> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
-      return this.createBranchIn(em, workflowId, name, fromVersionId, userId);
+      return this.createBranchIn(em, workflowId, name, fromVersionId, actor);
     });
   }
 
@@ -205,7 +206,7 @@ export class BranchService {
     workflowId: string,
     name: string,
     fromVersionId: string | null,
-    userId: string | null,
+    actor: Principal,
   ): Promise<WorkflowBranchEntity> {
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
     if (!wf) throw new DomainError(`Workflow ${workflowId} not found`);
@@ -239,7 +240,7 @@ export class BranchService {
       id: newId(),
       workflowId: wf.id,
       name,
-      createdBy: userId,
+      createdBy: actor.user.id,
       isDefault: false,
       isProtected: false,
       headVersionId: sourceVersionId,
@@ -264,7 +265,7 @@ export class BranchService {
 
     await this.events.emit(em, {
       orgId: wf.orgId,
-      actorUserId: userId,
+      by: actor,
       type: 'branch.created',
       subjectType: 'branch',
       subjectId: branch.id,
@@ -341,7 +342,7 @@ export class BranchService {
     workflowId: string,
     name: string,
     isProtected: boolean,
-    actorId: string,
+    actor: Principal,
   ): Promise<WorkflowBranchEntity> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
@@ -351,7 +352,7 @@ export class BranchService {
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       await this.events.emit(em, {
         orgId: wf?.orgId ?? null,
-        actorUserId: actorId,
+        by: actor,
         type: isProtected ? 'branch.protected' : 'branch.unprotected',
         subjectType: 'branch',
         subjectId: branch.id,
@@ -362,10 +363,10 @@ export class BranchService {
   }
 
   /** Delete a branch, also removing its tag rows (rather than orphaning them via SET NULL); returns how many were removed. */
-  async deleteBranch(workflowId: string, name: string, actorId: string | null): Promise<number> {
+  async deleteBranch(workflowId: string, name: string, actor: Principal): Promise<number> {
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
-      return this.deleteBranchIn(em, workflowId, name, actorId);
+      return this.deleteBranchIn(em, workflowId, name, actor);
     });
   }
 
@@ -374,7 +375,7 @@ export class BranchService {
     em: EntityManager,
     workflowId: string,
     name: string,
-    actorId: string | null,
+    actor: Principal,
   ): Promise<number> {
     const branch = await this.lockBranchByName(em, workflowId, name);
     if (branch.isDefault) throw new DomainError('Cannot delete the default branch');
@@ -406,7 +407,7 @@ export class BranchService {
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
     await this.events.emit(em, {
       orgId: wf?.orgId ?? null,
-      actorUserId: actorId,
+      by: actor,
       type: 'branch.deleted',
       subjectType: 'branch',
       subjectId: branch.id,
@@ -621,7 +622,7 @@ export class BranchService {
     workflowId: string,
     sourceBranchName: string,
     targetBranchName: string,
-    userId: string | null,
+    actor: Principal,
     facts: MergeFacts,
     decision: MergeDecision = {},
   ): Promise<BranchMergeOutcome> {
@@ -726,9 +727,6 @@ export class BranchService {
     );
     const nextVersion = (maxRow[0]?.max ?? 0) + 1;
 
-    // `author` is a display string, not an actor id — resolved here so BOTH merge entry points inherit it.
-    const actingUser = userId ? await em.findOne(UserEntity, { where: { id: userId } }) : null;
-
     repairDocumentLayout(mergedJson, result.merged as unknown as Record<string, unknown>);
     const mergeVersion = em.create(WorkflowVersionEntity, {
       id: newId(),
@@ -738,8 +736,7 @@ export class BranchService {
       workflowIr: JSON.parse(JSON.stringify(result.merged)) as Record<string, unknown>,
       irDiff: JSON.parse(JSON.stringify(irDiff)) as Record<string, unknown>,
       commitMessage: `Merge '${sourceBranchName}' into '${targetBranchName}'`,
-      author: actingUser?.name ?? userId ?? null,
-      authorId: actingUser?.id ?? null,
+      ...authorshipOf(actor),
       branchId: target.id,
       parentId: target.headVersionId,
       mergeParentId: source.headVersionId,
@@ -756,7 +753,7 @@ export class BranchService {
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
     await this.events.emit(em, {
       orgId: wf?.orgId ?? null,
-      actorUserId: userId,
+      by: actor,
       type: 'workflow.merged',
       subjectType: 'version',
       subjectId: mergeVersion.id,
@@ -778,7 +775,7 @@ export class BranchService {
     em: EntityManager,
     workflowId: string,
     merge: Pick<BranchMergeOutcome, 'reviews' | 'mergedVersionId'>,
-    actorId: string,
+    actor: Principal,
     mergedFrom: string | null = null,
   ): Promise<string[]> {
     if (merge.reviews.length === 0) return [];
@@ -791,7 +788,7 @@ export class BranchService {
       const via = mergedFrom === null ? 'branch_merge' : 'other_review';
       await this.events.emit(em, {
         orgId: wf?.orgId ?? null,
-        actorUserId: actorId,
+        by: actor,
         type: 'review.merged',
         subjectType: 'review',
         subjectId: review.id,

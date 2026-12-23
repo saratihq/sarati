@@ -1,6 +1,7 @@
 import { Column, Entity, Index, PrimaryColumn, Unique } from 'typeorm';
 
 import type { VariableValue } from '../../runtime/variable-rules';
+import type { MakerKind } from './made-by';
 
 export type RuntimeRunStatus = 'running' | 'waiting' | 'completed' | 'error' | 'cancelled';
 /** The statuses a run has ended in, from which it never moves on. */
@@ -17,9 +18,6 @@ export type RuntimeStepKind =
  * published workflow, `sub_workflow` = another workflow called it.
  */
 export type RunSource = 'manual' | 'trigger' | 'webhook' | 'api' | 'review_test' | 'mcp' | 'sub_workflow';
-
-/** What started a run (persisted): a signed-in person, or an API key or agent acting for them. */
-export type RunStarterKind = 'person' | 'api_key' | 'agent';
 
 /** One runtime run; `id` is the user-scoped run id (`<user_id>:<run_id>`) == the DBOS workflow id. */
 @Entity('runtime_runs')
@@ -108,11 +106,15 @@ export class RuntimeRunEntity {
 
   /** What started the run, a called run's caller's; null for a trigger's, or a run from before migration 080. */
   @Column({ name: 'started_by_kind', type: 'varchar', length: 20, nullable: true })
-  startedByKind!: RunStarterKind | null;
+  startedByKind!: MakerKind | null;
 
   /** That person's, key's or agent connection's id; the key or connection may be gone. */
   @Column({ name: 'started_by_id', type: 'uuid', nullable: true })
   startedById!: string | null;
+
+  /** That key's or agent's name when it started the run, emptied when its person's account is deleted. */
+  @Column({ name: 'started_by_name', type: 'varchar', length: 120, nullable: true })
+  startedByName!: string | null;
 }
 
 /** One executed step (action/delay/waitForEvent); `step_key` is loop-iteration-unique. */

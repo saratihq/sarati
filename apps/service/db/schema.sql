@@ -355,7 +355,11 @@ CREATE TABLE public.review_comments (
     author_id uuid NOT NULL,
     body text NOT NULL,
     node_id character varying(50),
-    created_at timestamp with time zone DEFAULT now()
+    created_at timestamp with time zone DEFAULT now(),
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT review_comments_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -465,6 +469,7 @@ CREATE TABLE public.runtime_runs (
     called_vars jsonb,
     started_by_kind character varying(20),
     started_by_id uuid,
+    started_by_name character varying(120),
     CONSTRAINT runtime_runs_started_by_check CHECK ((started_by_kind IS NULL) = (started_by_id IS NULL) AND (started_by_kind IS NULL OR started_by_kind IN ('person', 'api_key', 'agent')))
 );
 
@@ -628,7 +633,11 @@ CREATE TABLE public.workflow_reviews (
     merged_version_id uuid,
     created_at timestamp with time zone DEFAULT now(),
     updated_at timestamp with time zone DEFAULT now(),
-    last_test json
+    last_test json,
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT workflow_reviews_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -667,7 +676,11 @@ CREATE TABLE public.workflow_versions (
     branch_id uuid,
     parent_id uuid,
     merge_parent_id uuid,
-    author_id uuid
+    author_id uuid,
+    made_by_kind character varying(20),
+    made_by_name character varying(120),
+    made_by_client_id character varying(2048),
+    CONSTRAINT workflow_versions_made_by_check CHECK ((made_by_kind IS NULL OR made_by_kind IN ('person', 'api_key', 'agent')) AND (COALESCE(made_by_kind, 'person') <> 'person' OR (made_by_name IS NULL AND made_by_client_id IS NULL)))
 );
 
 
@@ -1128,6 +1141,13 @@ CREATE INDEX ix_domain_events_type ON public.domain_events USING btree (type);
 
 
 --
+-- Name: ix_domain_events_named_actor; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_domain_events_named_actor ON public.domain_events USING btree (actor_user_id) WHERE ((payload ->> 'credential_id'::text) IS NOT NULL);
+
+
+--
 -- Name: ix_idempotency_keys_created_at; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1233,6 +1253,13 @@ CREATE INDEX ix_runtime_runs_user_started ON public.runtime_runs USING btree (us
 
 
 --
+-- Name: ix_runtime_runs_named_starter; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_runtime_runs_named_starter ON public.runtime_runs USING btree (user_id) WHERE ((started_by_kind)::text <> 'person'::text AND started_by_id <> user_id);
+
+
+--
 -- Name: ix_runtime_runs_workflow_started; Type: INDEX; Schema: public; Owner: orchestr
 --
 
@@ -1307,6 +1334,20 @@ CREATE INDEX ix_users_deleted ON public.users USING btree (deleted_at) WHERE (de
 --
 
 CREATE INDEX ix_workflow_branches_wf ON public.workflow_branches USING btree (workflow_id);
+
+
+--
+-- Name: ix_review_comments_named_maker; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_review_comments_named_maker ON public.review_comments USING btree (author_id) WHERE (COALESCE(made_by_name, made_by_client_id) IS NOT NULL);
+
+
+--
+-- Name: ix_workflow_reviews_named_maker; Type: INDEX; Schema: public; Owner: orchestr
+--
+
+CREATE INDEX ix_workflow_reviews_named_maker ON public.workflow_reviews USING btree (author_id) WHERE (COALESCE(made_by_name, made_by_client_id) IS NOT NULL);
 
 
 --

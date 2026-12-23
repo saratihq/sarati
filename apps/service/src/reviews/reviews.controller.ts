@@ -3,6 +3,7 @@ import { IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
+import { madeByView } from '../auth/made-by';
 import { requirePrincipal, requireScopeToo } from '../auth/principal';
 import type { ApprovalDecision } from '../database/entities/review.entity';
 import type { PolicyAction } from '../policy/policy.service';
@@ -118,7 +119,7 @@ export class ReviewsController {
       body.source_branch,
       body.target_branch,
       body.title,
-      principal.user.id,
+      principal,
       body.description ?? null,
     );
     return {
@@ -128,6 +129,7 @@ export class ReviewsController {
       source_branch: body.source_branch,
       target_branch: body.target_branch,
       author_name: principal.user.name,
+      made_by: madeByView(review),
       created_at: review.createdAt?.toISOString() ?? null,
     };
   }
@@ -159,13 +161,14 @@ export class ReviewsController {
     const comment = await this.reviews.addComment(
       workflowId,
       reviewId,
-      principal.user.id,
+      principal,
       body.body,
       body.node_id ?? null,
     );
     return {
       id: comment.id,
       author_name: principal.user.name,
+      made_by: madeByView(comment),
       body: comment.body,
       node_id: comment.nodeId,
       created_at: comment.createdAt?.toISOString() ?? null,
@@ -185,7 +188,7 @@ export class ReviewsController {
     const { approval, reviewStatus } = await this.reviews.submitApproval(
       workflowId,
       reviewId,
-      principal.user.id,
+      principal,
       body.decision,
       body.comment ?? null,
       body.source_version_id ?? null,
@@ -213,7 +216,7 @@ export class ReviewsController {
     const result = await this.reviews.mergeReview(
       workflowId,
       reviewId,
-      principal.user.id,
+      principal,
       mergeDecisionOf(body, principal),
     );
     if (result.status === 'conflicts') return { ...result, merged_version_id: null, cleaned_up: null };
@@ -277,7 +280,7 @@ export class ReviewsController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'write');
-    await this.reviews.closeReview(workflowId, reviewId, principal.user.id);
+    await this.reviews.closeReview(workflowId, reviewId, principal);
     return { status: 'closed' };
   }
 

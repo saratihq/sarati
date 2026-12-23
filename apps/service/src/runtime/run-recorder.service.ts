@@ -22,12 +22,8 @@ import { planRefusal } from './plan-size';
 import type { VariableValue } from './variable-rules';
 import { TIMER_TOPIC_SQL_PREFIX } from './timer-wait';
 import { type StepAt, UncleanEnds } from './unclean-ends';
-import type {
-  RunSource,
-  RunStarterKind,
-  RuntimeRunStatus,
-  RuntimeStepKind,
-} from '../database/entities/runtime-run.entity';
+import type { Maker } from '../database/entities/made-by';
+import type { RunSource, RuntimeRunStatus, RuntimeStepKind } from '../database/entities/runtime-run.entity';
 
 /** Per-VALUE storage cap: a value whose JSON is longer is stored as a {@link TruncatedValue}. */
 const MAX_STORED_JSON_CHARS = 16_000;
@@ -97,7 +93,7 @@ function workspaceSql(workflowParam: string, orgParam: string): string {
 }
 
 // SQL for who started a run: a called run's caller's, read in the insert, so a call made again after a crash records the same.
-function starterSql(column: 'started_by_kind' | 'started_by_id', param: string): string {
+function starterSql(column: 'started_by_kind' | 'started_by_id' | 'started_by_name', param: string): string {
   return `CASE WHEN $13::varchar IS NULL THEN ${param}
                     ELSE (SELECT caller.${column} FROM runtime_runs caller WHERE caller.id = $13) END`;
 }
@@ -145,12 +141,6 @@ export function truncatedValueOf(stored: unknown): TruncatedValue | null {
   return shaped ? (marker as TruncatedValue) : null;
 }
 
-/** Who or what started a run: a person signed in, or the key or agent's connection that acted for them. */
-export interface RunStarter {
-  kind: RunStarterKind;
-  id: string;
-}
-
 /** Provenance a run record carries beyond the plan itself. */
 export interface RunStartMeta {
   /** The workflow this run executes (manual from-ir / workflow-bound trigger fires). */
@@ -176,7 +166,7 @@ export interface RunStartMeta {
   /** The variables the run was given, by name; none for one that uses none. */
   vars?: Record<string, VariableValue> | null;
   /** Null for a trigger's; not read for a called run, whose row takes its caller's. */
-  startedBy?: RunStarter | null;
+  startedBy?: Maker | null;
 }
 
 /** What follows a failed try of a step. */
@@ -416,13 +406,14 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       op,
       scopedRunId,
       [
-        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id)
+        `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, status, error, started_at, finished_at, workflow_id, source, environment, environment_id, workflow_version_id, review_id, dry_run, parent_run_id, parent_step_key, org_id, limits, vars, started_by_kind, started_by_id, started_by_name)
        VALUES ($1, $2, $3, $4, CAST($5 AS json),
                CASE WHEN $16::text IS NULL THEN 'running' ELSE 'error' END, $16, now(),
                CASE WHEN $16::text IS NULL THEN NULL ELSE now() END,
                $6, $7, $8, $9, $10, $11, $12, $13, $14,
                ${workspaceSql('$6', '$15')}, CAST($18 AS json), CAST($19 AS jsonb),
-               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')})
+               ${starterSql('started_by_kind', '$20::varchar')}, ${starterSql('started_by_id', '$21::uuid')},
+               ${starterSql('started_by_name', '$22::varchar')})
        ON CONFLICT (id) DO UPDATE
           SET plan_id = EXCLUDED.plan_id, plan = EXCLUDED.plan, status = EXCLUDED.status,
               error = EXCLUDED.error, outputs = NULL, started_at = EXCLUDED.started_at,
@@ -433,7 +424,8 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
               parent_run_id = EXCLUDED.parent_run_id, parent_step_key = EXCLUDED.parent_step_key,
               org_id = EXCLUDED.org_id, limits = EXCLUDED.limits, active_since = NULL, failure_counted = false,
               vars = EXCLUDED.vars,
-              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id
+              started_by_kind = EXCLUDED.started_by_kind, started_by_id = EXCLUDED.started_by_id,
+              started_by_name = EXCLUDED.started_by_name
         WHERE runtime_runs.status = 'error' AND starts_with(runtime_runs.error, $17)
           AND COALESCE(json_typeof(runtime_runs.plan), 'null') = 'null'
           AND ${NO_STEP}
@@ -460,6 +452,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           meta?.vars ? JSON.stringify(meta.vars) : null,
           meta?.startedBy?.kind ?? null,
           meta?.startedBy?.id ?? null,
+          meta?.startedBy?.name ?? null,
         ],
       ],
       failOpen,
@@ -941,7 +934,8 @@ export async function rearmUnstarted(
             review_id = $7, limits = CAST($10 AS json), vars = CAST($11 AS jsonb), active_since = NULL,
             failure_counted = false, ${CLEAR_SLOT},
             started_by_kind = CASE WHEN parent_run_id IS NULL THEN $12::varchar ELSE started_by_kind END,
-            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END
+            started_by_id = CASE WHEN parent_run_id IS NULL THEN $13::uuid ELSE started_by_id END,
+            started_by_name = CASE WHEN parent_run_id IS NULL THEN $14::varchar ELSE started_by_name END
       WHERE id = $1 AND status IN ('error', 'running') AND NOT dry_run AND ${NO_STEP}
         AND workflow_id IS NOT DISTINCT FROM $8 AND environment_id IS NOT DISTINCT FROM $9`,
     [
@@ -958,6 +952,7 @@ export async function rearmUnstarted(
       meta.vars ? JSON.stringify(meta.vars) : null,
       meta.startedBy?.kind ?? null,
       meta.startedBy?.id ?? null,
+      meta.startedBy?.name ?? null,
     ],
   );
   return rearmed === 1;

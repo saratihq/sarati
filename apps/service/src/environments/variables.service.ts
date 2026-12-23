@@ -128,7 +128,7 @@ export class VariablesService {
 
   /** Deletes a variable no live version reads, and its values from the records of their changes. */
   async remove(caller: WorkspaceCaller, name: string): Promise<void> {
-    const { orgId, userId, kind } = caller;
+    const { orgId, principal } = caller;
     await this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
       await this.lockVariable(em, orgId, name);
@@ -137,8 +137,7 @@ export class VariablesService {
       await em.query(`DELETE FROM workspace_vars WHERE org_id = $1 AND name = $2`, [orgId, name]);
       await this.events.emit(em, {
         orgId,
-        actorUserId: userId,
-        actorType: kind,
+        by: principal,
         type: VALUE_CHANGED,
         subjectType: 'variable',
         subjectId: name,
@@ -192,7 +191,7 @@ export class VariablesService {
 
   private async apply(
     em: EntityManager,
-    { orgId, userId, kind }: WorkspaceCaller,
+    { orgId, principal }: WorkspaceCaller,
     before: VariableView,
     changes: Change[],
   ): Promise<VariableView> {
@@ -207,8 +206,7 @@ export class VariablesService {
       else after.values[place.id] = to;
       await this.events.emit(em, {
         orgId,
-        actorUserId: userId,
-        actorType: kind,
+        by: principal,
         type: VALUE_CHANGED,
         subjectType: 'variable',
         subjectId: name,

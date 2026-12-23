@@ -101,6 +101,36 @@ describe("ActivityFeed review card", () => {
     expect(screen.getByText("by Ada").parentElement).toHaveClass("flex-wrap", "wrap-anywhere");
   });
 
+  it("names the key or agent after its person, on a version, a review and a comment, and nothing more for a person or an unrecorded maker", async () => {
+    const key = { kind: "api_key", name: "Nightly CI", client_id: null } as const;
+    const agent = { kind: "agent", name: null, client_id: "https://agent.example/client.json" } as const;
+    const nameless = { kind: "agent", name: null, client_id: "8b1f2d0e" } as const;
+    const person = { kind: "person", name: null, client_id: null } as const;
+    const version = (n: number, made_by: api.MadeBy | null) => ({ id: `v${n}`, version_number: n, workflow_json: {}, author: `Ada ${n}`, made_by });
+    vi.mocked(api.listVersions).mockResolvedValue({
+      workflow_id: "wf",
+      env_pointers: [],
+      versions: [version(3, key), version(2, person), version(1, null)],
+    });
+    const byAgent = { ...review, author_name: "Maya", made_by: agent };
+    vi.mocked(api.listReviews).mockResolvedValue({ workflow_id: "wf", reviews: [byAgent] });
+    vi.mocked(api.getReview).mockResolvedValue({
+      ...approvedDetail,
+      ...byAgent,
+      comments: [{ id: "c1", body: "Looks good", author_name: "Bo", made_by: nameless, created_at: "2026-10-08T10:00:00.000Z" }] as never,
+    });
+    vi.mocked(api.getVersionDiff).mockReturnValueOnce(new Promise(() => {}));
+    render(<ActivityFeed workflowId="wf" branch="main" refreshKey={0} onChanged={vi.fn()} onMerged={vi.fn()} initialReviewId="r1" />);
+
+    const line = (text: RegExp): string | null => screen.getByText((_, el) => text.test(el?.textContent ?? "") && !Array.from(el!.children).some((c) => text.test(c.textContent ?? ""))).textContent;
+    expect(await screen.findByText("Looks good")).toBeInTheDocument();
+    expect(line(/^by Maya/)).toBe("by Maya via Agent agent.example");
+    expect(line(/^by Ada 3/)).toBe("by Ada 3 via Key Nightly CI");
+    expect(line(/^by Ada 2/)).toBe("by Ada 2");
+    expect(line(/^by Ada 1/)).toBe("by Ada 1");
+    expect(screen.getByText("Bo").parentElement).toHaveTextContent(/^Bo via Agent(?! agent)/);
+  });
+
   it.each([
     ["a short card in the middle", 100, "center"],
     ["a tall card at its title", 700, "start"],

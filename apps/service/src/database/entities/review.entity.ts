@@ -1,6 +1,7 @@
 import { Column, Entity, PrimaryColumn } from 'typeorm';
 
 import type { ReviewTestSummary } from '../../reviews/review-test.types';
+import { MadeBy } from './made-by';
 
 /** Live enum reviewstatus (native PG enum). */
 export type ReviewStatus = 'open' | 'approved' | 'rejected' | 'merged' | 'closed';
@@ -10,7 +11,7 @@ export const ENDED_REVIEW_STATUSES = ['merged', 'closed'] as const satisfies rea
 export type ApprovalDecision = 'approved' | 'rejected' | 'commented';
 
 @Entity('workflow_reviews')
-export class WorkflowReviewEntity {
+export class WorkflowReviewEntity extends MadeBy {
   @PrimaryColumn('uuid')
   id!: string;
 
@@ -54,7 +55,7 @@ export class WorkflowReviewEntity {
 }
 
 @Entity('review_comments')
-export class ReviewCommentEntity {
+export class ReviewCommentEntity extends MadeBy {
   @PrimaryColumn('uuid')
   id!: string;
 

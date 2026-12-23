@@ -1,11 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 
+import { makerOf } from '../../auth/made-by';
 import { isTeamKey, principalScopes } from '../../auth/principal';
 import type { ApiScope } from '../../auth/scopes';
 import { scopeSatisfied } from '../../auth/scopes';
 import { DomainError } from '../../common/domain-error';
-import { dryRunFor, starterOf } from '../../runs/run-access';
+import { dryRunFor } from '../../runs/run-access';
 import { cannotPollNote, mayReadRuns } from '../../runs/run-read-access';
 import { RunsService } from '../../runs/runs.service';
 import { holdsAccountsBack, type DryRun } from '../../runtime/dry-run';
@@ -134,7 +135,7 @@ export class TestWorkflowTool implements McpTool {
         dryRun,
         awaitMs: args.await_ms ?? DEFAULT_AWAIT_MS,
         authored: args.workflow_ir !== undefined,
-        startedBy: starterOf(ctx.principal),
+        startedBy: makerOf(ctx.principal),
       }),
     );
 

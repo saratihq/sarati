@@ -251,6 +251,35 @@ describe("WorkflowRunsPage", () => {
     expect(within(failed!).getByText("1.4s")).not.toHaveClass("max-md:hidden");
   });
 
+  it("says whose key or agent started a run, your own ones' too, and nothing more for a person's or an unrecorded one", async () => {
+    useAuth.setState({ user: { id: ME, email: "me@example.com", name: "Me" } as never });
+    const ada = { id: "u-ada", email: "ada@example.com", name: "Ada" };
+    const started = (id: string, over: Partial<api.ListedRun>): api.ListedRun => run({ run_id: id, id, ...over });
+    listRuns.mockResolvedValue({
+      runs: [
+        started("1", { triggered_by: ada, started_by: { kind: "api_key", name: "Nightly CI" } }),
+        started("2", { started_by: { kind: "agent", name: "Cursor" } }),
+        started("3", { triggered_by: ada, started_by: { kind: "agent", name: null } }),
+        started("4", { triggered_by: ada, started_by: { kind: "person", name: null } }),
+        started("5", { triggered_by: ada, started_by: null }),
+        started("6", { started_by: { kind: "person", name: null } }),
+        started("7", { triggered_by: ada, source: "webhook", started_by: null }),
+      ],
+    });
+    render(<WorkflowRunsPage />);
+
+    const rows = await screen.findAllByRole("button", { expanded: false });
+    expect(rows.map((row) => within(row).queryByText(/^by /)?.textContent ?? null)).toEqual([
+      "by Ada’s key Nightly CI",
+      "by your agent Cursor",
+      "by Ada’s agent",
+      "by Ada",
+      "by Ada",
+      null,
+      null,
+    ]);
+  });
+
   it("a dry run is listed as one, never as a run that completed", async () => {
     listRuns.mockResolvedValue({
       runs: [run({ run_id: "r-dry", dry_run: true }), run({ run_id: "r-live", dry_run: false })],

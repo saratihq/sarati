@@ -184,7 +184,7 @@ export class EnvironmentsService {
     }));
   }
 
-  async create(orgId: string, rawName: string, actorUserId: string): Promise<{ id: string; name: string }> {
+  async create(orgId: string, rawName: string, actor: Principal): Promise<{ id: string; name: string }> {
     const name = this.validName(rawName);
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
@@ -199,7 +199,7 @@ export class EnvironmentsService {
       if (!row) throw new DomainError(`An environment named '${name}' already exists`, 409);
       await this.events.emit(em, {
         orgId,
-        actorUserId,
+        by: actor,
         type: 'environment.created',
         subjectType: 'environment',
         subjectId: row.id,
@@ -214,7 +214,7 @@ export class EnvironmentsService {
     orgId: string,
     envId: string,
     rawName: string,
-    actorUserId: string,
+    actor: Principal,
     confirmed: ConfirmedUrlChange[] | null = null,
   ): Promise<{ id: string; name: string }> {
     const name = this.validName(rawName);
@@ -247,7 +247,7 @@ export class EnvironmentsService {
       ]);
       await this.events.emit(em, {
         orgId,
-        actorUserId,
+        by: actor,
         type: 'environment.renamed',
         subjectType: 'environment',
         subjectId: env.id,
@@ -264,9 +264,9 @@ export class EnvironmentsService {
   async remove(
     orgId: string,
     envId: string,
-    actorUserId: string,
+    actor: Principal,
   ): Promise<{ removed_pointers: number; unbound_triggers: number }> {
-    const { env, removedPointers, holders } = await this.unpromoteAll(orgId, envId, actorUserId);
+    const { env, removedPointers, holders } = await this.unpromoteAll(orgId, envId, actor);
     // With the pointers gone each reconcile tears this env's activations down at their providers.
     await runBounded([...new Set(holders)], DRAIN_CONCURRENCY, (workflowId) =>
       this.triggerSignals.reconcileNow(workflowId),
@@ -278,7 +278,7 @@ export class EnvironmentsService {
       const receipt = { removed_pointers: removedPointers, unbound_triggers: holders.length };
       await this.events.emit(em, {
         orgId,
-        actorUserId,
+        by: actor,
         type: 'environment.deleted',
         subjectType: 'environment',
         subjectId: env.id,
@@ -292,7 +292,7 @@ export class EnvironmentsService {
   private unpromoteAll(
     orgId: string,
     envId: string,
-    actorUserId: string,
+    actor: Principal,
   ): Promise<{ env: EnvironmentEntity; removedPointers: number; holders: string[] }> {
     return this.dataSource.transaction(async (em) => {
       await lockOrgForWrite(em, orgId);
@@ -321,7 +321,7 @@ export class EnvironmentsService {
       for (const { workflow_id } of removed) {
         await this.events.emit(em, {
           orgId,
-          actorUserId,
+          by: actor,
           type: 'workflow.unpromoted',
           subjectType: 'workflow',
           subjectId: workflow_id,

@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { In, Not, type DataSource, type EntityManager } from 'typeorm';
 
+import { madeByOf, madeByView } from '../auth/made-by';
 import { isTeamKey, type Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
 import { isIdShape, newId, now } from '../database/ids';
@@ -93,7 +94,7 @@ export class ReviewsService {
     sourceBranchName: string,
     targetBranchName: string,
     title: string,
-    authorId: string,
+    author: Principal,
     description: string | null,
   ): Promise<WorkflowReviewEntity> {
     return this.dataSource.transaction(async (em) => {
@@ -104,7 +105,7 @@ export class ReviewsService {
         sourceBranchName,
         targetBranchName,
         title,
-        authorId,
+        author,
         description,
       );
     });
@@ -117,7 +118,7 @@ export class ReviewsService {
     sourceBranchName: string,
     targetBranchName: string,
     title: string,
-    authorId: string,
+    author: Principal,
     description: string | null,
   ): Promise<WorkflowReviewEntity> {
     const { source, target } = await this.branches.lockBranchPair(
@@ -156,7 +157,8 @@ export class ReviewsService {
       title,
       description,
       status: 'open',
-      authorId,
+      authorId: author.user.id,
+      ...madeByOf(author),
       createdAt: now(),
       updatedAt: now(),
     });
@@ -165,7 +167,7 @@ export class ReviewsService {
     const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
     await this.events.emit(em, {
       orgId: wf?.orgId ?? null,
-      actorUserId: authorId,
+      by: author,
       type: 'review.created',
       subjectType: 'review',
       subjectId: review.id,
@@ -259,6 +261,7 @@ export class ReviewsService {
       comments: comments.map((c) => ({
         id: c.id,
         author_name: nameOf.get(c.authorId) ?? null,
+        made_by: madeByView(c),
         body: c.body,
         node_id: c.nodeId,
         created_at: c.createdAt?.toISOString() ?? null,
@@ -277,7 +280,7 @@ export class ReviewsService {
   async addComment(
     workflowId: string,
     reviewId: string,
-    authorId: string,
+    author: Principal,
     body: string,
     nodeId: string | null,
   ): Promise<ReviewCommentEntity> {
@@ -290,7 +293,8 @@ export class ReviewsService {
       const comment = em.create(ReviewCommentEntity, {
         id: newId(),
         reviewId: review.id,
-        authorId,
+        authorId: author.user.id,
+        ...madeByOf(author),
         body,
         nodeId,
         createdAt: now(),
@@ -303,11 +307,12 @@ export class ReviewsService {
   async submitApproval(
     workflowId: string,
     reviewId: string,
-    reviewerId: string,
+    reviewer: Principal,
     decision: ApprovalDecision,
     comment: string | null,
     shownSourceVersionId: string | null = null,
   ): Promise<{ approval: ReviewApprovalEntity; reviewStatus: ReviewStatus }> {
+    const reviewerId = reviewer.user.id;
     return this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
       // Lock the review row so concurrent decisions can't race the derived status.
@@ -353,7 +358,7 @@ export class ReviewsService {
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       await this.events.emit(em, {
         orgId: wf?.orgId ?? null,
-        actorUserId: reviewerId,
+        by: reviewer,
         type: `review.${decision}`,
         subjectType: 'review',
         subjectId: review.id,
@@ -366,7 +371,7 @@ export class ReviewsService {
   async mergeReview(
     workflowId: string,
     reviewId: string,
-    userId: string,
+    actor: Principal,
     decision: MergeDecision = {},
   ): Promise<Record<string, unknown>> {
     const seen = isIdShape(reviewId)
@@ -398,13 +403,13 @@ export class ReviewsService {
             workflowId,
             source.name,
             target.name,
-            userId,
+            actor,
             facts,
             decision,
           );
           if (!result.success) return conflictsBody(result);
 
-          await this.branches.endReviewsMerged(em, workflowId, result, userId, review.id);
+          await this.branches.endReviewsMerged(em, workflowId, result, actor, review.id);
           return { status: 'merged', merged_version_id: result.mergedVersionId, warnings: result.warnings };
         })
         .catch((err: unknown) => {
@@ -452,7 +457,7 @@ export class ReviewsService {
     return review;
   }
 
-  async closeReview(workflowId: string, reviewId: string, actorId: string): Promise<void> {
+  async closeReview(workflowId: string, reviewId: string, actor: Principal): Promise<void> {
     await this.dataSource.transaction(async (em) => {
       await lockWorkflowForWrite(em, workflowId);
       const review = await this.reviewRow(em, workflowId, reviewId, 'pessimistic_write');
@@ -461,7 +466,7 @@ export class ReviewsService {
       const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
       await this.events.emit(em, {
         orgId: wf?.orgId ?? null,
-        actorUserId: actorId,
+        by: actor,
         type: 'review.closed',
         subjectType: 'review',
         subjectId: review.id,
@@ -589,6 +594,7 @@ export class ReviewsService {
       source_branch: source?.name ?? '',
       target_branch: target?.name ?? '',
       author_name: author?.name ?? null,
+      made_by: madeByView(review),
       created_at: review.createdAt?.toISOString() ?? null,
       updated_at: review.updatedAt?.toISOString() ?? null,
       target_protected: target?.isProtected ?? false,

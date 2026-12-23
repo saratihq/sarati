@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
-import ConnectedAgentsSettings, { agentName } from "@/components/ConnectedAgentsSettings";
+import ConnectedAgentsSettings from "@/components/ConnectedAgentsSettings";
+import { agentName } from "@/lib/agentName";
 import { toast } from "@/lib/toast";
 
 vi.mock("@/api/client", async (importOriginal) => ({

@@ -556,7 +556,7 @@ The first four are deleted after 90 days. In one day (UTC) an account's first 20
 20 times devices were signed out, and the first 20 pauses on signed-in devices (passwords and codes
 apart) each have a record; the rest of that day share one with a count. The pauses of signing in of a
 day share one too. Records of agents and API keys are kept until the account
-is deleted, which deletes them all.
+is deleted. It takes them with it, except those of a team workspace, which stay there without the name.
 
 None holds an IP address, the device, or any part of a password, code or key. An agent chooses its
 own name, so its name proves nothing. A record that can't be written never stops a sign-in or a
@@ -886,7 +886,8 @@ minute after, the service:
 - removes it from every other workspace. A workflow it created there passes to that workspace's
   earliest-joined owner and keeps running on its triggers;
 - keeps what it did in shared workspaces — versions, reviews, comments, approvals and run history —
-  shown as **Deleted user**, with no email. A version saved before v0.2.30 that the upgrade could not
+  shown as **Deleted user**, with no email and without the names of its API keys and connected agents.
+  A version saved before v0.2.30 that the upgrade could not
   match to one member, or saved while the instance ran an earlier release, keeps its author's name
   (see [v0.2.30](/operate/upgrades/#v0230));
 - takes each address it had out of the workspaces' records made while the address was its own, and

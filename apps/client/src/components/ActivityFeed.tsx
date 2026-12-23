@@ -33,6 +33,7 @@ import { EMPTY_CARD, isOpenReview, movedBranches, reviewCard } from "@/lib/revie
 import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import { FOCUS_ROWS } from "@/lib/useKeepFocus";
+import ActedThrough from "./ActedThrough";
 import ConflictResolver from "./ConflictResolver";
 import DiffView from "./DiffView";
 import { SaratiLoader } from "./SaratiLogo";
@@ -463,7 +464,12 @@ function ReviewFeedCard({
             {review.approval_count} approval{review.approval_count !== 1 ? "s" : ""}
           </span>
         )}
-        {review.author_name && <span>by {review.author_name}</span>}
+        {review.author_name && (
+          <span>
+            by {review.author_name}
+            <ActedThrough madeBy={review.made_by} />
+          </span>
+        )}
       </div>
 
       <div className="mt-2.5">
@@ -577,6 +583,7 @@ function ReviewFeedCard({
                       <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
                         {c.author_name || "Someone"}
                       </span>
+                      <ActedThrough madeBy={c.made_by} />
                       <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
                         {timeAgo(c.created_at)}
                       </span>
@@ -1431,6 +1438,7 @@ export default function ActivityFeed({
         {v.author && (
           <div className="text-[11px] mt-0.5" style={{ color: "var(--orchestr-ink-subtle)" }}>
             by {v.author}
+            <ActedThrough madeBy={v.made_by} />
           </div>
         )}
 

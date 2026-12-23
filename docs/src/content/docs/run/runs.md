@@ -33,6 +33,10 @@ id is at the bottom.
 it opens all it returned. An output of more than 16,000 characters isn't kept whole: you see its start,
 and how much was cut. A run from before the upgrade still shows its steps by their ids.
 
+**From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
+*by your key Nightly* or *by Ada’s agent Cursor*. `GET /api/runs` gives it as `started_by`. A run from before
+the upgrade says only whose it is.
+
 While a run is still going the list refreshes on its own and stops once everything has settled.
 
 Link straight to a run by adding `?run=<run-id>` to the Runs URL. **From v0.2.38 on**, one older

@@ -21,6 +21,7 @@ import {
   RuntimeRunStepEntity,
 } from '../database/entities/runtime-run.entity';
 import type { RunSource } from '../database/entities/runtime-run.entity';
+import type { Maker } from '../database/entities/made-by';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import {
   decideRunLimits,
@@ -73,7 +74,6 @@ import {
   RunRecorderService,
   stepNameIn,
   type RunAdmission,
-  type RunStarter,
   type RunStartMeta,
   truncatedValueOf,
   withRunLock,
@@ -161,7 +161,7 @@ export interface RunDispatchOptions {
   /** A document the caller wrote, which faces the author-time gate a commit does before it compiles. */
   authored?: boolean;
   /** Who or what started it, null for a trigger's; every way in has to say. */
-  startedBy: RunStarter | null;
+  startedBy: Maker | null;
 }
 
 /** Dispatch options for the IR entry points, which additionally resolve the caller's org. */
@@ -1644,9 +1644,12 @@ export class RunsService implements OnApplicationShutdown {
       triggered_by: string;
       triggered_by_email: string | null;
       triggered_by_name: string | null;
+      started_by_kind: string | null;
       started_by_id: string | null;
+      started_by_name: string | null;
     }> = await this.dataSource.query(
-      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error, r.started_by_id,
+      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
+              r.started_by_kind, r.started_by_id, r.started_by_name,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
               r.workflow_version_id, v.version_number,
               r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
@@ -1684,6 +1687,7 @@ export class RunsService implements OnApplicationShutdown {
       finished_at: r.finished_at?.toISOString() ?? null,
       duration_ms: durationMs(r.started_at, r.finished_at),
       triggered_by: { id: r.triggered_by, email: r.triggered_by_email, name: r.triggered_by_name },
+      started_by: r.started_by_kind ? { kind: r.started_by_kind, name: r.started_by_name } : null,
     }));
   }
 

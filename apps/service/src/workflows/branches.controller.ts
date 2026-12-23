@@ -89,12 +89,7 @@ export class BranchesController {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'propose');
     return branchView(
-      await this.branches.createBranch(
-        workflowId,
-        body.name,
-        body.from_version_id ?? null,
-        principal.user.id,
-      ),
+      await this.branches.createBranch(workflowId, body.name, body.from_version_id ?? null, principal),
     );
   }
 
@@ -109,12 +104,7 @@ export class BranchesController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'manage');
-    const branch = await this.branches.setProtection(
-      workflowId,
-      branchName,
-      body.is_protected,
-      principal.user.id,
-    );
+    const branch = await this.branches.setProtection(workflowId, branchName, body.is_protected, principal);
     return { status: 'ok', name: branch.name, is_protected: branch.isProtected };
   }
 
@@ -128,7 +118,7 @@ export class BranchesController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'write');
-    await this.branches.deleteBranch(workflowId, branchName, principal.user.id);
+    await this.branches.deleteBranch(workflowId, branchName, principal);
     return { status: 'deleted' };
   }
 
@@ -147,7 +137,7 @@ export class BranchesController {
       workflowId,
       branchName,
       body.target_branch,
-      principal.user.id,
+      principal,
       mergeDecisionOf(body, principal),
     );
   }
@@ -168,7 +158,7 @@ export class BranchesController {
       workflowId,
       branchName,
       body.from_branch,
-      principal.user.id,
+      principal,
       mergeDecisionOf(body, principal),
     );
   }

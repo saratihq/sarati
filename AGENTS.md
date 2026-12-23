@@ -95,6 +95,9 @@ These strings are written into saved data, issued tokens, live cookies or the da
 - The `runtime_runs.started_by_kind` values `person`, `api_key` and `agent` — in every run one of them started
   since migration 080, and in its check constraint: which runs a team workspace's agent sees and what a branch
   test takes as its input both read them.
+- The same three as `made_by_kind` in `workflow_versions`, `workflow_reviews` and `review_comments` — in every
+  version, review and comment made since migration 081, and in each table's check constraint. A row from before
+  it holds none, which reads as unknown and never as `person`.
 - What `idempotency_keys.made_by` holds: the id of the person, the key or the agent's connection that sent the
   request, so a key gets back only its own answers.
 - The `sarati_refresh` cookie, its value format `<session id>.<secret>` and its path

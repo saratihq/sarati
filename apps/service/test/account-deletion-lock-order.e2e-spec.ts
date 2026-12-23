@@ -4,9 +4,11 @@ import request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { deletionFinished, markDeletion } from '../src/accounts/account-deletion.sql';
+import { TEAM_SCOPES } from '../src/auth/scopes';
 import { sqlOverClient } from '../src/database/sql-port';
 import { OrgManagementService } from '../src/orgs/org-management.service';
 import { addMember, insertAccount, type Account } from './support/accounts';
+import { insertApiKey } from './support/api-keys';
 import { columnsHolding } from './support/columns-holding';
 import { bootDeletionApp, deployAs, webhookDoc } from './support/deletion-harness';
 import { bounded, lockProbes } from './support/lock-probes';
@@ -569,5 +571,48 @@ describe('account deletion takes its locks in the order row 20 sets (e2e, isolat
     expect(
       (await db.query(`SELECT 1 FROM workflow_branches WHERE workflow_id = $1 AND name = 'lane'`, [wf])).rows,
     ).toEqual([]);
+  });
+
+  it('a branch deleted while the finish takes the name of a key off its reviews and comments ends without a deadlock', async () => {
+    const [owner, p] = [await person('unnaming-owner'), await person('unnaming')];
+    const org = await teamOrg(owner, 'Unnaming');
+    await addMember(db, org, p.id, 'member');
+    const wf = await deployAs(app, owner.session, org, 'unnamed');
+    const at = `/api/workflows/${wf}`;
+    const key = {
+      session: await insertApiKey(db, p.id, org, { scopes: Object.keys(TEAM_SCOPES) }),
+    } as Account;
+    await as(owner, http().post(`${at}/branches`), org)
+      .send({ name: 'lane' })
+      .expect(201);
+    // Its version there makes the finish take the branch too: before the reviews, as the delete does.
+    await as(p, http().post(`${at}/commit`), org)
+      .send({ workflow_json: laneDoc(), branch: 'lane' })
+      .expect(201);
+    const review = await as(key, http().post(`${at}/reviews`), org)
+      .send({ source_branch: 'lane', title: 'Lane' })
+      .expect(201);
+    await as(key, http().post(`${at}/reviews/${review.body.id as string}/comments`), org)
+      .send({ body: 'Seen' })
+      .expect(201);
+    await deletion().mark(p.id);
+    const before = await probes.deadlocks();
+    const hold = bounded(
+      probes.holdQuery(/FROM workflow_reviews\s+WHERE workflow_id = \$1 AND \(source_branch_id/),
+      'the branch delete, before it takes the reviews',
+    );
+    try {
+      const deleting = as(owner, http().delete(`${at}/branches/lane`), org).then((res) => res);
+      await hold.arrived;
+      const finishing = deletion().finish(p.id);
+      await probes.lockWaiters(1);
+      hold.release();
+      expect((await deleting).status).toBe(200);
+      expect(await finishing).toBe(true);
+    } finally {
+      hold.restore();
+    }
+    expect(await probes.deadlocksSince(before)).toBe(0);
+    expect((await db.query(`SELECT 1 FROM workflow_reviews WHERE workflow_id = $1`, [wf])).rows).toEqual([]);
   });
 });

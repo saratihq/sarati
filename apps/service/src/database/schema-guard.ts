@@ -375,6 +375,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM pg_constraint WHERE conname='api_keys_membership_fkey' AND EXISTS (SELECT 1 FROM pg_constraint WHERE conname='runtime_runs_started_by_check') AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name='idempotency_keys' AND column_name='made_by')",
   },
+  {
+    migration: '081_made_by.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_runs' AND column_name='started_by_name' AND (SELECT count(*) FROM pg_constraint WHERE conname IN ('workflow_versions_made_by_check', 'workflow_reviews_made_by_check', 'review_comments_made_by_check')) = 3",
+  },
 ];
 
 /**

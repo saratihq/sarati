@@ -93,8 +93,6 @@ export class CommitTool implements McpTool {
       workflowIr: args.workflow_ir,
       branchName: args.branch,
       commitMessage: args.message ?? null,
-      author: ctx.principal.user.name,
-      actorId: ctx.principal.user.id,
       principal: ctx.principal,
       baseVersionId: args.base_version_id ?? null,
     });

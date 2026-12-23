@@ -23,6 +23,10 @@ export type ApiKeyPrincipal = PrincipalBase & {
   kind: 'api_key';
   /** The key's own id, or that of the agent's connection. */
   id: string;
+  /** What its person called the key, or the agent itself; null for an agent that gave no name. */
+  name: string | null;
+  /** An agent's client id; null for a key. */
+  clientId: string | null;
   scopes: string[] | null;
   /** The one org the key acts in (constitution row 24). */
   keyOrgId: string;

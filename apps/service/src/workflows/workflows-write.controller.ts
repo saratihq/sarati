@@ -74,10 +74,6 @@ class CommitDto {
   @IsOptional()
   @IsString()
   base_version_id?: string;
-
-  @IsOptional()
-  @IsString()
-  author?: string;
 }
 
 class ProtectionDto {
@@ -160,7 +156,7 @@ export class WorkflowsWriteController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'manage');
-    return this.lifecycle.deleteWorkflow(workflowId, principal.user.id);
+    return this.lifecycle.deleteWorkflow(workflowId, principal);
   }
 
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
@@ -180,8 +176,6 @@ export class WorkflowsWriteController {
       workflowIr: body.workflow_ir ?? null,
       branchName: body.branch,
       commitMessage: body.commit_message ?? null,
-      author: body.author || principal.user.name,
-      actorId: principal.user.id,
       principal,
       baseVersionId: body.base_version_id ?? null,
     });
@@ -210,7 +204,7 @@ export class WorkflowsWriteController {
   ): Promise<Record<string, unknown>> {
     const principal = requirePrincipal(req);
     await this.authorize(req, workflowId, 'write');
-    return this.versionsWrite.rollback(workflowId, versionNumber, branch ?? null, principal.user.id);
+    return this.versionsWrite.rollback(workflowId, versionNumber, branch ?? null, principal);
   }
 
   /** Publish (Save ≠ Live): move the live pointer to a version, defaulting to the default branch's head. */

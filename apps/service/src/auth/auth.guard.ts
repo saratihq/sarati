@@ -175,6 +175,8 @@ export class AuthGuard implements CanActivate {
       ? {
           kind: 'api_key',
           id: apiKey.id,
+          name: apiKey.name,
+          clientId: apiKey.clientId,
           user,
           activeOrgId: active.orgId,
           activeOrgRole: active.role,

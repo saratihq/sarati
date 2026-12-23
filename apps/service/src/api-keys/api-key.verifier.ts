@@ -20,7 +20,14 @@ export class ApiKeyVerifier implements TokenVerifier {
     return result
       ? {
           userId: result.userId,
-          apiKey: { id: result.id, scopes: result.scopes, orgId: result.orgId, holder: 'API key' },
+          apiKey: {
+            id: result.id,
+            name: result.name,
+            clientId: null,
+            scopes: result.scopes,
+            orgId: result.orgId,
+            holder: 'API key',
+          },
         }
       : null;
   }

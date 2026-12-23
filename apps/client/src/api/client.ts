@@ -1587,6 +1587,7 @@ export interface WorkflowVersionSummary {
   ir_diff?: Record<string, unknown> | null;
   commit_message?: string | null;
   author?: string | null;
+  made_by?: MadeBy | null;
   branch_name?: string | null;
   parent_id?: string | null;
   created_at?: string | null;
@@ -1783,7 +1784,6 @@ export async function commitVersion(
     workflow_ir?: Record<string, unknown>;
     branch?: string;
     commit_message?: string;
-    author?: string;
     /** Optimistic-concurrency base: a moved branch head rejects with 409 `branch_moved`. */
     base_version_id?: string | null;
   },
@@ -1890,6 +1890,13 @@ export async function getVersionDiff(
 
 // ─── Review Types & API ───
 
+/** What made something for the person it names: themselves, or a key or agent of theirs, by the name it had then. */
+export interface MadeBy {
+  kind: "person" | "api_key" | "agent";
+  name: string | null;
+  client_id: string | null;
+}
+
 export interface ReviewSummary {
   id: string;
   title: string;
@@ -1897,6 +1904,7 @@ export interface ReviewSummary {
   source_branch: string;
   target_branch: string;
   author_name?: string | null;
+  made_by?: MadeBy | null;
   created_at?: string | null;
   updated_at?: string | null;
   comment_count: number;
@@ -1914,6 +1922,7 @@ type StaleApproval = "moved" | "unversioned";
 export interface ReviewComment {
   id: string;
   author_name?: string | null;
+  made_by?: MadeBy | null;
   body: string;
   node_id?: string | null;
   created_at?: string | null;
@@ -2292,6 +2301,8 @@ export interface ListedRun extends RunSummary {
   id: string;
   /** Whose run it is: who started it, or who set up the trigger that did. */
   triggered_by: { id: string; email: string | null; name: string | null };
+  /** Whether they started it themselves or a key or agent of theirs did; null for a trigger's, or where nobody recorded it. */
+  started_by?: Pick<MadeBy, "kind" | "name"> | null;
 }
 
 export interface RunStepInfo {

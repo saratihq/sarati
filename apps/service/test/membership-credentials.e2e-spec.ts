@@ -141,7 +141,11 @@ describe('a membership’s keys and agents (e2e, isolated DB)', () => {
     await hold(member, later);
     await deletion.finish(member.id);
     expect(await held(member)).toEqual([]);
-    expect(await ended(member)).toEqual(expect.arrayContaining(both(member, later)));
+    const unnamed = (both(member, later) as { payload: object }[]).map((record) => ({
+      ...record,
+      payload: { ...record.payload, name: null, ...('client_id' in record.payload && { client_id: null }) },
+    }));
+    expect(await ended(member)).toEqual(expect.arrayContaining(unnamed));
   });
 
   it('keeps no record in a workspace erased with its only member’s account', async () => {

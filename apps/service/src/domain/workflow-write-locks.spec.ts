@@ -42,6 +42,8 @@ const FAILURE_COUNT_READ =
   'one autocommit statement that locks only emails done with, which nothing else waits on, and reads the counts without a lock';
 const FAILURE_SWITCH =
   "a person's own switches, one row for each workflow: a workflow delete waits for it to commit or is waited for over that one row, never a cycle";
+const RUN_STARTERS =
+  'one statement that takes which key or agent started them off runs nobody holds, changing no key; it skips a held run, so it waits on nothing, and a workflow delete only waits for it to commit, never a cycle';
 const THREAD =
   'one autocommit statement on a thread row: it holds no other lock while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
 
@@ -234,6 +236,10 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
   'agent:composer/thread-store.ts#append#composer_thread_events': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#append#composer_threads': { in: 'autocommit', why: THREAD },
   'agent:composer/thread-store.ts#recordSdkSession#composer_threads': { in: 'autocommit', why: THREAD },
+  'service:accounts/account-deletion.service.ts#unnameRuns#runtime_runs': {
+    in: 'autocommit',
+    why: RUN_STARTERS,
+  },
   'service:accounts/account-deletion.service.ts#deleteThreads#composer_threads': {
     in: 'autocommit',
     why: THREAD,

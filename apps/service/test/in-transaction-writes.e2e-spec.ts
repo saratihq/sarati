@@ -115,8 +115,16 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
     app.get(ComposeCatalogService).authoringFacts(doc('any'), { orgId: org, userId: who });
 
   /** Branches `change` off main's head or `from`, commits to it and opens its review, on a workflow row the caller holds. */
-  const proposeIn = async (em: EntityManager, wfId: string, facts: AuthoringFacts, from: string | null) => {
-    await app.get(BranchService).createBranchIn(em, wfId, 'change', from, owner);
+  const proposeIn = async (
+    em: EntityManager,
+    {
+      wfId,
+      facts,
+      principal,
+      from,
+    }: { wfId: string; facts: AuthoringFacts; principal: Principal; from: string | null },
+  ) => {
+    await app.get(BranchService).createBranchIn(em, wfId, 'change', from, principal);
     await app.get(VersionsWriteService).commitIn(
       em,
       {
@@ -124,12 +132,11 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
         workflowIr: doc('changed', ' '),
         branchName: 'change',
         commitMessage: 'The change',
-        author: 'Olu',
-        actorId: owner,
+        principal,
       },
       facts,
     );
-    return app.get(ReviewsService).createReviewIn(em, wfId, 'change', 'main', 'The change', owner, null);
+    return app.get(ReviewsService).createReviewIn(em, wfId, 'change', 'main', 'The change', principal, null);
   };
 
   /** All four in one transaction: a live workflow, a branch, a commit on it and its review; `last` runs before it commits. */
@@ -141,7 +148,8 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
     return inTransaction(async (em) => {
       const input = { principal, irDoc: doc('all four'), source: opts.source };
       const created = (await app.get(WorkflowLifecycleService).deployLiveIn(em, input, facts))!;
-      const review = await proposeIn(em, created.workflow.id, facts, created.version.id);
+      const from = created.version.id;
+      const review = await proposeIn(em, { wfId: created.workflow.id, facts, principal, from });
       await opts.last?.();
       return { wfId: created.workflow.id, reviewId: review.id };
     });
@@ -431,11 +439,11 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
           base_version_id: head.version_id,
         });
       await commit('side').expect(201);
-      const facts = await factsIn(org);
+      const [facts, principal] = [await factsIn(org), await principalIn(org)];
       const propose = (hold?: { done: () => void; until: Promise<void> }) =>
         inTransaction(async (em) => {
           await lockWorkflowForWrite(em, wfId);
-          const review = await proposeIn(em, wfId, facts, null);
+          const review = await proposeIn(em, { wfId, facts, principal, from: null });
           hold?.done();
           await hold?.until;
           return review.id;
