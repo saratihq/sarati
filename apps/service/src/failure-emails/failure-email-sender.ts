@@ -12,6 +12,7 @@ import { nodeById, type WorkflowIR } from '../ir/models';
 import { cleanProviderText, MailError, MailRecipientRefused } from '../mail/mail-errors';
 import { Mailer } from '../mail/mailer';
 import type { MailContent } from '../mail/templates/letter';
+import { type TriggerTroubleSaid, triggerTroubleMail } from '../mail/templates/trigger-trouble';
 import { DAILY_FAILURE_EMAILS, workflowFailedMail } from '../mail/templates/workflow-failed';
 import { failedNodeIdOf } from '../runs/run-failure';
 import {
@@ -19,6 +20,7 @@ import {
   type FailureRecipient,
   type WatchedWorkflow,
 } from './failure-email-recipients';
+import { triggerInTrouble, TriggerTroubleWatch } from './trigger-trouble-watch';
 
 /** The most of these emails one person gets in any 24 hours. */
 export const FAILURE_EMAILS_PER_PERSON = 5;
@@ -52,9 +54,14 @@ const countsToday = (e: string): string =>
 const inVain = (e: string): string =>
   `(${e}.settled_at IS NOT NULL AND ${e}.tries = 0 AND ${e}.tried_at > now() - interval '24 hours')`;
 
-/** SQL true for an alert somebody could be emailed about now: it failed within the day, more often than its last email said, that one is a day or a week old and none is on its way. */
-const DUE = `a.last_failed_at > now() - interval '24 hours' AND a.next_email_at <= now()
-  AND a.failures > COALESCE((SELECT max(e.failures) FROM failure_emails e WHERE e.alert_id = a.id), 0)
+/** SQL true for an alert whose runs failed more often than its emails said, but for those numbered `but`. */
+const failedSince = (but: string): string =>
+  `a.failures > COALESCE((SELECT max(said.failures) FROM failure_emails said WHERE said.alert_id = a.id AND said.number <> ${but}), 0)`;
+
+const FAILED_TODAY = `a.last_failed_at > now() - interval '24 hours'`;
+
+/** SQL true for an alert somebody could be emailed about now: its trigger is in trouble, or it failed within the day and more often than its last email said, that one is a day or a week old and none is on its way. */
+const DUE = `a.next_email_at <= now() AND (${triggerInTrouble('a')} OR (${FAILED_TODAY} AND ${failedSince('0')}))
   AND NOT EXISTS (SELECT 1 FROM failure_emails e WHERE e.alert_id = a.id AND ${waits('e')})`;
 
 /** SQL for how many of the day's emails went to the maker of the workflow `w`, or to owners standing in for them. */
@@ -107,9 +114,12 @@ interface Pass {
 interface Try {
   number: number;
   failures: number;
-  first_failed_at: Date;
-  last_failed_at: Date;
-  last_run_id: string;
+  /** When its runs failed; null when it is about the trigger alone. */
+  first_failed_at: Date | null;
+  last_failed_at: Date | null;
+  last_run_id: string | null;
+  trigger_trouble: TriggerTroubleSaid | null;
+  has_other_trigger: boolean;
   workflow: string;
   environment: string;
   org: string | null;
@@ -122,7 +132,7 @@ interface LastRun {
   steps: Array<Record<string, unknown>> | null;
 }
 
-/** Sends the emails that say a workflow failed, one at a time and with no lock held: each is claimed as a row first, so a stop between the two sends it again rather than never. */
+/** Sends the emails that say a workflow failed or its trigger stopped working, one at a time and with no lock held: each is claimed as a row first, so a stop between the two sends it again rather than never. */
 @Injectable()
 export class FailureEmailSender {
   private readonly logger = new Logger('FailureEmails');
@@ -135,6 +145,7 @@ export class FailureEmailSender {
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly config: ConfigService<{ env: EnvConfig }, true>,
     private readonly recipients: FailureEmailRecipients,
+    private readonly triggers: TriggerTroubleWatch,
     private readonly mailer: Mailer,
   ) {}
 
@@ -178,7 +189,7 @@ export class FailureEmailSender {
     await this.dataSource.query(`DELETE FROM failure_alerts`);
   }
 
-  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them, and where a stop came between the two, only once the maker may be asked again. One that counts no failed run is a later release's, about a trigger, left when this one was gone back to.
+  // The one to send next: never tried before tried, then whichever was tried or claimed longest ago; those asked beside a maker who still waits come after them, and where a stop came between the two, only once the maker may be asked again.
   private async nextWaiting({ tried }: Pass): Promise<Waiting | null> {
     const [row] = await rawQuery<{
       id: string;
@@ -202,7 +213,7 @@ export class FailureEmailSender {
                         AND (m.settled_at IS NULL OR m.tries = 0 OR m.created_at = e.created_at)) AS beside_maker,
               e.alert_id, e.number, w.id AS workflow_id, w.user_id, w.org_id
          FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id JOIN workflows w ON w.id = a.workflow_id
-        WHERE COALESCE(e.failures, a.failures) > 0 AND ${waits('e')} AND ${MAY_TRY}
+        WHERE ${waits('e')} AND ${MAY_TRY}
           AND NOT EXISTS (SELECT 1 FROM failure_emails m WHERE m.alert_id = e.alert_id AND m.number = e.number AND m.user_id = w.user_id
                              AND ${waits('m')} AND m.tried_at > now() - interval '5 minutes' AND m.id <> ALL($2::uuid[]))
         ORDER BY COALESCE((SELECT m.tried_at FROM failure_emails m
@@ -347,7 +358,8 @@ export class FailureEmailSender {
   private async tryOne(waiting: Waiting, pass: Pass): Promise<void> {
     const { emailId: id } = waiting;
     const recipient = await this.stillFor(waiting);
-    if (!recipient) return waiting.mayHaveGone ? this.close(id) : this.toldNobody(waiting, false);
+    if (!recipient || !(await this.stillTrue(waiting)))
+      return waiting.mayHaveGone ? this.close(id) : this.toldNobody(waiting, false);
     const attempt = await this.begin(waiting);
     if (!attempt) return;
     pass.tried.push(id);
@@ -439,22 +451,44 @@ export class FailureEmailSender {
     return asked > 0;
   }
 
+  // Whether what it says, or would, is so right now, as its trigger may work again since the last look.
+  private async stillTrue({ emailId, id: workflowId }: Waiting): Promise<boolean> {
+    await this.triggers.lookAt(workflowId);
+    const rows = await rawQuery(
+      this.dataSource.manager,
+      `SELECT 1 FROM failure_emails e JOIN failure_alerts a ON a.id = e.alert_id
+        WHERE e.id = $1 AND (${triggerInTrouble('a')} OR CASE WHEN e.failures IS NULL THEN ${failedSince('e.number')} ELSE e.trigger_trouble IS NULL END)`,
+      [emailId],
+    );
+    return rows.length > 0;
+  }
+
   // Counts the try before it is made. One that may have gone out is only ever repeated as it was; any other says what is true by now.
   private async begin({ emailId, tries }: Waiting): Promise<Try | null> {
-    const kept = (column: string): string =>
-      `CASE WHEN e.failures IS NULL THEN a.${column} ELSE e.${column} END`;
+    const kept = (column: string, first = `a.${column}`): string =>
+      `${column} = CASE WHEN e.failures IS NULL THEN ${first} ELSE e.${column} END`;
+    const trouble = `CASE WHEN ${triggerInTrouble('a')} THEN a.trigger_trouble END`;
+    // One about the trigger speaks of the runs only where they failed since the last email.
+    const ofRuns = (column: string): string =>
+      kept(
+        column,
+        `CASE WHEN NOT ${triggerInTrouble('a')} OR (${FAILED_TODAY} AND ${failedSince('e.number')}) THEN a.${column} END`,
+      );
     const [attempt] = await rawMutateReturning<Try>(
       this.dataSource.manager,
       `UPDATE failure_emails e
-          SET tries = e.tries + 1, tried_at = now(), failures = ${kept('failures')}, first_failed_at = ${kept('first_failed_at')},
-              last_failed_at = ${kept('last_failed_at')}, last_run_id = ${kept('last_run_id')}
+          SET tries = e.tries + 1, tried_at = now(), ${kept('failures')}, ${kept('trigger_trouble', trouble)},
+              ${ofRuns('first_failed_at')}, ${ofRuns('last_failed_at')}, ${ofRuns('last_run_id')}
          FROM failure_alerts a
          JOIN workflows w ON w.id = a.workflow_id
          JOIN environments env ON env.id = a.environment_id
          LEFT JOIN organizations o ON o.id = w.org_id
         WHERE a.id = e.alert_id AND e.id = $1 AND e.tries = $2 AND e.settled_at IS NULL
-        RETURNING e.number, e.failures, e.first_failed_at, e.last_failed_at, e.last_run_id,
-                  w.name AS workflow, env.name AS environment, o.name AS org`,
+          AND (e.failures IS NOT NULL OR a.failures > 0 OR ${triggerInTrouble('a')})
+        RETURNING e.number, e.failures, e.first_failed_at, e.last_failed_at, e.last_run_id, e.trigger_trouble,
+                  w.name AS workflow, env.name AS environment, o.name AS org,
+                  (SELECT count(*) > 1 FROM runtime_trigger_activations t
+                    WHERE t.workflow_id = w.id AND t.environment_id = env.id) AS has_other_trigger`,
       [emailId, tries],
     );
     return attempt ?? null;
@@ -504,6 +538,22 @@ export class FailureEmailSender {
 
   private async compose(workflowId: string, { as }: FailureRecipient, attempt: Try): Promise<MailContent> {
     const { frontendUrl, runHistoryMaxAgeHours: hours } = this.config.get('env', { infer: true });
+    const { trigger_trouble: trouble, first_failed_at: first, last_failed_at: last } = attempt;
+    const about = {
+      workflowId,
+      workflowName: attempt.workflow,
+      environment: attempt.environment,
+      standsInAt: as === 'owner' ? attempt.org : null,
+      number: attempt.number,
+      frontendUrl,
+    };
+    if (trouble)
+      return triggerTroubleMail({
+        ...about,
+        trouble,
+        failed: last && { times: attempt.failures, last },
+        hasOtherTrigger: attempt.has_other_trigger,
+      });
     const [run] = await rawQuery<LastRun>(
       this.dataSource.manager,
       `SELECT r.run_id, r.finished_at, v.workflow_ir,
@@ -519,19 +569,14 @@ export class FailureEmailSender {
     const step: unknown = failedAt && run?.workflow_ir ? nodeById(run.workflow_ir, failedAt)?.name : null;
     const goesSoon = hours > 0 && hours < WEEK_HOURS && run?.finished_at;
     return workflowFailedMail({
-      workflowId,
-      workflowName: attempt.workflow,
-      environment: attempt.environment,
+      ...about,
       failures: attempt.failures,
-      firstFailedAt: attempt.first_failed_at,
-      lastFailedAt: attempt.last_failed_at,
+      firstFailedAt: first!,
+      lastFailedAt: last!,
       step: typeof step === 'string' ? step : null,
       run: run
         ? { id: run.run_id, keptUntil: goesSoon ? new Date(goesSoon.getTime() + hours * HOUR_MS) : null }
         : null,
-      standsInAt: as === 'owner' ? attempt.org : null,
-      number: attempt.number,
-      frontendUrl,
     });
   }
 }

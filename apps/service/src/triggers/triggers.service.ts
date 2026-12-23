@@ -28,6 +28,8 @@ import { EnvironmentsService } from '../environments/environments.service';
 import { isValueMissing } from '../environments/run-values';
 import { deepEqual, type IRNode, type WorkflowIR } from '../ir/models';
 import { activationError } from './activation-error';
+import { failureOf, VersionCannotRun } from './activation-failure';
+import { failedAt, faultOf, WORKED } from './activation-fault';
 import {
   type ActivationHealth,
   LEFT_OUT_KEY,
@@ -35,6 +37,7 @@ import {
   notedHealth,
   REFUSED_CALL_KEY,
   type RefusedCall,
+  troubleOf,
 } from './activation-health';
 import { ifActivationUnlocked } from './activation-lock';
 import { ADMISSION_EPOCH_KEY, DbActivationStore, HeldWritesStore } from './activation-store';
@@ -556,13 +559,14 @@ export class TriggersService implements OnModuleInit {
     }
     const fired = await this.startComposioRun(row, payload, webhookId);
     if (fired === null) return 0;
-    const outcome = fired === true ? null : activationError(fired.error);
+    const failure = fired === true ? null : failureOf(fired.error, 'event');
     const refused = fired !== true && isWorkspaceRunLimit(fired.error) ? fired.error : null;
     try {
-      await this.writeOverAsRead(row.id, (current) => ({
-        lastPolledAt: now(),
-        lastError: heldBack(current) ? current.lastError : outcome,
-      }));
+      await this.writeOverAsRead(row.id, (current) => {
+        const outcome = failure ? failedAt(current, failure) : WORKED;
+        const { lastError, fault } = heldBack(current) ? current : outcome;
+        return { lastPolledAt: now(), lastError, fault };
+      });
     } catch (err) {
       this.logger.warn(
         `composio intake: activation ${row.id}: its fire was not recorded: ${errorMessage(err)}`,
@@ -588,7 +592,7 @@ export class TriggersService implements OnModuleInit {
     }
     let plan: DagPlan;
     try {
-      plan = this.compiler.compile(target.ir, target.wf.id);
+      plan = this.planOf(target);
     } catch (error) {
       return this.notFired(row, error);
     }
@@ -756,7 +760,7 @@ export class TriggersService implements OnModuleInit {
       const target = await this.resolveActivationTarget(row);
       // A pointer moved and its reconcile has yet to run: the live version does not hold this trigger.
       if (!holdsTrigger(row, triggerOf(target.ir, row.triggerNodeId))) return null;
-      const plan = this.compiler.compile(target.ir, target.wf.id);
+      const plan = this.planOf(target);
       const activationStore = new DbActivationStore(this.dataSource, row.id);
       // Minted straight to the store, so the poll after a failed one names its runs alike.
       const epoch = await activationStore.admissionEpoch();
@@ -779,21 +783,26 @@ export class TriggersService implements OnModuleInit {
       if (more) await store.put(MORE_WAITING_KEY, polledAt.toISOString());
       if (leftOutAfter) await store.put(LEFT_OUT_KEY, { at: polledAt.toISOString(), after: leftOutAfter });
       await store.commit();
-      await em.update(
-        RuntimeTriggerActivationEntity,
-        { id: row.id },
-        { lastPolledAt: polledAt, lastError: null },
-      );
+      await em.update(RuntimeTriggerActivationEntity, { id: row.id }, { lastPolledAt: polledAt, ...WORKED });
       return events.length;
     } catch (err) {
       // A stop leaves the activation as it was, its cursor unmoved, for the next boot to poll.
       if (err instanceof ShuttingDown) throw err;
+      const at = now();
       await em.update(
         RuntimeTriggerActivationEntity,
         { id: row.id },
-        { lastPolledAt: now(), lastError: activationError(err) },
+        { lastPolledAt: at, ...failedAt(row, failureOf(err, 'check'), at) },
       );
       return null;
+    }
+  }
+
+  private planOf({ ir, wf }: ActivationTarget): DagPlan {
+    try {
+      return this.compiler.compile(ir, wf.id);
+    } catch (err) {
+      throw new VersionCannotRun(err);
     }
   }
 
@@ -988,7 +997,12 @@ export class TriggersService implements OnModuleInit {
       // Before the row, whose reason an accepted call clears only while the store holds it too.
       await store.put<RefusedCall>(REFUSED_CALL_KEY, { at: at.toISOString(), reason });
       await this.writeOverAsRead(row.id, (current) =>
-        heldBack(current) ? null : { lastPolledAt: current.lastPolledAt, lastError: reason },
+        heldBack(current)
+          ? null
+          : {
+              lastPolledAt: current.lastPolledAt,
+              ...failedAt(current, { during: 'call', cause: 'version', reason }, at),
+            },
       );
     } catch (err) {
       this.logger.warn(`webhook intake: a refused call was not recorded: ${errorMessage(err)}`);
@@ -1003,7 +1017,7 @@ export class TriggersService implements OnModuleInit {
       if (!row?.lastError) return;
       const last = await new DbActivationStore(this.dataSource, row.id).get<RefusedCall>(REFUSED_CALL_KEY);
       await this.writeOverAsRead(row.id, (current) =>
-        current.lastError === last?.reason ? { lastPolledAt: current.lastPolledAt, lastError: null } : null,
+        current.lastError === last?.reason ? { lastPolledAt: current.lastPolledAt, ...WORKED } : null,
       );
     } catch (err) {
       this.logger.warn(`webhook intake: an accepted call was not recorded: ${errorMessage(err)}`);
@@ -1015,7 +1029,7 @@ export class TriggersService implements OnModuleInit {
     activationId: string,
     outcomeOf: (
       current: RuntimeTriggerActivationEntity,
-    ) => Pick<RuntimeTriggerActivationEntity, 'lastPolledAt' | 'lastError'> | null,
+    ) => Pick<RuntimeTriggerActivationEntity, 'lastPolledAt' | 'lastError' | 'fault'> | null,
   ): Promise<void> {
     const em = this.dataSource.manager;
     let written = 0;
@@ -1031,8 +1045,15 @@ export class TriggersService implements OnModuleInit {
       if (!outcome) return;
       written = await rawMutate(
         em,
-        `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4 WHERE id = $1 AND xmin = $2::xid`,
-        [activationId, read.version, outcome.lastPolledAt, outcome.lastError],
+        `UPDATE runtime_trigger_activations SET last_polled_at = $3, last_error = $4, fault = CAST($5 AS jsonb)
+          WHERE id = $1 AND xmin = $2::xid`,
+        [
+          activationId,
+          read.version,
+          outcome.lastPolledAt,
+          outcome.lastError,
+          outcome.fault && JSON.stringify(outcome.fault),
+        ],
       );
     }
   }
@@ -1090,7 +1111,7 @@ export class TriggersService implements OnModuleInit {
     const notes = await this.healthNotes(rows);
 
     for (const row of rows) {
-      const entry: ActivationHealth = {
+      const entry: Omit<ActivationHealth, 'trouble'> = {
         environment: nameById.get(row.environmentId) ?? PROD_ENV,
         environment_id: row.environmentId,
         trigger_type: row.triggerType,
@@ -1104,7 +1125,8 @@ export class TriggersService implements OnModuleInit {
         ...notedHealth(notes.get(row.id) ?? new Map(), row),
         updated_at: row.updatedAt?.toISOString() ?? null,
       };
-      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), entry]);
+      const known = { ...entry, trouble: troubleOf(entry, faultOf(row)) };
+      health.set(row.workflowId, [...(health.get(row.workflowId) ?? []), known]);
     }
     return health;
   }

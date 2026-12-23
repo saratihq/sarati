@@ -1,5 +1,3 @@
-import { randomBytes, randomUUID } from 'node:crypto';
-
 import { ConfigService } from '@nestjs/config';
 import type { INestApplication } from '@nestjs/common';
 import { Client } from 'pg';
@@ -7,8 +5,6 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 
 import type { EnvConfig } from '../src/config/env.config';
-import { FailureEmailSender } from '../src/failure-emails/failure-email-sender';
-import { FailureEmailsJob } from '../src/failure-emails/failure-emails.job';
 import { MailError, MailRecipientRefused, MailUnavailable } from '../src/mail/mail-errors';
 import { Mailer } from '../src/mail/mailer';
 import { FailedRunCounter, uncountedFailure } from '../src/runs/failed-run-counter';
@@ -16,8 +12,9 @@ import { RunRetentionService } from '../src/runs/run-retention.service';
 import { RunsService } from '../src/runs/runs.service';
 import { rearmUnstarted } from '../src/runtime/run-recorder.service';
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { addMember, insertAccount, type Account } from './support/accounts';
+import { addMember, type Account } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
+import { failureEmailFixtures, type Flow } from './support/failure-emails';
 import { ir, irNode } from './support/golden-docs';
 import { edgeOn } from './support/limits-fixture';
 import { pause, waitingIn } from './support/lock-probes';
@@ -29,31 +26,11 @@ import {
   type Refusal,
 } from './support/mail-catcher';
 import { CODE_SUBJECT, codeIn } from './support/sign-up';
-import { bootSsoApp, FRONTEND_URL, snapshotEnv, SSO_SECRET_KEY } from './support/sso-app';
+import { bootSsoApp, FRONTEND_URL, snapshotEnv } from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const HOUR = 3_600_000;
 const never = new AbortController().signal;
-
-/** A workflow in an environment, as its failed runs name them. */
-interface Flow {
-  id: string;
-  name: string;
-  owner: string;
-  org: string;
-  environment: string;
-}
-
-interface FailedRun {
-  source?: string;
-  status?: string;
-  agoMs?: number;
-  parent?: string;
-  dryRun?: boolean;
-  error?: string;
-  /** It took no step, so the same event sent again starts it anew. */
-  unstarted?: boolean;
-}
 
 const codeStep = (code: string) => ({
   ...irNode('charge', 'orchestr:code', { language: 'js', code }),
@@ -72,101 +49,9 @@ describe('failure emails (e2e)', () => {
   const silent = new Set<string>();
 
   const http = () => request(app.getHttpServer());
-  const pass = () => app.get(FailureEmailsJob).pass(never);
-  const sender = () => app.get(FailureEmailSender);
+  const { sender, pass, person, environmentOf, teamOf, flowOf, fail, later, mailTo, subjectsTo } =
+    failureEmailFixtures(() => ({ app, db, catcher }));
   const count = () => app.get(FailedRunCounter).count(never, 10_000);
-  const person = (label: string, opts: { vouched?: boolean; email?: string } = {}) =>
-    insertAccount(db, label, SSO_SECRET_KEY, opts);
-
-  const environmentOf = async (org: string, name: string): Promise<string> => {
-    const { rows } = await db.query<{ id: string }>(
-      `INSERT INTO environments (org_id, name, is_prod) VALUES ($1, $2, $2 = 'production') RETURNING id`,
-      [org, name],
-    );
-    return rows[0]!.id;
-  };
-
-  const teamOf = async (owner: Account, name = 'Acme'): Promise<string> => {
-    const org = randomUUID();
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, $2, false, now(), now())`,
-      [org, name],
-    );
-    await addMember(db, org, owner.id, 'owner');
-    return org;
-  };
-
-  const flowOf = async (maker: string, org: string, name = 'Send invoices'): Promise<Flow> => {
-    const id = randomUUID();
-    await db.query(
-      `INSERT INTO workflows (id, name, user_id, org_id, created_at, updated_at) VALUES ($1, $2, $3, $4, now(), now())`,
-      [id, name, maker, org],
-    );
-    const { rows } = await db.query<{ id: string }>(
-      `SELECT id FROM environments WHERE org_id = $1 AND name = 'production'`,
-      [org],
-    );
-    return {
-      id,
-      name,
-      owner: maker,
-      org,
-      environment: rows[0]?.id ?? (await environmentOf(org, 'production')),
-    };
-  };
-
-  const fail = async (flow: Flow, run: FailedRun = {}, times = 1): Promise<string[]> => {
-    const ids: string[] = [];
-    for (let i = 0; i < times; i++) {
-      const runId = `run-${randomBytes(8).toString('hex')}`;
-      await db.query(
-        `WITH run AS (
-           INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, error, started_at, finished_at, workflow_id, source,
-                                     environment, environment_id, org_id, parent_run_id, dry_run)
-           VALUES ($1, $2, $3, 'seeded', $4, $5, now() - make_interval(secs => $6), now() - make_interval(secs => $6), $7, $8,
-                   'production', $9, $10, $11, $12)
-           RETURNING id, status, started_at, finished_at)
-         INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, started_at, finished_at)
-         SELECT gen_random_uuid(), id, 'n1', 'n1', 'action', status, started_at, finished_at FROM run WHERE NOT $13`,
-        [
-          `${flow.owner}:${runId}`,
-          runId,
-          flow.owner,
-          run.status ?? 'error',
-          run.error ?? 'boom',
-          (run.agoMs ?? 0) / 1000,
-          flow.id,
-          run.source ?? 'trigger',
-          flow.environment,
-          flow.org,
-          run.parent ?? null,
-          run.dryRun ?? false,
-          run.unstarted ?? false,
-        ],
-      );
-      ids.push(runId);
-    }
-    return ids;
-  };
-
-  // Moves everything these emails go by back in time, as if `ms` had passed.
-  const later = async (ms: number): Promise<void> => {
-    sender()['providerPausedUntil'] -= ms;
-    sender()['answeredAt'] -= ms;
-    const back = `make_interval(secs => ${ms / 1000})`;
-    await db.query(`UPDATE failure_alerts SET first_failed_at = first_failed_at - ${back}, last_failed_at = last_failed_at - ${back},
-                           next_email_at = next_email_at - ${back}`);
-    await db.query(`UPDATE failure_emails SET created_at = created_at - ${back}, tried_at = tried_at - ${back},
-                           settled_at = settled_at - ${back}, first_failed_at = first_failed_at - ${back}, last_failed_at = last_failed_at - ${back}`);
-    await db.query(`UPDATE refused_addresses SET refused_at = refused_at - ${back}`);
-    await db.query(
-      `UPDATE runtime_runs SET started_at = started_at - ${back}, finished_at = finished_at - ${back}`,
-    );
-  };
-
-  const mailTo = (who: { email: string }): CaughtMail[] =>
-    catcher.messages.filter((mail) => mail.to.includes(who.email));
-  const subjectsTo = (who: { email: string }): string[] => mailTo(who).map((mail) => mail.subject);
   const alertOf = async (flow: Flow) =>
     (
       await db.query<{ failures: number; emails: number; last_run_id: string }>(
@@ -1594,27 +1479,6 @@ describe('failure emails (e2e)', () => {
       expect(subjectsTo(maker)).toEqual(['“Nameless step” failed in production']);
       expect(mailTo(maker)[0]!.text).not.toContain('at the step');
     }, 60_000);
-
-    it('one a later release left behind that counts no failed run, as about a trigger, is never sent and holds nobody up', async () => {
-      const [maker, other] = [await person('later-release'), await person('beside-it')];
-      const flow = await flowOf(maker.id, maker.personalOrg);
-      // As migration 083 leaves the table, which a release going back keeps.
-      for (const column of ['first_failed_at', 'last_failed_at', 'last_run_id'])
-        await db.query(`ALTER TABLE failure_alerts ALTER COLUMN ${column} DROP NOT NULL`);
-      await db.query(
-        `WITH alert AS (
-           INSERT INTO failure_alerts (workflow_id, environment_id, failures) VALUES ($1, $2, 0) RETURNING id)
-         INSERT INTO failure_emails (alert_id, user_id, number) SELECT id, $3, 1 FROM alert`,
-        [flow.id, flow.environment, maker.id],
-      );
-      await fail(await flowOf(other.id, other.personalOrg));
-      await pass();
-      expect([mailTo(maker).length, mailTo(other).length]).toEqual([0, 1]);
-      expect(await emailRows(maker)).toMatchObject([{ tries: 0 }]);
-      await later(25 * HOUR);
-      await pass();
-      expect(await emailRows(maker)).toEqual([]);
-    });
 
     it('one that can’t be written holds nobody up', async () => {
       const [broken, fine] = [await person('unwritten'), await person('written')];

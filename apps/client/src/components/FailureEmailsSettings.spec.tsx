@@ -23,7 +23,7 @@ describe("Preferences → Email", () => {
   it("shows the switch as it is kept, says what it covers, and saves a press", async () => {
     render(<FailureEmailsSettings />);
     expect(await theSwitch()).toBeChecked();
-    expect(screen.getByText("For runs a trigger started. At most one a day for each workflow and environment.")).toBeInTheDocument();
+    expect(screen.getByText("When a run its trigger started fails, or the trigger stops working. At most one a day for each workflow and environment.")).toBeInTheDocument();
     await userEvent.click(await theSwitch());
     expect(set).toHaveBeenCalledExactlyOnceWith(false);
     expect(await theSwitch()).not.toBeChecked();

@@ -38,6 +38,10 @@ const FAILURES_COUNTED =
   'failed runs counted: it takes their workflow and environment rows KEY SHARE before any run or count, passing over one a delete holds, then only runs nobody holds, and gives up any wait after 500 ms, so a workflow delete waits for it to commit, never a cycle';
 const FAILURE_COUNT =
   'one statement on count rows, holding nothing else a delete reaches while it waits, so it finishes before a workflow delete or waits for it, never a cycle';
+const FAILURES_FORGOTTEN =
+  'several statements in one transaction: once it holds a count row it passes over whatever another holds, so it waits for nobody and a workflow delete waits for it to commit, never a cycle';
+const TROUBLE_NOTED =
+  "count rows, then their workflow's KEY SHARE for a new one; it gives up any wait after 500 ms, before a deadlock is looked for, so a workflow delete goes on, never a cycle";
 const FAILURE_COUNT_READ =
   'one autocommit statement that locks only emails done with, which nothing else waits on, and reads the counts without a lock';
 const FAILURE_SWITCH =
@@ -118,10 +122,6 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'autocommit',
     why: ACTIVATION,
   },
-  'service:triggers/canvas/trigger-reconciler.service.ts#applyFailed#runtime_trigger_activations': {
-    in: 'autocommit',
-    why: ACTIVATION_FAILURE,
-  },
   'service:triggers/canvas/trigger-reconciler.service.ts#applyUpdate#runtime_trigger_activations': {
     in: 'autocommit',
     why: ACTIVATION,
@@ -146,9 +146,9 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: ACTIVATION,
   },
-  'service:triggers/canvas/trigger-reconciler.service.ts#recordError#runtime_trigger_activations': {
-    in: 'autocommit',
-    why: ACTIVATION,
+  'service:triggers/canvas/trigger-reconciler.service.ts#recordFailure#runtime_trigger_activations': {
+    in: 'transaction',
+    why: ACTIVATION_FAILURE,
   },
   'service:runtime/run-recorder.service.ts#runStarted#runtime_runs': { in: 'autocommit', why: RUN_HISTORY },
   'service:runtime/run-recorder.service.ts#settleVariables#runtime_runs': {
@@ -197,7 +197,14 @@ const UNLOCKED: Record<string, { in: 'autocommit' | 'transaction'; why: string }
     in: 'transaction',
     why: RUN_LOCK,
   },
-  'service:runs/failed-run-counter.ts#forget#failure_alerts': { in: 'transaction', why: FAILURE_COUNT },
+  'service:runs/failed-run-counter.ts#forget#failure_alerts': {
+    in: 'transaction',
+    why: FAILURES_FORGOTTEN,
+  },
+  'service:failure-emails/trigger-trouble-watch.ts#note#failure_alerts': {
+    in: 'transaction',
+    why: TROUBLE_NOTED,
+  },
   'service:runs/failed-run-counter.ts#countBatch#runtime_runs': { in: 'transaction', why: FAILURES_COUNTED },
   'service:runs/failed-run-counter.ts#countBatch#failure_alerts': {
     in: 'transaction',

@@ -438,7 +438,8 @@ EMAIL_FROM="Sarati <no-reply@mail.example.com>"
 
 ### Emails about failed workflows
 
-Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed).
+Once a transport is set, [whoever made a workflow is emailed when it fails](/run/runs/#when-a-workflow-fails-youre-emailed)
+or [its trigger stops working](/run/runs/#when-its-trigger-stops-working).
 Nothing else needs setting up.
 
 | Variable | Default | What it sets |

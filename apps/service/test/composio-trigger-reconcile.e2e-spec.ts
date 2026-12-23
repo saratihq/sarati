@@ -308,6 +308,33 @@ describe('Composio trigger reconcile lifecycle (e2e, isolated DB)', () => {
       expect(createSpy.mock.calls.length).toBeGreaterThan(beforeInline);
     });
 
+    it('a check of the subscription that failed says so until one works, which leaves a reason of an event as it is', async () => {
+      await reconciler().reconcile(wf, { selfHeal: true });
+      const { id } = await activationRow();
+      const errorOf = async (): Promise<unknown> =>
+        (
+          await db.query(
+            `SELECT last_error, fault ->> 'during' AS during FROM runtime_trigger_activations WHERE id = $1`,
+            [id],
+          )
+        ).rows[0];
+      createSpy.mockRejectedValueOnce(new Error('Composio is down'));
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await errorOf()).toEqual({ last_error: 'Composio is down', during: 'set_up' });
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await errorOf()).toEqual({ last_error: null, during: null });
+
+      await db.query(
+        `UPDATE runtime_trigger_activations SET last_error = 'this event', fault = '{"reason": "this event", "during": "event"}' WHERE id = $1`,
+        [id],
+      );
+      await reconciler().reconcile(wf, { selfHeal: true });
+      expect(await errorOf()).toEqual({ last_error: 'this event', during: 'event' });
+      await db.query(`UPDATE runtime_trigger_activations SET last_error = NULL, fault = NULL WHERE id = $1`, [
+        id,
+      ]);
+    });
+
     // FIX A: self-heal reads pre-sweep state, so an id-write hitting 0 rows orphans the fresh ti_.
     it('compensates (deletes the fresh ti_) when its row-write hits 0 rows', async () => {
       await reconciler().reconcile(wf, { selfHeal: true }); // converge

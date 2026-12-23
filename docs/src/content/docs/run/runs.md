@@ -312,6 +312,28 @@ Turn them off for one workflow with **Email me when it fails** on its **Runs** p
 links to and only the people it goes to see. Turn them off for all of them in **Settings → Preferences**. When a maker turns
 them off, nobody else is emailed instead.
 
+### When its trigger stops working
+
+The same people are emailed when a workflow's trigger stops working in an environment, since no run is
+there to fail then. The email says since when, and what puts it right:
+
+| What is wrong | When it is emailed |
+|---|---|
+| The environment's account is gone or no longer active, and the trigger starts nothing | After an hour |
+| The live version can't run | After an hour |
+| The app says no to the trigger, or it can't be set up as it is | After an hour of tries |
+| The app doesn't answer, is out of order or asks for fewer requests | Once no check has worked for 24 hours |
+
+- **Not for every trigger that starts nothing.** One whose environment was never given an account and one that waits
+  for other runs to finish email nobody, and neither does one event that couldn't start a run.
+- **It shares the pace and the switches above.** If runs of the workflow failed there too, one email says both. A trigger
+  that stays broken is told of again a day later, and once a week after the third email.
+- **Sarati can't see an app that stops sending.** A webhook somebody deleted at the app looks like one that has nothing
+  to say.
+
+The button opens the workflow's overview at its **Trigger** card, which gives the reason in full. The email leaves
+it out, as it can contain what the app answered.
+
 ## How long runs are kept
 
 A finished run is deleted 14 days after it finishes, with its steps, the files they stored and its

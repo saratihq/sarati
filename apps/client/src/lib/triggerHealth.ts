@@ -1,4 +1,4 @@
-import type { TriggerActivationHealth } from "@/api/client";
+import type { TriggerActivationHealth, TriggerTrouble } from "@/api/client";
 import { timeAgo } from "@/lib/format";
 import { toast } from "@/lib/toast";
 
@@ -8,19 +8,20 @@ export interface Scope {
   everywhere: boolean;
 }
 
-/** What keeps a live trigger from starting runs, the most serious first. */
-type Trouble = "not_listening" | "held" | "failing" | "refusing" | "waiting";
+type Trouble = TriggerTrouble["kind"];
 
 export interface HealthView {
   /** When the activations running unheld were last polled, sent an event or refused a call; null when nothing records any. */
   checked: string | null;
   /** The environments whose account holds the trigger back or holds it, and each one's reason, which names its fix. */
   heldBack: Array<{ environment: string; reason: string }>;
-  /**
-   * Where each trouble is: it takes no events; it is held while still taking what its app sends; its last check failed, so it
-   * starts nothing until one works; its calls are refused; or its last check found more than the workspace may run at once.
-   */
+  /** Where each trouble is. */
   troubles: Record<Trouble, Scope>;
+  /** Where it starts nothing until a check works, and where until a version that can run is live. */
+  untilChecked: Scope;
+  untilPublished: Scope;
+  /** Whether an account assigned to an environment would put any of it right. */
+  wantsAccount: boolean;
   /** Where its last check left events for the next ones. */
   moreWaiting: Scope;
   /** The checks whose app listed more at once than a check reads. */
@@ -29,6 +30,7 @@ export interface HealthView {
   errors: Array<{ environment: string | null; reason: string }>;
 }
 
+/** The most serious first. */
 const CARD_WORDS: Record<Trouble, string> = {
   not_listening: "Not listening",
   held: "Held",
@@ -73,6 +75,13 @@ function lastSign(running: TriggerActivationHealth[]): string | null {
   return running.some((h) => POLLED_KINDS.has(h.kind)) ? "Not polled yet" : null;
 }
 
+// A service from before the answer says only whether the trigger listens and whether it is held.
+function troubleOf(h: TriggerActivationHealth): Pick<TriggerTrouble, "kind" | "fix"> | null {
+  if (h.trouble !== undefined) return h.trouble;
+  if (!h.listening) return { kind: "not_listening", fix: null };
+  return h.held_back_by_slot ? { kind: "held", fix: null } : null;
+}
+
 /** Runtime health across ACTIVE activations; null when there is none. */
 export function healthView(health: TriggerActivationHealth[] | null | undefined): HealthView | null {
   const active = (health ?? []).filter((h) => h.active);
@@ -82,20 +91,29 @@ export function healthView(health: TriggerActivationHealth[] | null | undefined)
   // A held or held-back activation's last_error is why, never a failed run.
   const running = active.filter((h) => !h.held_back_by_slot);
   const failed = running.filter((h) => h.last_error);
-  // An app's event that couldn't start a run says nothing of the next one, so only a trigger we check is failing.
-  const checks = failed.filter((h) => h.listening && POLLED_KINDS.has(h.kind));
+  const where = (is: (trouble: Pick<TriggerTrouble, "kind" | "fix">) => boolean): Scope =>
+    scopeOf(
+      active.filter((h) => {
+        const trouble = troubleOf(h);
+        return trouble !== null && is(trouble);
+      }),
+      active,
+    );
   return {
     checked: lastSign(running),
     heldBack: active
       .filter((h) => h.held_back_by_slot)
       .map((h) => ({ environment: h.environment, reason: h.last_error ?? "" })),
     troubles: {
-      not_listening: scopeOf(active.filter((h) => !h.listening), active),
-      held: scopeOf(active.filter((h) => h.listening && h.held_back_by_slot), active),
-      failing: scopeOf(checks.filter((h) => h.status !== "at_run_limit"), active),
-      refusing: scopeOf(failed.filter((h) => h.listening && h.last_refused_at), active),
-      waiting: scopeOf(checks.filter((h) => h.status === "at_run_limit"), active),
+      not_listening: where(({ kind }) => kind === "not_listening"),
+      held: where(({ kind }) => kind === "held"),
+      failing: where(({ kind }) => kind === "failing"),
+      refusing: where(({ kind }) => kind === "refusing"),
+      waiting: where(({ kind }) => kind === "waiting"),
     },
+    untilChecked: where(({ kind, fix }) => kind === "failing" && fix !== "version"),
+    untilPublished: where(({ kind, fix }) => kind === "refusing" || (kind === "failing" && fix === "version")),
+    wantsAccount: active.some((h) => troubleOf(h)?.fix === "account"),
     moreWaiting: scopeOf(running.filter((h) => h.more_waiting), active),
     leftOut: running.flatMap((h) => (h.left_out ? [{ environment: multiEnv ? h.environment : null, ...h.left_out }] : [])),
     errors: failed.map((h) => ({ environment: multiEnv ? h.environment : null, reason: h.last_error ?? "" })),

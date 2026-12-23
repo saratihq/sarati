@@ -388,6 +388,13 @@ everybody from this version on. To send none, set `FAILURE_EMAILS_PER_DAY=0` bef
 also turn them off for one workflow or for all
 ([what is sent, and when](/run/runs/#when-a-workflow-fails-youre-emailed)). Runs that failed before the upgrade email nobody.
 Going back, none is sent; coming forward again, a workflow that failed there in the last 24 hours is emailed about.
+They are emailed too when its trigger stops working
+([when, and what is wrong](/run/runs/#when-its-trigger-stops-working)), and a trigger already broken at the upgrade is
+told of an hour or a day after it.
+
+**The overview keeps a trigger's error through a publish that leaves the trigger as it was**, and the publish says so,
+until a check works. Until now it was gone for up to a minute and then came back. An app's trigger whose live version
+can't run now reads **Live, but its trigger is failing** too.
 
 A workspace's name in an invite email no longer turns into a link when it looks like a web address.
 

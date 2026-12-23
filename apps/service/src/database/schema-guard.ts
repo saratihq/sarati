@@ -385,6 +385,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='review_approvals' AND column_name='nobody_else_could'",
   },
+  {
+    migration: '083_trigger_trouble.sql',
+    probe:
+      "SELECT 1 WHERE (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name || '.' || column_name IN ('runtime_trigger_activations.fault', 'failure_alerts.trigger_ended_at', 'failure_emails.trigger_trouble')) = 3",
+  },
 ];
 
 /**

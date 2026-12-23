@@ -2771,6 +2771,85 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
       },
     );
 
+    it.each(RAILS)(
+      'a %s trigger tells an account it lost from one it was never given, which nobody is emailed about, and is well as soon as an owner assigns one',
+      async (rail) => {
+        const { app: appSlug, name, nodeType, props } = TRIGGERS[rail];
+        const { org, production } = await workspace(`trouble ${rail}`);
+        const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
+        // As it stands once what is wrong with it has been so for two hours.
+        const trouble = async (): Promise<unknown> => {
+          await db.query(
+            `UPDATE runtime_trigger_activations SET fault = fault || jsonb_build_object('since', to_char(now() AT TIME ZONE 'UTC' - interval '2 hours', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+              WHERE workflow_id = $1 AND fault IS NOT NULL`,
+            [wf],
+          );
+          return (await shownOn(org, wf, production)).trouble;
+        };
+        const becomes = (expected: unknown): Promise<void> =>
+          eventually(async () =>
+            expect(await trouble()).toEqual(expected && expect.objectContaining(expected)),
+          );
+        const gone = { kind: 'not_listening', fix: 'account', lasting: true };
+        // Straight in the database, as a publish is refused while the slot serves nothing.
+        const nextVersion = async (): Promise<void> => {
+          await db.query(
+            `WITH next AS (
+               INSERT INTO workflow_versions SELECT (jsonb_populate_record(v, jsonb_build_object('id', gen_random_uuid(), 'version_number', v.version_number + 1))).*
+                 FROM workflow_versions v WHERE v.workflow_id = $1 ORDER BY v.version_number DESC LIMIT 1
+               RETURNING id)
+             UPDATE workflow_env_pointers SET version_id = (SELECT id FROM next) WHERE workflow_id = $1 AND environment_id = $2`,
+            [wf, production],
+          );
+          await reconcile(wf);
+        };
+        const assignNew = async (): Promise<string> => {
+          const account = await fitting(rail);
+          await assignSlot(org, production, appSlug, account);
+          await becomes(null);
+          return account;
+        };
+
+        await becomes({ ...gone, lasting: false });
+        await nextVersion();
+        await becomes({ ...gone, lasting: false });
+
+        const first = await assignNew();
+        await app.get(ConnectionsService).setStatus(first, 'expired', 'Access has expired');
+        await becomes(rail === 'polling' ? gone : { kind: 'held', fix: 'account', lasting: false });
+        await asA(http().delete(`/api/connections/${first}?force=true`)).expect(200);
+        await becomes(gone);
+        await nextVersion();
+        await becomes(gone);
+        await assignNew();
+      },
+    );
+
+    it('a trigger whose account an earlier release found gone is said to have lost it since at least then, by the first reconcile after the upgrade', async () => {
+      const { production, org, account, wf } = await liveTrigger('polling', 'before the upgrade');
+      await asA(http().delete(`/api/connections/${account}?force=true`)).expect(200);
+      await eventually(async () =>
+        expect((await shownOn(org, wf, production)).trouble).toMatchObject({ fix: 'account' }),
+      );
+      await db.query(
+        `UPDATE runtime_trigger_activations SET fault = NULL, last_polled_at = '2026-12-18T09:00:00Z', updated_at = '2026-12-20T09:12:00Z'
+          WHERE workflow_id = $1`,
+        [wf],
+      );
+      expect((await shownOn(org, wf, production)).trouble).toMatchObject({ fix: null, lasting: false });
+      await reconcile(wf);
+      const trouble = {
+        kind: 'not_listening',
+        fix: 'account',
+        since: '2026-12-20T09:12:00.000Z',
+        since_at_least: true,
+        lasting: true,
+      };
+      expect((await shownOn(org, wf, production)).trouble).toEqual(trouble);
+      await reconcile(wf);
+      expect((await shownOn(org, wf, production)).trouble).toEqual(trouble);
+    });
+
     // An account of `org`'s production cluster, as an earlier release's connect made one, found working.
     const clusterAccount = async (org: string): Promise<string> => {
       const id = randomUUID();

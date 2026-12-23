@@ -499,7 +499,8 @@ CREATE TABLE public.runtime_trigger_activations (
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     materialized jsonb,
     webhook_url text,
-    held boolean DEFAULT false NOT NULL
+    held boolean DEFAULT false NOT NULL,
+    fault jsonb
 );
 
 
@@ -2323,12 +2324,14 @@ CREATE TABLE public.failure_alerts (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     workflow_id uuid NOT NULL,
     environment_id uuid NOT NULL,
-    failures integer NOT NULL,
-    first_failed_at timestamp with time zone NOT NULL,
-    last_failed_at timestamp with time zone NOT NULL,
-    last_run_id character varying(200) NOT NULL,
+    failures integer DEFAULT 0 NOT NULL,
+    first_failed_at timestamp with time zone,
+    last_failed_at timestamp with time zone,
+    last_run_id character varying(200),
     emails integer DEFAULT 0 NOT NULL,
     next_email_at timestamp with time zone DEFAULT now() NOT NULL,
+    trigger_trouble jsonb,
+    trigger_ended_at timestamp with time zone,
     CONSTRAINT failure_alerts_pkey PRIMARY KEY (id),
     CONSTRAINT uq_failure_alerts_workflow_environment UNIQUE (workflow_id, environment_id),
     CONSTRAINT failure_alerts_workflow_id_fkey FOREIGN KEY (workflow_id) REFERENCES public.workflows(id) ON DELETE CASCADE,
@@ -2354,6 +2357,7 @@ CREATE TABLE public.failure_emails (
     tried_at timestamp with time zone,
     settled_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    trigger_trouble jsonb,
     CONSTRAINT failure_emails_pkey PRIMARY KEY (id),
     CONSTRAINT failure_emails_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE SET NULL
 );

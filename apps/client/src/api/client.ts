@@ -2875,6 +2875,17 @@ export async function listTriggerCatalog(): Promise<{
 }
 
 /** Runtime health per live canvas-trigger activation — poll cursor + last error. */
+/** What is wrong with a trigger, as the service judges it: the rule is there alone, for the emails too. */
+export interface TriggerTrouble {
+  /** It takes no events; it is held while still taking what its app sends; its checks fail, or its live version can't run; its calls are refused; or its events wait for room. */
+  kind: "not_listening" | "held" | "failing" | "refusing" | "waiting";
+  /** What puts it right; null when nobody has to do anything, or it isn't known yet. */
+  fix: "account" | "version" | "trigger" | null;
+  since: string | null;
+  since_at_least: boolean;
+  lasting: boolean;
+}
+
 export interface TriggerActivationHealth {
   /** The promoted env the activation runs under — canonical name (e.g. "production"). */
   environment: string;
@@ -2898,6 +2909,8 @@ export interface TriggerActivationHealth {
   /** The last check whose app listed more at once than a check reads: when, and after how many events the rest were left out. */
   left_out: { at: string; after: number } | null;
   updated_at: string | null;
+  /** Null while nothing is wrong; absent from a service that doesn't say yet. */
+  trouble?: TriggerTrouble | null;
 }
 
 export async function listTriggerActivations(

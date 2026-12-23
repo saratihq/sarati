@@ -14,6 +14,7 @@ import { TriggersService } from '../src/triggers/triggers.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
+import { rateMinute } from './support/rate-minute';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const FEED = '<rss version="2.0"><channel><title>Posts</title></channel></rss>';
@@ -78,6 +79,7 @@ const rss = (url: string) => docOf('posts', 'rss.new_item', { url });
 describe('how a live trigger stands (e2e, stubbed feed)', () => {
   let app: INestApplication;
   let db: Client;
+  let nextMinute: () => void;
 
   const user = randomUUID();
   const org = randomUUID();
@@ -111,6 +113,7 @@ describe('how a live trigger stands (e2e, stubbed feed)', () => {
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
+    nextMinute = rateMinute(app);
   }, 60_000);
 
   afterAll(async () => {
@@ -121,6 +124,7 @@ describe('how a live trigger stands (e2e, stubbed feed)', () => {
 
   beforeEach(() => {
     gone = false;
+    nextMinute();
   });
 
   async function deploy(doc: object): Promise<string> {
@@ -259,6 +263,7 @@ describe('how a live trigger stands (e2e, stubbed feed)', () => {
         status: 'error',
         listening: true,
         last_error: refusal.body.detail as string,
+        trouble: { kind: 'refusing', fix: 'version', lasting: false },
       });
       expect(Date.parse(refused!.last_refused_at!)).toBeGreaterThanOrEqual(before);
       expect(await listed(id)).toEqual([refused]);
@@ -333,5 +338,87 @@ describe('how a live trigger stands (e2e, stubbed feed)', () => {
     gone = false;
     await app.get(TriggersService).checkAppTriggers();
     expect(await listed(id)).toEqual([expect.objectContaining({ status: 'ok', last_error: null })]);
+  });
+
+  describe('what is wrong with it, and since when', () => {
+    const FAILING = { kind: 'failing', fix: 'trigger', since_at_least: false, lasting: false };
+    const checkAll = () => app.get(TriggersService).checkAppTriggers();
+
+    it('stays through a version that leaves the trigger as it is, which publishing says, until a check works', async () => {
+      const id = await deploy(rss('https://feed.example/one'));
+      expect(await card(id)).toEqual([expect.objectContaining({ trouble: null })]);
+      gone = true;
+      await checkAll();
+      const [before] = await card(id);
+      expect(before!.trouble).toMatchObject(FAILING);
+
+      await commit(id, { ...rss('https://feed.example/one'), description: 'another version' });
+      expect(await publish(id)).toEqual([
+        expect.objectContaining({ listening: true, last_error: NOT_A_FEED, trouble: before!.trouble }),
+      ]);
+      await checkAll();
+      expect((await card(id))[0]!.trouble).toEqual(before!.trouble);
+
+      gone = false;
+      await checkAll();
+      expect(await card(id)).toEqual([expect.objectContaining({ last_error: null, trouble: null })]);
+    });
+
+    it('is over as soon as a set-up answers, and goes on where the new one is refused too', async () => {
+      const id = await deploy(rss('https://feed.example/one'));
+      gone = true;
+      await checkAll();
+      const { since } = (await card(id))[0]!.trouble!;
+      await commit(id, rss('https://feed.example/two'));
+      expect(await publish(id)).toEqual([
+        expect.objectContaining({ trouble: { ...FAILING, kind: 'not_listening', since } }),
+      ]);
+      gone = false;
+      await commit(id, rss('https://feed.example/three'));
+      expect(await publish(id)).toEqual([
+        expect.objectContaining({ listening: true, last_error: null, trouble: null }),
+      ]);
+    });
+
+    it('names a version that can’t run, for a check as for a call, and a new version ends it at once', async () => {
+      const id = await deploy(rss('https://feed.example/one'));
+      const { rows } = await db.query<{ workflow_ir: { edges: object[] } }>(
+        `SELECT workflow_ir FROM workflow_versions WHERE workflow_id = $1`,
+        [id],
+      );
+      const doc = rows[0]!.workflow_ir;
+      const loop = { ...doc.edges[0]!, id: 'again', source_node_id: 'greet' };
+      await db.query(`UPDATE workflow_versions SET workflow_ir = $2 WHERE workflow_id = $1`, [
+        id,
+        JSON.stringify({ ...doc, edges: [...doc.edges, loop] }),
+      ]);
+      await checkAll();
+      expect((await card(id))[0]!.trouble).toMatchObject({ ...FAILING, fix: 'version' });
+
+      await commit(id, { ...rss('https://feed.example/one'), description: 'repaired' });
+      await db.query(
+        `UPDATE workflow_versions SET workflow_ir = $2 WHERE workflow_id = $1 AND version_number = (SELECT max(version_number) FROM workflow_versions WHERE workflow_id = $1)`,
+        [id, JSON.stringify(doc)],
+      );
+      expect(await publish(id)).toEqual([expect.objectContaining({ last_error: null, trouble: null })]);
+    });
+
+    it('is only read by whoever looks: the card and the list write nothing', async () => {
+      const id = await deploy(rss('https://feed.example/one'));
+      gone = true;
+      await checkAll();
+      const written = async () =>
+        (
+          await db.query<{ xmin: string; fault: unknown }>(
+            `SELECT xmin::text, fault FROM runtime_trigger_activations WHERE workflow_id = $1`,
+            [id],
+          )
+        ).rows;
+      const before = await written();
+      await card(id);
+      await listed(id);
+      expect(await written()).toEqual(before);
+      expect((await db.query(`SELECT 1 FROM failure_alerts`)).rowCount).toBe(0);
+    });
   });
 });
