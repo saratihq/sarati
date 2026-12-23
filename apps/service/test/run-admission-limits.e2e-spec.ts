@@ -640,7 +640,7 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
     await held('t8r1');
     await held('t8r2');
 
-    await limits.app.get(TriggersService).runActivationPollCycle();
+    await limits.app.get(TriggersService).checkSchedules();
 
     expect(await runs()).toBe(0);
     expect(await cursor()).toBe(lastFire);
@@ -655,9 +655,9 @@ describe('run limits: a workspace’s runs in flight (e2e, DBOS on)', () => {
 
     fixture.release('/t8r1');
     await until(async () => (await status('t8r1')) === 'completed', 'r1 completed');
-    await limits.app.get(TriggersService).runActivationPollCycle();
+    await limits.app.get(TriggersService).checkSchedules();
     await fixture.untilHit('/ticked');
-    await limits.app.get(TriggersService).runActivationPollCycle();
+    await limits.app.get(TriggersService).checkSchedules();
     expect(await runs()).toBe(1);
     expect(await cursor()).not.toBe(lastFire);
     expect(await health()).toEqual([expect.objectContaining({ status: 'ok' })]);

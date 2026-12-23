@@ -448,6 +448,11 @@ that is months ago. If the workflow sends emails, those go out too.
   and Outlook now look at what is there when their trigger goes live and start nothing for it. Before,
   something created in the two minutes before could start a run.
 
+#### Schedules no longer wait for an app
+
+- **A schedule starts on time while an app answers slowly** or a trigger works through a large import.
+  Before, all triggers were checked one after another.
+
 #### New task in Asana starts for new tasks only
 
 - **Editing an old task starts nothing.** Before, a task that was already in the project started a run

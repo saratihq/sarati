@@ -104,6 +104,8 @@ export interface ChatReply {
 /** Canvas-trigger ACTIVATION kinds the poll cycle drives. */
 const ORCHESTR_SCHEDULE_KIND = 'schedule';
 const POLLING_KIND = 'polling';
+/** One app that answers slowly takes one place of these; each holds a connection of the shared pool of 20 for its lock. */
+const APP_CHECKS_AT_ONCE = 5;
 
 interface ActivationTarget {
   wf: WorkflowEntity;
@@ -623,30 +625,44 @@ export class TriggersService {
     return account === null || account === deliveryAccountId;
   }
 
-  /** One poll cycle over the enabled schedule/polling activations, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
-  async runActivationPollCycle(signal?: AbortSignal): Promise<void> {
-    try {
-      const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
-        where: { paused: false },
-      });
-      let events = 0;
-      for (const row of rows) {
-        if (signal?.aborted) break;
-        if (row.kind !== ORCHESTR_SCHEDULE_KIND && row.kind !== POLLING_KIND) continue;
-        events += await this.pollActivation(row, signal);
-      }
-      if (rows.length > 0) {
-        this.logger.log(`activation poll: ${rows.length} activation(s), ${events} event(s)`);
-      }
-    } catch (err) {
-      this.logger.error(`activation poll cycle failed: ${errorMessage(err)}`);
-    }
+  /** One look at every schedule, apart from the app triggers' so that no app stands in front of a clock. Never throws. */
+  checkSchedules(signal?: AbortSignal): Promise<void> {
+    return this.runActivationPollCycle(ORCHESTR_SCHEDULE_KIND, 1, signal);
+  }
+
+  /** One look at every app trigger that is polled, a few at a time, and at what Composio still holds for none. Never throws. */
+  async checkAppTriggers(signal?: AbortSignal): Promise<void> {
+    await this.runActivationPollCycle(POLLING_KIND, APP_CHECKS_AT_ONCE, signal);
     // Orphan reaper — throttled to the sweep cadence, never throws.
     if (!signal?.aborted && Date.now() - this.lastComposioReapAt >= COMPOSIO_REAP_INTERVAL_MS) {
       this.lastComposioReapAt = Date.now();
       await this.reapOrphanedComposioSubscriptions().catch((err) =>
         this.logger.warn(`composio orphan reaper failed: ${errorMessage(err)}`),
       );
+    }
+  }
+
+  /** One check of each enabled activation of `kind`, admitting the runs of the due ones and waiting for none; once `signal` aborts it admits nothing more. Never throws. */
+  private async runActivationPollCycle(
+    kind: ActivationKind,
+    atOnce: number,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    try {
+      const rows = await this.dataSource.manager.find(RuntimeTriggerActivationEntity, {
+        where: { kind, paused: false },
+      });
+      let events = 0;
+      await runBounded(rows, atOnce, async (row) => {
+        if (signal?.aborted) return;
+        const admitted = await this.pollActivation(row, signal);
+        events += admitted;
+      });
+      if (rows.length > 0) {
+        this.logger.log(`${kind} check: ${rows.length} activation(s), ${events} event(s)`);
+      }
+    } catch (err) {
+      this.logger.error(`${kind} check failed: ${errorMessage(err)}`);
     }
   }
 

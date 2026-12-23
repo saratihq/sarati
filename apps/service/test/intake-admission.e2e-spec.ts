@@ -756,7 +756,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     const seen = await stored(activation, 'seen');
     feeds.set('/items', [{ id: 'primed' }, { id: 'one' }, { id: 'two' }]);
     await refuseRuns([pollWf], 1);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     const epoch = await epochOf(activation);
     const runOf = (item: string) => `${MOCK_USER_ID}:${nameBasedId(activation, epoch, `id:${item}`)}`;
     expect((await runsOf(pollWf)).map((r) => r.id)).toEqual([runOf('one')]);
@@ -764,7 +764,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await lastErrorOf(activation)).toContain('e2e: this run is refused');
 
     await disarm();
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     const runs = await untilCompleted(pollWf, 2);
     expect(runs.map((r) => r.id).sort()).toEqual([runOf('one'), runOf('two')].sort());
     for (const run of runs) {
@@ -773,7 +773,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     }
     expect(await lastErrorOf(activation)).toBeNull();
     expect(await epochOf(activation)).not.toBe(epoch);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     expect(await runsOf(pollWf)).toHaveLength(2);
   });
 
@@ -857,18 +857,18 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
       [activation, lastFire],
     );
     await refuseRuns([scheduleWf], 0);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkSchedules();
     expect(await runsOf(scheduleWf)).toEqual([]);
     expect(await stored(activation, 'schedule.lastFire')).toBe(lastFire);
 
     const epoch = await epochOf(activation);
 
     await disarm();
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkSchedules();
     const [run] = await untilCompleted(scheduleWf, 1);
     expect(run!.id).toBe(`${MOCK_USER_ID}:${nameBasedId(activation, epoch, tick)}`);
     expect(await stored(activation, 'schedule.lastFire')).not.toBe(lastFire);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkSchedules();
     expect(await runsOf(scheduleWf)).toHaveLength(1);
   });
 
@@ -881,7 +881,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
         WHERE activation_id = $1 AND key = 'seen'`,
       [activation],
     );
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     const runs = await untilCompleted(pollWf, 3);
     const again = `${MOCK_USER_ID}:${nameBasedId(activation, epoch, 'id:one')}`;
     expect(runs.map((r) => r.id)).toContain(again);
@@ -901,7 +901,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await stored(activation, ADMISSION_EPOCH_KEY)).toBeNull();
 
     feeds.set('/after', [{ id: 'primed after' }, { id: 'two' }]);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     const [after, ...others] = (await untilCompleted(pollWf, 4)).filter((r) => !before.includes(r.id));
     expect(others).toEqual([]);
     await workflowSucceeded(after!.id);
@@ -917,7 +917,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     const items = [{ id: 'order-1' }, { id: 'order-2', categories }, { id: 'order-3' }];
     feeds.set('/after', items);
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     const runs = (await runsOf(pollWf)).filter((r) => !before.includes(r.id));
     expect(runs.map((r) => r.id).sort()).toEqual(
       ['order-1', 'order-2', 'order-3'].map((i) => runOf(i)).sort(),
@@ -933,7 +933,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     const next = await epochOf(activation);
     expect(next).not.toBe(epoch);
     feeds.set('/after', [...items, { id: 'order-4' }]);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     await workflowSucceeded(runOf('order-4', next));
     expect(await runsOf(pollWf)).toHaveLength(before.length + 4);
   });
@@ -974,7 +974,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     });
     try {
       feeds.set('/after', [{ id: 'large-1' }, { id: 'large-2' }]);
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
       const runs = (await runsOf(pollWf)).filter((r) => !before.includes(r.id));
       expect(runs).toHaveLength(2);
       for (const { id } of runs) {
@@ -987,7 +987,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
         expect(await workflowStatus(id)).toBeNull();
       }
       expect(await lastErrorOf(activation)).toBeNull();
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
       expect(await runsOf(pollWf)).toHaveLength(before.length + 2);
     } finally {
       await save(version!.doc);
@@ -1025,7 +1025,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     const activation = await activationOf(wf);
     feeds.set('/acked', [{ id: 'primed' }, { id: 'one' }, { id: 'two' }]);
     await refuseRuns([wf], 1);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     await disarm();
     const epoch = await epochOf(activation);
     const runOf = (item: string) => `${MOCK_USER_ID}:${nameBasedId(activation, epoch, `id:${item}`)}`;
@@ -1034,7 +1034,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     // As a system database that does not hold the run leaves it: DBOS switched on after it ran in process, or restored apart.
     await dbos.query(`DELETE FROM dbos.workflow_status WHERE workflow_uuid = $1`, [runOf('one')]);
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     expect(await lastErrorOf(activation)).toBeNull();
     expect(await stored(activation, 'seen')).toEqual(expect.arrayContaining(['id:one', 'id:two']));
     const runs = await untilCompleted(wf, 2);
@@ -1042,7 +1042,7 @@ describe('intake admission before acknowledgement (e2e, isolated DB, DBOS on, mo
     expect(await workflowStatus(runOf('one'))).toBeNull();
     await workflowSucceeded(runOf('two'));
     for (const run of runs) expect(await stepsOf(run.id)).toEqual(['say']);
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     expect(await runsOf(wf)).toHaveLength(2);
     expect(await lastErrorOf(activation)).toBeNull();
   });

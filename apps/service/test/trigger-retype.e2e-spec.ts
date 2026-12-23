@@ -536,7 +536,10 @@ describe('changing a live trigger (e2e, isolated DB, fake providers)', () => {
     }
   };
 
-  const poll = (): Promise<void> => app.get(TriggersService).runActivationPollCycle();
+  const poll = async (): Promise<void> => {
+    await app.get(TriggersService).checkSchedules();
+    await app.get(TriggersService).checkAppTriggers();
+  };
 
   // Publish while the publish's own reconcile is held back, as a busy queue holds it.
   const publishUnreconciled = async (wfId: string, doc: Record<string, unknown>): Promise<void> => {

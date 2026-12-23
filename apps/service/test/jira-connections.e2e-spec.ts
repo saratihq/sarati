@@ -318,7 +318,7 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
       await app.get(TriggerReconcilerService).reconcile(wfId);
 
       jiraIssues = [issue('2', 'ENG-2'), issue('1', 'ENG-1')];
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
 
       const basic = `Basic ${Buffer.from(`${EMAIL}:${API_TOKEN}`).toString('base64')}`;
       const engHits = jiraHits.filter((h) => h.jql?.includes('project = "ENG"'));
@@ -344,7 +344,7 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
       jiraIssues = [issue('3', 'TOK-1')];
       const wfId = await deploy(org, pollingDoc('jira token poll', 'TOK'));
       await app.get(TriggerReconcilerService).reconcile(wfId);
-      await app.get(TriggersService).runActivationPollCycle();
+      await app.get(TriggersService).checkAppTriggers();
 
       expect(jiraHits.filter((h) => h.jql?.includes('project = "TOK"'))).toEqual([]);
       expect(await activationError(wfId)).toBe(

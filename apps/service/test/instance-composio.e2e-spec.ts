@@ -628,7 +628,7 @@ describe('an instance with its own Composio account (e2e, isolated DB, loopback 
     const before = fixture.executions().length;
     await app.get(TriggerReconcilerService).reconcile(workflowId);
     const triggers = app.get(TriggersService);
-    for (let cycle = 0; cycle < 3; cycle++) await triggers.runActivationPollCycle();
+    for (let cycle = 0; cycle < 3; cycle++) await triggers.checkAppTriggers();
     const activation = await db.query(
       `SELECT kind, trigger_type, connection_id, materialized->'connection' AS stood_up_as, last_error
          FROM runtime_trigger_activations WHERE workflow_id = $1`,

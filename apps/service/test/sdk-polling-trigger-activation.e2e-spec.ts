@@ -224,7 +224,7 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
       { id: 'b', title: 'hello from the feed' },
     ];
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
 
     const runId = await latestTriggerRunId(wfId);
     expect(runId).not.toBeNull();
@@ -243,7 +243,7 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
   it('a poll turn with NO new items fires nothing (dedup holds, activation stays clean)', async () => {
     const before = await latestTriggerRunId(wfId);
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
 
     expect(await latestTriggerRunId(wfId)).toBe(before); // no new run
     const err = await db.query(`SELECT last_error FROM runtime_trigger_activations WHERE workflow_id = $1`, [
@@ -274,7 +274,7 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
     );
 
     // A poll cycle must not fire a run for a connection trigger with no slot.
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
     expect(await latestTriggerRunId(slackWfId)).toBeNull();
   });
 });

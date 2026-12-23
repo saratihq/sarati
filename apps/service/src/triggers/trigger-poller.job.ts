@@ -6,11 +6,13 @@ import type { EnvConfig } from '../config/env.config';
 import { JobRegistry } from '../jobs/jobs.module';
 import { TriggersService } from './triggers.service';
 
-const QUEUE = 'trigger-poll';
+/** Keeps its name: an earlier release gone back to checks every trigger on it. */
+const APPS_QUEUE = 'trigger-poll';
+const SCHEDULES_QUEUE = 'schedule-poll';
 
 /**
- * Schedules the runtime trigger poll as a pg-boss singleton (distributed-lock-safe across
- * replicas). Interval from TRIGGER_POLL_INTERVAL_SECONDS (0 disables), floored at 1 minute.
+ * Has the schedules and the polled app triggers checked, each on a pg-boss queue and a beat of its own, so
+ * a schedule never waits for an app. Interval from TRIGGER_POLL_INTERVAL_SECONDS (0 disables), floored at 1 minute.
  */
 @Injectable()
 export class TriggerPollerJob implements OnModuleInit {
@@ -32,9 +34,14 @@ export class TriggerPollerJob implements OnModuleInit {
     const minutes = Math.max(1, Math.round(env.triggerPollIntervalSeconds / 60));
     try {
       const on = await this.jobs.register(async (queues) => {
-        await queues.createQueue(QUEUE);
-        await queues.work(QUEUE, (_jobs, signal) => this.triggers.runActivationPollCycle(signal));
-        await queues.schedule(QUEUE, `*/${minutes} * * * *`);
+        for (const queue of [SCHEDULES_QUEUE, APPS_QUEUE]) {
+          await queues.createQueue(queue);
+          // `short` keeps one waiting job at most, however long the check before it takes.
+          await queues.updateQueue(queue, { name: queue, policy: 'short' });
+          await queues.schedule(queue, `*/${minutes} * * * *`);
+        }
+        await queues.work(SCHEDULES_QUEUE, (_jobs, signal) => this.triggers.checkSchedules(signal));
+        await queues.work(APPS_QUEUE, (_jobs, signal) => this.triggers.checkAppTriggers(signal));
       });
       this.logger.log(
         on ? `trigger poller scheduled every ${minutes}m (pg-boss singleton)` : 'trigger poller disabled',

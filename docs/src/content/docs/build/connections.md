@@ -186,7 +186,8 @@ secret, deliveries are rejected rather than run.
 Polling triggers need none of this — they reach out rather than being pushed to. Gmail's **New
 Email** is one: on a one-click account it asks Gmail through your Composio project on every poll
 (once a minute by default, `TRIGGER_POLL_INTERVAL_SECONDS`), whether or not mail arrived — 1,440 tool
-calls a day against the project's monthly allowance. Composio's **New Gmail Message Received
+calls a day against the project's monthly allowance, and up to 20 more for every 100 mails that come
+in at once. Composio's **New Gmail Message Received
 Trigger** is pushed instead — so it needs the public URL above — and costs one trigger event per mail.
 Your own `curl` to a [webhook trigger](/build/triggers/) also works without a tunnel, because it is on
 the same machine.

@@ -199,7 +199,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
   it('a poll turn with a NEW event fires a real run of the live version', async () => {
     pollSpy.mockResolvedValueOnce({ events: [{ payload: { title: 'hello from the feed' } }], more: false });
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
 
     // The mock was called with the polling trigger type and the node's props.
     expect(pollSpy).toHaveBeenCalledWith(
@@ -217,7 +217,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
     const before = await latestTriggerRunId();
     pollSpy.mockResolvedValueOnce({ events: [], more: false });
 
-    await app.get(TriggersService).runActivationPollCycle();
+    await app.get(TriggersService).checkAppTriggers();
 
     expect(await latestTriggerRunId()).toBe(before); // no new run
     const err = await db.query(`SELECT last_error FROM runtime_trigger_activations WHERE workflow_id = $1`, [

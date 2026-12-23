@@ -218,9 +218,13 @@ minute apart, and none is left out: 1,000 rows pasted into a sheet take about te
 or moved in from another one. A task taken out and put back starts nothing. In a project that holds more
 than 5,000 tasks when the trigger goes live, only tasks created from then on start a run.
 
-A schedule starts its next run on time, even while its last one is still going. If two at once would
-do harm, give it more time between runs. An interval counts from the minute the last run started in:
-after a run at 9:00:36, *every 15 minutes* runs again at 9:15.
+A schedule starts its next run on time, even while its last one is still going, or while an app takes
+long to answer. If two at once would do harm, give it more time between runs. An interval counts from
+the minute the last run started in: after a run at 9:00:36, *every 15 minutes* runs again at 9:15.
+
+App triggers are checked five at a time, and the next round begins when the last one is done. So while
+one of them works through a large import, the others can be checked a little less often than every
+minute.
 
 ## Changing a live app trigger
 

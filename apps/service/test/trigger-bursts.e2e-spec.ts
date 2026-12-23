@@ -129,7 +129,7 @@ describe('a trigger after an import (e2e, stubbed HubSpot, Asana and Composio)',
 
   const call = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${key}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
-  const poll = (): Promise<void> => app.get(TriggersService).runActivationPollCycle();
+  const poll = (): Promise<void> => app.get(TriggersService).checkAppTriggers();
 
   beforeAll(async () => {
     const url = await createE2eDatabase(ADMIN_URL);
