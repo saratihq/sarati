@@ -443,7 +443,7 @@ describe('history says which key or agent acted for a person (e2e, real MCP clie
       expect(rowCount).toBe(1);
       expect(await deletionFinished(sqlOverClient(db), gone.id)).toBe(false);
       expect(await deletion().finish(gone.id)).toBe(true);
-      expect(await columnsHolding(db, '5521')).toEqual([]);
+      for (const trace of ['late-5521', '-000000005521']) expect(await columnsHolding(db, trace)).toEqual([]);
       expect(await deletionFinished(sqlOverClient(db), gone.id)).toBe(true);
     },
   );
@@ -463,6 +463,41 @@ describe('history says which key or agent acted for a person (e2e, real MCP clie
       { type: 'api_key.revoked', subject_id: null, name: null, reason: 'membership_ended' },
     ]);
     for (const trace of ['Slipped in 7742', key.id]) expect(await columnsHolding(db, trace)).toEqual([]);
+  });
+
+  it('a deletion finishes after the workspace of its key and agent was deleted first, and neither is named any more', async () => {
+    const other = await as(owner.session, http().post('/api/orgs'), owner.personalOrg)
+      .send({ name: 'Closed first' })
+      .expect(201);
+    const org = other.body.id as string;
+    const gone = await insertAccount(db, 'outlives', SECRET_KEY);
+    await addMember(db, org, gone.id, 'member');
+    const [key, agent] = [
+      await keyOf(gone, org, 'Outlived 8813'),
+      await agentOf(gone, org, 'Outlived 8813', 'c-8813'),
+    ];
+    await as(owner.session, http().delete(`/api/orgs/${org}`), owner.personalOrg).expect(200);
+    const ended = async (): Promise<unknown[]> =>
+      (
+        await db.query(
+          `SELECT type, org_id, subject_id FROM domain_events WHERE payload ->> 'user_id' = $1 ORDER BY type`,
+          [gone.id],
+        )
+      ).rows;
+    expect(await ended()).toEqual([
+      { type: 'agent.disconnected', org_id: null, subject_id: agent.id },
+      { type: 'api_key.revoked', org_id: null, subject_id: key.id },
+    ]);
+
+    await deletion().mark(gone.id);
+    expect(await deletion().finish(gone.id)).toBe(true);
+    expect(await ended()).toEqual([
+      { type: 'agent.disconnected', org_id: null, subject_id: null },
+      { type: 'api_key.revoked', org_id: null, subject_id: null },
+    ]);
+    for (const trace of ['Outlived 8813', 'c-8813', key.id, agent.id]) {
+      expect([trace, await columnsHolding(db, trace)]).toEqual([trace, []]);
+    }
   });
 
   it('the question every pass asks of the events goes by their two indexes, never by reading them all', async () => {

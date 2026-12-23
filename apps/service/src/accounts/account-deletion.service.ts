@@ -568,7 +568,7 @@ export class AccountDeletionService implements OnApplicationBootstrap, OnModuleD
         `UPDATE domain_events e SET subject_id = NULL, payload = (
            SELECT json_object_agg(kv.k, CASE WHEN kv.k NOT IN ('name', 'client_id') THEN kv.v END)
              FROM json_each(e.payload) AS kv(k, v))
-          WHERE e.org_id = ANY($2::uuid[]) AND ${namesCredential('e', '$1')}`,
+          WHERE (e.org_id IS NULL OR e.org_id = ANY($2::uuid[])) AND ${namesCredential('e', '$1')}`,
         [account.id, ids],
       );
       await rawMutate(

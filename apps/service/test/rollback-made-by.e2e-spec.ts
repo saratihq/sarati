@@ -1,3 +1,4 @@
+import { unfinishedTombstone } from '../src/accounts/account-deletion.sql';
 import { recordCredentialMade } from '../src/auth/credential-events';
 import { TEAM_SCOPES } from '../src/auth/scopes';
 import { sqlOverClient } from '../src/database/sql-port';
@@ -13,6 +14,7 @@ const SECRET_KEY = 'an-e2e-secret-key-for-makers-across-a-rollback';
 const ENV = { MOCK_AUTH: 'false', LOCAL_AUTH_ENABLED: 'true', SECRET_KEY };
 const USED = 'Used 6630';
 const UNUSED = 'Unused 6631';
+const CLOSED = 'Closed 6632';
 
 /** A workflow a key may call, whose second step says `text`. */
 const flow = (text: string): Record<string, unknown> => {
@@ -61,6 +63,12 @@ describe(`what a key made, on going back to ${BEFORE_081.tag} (e2e)`, () => {
     const owner = await insertAccount(db, 'owner', SECRET_KEY);
     const priya = await insertAccount(db, 'priya', SECRET_KEY);
     const quiet = await insertAccount(db, 'quiet', SECRET_KEY);
+    const outlives = await insertAccount(db, 'outlives', SECRET_KEY);
+    const closed = (await ok('POST', '/api/orgs', owner.session, { name: 'Closed first' })).id as string;
+    await addMember(db, closed, outlives.id, 'member');
+    await insertApiKey(db, outlives.id, closed, { scopes: ['workflow:view'], name: CLOSED });
+    await ok('DELETE', `/api/orgs/${closed}`, owner.session);
+    expect(await columnsHolding(db, CLOSED)).toEqual(['domain_events.payload']);
     const shared = (await ok('POST', '/api/orgs', owner.session, { name: 'Team' })).id as string;
     team = shared;
     for (const { id } of [priya, quiet]) await addMember(db, team, id, 'member');
@@ -128,22 +136,29 @@ describe(`what a key made, on going back to ${BEFORE_081.tag} (e2e)`, () => {
           [gone],
         )
       ).rows.length === 1;
-    for (const person of [priya, quiet]) {
+    team = '';
+    for (const person of [priya, quiet, outlives]) {
       await ok('POST', '/api/account/deletion', person.session, { confirm_email: person.email });
       await rollback.eventually(() => finished(person), Boolean, `${person.name}'s deletion finishing there`);
     }
-    expect(await columnsHolding(db, USED)).not.toEqual([]);
+    team = shared;
+    for (const name of [USED, CLOSED]) expect(await columnsHolding(db, name)).not.toEqual([]);
     await service.crash();
 
     await rollback.migrate('this');
     base = (await rollback.boot('this', ENV)).base;
-    for (const name of [USED, UNUSED]) {
+    for (const name of [USED, UNUSED, CLOSED]) {
       await rollback.eventually(
         () => columnsHolding(db, name),
         (columns) => columns.length === 0,
         `'${name}' gone from every column`,
       );
     }
+    await rollback.eventually(
+      async () => (await db.query(`SELECT u.name FROM users u WHERE ${unfinishedTombstone('u')}`)).rows,
+      (open) => open.length === 0,
+      'every deletion finished again',
+    );
     expect(await ok('GET', review, await sessionFor(db, owner.id, SECRET_KEY))).toMatchObject({
       author_name: 'Deleted user',
       made_by: { kind: 'api_key', name: null },
