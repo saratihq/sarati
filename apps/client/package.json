@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/language": "^6.12.4",
     "@uiw/react-codemirror": "^4.25.11",
     "@xyflow/react": "^12.11.1",
     "class-variance-authority": "^0.7.1",

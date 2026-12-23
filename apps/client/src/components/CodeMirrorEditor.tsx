@@ -1,9 +1,10 @@
 "use client";
 
 import { useMemo } from "react";
-import CodeMirror, { EditorView } from "@uiw/react-codemirror";
+import CodeMirror, { EditorView, Prec } from "@uiw/react-codemirror";
 import { javascript } from "@codemirror/lang-javascript";
 import { useTheme } from "next-themes";
+import { codeColours } from "@/lib/codeColours";
 
 export interface CodeMirrorEditorProps {
   value: string;
@@ -13,7 +14,7 @@ export interface CodeMirrorEditorProps {
   ariaLabel: string;
 }
 
-/** Frame overlay only — token colours come from @uiw's built-in light/dark themes. */
+/** Frame overlay only — token colours come from `codeColours`, over @uiw's built-in light/dark themes. */
 const frame = EditorView.theme({
   "&": {
     fontSize: "11px",
@@ -32,20 +33,23 @@ const frame = EditorView.theme({
   ".cm-gutters": {
     background: "transparent",
     border: "none",
-    color: "var(--orchestr-ink-subtle)",
   },
   ".cm-activeLine": { background: "rgb(var(--orchestr-chrome-rgb) / 0.04)" },
   ".cm-activeLineGutter": { background: "rgb(var(--orchestr-chrome-rgb) / 0.04)" },
 });
 
+// Above the built-in dark theme, whose own line numbers are too faint.
+const lineNumbers = Prec.highest(EditorView.theme({ ".cm-gutters": { color: "var(--orchestr-ink-subtle)" } }));
+
 /** CodeMirror surface for the Code node snippet; must load behind an `ssr:false` boundary. */
 export default function CodeMirrorEditor({ value, language, onChange, ariaLabel }: CodeMirrorEditorProps) {
   // `resolvedTheme`, not `theme`: it collapses "system" to the concrete light/dark the palette needs.
   const { resolvedTheme } = useTheme();
+  const theme = resolvedTheme === "light" ? "light" : "dark";
   // Rebuild the language extension when the mode flips so TS syntax parses.
   const extensions = useMemo(
-    () => [javascript({ typescript: language === "ts", jsx: false }), frame, EditorView.lineWrapping],
-    [language],
+    () => [javascript({ typescript: language === "ts", jsx: false }), frame, lineNumbers, codeColours[theme], EditorView.lineWrapping],
+    [language, theme],
   );
   return (
     // Escape stays with the editor: CodeMirror's Escape-then-Tab is how keyboard focus leaves it.
@@ -59,7 +63,7 @@ export default function CodeMirrorEditor({ value, language, onChange, ariaLabel 
       <CodeMirror
         value={value}
         onChange={onChange}
-        theme={resolvedTheme === "light" ? "light" : "dark"}
+        theme={theme}
         extensions={extensions}
         minHeight="140px"
         maxHeight="360px"

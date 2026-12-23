@@ -520,6 +520,8 @@ interface UpstreamStep {
   isTrigger: boolean;
   /** The trigger's kind; absent on a step. */
   triggerKind?: TriggerKind;
+  /** Whether it has a "Test this step"; absent on a trigger. */
+  testable?: boolean;
   /** Its live output; absent until the step has been tested. */
   sample?: unknown;
 }
@@ -611,7 +613,7 @@ function upstreamStepsFor(doc: Record<string, unknown>, nodeId: string): Upstrea
       id: n.id,
       name: n.name && n.name.trim() ? n.name : n.id,
       isTrigger,
-      ...(isTrigger ? { triggerKind: kindOf(n.node_type) } : {}),
+      ...(isTrigger ? { triggerKind: kindOf(n.node_type) } : { testable: canTestAlone(n) }),
     });
   }
   return out;
@@ -1142,7 +1144,7 @@ function ReferencePicker({
                   className="px-3 pb-1.5 pt-0.5 text-[9px] leading-snug"
                   style={{ color: "var(--orchestr-ink-subtle)" }}
                 >
-                  Open this step and Test it to list its fields.
+                  {s.testable ? "Open this step and Test it to list its fields." : "Run the workflow once to list its fields."}
                 </div>
               )}
             </div>
@@ -3390,6 +3392,15 @@ function IfEditor({
   );
 }
 
+/** What fills the list of a step's fields where a Code step has none to offer. */
+function howToListFields(s: UpstreamStep): string {
+  if (s.triggerKind === "manual") return "Started by hand, it brings no data.";
+  if (s.triggerKind && TAKES_SAMPLES.has(s.triggerKind)) return "Open that step and load a sample event to list its fields.";
+  if (s.isTrigger) return "Its fields show here after a run that brings some.";
+  if (s.sample !== undefined) return "What it gave has no fields.";
+  return s.testable ? "Test that step to list its fields." : "Run the workflow once to list its fields.";
+}
+
 /**
  * The Code node's in-scope data map: every upstream step as the exact token the snippet reads it by
  * (`trigger` or `steps.<id>`), with its sampled paths. Click copies — an insert would fight the caret.
@@ -3449,9 +3460,7 @@ function CodeUpstreamRefs({ upstream }: { upstream: UpstreamStep[] }) {
                 </div>
               ) : (
                 <p className="pl-2 text-[9px] m-0" style={{ color: "var(--orchestr-ink-subtle)" }}>
-                  {s.isTrigger
-                    ? "No sample yet — catch or paste one via a field's {} picker."
-                    : "Test that step to list its fields."}
+                  {howToListFields(s)}
                 </p>
               )}
             </div>
