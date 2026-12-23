@@ -35,10 +35,11 @@ export function acceptedSessionSql(alias: string): string {
   return `${liveSessionSql(alias)} AND ${alias}.state = 'active'`;
 }
 
-/** An accepted session's opening, to the microsecond in `opened_at`: the one thing about it neither a renewal nor a new id changes; and the device it was last renewed from. */
+/** An accepted session's opening, to the microsecond in `opened_at`: which neither a renewal nor a new id changes; the provider it was opened through, null for a password; and the device it was last renewed from. */
 export interface OpenedSession {
   opened_at: string;
   signed_in_at: Date;
+  idp: string | null;
   user_agent: string | null;
 }
 
@@ -46,7 +47,7 @@ export interface OpenedSession {
 export async function openedSessionOf(sql: Sql, sessionId: string): Promise<OpenedSession | null> {
   const [session] = await sql<OpenedSession>(
     `SELECT (extract(epoch FROM s.created_at) * 1000000)::bigint::text AS opened_at,
-            s.created_at AS signed_in_at, s.user_agent
+            s.created_at AS signed_in_at, s.idp, s.user_agent
        FROM auth_sessions s WHERE s.id = $1 AND ${acceptedSessionSql('s')}`,
     [sessionId],
   );

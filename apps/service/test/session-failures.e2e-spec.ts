@@ -6,8 +6,19 @@ import { AccountDeletionService } from '../src/accounts/account-deletion.service
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { pause } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
+import { OidcBrowser } from './support/oidc-browser';
+import { type RealIdp, startRealIdp } from './support/oidc-idp';
+import { GithubFake, GoogleFake } from './support/provider-fakes';
 import { rateMinute } from './support/rate-minute';
-import { bootSsoApp, clientAddress, from, snapshotEnv, SSO_SECRET_KEY } from './support/sso-app';
+import {
+  bootSsoApp,
+  clientAddress,
+  from,
+  newBinding,
+  REDIRECT_URI,
+  snapshotEnv,
+  SSO_SECRET_KEY,
+} from './support/sso-app';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 import { stepNow, totpNow, wrongTotpNow } from './support/totp';
 
@@ -23,14 +34,18 @@ const CODES_SUBJECT =
   'Too many wrong two-step verification codes on a device signed in to your Sarati account';
 
 type Outcome = [status: number, code: string | undefined];
+type Provider = 'google' | 'github' | 'oidc';
 const NINE_WRONG_PASSWORDS: Outcome[] = Array<Outcome>(9).fill([401, 'invalid_credentials']);
 const PAUSED: Outcome = [429, 'confirm_paused'];
 
-/** What a signed-in session gives to confirm it's you is counted against that session alone (constitution rows 30 and 33). */
+/** What a signed-in session gives to confirm it's you is counted against that session alone, but a password against its account and provider where it was opened without one (constitution rows 30 and 33). */
 describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
   let app: INestApplication;
   let db: Client;
   let catcher: MailCatcher;
+  let idp: RealIdp;
+  const google = new GoogleFake();
+  const github = new GithubFake();
   let restoreEnv: () => void;
   /** The rate limits' minute has passed: ten requests from one sign-in are let through again. */
   let aMinuteLater: () => void;
@@ -38,11 +53,23 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
   beforeAll(async () => {
     restoreEnv = snapshotEnv();
     catcher = await startMailCatcher();
+    await Promise.all([google.start(), github.start()]);
+    idp = await startRealIdp({ redirectUri: REDIRECT_URI, accounts: {} });
     const databaseUrl = await createE2eDatabase(ADMIN_URL);
     db = new Client({ connectionString: databaseUrl });
     await db.connect();
     app = await bootSsoApp(databaseUrl, {
       LOCAL_AUTH_ENABLED: 'true',
+      OIDC_ISSUER: idp.issuer,
+      OIDC_CLIENT_ID: idp.clientId,
+      OIDC_CLIENT_SECRET: idp.clientSecret,
+      AUTH_GOOGLE_CLIENT_ID: google.clientId,
+      AUTH_GOOGLE_CLIENT_SECRET: google.clientSecret,
+      AUTH_GOOGLE_ISSUER: google.issuer,
+      AUTH_GITHUB_CLIENT_ID: github.clientId,
+      AUTH_GITHUB_CLIENT_SECRET: github.clientSecret,
+      AUTH_GITHUB_URL: github.webUrl,
+      AUTH_GITHUB_API_URL: github.apiUrl,
       SMTP_HOST: '127.0.0.1',
       SMTP_PORT: String(catcher.port),
       EMAIL_FROM: 'Sarati <no-reply@e2e.local>',
@@ -55,6 +82,7 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     await app?.close();
     await db?.end();
     await catcher?.close();
+    await Promise.all([google.stop(), github.stop(), idp?.stop()]);
     restoreEnv();
     process.env.DATABASE_URL = ADMIN_URL;
   });
@@ -329,5 +357,147 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     expect((await wrongPasswords(await sessionOf(max), 10)).at(-1)).toEqual(PAUSED);
     await pause(500);
     expect(mailsTo(max)).toEqual([]);
+  });
+
+  describe('in a session opened through a provider, which takes no password', () => {
+    const NAMES = { google: 'Google', github: 'GitHub', oidc: 'single sign-on' };
+    const issuerOf = (provider: Provider): string =>
+      ({ google: 'https://accounts.google.com', github: 'https://github.com', oidc: idp.issuer })[provider];
+
+    /** `who`, a password account, connected to `provider` too, signing in there as `<label>`. */
+    const connect = async (who: Account, provider: Provider): Promise<string> => {
+      const login = `${provider}-${who.id}`;
+      const subject = {
+        google: () => google.add(login, { email: who.email }).sub,
+        github: () =>
+          String(
+            github.add(login, [{ email: who.email, primary: true, verified: true, visibility: 'private' }])
+              .id,
+          ),
+        oidc: () => {
+          idp.setAccounts({ [login]: { email: who.email, email_verified: true, name: login } });
+          return login;
+        },
+      }[provider]();
+      await db.query(
+        `INSERT INTO user_identities (id, user_id, issuer, subject, created_at) VALUES (gen_random_uuid(), $1, $2, $3, now())`,
+        [who.id, issuerOf(provider), subject],
+      );
+      return login;
+    };
+
+    const back = async (provider: Provider, url: string, login: string) => {
+      if (provider === 'oidc') return new OidcBrowser().authorize(url, REDIRECT_URI, login);
+      const params = await (provider === 'google' ? google : github).authorize(url, login);
+      return { code: params.get('code'), state: params.get('state'), iss: params.get('iss') };
+    };
+
+    /** What signing in through `provider` as `login` answers, by the provider's own pages. */
+    const through = async (provider: Provider, login: string): Promise<request.Response> => {
+      const address = clientAddress();
+      const { binding, bindingHash } = newBinding();
+      const started = await from(app, address)
+        .post(`/api/auth/${provider}/start`)
+        .send({ binding_hash: bindingHash })
+        .expect(200);
+      const { code, state, iss } = await back(provider, started.body.authorize_url as string, login);
+      return from(app, address)
+        .post(`/api/auth/${provider}/complete`)
+        .send({ code, state, binding, ...(iss === null ? {} : { iss }) })
+        .expect(200);
+    };
+    const tokenThrough = async (provider: Provider, login: string): Promise<string> =>
+      (await through(provider, login)).body.token as string;
+    const signOut = (token: string) =>
+      from(app)
+        .post('/api/auth/session/sign-out')
+        .set(SAME_SITE)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(204);
+
+    it.each<Provider>(['google', 'github', 'oidc'])(
+      'signing out and in again through %s brings no fresh tries, while a session opened by the password keeps its own',
+      async (provider) => {
+        const who = await person(`again-${provider}`);
+        const login = await connect(who, provider);
+        const byPassword = await sessionOf(who);
+
+        const first = await tokenThrough(provider, login);
+        expect(await wrongPasswords(first, 5)).toEqual(NINE_WRONG_PASSWORDS.slice(0, 5));
+        await signOut(first);
+        const second = await tokenThrough(provider, login);
+        aMinuteLater();
+        expect(await wrongPasswords(second, 5)).toEqual([...NINE_WRONG_PASSWORDS.slice(0, 4), PAUSED]);
+        await signOut(second);
+
+        const third = await tokenThrough(provider, login);
+        aMinuteLater();
+        const right = await confirm(third, { password: who.password });
+        expect([...outcome(right), right.body.issuer]).toEqual([...PAUSED, issuerOf(provider)]);
+        expect(outcome(await change(third, who.password))).toEqual(PAUSED);
+
+        expect(await wrongPasswords(byPassword, 1)).toEqual(NINE_WRONG_PASSWORDS.slice(0, 1));
+        await confirm(byPassword, { password: who.password }).expect(200);
+        const notice = await catcher.to(
+          who.email,
+          `Too many wrong passwords on devices signed in to Sarati with ${NAMES[provider]}`,
+        );
+        expect(notice.text).toContain(
+          `Too many wrong passwords were given on devices signed in to your Sarati account with ${NAMES[provider]}.`,
+        );
+        expect(notice.raw).not.toContain(issuerOf(provider));
+      },
+    );
+
+    it('are counted apart for each provider, and cleared by the right one', async () => {
+      const ned = await person('ned');
+      const [byGoogle, byGithub] = [
+        await tokenThrough('google', await connect(ned, 'google')),
+        await tokenThrough('github', await connect(ned, 'github')),
+      ];
+      expect(await wrongPasswords(byGoogle, 9)).toEqual(NINE_WRONG_PASSWORDS);
+      expect(await wrongPasswords(byGithub, 1)).toEqual(NINE_WRONG_PASSWORDS.slice(0, 1));
+      aMinuteLater();
+      await confirm(byGoogle, { password: ned.password }).expect(200);
+      expect(await wrongPasswords(byGoogle, 9)).toEqual(NINE_WRONG_PASSWORDS);
+      aMinuteLater();
+      expect(outcome(await confirm(byGoogle, { password: 'x' }))).toEqual(PAUSED);
+      await confirm(byGithub, { password: ned.password }).expect(200);
+    });
+
+    it('are one account’s alone: another signed in through the same provider confirms', async () => {
+      const [oda, pia] = [await person('oda'), await person('pia')];
+      const [odas, pias] = [
+        await tokenThrough('google', await connect(oda, 'google')),
+        await tokenThrough('google', await connect(pia, 'google')),
+      ];
+      expect((await wrongPasswords(odas, 10)).at(-1)).toEqual(PAUSED);
+      await confirm(pias, { password: pia.password }).expect(200);
+    });
+
+    it('are the provider’s with two-step on too, past a code that passed, while codes stay each session’s own', async () => {
+      const quin = await person('quin');
+      const login = await connect(quin, 'google');
+      const { secret } = await enrol(quin);
+      const past = async (): Promise<string> => {
+        const step = (await through('google', login)).body.second_factor_token as string;
+        const token = (await giveCode(step, { totp: totpNow(secret) }).expect(200)).body.token as string;
+        await freshStep(quin);
+        return token;
+      };
+      const [first, second] = [await past(), await past()];
+      expect(await times(5, () => change(first, 'not-the-password'))).toEqual(
+        Array(5).fill([400, 'current_password_invalid']),
+      );
+      aMinuteLater();
+      expect((await times(5, () => change(second, 'not-the-password'))).at(-1)).toEqual(PAUSED);
+
+      aMinuteLater();
+      expect((await times(10, () => confirm(first, { totp: wrongTotpNow(secret) }))).at(-1)).toEqual(PAUSED);
+      aMinuteLater();
+      const paused = await confirm(first, { totp: totpNow(secret) });
+      expect([...outcome(paused), paused.body.issuer]).toEqual([...PAUSED, undefined]);
+      await confirm(second, { totp: totpNow(secret) }).expect(200);
+    });
   });
 });

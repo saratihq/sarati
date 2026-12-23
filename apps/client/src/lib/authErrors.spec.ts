@@ -70,6 +70,15 @@ describe("authErrors", () => {
     });
   });
 
+  it("names the provider whose devices share a pause, by its name and never its address, and promises no other device", () => {
+    const body = (issuer: string) => authErrorOf(new ApiError("x", 429, "confirm_paused", { retry_after_s: 900, issuer })).body;
+    expect(body("https://accounts.google.com")).toBe(
+      "Too many wrong passwords on devices signed in with Google, so your password can't confirm it's you on them for 15 minutes. Other ways to confirm it's you still work.",
+    );
+    expect(body("https://github.com")).toContain("signed in with GitHub, so");
+    expect(body("https://login.acme.example")).toContain("signed in with single sign-on, so");
+  });
+
   it("says what each two-step refusal means and where to go from it", () => {
     const copy = (code: string, status: number) => authErrorOf(new ApiError("x", status, code, { code }));
     expect(copy("second_factor_expired", 400)).toMatchObject({ title: "This sign-in has expired", action: "start_over" });

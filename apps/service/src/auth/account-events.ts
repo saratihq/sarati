@@ -82,18 +82,18 @@ export function recordSessionsRevoked(
   });
 }
 
-/** What wrong guesses paused: `factor` at sign-in, or, given `signedInAt`, only on the signed-in device whose sign-in began then. */
+/** What wrong guesses paused: `factor` at sign-in, or, given `lastTry`, the signed-in device that gave the last of them, only there or, given its `issuer`, on every device signed in through that provider. */
 export interface Paused {
   factor: 'password' | 'second_factor';
   until: Date;
-  signedInAt: Date | null;
+  lastTry: { signedInAt: Date; issuer: string | null } | null;
 }
 
 /** Record that wrong guesses on `userId` paused what `paused` says, in a transaction of its own, unless the account is deleted: at sign-in, one row a day for each factor. Never rejects. */
 export async function recordPaused(dataSource: DataSource, userId: string, paused: Paused): Promise<void> {
-  const { factor, until, signedInAt } = paused;
-  const type = signedInAt ? CONFIRM_PAUSED : SIGN_IN_PAUSED;
-  const device = signedInAt && { signed_in_at: signedInAt.toISOString() };
+  const { factor, until, lastTry } = paused;
+  const type = lastTry ? CONFIRM_PAUSED : SIGN_IN_PAUSED;
+  const device = lastTry && { signed_in_at: lastTry.signedInAt.toISOString(), issuer: lastTry.issuer };
   try {
     await dataSource.transaction((em) => {
       return orLost(sqlOver(em), type, [userId], async (sql) => {

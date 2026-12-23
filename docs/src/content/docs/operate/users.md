@@ -155,7 +155,7 @@ account of their own; nothing is merged. While their account holds the address, 
 there doesn't reach the vouched one, even where theirs has no password, and none of the vouched
 account's notices — a password change, a pause, two-step, a provider connected — is emailed there;
 its sessions, and any Google or GitHub connected to it, still sign it in, and the passwords it gives
-confirming it's you or changing its password [count against that device alone](#too-many-wrong-tries-on-a-device-thats-signed-in). If they delete their account
+confirming it's you or changing its password [count against its own devices](#too-many-wrong-tries-on-a-device-thats-signed-in), not the address. If they delete their account
 or move it to another address, the vouched account's password signs it in again. Both accounts show
 the same address, in member lists and in every workspace each one is in, and nothing there tells
 them apart. Signing up again once email is on makes such a second account, and password sign-in
@@ -548,7 +548,7 @@ back at when something seems wrong:
 | Each sign-in | how: password, Google, GitHub or single sign-on, and whether an authenticator or a backup code proved it |
 | Devices signed out by anything but **Sign out** on the device itself | why, how many, and, when it was one, when that device had signed in |
 | Password sign-in or two-step codes [paused](#too-many-wrong-passwords) | which of the two, and until when |
-| Passwords or codes [paused on a device that's signed in](#too-many-wrong-tries-on-a-device-thats-signed-in) | which of the two, until when, and when that device had signed in |
+| Passwords or codes [paused on a device that's signed in](#too-many-wrong-tries-on-a-device-thats-signed-in) | which of the two, until when, when the device that gave the last wrong one had signed in, and, where devices are counted together, whether they signed in with Google, GitHub or single sign-on |
 | An agent connected or disconnected | its name, what it may do, and why it ended |
 | An API key made or revoked | its name, what it may do, and why it ended |
 
@@ -651,10 +651,17 @@ answered with the pause, even the right one is refused until it ends, and the sc
 wait. The device stays signed in, but it can't change the password while passwords are paused there,
 nor sign out your other devices once its last confirmation is 10 minutes old.
 
+A device signed in with Google, GitHub or single sign-on gave no password to sign in, so signing out
+and in again there would bring ten fresh guesses at it. Wrong passwords are therefore counted together
+on all your devices signed in the same way, and pause on all of them; Google, GitHub or single sign-on
+still confirms it's you there, or a two-step code where two-step verification is on. Devices signed in
+with your password keep a count of their own, and so do two-step codes on every device.
+
 Your other devices and signing in aren't affected, nor does a pause at
 [sign-in](#too-many-wrong-passwords) affect a device that's signed in: someone at a device you left
 signed in, or who only knows your address, can't stop you from confirming it's you elsewhere and
-signing that device out. Reloading, or signing out the others, gives a device no fresh tries.
+signing that device out. Reloading, signing out the others, or signing in again gives no fresh tries:
+signing in with the password takes the password itself.
 
 The account is emailed the first time in a day that this happens, at an address it holds confirmed,
 or through an invite while no other account holds it confirmed, with a link to **Where you're signed

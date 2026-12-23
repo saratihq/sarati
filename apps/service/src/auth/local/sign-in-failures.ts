@@ -134,7 +134,7 @@ export function sweepSignInFailures(em: EntityManager): Promise<number> {
   ]);
 }
 
-/** Wrong passwords and codes, each counted before it is judged and ten within an hour pausing that count for an hour (constitution rows 30 and 33): at sign-in, passwords against the mailbox the address names, under any spelling and alike for one with no account, and codes against the account; from a signed-in session, against that session alone ({@link checkInSession}, {@link takeSessionCodeTurn}), so neither a thief's session nor a stranger at sign-in pauses the owner's. */
+/** Wrong passwords and codes, each counted before it is judged and ten within an hour pausing that count for an hour (constitution rows 30 and 33): at sign-in, passwords against the mailbox the address names, under any spelling and alike for one with no account, and codes against the account; from a signed-in session, against that session alone, or a password against its account and provider where it was opened without one ({@link checkInSession}, {@link takeSessionCodeTurn}), so neither a thief's session nor a stranger at sign-in pauses the owner's. */
 @Injectable()
 export class SignInFailures implements OnModuleDestroy {
   private readonly recording = new Set<Promise<void>>();
@@ -168,27 +168,27 @@ export class SignInFailures implements OnModuleDestroy {
     if (!holder || hash === null) return null;
     if (right) return { userId: holder.id, hashedPassword: hash, typedAt: email, [PROVEN_PASSWORD]: true };
     if (turn.pausedUntil) {
-      this.record(holder.id, { factor: 'password', until: turn.pausedUntil, signedInAt: null });
+      this.record(holder.id, { factor: 'password', until: turn.pausedUntil, lastTry: null });
       await this.mailPaused(holder.id, turn.pausedUntil);
     }
     return null;
   }
 
-  /** Whether `password`, given by the signed-in `session`, is its account's: counted against that session alone, which a right one clears; throws `confirm_paused` for the tenth wrong one within an hour, and for every one in the hour after it. */
+  /** Whether `password`, given by the signed-in `session`, is its account's: counted against that session alone, or, for one opened through a provider and so without the password, against every session of its account opened through it, since each would else bring fresh tries; a right one clears that count. Throws `confirm_paused` for the tenth wrong one within an hour, and for every one in the hour after it. */
   async checkInSession(session: SessionPrincipal, password: string): Promise<boolean> {
-    const { key, opened } = await this.countOfSession(session, 'password');
+    const { key, opened, issuer } = await this.countOfSession(session, 'password');
     const turn = await this.take(key);
-    if (!turn) throw confirmPaused(await this.pausedForS(key));
+    if (!turn) throw confirmPaused(await this.pausedForS(key), issuer);
     const hash = session.user.hashedPassword;
     if (hash !== null && (await verifyPassword(password, hash))) {
       await clearSignInFailures(sqlOver(this.dataSource.manager), key);
       return true;
     }
     if (!turn.pausedUntil) return false;
-    const signedInAt = opened.signed_in_at;
-    this.record(session.user.id, { factor: 'password', until: turn.pausedUntil, signedInAt });
-    await this.mailConfirmPaused(session.user.id, opened, 'password');
-    throw confirmPaused(seconds(SIGN_IN_PAUSE_MS));
+    const lastTry = { signedInAt: opened.signed_in_at, issuer };
+    this.record(session.user.id, { factor: 'password', until: turn.pausedUntil, lastTry });
+    await this.mailConfirmPaused(session.user.id, opened, 'password', issuer);
+    throw confirmPaused(seconds(SIGN_IN_PAUSE_MS), issuer);
   }
 
   /** Run `open` for the password `proven` judged right, in one transaction under the admission lock in shared mode, which every confirmation and password write takes exclusive, while the password still stands: it is still the account's, and password sign-in at the address it was typed at still reaches the account (`ownAddressSql`); then forget that address's count. Null once it no longer stands, opening and forgetting nothing. */
@@ -217,22 +217,22 @@ export class SignInFailures implements OnModuleDestroy {
   async takeSessionCodeTurn(session: SessionPrincipal): Promise<SecondFactorTurn> {
     const { key, opened } = await this.countOfSession(session, 'code');
     const turn = await this.take(key);
-    if (!turn) throw confirmPaused(await this.pausedForS(key));
+    if (!turn) throw confirmPaused(await this.pausedForS(key), null);
     return this.codeTurn({ userId: session.user.id, session: opened, key, pauseNotice: null }, turn);
   }
 
   /** Record that confirming is paused in the signed-in session that gave the wrong code `turn` counted, and email its account, when that code is the one that paused it. */
   async sessionCodeWrong(turn: SecondFactorTurn): Promise<void> {
     if (!turn.session || !turn.pausedUntil) return;
-    const signedInAt = turn.session.signed_in_at;
-    this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, signedInAt });
-    await this.mailConfirmPaused(turn.userId, turn.session, 'code');
+    const lastTry = { signedInAt: turn.session.signed_in_at, issuer: null };
+    this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, lastTry });
+    await this.mailConfirmPaused(turn.userId, turn.session, 'code', null);
   }
 
   /** Record that the second factor of `turn`'s account is paused, and email it, when the wrong code `turn` counted is the one that paused it; once a pause. */
   secondFactorWrong(turn: SecondFactorTurn): void {
     if (turn.pausedUntil)
-      this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, signedInAt: null });
+      this.record(turn.userId, { factor: 'second_factor', until: turn.pausedUntil, lastTry: null });
     const notice = turn.pauseNotice;
     if (!notice) return;
     const { frontendUrl } = this.env;
@@ -279,8 +279,15 @@ export class SignInFailures implements OnModuleDestroy {
   }
 
   // At most once a day an account, however many of its sessions pause, so a stolen one can't spend the instance's mail.
-  private async mailConfirmPaused(userId: string, session: OpenedSession, given: Given): Promise<void> {
-    const { openSignup, secretKey, frontendUrl } = this.env;
+  private async mailConfirmPaused(
+    userId: string,
+    session: OpenedSession,
+    given: Given,
+    issuer: string | null,
+  ): Promise<void> {
+    const { openSignup, secretKey, frontendUrl, signInProviders } = this.env;
+    const provider =
+      issuer === null ? null : (signInProviders.find((p) => p.issuerKey === issuer)?.id ?? 'oidc');
     const to = await noticeAddressOf(sqlOver(this.dataSource.manager), userId, openSignup);
     if (!to) return;
     const [owed] = await rawQuery<{ at: Date }>(
@@ -303,6 +310,7 @@ export class SignInFailures implements OnModuleDestroy {
         Promise.resolve(
           confirmPausedMail({
             given,
+            provider,
             device: deviceNameOf(session.user_agent),
             signedInAt: session.signed_in_at,
             pausedAt: owed.at,
@@ -314,15 +322,16 @@ export class SignInFailures implements OnModuleDestroy {
     );
   }
 
-  // Named by when the session was opened, which its new id keeps (constitution row 30), so its count goes with it.
+  // Named by when the session was opened, which its new id keeps (constitution row 30), so its count goes with it; a password's in a session opened without one, by the provider, since signing in again there would start it afresh.
   private async countOfSession(
     session: SessionPrincipal,
     given: Given,
-  ): Promise<{ key: Buffer; opened: OpenedSession }> {
+  ): Promise<{ key: Buffer; opened: OpenedSession; issuer: string | null }> {
     const opened = await openedSessionOf(sqlOver(this.dataSource.manager), session.sessionId);
     if (!opened) throw sessionEnded();
-    const named = `${given}.${session.user.id}.${opened.opened_at}`;
-    return { key: sessionFailuresKeyOf(this.env.secretKey, named), opened };
+    const issuer = given === 'password' ? opened.idp : null;
+    const named = `${given}.${session.user.id}.${issuer ?? opened.opened_at}`;
+    return { key: sessionFailuresKeyOf(this.env.secretKey, named), opened, issuer };
   }
 
   private codeTurn(

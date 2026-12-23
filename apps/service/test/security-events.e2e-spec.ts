@@ -412,6 +412,7 @@ describe('security events (e2e, isolated DB)', () => {
         factor,
         paused_until: expect.any(String) as unknown,
         signed_in_at,
+        issuer: null,
       });
       const [first, ...rest] = await payloads(una.id, 'user.confirm_paused');
       expect([first, ...rest]).toEqual([
@@ -430,6 +431,29 @@ describe('security events (e2e, isolated DB)', () => {
       expect(errors).toEqual([]);
     });
 
+    it('on devices signed in through a provider, counted together, is recorded once, naming the provider and when the device that gave the last try signed in', async () => {
+      const wyn = (await oidcSignIn('sub-new')).body;
+      await db.query(
+        `UPDATE users SET hashed_password = p.hashed_password FROM users p WHERE users.id = $1 AND p.id = $2`,
+        [wyn.user.id, (await person('wyn')).id],
+      );
+      const other = (await oidcSignIn('sub-new')).body.token as string;
+      const guess = (token: string) => as(token, from(app).post('/api/auth/session/reverify')).send(WRONG);
+      aMinuteLater();
+      for (let i = 0; i < 9; i++) await guess(wyn.token as string).expect(401);
+      await guess(other).expect(429);
+      await guess(wyn.token as string).expect(429);
+      await pause(300);
+      expect(await payloads(wyn.user.id as string, 'user.confirm_paused')).toEqual([
+        {
+          factor: 'password',
+          paused_until: expect.any(String),
+          signed_in_at: await signedInAt(other),
+          issuer: idp.issuer,
+        },
+      ]);
+    });
+
     it('on a device past the day’s twenty of its factor shares one row, which names the last', async () => {
       const vic = await person('vic');
       await seed(vic.id, vic.personalOrg, 'user.confirm_paused', 20, '0 seconds', { factor: 'password' });
@@ -442,6 +466,7 @@ describe('security events (e2e, isolated DB)', () => {
           factor: 'password',
           paused_until: expect.any(String),
           signed_in_at: await signedInAt(token),
+          issuer: null,
           count: 1,
           last_at: expect.any(String),
         },
@@ -764,8 +789,8 @@ describe('security events (e2e, isolated DB)', () => {
 
     await as(token, from(app).post('/api/account/deletion')).send({ confirm_email: pat.email }).expect(202);
     const marked = await held();
-    for (const signedInAt of [null, new Date()])
-      await recordPaused(app.get(DataSource), pat.id, { factor: 'password', until: new Date(), signedInAt });
+    for (const lastTry of [null, { signedInAt: new Date(), issuer: null }])
+      await recordPaused(app.get(DataSource), pat.id, { factor: 'password', until: new Date(), lastTry });
     expect(await held()).toBe(marked);
     expect(errors).toEqual([]);
 

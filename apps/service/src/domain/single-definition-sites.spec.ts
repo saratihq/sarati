@@ -613,6 +613,19 @@ describe('vault: one definition site per load-bearing question', () => {
     ]);
   });
 
+  /** Constitution #30: a session opened without the account's password names its provider, whose sessions share one count of wrong passwords; the rest are opened by whoever just typed the password or just chose it. A new door here is one of the two, or signing in through it would bring fresh guesses at the password. */
+  it('a session is opened only by a sign-in with the password, a sign-up or reset that sets it, or a provider', () => {
+    const openings = sources().flatMap((f) =>
+      [...f.text.matchAll(/\bsessions\s*\.(create|open|openWith)\(/g)].map((call) => `${f.rel} ${call[1]}`),
+    );
+    expect(openings).toEqual([
+      'auth/local/local-auth.service.ts open',
+      'auth/local/local-auth.service.ts create',
+      'auth/local/passwords.service.ts create',
+      'auth/sign-in/sign-in.service.ts openWith',
+    ]);
+  });
+
   /** Constitution #30: an act that ends an account's other sessions and keeps one does it through `endOtherSessions`, which gives the one kept a new id; every other ending is of one session or of them all. A new site here either keeps none, or belongs in `endOtherSessions`. */
   it('the other sessions of an account are ended, and one kept, only by endOtherSessions', () => {
     const endings = sources().flatMap((f) =>

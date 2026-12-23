@@ -52,6 +52,7 @@ describe('the password emails', () => {
   });
 
   const PAUSE = {
+    provider: null,
     device: 'Chrome on macOS',
     signedInAt: new Date('2026-12-03T23:30:00Z'),
     pausedAt: new Date('2026-12-23T04:05:00Z'),
@@ -75,6 +76,24 @@ describe('the password emails', () => {
         `sign it out: open "Where you're signed in" and choose Sign out beside it, or Sign out of all other devices if you can't tell which one it is.\n\nSee where you're signed in: https://sarati.example.com/settings/security#sessions`,
       );
       expect(mail.text).toContain("For the next 24 hours we won't email you if this happens again");
+    },
+  );
+
+  it.each([
+    ['google', 'Google'],
+    ['github', 'GitHub'],
+    ['oidc', 'single sign-on'],
+  ] as const)(
+    'tells an account whose devices signed in with %s share the pause which gave the last wrong password, blaming it for no other',
+    (provider, name) => {
+      const mail = confirmPausedMail({ ...PAUSE, given: 'password', provider });
+      expect(mail.subject).toBe(`Too many wrong passwords on devices signed in to Sarati with ${name}`);
+      expect(mail.text).toContain(
+        `Too many wrong passwords were given on devices signed in to your Sarati account with ${name}. The last came on December 23, 2026 at 04:05 (dates in UTC), from Chrome on macOS, signed in since December 3, 2026. For 60 minutes, your password can't confirm it's you on any of them. Other ways to confirm it's you still work, and devices signed in another way aren't affected.`,
+      );
+      expect(confirmPausedMail({ ...PAUSE, given: 'password', provider, device: null }).text).toContain(
+        '(dates in UTC), from a device signed in since December 3, 2026. For',
+      );
     },
   );
 

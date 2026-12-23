@@ -17,10 +17,11 @@ export function assertRecentlyVerified(principal: Principal): void {
   }
 }
 
-/** 429 once ten wrong passwords, or ten wrong codes, within an hour paused confirming it's you in the session that gave them, and when to try again. */
-export function confirmPaused(retryAfterS: number): DomainError {
+/** 429 once ten wrong passwords, or ten wrong codes, within an hour paused confirming it's you in the session that gave them, or in every one opened through the provider `issuer`, and when to try again. */
+export function confirmPaused(retryAfterS: number, issuer: string | null): DomainError {
   return new DomainError("Too many wrong tries here — confirming it's you is paused for now.", 429, {
     code: 'confirm_paused',
     retry_after_s: retryAfterS,
+    ...(issuer ? { issuer } : {}),
   });
 }

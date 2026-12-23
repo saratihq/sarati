@@ -1031,7 +1031,9 @@ code to choose a new one, or, without email, an owner sets one from the server.
 
 Ten wrong passwords, or ten wrong two-step codes, were given within an hour on this device, which is
 signed in. For an hour it can't confirm it's you that way; other devices and signing in aren't
-affected. Confirm on another device, or see
+affected. Where the message names Google, GitHub or single sign-on, the wrong passwords came from your
+devices signed in that way, counted together, and your password is paused on all of them. Confirm
+another way or on another device, or see
 [the ways on from there](/operate/users/#too-many-wrong-tries-on-a-device-thats-signed-in). The
 account is emailed which device it was and when, once a day at most — the log says
 `Emailed confirm_paused <user id>`. If it wasn't you, sign that device out under
