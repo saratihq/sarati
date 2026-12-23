@@ -1,3 +1,18 @@
+import { keysOfPath } from "@/lib/keysOfPath";
+
+/** What a value is the whole of: a step, one of its fields, or a part inside a field's value. */
+export type ValueKind = "step" | "field" | "part";
+
+export function kindAt(path: string | null | undefined): ValueKind {
+  if (!path) return "step";
+  return (keysOfPath(path)?.length ?? 0) > 2 ? "part" : "field";
+}
+
+/** Whether a side holds a value: a field may be missing or null when it has none, inside a value null is one. */
+export function hasValue(value: unknown, kind: ValueKind): boolean {
+  return kind === "part" ? value !== undefined : value != null;
+}
+
 /** One side of a change as it reads on screen, and the part of it that differs from the other side. */
 export interface ShownValue {
   text: string;
@@ -41,22 +56,24 @@ const NOT_SET = "not set";
 const OTHER_TYPES = new Set(["true", "false", "null", NOT_SET]);
 const readsAsAnotherType = (text: string): boolean => !Number.isNaN(Number(text)) || OTHER_TYPES.has(text);
 
-// Laid out, a line ends in a bare null only where there is no value: text ends in its quote.
-const NO_VALUE = /null(?=,?(?:\n|$))/g;
+// Laid out, a step's own fields and those of its parameters are the ones indented by two or four; text holds no line break.
+const EMPTY_FIELD = /(?<=\n(?: {2}| {4})"(?:[^"\\]|\\.)*": )null(?=,?\n)/g;
 
-/** A value as JSON laid out for a person, `not set` wherever there is none: for reading, never to be parsed. */
-export function readableJson(value: unknown): string {
-  return JSON.stringify(value ?? null, null, 2).replace(NO_VALUE, NOT_SET);
+/** A value as JSON laid out for a person, `not set` for a field that has none: for reading, never to be parsed. */
+export function readableJson(value: unknown, kind: ValueKind = "field"): string {
+  if (!hasValue(value, kind)) return NOT_SET;
+  const laidOut = JSON.stringify(value, null, 2);
+  return kind === "step" ? laidOut.replace(EMPTY_FIELD, NOT_SET) : laidOut;
 }
 
 const isStructure = (value: unknown): boolean => typeof value === "object" && value !== null;
 
 // Text goes in quotes where, bare, it would read as nothing, as another type, or as text in quotes.
-function textOf(value: unknown, other: unknown, isWhole: boolean): string {
-  if (value === null || value === undefined) return NOT_SET;
+function textOf(value: unknown, other: unknown, isLaidOut: boolean, kind: ValueKind): string {
+  if (!hasValue(value, kind)) return NOT_SET;
   if (isStructure(value)) {
-    const laidOut = readableJson(value);
-    return isWhole ? laidOut : laidOut.replace(/\n */g, " ");
+    const laidOut = readableJson(value, kind);
+    return isLaidOut ? laidOut : laidOut.replace(/\n */g, " ");
   }
   if (typeof value !== "string") return String(value);
   const quoted =
@@ -92,14 +109,15 @@ function sharedEnd(a: string, b: string, start: number): number {
 
 const lookOf = (text: string): string => text.replace(JOINERS, "").normalize("NFC");
 
-/** Both sides of a change as they read on screen, a list or an object on one line unless `isWhole`: two values that differ never read the same. */
+/** Both sides of a change as they read on screen, a list or an object on one line unless `isLaidOut`: two values that differ never read the same. */
 export function showChange(
   before: unknown,
   after: unknown,
-  isWhole = false,
+  isLaidOut = false,
+  kind: ValueKind = "field",
 ): { before: ShownValue; after: ShownValue } {
-  const old = textOf(before, after, isWhole);
-  const now = textOf(after, before, isWhole);
+  const old = textOf(before, after, isLaidOut, kind);
+  const now = textOf(after, before, isLaidOut, kind);
   const bothSet = before != null && after != null;
   const start = bothSet ? sharedStart(old, now) : 0;
   const end = bothSet ? sharedEnd(old, now, start) : 0;

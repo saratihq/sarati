@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Plus, Minus, RefreshCw, ArrowRight } from "lucide-react";
 import * as api from "@/api/client";
 import type { DiffEntry, DiffResponse } from "@/api/client";
+import { hasValue, kindAt } from "@/lib/changedValue";
 import ChangedValue from "./ChangedValue";
 import { SaratiLoader } from "./SaratiLogo";
 
@@ -44,14 +45,17 @@ function OperationLabel({ op }: { op: string }) {
   );
 }
 
-/** Both sides of one changed field; a side with no value shows none, as the server counts null and absent as one. */
+/** Both sides of one change; a side with no value shows none, and a key gone from inside a value says so. */
 function ChangedPair({ entry }: { entry: DiffEntry }) {
   const { old_value: before, new_value: after } = entry;
+  const kind = kindAt(entry.path);
+  const [hadValue, isSet] = [hasValue(before, kind), hasValue(after, kind)];
   return (
     <>
-      {before != null && <ChangedValue before={before} after={after} side="before" />}
-      {before != null && after != null && " "}
-      {after != null && <ChangedValue before={before} after={after} side="after" />}
+      {hadValue && <ChangedValue before={before} after={after} side="before" kind={kind} />}
+      {hadValue && " "}
+      {isSet && <ChangedValue before={before} after={after} side="after" kind={kind} />}
+      {kind === "part" && !isSet && <span style={{ color: "var(--orchestr-ink-subtle)" }}>removed</span>}
     </>
   );
 }

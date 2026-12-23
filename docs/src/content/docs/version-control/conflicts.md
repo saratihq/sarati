@@ -70,6 +70,19 @@ The comparison is three-way — ancestor, target, source — on **fields inside 
 - The conflict names `parameters.limit`, not a line number.
 - A step renamed on one side keeps its identity; it is not a delete plus an add.
 
+## Inside a JSON field
+
+A field that holds JSON is compared key by key, however deep, so two people changing different keys
+of one object merge cleanly. A list counts as one value: when both sides changed it, you pick one
+side's whole list.
+
+- When one branch replaces or empties the whole field and the other changes a key inside it, the
+  conflict is on the field, and the side you pick lands with everything it holds.
+- A side that removed the key reads **removed**, and picking it removes the key. A key that never
+  existed on a side reads **not there**. `null` is a value somebody wrote.
+- A key with a dot in its name is written in brackets, so it can't be taken for a key inside
+  another: `parameters.data['user.name']`.
+
 ## Edited on one branch, deleted on the other
 
 If one branch edits a step and the other deletes it, the whole step is the conflict, and there are

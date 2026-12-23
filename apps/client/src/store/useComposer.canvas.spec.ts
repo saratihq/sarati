@@ -347,6 +347,28 @@ describe("a reattach restores the conversation, never the canvas", () => {
     );
   });
 
+  it("a key of a JSON field one side removed is reported as removed, not as set to nothing", async () => {
+    const filled = docOf([trigger, digest, { ...report, name: "Weekly" }], withReport.edges as unknown[]);
+    composeMerge.mockResolvedValueOnce({
+      merged: filled,
+      conflicts: [
+        { node_id: "send_report", node_name: "Report", kind: "field", field_path: "parameters.data.a", theirs: 1, base: 0 },
+        { node_id: "send_report", node_name: "Report", kind: "field", field_path: "parameters.data.b", ours: null, base: 0 },
+      ],
+    });
+    await openEditor(withReport, {
+      log: joinedTurn,
+      turnBase: withReport,
+      meanwhile: () => useWorkflow.getState().updateIrNode("build_digest", { name: "Mine" }),
+      live: [{ event: "op_applied", data: { ops: [], ir: filled }, seq: 3 }],
+    });
+
+    expect(lastSent().message).toContain(
+      'on step "Report" (parameters.data.a) I removed it while you set 1 — mine is on the canvas; ' +
+        'on step "Report" (parameters.data.b) I set null while you removed it — mine is on the canvas',
+    );
+  });
+
   const addSummary = docOf([trigger, digest, summarize], [edge("trigger", "build_digest"), edge("build_digest", "summarize")]);
 
   it("joined before its first batch, the live batch merges from the canvas the turn started on, keeping an edit made since", async () => {

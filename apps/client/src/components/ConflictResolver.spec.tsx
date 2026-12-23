@@ -83,10 +83,27 @@ describe("ConflictResolver", () => {
     const theirs = screen.getByRole("radio", { name: /Use theirs/ });
     expect(theirs).toHaveTextContent(/not set$/);
     expect(screen.getByRole("radio", { name: /Use current/ })).toHaveTextContent(/\(empty\)$/);
-    expect(screen.getByText(/Originally/)).toHaveTextContent('[ { "cc": not set, "note": "null" } ]');
+    expect(screen.getByText(/Originally/)).toHaveTextContent('[ { "cc": null, "note": "null" } ]');
 
     await userEvent.click(screen.getByRole("radio", { name: /Edit/ }));
     expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue("null");
+  });
+
+  it("says removed for a side whose key inside a JSON field is gone, and not there where it never was", async () => {
+    const at = (over: Partial<ConflictInfo>) => fieldConflict({ field_path: "parameters.data['user.name']", ...over });
+    setup([
+      at({ source_value: undefined, target_value: "ben", ancestor_value: "ana" }),
+      at({ node_id: "http", source_value: null, target_value: undefined, ancestor_value: undefined }),
+    ]);
+    expect(screen.getAllByText("data › user.name")).toHaveLength(2);
+    const [theirs, theirNull] = screen.getAllByRole("radio", { name: /Use theirs/ });
+    expect(theirs).toHaveTextContent(/removed$/);
+    expect(theirNull).toHaveTextContent(/null$/);
+    expect(screen.getAllByRole("radio", { name: /Use current/ })[1]).toHaveTextContent(/not there$/);
+    expect(screen.getAllByText(/Originally/)[1]).toHaveTextContent(/not there$/);
+
+    await userEvent.click(screen.getAllByRole("radio", { name: /Edit/ })[0]);
+    expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue('"ben"');
   });
 
   it("refuses to complete while a custom value is not valid JSON", async () => {

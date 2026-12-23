@@ -7,11 +7,12 @@ function canonical(doc: unknown, keepPositions: boolean): string {
   const sorted = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(sorted);
     if (value && typeof value === "object") {
-      const out: Record<string, unknown> = {};
-      for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-        out[key] = sorted((value as Record<string, unknown>)[key]);
-      }
-      return out;
+      const record = value as Record<string, unknown>;
+      return Object.fromEntries(
+        Object.keys(record)
+          .sort()
+          .map((key) => [key, sorted(record[key])]),
+      );
     }
     return value;
   };

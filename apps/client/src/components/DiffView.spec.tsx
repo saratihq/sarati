@@ -66,6 +66,25 @@ describe("DiffView", () => {
     );
   });
 
+  it("tells a key gone from inside a JSON field from one set to null, and names a key with a dot whole", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          { ...entry({ path: "parameters.data['user.name']", old_value: "ana" }), new_value: undefined },
+          entry({ path: "parameters.data.owner", old_value: "ben", new_value: null }),
+          { ...entry({ path: "parameters.data.team", old_value: null }), new_value: undefined },
+          entry({ path: "parameters.subject", old_value: "hi", new_value: null }),
+        ],
+      }),
+    );
+    renderDiff();
+    const row = async (path: string) => (await screen.findByText(path)).parentElement;
+    expect(await row("parameters.data['user.name']")).toHaveTextContent(/ana removed$/);
+    expect(await row("parameters.data.owner")).toHaveTextContent(/ben null$/);
+    expect(await row("parameters.data.team")).toHaveTextContent(/null removed$/);
+    expect(await row("parameters.subject")).toHaveTextContent(/hi$/);
+  });
+
   it("names what changed once per step, however many fields did", async () => {
     getVersionDiff.mockResolvedValue(
       response({ entries: [entry(), entry({ path: "parameters.language", old_value: "js", new_value: "py" })] }),

@@ -6,7 +6,8 @@ import { AlertTriangle, Check, GitMerge, Pencil, Trash2, X } from "lucide-react"
 import type { ConflictInfo, MergeResolution, MergeResultResponse } from "@/api/client";
 import { ApiError } from "@/api/client";
 import { DialogActions } from "@/components/ui/dialog-actions";
-import { readableJson } from "@/lib/changedValue";
+import { hasValue, kindAt, readableJson, type ValueKind } from "@/lib/changedValue";
+import { keysOfPath } from "@/lib/keysOfPath";
 import { useDialogKeys } from "@/lib/useDialogKeys";
 
 // The in-app three-way merge conflict resolver, one decision per card. Endpoint-agnostic: the caller's
@@ -36,7 +37,7 @@ interface Decision {
 // "parameters.messages.0.text" → "messages › 0 › text"; the prefix is on every field, so it's noise.
 function fieldLabel(path: string | null): string {
   if (!path) return "value";
-  const parts = path.split(".").filter(Boolean);
+  const parts = keysOfPath(path) ?? [path];
   if (parts[0] === "parameters") parts.shift();
   return parts.length ? parts.join(" › ") : path;
 }
@@ -56,8 +57,20 @@ function jsonError(text: string): string | null {
   }
 }
 
-function ValueBlock({ val, tone }: { val: unknown; tone: "neutral" | "source" | "target" }) {
-  const empty = val === undefined || val === null || val === "";
+function ValueBlock({
+  val,
+  tone,
+  kind,
+  absent = "not there",
+}: {
+  val: unknown;
+  tone: "neutral" | "source" | "target";
+  kind: ValueKind;
+  /** How a side reads that has no such key inside the value. */
+  absent?: string;
+}) {
+  const isAbsent = kind === "part" && val === undefined;
+  const empty = !hasValue(val, kind) || val === "";
   const bg =
     tone === "source"
       ? "var(--orchestr-success-tint)"
@@ -70,7 +83,7 @@ function ValueBlock({ val, tone }: { val: unknown; tone: "neutral" | "source" | 
       className="mt-1.5 max-h-40 overflow-auto rounded-lg px-2.5 py-1.5 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words m-0"
       style={{ background: bg, color: text }}
     >
-      {val === "" ? "(empty)" : readableJson(val)}
+      {isAbsent ? absent : val === "" ? "(empty)" : readableJson(val, kind)}
     </pre>
   );
 }
@@ -228,17 +241,17 @@ function ConflictCard({
   }
 
   // field conflict
+  const kind = kindAt(conflict.field_path);
+  const absent = conflict.ancestor_value === undefined ? "not there" : "removed";
   const editing = decision.choice === "custom";
   const liveJsonError = editing ? jsonError(decision.customText) : null;
   return (
     <div className="rounded-xl p-3.5" style={cardStyle}>
       {header}
-      {conflict.ancestor_value !== undefined && (
-        <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-          Originally
-          <ValueBlock val={conflict.ancestor_value} tone="neutral" />
-        </div>
-      )}
+      <div className="mt-2.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
+        Originally
+        <ValueBlock val={conflict.ancestor_value} tone="neutral" kind={kind} />
+      </div>
       <div role="radiogroup" aria-label={`Resolve ${conflict.node_name} · ${fieldLabel(conflict.field_path)}`} className="space-y-1.5 mt-2.5">
         <OptionRow
           selected={decision.choice === "source"}
@@ -246,7 +259,7 @@ function ConflictCard({
           label="Use theirs"
           hint={sourceBranch}
         >
-          <ValueBlock val={conflict.source_value} tone="source" />
+          <ValueBlock val={conflict.source_value} tone="source" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow
           selected={decision.choice === "target"}
@@ -254,7 +267,7 @@ function ConflictCard({
           label="Use current"
           hint={targetBranch}
         >
-          <ValueBlock val={conflict.target_value} tone="target" />
+          <ValueBlock val={conflict.target_value} tone="target" kind={kind} absent={absent} />
         </OptionRow>
         <OptionRow selected={editing} onSelect={() => set("custom")} label="Edit" hint="write a custom value">
           {editing && (
@@ -306,8 +319,12 @@ export default function ConflictResolver({
   onCancel,
 }: ConflictResolverProps) {
   const [decisions, setDecisions] = useState<Decision[]>(() =>
-    // Each "Edit" buffer starts from the source value rather than a blank box.
-    conflicts.map((c) => ({ choice: undefined, customText: serialize(c.source_value), error: null })),
+    // Each "Edit" buffer starts from a side's value rather than a blank box.
+    conflicts.map((c) => ({
+      choice: undefined,
+      customText: serialize(c.source_value === undefined ? c.target_value : c.source_value),
+      error: null,
+    })),
   );
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);

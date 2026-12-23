@@ -1548,10 +1548,11 @@ export interface ConflictInfo {
   node_name: string;
   /** `field` = changed on both sides; `edit_delete` = edited on one branch, deleted on the other. */
   kind: "field" | "edit_delete";
-  /** The conflicting field's path (e.g. "parameters.texts"); null for edit_delete. */
+  /** The conflicting place as text (e.g. "parameters.texts"), read by `keysOfPath`; null for edit_delete. */
   field_path: string | null;
   /** edit_delete only: which side deleted the node. */
   deleted_on?: "source" | "target";
+  /** Left out where that side has no such key; null means null. */
   source_value?: unknown;
   target_value?: unknown;
   ancestor_value?: unknown;
@@ -1707,6 +1708,7 @@ export interface DiffEntry {
   target_id: string;
   target_name?: string | null;
   path?: string | null;
+  /** Left out where that side has no such key; null means null. */
   old_value?: unknown;
   new_value?: unknown;
 }
@@ -2279,9 +2281,10 @@ export interface ComposerMergeConflict {
   node_name: string;
   kind: "field" | "edit_delete";
   field_path: string | null;
-  ours: unknown;
-  theirs: unknown;
-  base: unknown;
+  /** Left out where that side has no such key; null means null. */
+  ours?: unknown;
+  theirs?: unknown;
+  base?: unknown;
 }
 
 export async function composeMerge(

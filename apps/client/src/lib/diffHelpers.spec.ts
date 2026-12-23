@@ -100,6 +100,20 @@ describe("buildNodeDiffDetail", () => {
     ]);
   });
 
+  it("counts null as a value inside a JSON field only", () => {
+    const at = (path: string, sides: Partial<DiffEntry>) => ({ operation: "modify_node", target_id: "1", target_name: "Send", path, ...sides });
+    const detail = buildNodeDiffDetail(
+      diff([
+        at("parameters.data.owner", { old_value: "x", new_value: null }),
+        at("parameters.data.team", { new_value: null }),
+        at("parameters.data.note", { old_value: null }),
+        at("parameters.subject", { old_value: "x", new_value: null }),
+      ]),
+      "Send",
+    );
+    expect(detail?.changes.map((c) => c.kind)).toEqual(["modified", "added", "removed", "removed"]);
+  });
+
   it("reports a move as a delta rather than raw coordinates", () => {
     const detail = buildNodeDiffDetail(
       diff([

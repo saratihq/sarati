@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
-import { markInvisible, showChange, visibleRange, type ShownValue } from "@/lib/changedValue";
+import { kindAt, markInvisible, readableJson, showChange, visibleRange, type ShownValue, type ValueKind } from "@/lib/changedValue";
 
 /** What a person sees before "show full", with the part that stands out in ⟦⟧. */
 function seen(shown: ShownValue): string {
@@ -21,8 +21,8 @@ function seen(shown: ShownValue): string {
   ].join("");
 }
 
-const pair = (before: unknown, after: unknown): [string, string] => {
-  const shown = showChange(before, after);
+const pair = (before: unknown, after: unknown, kind?: ValueKind): [string, string] => {
+  const shown = showChange(before, after, false, kind);
   return [seen(shown.before), seen(shown.after)];
 };
 
@@ -35,10 +35,10 @@ describe("showChange", () => {
     ["nothing that became the text not set", null, "not set", "not set", '"not set"'],
     ["nothing that became an empty text", null, "", "not set", '""'],
     ["a value where there was none, never compared with the words for none", null, "nope", "not set", "nope"],
-    ["a field left empty inside an object", { a: "x" }, { a: null }, '{ "a": ⟦"x"⟧ }', '{ "a": ⟦not set⟧ }'],
-    ["the text null inside a list", [null], ["a \" null"], "[ ⟦not set⟧ ]", '[ ⟦"a \\" null"⟧ ]'],
-    ["a line separator after the text null", [null], ["null\u2028"], "[ ⟦not set⟧ ]", '[ ⟦"null<character U+2028>"⟧ ]'],
-    ["a list that became the way it reads", [null], "[ not set ]", "[ not set ]", '"[ not set ]"'],
+    ["a null inside an object", { a: "x" }, { a: null }, '{ "a": ⟦"x"⟧ }', '{ "a": ⟦null⟧ }'],
+    ["the text null inside a list", [null], ["a \" null"], "[ ⟦null⟧ ]", '[ ⟦"a \\" null"⟧ ]'],
+    ["a line separator after the text null", [null], ["null\u2028"], "[ ⟦null⟧ ]", '[ ⟦"null<character U+2028>"⟧ ]'],
+    ["a list that became the way it reads", [null], "[ null ]", "[ null ]", '"[ null ]"'],
     ["text with a leading zero", "01", "1", '"⟦0⟧1"', '"1"'],
     ["empty text", "", "x", '""', "x"],
     ["one space", " ", "-", '" "', "-"],
@@ -68,6 +68,29 @@ describe("showChange", () => {
     const [before, after] = pair(`${start}ten rows`, `${start}six rows`);
     expect(before).toMatch(/^…[lorem ipsum]+ ⟦ten⟧ rows$/);
     expect(after).toMatch(/^…[lorem ipsum]+ ⟦six⟧ rows$/);
+  });
+
+  it("reads null inside a value as null, apart from the text null", () => {
+    expect(pair(null, "null", "part")).toEqual(["null", '"null"']);
+    expect(pair("not set", null, "part")).toEqual(['"not set"', "null"]);
+  });
+
+  it("says not set for a step's empty fields only, and null for one inside a field", () => {
+    const step = { name: "a\n null", parameters: { subject: null, "k\": ": null, data: { x: null, l: [null] } }, credentials: null };
+    expect(readableJson(step, "step").replace(/\n */g, " ")).toBe(
+      '{ "name": "a\\n null", "parameters": { "subject": not set, "k\\": ": not set, "data": { "x": null, "l": [ null ] } }, "credentials": not set }',
+    );
+  });
+
+  it.each([
+    [null, "step"],
+    ["credentials", "field"],
+    ["parameters.data", "field"],
+    ["parameters['user.name']", "field"],
+    ["parameters.data['user.name']", "part"],
+    ["settings.extra.k", "part"],
+  ])("takes %s for a %s", (path, kind) => {
+    expect(kindAt(path)).toBe(kind);
   });
 
   it("lays a list or an object out when shown whole", () => {
@@ -109,7 +132,7 @@ describe("showChange", () => {
       ][next(6)] as [unknown, unknown];
       if (isDeepStrictEqual(a, b)) continue;
       compared++;
-      const [old, now] = pair(a, b);
+      const [old, now] = pair(a, b, next(2) === 0 ? "field" : "part");
       if (old === now) expect.fail(`${JSON.stringify(a)} and ${JSON.stringify(b)} both show ${old}`);
     }
     expect(compared).toBeGreaterThan(30_000);

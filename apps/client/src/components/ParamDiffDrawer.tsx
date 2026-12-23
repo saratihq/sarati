@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { X, Target, ChevronDown, ChevronRight } from "lucide-react";
 import { DIFF_COLORS } from "@/lib/constants";
+import { kindAt } from "@/lib/changedValue";
 import type { NodeDiffDetail, NodeParamChange } from "@/lib/diffHelpers";
 import ChangedValue from "./ChangedValue";
 import NodeIcon from "./NodeIcon";
@@ -41,6 +42,7 @@ const COLORS = {
 function ChangeRow({ change }: { change: NodeParamChange }) {
   const accent = change.kind === "added" ? COLORS.add : change.kind === "removed" ? COLORS.remove : COLORS.modify;
   const { oldValue: before, newValue: after } = change;
+  const kind = kindAt(change.path);
   const symbol = change.kind === "added" ? "+" : change.kind === "removed" ? "−" : "~";
   return (
     <div className="pl-3 py-2" style={{ borderLeft: `2px solid ${accent}` }}>
@@ -51,10 +53,15 @@ function ChangeRow({ change }: { change: NodeParamChange }) {
         <span className="font-mono text-[11px]" style={{ color: "var(--orchestr-ink)" }}>
           {change.path}
         </span>
+        {kind === "part" && change.kind === "removed" && (
+          <span className="text-[11px]" style={{ color: COLORS.muted }}>
+            removed
+          </span>
+        )}
       </div>
       <div className="space-y-1">
-        {change.kind !== "added" && <ChangedValue before={before} after={after} side="before" block />}
-        {change.kind !== "removed" && <ChangedValue before={before} after={after} side="after" block />}
+        {change.kind !== "added" && <ChangedValue before={before} after={after} side="before" kind={kind} block />}
+        {change.kind !== "removed" && <ChangedValue before={before} after={after} side="after" kind={kind} block />}
       </div>
     </div>
   );

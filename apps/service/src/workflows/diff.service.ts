@@ -23,8 +23,9 @@ export interface NodeChange {
   node_id: string;
   node_name: string | null;
   path: string | null;
-  old_value: unknown;
-  new_value: unknown;
+  /** Left out where that side has no such key; null means null. */
+  old_value?: unknown;
+  new_value?: unknown;
 }
 
 /** A connection change, keyed by the endpoint tuple incl. `port_type`, never the edge id (invariant #13). */
@@ -37,11 +38,11 @@ export interface EdgeChange {
   port_type: string;
 }
 
-/** A workflow-level settings change, keyed by its dotted path. */
+/** A workflow-level settings change, keyed by its path. */
 export interface SettingsChange {
   path: string | null;
-  old_value: unknown;
-  new_value: unknown;
+  old_value?: unknown;
+  new_value?: unknown;
 }
 
 /** The field-level change set between two resolved versions, grouped by what each op is keyed on. */

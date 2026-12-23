@@ -312,6 +312,31 @@ describe('orchestr_diff (e2e, real MCP client, isolated DB)', () => {
     ]);
   });
 
+  it('a key removed inside a field leaves its value out, one set to null says null, and a key with a dot is named whole', async () => {
+    const [before, after] = [randomUUID(), randomUUID()];
+    const holding = (subject: Record<string, unknown>): string => JSON.stringify(ir(subject as never));
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, commit_message, branch_id, created_at)
+       SELECT v.id::uuid, $3, v.n, v.doc::json, 'keys', b.id, now()
+         FROM workflow_branches b, (VALUES ($1, 2, $4), ($2, 3, $5)) AS v(id, n, doc)
+        WHERE b.workflow_id = $3`,
+      [
+        before,
+        after,
+        otherWfId,
+        holding({ 'user.name': 'ana', cc: 'ben' }),
+        holding({ cc: null, bcc: 'maya' }),
+      ],
+    );
+    const { node_changes } = await diff(before, after, otherWfId);
+    const step = { operation: 'modify_node', node_id: 'send', node_name: 'Send Email' };
+    expect(node_changes).toStrictEqual([
+      { ...step, path: 'parameters.subject.bcc', new_value: 'maya' },
+      { ...step, path: 'parameters.subject.cc', old_value: 'ben', new_value: null },
+      { ...step, path: "parameters.subject['user.name']", old_value: 'ana' },
+    ]);
+  });
+
   it('the bare-number path REFUSES the same pair instead of guessing a branch', async () => {
     // Two rows carry version_number 2 (main and feature): the old unfiltered findOne had no branch
     // filter and no ordering, so it returned whichever row Postgres handed back.

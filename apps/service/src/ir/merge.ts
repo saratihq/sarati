@@ -3,17 +3,24 @@ import {
   applyDiff,
   computeDiff,
   edgeKey,
+  holderOf,
   irNodeFromDump,
+  nodeChanges,
   nodeDump,
-  setNested,
+  pathOf,
+  sameAt,
+  setAt,
+  valueAt,
   type IRDiff,
   type IRDiffEntry,
+  type Place,
 } from './diff';
-import { cloneIr, deepEqual, nodeById, type IREdge, type IRNode, type WorkflowIR } from './models';
+import { cloneIr, nodeById, type IREdge, type IRNode, type WorkflowIR } from './models';
 
 /**
- * Three-way merge with field-level-within-node conflicts keyed on `(target_id, path)`, plus an
+ * Three-way merge with field-level-within-node conflicts keyed on `(target_id, keys)`, plus an
  * `edit_delete` kind (edited one side, removed the other) so a delete never silently wins.
+ * Whatever one side changed is in the merged document or in the conflicts, never in neither.
  * Without resolutions, conflicts block the merge; with them, every conflict must be resolved.
  * Rename detection stays OFF here (presentational only); picking the common ancestor is the caller's job.
  */
@@ -27,11 +34,14 @@ export interface ConflictEntry {
   kind: ConflictKind;
   /** null for `edit_delete` (the whole node is in play, not one field). */
   field_path: string | null;
+  /** The place `field_path` names, key by key. */
+  keys: Place | null;
   /** Only present for `edit_delete`: which side removed the node. */
   deleted_on?: 'source' | 'target';
-  source_value: unknown;
-  target_value: unknown;
-  ancestor_value: unknown;
+  /** `undefined` where that side has no such key. */
+  source_value?: unknown;
+  target_value?: unknown;
+  ancestor_value?: unknown;
 }
 
 export type ResolutionChoice = 'source' | 'target' | 'custom' | 'keep' | 'delete';
@@ -85,8 +95,9 @@ const keyOf = (e: IRDiffEntry): string => {
       ]);
     }
   }
-  return JSON.stringify([e.target_id, e.path]);
+  return placeKey(e.target_id, e.keys);
 };
+const placeKey = (targetId: string, keys: Place | null): string => JSON.stringify([targetId, keys]);
 const resolutionKey = (nodeId: string, fieldPath: string | null): string =>
   JSON.stringify([nodeId, fieldPath]);
 
@@ -97,8 +108,10 @@ export function threeWayMerge(
   resolutions?: MergeResolution[],
 ): MergeResult {
   // Rename detection must stay OFF on merge paths (presentational only).
-  const sourceDiff = computeDiff(ancestor, source);
-  const targetDiff = computeDiff(ancestor, target);
+  const ownSourceDiff = computeDiff(ancestor, source);
+  const ownTargetDiff = computeDiff(ancestor, target);
+  const sourceDiff = widened(ownSourceDiff, source, ownTargetDiff);
+  const targetDiff = widened(ownTargetDiff, target, ownSourceDiff);
 
   const sourceChanges = new Map<string, IRDiffEntry>();
   for (const e of sourceDiff.entries) sourceChanges.set(keyOf(e), e);
@@ -117,8 +130,7 @@ export function threeWayMerge(
     // A matching key IS the same edge, so the same edge added/removed on both sides is
     // never a conflict — it combines in the clean/base build.
     if (isEdgeOp(sEntry.operation) && isEdgeOp(tEntry.operation)) continue;
-    if (deepEqual(sEntry.new_value, tEntry.new_value) && sEntry.operation === tEntry.operation) continue;
-    if (sEntry.operation === REMOVE_NODE && tEntry.operation === REMOVE_NODE) continue;
+    if (changeAgrees(sEntry, tEntry)) continue;
 
     // add/add: the WHOLE node differs, so there is no single field to pick —
     // `field_path` is null and the resolver picks a whole side.
@@ -129,6 +141,7 @@ export function threeWayMerge(
         node_name: sEntry.target_name ?? tEntry.target_name ?? '',
         kind: 'field',
         field_path: null,
+        keys: null,
         source_value: sEntry.new_value,
         target_value: tEntry.new_value,
         ancestor_value: null, // not in the ancestor
@@ -141,7 +154,8 @@ export function threeWayMerge(
       node_id: sEntry.target_id,
       node_name: sEntry.target_name ?? tEntry.target_name ?? '',
       kind: 'field',
-      field_path: sEntry.path ?? null,
+      field_path: sEntry.path,
+      keys: sEntry.keys,
       source_value: sEntry.new_value,
       target_value: tEntry.new_value,
       ancestor_value: sEntry.old_value,
@@ -216,7 +230,7 @@ export function threeWayMerge(
   const excluded = (e: IRDiffEntry): boolean => {
     if (entryTouchesNode(e, editDeleteNodeIds)) return true;
     if (entryTouchesNode(e, wholeNodeConflictIds)) return true;
-    if (e.path != null && conflictedFieldKeys.has(keyOf(e))) return true;
+    if (e.keys !== null && conflictedFieldKeys.has(keyOf(e))) return true;
     return false;
   };
   const targetBaseDiff: IRDiff = {
@@ -235,6 +249,51 @@ export function threeWayMerge(
   applyResolutions(base, applied, source, target);
 
   return { success: true, merged: base, conflicts: [], source_diff: sourceDiff, target_diff: targetDiff };
+}
+
+/**
+ * `diff` with every change inside a place the other side changed as a whole told as one change of that whole,
+ * so that two changes of one place always meet under one key.
+ */
+function widened(diff: IRDiff, side: WorkflowIR, other: IRDiff): IRDiff {
+  const wholes = new Map(other.entries.filter((e) => e.keys !== null).map((e) => [keyOf(e), e]));
+  const told = new Set<string>();
+  const entries = diff.entries.flatMap((e) => {
+    const whole = enclosing(e, wholes);
+    if (!whole?.keys) return [e];
+    const key = keyOf(whole);
+    if (told.has(key)) return [];
+    told.add(key);
+    const keys = whole.keys;
+    return [
+      {
+        ...e,
+        path: pathOf(keys),
+        keys,
+        old_value: whole.old_value,
+        new_value: valueAt(side, e.target_id, keys),
+      },
+    ];
+  });
+  return { ...diff, entries };
+}
+
+function enclosing(e: IRDiffEntry, wholes: ReadonlyMap<string, IRDiffEntry>): IRDiffEntry | undefined {
+  if (e.keys === null) return undefined;
+  for (let length = 1; length < e.keys.length; length++) {
+    const whole = wholes.get(placeKey(e.target_id, e.keys.slice(0, length)));
+    if (whole) return whole;
+  }
+  return undefined;
+}
+
+/** Whether both sides did the same: removed the step, added the same one, or left the same at one place. */
+function changeAgrees(a: IRDiffEntry, b: IRDiffEntry): boolean {
+  if (a.operation !== b.operation) return false;
+  if (a.operation === REMOVE_NODE) return true;
+  if (a.keys !== null) return sameAt(a.keys, a.new_value, b.new_value);
+  if (!isRecord(a.new_value) || !isRecord(b.new_value)) return false;
+  return nodeChanges(irNodeFromDump(a.new_value), irNodeFromDump(b.new_value)).length === 0;
 }
 
 function nodeIdsWithOp(diff: IRDiff, op: string): Set<string> {
@@ -267,6 +326,7 @@ function editDeleteConflict(
     node_name: editingNode?.name ?? ancestorNode?.name ?? '',
     kind: 'edit_delete',
     field_path: null,
+    keys: null,
     deleted_on: deletedOn,
     // The deleting side is null; the editing side carries the node dump.
     source_value: deletedOn === 'source' ? null : editedDump,
@@ -301,15 +361,20 @@ function assertLegalChoice(conflict: ConflictEntry, resolution: MergeResolution)
 }
 
 function applyFieldResolution(base: WorkflowIR, conflict: ConflictEntry, resolution: MergeResolution): void {
-  const node = nodeById(base, conflict.node_id);
-  if (!node || !conflict.field_path) return;
   const value =
     resolution.choice === 'source'
       ? conflict.source_value
       : resolution.choice === 'target'
         ? conflict.target_value
         : resolution.value;
-  setNested(node as unknown as Record<string, unknown>, conflict.field_path, value);
+  const holder = holderOf(base, conflict.node_id, conflict.keys ?? []);
+  if (!holder || !conflict.keys || !setAt(holder, conflict.keys, value)) {
+    throw new DomainError(
+      `The choice for '${conflict.node_name || conflict.node_id}' (${conflict.field_path}) can't be applied, so nothing was merged`,
+      422,
+      { code: 'change_not_applicable' },
+    );
+  }
 }
 
 type AppliedResolution = { conflict: ConflictEntry; resolution: MergeResolution };

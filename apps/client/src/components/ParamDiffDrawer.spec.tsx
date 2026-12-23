@@ -22,4 +22,18 @@ describe("ParamDiffDrawer", () => {
     expect(layerOf(panel)).toBeGreaterThan(header);
     expect(layerOf(panel.previousElementSibling!)).toBeGreaterThan(header);
   });
+
+  it("tells a key gone from inside a JSON field from one set to null", () => {
+    const changes = [
+      { section: "parameters", path: "parameters.data.owner", kind: "removed", oldValue: "ben" },
+      { section: "parameters", path: "parameters.data.team", kind: "modified", oldValue: "a", newValue: null },
+    ] as const;
+    render(
+      <ParamDiffDrawer detail={{ key: "Send", name: "Send", status: "modified", changes: [...changes] }} onClose={vi.fn()} />,
+    );
+    const row = (path: string) => screen.getByText(path).parentElement!;
+    expect(row("parameters.data.owner")).toHaveTextContent(/removed$/);
+    expect(row("parameters.data.team")).not.toHaveTextContent("removed");
+    expect(screen.getByText("null")).toBeInTheDocument();
+  });
 });

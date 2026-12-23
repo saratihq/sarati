@@ -1,4 +1,5 @@
 import type { DiffEntry, DiffResponse } from "@/api/client";
+import { hasValue, kindAt } from "@/lib/changedValue";
 import * as irGraph from "@/lib/irGraph";
 
 /** Per-side node diff status; `modified-old` renders on BASE, `modified-new` on HEAD. */
@@ -38,8 +39,8 @@ function classifyChange(entry: DiffEntry): NodeParamChange | null {
   else if (path === "name") section = "name";
   else if (path === "node_type" || path === "type_version") section = "type";
 
-  const hasOld = entry.old_value !== undefined && entry.old_value !== null;
-  const hasNew = entry.new_value !== undefined && entry.new_value !== null;
+  const hasOld = hasValue(entry.old_value, kindAt(path));
+  const hasNew = hasValue(entry.new_value, kindAt(path));
 
   let kind: NodeParamChange["kind"];
   if (hasOld && !hasNew) kind = "removed";

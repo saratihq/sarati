@@ -30,6 +30,9 @@ PARAMETERS                                             1 change
     + 45
 ```
 
+A key removed from inside a JSON field shows its old value and says **removed**; one set to `null`
+shows `null`.
+
 <img class="shot shot-dark" src="/shots/compare-dark.webp" alt="Compare showing base and head side by side with one modified step." />
 <img class="shot shot-light" src="/shots/compare-light.webp" alt="Compare showing base and head side by side with one modified step." />
 

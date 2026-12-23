@@ -642,7 +642,8 @@ export const useComposer = create<ComposerStore>((set, get) => {
     const lines = conflicts.map((c) => {
       const step = `step "${c.node_name || c.node_id}"`;
       if (c.kind === "field") {
-        return `on ${step} (${c.field_path ?? "field"}) I set ${JSON.stringify(c.ours)} while you set ${JSON.stringify(c.theirs)} — mine is on the canvas`;
+        const didOf = (value: unknown) => (value === undefined ? "removed it" : `set ${JSON.stringify(value)}`);
+        return `on ${step} (${c.field_path ?? "field"}) I ${didOf(c.ours)} while you ${didOf(c.theirs)} — mine is on the canvas`;
       }
       // An edit-vs-delete carries no value on the side that removed the step.
       return c.ours === null
