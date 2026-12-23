@@ -458,6 +458,30 @@ describe('canvas-node chat trigger — activation + synchronous intake (e2e, iso
     expect(saved.body.warnings).toEqual([warning]);
   });
 
+  it('a chat with two last steps side by side is saved with a warning that names both', async () => {
+    const { nodes, edges, ...doc } = chatDoc() as Record<string, unknown> & {
+      nodes: Array<Record<string, unknown>>;
+      edges: Array<Record<string, unknown>>;
+    };
+    const [chat, step] = nodes;
+    const last = ['Save order', 'Write reply'].map((name, i) => ({ ...step, id: `last-${i}`, name }));
+    const twoLast = {
+      ...doc,
+      name: 'chat with two last steps',
+      nodes: [chat, ...last],
+      edges: last.map(({ id }) => ({ ...edges[0], id, source_node_id: chat!.id, target_node_id: id })),
+    };
+    const deployed = await asA(
+      http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: twoLast }),
+    ).expect(201);
+    expect(deployed.body.warnings).toEqual([
+      expect.objectContaining({
+        code: 'two_last_steps',
+        message: expect.stringContaining('"Save order" and "Write reply"'),
+      }),
+    ]);
+  });
+
   it('a chat workflow that ends in a loop replies with the list of its rounds', async () => {
     expect(await replyOf(loopingChat('chat that loops', [{ id: 'step' }]))).toEqual([
       { step: '[hello]' },

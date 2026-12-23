@@ -12,7 +12,7 @@ import type { DagPlan } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
-import { loopsThatAnswer } from '../runtime/terminal-output';
+import { lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
   INCOMING_CHAT_PUBLIC,
@@ -345,6 +345,21 @@ function rawListReplies(ir: Record<string, unknown>, nodes: DocNode[]): Validati
   );
 }
 
+/** Two last steps of a chat, or of a workflow others call, that both run: which one answers is then a matter of time. */
+function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNode[]): ValidationError[] {
+  const chat = nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC);
+  if (!chat && !contractOfDocument(ir, 'workflow')) return [];
+  const [first, second] = (lastStepsRunTogether(plan) ?? []).map((id) => nodes.find((n) => n.id === id));
+  if (!first || !second) return [];
+  const what = chat ? 'chat' : 'workflow';
+  return warnAt(
+    [first],
+    'two_last_steps',
+    (name) =>
+      `This ${what} has two last steps that can both run, "${name}" and "${second.name}". The one that finishes last answers. Lead both into one step that ${chat ? 'writes the reply' : 'returns the answer'}.`,
+  );
+}
+
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   const loops = new Set<string>();
@@ -528,7 +543,10 @@ function gate(
   checkEdges(nodes, edgesOf(ir), errors, warnings);
   const { plan, problem } = compiled(ir, workflowId);
   if (problem) errors.push(problem);
-  else warnings.push(...rawListReplies(ir, nodes), ...loopsWithoutList(plan, nodes));
+  else {
+    warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
+    warnings.push(...loopsWithoutList(plan, nodes));
+  }
 
   const report = {
     valid: errors.length === 0,

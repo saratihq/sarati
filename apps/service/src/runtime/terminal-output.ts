@@ -3,6 +3,7 @@ import { isLoopBodyEdge, isLoopNode, reachable, successorsOf } from '../compiler
 import { isRecord } from '../common/json-util';
 import { edgePortType, MAIN_PORT_TYPE, type WorkflowIR } from '../ir/models';
 import type { AgentResult } from './agent';
+import type { DagNode, DagPlan } from './dag-plan';
 import type { RunResult, TraceEntry } from './run-plan';
 
 /** Reply-extraction seam for the deferred first-class respond node; no node carries this type in v1. */
@@ -46,6 +47,56 @@ export function loopsThatAnswer(ir: WorkflowIR): string[] {
   const bodyStarts = ir.edges.filter((e) => isLoopBodyEdge(e, loops)).map((e) => e.target_node_id);
   const inBodies = reachable(bodyStarts, successorsOf(ir.edges));
   return terminalLeafIds(ir).filter((id) => loops.has(id) && !inBodies.has(id));
+}
+
+/** The outputs of Ifs and Switches a run has to take to reach a step, each as `<step>:<port>`. */
+type Way = ReadonlySet<string>;
+
+// Past this many last steps, ways to one, or choices on a way, which run together is not worked out.
+const MOST_WAYS = 32;
+
+/**
+ * Two last steps of `plan` that are sure to run together, so {@link extractChatReply} answers with whichever ends last.
+ * Null when there are none and when it can't be told: two steps that each hang on a choice of their own may exclude each other.
+ */
+export function lastStepsRunTogether({ nodes }: DagPlan): [string, string] | null {
+  const goesOn = new Set(nodes.flatMap((node) => node.guards.map((guard) => guard.source)));
+  const last = nodes.filter((node) => !goesOn.has(node.id) && !isRouter(node));
+  if (last.length < 2 || last.length > MOST_WAYS) return null;
+  const ways = waysToEach(nodes);
+  for (const [i, { id }] of last.entries()) {
+    const other = last.slice(i + 1).find((step) => oneBringsTheOther(ways.get(id)!, ways.get(step.id)!));
+    if (other) return [id, other.id];
+  }
+  return null;
+}
+
+const isRouter = (node: DagNode | undefined): boolean => node?.kind === 'if' || node?.kind === 'switch';
+
+const oneBringsTheOther = (a: readonly Way[], b: readonly Way[]): boolean =>
+  a.some((x) => b.some((y) => isWithin(x, y) || isWithin(y, x)));
+
+const isWithin = (inner: Way, outer: Way): boolean => [...inner].every((choice) => outer.has(choice));
+
+/** Every way to each step, a plan's steps standing after those they wait for; none where there are too many to tell. */
+function waysToEach(nodes: readonly DagNode[]): Map<string, readonly Way[]> {
+  const routers = new Set(nodes.filter(isRouter).map((node) => node.id));
+  const ways = new Map<string, readonly Way[]>();
+  for (const { id, guards } of nodes) {
+    const found = new Map<string, Way>(guards.length === 0 ? [['', new Set()]] : []);
+    for (const { source, port } of guards) {
+      const choice = routers.has(source) ? [`${source}:${port}`] : [];
+      const before = ways.get(source) ?? [];
+      for (const way of before.map((w) => new Set([...w, ...choice]))) found.set([...way].join(), way);
+      const untold = before.length === 0 || found.size > MOST_WAYS;
+      if (untold || [...found.values()].some((way) => way.size > MOST_WAYS)) {
+        found.clear();
+        break;
+      }
+    }
+    ways.set(id, [...found.values()]);
+  }
+  return ways;
 }
 
 function answeringNodeId(ir: WorkflowIR, result: RunResult): string | null {

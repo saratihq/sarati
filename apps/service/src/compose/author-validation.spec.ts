@@ -740,3 +740,48 @@ describe('a loop with no list to go through', () => {
     expect(shared.map((w) => w.node_id)).toEqual(['loop']);
   });
 });
+
+describe('a chat with two last steps', () => {
+  const wire = (source: string, target: string) => ({
+    id: `${source}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type: 'main',
+  });
+  const started = (node_type: string, parameters: object = {}) => {
+    const nodes = [
+      node({ id: 'start', name: 'Start', node_type, parameters }),
+      node({ id: 'save', name: 'Save order' }),
+      node({ id: 'reply', name: 'Write reply' }),
+    ];
+    const report = validateAuthoredIr(
+      doc({ nodes, edges: [wire('start', 'save'), wire('start', 'reply')] }),
+      FACTS,
+    );
+    expect(report.errors).toEqual([]);
+    return report.warnings;
+  };
+
+  it('is saved with a warning that names both', () => {
+    expect(started('orchestr:chat')).toEqual([
+      {
+        code: 'two_last_steps',
+        node_id: 'save',
+        node_name: 'Save order',
+        node_type: 'text.concat',
+        message:
+          'This chat has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that writes the reply.',
+      },
+    ]);
+  });
+
+  it('warns alike for a workflow others call, and not for one nobody waits for', () => {
+    const tool = { tool_name: 'order', description: 'Takes an order', inputs: [] };
+    expect(started('orchestr:tool_trigger', tool).map((w) => w.message)).toEqual([
+      'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that returns the answer.',
+    ]);
+    expect(started('orchestr:webhook')).toEqual([]);
+  });
+});
