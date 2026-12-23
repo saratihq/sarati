@@ -156,18 +156,6 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
   // Handle bounds measured mid-entrance-spring land ~10px off and derail
   // drag-to-connect — re-measure once the spring settles.
   const updateNodeInternals = useUpdateNodeInternals();
-  // Composer mirrors: the question chip and assumption badges render the same
-  // state as the thread.
-  const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, id));
-  const nodeAssumptions = useComposer((s) => s.assumptions[id]);
-  const stepResult = useComposer((s) => s.stepResults[id]);
-  // Pinned for runs: a Run replays this step's captured output
-  // instead of executing it.
-  const pinned = useStepSamples((s) => Boolean(s.pinned[id]));
-  // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
-  const composerNeed = useComposer((s) => s.connectionNeeds[id]);
-  const connectionNeed = useComposerConnectShows(id) === true ? composerNeed : undefined;
-  const requestPrefill = useComposer((s) => s.requestPrefill);
   const {
     label,
     category,
@@ -180,6 +168,20 @@ function WorkflowNodeComponent({ id, data, selected }: NodeProps) {
     connectable,
     highlighted,
   } = data as unknown as WorkflowNodeData;
+  // A comparison shows two saved versions: what the editor or the composer holds on a step is not in either.
+  const stepId = inDiffMode ? "" : id;
+  // Composer mirrors: the question chip and assumption badges render the same
+  // state as the thread.
+  const pinnedQuestion = useComposer((s) => pendingQuestionFor(s.questions, stepId));
+  const nodeAssumptions = useComposer((s) => s.assumptions[stepId]);
+  const stepResult = useComposer((s) => s.stepResults[stepId]);
+  // Pinned for runs: a Run replays this step's captured output
+  // instead of executing it.
+  const pinned = useStepSamples((s) => Boolean(s.pinned[stepId]));
+  // The composer's Connect ask shows on a step only once its answer says it has no account to run as.
+  const composerNeed = useComposer((s) => s.connectionNeeds[stepId]);
+  const connectionNeed = useComposerConnectShows(stepId) === true ? composerNeed : undefined;
+  const requestPrefill = useComposer((s) => s.requestPrefill);
 
   if (isGhost) return <GhostNode label={label} />;
 

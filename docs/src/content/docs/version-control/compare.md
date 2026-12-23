@@ -42,6 +42,9 @@ shows `null`.
   this.
 - A **renamed step** shows up as a rename. It keeps its identity, so it is not a delete plus an add,
   and everything pointing at it still points at it.
+- **From v0.2.39 on**, two steps with the **same name** are shown as two steps. The id beside the name,
+  the one under the step's title in the editor, says which one is meant. A step you deleted and added
+  again shows as one removed and one added.
 - A step's **error path** is a distinct connection from its normal path, so the two can never be
   collapsed into one.
 

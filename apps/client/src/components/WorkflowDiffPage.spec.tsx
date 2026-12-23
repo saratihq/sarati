@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowDiffPage from "@/components/WorkflowDiffPage";
+import type { UnifiedNode } from "@/lib/diffHelpers";
 
 const nav = vi.hoisted(() => ({ search: "", router: { push: vi.fn(), replace: vi.fn() } }));
 vi.mock("next/navigation", () => ({
@@ -10,7 +11,18 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/workflows/wf-1/compare",
   useRouter: () => nav.router,
 }));
-vi.mock("@/components/FlowCanvas", () => ({ default: () => <div data-testid="canvas" /> }));
+type CanvasProps = { preparsedNodes: UnifiedNode[]; highlightedNodeId: string | null; onNodeClick: (key: string) => void };
+vi.mock("@/components/FlowCanvas", () => ({
+  default: ({ preparsedNodes, highlightedNodeId, onNodeClick }: CanvasProps) => (
+    <ul aria-label="canvas">
+      {preparsedNodes.map((n) => (
+        <li key={n.key} aria-current={n.key === highlightedNodeId}>
+          <button onClick={() => onNodeClick(n.key)}>{`${n.key} ${n.name} ${n.status}`}</button>
+        </li>
+      ))}
+    </ul>
+  ),
+}));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listBranches: vi.fn(),
@@ -44,6 +56,46 @@ describe("WorkflowDiffPage", () => {
     expect(within(header).getByRole("heading", { level: 1, name: "Compare versions" })).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: "Back to workflow" })).toBeInTheDocument();
     expect(within(header).getByRole("combobox", { name: "Branch" })).toHaveValue("main");
+  });
+});
+
+describe("WorkflowDiffPage with two steps of one name", () => {
+  const step = (id: string, name: string, node_type = "gmail.send_message") => ({ id, name, node_type, position: { x: 0, y: 0 } });
+  const compare = (base: unknown[], head: unknown[], entries: api.DiffEntry[], renames: api.RenamePair[] = []) => {
+    const holding = (n: number, nodes: unknown[]) => ({ ...version(n), workflow_json: { nodes, edges: [] } });
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf-1", versions: [holding(1, base), holding(2, head)] });
+    vi.mocked(api.getVersionDiff).mockResolvedValue({ from_version: 1, to_version: 2, entries, summary: "", renames });
+    render(<WorkflowDiffPage />);
+  };
+  const lit = () =>
+    screen.getAllByRole("list", { name: "canvas" }).map((canvas) => within(canvas).getAllByRole("listitem", { current: true }).map((li) => li.textContent));
+
+  it("opens the one that is clicked, on either side, and lights it on both", async () => {
+    const change = { operation: "modify_node", target_name: "Send email", name_shared: true, path: "parameters.to" };
+    const steps = [step("mail_1", "Send email"), step("mail_2", "Send email", "slack.send_message")];
+    compare(steps, steps, [
+      { ...change, target_id: "mail_1", new_value: "ana" },
+      { ...change, target_id: "mail_2", new_value: "ben" },
+    ]);
+    fireEvent.click(await screen.findByRole("button", { name: "mail_2 Send email modified-old" }));
+
+    const drawer = screen.getByRole("dialog", { name: "Diff for Send email" });
+    expect(drawer).toHaveTextContent("slack.send_message · mail_2");
+    expect(drawer).toHaveTextContent("ben");
+    expect(drawer).not.toHaveTextContent("ana");
+    expect(lit()).toEqual([["mail_2 Send email modified-old"], ["mail_2 Send email modified-new"]]);
+  });
+
+  it("lights a renamed step on both sides, though the new version has it under another id", async () => {
+    compare(
+      [step("old", "Send")],
+      [step("new", "Send email")],
+      [{ operation: "rename_node", target_id: "new", target_name: "Send email", path: "name", old_value: "Send", new_value: "Send email" }],
+      [{ old_id: "old", old_name: "Send", new_id: "new", new_name: "Send email" }],
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "new Send modified-old" }));
+    expect(screen.getByRole("dialog", { name: "Diff for Send email" })).toBeInTheDocument();
+    expect(lit()).toEqual([["new Send modified-old"], ["new Send email modified-new"]]);
   });
 });
 

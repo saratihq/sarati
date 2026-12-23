@@ -7,6 +7,7 @@ import ComposerBar from "@/components/ComposerBar";
 import WorkflowNode from "@/components/WorkflowNode";
 import { refreshComposerAvailability } from "@/lib/useComposerAvailable";
 import { useComposer } from "@/store/useComposer";
+import { useStepSamples } from "@/store/useStepSamples";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
@@ -35,6 +36,34 @@ function renderNode(id: string, nodeType: string, category: string) {
     </ReactFlowProvider>,
   );
 }
+
+describe("what the editor and the composer hold on a step", () => {
+  const show = (inDiffMode: boolean) => {
+    const data = { label: "Send", color: "", category: "action", nodeType: "gmail.send_message", parameters: {}, staticEntrance: true, inDiffMode };
+    return render(
+      <ReactFlowProvider>
+        <WorkflowNode {...({ id: "send", data, selected: false } as unknown as NodeProps)} />
+      </ReactFlowProvider>,
+    );
+  };
+
+  it("shows on the step in the editor, and on neither version in a comparison", () => {
+    useStepSamples.setState({ pinned: { send: true } });
+    useComposer.setState({
+      assumptions: { send: ["assumed: hourly"] },
+      stepResults: { send: { status: "failed" } } as never,
+    });
+    const marks = ["node-pin", "node-assumption", "node-bead-failed"];
+    const { unmount } = show(false);
+    for (const mark of marks) expect(screen.getByTestId(mark)).toBeInTheDocument();
+    unmount();
+
+    show(true);
+    for (const mark of marks) expect(screen.queryByTestId(mark)).not.toBeInTheDocument();
+    useStepSamples.setState({ pinned: {} });
+    useComposer.getState().reset();
+  });
+});
 
 describe("the composer's Connect chip on a canvas node", () => {
   beforeEach(() => {

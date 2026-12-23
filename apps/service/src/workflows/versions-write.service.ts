@@ -12,7 +12,7 @@ import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entit
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { WorkflowVersionEntity } from '../database/entities/workflow-version.entity';
 import { EventsService } from '../events/events.service';
-import { computeDiff, type IRDiff } from '../ir/diff';
+import { computeDiff, stepsSharingAName, type IRDiff, type IRDiffEntry } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import {
   assertAuthoredIrValid,
@@ -66,32 +66,19 @@ const BASE_VERSION_REQUIRED =
   "Read it from orchestr_get_workflow (`version_id`), or from a branch's `head_version_id`.";
 
 /** One honest sentence from a field-level diff ("Added X · changed Y") — null whenever it can't say something true. */
-function summarizeIrDiff(
-  irDiff: Record<string, unknown> | null,
-  newIr: Record<string, unknown> | null | undefined,
-): string | null {
-  const entries = (irDiff?.entries ?? null) as Array<{
-    operation: string;
-    target_id: string;
-    target_name: string | null;
-  }> | null;
-  if (!entries || entries.length === 0) return null;
-  const nodes = ((newIr?.nodes ?? []) as Array<{ id?: unknown; name?: unknown }>).filter(
-    (n) => typeof n.id === 'string',
-  );
-  const nameOf = (e: { target_id: string; target_name: string | null }): string => {
-    if (e.target_name) return e.target_name;
-    const hit = nodes.find((n) => n.id === e.target_id);
-    return typeof hit?.name === 'string' && hit.name ? hit.name : e.target_id;
+function summarizeIrDiff(entries: IRDiffEntry[], sharingAName: ReadonlySet<string>): string | null {
+  const nameOf = ({ target_id: id, target_name: name }: IRDiffEntry): string => {
+    if (!name) return id;
+    return sharingAName.has(id) ? `${name} (${id})` : name;
   };
   const collect = (ops: string[]): string[] => [
-    ...new Set(entries.filter((e) => ops.includes(e.operation)).map(nameOf)),
+    ...new Map(
+      entries.filter((e) => ops.includes(e.operation)).map((e) => [e.target_id, nameOf(e)]),
+    ).values(),
   ];
   const added = collect(['add_node']);
   const removed = collect(['remove_node']);
-  const changed = collect(['modify_node', 'rename_node']).filter(
-    (n) => !added.includes(n) && !removed.includes(n),
-  );
+  const changed = collect(['modify_node', 'rename_node']);
   const list = (names: string[]): string =>
     names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2} more`;
   const parts: string[] = [];
@@ -590,13 +577,15 @@ export class VersionsWriteService {
 
     // ir_diff vs previous head — best-effort, never blocks the write.
     let irDiffData: Record<string, unknown> | null = null;
+    let summary: string | null = null;
     if (!args.skipIrDiff && branch.headVersionId && args.workflowIr) {
       const prev = await em.findOne(WorkflowVersionEntity, { where: { id: branch.headVersionId } });
       if (prev?.workflowIr) {
         try {
-          irDiffData = jsonRecord(
-            computeDiff(prev.workflowIr as unknown as WorkflowIR, args.workflowIr as unknown as WorkflowIR),
-          );
+          const [before, after] = [prev.workflowIr, args.workflowIr] as unknown as [WorkflowIR, WorkflowIR];
+          const diff = computeDiff(before, after);
+          irDiffData = jsonRecord(diff);
+          summary = summarizeIrDiff(diff.entries, stepsSharingAName(before, after));
         } catch {
           irDiffData = null;
         }
@@ -611,7 +600,7 @@ export class VersionsWriteService {
       workflowIr: args.workflowIr,
       irDiff: irDiffData,
       // Precedence: the user's words > a summary of the diff > nothing. Never numbered boilerplate.
-      commitMessage: args.commitMessage ?? summarizeIrDiff(irDiffData, args.workflowIr) ?? null,
+      commitMessage: args.commitMessage ?? summary,
       author: args.author,
       authorId: args.author === null ? null : args.actorId,
       branchId: branch.id,

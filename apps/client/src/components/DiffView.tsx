@@ -7,6 +7,7 @@ import type { DiffEntry, DiffResponse } from "@/api/client";
 import { hasValue, kindAt } from "@/lib/changedValue";
 import ChangedValue from "./ChangedValue";
 import { SaratiLoader } from "./SaratiLogo";
+import StepId from "./StepId";
 
 interface DiffViewProps {
   workflowId: string;
@@ -62,11 +63,21 @@ function ChangedPair({ entry }: { entry: DiffEntry }) {
 
 const isConnection = (e: DiffEntry) => e.operation === "add_edge" || e.operation === "remove_edge";
 
+const endsOf = (connection: DiffEntry): string[] => {
+  const { source_node_id: from, target_node_id: to } = (connection.new_value ?? connection.old_value) as Record<string, string>;
+  return [from, to];
+};
+
 /** What an entry is about. Two steps can share a name, so a step goes by its id and a connection by its ends. */
 function subjectOf(entry: DiffEntry): string {
-  if (!isConnection(entry)) return JSON.stringify([entry.operation === "modify_settings" ? "settings" : "step", entry.target_id]);
-  const { source_node_id: from, target_node_id: to } = (entry.new_value ?? entry.old_value) as Record<string, unknown>;
-  return JSON.stringify([from, to, entry.target_name]);
+  if (isConnection(entry)) return JSON.stringify([...endsOf(entry), entry.target_name]);
+  return JSON.stringify([entry.operation === "modify_settings" ? "settings" : "step", entry.target_id]);
+}
+
+/** What says which step a card is about where its name doesn't. */
+function idBeside(entry: DiffEntry): string | null {
+  if (!entry.name_shared) return null;
+  return isConnection(entry) ? endsOf(entry).join(" → ") : entry.target_id;
 }
 
 export default function DiffView({
@@ -122,10 +133,12 @@ export default function DiffView({
   // A node move renders as a quiet "moved" line, never a coordinate blob.
   const isMove = (e: DiffEntry) =>
     e.operation === "modify_node" && (e.path === "position" || Boolean(e.path?.startsWith("position.")));
-  const grouped = new Map<string, { name: string; moves: DiffEntry[]; changes: DiffEntry[] }>();
+  const grouped = new Map<string, { name: string; id: string | null; moves: DiffEntry[]; changes: DiffEntry[] }>();
   for (const entry of diff.entries) {
     const key = subjectOf(entry);
-    if (!grouped.has(key)) grouped.set(key, { name: entry.target_name || entry.target_id, moves: [], changes: [] });
+    if (!grouped.has(key)) {
+      grouped.set(key, { name: entry.target_name || entry.target_id, id: idBeside(entry), moves: [], changes: [] });
+    }
     grouped.get(key)![isMove(entry) ? "moves" : "changes"].push(entry);
   }
   // A move folds into its node's card, so it only counts when it is all that changed.
@@ -150,10 +163,16 @@ export default function DiffView({
       </div>
 
       <div className="space-y-2">
-        {[...grouped].map(([key, { name, moves, changes }]) =>
+        {[...grouped].map(([key, { name, id, moves, changes }]) =>
           changes.length === 0 ? (
             <div key={key} className="py-1 px-3 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
               moved {name}
+              {id && (
+                <>
+                  {" "}
+                  <StepId id={id} />
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -171,6 +190,7 @@ export default function DiffView({
                 <span className="text-[12px] font-semibold" style={{ color: "var(--orchestr-ink)" }}>
                   {name}
                 </span>
+                {id && <StepId id={id} />}
                 {[...new Set(changes.map((e) => e.operation))].map((op) => (
                   <OperationLabel key={op} op={op} />
                 ))}

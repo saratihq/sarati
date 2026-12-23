@@ -90,7 +90,7 @@ interface FlowCanvasProps {
   /** Pre-parsed diff mode — unified nodes/edges with ghosts. */
   preparsedNodes?: UnifiedNode[];
   preparsedEdges?: UnifiedEdge[];
-  /** Name of the currently focused diff node — gets a ring. */
+  /** Key of the currently focused diff node — gets a ring. */
   highlightedNodeId?: string | null;
   /** Diff jump-to-node: the id names the target, the paired `focusNonce` bump re-triggers centering. */
   focusNodeId?: string | null;
@@ -269,7 +269,7 @@ function styleForUnifiedEdge(e: UnifiedEdge): {
 
 function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge[]): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = unifiedNodes.map((n) => ({
-    id: n.name,
+    id: n.key,
     type: "workflowNode",
     position: n.position,
     data: {

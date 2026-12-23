@@ -225,47 +225,23 @@ export default function WorkflowDiffPage() {
   const unified = useMemo(() => buildUnifiedGraph(baseJson, headJson, diff), [baseJson, headJson, diff]);
   const summary = useMemo(() => (diff ? summarizeDiff(diff) : null), [diff]);
 
-  // A renamed node has different names on base and head, so one
-  // highlightedNodeId can't match both — resolve the counterpart per side.
-  const { renameOldToNew, renameNewToOld } = useMemo(() => {
-    const o2n = new Map<string, string>();
-    const n2o = new Map<string, string>();
-    for (const r of diff?.renames ?? []) {
-      o2n.set(r.old_name, r.new_name);
-      n2o.set(r.new_name, r.old_name);
-    }
-    return { renameOldToNew: o2n, renameNewToOld: n2o };
-  }, [diff]);
-
-  const baseHighlight = focusedNodeKey ? (renameNewToOld.get(focusedNodeKey) ?? focusedNodeKey) : null;
-  const headHighlight = focusedNodeKey ? (renameOldToNew.get(focusedNodeKey) ?? focusedNodeKey) : null;
-
   const focusedDetail: NodeDiffDetail | null = useMemo(() => {
     if (!focusedNodeKey || !diff) return null;
     return buildNodeDiffDetail(diff, focusedNodeKey);
   }, [focusedNodeKey, diff]);
 
-  const focusedNodeType: string | undefined = useMemo(() => {
-    if (!focusedNodeKey) return undefined;
-    const findIn = (json: Record<string, unknown> | undefined) => {
-      const list = (json?.nodes as Array<Record<string, unknown>>) ?? [];
-      // The workflow_json graph carries the node kind under `type`; the IR under `node_type`.
-      const match = list.find((n) => (n.name as string) === focusedNodeKey);
-      return (match?.type ?? match?.node_type) as string | undefined;
-    };
-    return findIn(headJson) ?? findIn(baseJson);
-  }, [focusedNodeKey, headJson, baseJson]);
+  const focusedNodeType = [...unified.head.nodes, ...unified.base.nodes].find((n) => n.key === focusedNodeKey)?.type;
 
   const handleNodeClick = useCallback(
-    (nodeId: string) => {
+    (nodeKey: string) => {
       if (!diff) return;
-      const detail = buildNodeDiffDetail(diff, nodeId);
+      const detail = buildNodeDiffDetail(diff, nodeKey);
       if (!detail) return; // unchanged nodes — no drawer
       // Added/removed nodes get no drawer — the canvas badge already tells the
       // whole story, and the drawer is for changes *within* an existing node.
       if (detail.status === "added" || detail.status === "removed") return;
       if (detail.status === "unchanged") return;
-      setFocusedNodeKey(nodeId);
+      setFocusedNodeKey(nodeKey);
     },
     [diff],
   );
@@ -474,7 +450,7 @@ export default function WorkflowDiffPage() {
               <FlowCanvas
                 preparsedNodes={unified.base.nodes}
                 preparsedEdges={unified.base.edges}
-                highlightedNodeId={baseHighlight}
+                highlightedNodeId={focusedNodeKey}
                 syncedViewport={sharedViewport}
                 onViewportChange={handleViewportChange}
                 onNodeClick={handleNodeClick}
@@ -492,8 +468,8 @@ export default function WorkflowDiffPage() {
               <FlowCanvas
                 preparsedNodes={unified.head.nodes}
                 preparsedEdges={unified.head.edges}
-                highlightedNodeId={headHighlight}
-                focusNodeId={headHighlight}
+                highlightedNodeId={focusedNodeKey}
+                focusNodeId={focusedNodeKey}
                 focusNonce={focusNonce}
                 syncedViewport={sharedViewport}
                 onViewportChange={handleViewportChange}

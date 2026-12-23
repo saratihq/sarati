@@ -392,6 +392,55 @@ describe('workflow write surface (e2e, isolated DB, mock auth)', () => {
     expect(branches.body.branches.map((b: { name: string }) => b.name)).toContain('main');
   });
 
+  it('a version saved without a message says every step it changed, two of one name each by its id', async () => {
+    const http = () => request(app.getHttpServer());
+    const holding = (steps: Record<string, [name: string, subject: string]>): Record<string, unknown> => {
+      const doc = wfJson('Told apart', '');
+      const [trigger, send] = doc.nodes as Array<Record<string, unknown>>;
+      const nodes = Object.entries(steps).map(([id, [name, subject]]) => ({
+        ...send,
+        id,
+        name,
+        parameters: { subject },
+        position: { x: 0, y: 200 * (1 + ids.indexOf(id)) },
+      }));
+      return { ...doc, nodes: [trigger, ...nodes], edges: [] };
+    };
+    const ids = ['mail_1', 'mail_2', 'mail_3', 'log'];
+    const [mail, log] = ['Send Email', 'Log'];
+    const wf = (
+      await http()
+        .post('/api/deploy')
+        .send({
+          workflow_json: holding({
+            mail_1: [mail, 'a'],
+            mail_2: [mail, 'a'],
+            mail_3: [mail, 'a'],
+            log: [log, 'a'],
+          }),
+        })
+        .expect(201)
+    ).body.workflow_id as string;
+    const saysOnSaving = async (steps: Record<string, [string, string]>): Promise<string> => {
+      const saved = await http()
+        .post(`/api/workflows/${wf}/commit`)
+        .send({ workflow_json: holding(steps), branch: 'main' })
+        .expect(201);
+      const { versions } = (await http().get(`/api/workflows/${wf}/versions?branch=main`).expect(200))
+        .body as {
+        versions: Array<{ id: string; commit_message: string }>;
+      };
+      return versions.find((v) => v.id === saved.body.id)!.commit_message;
+    };
+    expect(await saysOnSaving({ mail_1: [mail, 'b'], mail_2: [mail, 'b'], log: [log, 'b'] })).toBe(
+      'Removed Send Email (mail_3) · changed Log, Send Email (mail_1) +1 more',
+    );
+    expect(await saysOnSaving({ mail_1: [mail, 'c'], log: [log, 'b'] })).toBe(
+      'Removed Send Email (mail_2) · changed Send Email (mail_1)',
+    );
+    expect(await saysOnSaving({ mail_1: [mail, 'd'], log: [log, 'c'] })).toBe('Changed Log, Send Email');
+  });
+
   it('a step both branches added, resolved by hand, keeps the connections either branch gave it', async () => {
     const http = () => request(app.getHttpServer());
     const withExtra = (text: string, from: string): Record<string, unknown> => {

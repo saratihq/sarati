@@ -68,10 +68,10 @@ describe("DiffView", () => {
     expect(container).not.toHaveTextContent(/source|e1|e2|not set/);
   });
 
-  it("keeps two steps of one name apart, their connections and their changes", async () => {
+  it("keeps two steps of one name apart, their connections and their changes, and says which is which", async () => {
     const to = (target_node_id: string) => ({ source_node_id: "stock", source_port: 0, target_node_id, target_port: 0, port_type: "main" });
-    const connection = { path: null, old_value: null, new_value: null, target_name: "Check stock → Send email" };
-    const email = { target_name: "Send email", path: "parameters.to" };
+    const connection = { path: null, old_value: null, new_value: null, target_name: "Check stock → Send email", name_shared: true };
+    const email = { target_name: "Send email", path: "parameters.to", name_shared: true };
     getVersionDiff.mockResolvedValue(
       response({
         entries: [
@@ -85,10 +85,27 @@ describe("DiffView", () => {
     renderDiff();
     const cards = async (name: string) => (await screen.findAllByText(name)).map((title) => title.parentElement!.textContent);
     expect(await cards("Check stock → Send email")).toEqual([
-      "Check stock → Send emailadd connection",
-      "Check stock → Send emailremove connection",
+      "Check stock → Send emailstock → mail-2add connection",
+      "Check stock → Send emailstock → mail-1remove connection",
     ]);
-    expect(await cards("Send email")).toEqual(["Send emailmodify node", "Send emailmodify node"]);
+    expect(await cards("Send email")).toEqual(["Send emailmail-1modify node", "Send emailmail-2modify node"]);
+  });
+
+  it("says a step's id only where another has its name, on a moved one too", async () => {
+    const moved = { path: "position", old_value: { x: 0 }, new_value: { x: 90 } };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ target_id: "log-1", target_name: "Log", name_shared: false }),
+          entry({ ...moved, target_id: "mail-1", target_name: "Send email", name_shared: true }),
+          entry({ ...moved, target_id: "keep-1", target_name: "Keep", name_shared: false }),
+        ],
+      }),
+    );
+    const { container } = renderDiff();
+    expect(await screen.findByText("mail-1")).toBeInTheDocument();
+    expect(container).toHaveTextContent("moved Send email mail-1");
+    expect(container).not.toHaveTextContent(/log-1|keep-1/);
   });
 
   it("keeps the workflow's settings apart from a step called settings", async () => {

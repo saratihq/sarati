@@ -189,6 +189,25 @@ describe("ConflictResolver", () => {
     });
   });
 
+  it("says which step a card and the note are about where two have one name, and only there", () => {
+    const mail = (id: string, over: Partial<ConflictInfo>) => fieldConflict({ node_id: id, node_name: "Send email", ...over });
+    const next = { node_id: "mail_3", node_name: "Send email", also_from: [], unless_picked: [] };
+    setup([
+      mail("mail_1", { field_path: "parameters.to" }),
+      mail("mail_2", { kind: "edit_delete", field_path: null, deleted_on: "source", leads_to: [next] }),
+      fieldConflict(),
+    ]);
+    expect(screen.getAllByRole("radiogroup").map((group) => group.getAttribute("aria-label"))).toEqual([
+      "Resolve Send email (mail_1) · to",
+      "Resolve Send email (mail_2)",
+      "Resolve Code · code",
+    ]);
+    expect(screen.getByText("mail_1")).toBeInTheDocument();
+    expect(screen.getByText("mail_2")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /Accept the deletion/ })).toHaveTextContent('"Send email" (mail_3) then has nothing before it');
+    expect(screen.queryByText("code", { selector: ".font-mono" })).not.toBeInTheDocument();
+  });
+
   it("does not report a merge when the server still returns conflicts", async () => {
     const stillConflicting = vi.fn().mockResolvedValue({ status: "conflicts", conflicts: [] } as MergeResultResponse);
     const { onMerged } = setup([fieldConflict()], stillConflicting);

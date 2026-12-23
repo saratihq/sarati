@@ -43,7 +43,7 @@ interface ChangeSet {
   node_changes: NodeChange[];
   edge_changes: EdgeChange[];
   settings_changes: unknown[];
-  renames: { old_name: string; new_name: string }[];
+  renames: { old_id: string; old_name: string; new_id: string; new_name: string }[];
   renames_are_presentational: boolean;
 }
 
@@ -334,6 +334,67 @@ describe('orchestr_diff (e2e, real MCP client, isolated DB)', () => {
       { ...step, path: 'parameters.subject.bcc', new_value: 'maya' },
       { ...step, path: 'parameters.subject.cc', old_value: 'ben', new_value: null },
       { ...step, path: "parameters.subject['user.name']", old_value: 'ana' },
+    ]);
+  });
+
+  it('steps go by their id: a renamed pair names both, two of one name stay two, and the page is told whose name is shared', async () => {
+    const [before, after] = [randomUUID(), randomUUID()];
+    const step = (id: string, name: string, subject: string): Record<string, unknown> => ({
+      id,
+      name,
+      node_type: 'email.send',
+      parameters: { subject },
+    });
+    const wire = (to: string): Record<string, unknown> => ({
+      ...mainEdge,
+      id: `e-${to}`,
+      target_node_id: to,
+    });
+    const holding = (nodes: unknown[], edges: unknown[]): string =>
+      JSON.stringify({ ...ir(''), nodes: [step('trigger', 'Start', ''), ...nodes], edges });
+    await db.query(
+      `INSERT INTO workflow_versions (id, workflow_id, version_number, workflow_json, commit_message, branch_id, created_at)
+       SELECT v.id::uuid, $3, v.n, v.doc::json, 'names', b.id, now()
+         FROM workflow_branches b, (VALUES ($1, 4, $4), ($2, 5, $5)) AS v(id, n, doc)
+        WHERE b.workflow_id = $3`,
+      [
+        before,
+        after,
+        otherWfId,
+        holding(
+          [step('send_1', 'Send Email', 'hi'), step('log_1', 'Log', 'x'), step('keep', 'Keep', 'a')],
+          [wire('send_1')],
+        ),
+        holding(
+          [step('send_2', 'Send Email', 'hi'), step('note_1', 'Note', 'x'), step('keep', 'Keep', 'b')],
+          [wire('keep')],
+        ),
+      ],
+    );
+
+    const renames = [{ old_id: 'log_1', old_name: 'Log', new_id: 'note_1', new_name: 'Note' }];
+    const changes = await diff(before, after, otherWfId);
+    expect(changes.renames).toEqual(renames);
+    expect(changes.node_changes.map((c) => [c.operation, c.node_id])).toEqual([
+      ['add_node', 'send_2'],
+      ['remove_node', 'send_1'],
+      ['modify_node', 'keep'],
+      ['rename_node', 'note_1'],
+    ]);
+
+    const page = await request(app.getHttpServer())
+      .get(`/api/workflows/${otherWfId}/diff?from_version_id=${before}&to_version_id=${after}`)
+      .set('Authorization', `Bearer ${readKey}`)
+      .expect(200);
+    expect(page.body.renames).toEqual(renames);
+    const entries = page.body.entries as { operation: string; target_name: string; name_shared: boolean }[];
+    expect(entries.map((e) => [e.operation, e.target_name, e.name_shared])).toEqual([
+      ['add_node', 'Send Email', true],
+      ['remove_node', 'Send Email', true],
+      ['modify_node', 'Keep', false],
+      ['add_edge', 'Start → Keep', false],
+      ['remove_edge', 'Start → Send Email', true],
+      ['rename_node', 'Note', false],
     ]);
   });
 

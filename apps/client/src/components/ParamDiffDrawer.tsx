@@ -176,9 +176,9 @@ export default function ParamDiffDrawer({ detail, nodeType, onClose, onJumpToNod
                     detail.name
                   )}
                 </div>
-                {nodeType && (
+                {(nodeType || detail.nameShared) && (
                   <div className="text-[10px] mt-0.5 font-mono" style={{ color: COLORS.muted }}>
-                    {nodeType}
+                    {[nodeType, detail.nameShared && detail.key].filter(Boolean).join(" · ")}
                   </div>
                 )}
               </div>

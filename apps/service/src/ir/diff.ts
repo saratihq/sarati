@@ -48,8 +48,11 @@ export interface IRDiffEntry {
   new_value?: unknown;
 }
 
+/** A step shown as renamed although the new version has it under another id. */
 export interface RenamePair {
+  old_id: string;
   old_name: string;
+  new_id: string;
   new_name: string;
 }
 
@@ -266,8 +269,12 @@ function contentNumbering(): (value: unknown) => number {
 
 /** High-precision add+remove pairing — presentation only, never fed to applyDiff/merge. */
 function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; renames: RenamePair[] } {
-  const adds = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
-  const removes = entries.filter((e) => e.operation === IRDiffOperation.REMOVE_NODE);
+  const added = entries.filter((e) => e.operation === IRDiffOperation.ADD_NODE);
+  const removed = entries.filter((e) => e.operation === IRDiffOperation.REMOVE_NODE);
+  // A step replaced by one of its name wasn't renamed: they are two steps, as a merge has them.
+  const [addedNames, removedNames] = [added, removed].map((side) => new Set(side.map((e) => e.target_name)));
+  const adds = added.filter((e) => !removedNames!.has(e.target_name));
+  const removes = removed.filter((e) => !addedNames!.has(e.target_name));
   if (adds.length === 0 || removes.length === 0) return { entries, renames: [] };
 
   const removesByType = new Map<unknown, IRDiffEntry[]>();
@@ -329,7 +336,7 @@ function detectRenamePairs(entries: IRDiffEntry[]): { entries: IRDiffEntry[]; re
     const oldValue = isPlainRecord(rem.old_value) ? rem.old_value : {};
     const oldName = typeof oldValue.name === 'string' ? oldValue.name : '';
     const newName = typeof newValue.name === 'string' ? newValue.name : '';
-    renames.push({ old_name: oldName, new_name: newName });
+    renames.push({ old_id: rem.target_id, old_name: oldName, new_id: add.target_id, new_name: newName });
 
     surviving.push(
       entry({
@@ -393,6 +400,15 @@ function normalizedSettings(ir: WorkflowIR): WorkflowSettings {
     execution_order: typeof raw.execution_order === 'string' ? raw.execution_order : fallback.execution_order,
     extra: isPlainRecord(raw.extra) ? raw.extra : fallback.extra,
   };
+}
+
+/** The ids of the steps whose name another step has too, in either version. */
+export function stepsSharingAName(oldIr: WorkflowIR, newIr: WorkflowIR): Set<string> {
+  const idsOf = new Map<string, Set<string>>();
+  for (const { id, name } of [...normalizedNodes(oldIr).values(), ...normalizedNodes(newIr).values()]) {
+    if (name) idsOf.set(name, (idsOf.get(name) ?? new Set()).add(id));
+  }
+  return new Set([...idsOf.values()].filter((ids) => ids.size > 1).flatMap((ids) => [...ids]));
 }
 
 export function computeDiff(

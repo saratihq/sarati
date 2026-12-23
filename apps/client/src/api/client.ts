@@ -1734,14 +1734,19 @@ export interface DiffEntry {
   operation: string;
   target_id: string;
   target_name?: string | null;
+  /** Another step has the name too, in either version; on a connection, the name of one of its two steps. */
+  name_shared?: boolean;
   path?: string | null;
   /** Left out where that side has no such key; null means null. */
   old_value?: unknown;
   new_value?: unknown;
 }
 
+/** A step shown as renamed although the new version has it under another id. */
 export interface RenamePair {
+  old_id: string;
   old_name: string;
+  new_id: string;
   new_name: string;
 }
 

@@ -6,6 +6,7 @@ import { DomainError } from '../../common/domain-error';
 import { ReviewProposalService } from '../../reviews/review-proposal.service';
 import { REVIEW_ALREADY_OPEN } from '../../reviews/reviews.service';
 import type { McpCallContext, McpTool } from '../mcp-tool';
+import { Renames } from './diff.tool';
 
 const Input = z.object({
   workflow_id: z.uuid().describe('The workflow both branches belong to.'),
@@ -44,7 +45,7 @@ const DiffSummary = z.object({
     }),
   ),
   settings_changes: z.array(z.object({ path: z.string().nullable() })),
-  renames: z.array(z.object({ old_name: z.string(), new_name: z.string() })),
+  renames: Renames,
   /** Rename collapse is a display heuristic: it never feeds apply/merge, so never replay it as an edit. */
   renames_are_presentational: z.literal(true),
 });

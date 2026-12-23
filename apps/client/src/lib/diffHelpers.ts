@@ -5,11 +5,6 @@ import * as irGraph from "@/lib/irGraph";
 /** Per-side node diff status; `modified-old` renders on BASE, `modified-new` on HEAD. */
 export type NodeDiffStatus = "unchanged" | "added" | "removed" | "modified-old" | "modified-new";
 
-export interface NodeDiffStatusMaps {
-  base: Record<string, NodeDiffStatus>;
-  head: Record<string, NodeDiffStatus>;
-}
-
 export interface NodeParamChange {
   kind: "added" | "removed" | "modified";
   path: string;
@@ -19,8 +14,11 @@ export interface NodeParamChange {
 }
 
 export interface NodeDiffDetail {
+  /** The step's id, in HEAD where the two sides have it under different ones. */
   key: string;
   name: string;
+  /** Another step has the name too, so the name alone doesn't say which one this is. */
+  nameShared: boolean;
   oldName?: string;
   /** Drawer-summary status — uses the simpler 3-state form. */
   status: "added" | "removed" | "modified" | "unchanged";
@@ -56,23 +54,16 @@ function classifyChange(entry: DiffEntry): NodeParamChange | null {
   };
 }
 
-function nodeKey(entry: DiffEntry): string {
-  return entry.target_name || entry.target_id;
-}
+const isStepEntry = (entry: DiffEntry) => entry.operation.endsWith("_node");
 
-/** Drawer detail for one node; null when there's nothing to show. */
+/** Drawer detail for the step with this key; null when there's nothing to show. */
 export function buildNodeDiffDetail(diff: DiffResponse, key: string): NodeDiffDetail | null {
-  // Entries key a renamed node by its NEW name, but a BASE-canvas click passes the OLD one — normalize
-  // through the renames map or the base-side click finds nothing.
-  const renamedTo = diff.renames?.find((r) => r.old_name === key)?.new_name;
-  const lookupKey = renamedTo ?? key;
-  const entries = diff.entries.filter((e) => e.operation.endsWith("_node") && nodeKey(e) === lookupKey);
+  const entries = diff.entries.filter((e) => isStepEntry(e) && e.target_id === key);
   if (entries.length === 0) return null;
 
   let status: NodeDiffDetail["status"] = "unchanged";
   let positionDelta: { dx: number; dy: number } | undefined;
   let oldName: string | undefined;
-  let displayName = key;
   const changes: NodeParamChange[] = [];
 
   for (const entry of entries) {
@@ -81,7 +72,6 @@ export function buildNodeDiffDetail(diff: DiffResponse, key: string): NodeDiffDe
     else if (entry.operation === "rename_node") {
       if (status === "unchanged") status = "modified";
       if (typeof entry.old_value === "string") oldName = entry.old_value;
-      if (typeof entry.new_value === "string") displayName = entry.new_value;
       changes.push({
         kind: "modified",
         path: "name",
@@ -105,18 +95,21 @@ export function buildNodeDiffDetail(diff: DiffResponse, key: string): NodeDiffDe
     }
   }
 
-  return { key, name: displayName, oldName, status, positionDelta, changes };
+  return {
+    key,
+    name: entries[0].target_name || key,
+    nameShared: entries.some((e) => e.name_shared),
+    oldName,
+    status,
+    positionDelta,
+    changes,
+  };
 }
 
 export type EdgeDiffStatus = "unchanged" | "added" | "removed";
 
-// A control char that can't appear in a node name, so `edgeKey("A","BC")` and `edgeKey("AB","C")` can't collide.
-const EDGE_KEY_SEP = "\u0001";
-function edgeKey(source: string, target: string): string {
-  return `${source}${EDGE_KEY_SEP}${target}`;
-}
-
 interface ParsedNode {
+  key: string;
   name: string;
   position: { x: number; y: number };
   type: string;
@@ -128,21 +121,29 @@ interface ParsedEdge {
   target: string;
 }
 
+const edgeKey = ({ source, target }: ParsedEdge) => JSON.stringify([source, target]);
+
+const rawNodesOf = (json: Record<string, unknown> | undefined) => (json?.nodes as Array<Record<string, unknown>>) ?? [];
+
 // Index-keyed fallback name, so a nameless node resolves identically in parseNodes and parseEdges.
 function nodeName(n: Record<string, unknown>, i: number): string {
   return (n.name as string) || `Node ${i}`;
 }
 
+/** What tells a step from the others: its id, which two steps never share as they can a name. Only the legacy graph has steps without one. */
+function nodeId(n: Record<string, unknown>, i: number): string {
+  return (n.id as string) || nodeName(n, i);
+}
+
 /**
- * Parse a version's workflow_json into nodes keyed by display NAME — the same key the IR diff reports
- * ops under. Handles both shapes: IR (`{x,y}` position, `node_type`) and the legacy `[x,y]`/`type` graph.
+ * Parse a version's workflow_json into nodes by key. Handles both shapes: IR (`{x,y}` position,
+ * `node_type`) and the legacy `[x,y]`/`type` graph.
  */
-function parseNodes(json: Record<string, unknown> | undefined): Map<string, ParsedNode> {
+function parseNodes(json: Record<string, unknown> | undefined, keyOf: (id: string) => string): Map<string, ParsedNode> {
   const out = new Map<string, ParsedNode>();
-  const raw = (json?.nodes as Array<Record<string, unknown>>) ?? [];
   const isIr = irGraph.isIrDocument(json);
-  raw.forEach((n, i) => {
-    const name = nodeName(n, i);
+  rawNodesOf(json).forEach((n, i) => {
+    const key = keyOf(nodeId(n, i));
     let position: { x: number; y: number };
     let type: string;
     if (isIr) {
@@ -157,39 +158,27 @@ function parseNodes(json: Record<string, unknown> | undefined): Map<string, Pars
       position = { x: pos[0], y: pos[1] };
       type = (n.type as string) || "";
     }
-    out.set(name, { name, position, type, parameters: (n.parameters as Record<string, unknown>) || {} });
+    out.set(key, { key, name: nodeName(n, i), position, type, parameters: (n.parameters as Record<string, unknown>) || {} });
   });
   return out;
 }
 
-function parseEdges(json: Record<string, unknown> | undefined): ParsedEdge[] {
-  const out: ParsedEdge[] = [];
-
-  // IR edges carry node IDs, but the rest of the diff machinery keys by display name — resolve first.
+function parseEdges(json: Record<string, unknown> | undefined, keyOf: (id: string) => string): ParsedEdge[] {
   if (irGraph.isIrDocument(json)) {
-    const rawNodes = (json!.nodes as Array<Record<string, unknown>>) ?? [];
-    const idToName = new Map<string, string>();
-    rawNodes.forEach((n, i) => {
-      const name = nodeName(n, i);
-      idToName.set((n.id as string) || name, name);
-    });
-    const rawEdges = (json!.edges as Array<Record<string, unknown>>) ?? [];
-    for (const e of rawEdges) {
-      const source = idToName.get(e.source_node_id as string);
-      const target = idToName.get(e.target_node_id as string);
-      if (source && target) out.push({ source, target });
-    }
-    return out;
+    return irGraph.getIrEdges(json!).map((e) => ({ source: keyOf(e.source_node_id), target: keyOf(e.target_node_id) }));
   }
 
-  // Legacy graph: a `connections` map keyed by source node name.
+  // Legacy graph: a `connections` map that names its steps.
+  const idOf = new Map(rawNodesOf(json).map((n, i) => [nodeName(n, i), nodeId(n, i)]));
+  const keyNamed = (name: string) => keyOf(idOf.get(name) ?? name);
   const connections = (json?.connections as Record<string, { main?: Array<Array<{ node: string }>> }>) || {};
+  const out: ParsedEdge[] = [];
   for (const [source, conn] of Object.entries(connections)) {
     if (!conn?.main) continue;
     for (const port of conn.main) {
       if (!Array.isArray(port)) continue;
       for (const c of port) {
-        if (typeof c?.node === "string") out.push({ source, target: c.node });
+        if (typeof c?.node === "string") out.push({ source: keyNamed(source), target: keyNamed(c.node) });
       }
     }
   }
@@ -202,6 +191,8 @@ function distance(a: { x: number; y: number }, b: { x: number; y: number }): num
 
 /** A node as rendered on one side of the diff; ghosts are placeholders that keep the two canvases aligned. */
 export interface UnifiedNode {
+  /** One key for a step on both sides: its id, in HEAD where the two sides have it under different ones. */
+  key: string;
   name: string;
   position: { x: number; y: number };
   type: string;
@@ -212,6 +203,7 @@ export interface UnifiedNode {
 }
 
 export interface UnifiedEdge {
+  /** The keys of its two steps. */
   source: string;
   target: string;
   status: EdgeDiffStatus;
@@ -237,134 +229,52 @@ export function buildUnifiedGraph(
   headJson: Record<string, unknown> | undefined,
   diff: DiffResponse | null,
 ): UnifiedGraph {
-  const baseNodes = parseNodes(baseJson);
-  const headNodes = parseNodes(headJson);
+  const renamedTo = new Map((diff?.renames ?? []).map((r) => [r.old_id, r.new_id]));
+  const inHeadTerms = (id: string) => renamedTo.get(id) ?? id;
+  const asIs = (id: string) => id;
+  const baseNodes = parseNodes(baseJson, inHeadTerms);
+  const headNodes = parseNodes(headJson, asIs);
 
-  // `diff.renames` lets a renamed node render unified across both canvases instead of as remove+add.
-  const renamedOldToNew = new Map<string, string>();
-  const renamedNewToOld = new Map<string, string>();
-  for (const r of diff?.renames ?? []) {
-    if (r.old_name && r.new_name) {
-      renamedOldToNew.set(r.old_name, r.new_name);
-      renamedNewToOld.set(r.new_name, r.old_name);
-    }
-  }
+  // A move alone is not a change here: it is already visible as the node's own offset.
+  const isMove = (e: DiffEntry) => e.path === "position" || Boolean(e.path?.startsWith("position."));
+  const modified = new Set((diff?.entries ?? []).filter((e) => isStepEntry(e) && !isMove(e)).map((e) => e.target_id));
 
-  // Non-position changes only: a position-only change is already visible as the node's own offset.
-  const modifiedNames = new Set<string>();
-  if (diff) {
-    const perNode = new Map<string, { ops: Set<string>; paths: Set<string> }>();
-    for (const entry of diff.entries) {
-      if (!entry.operation.endsWith("_node")) continue;
-      const key = nodeKey(entry);
-      if (!perNode.has(key)) perNode.set(key, { ops: new Set(), paths: new Set() });
-      const bucket = perNode.get(key)!;
-      bucket.ops.add(entry.operation);
-      if (entry.path) bucket.paths.add(entry.path);
-    }
-    for (const [name, { ops, paths }] of perNode) {
-      if (ops.has("add_node") || ops.has("remove_node")) continue;
-      const nonPositionChange =
-        ops.has("rename_node") || Array.from(paths).some((p) => !(p === "position" || p.startsWith("position.")));
-      if (nonPositionChange) modifiedNames.add(name);
-    }
-  }
-
-  const baseSide: UnifiedNode[] = [];
-  const headSide: UnifiedNode[] = [];
-
-  for (const [name, n] of baseNodes) {
-    const inHead = headNodes.has(name);
-    const renamedTo = renamedOldToNew.get(name);
-    let status: NodeDiffStatus;
-    if (inHead) {
-      status = modifiedNames.has(name) ? "modified-old" : "unchanged";
-    } else if (renamedTo) {
-      status = "modified-old";
-    } else {
-      status = "removed";
-    }
-    baseSide.push({ ...n, status, isGhost: false });
-  }
-
-  for (const [name, n] of headNodes) {
-    const inBase = baseNodes.has(name);
-    const renamedFrom = renamedNewToOld.get(name);
-    let status: NodeDiffStatus;
-    if (inBase) {
-      status = modifiedNames.has(name) ? "modified-new" : "unchanged";
-    } else if (renamedFrom) {
-      status = "modified-new";
-    } else {
-      status = "added";
-    }
-    headSide.push({ ...n, status, isGhost: false });
-  }
-
-  // Ghost on HEAD per base-only node, unless something already sits in its place. Renamed nodes are
-  // skipped — their new-name counterpart already represents them.
-  for (const [name, n] of baseNodes) {
-    if (headNodes.has(name)) continue;
-    if (renamedOldToNew.has(name)) continue;
-    const tooClose = Array.from(headNodes.values()).some((h) => distance(h.position, n.position) < GHOST_OVERLAP_PX);
-    if (tooClose) continue;
-    headSide.push({ ...n, status: "removed", isGhost: true });
-  }
-
-  // Ghost on BASE per head-only node — same suppression rule.
-  for (const [name, n] of headNodes) {
-    if (baseNodes.has(name)) continue;
-    if (renamedNewToOld.has(name)) continue;
-    const tooClose = Array.from(baseNodes.values()).some((b) => distance(b.position, n.position) < GHOST_OVERLAP_PX);
-    if (tooClose) continue;
-    baseSide.push({ ...n, status: "added", isGhost: true });
-  }
-
-  // Includes ghosts, so an edge between two ghosts still renders and the missing structure stays visible.
-  const baseEndpoints = new Set(baseSide.map((n) => n.name));
-  const headEndpoints = new Set(headSide.map((n) => n.name));
-
-  // Edge identity is canonical = HEAD-side names, so a renamed node's edges match across sides instead
-  // of reading as one removed + one added. BASE inverts the rename; HEAD is already canonical.
-  const toBase = (name: string) => renamedNewToOld.get(name) ?? name;
-  const toHead = (name: string) => renamedOldToNew.get(name) ?? name;
-  const baseByCanon = new Map<string, ParsedEdge>();
-  for (const e of parseEdges(baseJson)) baseByCanon.set(edgeKey(toHead(e.source), toHead(e.target)), e);
-  const headByCanon = new Map<string, ParsedEdge>();
-  for (const e of parseEdges(headJson)) headByCanon.set(edgeKey(e.source, e.target), e);
-
-  // One pass over the union: per side an edge is either real or a ghost projected from the other side.
-  const baseEdges: UnifiedEdge[] = [];
-  const headEdges: UnifiedEdge[] = [];
-  const pushIfWired = (out: UnifiedEdge[], ends: Set<string>, edge: UnifiedEdge) => {
-    if (ends.has(edge.source) && ends.has(edge.target)) out.push(edge);
+  const real = (n: ParsedNode, others: Map<string, ParsedNode>, alone: NodeDiffStatus, changed: NodeDiffStatus): UnifiedNode => {
+    const shared = modified.has(n.key) ? changed : "unchanged";
+    return { ...n, status: others.has(n.key) ? shared : alone, isGhost: false };
   };
-  for (const canon of new Set([...baseByCanon.keys(), ...headByCanon.keys()])) {
-    const inBase = baseByCanon.has(canon);
-    const inHead = headByCanon.has(canon);
-    const headEdge = headByCanon.get(canon);
-    const baseEdge = baseByCanon.get(canon);
+  // One side's own steps as placeholders on the other, unless something already sits in their place.
+  const ghosts = (own: Map<string, ParsedNode>, others: Map<string, ParsedNode>, status: NodeDiffStatus): UnifiedNode[] =>
+    [...own.values()]
+      .filter((n) => !others.has(n.key))
+      .filter((n) => ![...others.values()].some((o) => distance(o.position, n.position) < GHOST_OVERLAP_PX))
+      .map((n) => ({ ...n, status, isGhost: true }));
 
-    // Real in BASE spelling if present, else a ghost of the head-only edge projected back to BASE names.
-    const baseSpelled = baseEdge ?? { source: toBase(headEdge!.source), target: toBase(headEdge!.target) };
-    pushIfWired(baseEdges, baseEndpoints, {
-      ...baseSpelled,
-      status: inBase ? (inHead ? "unchanged" : "removed") : "added",
-      isGhost: !inBase,
-    });
+  const baseSide = [
+    ...[...baseNodes.values()].map((n) => real(n, headNodes, "removed", "modified-old")),
+    ...ghosts(headNodes, baseNodes, "added"),
+  ];
+  const headSide = [
+    ...[...headNodes.values()].map((n) => real(n, baseNodes, "added", "modified-new")),
+    ...ghosts(baseNodes, headNodes, "removed"),
+  ];
 
-    // Real in canonical spelling if present, else a ghost of the base-only edge projected to HEAD names.
-    const headSpelled = headEdge ?? { source: toHead(baseEdge!.source), target: toHead(baseEdge!.target) };
-    pushIfWired(headEdges, headEndpoints, {
-      ...headSpelled,
-      status: inHead ? (inBase ? "unchanged" : "added") : "removed",
-      isGhost: !inHead,
-    });
-  }
+  const baseWires = new Map(parseEdges(baseJson, inHeadTerms).map((e) => [edgeKey(e), e]));
+  const headWires = new Map(parseEdges(headJson, asIs).map((e) => [edgeKey(e), e]));
+  // An edge the other side alone has is a ghost here; one between two ghosts still shows the missing structure.
+  const wiresOn = (side: UnifiedNode[], own: Map<string, ParsedEdge>): UnifiedEdge[] => {
+    const drawn = new Set(side.map((n) => n.key));
+    return [...new Map([...baseWires, ...headWires])]
+      .filter(([, e]) => drawn.has(e.source) && drawn.has(e.target))
+      .map(([key, e]) => {
+        const status = !headWires.has(key) ? "removed" : baseWires.has(key) ? "unchanged" : "added";
+        return { ...e, status, isGhost: !own.has(key) };
+      });
+  };
 
   return {
-    base: { nodes: baseSide, edges: baseEdges },
-    head: { nodes: headSide, edges: headEdges },
+    base: { nodes: baseSide, edges: wiresOn(baseSide, baseWires) },
+    head: { nodes: headSide, edges: wiresOn(headSide, headWires) },
   };
 }
 
@@ -386,7 +296,7 @@ export function summarizeDiff(diff: DiffResponse): {
     if (e.operation === "add_node") added++;
     else if (e.operation === "remove_node") removed++;
     else if (e.operation === "modify_node" || e.operation === "rename_node") {
-      modifiedKeys.add(nodeKey(e));
+      modifiedKeys.add(e.target_id);
     } else if (e.operation === "add_edge") edgeAdded++;
     else if (e.operation === "remove_edge") edgeRemoved++;
   }
