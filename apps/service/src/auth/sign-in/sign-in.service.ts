@@ -10,6 +10,7 @@ import { recordLeaving } from '../../accounts/held-addresses';
 import { noticeTo, ownAddressSql } from '../../accounts/own-address';
 import { DomainError } from '../../common/domain-error';
 import { randomToken } from '../../common/pkce';
+import { cutText } from '../../common/whole-json';
 import type { EnvConfig } from '../../config/env.config';
 import type { SignInProviderId } from '../../config/sign-in-providers';
 import { newId, now } from '../../database/ids';
@@ -197,7 +198,7 @@ function primaryAddress(claims: IdpClaims): string | null {
 function displayName(claims: IdpClaims, email: string): string {
   const local = email.split('@')[0] ?? email;
   const chosen = cleanName(claims.name ?? '') || cleanName(claims.preferredUsername ?? '') || local;
-  return chosen.slice(0, MAX_NAME_LENGTH).trim();
+  return cutText(chosen, MAX_NAME_LENGTH).trim();
 }
 
 // An account with a password keeps the address it signs in by; one without follows its provider's confirmed email.

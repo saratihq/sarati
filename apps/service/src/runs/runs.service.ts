@@ -124,6 +124,7 @@ import {
   waitFor,
 } from './run-waits';
 import { shownEmailSql } from '../accounts/deleted-user';
+import { cutText } from '../common/whole-json';
 
 /** ~2KB cap for the per-step `output_preview` the runs panel renders. */
 const OUTPUT_PREVIEW_CHARS = 2_048;
@@ -2141,7 +2142,7 @@ function previewOf(output: unknown): string | null {
   // An oversized value was stored as its head — preview THAT, not the marker wrapping it.
   const stored = truncatedValueOf(output);
   const raw = stored ? stored.preview : JSON.stringify(output);
-  return raw.length > OUTPUT_PREVIEW_CHARS ? `${raw.slice(0, OUTPUT_PREVIEW_CHARS)}…` : raw;
+  return raw.length > OUTPUT_PREVIEW_CHARS ? `${cutText(raw, OUTPUT_PREVIEW_CHARS)}…` : raw;
 }
 
 /** Refuses a run that would replay the stored head of a step's answer as the answer itself. */

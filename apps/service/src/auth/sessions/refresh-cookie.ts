@@ -7,6 +7,7 @@ import type { Request, Response } from 'express';
 import { map, type Observable } from 'rxjs';
 
 import { rateLimitKey } from '../../common/rate-limit-key';
+import { cutText } from '../../common/whole-json';
 import type { EnvConfig } from '../../config/env.config';
 import { isIdShape } from '../../database/ids';
 
@@ -178,7 +179,7 @@ export function storedAddressOf(ip: string | undefined): string | null {
 export function sessionMetaOf(req: Request): SessionMeta {
   const agent = req.headers['user-agent'];
   return {
-    userAgent: agent ? agent.slice(0, USER_AGENT_LIMIT) : null,
+    userAgent: agent ? cutText(agent, USER_AGENT_LIMIT) : null,
     ip: storedAddressOf(req.ip),
     network: rateLimitKey(req.ip),
   };

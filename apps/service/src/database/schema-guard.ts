@@ -390,6 +390,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 WHERE (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name || '.' || column_name IN ('runtime_trigger_activations.fault', 'failure_alerts.trigger_ended_at', 'failure_emails.trigger_trouble')) = 3",
   },
+  {
+    migration: '087_plan_text_whole.sql',
+    // Data canary, read off the index 087 makes: it holds just the plans 087 repairs.
+    probe: String.raw`SELECT 1 FROM pg_indexes WHERE schemaname='public' AND indexname='ix_runtime_runs_plan_broken' AND NOT EXISTS (SELECT 1 FROM runtime_runs WHERE plan::text LIKE '%\\u%' AND plan::text ~* '(?<!\\)((?:\\\\)*)\\u(?:0000|d[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})|(?<![^\\](?:\\\\)*\\ud[89ab][0-9a-f]{2}\\u)d[c-f][0-9a-f]{2})')`,
+  },
 ];
 
 /**

@@ -4,6 +4,7 @@ import { Logger } from '@nestjs/common';
 
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { whole } from '../common/whole-json';
 import { DeterminismError, type Lane, type Outcome } from '../providers/durable-step';
 import { PARK_DELAY_ABOVE_MS, timerTopicFor, WAKE_POLL_MS } from '../runtime/timer-wait';
 
@@ -55,8 +56,8 @@ function isStepBodyFailure(error: unknown): error is StepBodyError {
 
 function recordedFailure(error: unknown): StepBodyError {
   return error instanceof DomainError
-    ? new StepBodyError(error.message, error.status, error.details)
-    : new StepBodyError(errorMessage(error));
+    ? new StepBodyError(whole(error.message), error.status, error.details)
+    : new StepBodyError(whole(errorMessage(error)));
 }
 
 // What a lane is handed for a body's recorded failure, built from the record alone so a replay hands it the same.

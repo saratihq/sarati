@@ -16,6 +16,7 @@ import {
 import { PlanRoom, PlanTooLarge } from '../runtime/plan-size';
 import { itemVarOf, VARS_NAME } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
 import { readFromRun } from './vars-ref';
@@ -986,9 +987,8 @@ const MODEL_TOOL_NAME_MAX = 64;
 function sanitizeToolName(raw: string): string {
   const cleaned = raw
     .replace(/[^a-zA-Z0-9_-]/g, '_') // illegal chars → `_`
-    .replace(/_+/g, '_') // collapse repeats
-    .slice(0, MODEL_TOOL_NAME_MAX); // truncate to the strictest provider cap
-  return cleaned || 'tool'; // never empty (e.g. a name of only illegal chars)
+    .replace(/_+/g, '_'); // collapse repeats
+  return cutText(cleaned, MODEL_TOOL_NAME_MAX) || 'tool'; // never empty (e.g. a name of only illegal chars)
 }
 
 // Two tools sanitizing to the same identifier would mis-resolve in the loop's by-name find and be

@@ -15,8 +15,10 @@ import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 const M077 = 'apps/service/db/migrations/077_event_text_whole.sql';
 const BEFORE_077 = lastReleaseWithout(M077);
 
-/** The start-up check that 077 ran. */
-const CANARY = CANARIES.find(({ migration }) => M077.endsWith(migration))!.probe;
+const probeOf = (name: string): string => CANARIES.find(({ migration }) => name.endsWith(migration))!.probe;
+/** The start-up checks that 077 and 087 ran. */
+const CANARY = probeOf(M077);
+const PLAN_CANARY = probeOf('087_plan_text_whole.sql');
 
 /** What a row's JSON says, as an earlier release wrote it, and what it says once repaired; the same where nothing is broken. */
 const TEXTS: Array<[string, string, string]> = [
@@ -85,7 +87,7 @@ describe.each(ENCODINGS)(
         await db.query(
           `SELECT id::text, xmin::text FROM domain_events UNION ALL SELECT id::text, xmin::text FROM workflow_reviews
          UNION ALL SELECT id::text, xmin::text FROM review_test_results
-         UNION ALL SELECT activation_id::text || key, xmin::text FROM runtime_activation_store ORDER BY 1`,
+         UNION ALL SELECT id, xmin::text FROM runtime_runs UNION ALL SELECT activation_id::text || key, xmin::text FROM runtime_activation_store ORDER BY 1`,
         )
       ).rows;
 
@@ -133,6 +135,13 @@ describe.each(ENCODINGS)(
           JSON.stringify(tested),
         ],
       );
+      for (const [what, text] of TEXTS) {
+        await db.query(
+          `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, plan, outputs, status, started_at)
+           VALUES ($1, $1, $2, 'p', $3::json, $3::json, 'completed', now())`,
+          [what, author, text],
+        );
+      }
       const [org, env, hook, poll] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
       await db.query(
         `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1, 'o', false, now(), now())`,
@@ -153,9 +162,9 @@ describe.each(ENCODINGS)(
     afterAll(() => db.end());
 
     it('goes through, repairs what no query could read and nothing else, and changes nothing the second time', async () => {
-      expect((await db.query(CANARY)).rowCount).toBe(0);
+      for (const check of [CANARY, PLAN_CANARY]) expect((await db.query(check)).rowCount).toBe(0);
       await upgrade();
-      expect((await db.query(CANARY)).rowCount).toBe(1);
+      for (const check of [CANARY, PLAN_CANARY]) expect((await db.query(check)).rowCount).toBe(1);
       const { rows } = await db.query<{ type: string; text: string }>(
         `SELECT type, payload::text AS text FROM domain_events WHERE id = ANY($1::uuid[])`,
         [events],
@@ -169,6 +178,12 @@ describe.each(ENCODINGS)(
       );
       expect(stored.rows).toEqual([{ last_test: whole, summary: whole, run_id: 'after' }]);
       await db.query(`SELECT payload::jsonb FROM domain_events ${readable}`);
+      const runs = await db.query<{ id: string; plan: string; outputs: string }>(
+        `SELECT id, plan::text AS plan, outputs::text AS outputs FROM runtime_runs`,
+      );
+      expect(Object.fromEntries(runs.rows.map((run) => [run.id, [run.plan, run.outputs]]))).toEqual(
+        Object.fromEntries(TEXTS.map(([what, text, repaired]) => [what, [repaired, text]])),
+      );
 
       const before = await versionsOfRows();
       await upgrade();
@@ -212,29 +227,24 @@ describe.each(ENCODINGS)(
   },
 );
 
-describe('what 077 repairs', () => {
-  it('the start-up check looks for just what 077 repairs', () => {
-    const migration = readFileSync(
-      join(THIS_SERVICE, 'db', 'migrations', '077_event_text_whole.sql'),
-      'utf8',
+describe('what 077, 027, 032 and 087 repair', () => {
+  const read = (file: string): string => readFileSync(join(THIS_SERVICE, 'db', file), 'utf8');
+  const M077_TEXT = read('migrations/077_event_text_whole.sql');
+  const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(M077_TEXT)!;
+
+  it.each([
+    ["077's start-up check", CANARY, 1],
+    ['032', read('migrations/032_activation_webhook_url.sql'), 2],
+    ['087', read('migrations/087_plan_text_whole.sql'), 3],
+    ["087's index in the schema", read('schema.sql'), 1],
+    ["087's start-up check", PLAN_CANARY, 1],
+  ])('%s looks for just what 077 repairs', (_what, text, times) => {
+    expect(text.split(`'${first}${second}'`)).toHaveLength(times + 1);
+  });
+
+  it('027 looks for just what 077 repairs', () => {
+    expect(read('migrations/027_review_test_results.sql')).toContain(
+      /broken CONSTANT text := [^;]+;/.exec(M077_TEXT)![0],
     );
-    const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(migration)!;
-    expect(CANARY).toContain(`'${first}${second}'`);
-  });
-
-  it('032 looks for the same in a registration', () => {
-    const text = (file: string): string => readFileSync(join(THIS_SERVICE, 'db', 'migrations', file), 'utf8');
-    const [, first, second] = /broken CONSTANT text := '(.+)'\s+\|\| '(.+)';/.exec(
-      text('077_event_text_whole.sql'),
-    )!;
-    expect(text('032_activation_webhook_url.sql').split(`'${first}${second}'`)).toHaveLength(3);
-  });
-
-  it('027 and 077 look for the same', () => {
-    const pattern = (file: string): string =>
-      /broken CONSTANT text := [^;]+;/.exec(
-        readFileSync(join(THIS_SERVICE, 'db', 'migrations', file), 'utf8'),
-      )![0];
-    expect(pattern('027_review_test_results.sql')).toBe(pattern('077_event_text_whole.sql'));
   });
 });

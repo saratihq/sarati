@@ -1,4 +1,4 @@
-import { wholeJson } from './whole-json';
+import { cutText, whole, wholeJson } from './whole-json';
 
 const HALF = '\ud83d';
 const OTHER_HALF = '\ude00';
@@ -23,4 +23,25 @@ describe('wholeJson', () => {
     const value = { at: new Date(0), n: 1.5, no: null, gone: undefined, list: [true, undefined] };
     expect(wholeJson(value)).toBe(JSON.stringify(value));
   });
+});
+
+describe('whole', () => {
+  it('mends what is broken and hands back the very value where nothing is', () => {
+    const fine = { name: '😀', list: [1, null] };
+    expect(whole(fine)).toBe(fine);
+    expect(whole({ name: `cut ${HALF}`, list: ['\0'] })).toEqual({ name: 'cut �', list: ['�'] });
+    expect(whole('a\0b')).toBe('a�b');
+  });
+
+  it.each([null, undefined])('leaves %s', (nothing) => expect(whole(nothing)).toBe(nothing));
+});
+
+describe('cutText', () => {
+  it.each([
+    ['a text that fits', 'ab😀', 4, 'ab😀'],
+    ['a cut between two characters', 'abcd', 2, 'ab'],
+    ['a cut inside an emoji', 'ab😀', 3, 'ab'],
+    ['a cut just after one', 'a😀b', 3, 'a😀'],
+    ['a text already cut inside one', `ab${HALF}`, 3, 'ab�'],
+  ])('%s', (_what, text, max, kept) => expect(cutText(text, max)).toBe(kept));
 });

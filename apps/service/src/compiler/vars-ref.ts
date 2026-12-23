@@ -1,4 +1,5 @@
 import { DomainError } from '../common/domain-error';
+import { cutText } from '../common/whole-json';
 import { pieces, readingOf, unreadableText, variableNamed } from '../runtime/reference-grammar';
 import { findReferences, referencesIn, replaceReferences } from '../runtime/reference-scan';
 import { VARS_NAME } from '../runtime/run-names';
@@ -51,7 +52,7 @@ export function readFromRun(text: string, step: { id: string; name: string }): s
       return `{{${names.map((name, i) => (name === null ? alternatives[i] : `${VARS_NAME}.${name}`)).join(' ?? ')}}}`;
     }
     const written = content.trim();
-    const shown = written.length > LONGEST_SHOWN ? `${written.slice(0, LONGEST_SHOWN)}…` : written;
+    const shown = written.length > LONGEST_SHOWN ? `${cutText(written, LONGEST_SHOWN)}…` : written;
     throw new DomainError(
       `"${step.name || step.id}" has {{${shown}}}, which names no variable. Write {{${VARS_ROOT}.name}}, with the variable's own name after the dot.`,
       400,

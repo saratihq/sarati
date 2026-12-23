@@ -3,6 +3,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { IsNull, Not, type DataSource, type EntityManager } from 'typeorm';
 
 import { errorMessage } from '../common/error-message';
+import { cutText, whole, wholeJson } from '../common/whole-json';
 import { RUN_ADMISSION_LOCK_SPACE } from '../database/advisory-lock-spaces';
 import { newId } from '../database/ids';
 import { rawMutate, rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -446,7 +447,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           meta?.parentRunId ?? null,
           meta?.parentStepKey ?? null,
           meta?.orgId ?? null,
-          error,
+          whole(error),
           REFUSED_RUN_ERROR_PREFIX,
           limits ? JSON.stringify(limits) : null,
           meta?.vars ? JSON.stringify(meta.vars) : null,
@@ -506,7 +507,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
           SET status = $3, output = CAST($4 AS json), error = $5, finished_at = COALESCE(finished_at, now())
         WHERE run_id = $1 AND step_key = $2
         RETURNING kind, waiting_topic, claimed_at IS NOT NULL AS claimed`,
-      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), error],
+      [scopedRunId, stepKey, error === null ? 'completed' : 'error', cappedJson(output), whole(error)],
     ]);
     // A wait or claim still set here lost its resume write; recording it now credits a decision the step took.
     const step = finished?.[0][0];
@@ -543,7 +544,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps
           SET attempts = $3, failed_tries = $3, next_try_at = now() + $4 * interval '1 millisecond', error = $5
         WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey, tries, againInMs, error],
+      [scopedRunId, stepKey, tries, againInMs, whole(error)],
     ]);
   }
 
@@ -571,7 +572,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
   async stepWarnings(scopedRunId: string, stepKey: string, warnings: string[]): Promise<void> {
     await this.write('stepWarnings', scopedRunId, [
       `UPDATE runtime_run_steps SET warnings = CAST($3 AS json) WHERE run_id = $1 AND step_key = $2`,
-      [scopedRunId, stepKey, JSON.stringify(warnings)],
+      [scopedRunId, stepKey, wholeJson(warnings)],
     ]);
   }
 
@@ -641,7 +642,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_runs
           SET status = $2, outputs = CAST($3 AS json), error = $4, finished_at = now(), ${CLEAR_SLOT}
         WHERE id = $1 AND status <> 'cancelled' AND NOT ${LIMIT_ENDED}`,
-      [scopedRunId, error === null ? 'completed' : 'error', cappedOutputsJson(outputs), error],
+      [scopedRunId, error === null ? 'completed' : 'error', cappedOutputsJson(outputs), whole(error)],
     ]);
     await this.clearWaits('runFinished', scopedRunId);
   }
@@ -659,7 +660,7 @@ export class RunRecorderService implements RunRecorder, OnModuleInit {
       `UPDATE runtime_run_steps
           SET error = CASE WHEN EXISTS (SELECT 1 FROM runtime_runs WHERE id = $1 AND ${LIMIT_ENDED}) THEN $4 ELSE $3 END
         WHERE run_id = $1 AND error = $2`,
-      [scopedRunId, unwindError, CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
+      [scopedRunId, whole(unwindError), CANCELLED_STEP_ERROR, STOPPED_STEP_ERROR],
     ]);
   }
 
@@ -963,7 +964,7 @@ export async function refuseUnstarted(em: EntityManager, scopedRunId: string, re
   await em.query(
     `UPDATE runtime_runs SET status = 'error', error = $2, plan = NULL, outputs = NULL, finished_at = now(), ${CLEAR_SLOT}
       WHERE id = $1 AND status = 'running' AND ${NO_STEP}`,
-    [scopedRunId, `${REFUSED_RUN_ERROR_PREFIX}${reason}`],
+    [scopedRunId, whole(`${REFUSED_RUN_ERROR_PREFIX}${reason}`)],
   );
 }
 
@@ -1047,7 +1048,7 @@ export async function clearStepWaits(em: EntityManager, scopedRunId: string): Pr
 
 function planIdOf(plan: unknown): string {
   const id = plan !== null && typeof plan === 'object' ? (plan as { id?: unknown }).id : undefined;
-  return (typeof id === 'string' && id ? id : 'plan').slice(0, 200);
+  return cutText(typeof id === 'string' && id ? id : 'plan', 200);
 }
 
 /** A value as it is stored: itself when it fits the cap, else a {@link TruncatedValue} keeping its head. */
@@ -1059,7 +1060,7 @@ function cappedValue(value: unknown): unknown {
     truncated: true,
     size_chars: raw.length,
     max_chars: MAX_STORED_JSON_CHARS,
-    preview: raw.slice(0, TRUNCATED_HEAD_CHARS),
+    preview: cutText(raw, TRUNCATED_HEAD_CHARS),
   } satisfies TruncatedValue;
 }
 
@@ -1067,13 +1068,12 @@ function cappedValue(value: unknown): unknown {
 export function headWhenLarge(value: unknown): unknown {
   const stored = cappedValue(value);
   const cut = stored === value ? null : truncatedValueOf(stored);
-  // Copied: a slice would keep the whole text it was cut from in memory.
-  return cut ? Buffer.from(cut.preview).toString() : value;
+  return cut ? cut.preview : value;
 }
 
-/** JSON for storage, size-capped — an oversized payload keeps a head, never a failed write. */
+/** JSON for storage, size-capped and whole — an oversized payload keeps a head, never a failed write. */
 function cappedJson(value: unknown): string {
-  return JSON.stringify(cappedValue(value)) ?? 'null';
+  return wholeJson(cappedValue(value));
 }
 
 // What each called plan is stored as: each call of a workflow in a loop is recorded with the one plan they share.
@@ -1092,7 +1092,7 @@ const isPlan = (plan: unknown): plan is DagPlan => Array.isArray((plan as Partia
 // A plan no run may start on isn't kept; one too large to keep whole still names its steps.
 function planText(plan: DagPlan, called: boolean): string {
   if (!called && planRefusal(plan)) return JSON.stringify({ truncated: true });
-  return JSON.stringify({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
+  return wholeJson({ ...(cappedValue(plan) as object), step_names: stepNamesIn(plan) });
 }
 
 function stepNamesIn(plan: DagPlan): Record<string, string> {
@@ -1119,5 +1119,5 @@ function cappedOutputsJson(outputs: unknown): string {
   if (outputs === null || typeof outputs !== 'object' || Array.isArray(outputs)) return cappedJson(outputs);
   const capped: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(outputs)) capped[key] = cappedValue(value);
-  return JSON.stringify(capped) ?? 'null';
+  return wholeJson(capped);
 }

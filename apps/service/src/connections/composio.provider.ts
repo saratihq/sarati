@@ -10,6 +10,7 @@ import { ANSWER_TOO_LARGE, cappedText } from '../common/capped-text';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import type { EnvConfig } from '../config/env.config';
 import { ComposioAuthConfigEntity } from '../database/entities/composio-auth-config.entity';
 import { now } from '../database/ids';
@@ -618,13 +619,13 @@ export class ComposioProvider {
       throw new ComposioUpstreamError(`Composio request failed: ${message}`);
     }
     if (statusCode >= 500) {
-      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${text.slice(0, 500)}`);
+      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${cutText(text, 500)}`);
       throw new ComposioUpstreamError(`Composio returned ${statusCode}`);
     }
     if (statusCode >= 400) {
-      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${text.slice(0, 500)}`);
+      this.logger.warn(`Composio ${method} ${path} returned ${statusCode}: ${cutText(text, 500)}`);
       throw new ComposioRequestError(
-        `Composio rejected the request (${statusCode}): ${text.slice(0, 300)}`,
+        `Composio rejected the request (${statusCode}): ${cutText(text, 300)}`,
         statusCode,
       );
     }

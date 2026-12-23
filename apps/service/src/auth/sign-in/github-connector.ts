@@ -5,6 +5,7 @@ import { where } from '../../common/bounded-request';
 import { errorMessage } from '../../common/error-message';
 import { isRecord } from '../../common/json-util';
 import { pkceChallenge } from '../../common/pkce';
+import { cutText } from '../../common/whole-json';
 import type { SignInProviderConfig } from '../../config/sign-in-providers';
 import {
   type ConnectorFlow,
@@ -113,7 +114,7 @@ export class GithubConnector implements IdentityConnector {
   }
 
   private exchangeRefusal(code: string): Error {
-    const said = redactSecrets(code).slice(0, 100);
+    const said = cutText(redactSecrets(code), 100);
     if (UNAVAILABLE_CODES.has(code)) {
       return new OidcUnavailableError(
         `GitHub refused this OAuth App (${said}) — check AUTH_GITHUB_CLIENT_ID, AUTH_GITHUB_CLIENT_SECRET and the app's callback URL, ${this.redirectUri}`,

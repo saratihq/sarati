@@ -1,9 +1,11 @@
+import { cutText } from '../common/whole-json';
+
 const MAX_WARNINGS_PER_STEP = 20;
 const MAX_WARNING_CHARS = 200;
 
-/** `text`, or as much of its start as `max` characters hold, never half a character. */
+/** `text`, or as much of its start as `max` characters hold, with an ellipsis. */
 export const cut = (text: string, max = MAX_WARNING_CHARS): string =>
-  text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+  text.length <= max ? text : `${cutText(text, max - 1)}…`;
 
 /** The non-fatal warnings of a run's steps: the first of each step's, cut short, and how many more it had. */
 export class StepWarnings {

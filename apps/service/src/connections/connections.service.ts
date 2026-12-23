@@ -16,6 +16,7 @@ import type { DataSource, EntityManager, FindOptionsWhere } from 'typeorm';
 import { EncryptionService } from '../common/crypto/encryption.service';
 import { DomainError } from '../common/domain-error';
 import { errorMessage } from '../common/error-message';
+import { whole } from '../common/whole-json';
 import { ConnectionEntity } from '../database/entities/connection.entity';
 import { isIdShape, newId, now } from '../database/ids';
 import { rawMutateReturning, rawQuery } from '../database/raw-query';
@@ -442,7 +443,11 @@ export class ConnectionsService implements RunAsAccounts {
 
   /** Store what the provider said; null records that it was asked and named no account. */
   async recordAccount(id: string, account: AccountIdentity | null): Promise<void> {
-    await this.dataSource.manager.update(ConnectionEntity, { id }, { account, accountCheckedAt: now() });
+    await this.dataSource.manager.update(
+      ConnectionEntity,
+      { id },
+      { account: whole(account), accountCheckedAt: now() },
+    );
   }
 
   /** Announce a just-saved, usable row, then return it as it now stands — the account included. */

@@ -71,6 +71,45 @@ describe('run recorder waits (e2e, isolated DB)', () => {
     process.env.DATABASE_URL = ADMIN_URL;
   });
 
+  it('keeps text Postgres refuses or cannot read back whole wherever it writes it', async () => {
+    const [sent, kept] = ['a\0b \ud83d', 'a�b �'];
+    const plan = {
+      id: 'p',
+      nodes: [{ id: 'one', kind: 'action', name: sent }],
+    };
+    await recorder.runStarted('r-text', 'r-text', USER, plan);
+    for (const key of ['one', 'two', 'three']) await recorder.stepStarted('r-text', key, key, 'action');
+    await recorder.stepWarnings('r-text', 'one', [sent]);
+    await recorder.stepFinished('r-text', 'one', { [sent]: sent }, null);
+    await recorder.stepFinished('r-text', 'two', null, sent);
+    await recorder.stepTryFailed('r-text', 'three', 1, { error: sent });
+    await recorder.runFinished('r-text', { one: sent }, sent);
+
+    const { rows: steps } = await db.query(
+      `SELECT step_key, output, warnings, error, output -> 'none' AS o, warnings -> 'none' AS w
+         FROM runtime_run_steps WHERE run_id = 'r-text' ORDER BY started_at`,
+    );
+    expect(steps).toMatchObject([
+      { step_key: 'one', output: { [kept]: kept }, warnings: [kept], error: null },
+      { step_key: 'two', error: kept },
+      { step_key: 'three', error: kept },
+    ]);
+    const { rows: runs } = await db.query(
+      `SELECT status, outputs, error, plan, plan -> 'step_names' AS names, outputs -> 'none' AS o FROM runtime_runs WHERE id = 'r-text'`,
+    );
+    expect(runs).toMatchObject([{ status: 'error', outputs: { one: kept }, error: kept }]);
+    expect(JSON.stringify(runs[0])).toContain(kept);
+
+    await recorder.stepStarted('r-text', 'four', 'four', 'action');
+    await recorder.stepFinished('r-text', 'four', null, sent);
+    await recorder.runUnwoundByCancel('r-text', sent);
+    const { rows: ended } = await db.query(
+      `SELECT DISTINCT error FROM runtime_run_steps WHERE run_id = 'r-text' AND step_key IN ('two', 'three', 'four')`,
+    );
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).not.toEqual({ error: kept });
+  });
+
   it('parks a wait due one window after its step started, and a replay keeps that deadline', async () => {
     await start('r-fresh', 'approve');
     const { started_at } = await step('r-fresh', 'approve');

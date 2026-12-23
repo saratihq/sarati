@@ -2,6 +2,7 @@ import { ActionError, type FetchLikeResponse, guardedFetch, redactSecrets } from
 
 import { cappedText } from '../common/capped-text';
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 
 import type { OAuthProviderConfig } from './oauth-providers';
 import { redirectLocation } from './redirect-location';
@@ -28,7 +29,7 @@ const TRY_LATER = new Set([408, 429]);
 
 // What the provider said, never the raw body: it can hold tokens nested where we do not look.
 function summary(text: string, data: unknown): string {
-  return redactSecrets(providerSaid(text, data).slice(0, 200)) || '(empty body)';
+  return redactSecrets(cutText(providerSaid(text, data), 200)) || '(empty body)';
 }
 
 function providerSaid(text: string, data: unknown): string {

@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 
 import { errorMessage } from '../common/error-message';
+import { cutText } from '../common/whole-json';
 import {
   callersRefusal,
   forEachLimitReached,
@@ -1149,8 +1150,8 @@ export abstract class BasePlanInterpreter {
           // §7: a tool error is fed back as its result — the model may recover within the budget.
           const message = isCalledLoopTooLarge(err) ? TOOL_RESULT_LEFT_OUT : errorMessage(err);
           output = { error: { message } };
-          // Its own words, for the call may never have been made; copied, as a slice keeps the whole text in memory.
-          leftOut = Buffer.from(message.slice(0, 500)).toString();
+          // Its own words, for the call may never have been made.
+          leftOut = cutText(message, 500);
         }
         let content = renderAgentContent(output);
         const bytes = Buffer.byteLength(content);

@@ -13,6 +13,7 @@ import { In, type DataSource, type EntityManager } from 'typeorm';
 import { authorshipOf } from '../auth/made-by';
 import type { Principal } from '../auth/principal';
 import { DomainError } from '../common/domain-error';
+import { cutText } from '../common/whole-json';
 import { newId, now } from '../database/ids';
 import { ENDED_REVIEW_STATUSES, WorkflowReviewEntity } from '../database/entities/review.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
@@ -931,7 +932,7 @@ function whereItRan(test: FailingTest): string {
   const where = test.review
     ? `The latest conclusive test of these versions is on review "${test.review.title}" (${test.review.sourceBranch} → ${test.review.targetBranch}).`
     : 'The latest conclusive test of these versions was run from a branch that has since been deleted.';
-  return test.error ? `${where} It failed with: ${test.error.slice(0, 200)}` : where;
+  return test.error ? `${where} It failed with: ${cutText(test.error, 200)}` : where;
 }
 
 /** Whether `a` comes after `b` in the order the merge gate reads tests: later, or as late and failing. */

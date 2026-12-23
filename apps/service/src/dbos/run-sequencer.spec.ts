@@ -584,6 +584,26 @@ describe('RunSequencer over SimDBOS', () => {
     expect(seen[0]).toMatchObject({ message: 'the call failed' });
   });
 
+  it.each([
+    ['failure', new Error('quotes \0 and \ud83d')],
+    ['refusal', new DomainError('quotes \0 and \ud83d', 422)],
+  ])(
+    'records a %s that quotes text no database keeps whole, and hands on the same live and on replay',
+    async (_what, thrown) => {
+      const rig = new Rig();
+      const seen: string[] = [];
+      const program = async (seq: RunSequencer): Promise<string> => {
+        await seq
+          .step('quotes', () => Promise.reject(thrown))
+          .catch((error: Error) => seen.push(error.message));
+        return seq.step('after', () => Promise.resolve('after'));
+      };
+      await rig.finish(rig.start(program));
+      await rig.finish(rig.start(program));
+      expect(seen).toEqual(['quotes � and �', 'quotes � and �']);
+    },
+  );
+
   it('hands a step’s domain refusal to its lane with its status and details, the same live and on replay', async () => {
     const rig = new Rig();
     const seen: unknown[] = [];

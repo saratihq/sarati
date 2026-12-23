@@ -1,68 +1,225 @@
-import type { INestApplication } from '@nestjs/common';
-import { Client } from 'pg';
-import request from 'supertest';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
-import { AccountDeletionService } from '../src/accounts/account-deletion.service';
-import { insertAccount, type Account } from './support/accounts';
-import { bootDeletionApp } from './support/deletion-harness';
+import { Client } from 'pg';
+
+import { insertApiKey } from './support/api-keys';
+import { ir, irNode } from './support/golden-docs';
+import { chain, edgeOn, MOCK_USER_ID, until } from './support/limits-fixture';
+import { bootService, THIS_SERVICE, type ServiceProcess } from './support/service-process';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
-const SECRET_KEY = 'an-e2e-secret-key-for-text-cut-inside-an-emoji';
-const CUT = 'cut \ud83d';
+/** Text Postgres can't read back out of a `json` column, and refuses in any other, as JSON carries it, and as it is kept. */
+const BROKEN = String.raw`a\u0000b \ud83d`;
+const SENT = JSON.parse(`"${BROKEN}"`) as string;
+const KEPT = 'a�b �';
 
-describe('a name cut inside an emoji (e2e)', () => {
-  let app: INestApplication;
-  let db: Client;
-  const as = (who: Account, path: string, body: object) =>
-    request(app.getHttpServer()).post(path).set('Authorization', `Bearer ${who.session}`).send(body);
-  // Reads into every event, as an account's deletion does.
-  const recorded = async (type: string, actor: Account): Promise<unknown[]> =>
-    (
-      await db.query<{ payload: unknown }>(
-        `SELECT payload::jsonb AS payload FROM domain_events WHERE type = $1 AND actor_user_id = $2`,
-        [type, actor.id],
-      )
-    ).rows.map((row) => row.payload);
-
-  beforeAll(async () => {
-    const url = await createE2eDatabase(ADMIN_URL);
-    Object.assign(process.env, {
-      DATABASE_URL: url,
-      PGBOSS_ENABLED: 'false',
-      MOCK_AUTH: 'false',
-      LOCAL_AUTH_ENABLED: 'true',
-      SECRET_KEY,
+/** An app on loopback: it answers `/file` with broken text, refuses `/refuse` quoting it, and keeps the bytes of what `/taken` is sent. */
+class App {
+  readonly taken: string[] = [];
+  private holding = false;
+  private readonly held: ServerResponse[] = [];
+  private readonly server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => {
+      if (req.url === '/taken') this.taken.push(Buffer.concat(chunks).toString('latin1'));
+      if (req.url === '/taken' && this.holding) return void this.held.push(res);
+      res.writeHead(req.url === '/refuse' ? 422 : 200, { 'content-type': 'application/json' });
+      res.end(`{"text":"${BROKEN}"}`);
     });
-    db = new Client({ connectionString: url });
-    await db.connect();
-    await insertAccount(db, 'witness', SECRET_KEY);
-    app = await bootDeletionApp([]);
-  }, 60_000);
-
-  afterAll(async () => {
-    await app?.close();
-    await db.end();
-    process.env.DATABASE_URL = ADMIN_URL;
   });
 
-  it('is accepted and recorded whole, in a workspace’s events and an API key’s, and somebody else’s account can still be deleted', async () => {
-    const [maker, leaver] = [
-      await insertAccount(db, 'maker', SECRET_KEY),
-      await insertAccount(db, 'leaver', SECRET_KEY),
-    ];
-    await as(maker, '/api/orgs', { name: CUT }).expect(201);
-    await as(maker, '/api/orgs', { name: String.raw`plain \ud83d 😀` }).expect(201);
-    await as(maker, '/api/api-keys', { name: CUT, scopes: ['workflow:read'] }).expect(201);
+  get base(): string {
+    return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
+  }
 
-    expect(await recorded('org.created', maker)).toEqual([
-      expect.objectContaining({ name: 'cut �' }),
-      expect.objectContaining({ name: String.raw`plain \ud83d 😀` }),
-    ]);
-    expect(await recorded('api_key.created', maker)).toEqual([expect.objectContaining({ name: 'cut �' })]);
+  listen = () => new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
 
-    await as(leaver, '/api/account/deletion', { confirm_email: leaver.email }).expect(202);
-    await app.get(AccountDeletionService).finish(leaver.id);
-    const { rows } = await db.query(`SELECT email FROM users WHERE id = $1`, [leaver.id]);
-    expect(rows).toEqual([{ email: `deleted-${leaver.id}@deleted.invalid` }]);
+  hold(): void {
+    this.holding = true;
+  }
+
+  letGo(): void {
+    this.holding = false;
+    for (const res of this.held.splice(0)) res.destroy();
+  }
+
+  async close(): Promise<void> {
+    this.server.closeAllConnections();
+    await new Promise((resolve) => this.server.close(resolve));
+  }
+}
+
+/** Constitution row 36, against a service in a process of its own (DBOS on, mock auth). */
+describe('text Postgres cannot read back (e2e)', () => {
+  const fixture = new App();
+  let databaseUrl: string;
+  let db: Client;
+  let service: ServiceProcess;
+
+  beforeAll(async () => {
+    await fixture.listen();
+    databaseUrl = await createE2eDatabase(ADMIN_URL);
+    db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+  }, 120_000);
+
+  afterAll(async () => {
+    await service?.crash();
+    await db?.end();
+    await fixture.close();
+  }, 30_000);
+
+  beforeEach(() => void fixture.taken.splice(0));
+
+  const send = (method: string, path: string, body?: string, type = 'application/json') =>
+    fetch(`${service.base}${path}`, { method, headers: { 'content-type': type }, ...(body ? { body } : {}) });
+  const read = async <T>(path: string): Promise<T> => {
+    const res = await send('GET', path);
+    expect(res.status).toBe(200);
+    return (await res.json()) as T;
+  };
+  const step = (id: string, parameters: Record<string, unknown>) =>
+    irNode(id, 'http.send_request', parameters);
+
+  /** Deploys `steps` in a row behind a webhook; its id. */
+  const deploy = async (
+    steps: Array<ReturnType<typeof irNode>>,
+    edges = chain(['hook', ...steps.map(({ id }) => id)]),
+  ): Promise<string> => {
+    const doc = { ...ir([irNode('hook', 'orchestr:webhook', {}), ...steps], edges), name: 'whole text' };
+    const deployed = await send('POST', '/api/deploy', JSON.stringify({ workflow_json: doc }));
+    expect(deployed.status).toBe(201);
+    return ((await deployed.json()) as { workflow_id: string }).workflow_id;
+  };
+  const deliver = async (workflowId: string): Promise<string> => {
+    const fired = await send('POST', `/api/hooks/${workflowId}/production`, `{"text":"${BROKEN}"}`);
+    expect(fired.status).toBe(202);
+    return ((await fired.json()) as { run_id: string }).run_id;
+  };
+  const ended = async (runId: string): Promise<string> => {
+    let status = '';
+    await until(
+      async () => {
+        const { rows } = await db.query<{ status: string }>(`SELECT status FROM runtime_runs WHERE id = $1`, [
+          `${MOCK_USER_ID}:${runId}`,
+        ]);
+        status = rows[0]?.status ?? '';
+        return !['', 'running', 'waiting'].includes(status);
+      },
+      `${runId} ended`,
+      2_400,
+    );
+    return status;
+  };
+  /** Ends the service while `/taken` has its first call and no answer, and starts it again. */
+  const crashOnceTaken = async (): Promise<void> => {
+    await until(() => Promise.resolve(fixture.taken.length === 1), 'the step before the crash', 600);
+    await service.crash();
+    fixture.letGo();
+    service = await bootService({ service: THIS_SERVICE, databaseUrl });
+  };
+  const FILE = () => step('file', { url: `${fixture.base}/file` });
+  const TAKEN = () =>
+    step('taken', {
+      method: 'POST',
+      url: `${fixture.base}/taken`,
+      body: { delivered: '{{trigger.body.text}}', answered: '{{file.body.text}}' },
+    });
+  /** What `/taken` gets, byte for byte, when a run hands on what came. */
+  const HANDED_ON = JSON.stringify({ delivered: SENT, answered: SENT });
+  /** Fails for a row that holds what Postgres can't read. */
+  const readInto = (table: string, columns: string[]) =>
+    Promise.all(
+      columns.map((column) =>
+        db.query(`SELECT ${column} -> 'none' FROM ${table} WHERE ${column} IS NOT NULL`),
+      ),
+    );
+
+  it('what an app sends reaches the next step byte for byte, and the run history keeps it whole', async () => {
+    const runId = await deliver(await deploy([FILE(), TAKEN()]));
+
+    expect(await ended(runId)).toBe('completed');
+    expect(fixture.taken).toEqual([HANDED_ON]);
+    await readInto('runtime_runs', ['plan', 'outputs']);
+    await readInto('runtime_run_steps', ['output', 'warnings']);
+    const run = await read<{ outputs: { file: { body: unknown } } }>(`/api/runs/${runId}`);
+    expect(run.outputs.file.body).toEqual({ text: KEPT });
+  });
+
+  it('a run taken up again after a crash hands the next step the same bytes as the first time', async () => {
+    const workflowId = await deploy([FILE(), TAKEN()]);
+    fixture.hold();
+    const runId = await deliver(workflowId);
+    await crashOnceTaken();
+
+    expect(await ended(runId)).toBe('completed');
+    expect(fixture.taken).toEqual([HANDED_ON, HANDED_ON]);
+  }, 120_000);
+
+  it('a step whose failure quotes such text says so whole, in the history and to the step that handles it, after a crash too', async () => {
+    const code = `throw new Error('refused: ' + ${JSON.stringify(SENT)})`;
+    const told = step('taken', {
+      method: 'POST',
+      url: `${fixture.base}/taken`,
+      body: { why: '{{code.error.message}}' },
+    });
+    const workflowId = await deploy(
+      [irNode('code', 'orchestr:code', { language: 'js', code }), told],
+      [edgeOn('hook', 'code'), edgeOn('code', 'taken', 0, 'error')],
+    );
+    fixture.hold();
+    const runId = await deliver(workflowId);
+    await crashOnceTaken();
+
+    expect(await ended(runId)).toBe('completed');
+    const { rows } = await db.query<{ error: string }>(
+      `SELECT error FROM runtime_run_steps WHERE run_id = $1 AND step_key = 'code'`,
+      [`${MOCK_USER_ID}:${runId}`],
+    );
+    expect(rows[0]!.error).toContain(`refused: ${KEPT}`);
+    const handed = Buffer.from(JSON.stringify({ why: rows[0]!.error })).toString('latin1');
+    expect(fixture.taken).toEqual([handed, handed]);
+  }, 120_000);
+
+  it('what a person or an agent sends is whole from the start: names, settings and their keys, over the API and over MCP', async () => {
+    const doc = { ...ir([irNode('hook', 'orchestr:webhook', { note: SENT, [SENT]: 1 })], []), name: SENT };
+    const deployed = await send('POST', '/api/deploy', JSON.stringify({ workflow_json: doc }));
+    expect(deployed.status).toBe(201);
+    const { workflow_id } = (await deployed.json()) as { workflow_id: string };
+
+    const made = async () =>
+      (
+        await db.query<{ org_id: string; name: string; parameters: unknown }>(
+          `SELECT w.org_id, w.name, v.workflow_ir -> 'nodes' -> 0 -> 'parameters' AS parameters
+             FROM workflows w JOIN workflow_versions v ON v.workflow_id = w.id
+            WHERE w.id = $1 OR w.name LIKE 'agent %' ORDER BY w.created_at`,
+          [workflow_id],
+        )
+      ).rows;
+    const parameters = { note: KEPT, [KEPT]: 1 };
+    const [byPerson] = await made();
+    expect(byPerson).toMatchObject({ name: KEPT, parameters });
+
+    const key = await insertApiKey(db, MOCK_USER_ID, byPerson!.org_id);
+    const called = await fetch(`${service.base}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${key}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'orchestr_create_workflow', arguments: { name: `agent ${SENT}`, workflow_ir: doc } },
+      }),
+    });
+    expect(called.status).toBe(200);
+    expect(await called.text()).not.toContain('"isError":true');
+    expect(await made()).toEqual([byPerson, { ...byPerson, name: `agent ${KEPT}`, parameters }]);
   });
 });

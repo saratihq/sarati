@@ -11,6 +11,7 @@ import { OpenToTeamKeys, Scope } from '../auth/scope.decorator';
 import type { EnvConfig } from '../config/env.config';
 import { ProtectedResource } from '../mcp-auth/protected-resource';
 import { MCP_PREFIX } from '../mcp-auth/urls';
+import { whole } from '../common/whole-json';
 import { dataRefusal } from '../runtime/stored-data';
 import { MCP_DOOR_SCOPES } from './door-scopes';
 import { sendWebResponse, toWebRequest } from './http/express-bridge';
@@ -57,7 +58,9 @@ export class McpController {
     const refusal = dataRefusal(req.body, this.maxBodyBytes, 400);
     await sendWebResponse(
       res,
-      refusal ? refusedCallResponse(req.body, refusal) : await this.mcp.serve(request, principal, req.body),
+      refusal
+        ? refusedCallResponse(req.body, refusal)
+        : await this.mcp.serve(request, principal, whole<unknown>(req.body)),
     );
   }
 }

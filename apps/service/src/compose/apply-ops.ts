@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { isRecord } from '../common/json-util';
+import { cutText } from '../common/whole-json';
 import { isTriggerNode } from '../compiler/compile-ir';
 import { sameEdgeEndpoints, type EdgeEndpoints } from '../ir/diff';
 import {
@@ -215,7 +216,7 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
   }
   const node: IRNode = {
     id,
-    name: op.node.name?.trim().slice(0, MAX_NODE_NAME) || prettify(id),
+    name: cutText(op.node.name?.trim() ?? '', MAX_NODE_NAME) || prettify(id),
     node_type: nodeType,
     type_version: 1,
     parameters: op.node.parameters ?? {},
@@ -325,7 +326,7 @@ function applyUpdateNode(
     changes.push(`set parameters ${keyList(op.parameters)}`);
   }
   if (op.name !== undefined) {
-    const trimmed = op.name.trim().slice(0, MAX_NODE_NAME);
+    const trimmed = cutText(op.name.trim(), MAX_NODE_NAME);
     if (trimmed) {
       node.name = trimmed;
       changes.push(`renamed to "${trimmed}"`);
@@ -451,7 +452,7 @@ function applyUnsetParameters(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'unse
 function applySetMeta(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'set_meta' }>): string {
   const changes: string[] = [];
   if (op.name !== undefined) {
-    const trimmed = op.name.trim().slice(0, MAX_DOC_NAME);
+    const trimmed = cutText(op.name.trim(), MAX_DOC_NAME);
     if (!trimmed) throw new ApplyOpsError('set_meta: name must not be blank');
     ir.name = trimmed;
     changes.push(`name to "${trimmed}"`);

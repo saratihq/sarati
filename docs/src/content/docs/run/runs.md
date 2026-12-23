@@ -32,6 +32,8 @@ id is at the bottom.
 **From v0.2.40 on**, a step shows by its name, the one it had when the run started, and **Output** beside
 it opens all it returned. An output of more than 16,000 characters isn't kept whole: you see its start,
 and how much was cut. A run from before the upgrade still shows its steps by their ids.
+A character the history can't keep, such as half an emoji or a NUL, shows as `�`. The next step still gets
+what the app sent.
 
 **From v0.2.41 on**, a run that an API key or a connected agent started says so under its source, for example
 *by your key Nightly* or *by Ada’s agent Cursor*. `GET /api/runs` gives it as `started_by`. A run from before

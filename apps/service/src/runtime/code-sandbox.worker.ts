@@ -11,6 +11,7 @@ import {
 } from 'quickjs-emscripten';
 
 import { errorMessage } from '../common/error-message';
+import { cutText } from '../common/whole-json';
 import type { SandboxData, SandboxJob, SandboxOutcome, SandboxReply } from './code-runner';
 
 const WASM_PAGE_BYTES = 64 * 1024;
@@ -201,7 +202,7 @@ class Sandbox {
   }
 
   private capped(text: string): string {
-    return text.length > this.errorTextLimitChars ? `${text.slice(0, this.errorTextLimitChars)}…` : text;
+    return text.length > this.errorTextLimitChars ? `${cutText(text, this.errorTextLimitChars)}…` : text;
   }
 }
 
