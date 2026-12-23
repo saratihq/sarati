@@ -19,6 +19,9 @@ export const INCOMING_WEBHOOK_PUBLIC = 'orchestr:webhook';
 /** The PUBLIC type of the native synchronous chat-intake trigger kind. */
 export const INCOMING_CHAT_PUBLIC = 'orchestr:chat';
 
+/** How long the chat intake awaits its run before returning 504 — the run itself keeps going. */
+export const CHAT_RUN_TIMEOUT_MS = 30_000;
+
 // Re-exported so existing importers keep one source; it is declared with the contract it carries.
 export { AGENT_TOOL_PUBLIC };
 /** The manual trigger — fires ONLY via a manual Run, so it has NO runtime activation. */

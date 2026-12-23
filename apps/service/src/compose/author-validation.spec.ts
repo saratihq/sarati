@@ -27,7 +27,14 @@ const OFFERED = new Set([...BUILT_IN, 'rss.new_item', 'gmail.new_email']);
 
 /** A workspace whose Composio listing can be read, so the picker's list decides every trigger type. */
 const FACTS: AuthoringFacts = {
-  controlTypes: new Set(['orchestr:if', 'orchestr:agent', 'orchestr:loop', 'orchestr:code']),
+  controlTypes: new Set([
+    'orchestr:if',
+    'orchestr:agent',
+    'orchestr:loop',
+    'orchestr:code',
+    'orchestr:wait_for_duration',
+    'orchestr:wait_for_event',
+  ]),
   authOf: (type) => (type === 'slack.send_channel_message' ? 'oauth2' : 'none'),
   isTriggerType: (type) => type === 'rss.new_item',
   offersTrigger: (type) => OFFERED.has(type),
@@ -785,5 +792,125 @@ describe('a chat with two last steps', () => {
       'This workflow has two last steps that can both run, "Save order" and "Write reply". The one that finishes last answers. Lead both into one step that returns the answer.',
     ]);
     expect(started('orchestr:webhook')).toEqual([]);
+  });
+});
+
+describe('a chat that waits longer than it is waited for', () => {
+  const wait = (id: string, seconds: unknown) =>
+    node({
+      id,
+      name: id,
+      node_type: 'orchestr:wait_for_duration',
+      parameters: { amount: typeof seconds === 'number' ? seconds / 60 : seconds, unit: 'minutes' },
+    });
+  const decision = (parameters: object = {}) =>
+    node({
+      id: 'approve',
+      name: 'approve',
+      node_type: 'orchestr:wait_for_event',
+      parameters: { topic: 'approval', ...parameters },
+    });
+  const reply = node({ id: 'reply', name: 'reply' });
+  const router = node({
+    id: 'if',
+    name: 'if',
+    node_type: 'orchestr:if',
+    parameters: { left: '{{trigger.chatInput}}', op: 'eq', right: 'a' },
+  });
+  /** Each wire as `from>to`, its output and kind after it where they aren't the first and `main`. */
+  const wires = (text: string) =>
+    text.split(' ').map((wire) => {
+      const [path, port = '0', kind = 'main'] = wire.split(':') as [string, string?, string?];
+      const [source, target] = path.split('>');
+      return {
+        id: wire,
+        source_node_id: source,
+        source_port: Number(port),
+        target_node_id: target,
+        target_port: 0,
+        port_type: kind,
+      };
+    });
+  const saved = (nodes: object[], edges: string, trigger = 'orchestr:chat') => {
+    const start = node({ id: 'start', name: 'Start', node_type: trigger, parameters: {} });
+    return validateAuthoredIr(doc({ nodes: [start, ...nodes], edges: wires(edges) }), FACTS);
+  };
+  const warned = (...args: Parameters<typeof saved>) => {
+    const report = saved(...args);
+    expect(report.errors).toEqual([]);
+    return report.warnings.filter((w) => w.code === 'chat_waits_too_long').map((w) => w.node_id);
+  };
+
+  it('is saved with a warning that names the Wait and says what a visitor gets', () => {
+    expect(saved([wait('wait', 30), reply], 'start>wait wait>reply').warnings).toEqual([
+      {
+        code: 'chat_waits_too_long',
+        node_id: 'wait',
+        node_name: 'wait',
+        node_type: 'orchestr:wait_for_duration',
+        message:
+          'When this chat reaches "wait", visitors get no reply: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+      },
+    ]);
+    expect(warned([wait('wait', 29), reply], 'start>wait wait>reply')).toEqual([]);
+    expect(warned([wait('wait', 60), reply], 'start>wait wait>reply', 'orchestr:webhook')).toEqual([]);
+  });
+
+  it('is warned about beside the reply, on one way of an If, in a loop and on an error output', () => {
+    expect(warned([wait('wait', 60), reply], 'start>reply start>wait')).toEqual(['wait']);
+    expect(warned([router, wait('wait', 60), reply], 'start>if if>reply if>wait:1')).toEqual(['wait']);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a"]' },
+    });
+    expect(warned([loop, wait('wait', 60), reply], 'start>loop loop>wait loop>reply:1')).toEqual(['wait']);
+    expect(warned([reply, wait('wait', 60)], 'start>reply reply>wait:0:error')).toEqual(['wait']);
+  });
+
+  it('counts the Waits one after another, also into a loop, and not those side by side', () => {
+    const two = [wait('one', 20), wait('two', 20), reply];
+    const inARow = saved(two, 'start>one one>two two>reply').warnings;
+    expect(inARow.map((w) => w.node_id)).toEqual(['two']);
+    expect(inARow[0]!.message).toContain('after 30 seconds. The Waits before it count too. The run goes on.');
+    expect(warned(two, 'start>one start>two one>reply two>reply')).toEqual([]);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a"]' },
+    });
+    expect(warned([...two, loop], 'start>one one>loop loop>two loop>reply:1')).toEqual(['two']);
+  });
+
+  it('is quiet where a shorter way can still reply in time, and does not add up the rounds of a loop', () => {
+    const ways = [router, wait('one', 20), wait('two', 20), reply];
+    expect(warned(ways, 'start>if if>one if>two:1 one>two two>reply')).toEqual([]);
+    const loop = node({
+      id: 'loop',
+      name: 'loop',
+      node_type: 'orchestr:loop',
+      parameters: { items: '["a", "b", "c"]' },
+    });
+    expect(warned([loop, wait('wait', 20), reply], 'start>loop loop>wait loop>reply:1')).toEqual([]);
+  });
+
+  it('is warned about for a decision that may take longer, not for one given up in time', () => {
+    const asked = saved([decision(), reply], 'start>approve approve>reply').warnings;
+    expect(asked.map((w) => w.message)).toEqual([
+      'When this chat reaches "approve", visitors get a reply only if its decision comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+    ]);
+    const short = decision({ timeout_ms: 20_000 });
+    expect(warned([short, reply], 'start>approve approve>reply')).toEqual([]);
+    expect(warned([wait('wait', 20), short, reply], 'start>wait wait>approve approve>reply')).toEqual([
+      'approve',
+    ]);
+  });
+
+  it('needs no judging for a time that is a reference: such a Wait is refused', () => {
+    const report = saved([wait('wait', '{{trigger.minutes}}'), reply], 'start>wait wait>reply');
+    expect(report.errors.map((e) => e.message)).toEqual([expect.stringContaining('needs an "amount"')]);
+    expect(report.warnings).toEqual([]);
   });
 });

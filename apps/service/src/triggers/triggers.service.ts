@@ -63,6 +63,7 @@ import { isDataRefusal, triggerRefusal } from '../runtime/stored-data';
 import { extractChatReply, isContinuedFailure, visitorReply } from '../runtime/terminal-output';
 import { SCHEDULE_CURSOR_KEY, dueAt, parseScheduleProps } from './schedule';
 import {
+  CHAT_RUN_TIMEOUT_MS,
   INCOMING_CHAT_PUBLIC,
   INCOMING_WEBHOOK_PUBLIC,
   TriggerCatalogService,
@@ -98,9 +99,6 @@ export interface ChatReply {
   /** The terminal node's output (unknown shape) as a visitor may read it — see {@link visitorReply}. */
   reply: unknown;
 }
-
-/** How long the chat intake awaits its run before returning 504 — the run itself keeps going. */
-const CHAT_RUN_TIMEOUT_MS = 30_000;
 
 /** Canvas-trigger ACTIVATION kinds the poll cycle drives. */
 const ORCHESTR_SCHEDULE_KIND = 'schedule';

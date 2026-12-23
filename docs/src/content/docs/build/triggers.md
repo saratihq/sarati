@@ -161,6 +161,11 @@ Other answers:
 | `429` | Too many messages at once, or the workspace has as many runs going as its [run limits](/operate/configuration/#run-limits) allow. Send it again after `Retry-After`. |
 | `504` | The workflow took longer than 30 seconds. The run goes on, and its result is in Runs. |
 
+A chat replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
+you when Waits of 30 seconds or more, or a **Wait for event** that can take that long, leave a visitor
+without a reply. It adds up Waits that follow one another, but not the rounds of a loop, and it doesn't
+look into workflows the chat calls.
+
 ### What a visitor reads
 
 `reply` is what the last step returned, or `null` when that step didn't run or returned nothing. A
