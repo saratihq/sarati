@@ -13,6 +13,7 @@ import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runti
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
+import { clashMessage, nameClashes, neverFinishes, TRIGGER_NAME } from '../runtime/run-names';
 import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
@@ -323,11 +324,18 @@ function checkEdges(
   }
 }
 
-/** Why no run of this document can start: it doesn't compile, naming the step at fault where one is, or it is too large; null when one can. A call starts one of any size, so size is not asked of a document others may call. */
-export function runProblem(ir: Record<string, unknown>, workflowId?: string): ValidationError | null {
+/** Why no live run of this document can succeed: it doesn't compile, naming the step at fault where one is, it is too large to start, or it always reaches a step no run gets past; null when one can, with what to warn of. A call starts one of any size, so size is not asked of a document others may call. */
+export function runVerdict(
+  ir: Record<string, unknown>,
+  workflowId?: string,
+): { problem: ValidationError | null; warnings: ValidationError[] } {
   const { plan, problem } = compiled(ir, workflowId);
-  if (problem) return problem;
-  return contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  if (problem) return { problem, warnings: [] };
+  const tooLarge = contractOfDocument(ir, 'workflow') ? null : planSizeProblem(plan);
+  if (tooLarge) return { problem: tooLarge, warnings: [] };
+  const warnings = nameClashWarnings(ir, plan);
+  const stuck = neverFinishes(plan) && warnings.find((warning) => warning.node_id === TRIGGER_NAME);
+  return { problem: stuck || null, warnings };
 }
 
 function planSizeProblem(plan: DagPlan): ValidationError | null {
@@ -488,6 +496,20 @@ function compiled(
   }
 }
 
+/** A warning for each step whose id is a name the run fills in too. */
+function nameClashWarnings(ir: Record<string, unknown>, plan: DagPlan): ValidationError[] {
+  const clashes = nameClashes(plan);
+  if (clashes.length === 0) return [];
+  const byId = new Map(nodesOf(ir).map((node) => [node.id, node]));
+  return clashes.map((clash) => ({
+    code: 'reserved_node_id',
+    message: clashMessage(clash, (id) => byId.get(id)?.name || id),
+    node_id: clash.id,
+    node_name: byId.get(clash.id)?.name,
+    node_type: byId.get(clash.id)?.node_type,
+  }));
+}
+
 /** Every node whose type needs a credential — the ONE answer to "is this step's auth wired up?". */
 export function connectionRequirements(
   ir: Record<string, unknown>,
@@ -617,7 +639,7 @@ function gate(
   else {
     warnings.push(...rawListReplies(ir, nodes), ...racingAnswers(ir, plan, nodes));
     warnings.push(...repliesTooLate(plan, nodes), ...loopsWithoutList(plan, nodes));
-    warnings.push(...wiresNotFollowed(ir, plan, nodes));
+    warnings.push(...wiresNotFollowed(ir, plan, nodes), ...nameClashWarnings(ir, plan));
   }
 
   const report = {

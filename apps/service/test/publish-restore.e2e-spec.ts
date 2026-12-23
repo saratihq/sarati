@@ -117,7 +117,7 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
 
     // Default publish → the head (v3).
     const pub = await http().post(`/api/workflows/${wfId}/publish`).send({}).expect(201);
-    expect(pub.body).toEqual({ status: 'published', workflow_id: wfId, live_version: 3 });
+    expect(pub.body).toEqual({ status: 'published', workflow_id: wfId, live_version: 3, warnings: [] });
     expect(await state(wfId)).toMatchObject({ live: 3, latest: 3 });
 
     // One published event so far.
@@ -160,7 +160,7 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     expect(before).toMatchObject({ live: 3, latest: 3, versions: 3 });
 
     const res = await http().post(`/api/workflows/${wfId}/restore`).send({ version_number: 1 }).expect(201);
-    expect(res.body).toEqual({ status: 'restored', workflow_id: wfId, live_version: 1 });
+    expect(res.body).toEqual({ status: 'restored', workflow_id: wfId, live_version: 1, warnings: [] });
 
     // Live rolled back to v1; head + version count untouched (no new version).
     expect(await state(wfId)).toEqual({ live: 1, latest: 3, versions: 3 });
@@ -222,6 +222,83 @@ describe('publish / restore (e2e, isolated DB, mock auth)', () => {
     await commit(wfId, 'v3');
     await http().post(`/api/workflows/${wfId}/versions/2/rollback`).send({}).expect(201);
     expect(await state(wfId)).toMatchObject({ live: 1, latest: 4 });
+  });
+
+  describe('a step called trigger, a name the run fills in itself', () => {
+    const TAKEN = `"Step" can't run, because its id, "trigger", is the name every run keeps the trigger's data under.`;
+    const warned = [
+      { code: 'reserved_node_id', node_id: 'trigger', message: expect.stringContaining(TAKEN) },
+    ];
+
+    /** The step called trigger after the workflow's start, or on the error output of a step between them. */
+    function withStepCalledTrigger(seldom: boolean): Record<string, unknown> {
+      const ir = irDoc('taken');
+      const [step] = ir.nodes as Record<string, unknown>[];
+      const edge = (source: string, target: string, port_type = 'main') => ({
+        id: `${source}-${target}`,
+        source_node_id: source,
+        source_port: 0,
+        target_node_id: target,
+        target_port: 0,
+        port_type,
+      });
+      return {
+        ...ir,
+        nodes: [
+          { ...step, id: 'start', name: 'Start', node_type: 'orchestr:trigger', parameters: {} },
+          { ...step, id: 'trigger' },
+          ...(seldom ? [{ ...step, id: 'before', name: 'Before' }] : []),
+        ],
+        edges: seldom
+          ? [edge('start', 'before'), edge('before', 'trigger', 'error')]
+          : [edge('start', 'trigger')],
+      };
+    }
+
+    async function saved(seldom: boolean): Promise<{ wfId: string; versionId: string }> {
+      const wfId = await newWorkflow();
+      const res = await http()
+        .post(`/api/workflows/${wfId}/commit`)
+        .send({ workflow_ir: withStepCalledTrigger(seldom), commit_message: 'taken' })
+        .expect(201);
+      expect(res.body.warnings).toMatchObject(warned);
+      return { wfId, versionId: res.body.id as string };
+    }
+
+    const doorsOf = (versionId: string) =>
+      [
+        ['publish', {}],
+        ['restore', { version_number: 2 }],
+        ['promote', { environment: 'production', version_id: versionId }],
+        ['promote', { environment: 'staging', version_id: versionId }],
+      ] as const;
+
+    it('a version every live run of which fails at its step called trigger is refused by publish, restore and promote alike, and a run of it fails there', async () => {
+      const { wfId, versionId } = await saved(false);
+      for (const [door, body] of doorsOf(versionId)) {
+        const refused = await http().post(`/api/workflows/${wfId}/${door}`).send(body).expect(422);
+        expect(refused.body).toMatchObject({
+          detail: expect.stringContaining(`Version 2 can't run: ${TAKEN}`),
+          code: 'reserved_node_id',
+          node_id: 'trigger',
+        });
+      }
+      expect(await state(wfId)).toMatchObject({ live: 1, latest: 2 });
+
+      await http()
+        .post('/api/runs/from-ir')
+        .send({ workflow_ir: withStepCalledTrigger(false), trigger_payload: {} })
+        .expect(422);
+    });
+
+    it('one that reaches the step only sometimes goes live by publish, restore and promote alike, each with the warning', async () => {
+      const { wfId, versionId } = await saved(true);
+      for (const [door, body] of doorsOf(versionId)) {
+        const done = await http().post(`/api/workflows/${wfId}/${door}`).send(body).expect(201);
+        expect(done.body.warnings).toMatchObject(warned);
+      }
+      expect(await state(wfId)).toMatchObject({ live: 2 });
+    });
   });
 
   it('authz: a nonexistent id and one you cannot reach answer the same 404', async () => {

@@ -1,5 +1,6 @@
 import { accountRefFields, accountRefText, isAccountRefField } from '../runtime/account-ref';
 import { referencesIn } from '../runtime/reference-scan';
+import { itemRound, itemVarOf, TRIGGER_NAME, whileRound } from '../runtime/run-names';
 import { isTriggerNode } from './compile-ir';
 
 /**
@@ -47,12 +48,8 @@ function collectLoopBindings(nodes: LintNode[]): Set<string> {
   const bindings = new Set<string>();
   for (const n of nodes) {
     if (n.node_type !== 'orchestr:loop') continue;
-    const rawVar = n.parameters.item_var;
-    const itemVar = typeof rawVar === 'string' && rawVar.trim() ? rawVar.trim() : 'item';
-    bindings.add(itemVar);
-    bindings.add(`${itemVar}Index`);
-    bindings.add('loopRound');
-    bindings.add('loopPrev');
+    for (const name of Object.keys({ ...itemRound(itemVarOf(n.parameters)), ...whileRound() }))
+      bindings.add(name);
   }
   return bindings;
 }
@@ -77,7 +74,7 @@ export function lintDataRefs(
     for (const { content } of referencesIn(filled)) {
       const ref = content.trim();
       const root = rootOf(ref);
-      if (!root || root.startsWith('$') || root === 'trigger') continue;
+      if (!root || root.startsWith('$') || root === TRIGGER_NAME) continue;
       if (!REF_ROOT.test(root)) continue;
       if (loopBindings.has(root)) continue; // a loop body alias (item/…Index/loopRound/loopPrev)
 
@@ -102,7 +99,7 @@ export function lintDataRefs(
     }
 
     const isKnown = (root: string): boolean =>
-      root === 'trigger' || loopBindings.has(root) || (byId.has(root) && root !== node.id);
+      root === TRIGGER_NAME || loopBindings.has(root) || (byId.has(root) && root !== node.id);
     warnings.push(...lintInstructions(node.name, instructions, isKnown));
   }
   return warnings;

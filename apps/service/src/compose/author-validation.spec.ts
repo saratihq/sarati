@@ -11,6 +11,7 @@ import {
   unconfiguredConnections,
   unknownTriggerTypeHint,
   validateAuthoredIr,
+  runVerdict,
   validateForSave,
   type AuthoringFacts,
 } from './author-validation';
@@ -1030,5 +1031,62 @@ describe('a chat that waits longer than it is waited for', () => {
     const report = saved([wait('wait', '{{trigger.minutes}}'), reply], 'start>wait wait>reply');
     expect(report.errors.map((e) => e.message)).toEqual([expect.stringContaining('needs an "amount"')]);
     expect(report.warnings).toEqual([]);
+  });
+});
+
+describe('a step whose id is a name the run fills in', () => {
+  const start = node({ id: 'start', name: 'Start', node_type: 'orchestr:trigger', parameters: {} });
+  const loop = node({
+    id: 'each',
+    name: 'Each order',
+    node_type: 'orchestr:loop',
+    parameters: { items: '{{trigger.orders}}' },
+  });
+  const link = (source: string, target: string, port_type = 'main') => ({
+    id: `${source}-${target}`,
+    source_node_id: source,
+    source_port: 0,
+    target_node_id: target,
+    target_port: 0,
+    port_type,
+  });
+  const always = doc({
+    nodes: [start, node({ id: 'trigger', name: 'Send mail' })],
+    edges: [link('start', 'trigger')],
+  });
+  const seldom = doc({
+    nodes: [start, node(), node({ id: 'trigger', name: 'Send mail' })],
+    edges: [link('start', 'say'), link('say', 'trigger', 'error')],
+  });
+  const inLoop = doc({
+    nodes: [start, loop, node({ id: 'item', name: 'Send mail' })],
+    edges: [link('start', 'each'), link('each', 'item')],
+  });
+
+  it.each([
+    ['trigger', "the name every run keeps the trigger's data under", always],
+    ['trigger', "the name every run keeps the trigger's data under", seldom],
+    ['item', 'a name the loop "Each order" fills in itself', inLoop],
+  ])('called %s is saved with a warning that names it: %s', (id, why, ir) => {
+    const report = validateForSave(ir, FACTS);
+    expect(report).toMatchObject({ valid: true, errors: [] });
+    expect(report.warnings).toEqual([
+      {
+        code: 'reserved_node_id',
+        node_id: id,
+        node_name: 'Send mail',
+        node_type: 'text.concat',
+        message: expect.stringContaining(`"Send mail" can't run, because its id, "${id}", is ${why}. `),
+      },
+    ]);
+  });
+
+  it('keeps a version from going live only where every live run reaches it', () => {
+    const { warnings } = validateForSave(always, FACTS);
+    expect(runVerdict(always)).toEqual({ problem: warnings[0], warnings });
+    for (const ir of [seldom, inLoop]) {
+      expect(runVerdict(ir)).toEqual({ problem: null, warnings: validateForSave(ir, FACTS).warnings });
+    }
+    expect(runVerdict(doc())).toEqual({ problem: null, warnings: [] });
   });
 });

@@ -4,8 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import PublishDialog from "@/components/PublishDialog";
+import { toast } from "@/lib/toast";
 
-vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("@/lib/toast", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/components/DiffView", () => ({ default: () => <button type="button">Show the field diff</button> }));
 vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
@@ -52,6 +53,7 @@ async function openByKeyboard(liveVersion?: number | null) {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.mocked(api.publishWorkflow).mockReset();
 });
 
@@ -129,5 +131,23 @@ describe("PublishDialog", () => {
 
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Set up" })).toHaveFocus();
+  });
+
+  it("says what the service warned of in place of the plain message", async () => {
+    const done = { live_version: 3 } as Published;
+    const message = '"Send mail" can\'t run, because its id, "trigger", is the name every run keeps the trigger\'s data under.';
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ ...done, warnings: [{ code: "reserved_node_id", message }] });
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith("v3 is live, with a warning", message);
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("says it is done where there is nothing to warn of", async () => {
+    vi.mocked(api.publishWorkflow).mockResolvedValueOnce({ live_version: 3, warnings: [] as api.SaveWarning[] } as Published);
+    const { user } = await openByKeyboard();
+    await user.keyboard("{Enter}");
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith("Published v3 — now live", expect.any(String));
+    expect(toast.warning).not.toHaveBeenCalled();
   });
 });

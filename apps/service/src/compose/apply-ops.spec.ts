@@ -427,6 +427,79 @@ describe('applyOps', () => {
     });
   });
 
+  describe('ids a run fills in itself', () => {
+    const TYPES = new Set([...ALLOWED, 'orchestr:loop']);
+    const loop = (id: string, parameters: Record<string, unknown> = {}): ComposeOp => ({
+      op: 'add_node',
+      node: { id, node_type: 'orchestr:loop', parameters },
+    });
+    const step = (id: string): ComposeOp => ({
+      op: 'add_node',
+      node: { id, node_type: 'http.send_request' },
+    });
+    const apply =
+      (...list: ComposeOp[]) =>
+      () =>
+        applyOps(null, list, TYPES);
+
+    it('refuses a step the id "trigger", and lets the trigger have it', () => {
+      expect(apply(step('trigger'))).toThrow(
+        'ops[0] add_node: a step can\'t have the id "trigger", the name a run keeps the trigger\'s data under — pick another id',
+      );
+      expect(apply({ op: 'add_node', node: { id: 'trigger', node_type: 'orchestr:trigger' } })).not.toThrow();
+    });
+
+    it.each([
+      ['item', {}],
+      ['itemIndex', {}],
+      ['row', { item_var: 'row' }],
+      ['loopRound', { mode: 'while' }],
+      ['loopPrev', { mode: 'while' }],
+    ])('refuses a step the id "%s" that a loop of the draft fills in', (id, parameters) => {
+      expect(apply(loop('each', parameters), step(id))).toThrow(
+        `ops[1] add_node: a step can't have the id "${id}", a name the loop "each" fills in itself — pick another id`,
+      );
+    });
+
+    it('lets a step have the names only the other kind of loop fills in', () => {
+      expect(apply(loop('each'), step('loopRound'), step('row'))).not.toThrow();
+      expect(apply(loop('each', { mode: 'while' }), step('item'))).not.toThrow();
+    });
+
+    it('refuses a loop whose item would be called like a step, however the name comes about', () => {
+      const taken = (op: string, name: string) =>
+        `${op} "each": the loop would fill in "${name}" for its steps, which is the id of a node already — set "item_var" to another name`;
+      expect(apply(step('item'), loop('each'))).toThrow(taken('add_node', 'item'));
+      const row = loop('each', { item_var: 'row' });
+      expect(
+        apply(step('orderIndex'), row, {
+          op: 'update_node',
+          node_id: 'each',
+          parameters: { item_var: 'order' },
+        }),
+      ).toThrow(taken('update_node', 'orderIndex'));
+      expect(
+        apply(step('item'), row, { op: 'unset_parameters', node_id: 'each', keys: ['item_var'] }),
+      ).toThrow(taken('unset_parameters', 'item'));
+      expect(
+        apply(step('loopPrev'), row, { op: 'update_node', node_id: 'each', parameters: { mode: 'while' } }),
+      ).toThrow(
+        '"loopPrev" for its steps, which is the id of a node already — remove that node and add it again',
+      );
+    });
+
+    it('leaves a draft that has such a step already editable', () => {
+      const saved = applyOps(null, ops(loop('each', { item_var: 'row' }), step('item')), TYPES);
+      saved.nodes[0]!.parameters = {};
+      const edited = applyOps(
+        saved,
+        ops({ op: 'update_node', node_id: 'each', parameters: { items: '{{trigger.rows}}' } }),
+        TYPES,
+      );
+      expect(edited.nodes[0]!.parameters).toEqual({ items: '{{trigger.rows}}' });
+    });
+  });
+
   describe('set_meta — names the DOCUMENT, not the workflow row', () => {
     it('sets name and description, and says the workflow itself is untouched', () => {
       const { ir, applied } = applyOpsDetailed(

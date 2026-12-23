@@ -12,6 +12,7 @@ import {
   unknownTriggerTypeHint,
 } from './author-validation';
 import type { IREdge, IRNode, WorkflowIR } from '../ir/models';
+import { namesFilledInBy, TRIGGER_NAME } from '../runtime/run-names';
 import { cloneIr, emptySettings, MAIN_PORT_TYPE } from '../ir/models';
 
 /**
@@ -150,6 +151,36 @@ interface ApplyContext {
   unplaced: Set<string>;
 }
 
+/** Refuse a step the id its run would fill in itself; a trigger has no output, so its own never clashes. */
+function assertIdNotFilledIn(ir: WorkflowIR, node: IRNode): void {
+  if (isTriggerNode(node)) return;
+  if (node.id === TRIGGER_NAME) {
+    throw new ApplyOpsError(
+      `add_node: a step can't have the id "${node.id}", the name a run keeps the trigger's data under — pick another id`,
+    );
+  }
+  const loop = ir.nodes.find((other) => namesFilledInBy(other).includes(node.id));
+  if (!loop) return;
+  throw new ApplyOpsError(
+    `add_node: a step can't have the id "${node.id}", a name the loop "${loop.id}" fills in itself — pick another id`,
+  );
+}
+
+/** Refuse a loop a name that is a node's id already; `had` are the names it filled in before the op. */
+function assertLoopNamesFree(ir: WorkflowIR, loop: IRNode, had: string[], op: ComposeOp['op']): void {
+  const taken = namesFilledInBy(loop).find(
+    (name) => !had.includes(name) && name !== loop.id && nodeIndex(ir, name) >= 0,
+  );
+  if (taken === undefined) return;
+  const instead =
+    loop.parameters.mode === 'while'
+      ? 'remove that node and add it again under another id first'
+      : 'set "item_var" to another name';
+  throw new ApplyOpsError(
+    `${op} "${loop.id}": the loop would fill in "${taken}" for its steps, which is the id of a node already — ${instead}`,
+  );
+}
+
 function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>, ctx: ApplyContext): string {
   const { id, node_type: nodeType } = op.node;
   if (!NODE_ID_RE.test(id)) {
@@ -172,7 +203,7 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
       `add_node "${id}": the workflow already has a trigger node — update or remove it instead`,
     );
   }
-  ir.nodes.push({
+  const node: IRNode = {
     id,
     name: op.node.name?.trim().slice(0, MAX_NODE_NAME) || prettify(id),
     node_type: nodeType,
@@ -181,7 +212,10 @@ function applyAddNode(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'add_node' }>
     position: { x: 0, y: 0 }, // placeholder — layoutNewNodes assigns the real slot
     // App triggers are only recognizable by this marker (their type looks like an action's).
     metadata: isAppTrigger(nodeType) && ctx.offersTrigger(nodeType) === true ? { trigger: true } : {},
-  });
+  };
+  assertIdNotFilledIn(ir, node);
+  assertLoopNamesFree(ir, node, [], 'add_node');
+  ir.nodes.push(node);
   ctx.unplaced.add(id);
   return `added node "${id}" (${nodeType})`;
 }
@@ -223,12 +257,14 @@ function applyUpdateNode(
   offersTrigger: AuthoringFacts['offersTrigger'],
 ): string {
   const node = requireNode(ir, op.node_id, 'update_node');
+  const had = namesFilledInBy(node);
   const changes: string[] = [];
   if (op.node_type !== undefined && op.node_type !== node.node_type) {
     changes.push(retypeNode(node, op.node_type, op.parameters, offersTrigger));
   } else if (op.parameters !== undefined) {
     // Shallow-merge: the agent sends only the keys it wants to set.
     node.parameters = { ...node.parameters, ...op.parameters };
+    assertLoopNamesFree(ir, node, had, 'update_node');
     changes.push(`set parameters ${keyList(op.parameters)}`);
   }
   if (op.name !== undefined) {
@@ -319,6 +355,7 @@ function applyDisconnect(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'disconnec
 function applyUnsetParameters(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'unset_parameters' }>): string {
   const node = requireNode(ir, op.node_id, 'unset_parameters');
   const parameters = isRecord(node.parameters) ? node.parameters : {};
+  const had = namesFilledInBy(node);
   const cleared: string[] = [];
   const absent: string[] = [];
   for (const key of op.keys) {
@@ -330,6 +367,7 @@ function applyUnsetParameters(ir: WorkflowIR, op: Extract<ComposeOp, { op: 'unse
     }
   }
   node.parameters = parameters;
+  assertLoopNamesFree(ir, node, had, 'unset_parameters');
   const tail = absent.length > 0 ? `; already unset: ${absent.join(', ')}` : '';
   return `cleared parameters on "${op.node_id}": ${cleared.join(', ') || '(none)'}${tail}`;
 }

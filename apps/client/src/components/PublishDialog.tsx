@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Rocket } from "lucide-react";
 import * as api from "@/api/client";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import DiffView from "./DiffView";
 
@@ -43,7 +44,8 @@ export default function PublishDialog({
     setPublishing(true);
     try {
       const res = await api.publishWorkflow(workflowId, latestVersion);
-      toast.success(`Published v${res.live_version} — now live`, "Runs and triggers now use this version.");
+      if (res.warnings?.length) warnSaved(`v${res.live_version} is live, with a warning`, res.warnings);
+      else toast.success(`Published v${res.live_version} — now live`, "Runs and triggers now use this version.");
       onPublished(res.live_version);
     } catch (e) {
       toast.error("Couldn't publish", e instanceof Error ? e.message : undefined);

@@ -2339,7 +2339,7 @@ export async function composeMerge(
 export async function publishWorkflow(
   workflowId: string,
   versionNumber?: number,
-): Promise<{ status: string; workflow_id: string; live_version: number }> {
+): Promise<{ status: string; workflow_id: string; live_version: number; warnings?: SaveWarning[] }> {
   return request(`/workflows/${workflowId}/publish`, {
     method: "POST",
     body: JSON.stringify(
@@ -2361,6 +2361,7 @@ export async function promoteToEnvironment(
   version_number: number;
   /** What the env ran before this call (equals version_number on a re-promote). */
   previous_version_number: number | null;
+  warnings?: SaveWarning[];
 }> {
   return request(`/workflows/${workflowId}/promote`, {
     method: "POST",

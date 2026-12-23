@@ -538,7 +538,7 @@ export class VersionsWriteService {
       await this.envPointers.assertMayPromote(em, wf.orgId, PROD_ENV, actor);
       const production = await this.envPointers.productionFor(em, wf.orgId);
       // Publish IS promote-to-prod: it refuses an environment that cannot run the version too.
-      await this.envPointers.assertEnvCanRun(em, production, target);
+      const warnings = await this.envPointers.assertEnvCanRun(em, production, target);
 
       // Only write + emit when the pointer actually moves, so a repeated publish doesn't spam the
       // outbox. Publish IS promote-to-prod: the write goes through the env-pointer seam.
@@ -554,7 +554,7 @@ export class VersionsWriteService {
         });
       }
 
-      return { status: opts.status, workflow_id: wf.id, live_version: target.versionNumber };
+      return { status: opts.status, workflow_id: wf.id, live_version: target.versionNumber, warnings };
     });
     // Prod pointer moved (committed) → reconcile this workflow's activations.
     await this.triggerSignals.enqueue(workflowId);

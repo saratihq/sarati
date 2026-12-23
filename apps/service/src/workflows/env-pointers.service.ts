@@ -5,7 +5,7 @@ import type { DataSource, EntityManager } from 'typeorm';
 import { principalScopes, type Principal } from '../auth/principal';
 import { scopeSatisfied } from '../auth/scopes';
 import { DomainError } from '../common/domain-error';
-import { runProblem } from '../compose/author-validation';
+import { runVerdict, type ValidationError } from '../compose/author-validation';
 import { ConnectionsService } from '../connections/connections.service';
 import { isIdShape } from '../database/ids';
 import { rawMutate, rawQuery } from '../database/raw-query';
@@ -306,7 +306,7 @@ export class EnvPointersService {
         );
       }
       await this.assertMayPromote(em, wf.orgId, environment, actor);
-      await this.assertEnvCanRun(em, env, version);
+      const warnings = await this.assertEnvCanRun(em, env, version);
 
       const currentVersionId =
         typeof env === 'string'
@@ -336,6 +336,7 @@ export class EnvPointersService {
         version_number: version.versionNumber,
         // What the env ran before this call (equals version_number on an idempotent re-promote).
         previous_version_number: previous?.versionNumber ?? null,
+        warnings,
       };
     });
     // Pointer moved (committed) → reconcile this workflow's activations.
@@ -358,23 +359,24 @@ export class EnvPointersService {
     return this.environments.byIdForOrg(em, wf.orgId, target.environmentId, 'pessimistic_read');
   }
 
-  /** Refuse a promote, publish or restore of a version that doesn't compile or is too large to run, or whose steps or app triggers the environment's slots can't serve, by the run-as slot rule; creating a workflow asks neither here. */
+  /** Refuse a promote, publish or restore of a version no live run of which can succeed (`runVerdict`), or whose steps or app triggers the environment's slots can't serve, by the run-as slot rule; creating a workflow asks neither here. Answers with what to warn of. */
   async assertEnvCanRun(
     em: EntityManager,
     env: PointerEnvironment,
     version: WorkflowVersionEntity,
-  ): Promise<void> {
-    const problem = runProblem(version.workflowIr ?? version.workflowJson, version.workflowId);
+  ): Promise<ValidationError[]> {
+    const { problem, warnings } = runVerdict(version.workflowIr ?? version.workflowJson, version.workflowId);
     if (problem) {
       const { message, ...details } = problem;
       throw new DomainError(`Version ${version.versionNumber} can't run: ${message}`, 422, details);
     }
-    if (typeof env === 'string') return;
+    if (typeof env === 'string') return warnings;
     await assertEnvSlotsCover(
       version.workflowIr ?? version.workflowJson,
       env,
       this.connections.accountsOn(em),
     );
+    return warnings;
   }
 
   /** What `env`'s slots can't serve in `version`, the gaps `assertEnvCanRun` refuses; an org-less workflow's environment has no slots to ask. */

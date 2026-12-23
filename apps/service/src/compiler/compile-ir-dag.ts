@@ -12,6 +12,7 @@ import {
   type Guard,
   scopeStart,
 } from '../runtime/dag-plan';
+import { itemVarOf } from '../runtime/run-names';
 import { isRecord } from '../common/json-util';
 import { toDagCodeNode } from './code-node';
 import { assertStepKeyId } from './step-key-id';
@@ -42,7 +43,6 @@ import {
 const ORCHESTR_LOOP = 'orchestr:loop';
 const LOOP_BODY_PORT = 0;
 const LOOP_AFTER_PORT = 1;
-const DEFAULT_ITEM_VAR = 'item';
 
 // IF generalized to N ways: an ordered `cases` array, first match wins. `source_port: i` is case
 // `i`'s output and `source_port: cases.length` the default — flat, like IF (no nested scope).
@@ -672,9 +672,7 @@ function buildForEachNode(
   }
   // Read before its references are filled in, so what they hold never changes what the list is.
   const items = translate(listWrittenIn(rawItems) ?? rawItems) as string | unknown[];
-  const rawItemVar = node.parameters.item_var;
-  const itemVar =
-    typeof rawItemVar === 'string' && rawItemVar.trim() !== '' ? rawItemVar.trim() : DEFAULT_ITEM_VAR;
+  const itemVar = itemVarOf(node.parameters);
   const body = { id: `${node.id}:body`, nodes: [] };
   return { kind: 'forEach', id: node.id, name: node.name, items, itemVar, body, guards };
 }

@@ -51,6 +51,7 @@ import { assertAnswerableTopic, WAKE_POLL_MS } from './timer-wait';
 import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { headWhenLarge, type RunRecorder } from './run-recorder.service';
+import { itemRound, whileRound } from './run-names';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
 import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
@@ -759,11 +760,7 @@ export abstract class BasePlanInterpreter {
     }
     const perIteration: Record<string, unknown>[] = [];
     for (let i = 0; i < items.length; i++) {
-      const childScope: Record<string, unknown> = {
-        ...scope,
-        [node.itemVar]: items[i],
-        [`${node.itemVar}Index`]: i,
-      };
+      const childScope: Record<string, unknown> = { ...scope, ...itemRound(node.itemVar, items[i], i) };
       perIteration.push(await this.runRound(childScope, `${path}${node.id}#${i}/`, runBody));
     }
     scope[node.id] = perIteration;
@@ -791,8 +788,7 @@ export abstract class BasePlanInterpreter {
       const childScope: Record<string, unknown> = {
         ...scope,
         [node.id]: [...perRound],
-        loopRound: round,
-        loopPrev: round > 0 ? perRound[round - 1] : undefined,
+        ...whileRound(round, round > 0 ? perRound[round - 1] : undefined),
       };
       // `runRound` leaves `childScope` carrying this round's body outputs, so the
       // post-round do-while condition below reads them (e.g. `{{poll.body.ready}}`).

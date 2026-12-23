@@ -259,6 +259,32 @@ trigger whose stand-up failed is not listening until one succeeds, and the overv
 error. See
 [Environments](/run/environments/#triggers-listen-as-the-environments-account).
 
+## A step "can't run, because its id … is …"
+
+```
+"Send mail" can't run, because its id, "trigger", is the name every run keeps the trigger's data under.
+```
+
+Steps read each other by id, as in `{{send_mail.id}}`, and a run fills in a few names itself:
+
+- `trigger`, everywhere.
+- `item` and `itemIndex` inside a loop over items. A loop that calls its item something else, such as
+  `row`, fills in `row` and `rowIndex` instead.
+- `loopRound` and `loopPrev` inside a loop that repeats while a condition holds.
+
+A step that has one of these ids there can't run. One that has the id of a later loop's item does run,
+but the steps inside that loop read the loop's item in its place. The editor gives no new step such an
+id; a workflow saved earlier, imported or written through the API can have one.
+
+An id can't be changed. In the editor, copy the step and paste it: the copy keeps the settings and gets
+an id of its own. Connect the copy in the old step's place, delete the old step, and pick its data again
+in the steps that read it. Through the API, save the step under another id, and change its connections
+and the references to it along with it.
+
+Saving warns of such a step. A version that would fail there on every run its trigger starts can't be
+published, promoted or restored: it is refused with `422` and the code `reserved_node_id`. One that
+reaches the step only sometimes goes live, with the same warning.
+
 ## Renaming an environment says a webhook would be left at its old URL
 
 ```

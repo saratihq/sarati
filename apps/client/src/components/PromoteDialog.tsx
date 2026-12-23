@@ -5,6 +5,7 @@ import { Rocket } from "lucide-react";
 import * as api from "@/api/client";
 import type { EnvironmentSummary } from "@/api/environments";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { warnSaved } from "@/lib/save-warnings";
 import { toast } from "@/lib/toast";
 import DiffView from "./DiffView";
 
@@ -64,10 +65,9 @@ export default function PromoteDialog({
         byName ? { environment: name } : { environment_id: environment.id },
         targetVersionId,
       );
-      toast.success(
-        `${res.environment} runs v${res.version_number}`,
-        `Runs and ${res.environment}-scoped triggers use this version now.`,
-      );
+      const done = `${res.environment} runs v${res.version_number}`;
+      if (res.warnings?.length) warnSaved(`${done}, with a warning`, res.warnings);
+      else toast.success(done, `Runs and ${res.environment}-scoped triggers use this version now.`);
       onPromoted();
     } catch (e) {
       toast.error(`Couldn't promote to ${name}`, e instanceof Error ? e.message : undefined);
