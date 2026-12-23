@@ -48,14 +48,13 @@ export function onlyTools(ir: Drawn, plan: DagPlan, lost: LostTools[]): Map<stri
   const lacks = new Map(
     lost.map(({ agent, steps: led, inLoop, astray }) => [
       agent,
-      [...led, ...inLoop, ...(astray?.others ?? [])],
+      new Set([...led, ...inLoop, ...(astray?.others ?? [])]),
     ]),
   );
   return new Map(
     wires
       .filter(
-        ({ source_node_id: agent, target_node_id: tool }) =>
-          !steps.has(tool) && !lacks.get(agent)?.includes(tool),
+        ({ source_node_id: agent, target_node_id: tool }) => !steps.has(tool) && !lacks.get(agent)?.has(tool),
       )
       .map(({ source_node_id: agent, target_node_id: tool }) => [tool, agent]),
   );
@@ -68,6 +67,7 @@ export function lostTools(ir: Drawn, plan: DagPlan): LostTools[] {
   const drawing = new Drawing(
     ir.edges.filter((edge) => !isToolWire(edge)),
     new Map([...successorsOf(bound)].map(([agent, tools]) => [agent, [...new Set(tools)]])),
+    new Set(nodesIn(plan).flatMap((node) => (isLoop(node) ? [node.id] : []))),
   );
   const lost = new Map<string, LostTools>();
   const look = (scope: DagPlan, taken: ReadonlySet<string>[]): void => {
@@ -86,14 +86,40 @@ export function lostTools(ir: Drawn, plan: DagPlan): LostTools[] {
   return [...lost.values()];
 }
 
+/** One level of a plan: its steps, those each is led to from, and whether a step a loop should repeat is among them. */
+interface Level {
+  here: ReadonlySet<string>;
+  before: Map<string, string[]>;
+  emptiesLoop: boolean;
+}
+
+/** What is read once, however many agents ask: a drawing may hold hundreds of them. */
 class Drawing {
   private readonly steps: ReadonlySet<string>;
+  /** The steps the main wires come from, by the one they lead to. */
+  private readonly before: ReadonlyMap<string, string[]>;
+  /** The steps each loop repeats first. */
+  private readonly repeated: ReadonlyMap<string, string[]>;
+  /** An agent each tool is one of. */
+  private readonly holders: ReadonlyMap<string, string>;
+  private readonly levels = new Map<DagPlan, Level>();
 
   constructor(
-    private readonly flow: IREdge[],
+    flow: IREdge[],
     private readonly tools: ReadonlyMap<string, string[]>,
+    loops: ReadonlySet<string>,
   ) {
+    const main = flow.filter((edge) => edgePortType(edge) === MAIN_PORT_TYPE);
     this.steps = new Set(flow.flatMap((edge) => [edge.source_node_id, edge.target_node_id]));
+    this.before = successorsOf(
+      main.map((edge) => ({
+        ...edge,
+        source_node_id: edge.target_node_id,
+        target_node_id: edge.source_node_id,
+      })),
+    );
+    this.repeated = successorsOf(main.filter((edge) => isLoopBodyEdge(edge, loops)));
+    this.holders = new Map([...tools].flatMap(([agent, own]) => own.map((tool) => [tool, agent] as const)));
   }
 
   toolsOf(step: string): string[] {
@@ -104,46 +130,45 @@ class Drawing {
   lackedBy(node: DagNode, scope: DagPlan, taken: ReadonlySet<string>[]): LostTools | null {
     if (node.kind !== 'agent') return null;
     const tools = this.toolsOf(node.id);
-    const elsewhere = tools.filter((tool) => taken.some((steps) => steps.has(tool)));
+    const isTaken = (tool: string): boolean => taken.some((steps) => steps.has(tool));
     const none = node.tools.length === 0;
-    const lacks = none ? tools : elsewhere;
+    const lacks = none ? tools : tools.filter(isTaken);
     if (lacks.length === 0) return null;
-    const inLoop = elsewhere.filter((tool) => !this.steps.has(tool));
-    const others = lacks.filter((tool) => !this.steps.has(tool) && !inLoop.includes(tool));
+    const noSteps = lacks.filter((tool) => !this.steps.has(tool));
+    const others = noSteps.filter((tool) => !isTaken(tool));
     return {
       agent: node.id,
       steps: lacks.filter((tool) => this.steps.has(tool)),
-      inLoop,
+      inLoop: noSteps.filter(isTaken),
       astray: none ? this.astray(node.id, scope, others) : null,
     };
   }
 
   /** A tool is no start of a flow, so nothing that only it leads to is told apart: not a loop's steps, nor an agent's tools. */
   private astray(agent: string, scope: DagPlan, others: string[]): Astray | null {
-    const here = new Set(scope.nodes.map(({ id }) => id));
-    const loops = new Set(scope.nodes.filter(isLoop).map(({ id }) => id));
-    const wires = this.flow.filter(
-      (edge) =>
-        edgePortType(edge) === MAIN_PORT_TYPE &&
-        here.has(edge.source_node_id) &&
-        here.has(edge.target_node_id),
-    );
-    const before = successorsOf(
-      wires.map((edge) => ({
-        ...edge,
-        source_node_id: edge.target_node_id,
-        target_node_id: edge.source_node_id,
-      })),
-    );
+    const { here, before, emptiesLoop } = this.levelOf(scope);
     const begins = [...reachable([agent], before)].filter((step) => !before.has(step));
-    const holders = [agent, ...this.tools.keys()];
-    for (const toolOf of holders) {
-      const first = begins.find((step) => this.toolsOf(toolOf).includes(step));
-      if (first === undefined) continue;
-      const alone = others.filter((tool) => here.has(tool));
-      return { first, toolOf, others, alone, emptiesLoop: wires.some((edge) => isLoopBodyEdge(edge, loops)) };
+    const own = new Set(this.toolsOf(agent));
+    const ownFirst = begins.find((step) => own.has(step));
+    const first = ownFirst ?? begins.find((step) => this.holders.has(step));
+    if (first === undefined) return null;
+    const toolOf = ownFirst === undefined ? this.holders.get(first)! : agent;
+    return { first, toolOf, others, alone: others.filter((tool) => here.has(tool)), emptiesLoop };
+  }
+
+  private levelOf(scope: DagPlan): Level {
+    const known = this.levels.get(scope);
+    if (known) return known;
+    const here = new Set(scope.nodes.map(({ id }) => id));
+    const before = new Map<string, string[]>();
+    for (const step of here) {
+      const from = this.before.get(step)?.filter((id) => here.has(id)) ?? [];
+      if (from.length > 0) before.set(step, from);
     }
-    return null;
+    const emptiesLoop = [...here].some((id) => this.repeated.get(id)?.some((step) => here.has(step)));
+    const level = { here, before, emptiesLoop };
+    this.levels.set(scope, level);
+    return level;
   }
 }
 
