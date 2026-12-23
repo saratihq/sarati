@@ -1,5 +1,6 @@
 import { Inject, Injectable, Optional } from '@nestjs/common';
 import {
+  ActionError,
   actions,
   type AuthHandle,
   type DropdownResult,
@@ -84,6 +85,13 @@ const POLLING_TRIGGERS = new Map<string, PollingTrigger<never, unknown>>([
   [actions.gmail.GMAIL_NEW_EMAIL_TYPE, actions.gmail.newEmail as unknown as PollingTrigger<never, unknown>],
 ]);
 
+/** The triggers whose app sends the whole list as one answer, with no smaller pages to ask for, and what helps when it is too large. */
+const WHOLE_LIST_ADVICE = new Map<string, string>([
+  [actions.http.HTTP_NEW_ITEM_TYPE, 'Use an address that sends a shorter list.'],
+  [actions.rss.RSS_NEW_ITEM_TYPE, 'Use a shorter feed.'],
+  [actions.sheets.SHEETS_NEW_ROW_TYPE, 'Use a range with fewer rows or columns.'],
+]);
+
 /** Whether `type` is an SDK polling trigger. */
 export function isSdkPollingTrigger(type: string): boolean {
   return POLLING_TRIGGERS.has(type);
@@ -150,7 +158,11 @@ export class SdkPollingProvider {
   private async runPollEvents(type: string, ctx: SdkPollingContext): Promise<unknown[]> {
     const trigger = this.require(type);
     const auth = await this.authFor(ctx.externalUserId, ctx.auth, trigger);
-    const result = await trigger.runPoll({ auth, props: ctx.props, store: sdkStore(ctx.store) });
+    const result = await trigger
+      .runPoll({ auth, props: ctx.props, store: sdkStore(ctx.store) })
+      .catch((err: unknown) => {
+        throw listTooLarge(type, err) ?? err;
+      });
     return result.events;
   }
 
@@ -169,4 +181,14 @@ export class SdkPollingProvider {
     const credential = await resolveTriggerCredential(this.connections, externalUserId, auth, trigger.auth);
     return buildDirectAuth(trigger.auth, credential, this.fetchImpl);
   }
+}
+
+// The SDK's advice for an answer that is too large is written for a step: a filter or smaller pages, which these triggers don't have.
+function listTooLarge(type: string, err: unknown): ActionError | null {
+  const advice = WHOLE_LIST_ADVICE.get(type);
+  if (!advice || !(err instanceof ActionError)) return null;
+  const { code, detail } = err;
+  if ((detail as { code?: unknown } | undefined)?.code !== 'answer_too_large') return null;
+  const message = `This list is too large for a trigger to read. ${advice}`;
+  return new ActionError({ code, message, detail, retryable: false, cause: err });
 }
