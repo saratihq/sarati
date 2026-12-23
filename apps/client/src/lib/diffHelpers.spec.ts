@@ -33,7 +33,7 @@ describe("edge identity", () => {
     const head = irDoc(nodes, [["ab", "c"]]);
     const graph = buildUnifiedGraph(base, head, diff([]));
 
-    expect(graph.base.edges).toEqual([
+    expect(graph.base.edges).toMatchObject([
       { source: "a", target: "bc", status: "removed", isGhost: false },
       { source: "ab", target: "c", status: "added", isGhost: true },
     ]);
@@ -46,6 +46,43 @@ describe("edge identity", () => {
       ["a", "b", "removed"],
       ["b", "a", "added"],
     ]);
+  });
+
+  const wire = (port: number, portType = "main") => ({
+    id: "any",
+    source_node_id: "check",
+    source_port: port,
+    target_node_id: "mail",
+    target_port: 0,
+    port_type: portType,
+  });
+  const lines = (edges: UnifiedEdge[]) =>
+    edges.map((e) => `${e.portType} ${e.port} ${e.status}${e.isGhost ? " ghost" : ""}`).sort();
+  const compared = (base: unknown[], head: unknown[]) => {
+    const nodes = [irNode("Check", 0, 0), irNode("Mail", 300, 0)];
+    return buildUnifiedGraph({ nodes, edges: base }, { nodes, edges: head }, diff([]));
+  };
+
+  it.each([
+    ["from one output to another", wire(0), wire(1), "main 0", "main 1"],
+    ["from the normal output to the error one", wire(0), wire(0, "error"), "main 0", "error 0"],
+    ["from the error output to a tool", wire(0, "error"), wire(0, "tool"), "error 0", "tool 0"],
+    ["to another input", wire(0), { ...wire(0), target_port: 1 }, "main 0", "main 0"],
+  ])("draws a connection moved %s as one removed and one added", (_, before, after, was, is) => {
+    const graph = compared([before], [after]);
+    expect(lines(graph.base.edges)).toEqual([`${was} removed`, `${is} added ghost`].sort());
+    expect(lines(graph.head.edges)).toEqual([`${was} removed ghost`, `${is} added`].sort());
+  });
+
+  it("draws both connections where two steps have a normal and an error one, and only the change to one of them", () => {
+    const graph = compared([wire(0), wire(0, "error")], [wire(1), wire(0, "error")]);
+    expect(lines(graph.base.edges)).toEqual(["error 0 unchanged", "main 0 removed", "main 1 added ghost"]);
+    expect(lines(graph.head.edges)).toEqual(["error 0 unchanged", "main 0 removed ghost", "main 1 added"]);
+  });
+
+  it("takes a connection that names no output for one from the first normal one, as the server does", () => {
+    const bare = { id: "any", source_node_id: "check", target_node_id: "mail" };
+    expect(lines(compared([bare], [wire(0)]).head.edges)).toEqual(["main 0 unchanged"]);
   });
 });
 
@@ -301,7 +338,19 @@ describe("buildUnifiedGraph", () => {
       ["A", { x: 0, y: 0 }],
       ["B", { x: 200, y: 0 }],
     ]);
-    expect(graph.base.edges).toEqual([{ source: "A", target: "B", status: "unchanged", isGhost: false }]);
+    expect(graph.base.edges).toMatchObject([{ source: "A", target: "B", port: 0, status: "unchanged", isGhost: false }]);
+  });
+
+  it("tells the outputs of a legacy step apart", () => {
+    const legacy = (main: Array<Array<{ node: string }>>) => ({
+      nodes: [{ name: "A", type: "if", position: [0, 0] }, { name: "B", type: "gmail", position: [200, 0] }],
+      connections: { A: { main } },
+    });
+    const graph = buildUnifiedGraph(legacy([[{ node: "B" }]]), legacy([[], [{ node: "B" }]]), diff([]));
+    expect(graph.head.edges).toMatchObject([
+      { port: 0, status: "removed", isGhost: true },
+      { port: 1, status: "added", isGhost: false },
+    ]);
   });
 
   it("survives an absent side and a null diff", () => {
@@ -316,6 +365,6 @@ describe("buildUnifiedGraph", () => {
     };
     const graph = buildUnifiedGraph(doc, doc, diff([]));
     expect(graph.base.nodes.map((n) => [n.key, n.name])).toEqual([["n0", "Node 0"], ["b", "B"]]);
-    expect(graph.base.edges).toEqual([{ source: "n0", target: "b", status: "unchanged", isGhost: false }]);
+    expect(graph.base.edges).toMatchObject([{ source: "n0", target: "b", status: "unchanged", isGhost: false }]);
   });
 });

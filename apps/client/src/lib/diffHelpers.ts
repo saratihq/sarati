@@ -116,12 +116,20 @@ interface ParsedNode {
   parameters: Record<string, unknown>;
 }
 
+/** A connection: its two steps, by key, and the output of the first it leaves from. */
 interface ParsedEdge {
+  key: string;
   source: string;
   target: string;
+  port: number;
+  /** `main`, `error` or `tool`. */
+  portType: string;
 }
 
-const edgeKey = ({ source, target }: ParsedEdge) => JSON.stringify([source, target]);
+/** Keyed as the server tells connections apart, so one moved to another output is one removed and one added here too. */
+function parsedEdge(source: string, target: string, port = 0, portType = "main", targetPort = 0): ParsedEdge {
+  return { key: JSON.stringify([source, port, target, targetPort, portType]), source, target, port, portType };
+}
 
 const rawNodesOf = (json: Record<string, unknown> | undefined) => (json?.nodes as Array<Record<string, unknown>>) ?? [];
 
@@ -165,7 +173,9 @@ function parseNodes(json: Record<string, unknown> | undefined, keyOf: (id: strin
 
 function parseEdges(json: Record<string, unknown> | undefined, keyOf: (id: string) => string): ParsedEdge[] {
   if (irGraph.isIrDocument(json)) {
-    return irGraph.getIrEdges(json!).map((e) => ({ source: keyOf(e.source_node_id), target: keyOf(e.target_node_id) }));
+    return irGraph
+      .getIrEdges(json!)
+      .map((e) => parsedEdge(keyOf(e.source_node_id), keyOf(e.target_node_id), e.source_port, e.port_type, e.target_port));
   }
 
   // Legacy graph: a `connections` map that names its steps.
@@ -175,12 +185,12 @@ function parseEdges(json: Record<string, unknown> | undefined, keyOf: (id: strin
   const out: ParsedEdge[] = [];
   for (const [source, conn] of Object.entries(connections)) {
     if (!conn?.main) continue;
-    for (const port of conn.main) {
-      if (!Array.isArray(port)) continue;
-      for (const c of port) {
-        if (typeof c?.node === "string") out.push({ source: keyNamed(source), target: keyNamed(c.node) });
+    conn.main.forEach((wires, port) => {
+      if (!Array.isArray(wires)) return;
+      for (const c of wires) {
+        if (typeof c?.node === "string") out.push(parsedEdge(keyNamed(source), keyNamed(c.node), port));
       }
-    }
+    });
   }
   return out;
 }
@@ -202,10 +212,7 @@ export interface UnifiedNode {
   isGhost: boolean;
 }
 
-export interface UnifiedEdge {
-  /** The keys of its two steps. */
-  source: string;
-  target: string;
+export interface UnifiedEdge extends ParsedEdge {
   status: EdgeDiffStatus;
   /** True = render as faded dashed line; the edge doesn't exist on this side. */
   isGhost: boolean;
@@ -259,8 +266,8 @@ export function buildUnifiedGraph(
     ...ghosts(baseNodes, headNodes, "removed"),
   ];
 
-  const baseWires = new Map(parseEdges(baseJson, inHeadTerms).map((e) => [edgeKey(e), e]));
-  const headWires = new Map(parseEdges(headJson, asIs).map((e) => [edgeKey(e), e]));
+  const baseWires = new Map(parseEdges(baseJson, inHeadTerms).map((e) => [e.key, e]));
+  const headWires = new Map(parseEdges(headJson, asIs).map((e) => [e.key, e]));
   // An edge the other side alone has is a ghost here; one between two ghosts still shows the missing structure.
   const wiresOn = (side: UnifiedNode[], own: Map<string, ParsedEdge>): UnifiedEdge[] => {
     const drawn = new Set(side.map((n) => n.key));

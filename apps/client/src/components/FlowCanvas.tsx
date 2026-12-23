@@ -267,6 +267,16 @@ function styleForUnifiedEdge(e: UnifiedEdge): {
   return { stroke: DIFF_EDGE_STROKE, strokeWidth: 1.75, arrow: true };
 }
 
+/** The handle a wire leaves its card from. React Flow leaves out a wire whose handle the card lacks, so one of an output this version doesn't have leaves from the last there is. */
+function handleDrawn({ port, portType }: UnifiedEdge, from: UnifiedNode | undefined): string | undefined {
+  // A placeholder has a single handle, without a name.
+  if (!from || from.isGhost) return undefined;
+  if (portType === "error" && getNodeCategory(from.type) !== "trigger") return "err";
+  if (portType === "tool" && from.type === "orchestr:agent") return "tool";
+  const outputs = outputPortCount(from.type, from.parameters);
+  return outputs > 1 ? `p${Math.min(port, outputs - 1)}` : undefined;
+}
+
 function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge[]): { nodes: Node[]; edges: Edge[] } {
   const nodes: Node[] = unifiedNodes.map((n) => ({
     id: n.key,
@@ -285,11 +295,13 @@ function buildFromUnified(unifiedNodes: UnifiedNode[], unifiedEdges: UnifiedEdge
     },
   }));
 
+  const cards = new Map(unifiedNodes.map((n) => [n.key, n]));
   const edges: Edge[] = unifiedEdges.map((e) => {
     const style = styleForUnifiedEdge(e);
     return {
-      id: `${e.isGhost ? "ghost:" : ""}${e.source}-${e.target}`,
+      id: e.key,
       source: e.source,
+      sourceHandle: handleDrawn(e, cards.get(e.source)),
       target: e.target,
       type: "default",
       style: { stroke: style.stroke, strokeWidth: style.strokeWidth, strokeDasharray: style.strokeDasharray },

@@ -47,6 +47,9 @@ shows `null`.
   again shows as one removed and one added.
 - A step's **error path** is a distinct connection from its normal path, so the two can never be
   collapsed into one.
+- **From v0.2.39 on**, a **connection moved to another output** shows on the canvases too: from one side
+  of an If to the other, from one case of a Switch to the next, or from the normal path to the error
+  path. The old line is red where it was, the new one green where it is now.
 
 ## Nothing to show
 
