@@ -68,7 +68,14 @@ import { isTimerWait, TIMER_TOPIC_SQL_PREFIX } from '../runtime/timer-wait';
 import { eventMessage } from '../runtime/event-wait';
 import type { CalledRunsData } from '../runtime/stored-data';
 import { planRefusal } from '../runtime/plan-size';
-import { reachesRun, runReachSql, type RunAccess } from './run-access';
+import {
+  reachesRun,
+  runReachSql,
+  STARTED_BY_CALLER_SQL,
+  VISIBLE_RUN_SQL,
+  visibleRunParams,
+  type RunAccess,
+} from './run-access';
 import { SAMPLE_ORDER, sampleSource } from './run-history';
 import { failedNodeIdOf, type RunFailureDetails } from './run-failure';
 import { RunningTests } from './running-tests';
@@ -1301,21 +1308,27 @@ export class RunsService implements OnApplicationShutdown {
     return this.latestRunOutputs(access.userId, workflowId);
   }
 
-  /** The caller's run history, newest first (optionally per workflow). */
+  /** The runs the caller sees, newest first; optionally one workflow's, only those they started, or those `run` names by either id. */
   async listRuns(
     access: RunAccess,
-    opts: { limit?: number; workflowId?: string } = {},
+    opts: { limit?: number; workflowId?: string; startedByCaller?: boolean; run?: string } = {},
   ): Promise<Array<Record<string, unknown>>> {
     if (!this.dataSource) return [];
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
-    const params: unknown[] = [access.userId, access.orgIds, access.pinned];
-    let where = `r.user_id = $1 AND ${runReachSql(2, 3)}`;
+    const params = visibleRunParams(access);
+    let where = VISIBLE_RUN_SQL;
     if (opts.workflowId) {
       params.push(opts.workflowId);
       where += ` AND r.workflow_id = $${params.length}`;
     }
+    if (opts.startedByCaller) where += ` AND ${STARTED_BY_CALLER_SQL}`;
+    if (opts.run) {
+      params.push(opts.run);
+      where += ` AND $${params.length} IN (r.id, r.run_id)`;
+    }
     params.push(limit);
     const rows: Array<{
+      id: string;
       run_id: string;
       plan_id: string;
       workflow_id: string | null;
@@ -1330,19 +1343,25 @@ export class RunsService implements OnApplicationShutdown {
       dry_run: boolean;
       started_at: Date | null;
       finished_at: Date | null;
+      triggered_by: string;
+      triggered_by_email: string | null;
+      triggered_by_name: string | null;
     }> = await this.dataSource.query(
-      `SELECT r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
+      `SELECT r.id, r.run_id, r.plan_id, r.workflow_id, w.name AS workflow_name, r.status, r.error,
               r.source, r.dry_run, r.started_at, r.finished_at, r.environment, r.environment_id,
-              r.workflow_version_id, v.version_number
+              r.workflow_version_id, v.version_number,
+              r.user_id AS triggered_by, ${shownEmailSql('u')} AS triggered_by_email, u.name AS triggered_by_name
          FROM runtime_runs r
          LEFT JOIN workflows w ON w.id = r.workflow_id
          LEFT JOIN workflow_versions v ON v.id = r.workflow_version_id
+         LEFT JOIN users u ON u.id = r.user_id
         WHERE ${where}
         ORDER BY r.started_at DESC
         LIMIT $${params.length}`,
       params,
     );
     return rows.map((r) => ({
+      id: r.id,
       run_id: r.run_id,
       plan_id: r.plan_id,
       workflow_id: r.workflow_id,
@@ -1358,25 +1377,18 @@ export class RunsService implements OnApplicationShutdown {
       started_at: r.started_at?.toISOString() ?? null,
       finished_at: r.finished_at?.toISOString() ?? null,
       duration_ms: durationMs(r.started_at, r.finished_at),
+      triggered_by: { id: r.triggered_by, email: r.triggered_by_email, name: r.triggered_by_name },
     }));
   }
 
   /** One entry per parked wait-for-event (approvals inbox), or per topic for waits sharing one receive; a decided or lapsed wait is left out. */
   async listWaitingRuns(access: RunAccess, workflowId?: string): Promise<Array<Record<string, unknown>>> {
     if (!this.dataSource) return [];
-    // Org-wide approvals: own runs plus every run parked in the ACTIVE org. A non-interactive caller sees only its own.
-    const params: unknown[] = [
-      access.userId,
-      access.orgWide ? access.activeOrgId : null,
-      access.orgIds,
-      access.pinned,
-      TIMER_TOPIC_SQL_PREFIX,
-    ];
+    const params = [...visibleRunParams(access), TIMER_TOPIC_SQL_PREFIX];
     let where = `r.status = 'waiting'
         AND ${parkedStep('s')}
         AND s.waiting_topic NOT LIKE $5 || '%'
-        AND (r.user_id = $1 OR w.org_id = $2)
-        AND ${runReachSql(3, 4)}`;
+        AND ${VISIBLE_RUN_SQL}`;
     if (workflowId) {
       params.push(workflowId);
       where += ` AND r.workflow_id = $${params.length}`;
@@ -1635,7 +1647,7 @@ export class RunsService implements OnApplicationShutdown {
   /**
    * Resolve a run the caller may see/act on: their own, else — for an INTERACTIVE session only — any run in
    * their active org (the X-Org-Id guard already proved membership). A bearer credential never reaches another
-   * member's run: org-wide reach exists for the human approvals inbox and consults no policy.
+   * member's run. {@link VISIBLE_RUN_SQL} is the same answer for a list.
    */
   private async resolveActionableRun(
     em: EntityManager,

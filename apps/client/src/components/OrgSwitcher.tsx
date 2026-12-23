@@ -93,7 +93,7 @@ function CreateOrgModalBody({ onClose, returnFocusTo }: Omit<CreateOrgModalProps
       open
       lead={{ icon: <Building2 size={16} />, tone: "accent" }}
       title="Create organization"
-      message="A shared workspace for your team — workflows, branches, and reviews inside it are visible to every member."
+      message="A shared workspace for your team. Every member sees its workflows, branches, reviews and runs, and what each step of a run returned."
       confirmLabel={busy ? "Creating..." : "Create"}
       confirmDisabled={!name.trim()}
       busy={busy}

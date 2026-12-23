@@ -1,4 +1,5 @@
 import { isOrgPinned, type Principal } from '../auth/principal';
+import type { RunSource } from '../database/entities/runtime-run.entity';
 import type { PolicyService } from '../policy/policy.service';
 
 /** How far a caller may reach into run history: always their own runs, org-wide only for an interactive session. */
@@ -7,7 +8,7 @@ export interface RunAccess {
   userId: string;
   /** The request's active org: its X-Org-Id or key pin, else the caller's personal org; null only for an account with none. */
   activeOrgId: string | null;
-  /** Whether the caller inherits the org-wide approvals reach over other members' runs. */
+  /** Whether the caller reaches other members' runs of the active org's workflows. */
   orgWide: boolean;
   /** Orgs whose workflows' runs the caller may reach at all: current memberships, narrowed to a key's pin. */
   orgIds: string[];
@@ -17,7 +18,7 @@ export interface RunAccess {
 
 /**
  * The one place principal kind becomes run reach: a bearer credential (CI, script, MCP agent) sees only
- * its own runs, because org-wide visibility exists for the human approvals inbox and consults no policy.
+ * its own runs, because org-wide visibility exists for people signed in and consults no policy.
  */
 export async function runAccessOf(principal: Principal, policy: PolicyService): Promise<RunAccess> {
   return {
@@ -39,4 +40,18 @@ export function reachesRun(access: RunAccess, run: { orgId: string | null; hasWo
 export function runReachSql(orgIdsParam: number, pinnedParam: number): string {
   const org = 'COALESCE(r.org_id, w.org_id)';
   return `(CASE WHEN ${org} IS NOT NULL THEN ${org} = ANY($${orgIdsParam}::uuid[]) WHEN r.workflow_id IS NOT NULL THEN NOT $${pinnedParam}::boolean ELSE true END)`;
+}
+
+/** The runs a caller's lists hold, the ones they can open, as SQL over `runtime_runs r LEFT JOIN workflows w`: their own, and signed in every run of a workflow in their active org. Its `$1`–`$4` are {@link visibleRunParams}. */
+export const VISIBLE_RUN_SQL = `(r.user_id = $1 OR w.org_id = $2) AND ${runReachSql(3, 4)}`;
+
+// A trigger's run belongs to whoever set it up, who didn't start it; a called workflow's to whoever ran its caller.
+const STARTED_BY_A_PERSON: readonly RunSource[] = ['manual', 'api', 'mcp', 'review_test'];
+
+/** Beside {@link VISIBLE_RUN_SQL}: only the runs the caller started, not those a trigger of theirs did. */
+export const STARTED_BY_CALLER_SQL = `r.user_id = $1 AND r.source IN (${STARTED_BY_A_PERSON.map((s) => `'${s}'`).join(', ')})`;
+
+/** The first four parameters of a query filtered by {@link VISIBLE_RUN_SQL}. */
+export function visibleRunParams(access: RunAccess): unknown[] {
+  return [access.userId, access.orgWide ? access.activeOrgId : null, access.orgIds, access.pinned];
 }

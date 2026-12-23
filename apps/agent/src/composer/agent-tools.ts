@@ -265,7 +265,7 @@ export function buildComposerServer(ctx: ToolContext): ReturnType<typeof createS
     'read_run',
     "Read a run's record: per-step statuses and error details. Use it after a failed run_draft " +
       'to see exactly which step broke and why before fixing it.',
-    { run_id: z.string().min(1).describe('The run id run_draft reported') },
+    { run_id: z.string().min(1).describe('The run id run_draft reported or list_runs listed') },
     ({ run_id }) => runReadRun(ctx, run_id),
     { annotations: { readOnlyHint: true } },
   );
