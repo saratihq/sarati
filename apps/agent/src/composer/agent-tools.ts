@@ -1171,6 +1171,13 @@ function isAppTrigger(node: Record<string, unknown>): boolean {
   return type.includes('.') && (metadata?.trigger === true || /trigger$/i.test(type));
 }
 
+/** The longest step name a warning says whole; of a longer one it may say one character less and "…". */
+const MAX_NAME_SAID = 80;
+
+/** How a warning about a value in the step called `name` begins, whether or not it says a long name whole. */
+const warnedAs = (name: string): string =>
+  name.length <= MAX_NAME_SAID ? `"${name}" ` : `"${cutText(name, MAX_NAME_SAID - 1)}`;
+
 /** What to say instead of filling `nodeId` in again this turn; null while it may be. */
 function filledEnough(ctx: ToolContext, nodeId: string): string | null {
   if ((ctx.session.wrongFills.get(nodeId) ?? 0) < MAX_FIX_ATTEMPTS) return null;
@@ -1243,9 +1250,9 @@ export async function runFillParams(ctx: ToolContext, nodeId: string, intent: st
     }
     const batch = await landBatch(ctx, [{ op: 'update_node', node_id: nodeId, parameters: filled.params }]);
     if ('rejected' in batch) return batch.rejected;
-    // Every warning about a value begins with its step's name.
-    const named = `"${typeof node.name === 'string' && node.name ? node.name : nodeId}" `;
-    const wrong = batch.unmatched.length > 0 || batch.landed.warnings.some((line) => line.startsWith(named));
+    const named = warnedAs(typeof node.name === 'string' && node.name ? node.name : nodeId);
+    const wrong =
+      batch.unmatched.length > 0 || batch.landed.valueWarnings.some((line) => line.startsWith(named));
     ctx.session.wrongFills.set(nodeId, wrong ? (ctx.session.wrongFills.get(nodeId) ?? 0) + 1 : 0);
     const stop = filledEnough(ctx, nodeId);
     const set = `Parameters set on "${nodeId}": ${capJson(filled.params)}`;

@@ -49,6 +49,8 @@ export type ApplyOpsResult =
       applied: string[];
       /** What a save would now warn of beyond what the batch was judged against. */
       warnings: string[];
+      /** Those of `warnings` about a value in a step: each begins with the step's name, a long one cut. */
+      valueWarnings: string[];
       /** The draft it was judged against couldn't be checked, so some of `warnings` may be older. */
       mayBeOlder: boolean;
       /** Why a save would refuse the draft as it is now. */
@@ -165,6 +167,7 @@ export class WorkflowServiceClient {
         ir: doc as WorkflowIr,
         applied,
         warnings: [...warnings.map(({ message }) => message), ...refs],
+        valueWarnings: refs,
         mayBeOlder: answer.may_be_older ?? false,
         refusals: errors.map(({ message }) => message),
         known: answer.known ?? null,

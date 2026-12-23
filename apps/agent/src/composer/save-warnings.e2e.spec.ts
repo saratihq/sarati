@@ -41,6 +41,7 @@ class Model {
   private change: object[] | Fill = [];
   /** What it writes into the Reply, one try after the other, while saving warns of it. */
   private tries: string[] = [];
+  private fills: Fill[] = [];
   private readonly calls: string[] = [];
   private readonly server = createServer((req, res) => void this.answer(req, res));
 
@@ -55,11 +56,12 @@ class Model {
   }
 
   /** Forgets the turn before; the conversation it is sent may still hold it. */
-  begin(change: object[] | Fill, tries: string[]): void {
+  begin(change: object[] | Fill, tries: string[], fills: Fill[]): void {
     this.asked.length = 0;
     this.calls.length = 0;
     this.change = change;
     this.tries = tries;
+    this.fills = [...fills];
   }
 
   /** What its tools answered it so far in this turn. */
@@ -80,15 +82,11 @@ class Model {
     this.asked.push(asked);
     const results = this.results();
     const warned = results.map((result) => result.match(/(?<=^- ).+/gm) ?? []);
-    const { change } = this;
-    const mine = (warning: string): boolean =>
-      warning.startsWith(Array.isArray(change) ? '"Reply"' : '"Alert"');
+    const mine = (warning: string): boolean => warning.startsWith('"Reply"');
     const last = warned.at(-1) ?? [];
-    const write = (text: string) =>
-      Array.isArray(change)
-        ? [{ op: 'update_node', node_id: 'reply', parameters: { texts: [text] } }]
-        : { ...change, intent: text };
-    if (results.length === 0) this.edit(res, change);
+    const write = (text: string) => [{ op: 'update_node', node_id: 'reply', parameters: { texts: [text] } }];
+    if (results.length === 0) this.edit(res, this.change);
+    else if (this.fills.length > 0) this.edit(res, this.fills.shift()!);
     else if (last.some(mine)) this.edit(res, write(this.tries.shift()!));
     else this.say(res, ['Done.', ...last].join(' '));
   }
@@ -212,9 +210,9 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
   async function turn(
     start: string | WorkflowIR,
     change: object[] | Fill,
-    { tries = [], session }: { tries?: string[]; session?: string } = {},
+    { tries = [], fills = [], session }: { tries?: string[]; fills?: Fill[]; session?: string } = {},
   ): Promise<{ edits: SseEvent['data'][]; said: string; session: string }> {
-    model.begin(change, tries);
+    model.begin(change, tries, fills);
     const token = await mintLocalSession(SECRET, 'ada');
     const message = 'Start it from the chat, and reply once finance is done';
     const ir = typeof start === 'string' ? canvas(start) : start;
@@ -326,7 +324,7 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
   it('hears what a save would warn of after filling a step in, and after two wrong fills is to tell the person', async () => {
     const intent = 'Say {{gone.text}}';
     const fill = { node_id: 'alert', intent };
-    const { edits, session } = await turn(priced, fill, { tries: [intent, intent] });
+    const { edits, session } = await turn(priced, fill, { fills: [fill, fill] });
     const set = `Parameters set on "alert": {"texts":["${intent}"],"separator":""}`;
     const lead = "Saving would now warn of this, and didn't when their message came in:";
     const gone = '- "Alert" references {{gone.text}}, but no step "gone" exists — the run would fail there';
@@ -340,6 +338,42 @@ describe('the warnings of a save, as the composer hears them (e2e, the real Agen
 
     await turn(priced, { ...fill, intent: 'No price.' }, { session });
     expect(model.results()).toEqual(['Parameters set on "alert": {"texts":["No price."],"separator":""}']);
+  }, 60_000);
+
+  it('is to stop too for a step whose name is longer than a warning may say', async () => {
+    const name = 'Alert finance '.repeat(8).trim();
+    const named = {
+      ...priced,
+      nodes: priced.nodes.map((node) => (node.id === 'alert' ? { ...node, name } : node)),
+    };
+    const fill = { node_id: 'alert', intent: 'Say {{gone.text}}' };
+    await turn(named, fill, { fills: [fill] });
+    expect(model.results().map((result) => result.includes('stop here'))).toEqual([false, true]);
+  }, 60_000);
+
+  it('hears with every fill that a wire it drew to the step isn’t followed, and is not to stop for that', async () => {
+    const [start, next, failed] = priced.edges;
+    const noted = {
+      ...priced,
+      nodes: [...priced.nodes, step('note', 'Note', 'text.concat', { texts: ['9'], separator: '' })],
+      edges: [
+        start,
+        next,
+        { ...failed, target_node_id: 'note' },
+        { ...wire, id: 'd', source_node_id: 'note', target_node_id: 'alert', port_type: 'main' },
+      ],
+    } as unknown as WorkflowIR;
+    const drawn = { op: 'connect', source_node_id: 'quote', target_node_id: 'alert' };
+    const fill = { node_id: 'alert', intent: 'No price.' };
+    const { edits } = await turn(noted, [drawn], { fills: [fill, fill, fill] });
+    const answers = model
+      .results()
+      .slice(1)
+      .map((result) => result.split('\n'));
+    expect(answers[0]!.at(-1)).toMatch(/^- "Alert" doesn't run after /);
+    expect(answers[0]).toHaveLength(3);
+    expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+    expect(edits).toHaveLength(4);
   }, 60_000);
 
   it('hears that an agent it drew is not given its tool, and nothing of one drawn before it came', async () => {
