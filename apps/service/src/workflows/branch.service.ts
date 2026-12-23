@@ -27,8 +27,22 @@ import { changesAskedFor, liveReviewsOf } from '../reviews/standing-decisions';
 import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { lockWorkflowForWrite } from './workflow-row-lock';
+/** The branch heads a merge was asked for, as whoever asked was shown them; one left out is not checked. */
+export interface ShownHeads {
+  source?: string | null;
+  target?: string | null;
+}
+
+/** What a merge's caller decided: how each conflict resolves, and the heads they decided it on. */
+export interface MergeDecision {
+  resolutions?: MergeResolution[];
+  shown?: ShownHeads;
+}
+
 export interface BranchMergeOutcome {
   success: boolean;
+  /** The heads the merge read. */
+  heads: { source: string; target: string };
   /** Null on success means the target already had every change on the source, so nothing was minted. */
   mergedVersionId: string | null;
   conflicts: ConflictEntry[];
@@ -52,6 +66,20 @@ export class MergeFactsOutdated extends DomainError {
   constructor(readonly triggerTypes: readonly string[]) {
     super('A branch moved while this merge was being prepared — merge again.', 409, { code: 'merge_moved' });
   }
+}
+
+/** Refuses a decision made on another version than the one `branch` holds now; `loaded` and `act` say what was on screen and what to do again. */
+export function assertHeadShown(
+  branch: WorkflowBranchEntity,
+  shownVersionId: string | null | undefined,
+  { loaded, act }: { loaded: string; act: string },
+): void {
+  if (!shownVersionId || branch.headVersionId === shownVersionId) return;
+  throw new DomainError(
+    `'${branch.name}' has changed since you loaded ${loaded} — look over the new changes, then ${act} again`,
+    409,
+    { code: REVIEW_MOVED },
+  );
 }
 
 /** A branch's inherited starting point, carrying the version's number in ITS OWN branch's numbering. */
@@ -562,12 +590,16 @@ export class BranchService {
     targetBranchName: string,
     userId: string | null,
     facts: MergeFacts,
-    resolutions?: MergeResolution[],
+    { resolutions, shown = {} }: MergeDecision = {},
   ): Promise<BranchMergeOutcome> {
     const { source, target } = await this.lockBranchPair(em, workflowId, sourceBranchName, targetBranchName);
     if (!source.headVersionId || !target.headVersionId) {
       throw new DomainError('Both branches must have at least one commit');
     }
+    // Read under the branches' locks, so a commit that got in first is refused, never merged unseen.
+    assertHeadShown(source, shown.source, { loaded: 'it', act: 'merge' });
+    assertHeadShown(target, shown.target, { loaded: 'it', act: 'merge' });
+    const heads = { source: source.headVersionId, target: target.headVersionId };
     // Held before the gate reads them: approve and close lock a review without its branches (#11).
     const reviews = await em
       .createQueryBuilder(WorkflowReviewEntity, 'r')
@@ -625,15 +657,22 @@ export class BranchService {
     }
 
     if (await this.historyContains(em, target.headVersionId, source.headVersionId)) {
-      return { success: true, mergedVersionId: null, conflicts: [], reviews, warnings: [] };
+      return { success: true, heads, mergedVersionId: null, conflicts: [], reviews, warnings: [] };
     }
 
-    const heads = await this.mergeHeads(em, source.headVersionId, target.headVersionId, resolutions);
-    if (!heads) throw new DomainError('Could not load branch head versions');
-    const { result, targetIr } = heads;
+    const merge = await this.mergeHeads(em, source.headVersionId, target.headVersionId, resolutions);
+    if (!merge) throw new DomainError('Could not load branch head versions');
+    const { result, targetIr } = merge;
     if (!result.success || !result.merged) {
       if (target.isProtected) throw protectedMergeConflicts(source, targetBranchName);
-      return { success: false, mergedVersionId: null, conflicts: result.conflicts, reviews, warnings: [] };
+      return {
+        success: false,
+        heads,
+        mergedVersionId: null,
+        conflicts: result.conflicts,
+        reviews,
+        warnings: [],
+      };
     }
 
     // Native: the stored document IS the IR (identity).
@@ -693,7 +732,7 @@ export class BranchService {
       }),
     });
 
-    return { success: true, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
+    return { success: true, heads, mergedVersionId: mergeVersion.id, conflicts: [], reviews, warnings };
   }
 
   /**
@@ -777,6 +816,9 @@ export const MERGE_TEST_FAILING = 'merge_test_failing';
 
 /** The refusal code when a protected merge's approval was given on an earlier version of the source. */
 export const APPROVAL_STALE = 'approval_stale';
+
+/** Machine code for a decision made on a version its branch has moved on from. */
+export const REVIEW_MOVED = 'review_moved';
 
 /** `moved`: approved on an earlier source version; `unversioned`: approved before approvals recorded a version. */
 export type ApprovalStanding = 'current' | StaleApproval;

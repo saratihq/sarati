@@ -1,15 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
-import { Type } from 'class-transformer';
-import {
-  IsArray,
-  IsBoolean,
-  IsOptional,
-  IsString,
-  MaxLength,
-  MinLength,
-  ValidateNested,
-} from 'class-validator';
+import { IsBoolean, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 
 import { AuthGuard } from '../auth/auth.guard';
@@ -17,7 +8,7 @@ import { requirePrincipal } from '../auth/principal';
 import type { PolicyAction } from '../policy/policy.service';
 import { BranchService } from './branch.service';
 import { MergeOrchestrationService } from './merge-orchestration.service';
-import { MergeResolutionDto } from './merge-resolution.dto';
+import { MergeDecisionDto, mergeDecisionOf } from './merge-decision.dto';
 import { branchView, WorkflowsReadService } from './workflows-read.service';
 import { Scope } from '../auth/scope.decorator';
 import { WorkflowAccessService } from './workflow-access.service';
@@ -33,33 +24,20 @@ class CreateBranchDto {
   from_version_id?: string;
 }
 
-class UpdateBranchDto {
+class UpdateBranchDto extends MergeDecisionDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(200)
   from_branch = 'main';
-
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => MergeResolutionDto)
-  resolutions?: MergeResolutionDto[];
 }
 
-class MergeBranchDto {
+class MergeBranchDto extends MergeDecisionDto {
   @IsOptional()
   @IsString()
   @MinLength(1)
   @MaxLength(200)
   target_branch = 'main';
-
-  /** In-app resolver decisions; when present the merge completes past conflicts. */
-  @IsOptional()
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => MergeResolutionDto)
-  resolutions?: MergeResolutionDto[];
 }
 
 class ProtectionDto {
@@ -167,7 +145,7 @@ export class BranchesController {
       branchName,
       body.target_branch,
       principal.user.id,
-      body.resolutions,
+      mergeDecisionOf(body),
     );
   }
 
@@ -188,7 +166,7 @@ export class BranchesController {
       branchName,
       body.from_branch,
       principal.user.id,
-      body.resolutions,
+      mergeDecisionOf(body),
     );
   }
 

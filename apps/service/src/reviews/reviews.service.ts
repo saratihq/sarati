@@ -16,9 +16,15 @@ import { UserEntity } from '../database/entities/user.entity';
 import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entity';
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { EventsService } from '../events/events.service';
-import type { MergeResolution } from '../ir/merge';
-import { BranchService, type MergePair, type StaleApproval } from './../workflows/branch.service';
+import {
+  assertHeadShown,
+  BranchService,
+  type MergeDecision,
+  type MergePair,
+  type StaleApproval,
+} from '../workflows/branch.service';
 import { eventPayloadOf } from '../workflows/example-workflow';
+import { conflictsBody } from '../workflows/merge-conflicts-body';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
 import {
   REVIEWER_ROLES,
@@ -302,12 +308,8 @@ export class ReviewsService {
 
       // Unlocked: the approval records the head it was checked against, so a later commit leaves it stale, never wrong.
       const sourceBranch = await em.findOne(WorkflowBranchEntity, { where: { id: review.sourceBranchId } });
-      if (shownSourceVersionId && sourceBranch?.headVersionId !== shownSourceVersionId) {
-        throw new DomainError(
-          `'${sourceBranch?.name ?? 'The branch'}' has changed since you loaded this review — look over the new changes, then decide again`,
-          409,
-          { code: 'review_moved' },
-        );
+      if (sourceBranch) {
+        assertHeadShown(sourceBranch, shownSourceVersionId, { loaded: 'this review', act: 'decide' });
       }
       const approval = em.create(ReviewApprovalEntity, {
         id: newId(),
@@ -341,14 +343,14 @@ export class ReviewsService {
     workflowId: string,
     reviewId: string,
     userId: string,
-    resolutions?: MergeResolution[],
+    decision: MergeDecision = {},
   ): Promise<Record<string, unknown>> {
     const seen = isIdShape(reviewId)
       ? await this.dataSource.manager.findOne(WorkflowReviewEntity, { where: { id: reviewId, workflowId } })
       : null;
     const pair: MergePair | null = seen ? { ids: [seen.sourceBranchId, seen.targetBranchId] } : null;
     // ONE transaction: the NOWAIT review lock must be held ACROSS the merge.
-    return this.branches.withMergeFacts(workflowId, pair, resolutions, (facts) =>
+    return this.branches.withMergeFacts(workflowId, pair, decision.resolutions, (facts) =>
       this.dataSource
         .transaction(async (em) => {
           await lockWorkflowForWrite(em, workflowId);
@@ -374,23 +376,9 @@ export class ReviewsService {
             target.name,
             userId,
             facts,
-            resolutions,
+            decision,
           );
-          if (!result.success) {
-            return {
-              status: 'conflicts',
-              conflicts: result.conflicts.map((c) => ({
-                node_id: c.node_id,
-                node_name: c.node_name,
-                kind: c.kind,
-                field_path: c.field_path,
-                deleted_on: c.deleted_on ?? null,
-                source_value: c.source_value,
-                target_value: c.target_value,
-                ancestor_value: c.ancestor_value,
-              })),
-            };
-          }
+          if (!result.success) return conflictsBody(result);
 
           await this.branches.endReviewsMerged(em, workflowId, result, userId, review.id);
           return { status: 'merged', merged_version_id: result.mergedVersionId, warnings: result.warnings };

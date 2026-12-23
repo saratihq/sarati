@@ -8,6 +8,7 @@ import * as api from "@/api/client";
 import type {
   ConflictInfo,
   EnvPointer,
+  MergeConflicts,
   MergeResolution,
   MergeResultResponse,
   ChangesRequest,
@@ -15,6 +16,7 @@ import type {
   ReviewDetail,
   ReviewSummary,
   ReviewTestSummary,
+  ShownVersions,
   WorkflowVersionSummary,
 } from "@/api/client";
 import { listEnvironments, removeEnvPointer } from "@/api/environments";
@@ -193,7 +195,7 @@ interface ReviewFeedCardProps {
     comment: string | undefined,
     shownVersionId: string | null,
   ) => void;
-  onMergeRequest: (review: ReviewSummary) => void;
+  onMergeRequest: (review: ReviewSummary, shown: ShownVersions) => void;
   updateOffer: UpdateOffer | null;
   onUpdate: (offer: UpdateOffer) => void;
   onCloseReview: (review: ReviewSummary) => void;
@@ -569,7 +571,17 @@ function ReviewFeedCard({
                       Request changes
                     </Button>
                     {canMerge && !updateOffer && (
-                      <Button variant="secondary" size="sm" onClick={() => onMergeRequest(review)} disabled={busy}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() =>
+                          onMergeRequest(review, {
+                            source: detail?.source_head_version_id,
+                            target: detail?.target_head_version_id,
+                          })
+                        }
+                        disabled={busy || !detail}
+                      >
                         Merge
                       </Button>
                     )}
@@ -839,12 +851,14 @@ export default function ActivityFeed({
   };
 
 
-  // Both merge paths (review + branch) open this same resolver on conflicts.
+  const hasMoved = (e: unknown) => e instanceof api.ApiError && e.code === "review_moved";
+
+  // Every merge path opens this same resolver on conflicts, and lands the picks only on the versions they were made on.
   const openResolver = (
     source: string,
     target: string,
-    conflicts: ConflictInfo[] | undefined,
-    onResolve: (resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
+    { conflicts, source_version_id, target_version_id }: MergeConflicts,
+    resolve: (shown: ShownVersions, resolutions: MergeResolution[]) => Promise<MergeResultResponse>,
     updated?: string,
   ) => {
     if (!conflicts || conflicts.length === 0) {
@@ -852,6 +866,20 @@ export default function ActivityFeed({
       setError("Merge reported conflicts but returned none to resolve. Please retry.");
       return;
     }
+    const onResolve = async (resolutions: MergeResolution[]) => {
+      try {
+        return await resolve({ source: source_version_id, target: target_version_id }, resolutions);
+      } catch (e) {
+        if (hasMoved(e)) {
+          const msg = (e as Error).message;
+          setResolver(null);
+          setError(msg);
+          toast.error(updated ? "Couldn't update the branch" : "Couldn't merge", msg);
+          onChanged();
+        }
+        throw e;
+      }
+    };
     setResolver({ source, target, conflicts, onResolve, updated });
   };
 
@@ -889,25 +917,25 @@ export default function ActivityFeed({
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to submit approval");
       // The card reloads so the reviewer sees what landed since.
-      if (e instanceof api.ApiError && e.code === "review_moved") onChanged();
+      if (hasMoved(e)) onChanged();
     } finally {
       setBusy(false);
     }
   };
 
-  const handleMerge = async (review: ReviewSummary) => {
+  const handleMerge = async (review: ReviewSummary, shown: ShownVersions) => {
     setBusy(true);
     setError(null);
     setUpdateOffer(null);
     try {
-      const result = await api.mergeReview(workflowId, review.id);
+      const result = await api.mergeReview(workflowId, review.id, shown);
       if (result.status === "merged") {
         toast.success("Review merged", `"${review.source_branch}" merged into "${review.target_branch}"`);
         warnSaved("Merged, with a warning", result.warnings);
         onMerged(review.target_branch);
       } else {
-        openResolver(review.source_branch, review.target_branch, result.conflicts, (resolutions) =>
-          api.mergeReview(workflowId, review.id, resolutions),
+        openResolver(review.source_branch, review.target_branch, result, (compared, resolutions) =>
+          api.mergeReview(workflowId, review.id, compared, resolutions),
         );
       }
     } catch (e) {
@@ -916,6 +944,7 @@ export default function ActivityFeed({
       setError(msg);
       offerUpdateOn(e, { source: review.source_branch, target: review.target_branch, reviewId: review.id, refusal: msg });
       mergeRefusal.current = toast.error("Couldn't merge", msg);
+      if (hasMoved(e)) onChanged();
     } finally {
       setBusy(false);
     }
@@ -927,20 +956,21 @@ export default function ActivityFeed({
     setError(null);
     setUpdateOffer(null);
     try {
-      const result = await api.mergeBranch(workflowId, branch, "main");
+      const result = await api.mergeBranch(workflowId, branch, "main", { source: newestVersion(versions ?? [])?.id });
       if (result.status === "merged") {
         toast.success("Branch merged", mergedDetail(branch, "main", result));
         warnSaved("Merged, with a warning", result.warnings);
         onMerged("main");
       } else {
-        openResolver(branch, "main", result.conflicts, (resolutions) =>
-          api.mergeBranch(workflowId, branch, "main", resolutions),
+        openResolver(branch, "main", result, (compared, resolutions) =>
+          api.mergeBranch(workflowId, branch, "main", compared, resolutions),
         );
       }
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to merge branch";
       setError(msg);
       offerUpdateOn(e, { source: branch, target: "main", reviewId: null, refusal: msg });
+      if (hasMoved(e)) onChanged();
     } finally {
       setBusy(false);
     }
@@ -967,9 +997,9 @@ export default function ActivityFeed({
         openResolver(
           target,
           source,
-          result.conflicts,
-          async (resolutions) => {
-            const resolved = await api.updateBranch(workflowId, source, target, resolutions);
+          result,
+          async (compared, resolutions) => {
+            const resolved = await api.updateBranch(workflowId, source, target, compared, resolutions);
             return { ...resolved, status: resolved.status === "conflicts" ? "conflicts" : "merged" };
           },
           next,
@@ -1001,7 +1031,7 @@ export default function ActivityFeed({
     );
   };
 
-  const handleMergeRequest = (review: ReviewSummary) => {
+  const handleMergeRequest = (review: ReviewSummary, shown: ShownVersions) => {
     showConfirm(
       {
         title: "Merge this review?",
@@ -1009,7 +1039,7 @@ export default function ActivityFeed({
         consequence: "Merges cannot be undone — recovery means manually reverting on the target branch.",
         confirmLabel: "Merge",
       },
-      () => handleMerge(review),
+      () => handleMerge(review, shown),
     );
   };
 

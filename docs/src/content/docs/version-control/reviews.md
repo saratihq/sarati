@@ -132,6 +132,18 @@ so an earlier failure still stands. A test whose run someone cancels, or whose r
 Sarati refuses to start because it is shutting down, has no result at all: it is not kept, and
 neither blocks nor lifts a merge.
 
+A merge lands what you were shown. If either branch changes while you have the review open, the merge
+is refused, nothing is written, and the card reloads with the new changes. The same holds for what
+you picked in the [conflict resolver](/version-control/conflicts/), and **Merge into main** is
+refused if the branch has newer changes than the page shows.
+
+Over the API, `POST /api/workflows/<id>/reviews/<review>/merge` and
+`POST /api/workflows/<id>/branches/<name>/merge` check this only if you say what you looked at, so
+send `source_version_id` and `target_version_id`: the review answers them as `source_head_version_id`
+and `target_head_version_id`, and a merge that stops on conflicts answers both beside them. A branch
+that has moved on gets `409` with the code `review_moved`. Without them, whatever the branches hold
+at that moment is merged.
+
 A merge is checked as a save is. When the merged workflow is one a save would refuse — a step whose
 action is no longer in the catalog, a Code step in a language the sandbox does not run, a trigger
 type the trigger picker does not offer — the merge is refused `422` with the reason, nothing is

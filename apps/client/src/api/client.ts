@@ -1566,10 +1566,27 @@ export interface MergeResolution {
   value?: unknown;
 }
 
-export interface MergeResultResponse {
+/** The heads the person merging was shown; the merge is refused with `review_moved` once either has moved. */
+export interface ShownVersions {
+  source?: string | null;
+  target?: string | null;
+}
+
+const shownBody = (shown: ShownVersions) => ({
+  source_version_id: shown.source ?? undefined,
+  target_version_id: shown.target ?? undefined,
+});
+
+/** What a merge that stopped on conflicts carries: the conflicts, and the versions they were read from. */
+export interface MergeConflicts {
+  conflicts?: ConflictInfo[];
+  source_version_id?: string;
+  target_version_id?: string;
+}
+
+export interface MergeResultResponse extends MergeConflicts {
   status: "merged" | "conflicts";
   merged_version_id?: string | null;
-  conflicts?: ConflictInfo[];
   /** Set when Merge into main deleted the source branch afterwards — it keeps it while a review of it is open. */
   cleaned_up?: { branch_deleted: string } | null;
   warnings?: SaveWarning[];
@@ -1638,14 +1655,15 @@ export async function setBranchProtection(
 export async function mergeBranch(
   workflowId: string,
   sourceBranch: string,
-  targetBranch: string = "main",
+  targetBranch: string,
+  shown: ShownVersions,
   resolutions?: MergeResolution[],
 ): Promise<MergeResultResponse> {
   return request(
     `/workflows/${workflowId}/branches/${encodeURIComponent(sourceBranch)}/merge`,
     {
       method: "POST",
-      body: JSON.stringify({ target_branch: targetBranch, resolutions }),
+      body: JSON.stringify({ target_branch: targetBranch, ...shownBody(shown), resolutions }),
     },
   );
 }
@@ -1946,10 +1964,9 @@ export async function approveReview(
 }
 
 /** The outcome of bringing another branch's changes into a branch: merged, nothing to bring, or conflicts to resolve. */
-export interface UpdateBranchResult {
+export interface UpdateBranchResult extends MergeConflicts {
   status: "merged" | "conflicts" | "up_to_date";
   merged_version_id?: string | null;
-  conflicts?: ConflictInfo[];
   warnings?: SaveWarning[];
 }
 
@@ -1958,11 +1975,12 @@ export async function updateBranch(
   workflowId: string,
   branch: string,
   fromBranch: string,
+  shown: ShownVersions = {},
   resolutions?: MergeResolution[],
 ): Promise<UpdateBranchResult> {
   return request(`/workflows/${workflowId}/branches/${encodeURIComponent(branch)}/update`, {
     method: "POST",
-    body: JSON.stringify({ from_branch: fromBranch, resolutions }),
+    body: JSON.stringify({ from_branch: fromBranch, ...shownBody(shown), resolutions }),
   });
 }
 
@@ -1970,11 +1988,12 @@ export async function updateBranch(
 export async function mergeReview(
   workflowId: string,
   reviewId: string,
+  shown: ShownVersions,
   resolutions?: MergeResolution[],
 ): Promise<MergeResultResponse> {
   return request(`/workflows/${workflowId}/reviews/${reviewId}/merge`, {
     method: "POST",
-    body: JSON.stringify({ resolutions }),
+    body: JSON.stringify({ ...shownBody(shown), resolutions }),
   });
 }
 
