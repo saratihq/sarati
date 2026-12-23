@@ -43,15 +43,16 @@ describe('planRefusal', () => {
       });
     expect(planRefusal(many)).toBeNull();
     const bytes = (plan: DagPlan) => Buffer.byteLength(JSON.stringify(plan));
-    const fill = MAX_PLAN_BYTES - bytes({ id: 'plan', nodes: [say('a0', ''), joined] });
-    const full = (nodes: DagPlan['nodes']): DagPlan => ({
-      id: 'plan',
-      nodes: [say('a0', 'x'.repeat(fill)), ...nodes],
-    });
-    expect(bytes(full([joined]))).toBe(MAX_PLAN_BYTES);
-    expect(planRefusal(full([joined]))).toBeNull();
-    expect(planRefusal(full(started.nodes))).toBeNull();
-    expect(planRefusal(full([joined, say('one_more')]))?.message).toBe(sentence('4 MB'));
+    const inMain = (nodes: DagPlan['nodes']): DagPlan => ({ id: 'plan', nodes });
+    const onError = (nodes: DagPlan['nodes']): DagPlan => inMain([say('look', '', { id: 'path', nodes })]);
+    for (const drawn of [inMain, onError]) {
+      const fill = MAX_PLAN_BYTES - bytes(drawn([say('a0', ''), joined]));
+      const full = (nodes: DagPlan['nodes']) => drawn([say('a0', 'x'.repeat(fill)), ...nodes]);
+      expect(bytes(full([joined]))).toBe(MAX_PLAN_BYTES);
+      expect(planRefusal(full([joined]))).toBeNull();
+      expect(planRefusal(full(started.nodes))).toBeNull();
+      expect(planRefusal(full([joined, say('one_more')]))?.message).toBe(sentence('4 MB'));
+    }
   });
 
   it('counts an error path once for each step that shares it', () => {
@@ -84,6 +85,24 @@ describe('planRefusal', () => {
       message: sentence('4 MB'),
       details: { code: 'plan_too_large' },
     });
+  });
+
+  it('refuses loops and error paths thousands deep as nested too deeply', () => {
+    let loops = steps(1, 'a');
+    let paths = steps(1, 'a');
+    for (let depth = 0; depth < 5_000; depth++) {
+      const start = { id: `s${depth}`, guards: [{ source: scopeStart().id, port: 0 }] };
+      loops = {
+        id: 'body',
+        nodes: [
+          scopeStart(),
+          { kind: 'forEach', items: '{{trigger.rows}}', itemVar: 'item', body: loops, ...start },
+        ],
+      };
+      paths = { id: 'path', nodes: [scopeStart(), { ...say('s', 'x', paths), ...start }] };
+    }
+    for (const plan of [loops, paths])
+      expect(planRefusal(plan)).toMatchObject({ status: 400, details: { code: 'data_too_deep' } });
   });
 
   it('refuses a plan of many large copies', () => {

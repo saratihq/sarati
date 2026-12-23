@@ -18,14 +18,22 @@ export function planRefusal(plan: DagPlan): DomainError | null {
 }
 
 // The steps somebody drew: a scope's start is the compile step's own, so it takes none of the room.
-function asDrawn({ id, nodes }: DagPlan): DagPlan {
-  return {
-    id,
-    nodes: drawnNodes(nodes).map((node) => ({
-      ...withPlans(node, asDrawn),
-      guards: node.guards.filter(({ source }) => !isScopeStart(source)),
-    })),
+function asDrawn(plan: DagPlan): DagPlan {
+  const drawn = { ...plan };
+  const open = [drawn];
+  const copied = (child: DagPlan): DagPlan => {
+    const copy = { ...child };
+    open.push(copy);
+    return copy;
   };
+  for (let next = open.pop(); next; next = open.pop()) {
+    const started = next.nodes.some(({ id }) => isScopeStart(id));
+    next.nodes = drawnNodes(next.nodes).map((node) => ({
+      ...withPlans(node, copied),
+      ...(started ? { guards: node.guards.filter(({ source }) => !isScopeStart(source)) } : {}),
+    }));
+  }
+  return drawn;
 }
 
 const drawnNodes = (nodes: DagNode[]): DagNode[] => nodes.filter(({ id }) => !isScopeStart(id));
