@@ -11,9 +11,9 @@ import { AppModule } from '../src/app.module';
 import { AGENT_MODEL_CALL } from '../src/runtime/agent';
 import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** The stub holds the "slow" reply well past the bounded wait below, so the handle path is real. */
@@ -163,8 +163,8 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
   const keyB = 'ork_e2e_invoke_bbbbbbbbbbbbbbbbbbbbbb';
   const invokeOnlyKey = 'ork_e2e_invoke_only_ccccccccccccccccc';
 
-  let orgA = '';
-  let orgB = '';
+  const orgA = randomUUID();
+  const orgB = randomUUID();
   let wfId = '';
   let v1Id = '';
   let v2Id = '';
@@ -201,6 +201,11 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
               ($2, 'invoke-b@e2e.local', 'Owner B', now(), now())`,
       [userA, userB],
     );
+    await insertPersonalOrgs(
+      db,
+      { id: orgA, userId: userA, name: 'Owner A' },
+      { id: orgB, userId: userB, name: 'Owner B' },
+    );
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -226,9 +231,6 @@ describe('workflow-as-tool invocation (e2e, isolated DB)', () => {
     await app.init();
     await listenOnLoopback(app);
 
-    const orgs = app.get(OrgManagementService);
-    orgA = (await orgs.createOrg(userA, 'Acme')).id;
-    orgB = (await orgs.createOrg(userB, 'Globex')).id;
     await insertApiKey(db, userA, orgA, { key: keyA });
     await insertApiKey(db, userB, orgB, { key: keyB });
     // The key you paste into an agent: `workflow:invoke` and nothing else.

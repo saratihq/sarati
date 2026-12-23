@@ -7,7 +7,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import {
   MANAGED_INTEGRATION_PROVIDER,
   type ManagedIntegrationProvider,
@@ -68,14 +67,13 @@ describe('trigger activation health (e2e, mocked provider)', () => {
   let pollSpy: jest.SpyInstance;
 
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_trighealth_aaaaaaaaaaaaaaaaaa';
 
   const userB = randomUUID();
   const personalB = randomUUID();
   const keyB = 'ork_e2e_trighealth_bbbbbbbbbbbbbbbbbb';
 
-  let orgId = '';
   let wfId = '';
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
@@ -90,7 +88,7 @@ describe('trigger activation health (e2e, mocked provider)', () => {
     await db.connect();
 
     for (const [userId, personalOrgId, email] of [
-      [userA, personalA, 'health-owner@e2e.local'],
+      [userA, orgId, 'health-owner@e2e.local'],
       [userB, personalB, 'health-other@e2e.local'],
     ] as const) {
       await db.query(
@@ -118,8 +116,6 @@ describe('trigger activation health (e2e, mocked provider)', () => {
     jest.spyOn(provider, 'enableTrigger').mockResolvedValue(undefined);
     jest.spyOn(provider, 'disableTrigger').mockResolvedValue(undefined);
     pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue({ events: [], more: false });
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
 
     // The env slot must be present, or a missing-slot error would mask the poll failure.

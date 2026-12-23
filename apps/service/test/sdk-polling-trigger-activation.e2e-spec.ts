@@ -8,7 +8,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
@@ -104,10 +103,9 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
   let db: Client;
 
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_sdkpoll_aaaaaaaaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
   let wfId = '';
   let v1Id = '';
   let slackWfId = '';
@@ -124,7 +122,7 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'sdkpoll@e2e.local', 'SdkPoll', now(), now())`,
       [userA],
     );
-    await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'SdkPoll Org' });
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'SdkPoll Org' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -140,8 +138,6 @@ describe('SDK polling-trigger activation (e2e, stubbed fetch)', () => {
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
   }, 30_000);
 

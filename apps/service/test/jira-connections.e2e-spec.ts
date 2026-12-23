@@ -15,6 +15,7 @@ import { OrgManagementService } from '../src/orgs/org-management.service';
 import { SDK_POLLING_FETCH } from '../src/providers/sdk-polling.provider';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { TriggersService } from '../src/triggers/triggers.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { seedPlatformKeyEverywhere } from './support/platform-keys';
@@ -139,6 +140,8 @@ function getIssueDoc(name: string, connectionId: string, instanceUrl: string): R
   };
 }
 
+const SECRET_KEY = 'an-e2e-secret-key-for-jira-sessions';
+
 /** Jira on SDK 0.2: a BYO API-token trigger authenticates with Basic, and a managed step resolves its site through the broker. */
 describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () => {
   let app: INestApplication;
@@ -157,9 +160,9 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
   const keyA = 'ork_e2e_jira_aaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
-  const keysIn = new Map<string, string>();
+  let session = '';
   const asIn = (org: string, r: request.Test): request.Test =>
-    r.set('Authorization', `Bearer ${keysIn.get(org)!}`);
+    r.set('Authorization', `Bearer ${session}`).set('X-Org-Id', org);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
 
   const siteFetch: FetchLike = (input, init) => guardedFetch(String(input).replace(SITE, jiraOrigin), init);
@@ -219,11 +222,13 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
     );
     await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Jira' });
     await insertApiKey(db, userA, personalA, { key: keyA });
+    session = await sessionFor(db, userA, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -252,7 +257,6 @@ describe('Jira connections on both rails (e2e, loopback Jira + Composio)', () =>
 
   async function workspace(name: string): Promise<{ org: string; production: string }> {
     const org = (await app.get(OrgManagementService).createOrg(userA, name)).id;
-    keysIn.set(org, await insertApiKey(db, userA, org));
     const env = await db.query<{ id: string }>(
       `SELECT id FROM environments WHERE org_id = $1 AND lower(name) = 'production'`,
       [org],

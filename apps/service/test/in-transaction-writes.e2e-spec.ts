@@ -22,7 +22,7 @@ import { EXAMPLE_SOURCE, type WorkflowSource } from '../src/workflows/example-wo
 import { VersionsWriteService } from '../src/workflows/versions-write.service';
 import { WorkflowLifecycleService } from '../src/workflows/workflow-lifecycle.service';
 import { lockWorkflowForWrite } from '../src/workflows/workflow-row-lock';
-import { insertApiKey } from './support/api-keys';
+import { sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
 import { deferred, lockProbes } from './support/lock-probes';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -66,17 +66,19 @@ const doc = (name: string, separator = ''): Record<string, unknown> => ({
   metadata: { engine: 'orchestr' },
 });
 
+const SECRET_KEY = 'an-e2e-secret-key-for-in-transaction-writes-sessions';
+
 /** Create live, branch, commit and open a review inside one transaction of the caller's: whole or not at all, and never in a deadlock (constitution rows 11 and 20). */
 describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', () => {
   let app: INestApplication;
   let db: Client;
   const owner = randomUUID();
   const member = randomUUID();
-  const keys = new Map<string, string>();
+  const sessions = new Map<string, string>();
 
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
   const as = (org: string, r: request.Test, who = owner): request.Test =>
-    r.set('Authorization', `Bearer ${keys.get(`${org}:${who}`)!}`).set('X-Org-Id', org);
+    r.set('Authorization', `Bearer ${sessions.get(who)!}`).set('X-Org-Id', org);
   const statusOf = (r: request.Test): Promise<number> => r.then((res) => res.status);
   const { gateEmits, lockWaiters, deadlocks, deadlocksSince } = lockProbes(
     () => app,
@@ -89,7 +91,6 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
       `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(), $1, $2, 'member', now())`,
       [org, member],
     );
-    for (const who of [owner, member]) keys.set(`${org}:${who}`, await insertApiKey(db, who, org));
     return org;
   };
   const principalIn = async (org: string, who = owner): Promise<Principal> => ({
@@ -180,9 +181,12 @@ describe('workflow writes inside a caller’s transaction (e2e, isolated DB)', (
       await insertPersonalOrgs(db, { id: randomUUID(), userId: id!, name: name! });
     }
 
+    for (const who of [owner, member]) sessions.set(who, await sessionFor(db, who, SECRET_KEY));
+
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })

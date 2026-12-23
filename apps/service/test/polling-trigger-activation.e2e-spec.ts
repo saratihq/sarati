@@ -7,7 +7,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import {
   MANAGED_INTEGRATION_PROVIDER,
   type ManagedIntegrationProvider,
@@ -69,10 +68,9 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
   let enableSpy: jest.SpyInstance;
 
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_polltrig_aaaaaaaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
   let wfId = '';
   let v1Id = '';
 
@@ -88,7 +86,7 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'poll@e2e.local', 'Poll', now(), now())`,
       [userA],
     );
-    await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Poll Org' });
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Poll Org' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -107,8 +105,6 @@ describe('canvas-node polling-trigger activation (e2e, mocked provider)', () => 
     enableSpy = jest.spyOn(provider, 'enableTrigger').mockResolvedValue(undefined);
     jest.spyOn(provider, 'disableTrigger').mockResolvedValue(undefined);
     pollSpy = jest.spyOn(provider, 'pollTrigger').mockResolvedValue({ events: [], more: false });
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
   }, 30_000);
 

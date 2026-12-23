@@ -10,7 +10,9 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import { sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 interface CommitResult {
@@ -28,6 +30,8 @@ interface Seeded {
   v1Id: string;
 }
 
+const SECRET_KEY = 'an-e2e-secret-key-for-mcp-commit-sessions';
+
 /**
  * `orchestr_commit` through the real MCP client: the tool the moat rides on, so the
  * concurrency token, the 409 recipe and "save ≠ live" are each asserted end to end.
@@ -38,10 +42,9 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
   let baseUrl: string;
 
   const agentUserId = randomUUID();
-  const otherUserId = randomUUID();
   const orgId = randomUUID();
   const agentKey = 'ork_commit_agent_key_aaaaaaaaaaaaaa';
-  const otherKey = 'ork_commit_other_key_bbbbbbbbbbbbbb';
+  let personSession = '';
   const hash = (k: string): string => createHash('sha256').update(k, 'utf8').digest('hex');
 
   const ir = (texts: string[], separator = '', name = 'commit probe'): Record<string, unknown> => ({
@@ -162,15 +165,15 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
     return rows.rows[0]?.active_version_id ?? null;
   }
 
-  /** Another author commits to the same branch, the way a human's canvas save would. */
-  async function commitAsOtherAuthor(
+  /** The person commits to the same branch while their agent works, as a save in their canvas does. */
+  async function commitAsThePerson(
     workflowId: string,
     doc: Record<string, unknown>,
     baseVersionId: string,
   ): Promise<string> {
     const res = await request(app.getHttpServer())
       .post(`/api/workflows/${workflowId}/commit`)
-      .set('Authorization', `Bearer ${otherKey}`)
+      .set('Authorization', `Bearer ${personSession}`)
       .send({ workflow_ir: doc, branch: 'main', base_version_id: baseVersionId })
       .expect(201);
     return res.body.id as string;
@@ -183,32 +186,22 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
 
     await db.query(
       `INSERT INTO users (id, email, name, created_at, updated_at)
-       VALUES ($1, 'agent@e2e.local', 'Agent Owner', now(), now()),
-              ($2, 'human@e2e.local', 'Other Author', now(), now())`,
-      [agentUserId, otherUserId],
+       VALUES ($1, 'agent@e2e.local', 'Agent Owner', now(), now())`,
+      [agentUserId],
     );
-    await db.query(
-      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at)
-       VALUES ($1, 'Commit Workspace', false, now(), now())`,
-      [orgId],
-    );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at)
-       VALUES (gen_random_uuid(), $1, $2, 'owner', now()),
-              (gen_random_uuid(), $1, $3, 'admin', now())`,
-      [orgId, agentUserId, otherUserId],
-    );
+    await insertPersonalOrgs(db, { id: orgId, userId: agentUserId, name: 'Commit Workspace' });
     await db.query(
       `INSERT INTO api_keys (id, user_id, org_id, name, key_hash, prefix, scopes, created_at)
-       VALUES (gen_random_uuid(), $1, $3, 'agent', $4, 'ork_commit_a', '["workflow:read","workflow:write"]', now()),
-              (gen_random_uuid(), $2, $3, 'other', $5, 'ork_commit_o', '["workflow:read","workflow:write"]', now())`,
-      [agentUserId, otherUserId, orgId, hash(agentKey), hash(otherKey)],
+       VALUES (gen_random_uuid(), $1, $2, 'agent', $3, 'ork_commit_a', '["workflow:read","workflow:write"]', now())`,
+      [agentUserId, orgId, hash(agentKey)],
     );
+    personSession = await sessionFor(db, agentUserId, SECRET_KEY);
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -281,10 +274,10 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
     expect(await versionCount(workflowId)).toBe(1);
   });
 
-  it('409s when another author committed mid-loop, and the refusal carries the base/ours/theirs recipe', async () => {
+  it('409s when the person committed mid-loop, and the refusal carries the base/ours/theirs recipe', async () => {
     const { workflowId, v1Id } = await seed('commit recipe', ir(['v1']));
-    // The other author touches a DIFFERENT field of the same node, so the merge is clean.
-    const v2Id = await commitAsOtherAuthor(workflowId, ir(['v1'], ' | '), v1Id);
+    // The person touches a DIFFERENT field of the same node, so the merge is clean.
+    const v2Id = await commitAsThePerson(workflowId, ir(['v1'], ' | '), v1Id);
 
     const text = await refusal({
       workflow_id: workflowId,
@@ -300,7 +293,7 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
     expect(text).toContain('theirs = the document you just sent');
     expect(text).toContain('That merge is clean');
     expect(text).toContain('base_version_id set to the new head');
-    // A clean merge is still a refusal: committing the stale draft would drop the other author's field.
+    // A clean merge is still a refusal: committing the stale draft would drop the person's field.
     expect(await versionCount(workflowId)).toBe(2);
 
     const rest = await request(app.getHttpServer())
@@ -330,7 +323,7 @@ describe('orchestr_commit (e2e, real MCP client, isolated DB)', () => {
 
   it('names a real field conflict in the refusal, and never lands the ours-wins auto-merge', async () => {
     const { workflowId, v1Id } = await seed('commit conflict', ir(['base']));
-    const v2Id = await commitAsOtherAuthor(workflowId, ir(['human']), v1Id);
+    const v2Id = await commitAsThePerson(workflowId, ir(['human']), v1Id);
 
     const text = await refusal({
       workflow_id: workflowId,

@@ -7,7 +7,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
@@ -61,10 +60,9 @@ describe('canvas-node trigger activation (e2e, isolated DB)', () => {
   let db: Client;
 
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_canvastrig_aaaaaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
   let wfId = '';
   let v1Id = '';
 
@@ -81,7 +79,7 @@ describe('canvas-node trigger activation (e2e, isolated DB)', () => {
        VALUES ($1, 'owner-canvas@e2e.local', 'Owner Canvas', now(), now())`,
       [userA],
     );
-    await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Owner Canvas' });
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Owner Canvas' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -94,8 +92,6 @@ describe('canvas-node trigger activation (e2e, isolated DB)', () => {
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
   }, 30_000);
 

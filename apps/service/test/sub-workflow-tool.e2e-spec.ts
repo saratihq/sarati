@@ -11,7 +11,6 @@ import { configureApp } from '../src/bootstrap';
 import { compileWorkflowIrDag } from '../src/compiler/compile-ir-dag';
 import { ConnectionsService } from '../src/connections/connections.service';
 import type { WorkflowIR } from '../src/ir/models';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { SDK_ACTIONS_FETCH } from '../src/providers/sdk-actions.provider';
 import {
   AGENT_MODEL_CALL,
@@ -26,6 +25,7 @@ import { RunsService } from '../src/runs/runs.service';
 import { DagInterpreter } from '../src/runtime/dag-interpreter';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
@@ -273,7 +273,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
 
-  let orgId = '';
+  const orgId = randomUUID();
   let prodEnvId = '';
   let echoWfId = '';
   let stripeWfId = '';
@@ -302,6 +302,7 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'caller-subwf@e2e.local', 'Caller', now(), now())`,
       [callerId],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: callerId, name: 'Caller' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -323,7 +324,6 @@ describe('sub-workflow-as-tool — runner + node (e2e, isolated DB)', () => {
     await listenOnLoopback(app);
 
     // Org (caller = owner) → deploy the sub-workflows (each promoted to production).
-    orgId = (await app.get(OrgManagementService).createOrg(callerId, 'Acme')).id;
     await insertApiKey(db, callerId, orgId, { key: keyA });
     echoWfId = await deploy(echoDoc());
     stripeWfId = await deploy(stripeDoc());

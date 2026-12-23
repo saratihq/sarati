@@ -13,6 +13,7 @@ import { OrgManagementService } from '../src/orgs/org-management.service';
 import { computeDiff } from '../src/ir/diff';
 import type { WorkflowIR } from '../src/ir/models';
 import { TEMPLATES_ROOT } from '../src/templates/templates.service';
+import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listComposioTriggers } from './support/composio-trigger-listing';
 import { listenOnLoopback } from './support/listen';
@@ -31,6 +32,8 @@ interface Summary {
   ai_providers: string[];
   trigger: { type: string; kind: string | null } | null;
 }
+
+const SECRET_KEY = 'an-e2e-secret-key-for-templates-sessions';
 
 /** The gallery lists every template a build ships, says what blocks each for its caller, and each saves as a draft unchanged. */
 describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
@@ -53,6 +56,7 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DRIFT_POLL_INTERVAL_SECONDS = '0';
     process.env.PUBLIC_BASE_URL = publicBaseUrl;
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
@@ -159,12 +163,15 @@ describe('templates (e2e, isolated DB, the e2e fixture templates)', () => {
     await app.close();
     await boot('https://sarati.example.test');
     const teamId = (await app.get(OrgManagementService).createOrg(userId, 'Team')).id;
-    const teamKey = await insertApiKey(db, userId, teamId);
+    const session = await sessionFor(db, userId, SECRET_KEY);
     await setPlatformKey(app, { kind: 'org', orgId: teamId }, 'composio_api_key', 'ck_e2e_team_key');
     await setPlatformKey(app, { kind: 'org', orgId: teamId }, 'composio_webhook_secret', 'whsec_e2e_team');
     listComposioTriggers(app.get(ComposioProvider), 'github.github_pull_request_event');
 
-    const inTeam = await as(http().get('/api/templates/github-review'), teamKey).expect(200);
+    const inTeam = await as(
+      http().get('/api/templates/github-review').set('X-Org-Id', teamId),
+      session,
+    ).expect(200);
     expect(inTeam.body).toMatchObject({ available: true, blocked_by: [], trigger_unverified: null });
 
     const inPersonal = await as(http().get('/api/templates/github-review')).expect(200);

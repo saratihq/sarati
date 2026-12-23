@@ -11,8 +11,12 @@ import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
 import { seedDefaultEnvironments } from '../src/environments/default-environments';
 import { LIVE_RUNS_PER_HOUR } from '../src/mcp/live-run-consent.service';
+import { addMember, sessionFor } from './support/accounts';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
+
+const SECRET_KEY = 'an-e2e-secret-key-for-workflow-tools-sessions';
 
 /** A PUBLISHED workflow is a tool an agent can call, and only a published one. */
 describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
@@ -27,7 +31,7 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
   const readKey = 'ork_wt_read_bbbbbbbbbbbbbbbbbbbbbb';
   const deployKey = 'ork_wt_deploy_cccccccccccccccccccc';
   // Keys are pinned to their issuing org, so publishing elsewhere needs its own key.
-  const otherDeployKey = 'ork_wt_other_dddddddddddddddddddd';
+  let otherOrgSession = '';
   const hash = (k: string): string => createHash('sha256').update(k, 'utf8').digest('hex');
 
   const toolDoc = (answer: string, toolName = 'greet_person'): Record<string, unknown> => ({
@@ -93,26 +97,19 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1,'wt@e2e.local','WT',now(),now())`,
       [userId],
     );
-    for (const [id, name] of [
-      [orgId, 'WT Org'],
-      [otherOrgId, 'Other Org'],
-    ]) {
-      await db.query(
-        `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1,$2,false,now(),now())`,
-        [id, name],
-      );
-      await db.query(
-        `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(),$1,$2,'owner',now())`,
-        [id, userId],
-      );
-    }
-    for (const org of [orgId, otherOrgId]) await seedDefaultEnvironments(db, org);
+    await insertPersonalOrgs(db, { id: orgId, userId, name: 'WT Org' });
+    await db.query(
+      `INSERT INTO organizations (id, name, is_personal, created_at, updated_at) VALUES ($1,'Other Org',false,now(),now())`,
+      [otherOrgId],
+    );
+    await addMember(db, otherOrgId, userId, 'owner');
+    await seedDefaultEnvironments(db, otherOrgId);
+    otherOrgSession = await sessionFor(db, userId, SECRET_KEY);
     await db.query(
       `INSERT INTO api_keys (id,user_id,org_id,name,key_hash,prefix,scopes,created_at)
        VALUES (gen_random_uuid(),$1,$2,'invoke',$3,'ork_wt_invok',$6,now()),
               (gen_random_uuid(),$1,$2,'read',  $4,'ork_wt_read_',$7,now()),
-              (gen_random_uuid(),$1,$2,'deploy',$5,'ork_wt_deplo',$8,now()),
-              (gen_random_uuid(),$1,$9,'other', $10,'ork_wt_other',$8,now())`,
+              (gen_random_uuid(),$1,$2,'deploy',$5,'ork_wt_deplo',$8,now())`,
       [
         userId,
         orgId,
@@ -122,8 +119,6 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
         JSON.stringify(['workflow:invoke']),
         JSON.stringify(['workflow:read']),
         JSON.stringify(['workflow:read', 'workflow:deploy', 'workflow:write']),
-        otherOrgId,
-        hash(otherDeployKey),
       ],
     );
 
@@ -131,6 +126,7 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
     process.env.PGBOSS_ENABLED = 'false';
     process.env.THROTTLE_LIMIT = '10000';
     process.env.MOCK_AUTH = 'false';
+    process.env.SECRET_KEY = SECRET_KEY;
     process.env.DBOS_ENABLED = 'false';
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -148,10 +144,13 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
   });
 
   /** `/api/deploy` publishes to production, which is what exposes the tool. */
-  async function publish(doc: Record<string, unknown>, org = orgId): Promise<string> {
+  async function publish(
+    doc: Record<string, unknown>,
+    { org, bearer } = { org: orgId, bearer: deployKey },
+  ): Promise<string> {
     const res = await http()
       .post('/api/deploy')
-      .set('Authorization', `Bearer ${org === orgId ? deployKey : otherDeployKey}`)
+      .set('Authorization', `Bearer ${bearer}`)
       .set('X-Org-Id', org)
       .send({ workflow_json: doc })
       .expect(201);
@@ -226,7 +225,7 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
   });
 
   it('another org’s published tool is invisible', async () => {
-    await publish(toolDoc('other ', 'other_org_tool'), otherOrgId);
+    await publish(toolDoc('other ', 'other_org_tool'), { org: otherOrgId, bearer: otherOrgSession });
 
     const client = await connect(invokeKey);
     const { tools } = await client.listTools();
@@ -298,23 +297,29 @@ describe('workflow-as-tool over MCP (e2e, real client, isolated DB)', () => {
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1,'spender@e2e.local','Spender',now(),now())`,
       [spender],
     );
-    await db.query(
-      `INSERT INTO org_members (id, org_id, user_id, role, created_at) VALUES (gen_random_uuid(),$1,$2,'member',now())`,
-      [orgId, spender],
-    );
+    const spenders = randomUUID();
+    await insertPersonalOrgs(db, { id: spenders, userId: spender, name: 'Spender' });
     await db.query(
       `INSERT INTO api_keys (id,user_id,org_id,name,key_hash,prefix,scopes,created_at)
        VALUES (gen_random_uuid(),$1,$2,'testing',$3,'ork_wt_spend',$5,now()),
               (gen_random_uuid(),$1,$2,'invoking',$4,'ork_wt_spend',$6,now())`,
       [
         spender,
-        orgId,
+        spenders,
         hash(testing),
         hash(invoking),
-        JSON.stringify(['workflow:invoke', 'workflow:read', 'run:dry', 'run:execute']),
+        JSON.stringify([
+          'workflow:invoke',
+          'workflow:read',
+          'workflow:write',
+          'workflow:deploy',
+          'run:dry',
+          'run:execute',
+        ]),
         JSON.stringify(['workflow:invoke']),
       ],
     );
+    await publish(toolDoc('hello '), { org: spenders, bearer: testing });
     const spenderRuns = async (): Promise<number> =>
       (
         await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM runtime_runs WHERE user_id = $1`, [

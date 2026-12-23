@@ -7,7 +7,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { AGENT_MODEL_CALL, type AgentStep } from '../src/runtime/agent';
 import { AgentStepBus } from '../src/runtime/agent-step-bus';
 import { ScriptedAgentModel } from '../src/runtime/agent.testkit';
@@ -15,6 +14,7 @@ import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconci
 import { sessionFor } from './support/accounts';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
+import { insertPersonalOrgs } from './support/personal-org';
 import { ADMIN_URL, createE2eDatabase } from './support/test-db';
 
 /** A `chat → agent(one tool) → reply` workflow; `reply` is the unique terminal leaf, so its output is the chat reply. */
@@ -101,7 +101,7 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
   const userA = randomUUID();
   const keyA = 'ork_e2e_agentstream_aaaaaaaaaaaaaaaaa';
 
-  let orgId = '';
+  const orgId = randomUUID();
   let wfId = '';
   let session = '';
 
@@ -117,6 +117,7 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
        VALUES ($1, 'owner-stream@e2e.local', 'Owner Stream', now(), now())`,
       [userA],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Owner Stream' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -147,7 +148,6 @@ describe('agent step stream — SSE side-channel (e2e, isolated DB)', () => {
     const addr = app.getHttpServer().address() as { port: number };
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
     session = await sessionFor(db, userA, SECRET_KEY);
     const deployed = await asA(
@@ -358,7 +358,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
   const userA = randomUUID();
   const keyA = 'ork_e2e_agentscope_bbbbbbbbbbbbbbbbbb';
 
-  let orgId = '';
+  const orgId = randomUUID();
   let wfId = '';
   let session = '';
 
@@ -374,6 +374,7 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
        VALUES ($1, 'owner-scope@e2e.local', 'Owner Scope', now(), now())`,
       [userA],
     );
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Owner Stream' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -397,7 +398,6 @@ describe('agent step stream — monotonic ids + tenant scoping (e2e, isolated DB
     const addr = app.getHttpServer().address() as { port: number };
     baseUrl = `http://127.0.0.1:${addr.port}`;
 
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
     session = await sessionFor(db, userA, SECRET_KEY);
     const deployed = await asA(

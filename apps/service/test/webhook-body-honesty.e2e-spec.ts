@@ -7,7 +7,6 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
-import { OrgManagementService } from '../src/orgs/org-management.service';
 import { insertApiKey } from './support/api-keys';
 import { listenOnLoopback } from './support/listen';
 import { insertPersonalOrgs } from './support/personal-org';
@@ -81,11 +80,10 @@ describe('webhook body honesty (ROOT-A stable {{trigger.body}} + ROOT-B unresolv
   let app: INestApplication;
   let db: Client;
   const userA = randomUUID();
-  const personalA = randomUUID();
+  const orgId = randomUUID();
   const keyA = 'ork_e2e_bodyhonesty_aaaaaaaaaaaaaaaaaa';
   const asA = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${keyA}`);
   const http = (): ReturnType<typeof request> => request(app.getHttpServer());
-  let orgId = '';
   let wfId = '';
 
   const fire = (body: unknown): request.Test =>
@@ -113,7 +111,7 @@ describe('webhook body honesty (ROOT-A stable {{trigger.body}} + ROOT-B unresolv
       `INSERT INTO users (id, email, name, created_at, updated_at) VALUES ($1, 'body@e2e.local', 'Body', now(), now())`,
       [userA],
     );
-    await insertPersonalOrgs(db, { id: personalA, userId: userA, name: 'Body' });
+    await insertPersonalOrgs(db, { id: orgId, userId: userA, name: 'Body' });
 
     process.env.DATABASE_URL = e2eUrl;
     process.env.PGBOSS_ENABLED = 'false';
@@ -125,8 +123,6 @@ describe('webhook body honesty (ROOT-A stable {{trigger.body}} + ROOT-B unresolv
     configureApp(app);
     await app.init();
     await listenOnLoopback(app);
-
-    orgId = (await app.get(OrgManagementService).createOrg(userA, 'Acme')).id;
     await insertApiKey(db, userA, orgId, { key: keyA });
     const deployed = await asA(
       http().post('/api/deploy').set('X-Org-Id', orgId).send({ workflow_json: webhookDoc() }),
