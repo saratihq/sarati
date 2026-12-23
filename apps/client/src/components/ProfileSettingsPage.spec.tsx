@@ -781,8 +781,8 @@ describe("ProfileSettingsPage: changing your email", () => {
     render(<ProfileSettingsPage />);
 
     expect(await screen.findByText(/Changing it needs this Sarati to send email/)).toBeInTheDocument();
+    await waitFor(() => expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(replaced.mock.calls.map(([, , url]) => url)).toEqual(["/settings"]);
     replaced.mockRestore();
   });
 });
