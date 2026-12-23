@@ -49,7 +49,7 @@ describe("DiffView", () => {
   });
 
   it("shows a connection as the two steps it joins, with no data under it", async () => {
-    const edge = { id: "e1", source: "stock", target: "notify", source_handle: "false" };
+    const edge = { id: "e1", source_node_id: "stock", source_port: 1, target_node_id: "notify", target_port: 0, port_type: "main" };
     const connection = { path: null, old_value: null, new_value: edge, target_id: "e1", target_name: "Check stock (output 2) → Notify" };
     getVersionDiff.mockResolvedValue(
       response({
@@ -66,6 +66,42 @@ describe("DiffView", () => {
     expect(screen.getByText("remove connection")).toBeInTheDocument();
     expect(container).toHaveTextContent("2 changes");
     expect(container).not.toHaveTextContent(/source|e1|e2|not set/);
+  });
+
+  it("keeps two steps of one name apart, their connections and their changes", async () => {
+    const to = (target_node_id: string) => ({ source_node_id: "stock", source_port: 0, target_node_id, target_port: 0, port_type: "main" });
+    const connection = { path: null, old_value: null, new_value: null, target_name: "Check stock → Send email" };
+    const email = { target_name: "Send email", path: "parameters.to" };
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ ...email, target_id: "mail-1", new_value: "ana" }),
+          entry({ ...email, target_id: "mail-2", new_value: "ben" }),
+          entry({ ...connection, operation: "add_edge", target_id: "e2", new_value: to("mail-2") }),
+          entry({ ...connection, operation: "remove_edge", target_id: "e1", old_value: to("mail-1") }),
+        ],
+      }),
+    );
+    renderDiff();
+    const cards = async (name: string) => (await screen.findAllByText(name)).map((title) => title.parentElement!.textContent);
+    expect(await cards("Check stock → Send email")).toEqual([
+      "Check stock → Send emailadd connection",
+      "Check stock → Send emailremove connection",
+    ]);
+    expect(await cards("Send email")).toEqual(["Send emailmodify node", "Send emailmodify node"]);
+  });
+
+  it("keeps the workflow's settings apart from a step called settings", async () => {
+    getVersionDiff.mockResolvedValue(
+      response({
+        entries: [
+          entry({ target_id: "settings", target_name: "settings" }),
+          entry({ operation: "modify_settings", target_id: "settings", target_name: null, path: "settings.timezone" }),
+        ],
+      }),
+    );
+    renderDiff();
+    expect(await screen.findAllByText("settings")).toHaveLength(2);
   });
 
   it("tells a number from the same digits as text", async () => {
