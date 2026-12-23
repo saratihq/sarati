@@ -431,4 +431,71 @@ describe("WorkflowRunsPage", () => {
     expect(await screen.findByText('{"dry_run":true,"accepted":3}')).toBeInTheDocument();
     expect(screen.queryByTestId("run-step-withheld")).not.toBeInTheDocument();
   });
+
+  describe("an opened run", () => {
+    const STEPS = 'li[id^="run-"] ul > li';
+    const answerOf = (id: string, status: api.RunStatus = "completed"): api.RunDetail => ({ ...run({ run_id: id, status }), steps: [{ node_id: `step of ${id}`, status: "completed" }] });
+    /** Opens the page on two runs; each request for a run is answered or refused by the test. */
+    const open = async () => {
+      const asked: { id: string; answer: (d: api.RunDetail) => void; refuse: (e: Error) => void }[] = [];
+      listRuns.mockResolvedValue({ runs: [run({ run_id: "a" }), run({ run_id: "b" })] });
+      getRun.mockImplementation((id) => new Promise((answer, refuse) => asked.push({ id, answer, refuse })));
+      const { container } = render(<WorkflowRunsPage />);
+      const [a, b] = await screen.findAllByRole("button", { expanded: false });
+      return { asked, click: (which: "a" | "b") => userEvent.click(which === "a" ? a! : b!), steps: () => [...container.querySelectorAll(STEPS)].map((li) => li.textContent) };
+    };
+
+    it.each(["answered", "still loading"])("never shows the steps or the error of the run open before it, %s when it was left", async (left) => {
+      const { asked, click, steps } = await open();
+      const of = (which: "a" | "b") => asked.filter((q) => q.id === `${ME}:${which}`);
+      for (const late of [
+        (q: (typeof asked)[number]) => q.answer(answerOf("a")),
+        (q: (typeof asked)[number]) => q.refuse(new Error("Run a is gone")),
+      ]) {
+        await click("a");
+        if (left === "answered") await act(async () => of("a").at(-1)!.answer(answerOf("a")));
+        await click("b");
+        await act(async () => of("a").forEach(late));
+        expect(screen.queryByText("Run a is gone")).not.toBeInTheDocument();
+        expect(steps()).toEqual([]);
+        await act(async () => of("b").forEach((q) => q.answer(answerOf("b"))));
+        expect(steps()).toEqual(["step of b"]);
+      }
+    });
+
+    it("is asked for once when it has ended", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click, steps } = await open();
+      await click("a");
+      await act(async () => asked[0]!.answer(answerOf("a")));
+      expect(steps()).toEqual(["step of a"]);
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      expect(asked).toHaveLength(1);
+    });
+
+    it("is asked for again while it goes on, each time after the last answer came, and no more once it has ended or is closed", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+      const { asked, click, steps } = await open();
+      const later = () => act(() => vi.advanceTimersByTimeAsync(10_000));
+      await click("a");
+      await later();
+      expect(asked).toHaveLength(1);
+      await act(async () => asked[0]!.answer(answerOf("a", "running")));
+      await later();
+      expect(asked).toHaveLength(2);
+      await act(async () => asked[1]!.refuse(new Error("offline")));
+      await later();
+      expect(asked).toHaveLength(3);
+      expect(steps()).toEqual(["step of a"]);
+      await act(async () => asked[2]!.answer(answerOf("a")));
+      await later();
+      expect(asked).toHaveLength(3);
+
+      await click("b");
+      await act(async () => asked[3]!.answer(answerOf("b", "running")));
+      await click("b");
+      await later();
+      expect(asked).toHaveLength(4);
+    });
+  });
 });

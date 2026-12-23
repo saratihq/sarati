@@ -512,17 +512,18 @@ export default function WorkflowRunsPage() {
     });
   }, [runParam, runs, linkedRun]);
 
-  // Expanded run: fetch its step log, and keep re-fetching while it's active.
-  const detailActive = expanded !== null && (detail === null || isActive(detail.status));
+  // Expanded run: fetch its step log, and keep re-fetching until it has ended.
   useEffect(() => {
     if (!expanded) return;
     let cancelled = false;
+    let next: ReturnType<typeof setTimeout> | undefined;
     const fetchDetail = async () => {
       try {
         const d = await api.getRun(expanded);
         if (cancelled) return;
         setDetail(d);
         setDetailError(null);
+        if (!isActive(d.status)) return;
       } catch (e) {
         if (cancelled) return;
         setDetail((prev) => {
@@ -530,15 +531,14 @@ export default function WorkflowRunsPage() {
           return prev;
         });
       }
+      next = setTimeout(fetchDetail, LIST_POLL_MS);
     };
-    fetchDetail();
-    if (!detailActive) return;
-    const t = setInterval(fetchDetail, LIST_POLL_MS);
+    void fetchDetail();
     return () => {
       cancelled = true;
-      clearInterval(t);
+      clearTimeout(next);
     };
-  }, [expanded, detailActive]);
+  }, [expanded]);
 
   const toggle = (id: string) => {
     setDetail(null);
