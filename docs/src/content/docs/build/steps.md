@@ -23,7 +23,7 @@ Each entry is badged:
 | Code | Runs a JavaScript or TypeScript snippet in a sandbox to transform data — up to 5 seconds and 128 MB, the run data it is given included. |
 | Wait for event | Pauses the run until an event arrives — including a human decision. |
 | AI Agent | A durable tool-calling agent. |
-| Call workflow | Calls another workflow, and can be bound as an agent's tool. |
+| Call workflow | Calls another workflow, and can be bound as an agent's tool. That workflow can't have a **Wait for event** step. |
 
 Each step may return at most 4 MB of data, and a Code step at most 1 MB. Files a step makes are
 stored separately, up to 25 MB each, and do not count; they are deleted with their run, see

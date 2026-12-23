@@ -13,6 +13,7 @@ import type { WorkflowIR } from '../ir/models';
 import { OrgsService } from '../orgs/orgs.service';
 import { RunsService } from '../runs/runs.service';
 import { MAX_SUB_WORKFLOW_DEPTH } from '../runtime/base-plan-interpreter';
+import { pausesForEvent } from '../runtime/event-wait';
 import type { SubWorkflowCall, SubWorkflowContext, SubWorkflowRunner } from '../runtime/sub-workflow-runner';
 import type { DagPlan } from '../runtime/dag-plan';
 import { RuntimeCompiler } from '../runtime/runtime-compiler';
@@ -98,7 +99,7 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
 
     // The call runs synchronously inside ONE durable step of the caller, so it can't park for a
     // human: a `wait_for_event` has no waiter to resume and would hang to timeout. Reject up front.
-    if (planHasWaitForEvent(plan)) {
+    if (pausesForEvent(plan)) {
       throw new DomainError(
         `Sub-workflow "${wf.name}" can't be called from another workflow — it pauses for human input (a "wait for event" step), which the calling step can't resume. Remove the wait, or call it another way.`,
       );
@@ -178,20 +179,4 @@ export class SubWorkflowRunnerService implements SubWorkflowRunner, OnModuleInit
 function childRunId(parentRunId: string, callKey: string): string {
   const digest = createHash('sha256').update(`${parentRunId}\0${callKey}`).digest('hex');
   return `sub_${digest.slice(0, 32)}`;
-}
-
-/**
- * True if the plan or any nested sub-plan contains a `wait_for_event` node. A sub-workflow's OWN
- * sub-workflow tools are NOT scanned — each is guarded when that nested runner call runs.
- */
-function planHasWaitForEvent(plan: DagPlan): boolean {
-  for (const node of plan.nodes) {
-    if (node.kind === 'waitForEvent') return true;
-    const nested: DagPlan[] = [];
-    if ('body' in node && node.body) nested.push(node.body);
-    if ('branches' in node && Array.isArray(node.branches)) nested.push(...node.branches);
-    if ('onErrorBranch' in node && node.onErrorBranch) nested.push(node.onErrorBranch);
-    if (nested.some(planHasWaitForEvent)) return true;
-  }
-  return false;
 }

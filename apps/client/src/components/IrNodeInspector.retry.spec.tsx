@@ -16,7 +16,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   connectionAccount: vi.fn(),
   loadNodeTypeOptions: vi.fn(),
   listTriggerCatalog: vi.fn(),
-  listCallableWorkflows: vi.fn(),
+  listWorkflowsCallableBySteps: vi.fn(),
 }));
 
 const { catalogEntryFor } = await import("./NodeCatalogPanel");
@@ -131,16 +131,16 @@ describe("IrNodeInspector: a list that failed to load, retried", () => {
   });
 
   it("the callable workflows hand focus to the picker once they load", async () => {
-    const again = Promise.withResolvers<{ workflows: api.CallableWorkflow[] }>();
-    const last = Promise.withResolvers<{ workflows: api.CallableWorkflow[] }>();
-    const listCallableWorkflows = vi.mocked(api.listCallableWorkflows);
-    listCallableWorkflows.mockRejectedValueOnce(new Error(DOWN)).mockReturnValueOnce(again.promise).mockReturnValueOnce(last.promise);
+    const again = Promise.withResolvers<{ workflows: api.StepCallableWorkflow[] }>();
+    const last = Promise.withResolvers<{ workflows: api.StepCallableWorkflow[] }>();
+    const listWorkflowsCallableBySteps = vi.mocked(api.listWorkflowsCallableBySteps);
+    listWorkflowsCallableBySteps.mockRejectedValueOnce(new Error(DOWN)).mockReturnValueOnce(again.promise).mockReturnValueOnce(last.promise);
     open({ id: "call", name: "Call another", node_type: "orchestr:call_workflow" });
     const editor = () => screen.getByTestId("call-workflow-editor");
     await screen.findByTestId("call-workflow-editor");
 
-    const user = await retryThrough(editor, () => again.reject(new Error(DOWN)), () => listCallableWorkflows.mock.calls.length);
-    await act(async () => last.resolve({ workflows: [{ workflow_id: "wf-2", name: "Enrich lead", description: "", inputs: [], name_shared: false }] }));
+    const user = await retryThrough(editor, () => again.reject(new Error(DOWN)), () => listWorkflowsCallableBySteps.mock.calls.length);
+    await act(async () => last.resolve({ workflows: [{ workflow_id: "wf-2", name: "Enrich lead", description: "", inputs: [], environments: [] }] }));
     await handedTo(user, within(editor()).getByTestId("call-workflow-picker"));
   });
 });

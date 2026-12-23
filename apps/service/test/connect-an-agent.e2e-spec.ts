@@ -4,13 +4,16 @@ import type { AddressInfo } from 'node:net';
 import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { INestApplication } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { ThrottlerStorage } from '@nestjs/throttler';
 import { Client } from 'pg';
 import request from 'supertest';
 
 import { ApiKeysService } from '../src/api-keys/api-keys.service';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/bootstrap';
+import type { WorkflowIR } from '../src/ir/models';
 import { OrgManagementService } from '../src/orgs/org-management.service';
+import { RunsService } from '../src/runs/runs.service';
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { lockProbes } from './support/lock-probes';
 import { listenOnLoopback } from './support/listen';
@@ -59,7 +62,13 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
     process.env.DBOS_ENABLED = 'false';
     process.env.LOCAL_AUTH_ENABLED = 'true';
     process.env.SECRET_KEY = SECRET_KEY;
-    const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(ThrottlerStorage)
+      .useValue({
+        increment: () =>
+          Promise.resolve({ totalHits: 1, timeToExpire: 60, isBlocked: false, timeToBlockExpire: 0 }),
+      })
+      .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
     await app.init();
@@ -109,6 +118,234 @@ describe('connect an agent (e2e, isolated DB, real sessions)', () => {
     } finally {
       await client.close();
     }
+  });
+
+  it('says in which environments a step can’t call a workflow and why, exactly those where its call fails, and still offers an agent every one production declares', async () => {
+    const eve = await insertAccount(db, 'uncallable', SECRET_KEY);
+    const node = (id: string, node_type: string, parameters: Record<string, unknown>) => ({
+      id,
+      name: id,
+      node_type,
+      type_version: 1,
+      parameters,
+      position: { x: 0, y: 0 },
+      metadata: {},
+    });
+    const edge = (from: string, to: string, port_type = 'main') => ({
+      id: `${from}-${port_type}-${to}`,
+      source_node_id: from,
+      source_port: 0,
+      target_node_id: to,
+      target_port: 0,
+      port_type,
+    });
+    const say = (id: string) => node(id, 'text.concat', { texts: ['hi'], separator: '' });
+    const approve = node('approve', 'orchestr:wait_for_event', { topic: 'ok' });
+    const publish = async (
+      name: string,
+      nodes: Array<Record<string, unknown>>,
+      edges: Array<Record<string, unknown>>,
+    ): Promise<string> => {
+      const base = toolDoc(name);
+      const doc = { ...base, nodes: [...(base.nodes as unknown[]), ...nodes], edges };
+      const res = await as(eve.session, http().post('/api/deploy')).send({ workflow_json: doc }).expect(201);
+      return res.body.workflow_id as string;
+    };
+    const plain = await publish('a_plain', [say('hi')], [edge('trigger', 'hi')]);
+    await publish(
+      'b_timed_wait',
+      [node('nap', 'orchestr:wait_for_duration', { amount: 0.001, unit: 'minutes' })],
+      [edge('trigger', 'nap')],
+    );
+    await publish('c_asks', [approve], [edge('trigger', 'approve')]);
+    await publish(
+      'd_asks_when_it_fails',
+      [say('hi'), approve],
+      [edge('trigger', 'hi'), edge('hi', 'approve', 'error')],
+    );
+    const broken = await publish(
+      'e_broken',
+      [say('one'), say('two')],
+      [edge('trigger', 'one'), edge('one', 'two')],
+    );
+    await db.query(
+      `UPDATE workflow_versions
+          SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{edges}', (workflow_ir::jsonb -> 'edges') || $2::jsonb)::json
+        WHERE workflow_id = $1`,
+      [broken, JSON.stringify([edge('two', 'one')])],
+    );
+
+    const versionOf = async (workflow: string): Promise<string> =>
+      (
+        await db.query<{ id: string }>(
+          `SELECT id FROM workflow_versions WHERE workflow_id = $1 ORDER BY version_number DESC LIMIT 1`,
+          [workflow],
+        )
+      ).rows[0]!.id;
+    const commit = async (workflow: string, doc: Record<string, unknown>): Promise<string> => {
+      await as(eve.session, http().post(`/api/workflows/${workflow}/commit`))
+        .send({ workflow_ir: doc, branch: 'main' })
+        .expect(201);
+      return versionOf(workflow);
+    };
+    const promote = (workflow: string, environment: string, version_id: string) =>
+      as(eve.session, http().post(`/api/workflows/${workflow}/promote`))
+        .send({ environment, version_id })
+        .expect(201);
+    const withSteps = (name: string, ...steps: Array<Record<string, unknown>>) => {
+      const base = toolDoc(name);
+      const wires = steps.map((step) => edge('trigger', step.id as string));
+      return { ...base, nodes: [...(base.nodes as unknown[]), ...steps], edges: wires };
+    };
+
+    // Production runs one version, staging a later one, by an id pointer and by one that carries only its name.
+    const asksInStaging = await publish('f_asks_in_staging', [say('hi')], [edge('trigger', 'hi')]);
+    await promote(
+      asksInStaging,
+      'staging',
+      await commit(asksInStaging, withSteps('f_asks_in_staging', approve)),
+    );
+    const stagingOnly = await publish('g_callable_in_staging', [say('hi')], [edge('trigger', 'hi')]);
+    await promote(stagingOnly, 'staging', await versionOf(stagingOnly));
+    await commit(stagingOnly, { ...withSteps('g'), nodes: [say('hi')], edges: [] });
+    await as(eve.session, http().post(`/api/workflows/${stagingOnly}/publish`))
+      .send({})
+      .expect(201);
+    await db.query(
+      `UPDATE workflow_env_pointers SET environment_id = NULL WHERE workflow_id = $1 AND environment = 'staging'`,
+      [stagingOnly],
+    );
+    const waitsInProduction = await publish('h_waits_in_production', [approve], [edge('trigger', 'approve')]);
+    const later = withSteps('h_waits_in_production', say('hi'));
+    const [trigger, ...steps] = later.nodes as Array<{ parameters: { inputs: unknown[] } }>;
+    const note = { name: 'note', type: 'string', description: 'What to add', required: false };
+    const { parameters } = trigger!;
+    const asksNote = { ...trigger, parameters: { ...parameters, inputs: [...parameters.inputs, note] } };
+    await promote(
+      waitsInProduction,
+      'staging',
+      await commit(waitsInProduction, { ...later, nodes: [asksNote, ...steps] }),
+    );
+
+    const listed = await as(eve.session, http().get('/api/workflows/callable-by-steps')).expect(200);
+    const rows = listed.body.workflows as Array<{
+      workflow_id: string;
+      name: string;
+      inputs: Array<{ name: string }>;
+      environments: Array<{ environment: string; unavailable: string | null }>;
+    }>;
+    expect(
+      rows.map((w) => [w.name, ...w.environments.map((e) => `${e.environment}: ${e.unavailable}`)]),
+    ).toEqual(
+      (
+        [
+          ['a_plain', null, 'not_live'],
+          ['b_timed_wait', null, 'not_live'],
+          ['c_asks', 'waits_for_event', 'not_live'],
+          ['d_asks_when_it_fails', 'waits_for_event', 'not_live'],
+          ['e_broken', 'cannot_run', 'not_live'],
+          ['f_asks_in_staging', null, 'waits_for_event'],
+          ['g_callable_in_staging', 'not_callable', null],
+          ['h_waits_in_production', 'waits_for_event', null],
+        ] as const
+      ).map(([name, production, staging]) => [name, `production: ${production}`, `staging: ${staging}`]),
+    );
+    // The inputs are those of a version a step can call, where there is one.
+    expect(rows.map((w) => w.inputs.map((i) => i.name))).toEqual(
+      rows.map((w) => (w.name === 'h_waits_in_production' ? ['who', 'note'] : ['who'])),
+    );
+
+    const REFUSED: Record<string, RegExp> = {
+      not_live: /has no live version in the "(staging|uat)" environment/,
+      not_callable: /doesn't declare itself callable/,
+      cannot_run: /can't run: These steps form a cycle/,
+      waits_for_event: /pauses for human input/,
+    };
+    const envs = await db.query<{ id: string; name: string }>(
+      `SELECT id, name FROM environments WHERE org_id = $1`,
+      [eve.personalOrg],
+    );
+    const idOf = new Map(envs.rows.map((e) => [e.name, e.id]));
+    const outcomeOf = async (workflow_id: string, environment: string | null): Promise<string | null> => {
+      const call = node('call', 'orchestr:call_workflow', { workflow_id, input: { who: 'Eve' } });
+      const caller = { ...toolDoc('caller'), nodes: [call] } as unknown as WorkflowIR;
+      const environmentId = environment && idOf.get(environment)!;
+      const under = { orgId: eve.personalOrg, environment, environmentId };
+      return app
+        .get(RunsService)
+        .runFromIr(caller, { externalUserId: eve.id, ...under })
+        .then(
+          () => null,
+          (err: Error) => err.message,
+        );
+    };
+    for (const { workflow_id, name, environments } of rows) {
+      const onDefault = { environment: null, unavailable: environments[0]!.unavailable };
+      for (const { environment, unavailable } of [...environments, onDefault]) {
+        expect([name, environment, await outcomeOf(workflow_id, environment)]).toEqual([
+          name,
+          environment,
+          unavailable && expect.stringMatching(REFUSED[unavailable]!),
+        ]);
+      }
+    }
+
+    const forAgents = await as(eve.session, http().get('/api/workflows/callable')).expect(200);
+    expect((forAgents.body.workflows as Array<{ name: string }>).map((w) => w.name)).toEqual(
+      rows.map((w) => w.name).filter((name) => name !== 'g_callable_in_staging'),
+    );
+
+    // Without a pointer row, production runs the workflow's active version.
+    const unpointed = await db.query(
+      `DELETE FROM workflow_env_pointers WHERE workflow_id = $1 AND environment = 'production'`,
+      [plain],
+    );
+    expect(unpointed.rowCount).toBe(1);
+    const again = await as(eve.session, http().get('/api/workflows/callable-by-steps')).expect(200);
+    expect(again.body.workflows).toEqual(rows);
+    expect(await outcomeOf(plain, 'production')).toBeNull();
+
+    // An environment is named once anything is live in it.
+    expect(await outcomeOf(plain, 'uat')).toMatch(REFUSED.not_live!);
+    await promote(plain, 'uat', await versionOf(plain));
+    const withUat = await as(eve.session, http().get('/api/workflows/callable-by-steps')).expect(200);
+    expect(withUat.body.workflows).toEqual(
+      rows.map((w) => ({
+        ...w,
+        environments: [
+          ...w.environments,
+          { environment: 'uat', unavailable: w.name === 'a_plain' ? null : 'not_live' },
+        ],
+      })),
+    );
+  }, 60_000);
+
+  it('names production to a step even while nothing runs there, as another environment is only once something does', async () => {
+    const zoe = await insertAccount(db, 'staging-only', SECRET_KEY);
+    const saved = await as(zoe.session, http().post('/api/deploy'))
+      .send({ workflow_json: toolDoc('new_tool'), live: false })
+      .expect(201);
+    const id = saved.body.workflow_id as string;
+    const callable = async (): Promise<unknown> =>
+      (await as(zoe.session, http().get('/api/workflows/callable-by-steps')).expect(200)).body.workflows;
+    expect(await callable()).toEqual([]);
+
+    const { rows } = await db.query<{ id: string }>(
+      `SELECT id FROM workflow_versions WHERE workflow_id = $1`,
+      [id],
+    );
+    await as(zoe.session, http().post(`/api/workflows/${id}/promote`))
+      .send({ environment: 'staging', version_id: rows[0]!.id })
+      .expect(201);
+    expect(await callable()).toMatchObject([
+      {
+        name: 'new_tool',
+        environments: [
+          { environment: 'production', unavailable: 'not_live' },
+          { environment: 'staging', unavailable: null },
+        ],
+      },
+    ]);
   });
 
   it('refuses a key to an account with no personal workspace, saying so by its code', async () => {

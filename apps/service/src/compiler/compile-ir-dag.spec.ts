@@ -158,10 +158,151 @@ describe('compileWorkflowIrDag (flat-DAG compiler, slice 1)', () => {
     expect(build().nodes.map((n) => n.id)).toEqual(['split', 'm1', 'm2', 'join']);
   });
 
-  it('still rejects a genuine cycle (a loop is a structured node, not a back-edge)', () => {
-    expect(() => compileWorkflowIrDag(ir([act('a'), act('b')], [edge('a', 'b'), edge('b', 'a')]))).toThrow(
-      /cycle/i,
-    );
+  describe('a cycle is refused naming its steps in wire order', () => {
+    const named = (id: string, name: string): IRNode => ({ ...act(id), name });
+    const trigger = { ...act('t'), node_type: 'orchestr:trigger' };
+    const FORWARD = ' A run only moves forward — to repeat steps, put them in the body of a Loop.';
+    const RETRY = ' To try a step again, set its Retry on failure instead.';
+    const LOOPS_BY_ITSELF =
+      'Loop "loop" repeats its body by itself — leave the last step of the body unconnected.';
+    const nextItem = (step: string) =>
+      ` To go on to the next item when "${step}" fails, remove its error output and set it to Continue.`;
+    const refusals: Array<[string, IRNode[], IREdge[], string, string]> = [
+      [
+        'in the main flow, leaving out the steps around it',
+        [trigger, act('pre'), named('a', 'Check status'), named('b', 'Pause'), act('post')],
+        [edge('t', 'pre'), edge('pre', 'a'), edge('a', 'b'), edge('b', 'a'), edge('b', 'post')],
+        `These steps form a cycle: "Check status" → "Pause" → "Check status".${FORWARD}`,
+        'a',
+      ],
+      [
+        'inside a loop body',
+        [trigger, loopNode('loop'), act('a'), act('b')],
+        [edge('t', 'loop'), edge('loop', 'a'), edge('a', 'b'), edge('b', 'a')],
+        `These steps form a cycle: "a" → "b" → "a".${FORWARD}`,
+        'a',
+      ],
+      [
+        'a loop body wired back to its loop',
+        [trigger, { ...loopNode('loop'), name: 'Each order' }, act('a')],
+        [edge('t', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
+        'These steps form a cycle: "Each order" → "a" → "Each order". Loop "Each order" repeats its body by itself — leave the last step of the body unconnected.',
+        'loop',
+      ],
+      [
+        'a loop body wired back to a step before the loop, which comes first',
+        [trigger, act('pre'), loopNode('loop'), act('a')],
+        [edge('t', 'pre'), edge('pre', 'loop'), edge('loop', 'a'), edge('a', 'pre')],
+        `These steps form a cycle: "pre" → "loop" → "a" → "pre". ${LOOPS_BY_ITSELF}`,
+        'pre',
+      ],
+      [
+        'a loop that comes first in the body of another, its own body wired back to it',
+        [trigger, loopNode('outer'), loopNode('loop'), act('a')],
+        [edge('t', 'outer'), edge('outer', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
+        `These steps form a cycle: "loop" → "a" → "loop". ${LOOPS_BY_ITSELF}`,
+        'loop',
+      ],
+      [
+        'a loop that comes first after an error output, its body wired back to it',
+        [trigger, act('pre'), loopNode('loop'), act('a')],
+        [edge('t', 'pre'), errEdge('pre', 'loop'), edge('loop', 'a'), edge('a', 'loop')],
+        `These steps form a cycle: "loop" → "a" → "loop". ${LOOPS_BY_ITSELF}`,
+        'loop',
+      ],
+      [
+        'the steps after a loop wired back to it',
+        [trigger, loopNode('loop'), act('a')],
+        [edge('t', 'loop'), edge('loop', 'a', 1), edge('a', 'loop')],
+        `These steps form a cycle: "loop" → "a" → "loop".${FORWARD}`,
+        'loop',
+      ],
+      [
+        'an error handler wired back to the first step, which failed',
+        [trigger, named('a', 'Fetch orders'), named('fix', 'Refresh token'), act('b')],
+        [edge('t', 'a'), edge('a', 'b'), errEdge('a', 'fix'), edge('fix', 'a')],
+        `The error output of "Fetch orders" leads back to it, which makes a cycle: "Fetch orders" → "Refresh token" → "Fetch orders".${RETRY}`,
+        'a',
+      ],
+      [
+        'an error handler wired back to the first step, a later one having failed',
+        [trigger, act('first'), act('a'), act('fix')],
+        [edge('t', 'first'), edge('first', 'a'), errEdge('a', 'fix'), edge('fix', 'first')],
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "first" → "a".${RETRY}`,
+        'a',
+      ],
+      [
+        'two handlers that handle each other',
+        [trigger, act('a'), act('h1'), act('h2')],
+        [edge('t', 'a'), errEdge('a', 'h1'), errEdge('h1', 'h2'), errEdge('h2', 'h1')],
+        `The error output of "h1" leads back to it, which makes a cycle: "h1" → "h2" → "h1".${RETRY}`,
+        'h1',
+      ],
+      [
+        'in a loop body, a handler wired back to the loop',
+        [trigger, act('pre'), loopNode('loop'), act('a'), named('b', 'Send invoice'), act('fix')],
+        [
+          edge('t', 'pre'),
+          edge('pre', 'loop'),
+          edge('loop', 'a'),
+          edge('a', 'b'),
+          errEdge('b', 'fix'),
+          edge('fix', 'loop'),
+        ],
+        `The error output of "Send invoice" leads back to the loop it runs in: "Send invoice" → "fix" → "loop".${nextItem('Send invoice')}`,
+        'b',
+      ],
+      [
+        'in the body of a loop right after the trigger, a handler wired back to the loop',
+        [trigger, loopNode('loop'), act('a'), act('fix')],
+        [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'fix'), edge('fix', 'loop')],
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "fix" → "loop" → "a".${nextItem('a')}`,
+        'a',
+      ],
+      [
+        'in a loop body, the handler of a handler wired back to the loop',
+        [trigger, loopNode('loop'), act('a'), act('h1'), act('h2')],
+        [edge('t', 'loop'), edge('loop', 'a'), errEdge('a', 'h1'), errEdge('h1', 'h2'), edge('h2', 'loop')],
+        `The error output of "a" leads back to it, which makes a cycle: "a" → "h1" → "h2" → "loop" → "a".${nextItem('h1')}`,
+        'a',
+      ],
+      [
+        'in a loop body, only the second of two handlers wired back to the loop',
+        [trigger, loopNode('loop'), act('a'), act('b'), act('h1'), act('h2')],
+        [
+          edge('t', 'loop'),
+          edge('loop', 'a'),
+          edge('a', 'b'),
+          errEdge('a', 'h1'),
+          errEdge('b', 'h2'),
+          edge('h2', 'loop'),
+        ],
+        `The error output of "b" leads back to it, which makes a cycle: "b" → "h2" → "loop" → "a" → "b".${nextItem('b')}`,
+        'b',
+      ],
+      [
+        'after a loop, a handler wired back to the loop',
+        [trigger, loopNode('loop'), act('a'), act('z'), act('fix')],
+        [
+          edge('t', 'loop'),
+          edge('loop', 'a'),
+          edge('loop', 'z', 1),
+          errEdge('z', 'fix'),
+          edge('fix', 'loop'),
+        ],
+        `The error output of "z" leads back to it, which makes a cycle: "z" → "fix" → "loop" → "z".${RETRY}`,
+        'z',
+      ],
+    ];
+    it.each(refusals)('%s', (_drawing, nodes, edges, message, nodeId) => {
+      let refused: unknown;
+      try {
+        compileWorkflowIrDag(ir(nodes, edges));
+      } catch (err) {
+        refused = err;
+      }
+      expect(refused).toMatchObject({ message, details: { node_id: nodeId } });
+    });
   });
 });
 

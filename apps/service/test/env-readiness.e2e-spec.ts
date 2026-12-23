@@ -285,12 +285,22 @@ describe('environment readiness (e2e, isolated DB)', () => {
     expect(refused.body.detail).toBe('This API key is missing the "connection:read" scope.');
   });
 
-  it('a member reads readiness, and Publish still refuses them 403 before any 428', async () => {
+  it('a member reads readiness, and Publish still refuses them 403 before any 428, or the 422 of a version that doesn’t compile, which readiness leaves to it', async () => {
     const doc = irDoc([node('mail', 'gmail.send_email', { to: 'a@b.c', subject: 's', body: 'b' }, 600)]);
     const wf = await draft(doc);
     const ready = await readinessOf(memberKey, wf).expect(200);
     expect(ready.body.refusal).toMatchObject({ code: 'environment_slots_empty', apps: ['gmail'] });
     const refused = await publish(memberKey, wf).expect(403);
     expect(refused.body.code).toBe('promote_not_permitted');
+
+    await db.query(
+      `UPDATE workflow_versions
+          SET workflow_ir = jsonb_set(workflow_ir::jsonb, '{edges}', (workflow_ir::jsonb -> 'edges') || $2::jsonb)::json
+        WHERE workflow_id = $1`,
+      [wf, JSON.stringify([edge('back', 'mail', 'mail')])],
+    );
+    expect((await readinessOf(memberKey, wf).expect(200)).body.refusal).toEqual(ready.body.refusal);
+    expect((await publish(memberKey, wf).expect(403)).body.code).toBe('promote_not_permitted');
+    expect((await publish(ownerKey, wf).expect(422)).body.detail).toMatch(/^Version 1 can't run: .* cycle/);
   });
 });
