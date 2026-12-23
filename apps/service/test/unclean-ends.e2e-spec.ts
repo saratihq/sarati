@@ -1,5 +1,6 @@
 import { createServer, type AddressInfo } from 'node:net';
 
+import { Logger } from '@nestjs/common';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
 
@@ -848,4 +849,109 @@ describe('a step that calls a workflow in which one sleeps (e2e)', () => {
     expect(await after([asleep, before, before, before])).toEqual([2, false]);
     expect(await after([asleep, before, before, before, before])).toEqual([3, true]);
   });
+});
+
+describe('counting the steps at work in a full workspace (e2e)', () => {
+  const [CALLS, ASLEEP, WAITING] = [10_000, 1_000, 1_000] as const;
+  const LIMIT_MS = 3_000;
+  let database: DataSource;
+  let user = '';
+
+  beforeEach(async () => {
+    database = await new DataSource({
+      type: 'postgres',
+      url: await createE2eDatabase(ADMIN_URL),
+    }).initialize();
+    user = newId();
+    await database.query(`INSERT INTO users (id, email, name) VALUES ($1, 'full@example.com', 'Full')`, [
+      user,
+    ]);
+    for (const table of ['runtime_runs', 'runtime_run_steps']) {
+      await database.query(`ALTER TABLE ${table} SET (autovacuum_enabled = false)`);
+    }
+  }, 60_000);
+
+  afterEach(() => database.destroy());
+
+  /** `count` runs, each called by its own of `calledBy` when given, with one step each. */
+  const insertRuns = async (
+    name: string,
+    count: number,
+    step: { key: string; kind: string; rows?: number },
+    { status = 'running', calledBy = null as string | null } = {},
+  ) => {
+    await database.query(
+      `INSERT INTO runtime_runs (id, run_id, user_id, plan_id, status, parent_run_id, parent_step_key)
+       SELECT $1 || n, $1 || n, $2, 'p', $3, $4 || n, CASE WHEN $4::text IS NULL THEN NULL ELSE 'call' END
+         FROM generate_series(1, $5::int) n`,
+      [name, user, status, calledBy, count],
+    );
+    await database.query(
+      `INSERT INTO runtime_run_steps (id, run_id, step_key, node_id, kind, status, begun_in)
+       SELECT gen_random_uuid(), $1 || n, $2, $2, $3, $4, 1 FROM generate_series(1, $5::int) n`,
+      [name, step.key, step.kind, status, step.rows ?? count],
+    );
+  };
+
+  const analyze = () => database.query('ANALYZE runtime_runs, runtime_run_steps');
+
+  it.each(['none', 'from when nearly every run had ended', 'up to date'])(
+    'is done in a moment, with statistics that are: %s',
+    async (statistics) => {
+      await insertRuns('ended', 5_000, { key: 'done', kind: 'action' }, { status: 'completed' });
+      if (statistics.startsWith('from')) await analyze();
+      await insertRuns('waits', WAITING, { key: 'ok', kind: 'waitForEvent' });
+      await insertRuns('calls', CALLS, { key: 'call', kind: 'callWorkflow' });
+      const nap = { key: 'nap', kind: 'waitForDuration', rows: ASLEEP };
+      await insertRuns('called', CALLS, nap, { calledBy: 'calls' });
+      if (statistics.startsWith('up')) await analyze();
+      await database.query(`UPDATE instance_state SET starts = 1`);
+
+      for (let crash = 1; crash <= 3; crash++) {
+        await new UncleanEnds(database).begin(5_000, LIMIT_MS);
+        await database.query(
+          `UPDATE runtime_run_steps SET begun_in = (SELECT starts FROM instance_state) WHERE status = 'running'`,
+        );
+      }
+      expect(
+        await database.query(
+          `SELECT step_key, strikes, given_up, count(*)::int AS steps FROM runtime_run_steps
+            WHERE status = 'running' GROUP BY 1, 2, 3 ORDER BY 1, 2`,
+        ),
+      ).toEqual([
+        { step_key: 'call', strikes: 0, given_up: false, steps: ASLEEP },
+        { step_key: 'call', strikes: 3, given_up: true, steps: CALLS - ASLEEP },
+        { step_key: 'nap', strikes: 0, given_up: false, steps: ASLEEP },
+        { step_key: 'ok', strikes: 0, given_up: false, steps: WAITING },
+      ]);
+    },
+    60_000,
+  );
+
+  it('is cut off when it takes too long, and the start goes on without it and says so', async () => {
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    await insertRuns('asks', 1, { key: 'asks', kind: 'action' });
+    await database.query(`UPDATE instance_state SET starts = 1`);
+    const strikes = async () =>
+      (await database.query<Array<{ strikes: number }>>(`SELECT strikes FROM runtime_run_steps`))[0]!.strikes;
+    const holder = database.createQueryRunner();
+    await holder.startTransaction();
+    try {
+      await holder.query('LOCK TABLE runtime_run_steps IN SHARE MODE');
+      const cutOff = new UncleanEnds(database);
+      await cutOff.begin(60_000, 300);
+      expect(cutOff.thisStart).toBe('2');
+      expect(warned.mock.calls.flat()).toContain(
+        "Couldn't count the steps that were running when the service ended: canceling statement due to statement timeout",
+      );
+    } finally {
+      await holder.rollbackTransaction();
+      await holder.release();
+      warned.mockRestore();
+    }
+    expect(await strikes()).toBe(0);
+    await database.query(`UPDATE runtime_run_steps SET begun_in = 2`);
+    await new UncleanEnds(database).begin(5_000);
+    expect(await strikes()).toBe(1);
+  }, 60_000);
 });
