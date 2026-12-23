@@ -233,6 +233,12 @@ SARATI_TRUSTED_PROXIES=173.245.48.0/20 103.21.244.0/22 2400:cb00::/32
 - **`CF-Connecting-IP` is read only if `SARATI_CLIENT_IP_HEADER` names it:** anyone can send it to a
   server that Cloudflare does not front.
 
+Sarati never sends `Strict-Transport-Security`, the header that makes a browser insist on `https://`.
+Set it at your own proxy, and only once everyone reaches Sarati by `https://`. Set too early, it locks
+people out: in a browser that has seen it once, the plain `http://` address under that name stops
+working until the header's `max-age` runs out, even after you remove the header. Start with a short
+`max-age`, such as five minutes.
+
 ### A platform's edge
 
 Some platforms run the one container behind an edge of their own whose addresses change and are not
