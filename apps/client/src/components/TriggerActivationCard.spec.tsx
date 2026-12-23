@@ -124,11 +124,54 @@ describe("TriggerActivationCard", () => {
     expect(screen.getByText("Trigger error: slack refused the stand-up")).toBeTruthy();
   });
 
-  it("shows a listening trigger whose last poll failed as live, with the failure", () => {
-    card([activation({ status: "error", last_polled_at: new Date().toISOString(), last_error: "Slack answered 500" })]);
+  describe("when its checks fail", () => {
+    const failed = { status: "error", last_polled_at: new Date().toISOString(), last_error: "Slack answered 500" } as const;
+    const dot = (text: string) => (screen.getByText(text).previousElementSibling as HTMLElement).style.background;
 
-    expect(screen.getByText("Live")).toBeTruthy();
-    expect(screen.getByText("Trigger error: Slack answered 500")).toBeTruthy();
+    it.each(["polling", "schedule"] as const)("says a trigger of kind %s is failing, with the whole error and that nothing starts", (kind) => {
+      const long = `Slack answered 500: ${"the reason goes on ".repeat(20)}and ends here`;
+      card([activation({ ...failed, kind, last_error: long })]);
+
+      expect(dot("Live, but its trigger is failing")).toBe("var(--orchestr-warning)");
+      expect(screen.queryByText("Live")).toBeNull();
+      expect(screen.getByText(`Trigger error: ${long}`)).toBeTruthy();
+      expect(screen.getByText("No runs start until a check works.")).toBeTruthy();
+    });
+
+    it("reads live again after a check that works", () => {
+      card([activation({ ...failed, status: "ok", last_error: null })]);
+
+      expect(dot("Live")).toBe("var(--orchestr-success)");
+      expect(screen.queryByText(/failing|No runs start|Trigger error/)).toBeNull();
+    });
+
+    it("names the environments it fails in, each with its own error, while it works in another", () => {
+      card([
+        activation({ last_polled_at: new Date().toISOString() }),
+        activation({ ...failed, environment: "staging", environment_id: "env-staging" }),
+        activation({ ...failed, environment: "qa", environment_id: "env-qa", last_error: "Slack answered 401" }),
+      ]);
+
+      expect(screen.getByText("Live, but its trigger is failing in staging, qa")).toBeTruthy();
+      expect(screen.getByText("No runs start in staging, qa until a check works.")).toBeTruthy();
+      expect(screen.getByText("Trigger error: staging: Slack answered 500")).toBeTruthy();
+      expect(screen.getByText("Trigger error: qa: Slack answered 401")).toBeTruthy();
+    });
+
+    it("leaves an app's event that couldn't start a run live, since the next one may", () => {
+      card([activation({ ...failed, kind: "composio_subscription", last_error: "This version can't run" })]);
+
+      expect(dot("Live")).toBe("var(--orchestr-success)");
+      expect(screen.getByText("Trigger error: This version can't run")).toBeTruthy();
+      expect(screen.queryByText(/No runs start/)).toBeNull();
+    });
+
+    it("says not listening, never failing, for one that couldn't be set up", () => {
+      card([activation({ ...failed, listening: false })]);
+
+      expect(screen.getByText("Not listening")).toBeTruthy();
+      expect(screen.queryByText(/failing|No runs start/)).toBeNull();
+    });
   });
 
   describe("when it last heard anything", () => {
