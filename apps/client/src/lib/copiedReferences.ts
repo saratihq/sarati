@@ -1,6 +1,7 @@
 import { getIrNodes, type IrNode } from "@/lib/irGraph";
 
-const REFERENCE = /\{\{([^}]+)\}\}/g;
+/** Every `{{…}}` in a text, as the run reads it. */
+export const REFERENCE = /\{\{([^}]+)\}\}/g;
 // `steps.a`, `steps?.a` and `steps["a"]`, but not the `steps` of something else, as in `run.steps.a`.
 const STEP_IN_CODE = /(?<![\w$]|[^.]\.)steps(?:(\??\.)([A-Za-z_$][\w$]*)|((?:\?\.)?\[\s*["'`])([^"'`]+)(?=["'`]\s*\]))/g;
 
