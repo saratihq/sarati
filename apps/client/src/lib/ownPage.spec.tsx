@@ -9,7 +9,7 @@ import LocalAuthGate from "@/components/LocalAuthGate";
 import ProviderCallback from "@/components/ProviderCallback";
 import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
-import { keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
+import { COOKIE_LATE_MS, itsPersonLeft, keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
 import { writePending } from "@/lib/providerFlow";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { useAuth, type AuthUser } from "@/store/useAuth";
@@ -244,40 +244,75 @@ describe("landSignedIn and openWorkspace", () => {
 describe("keepToOneAccount", () => {
   const shown = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted }));
   const elsewhere = () => window.dispatchEvent(new StorageEvent("storage", { key: "sarati:sessions-changed" }));
+  const focused = () => window.dispatchEvent(new Event("focus"));
+  const seen = () => document.dispatchEvent(new Event("visibilitychange"));
+  const aMomentLater = () => vi.advanceTimersByTime(COOKIE_LATE_MS);
   let stop: () => void;
 
   beforeEach(() => {
+    vi.useFakeTimers();
     at("/");
     hold(XENIA);
     stop = keepToOneAccount();
   });
-  afterEach(() => stop());
+  afterEach(() => {
+    stop();
+    vi.useRealTimers();
+  });
 
   it("loads the page again once another account signs in from another tab, and not for its own renewed session or none", () => {
     hold(XENIA, 1);
     elsewhere();
     announceSessionsChanged();
+    for (const look of [focused, seen, aMomentLater]) look();
     clearLocalSession();
+    elsewhere();
+    for (const look of [focused, seen, aMomentLater]) look();
+    expect([loaded, itsPersonLeft()]).toEqual([[], false]);
+    hold(YANN);
+    elsewhere();
+    expect(loaded).toEqual(["reload"]);
+  });
+
+  it.each([
+    ["used", focused],
+    ["looked at", seen],
+    ["left alone a moment longer", aMomentLater],
+  ])("told before the new cookie has reached this tab, loads the page again once, when it is %s", (_when, look) => {
     elsewhere();
     expect(loaded).toEqual([]);
     hold(YANN);
-    elsewhere();
+    look();
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], true]);
+    for (const again of [focused, seen, elsewhere, aMomentLater]) again();
+    expect(loaded).toEqual(["reload"]);
+  });
+
+  it("never told, as where storage is blocked, loads the page again once it is looked at", () => {
+    hold(YANN);
+    aMomentLater();
+    expect(loaded).toEqual([]);
+    seen();
     expect(loaded).toEqual(["reload"]);
   });
 
   const signsOutElsewhere = ({ id }: { id: string }) => window.dispatchEvent(new StorageEvent("storage", { key: signedOutKey(id) }));
 
-  it("loads the page again once its account signs out on purpose in another tab", () => {
-    clearLocalSession();
+  it.each([
+    ["gone", clearLocalSession],
+    ["still the old one", () => {}],
+  ])("loads the page again once when its account signs out on purpose in another tab, the cookie here %s", (_cookie, reaches) => {
+    reaches();
+    elsewhere();
     signsOutElsewhere(XENIA);
+    expect([loaded, itsPersonLeft()]).toEqual([["reload"], true]);
+    focused();
+    clearLocalSession();
+    for (const look of [focused, seen, aMomentLater]) look();
     expect(loaded).toEqual(["reload"]);
   });
 
-  it("leaves it be when somebody else signed out, or its own account or another is signed in by then", () => {
-    signsOutElsewhere(XENIA);
-    hold(YANN);
-    signsOutElsewhere(XENIA);
-    clearLocalSession();
+  it("leaves it be when somebody else signs out in another tab", () => {
     signsOutElsewhere(YANN);
     expect(loaded).toEqual([]);
   });
@@ -309,7 +344,18 @@ describe("keepToOneAccount", () => {
     stop = keepToOneAccount();
     hold(YANN);
     elsewhere();
+    for (const look of [focused, seen, aMomentLater]) look();
+    expect(loaded).toEqual([]);
+
+    clearLocalSession();
+    hold(XENIA);
     stop();
+    stop = keepToOneAccount();
+    elsewhere();
+    stop();
+    hold(YANN);
+    for (const look of [focused, seen, elsewhere, aMomentLater]) look();
+    signsOutElsewhere(XENIA);
     shown(true);
     expect(loaded).toEqual([]);
   });
