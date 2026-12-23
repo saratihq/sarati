@@ -23,22 +23,46 @@ describe("globals.css: the sticky page header", () => {
   });
 });
 
+const fieldsOnAPhone = () => {
+  const [, conditions, fields] = /\n@media ([^{}]+) \{\s*([^{}]+?)\s*\{\s*min-width: 0;\s*font-size: 16px;\s*\}\s*\}/.exec(css) ?? [];
+  return { conditions: conditions?.split(/,\s*/) ?? [], fields: fields?.split(/,\s*/) };
+};
+
 describe("globals.css: fields on a phone", () => {
   it("writes them at 16px, below which Safari on an iPhone zooms in on one, outside every layer so no smaller size of a field's own wins, and lets them shrink beside a button", () => {
-    const [, fields] = /\n@media \(pointer: coarse\) and \(max-width: 639px\) \{\s*([^{}]+?)\s*\{\s*min-width: 0;\s*font-size: 16px;\s*\}\s*\}/.exec(css) ?? [];
-    expect(fields?.split(/,\s*/)).toEqual(["input", "textarea", "select", ".cm-editor .cm-scroller"]);
+    expect(fieldsOnAPhone().fields).toEqual(["input", "textarea", "select", ".cm-editor .cm-scroller"]);
   });
 
-  it("has no field that forces a size of its own at every width, which would win over it", () => {
+  it.each([
+    ["a phone", 390, 664, true],
+    ["a phone on its side", 844, 390, true],
+    ["a small phone on its side", 667, 331, true],
+    ["a tablet in a narrow split view", 507, 1000, true],
+    ["a tablet in a wide split view", 678, 940, false],
+    ["a tablet on its side", 1024, 690, false],
+    ["a small touch laptop", 1280, 580, false],
+  ])("does so on %s: %i by %i, %s", (_device, width, height, expected) => {
+    const applies = fieldsOnAPhone().conditions.some((condition) => {
+      const [, side, most] = /^\(pointer: coarse\) and \(max-(width|height): (\d+)px\)$/.exec(condition)!;
+      return (side === "width" ? width : height) <= Number(most);
+    });
+    expect(applies).toBe(expected);
+  });
+
+  it("has no field that forces a size of its own, which would win over it", () => {
     const src = `${process.cwd()}/src/`;
     const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((file) => /\.tsx?$/.test(file) && !file.includes(".spec."));
-    expect(files.filter((file) => /(?<![\w:-])!text-(xs|sm|\[\d)/.test(readFileSync(src + file, "utf8")))).toEqual([]);
+    expect(files.filter((file) => /!text-(xs|sm|\[\d)/.test(readFileSync(src + file, "utf8")))).toEqual([]);
   });
 });
 
 describe("globals.css: a canvas on a page that scrolls", () => {
   it("lets one finger on it scroll the page, out-ranking React Flow's own rule, and keeps the browser's pinch off it", () => {
     expect(css).toMatch(/\n\.two-finger-canvas \.react-flow__pane \{\s*touch-action: pan-x pan-y;\s*\}/);
+  });
+
+  it("lets a finger or a drag that starts on a connection through to the canvas, which React Flow moves from anywhere but there", () => {
+    expect(css).toMatch(/\n\.two-finger-canvas \.react-flow__edge \{\s*pointer-events: none;\s*\}/);
   });
 });
 

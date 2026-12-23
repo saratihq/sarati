@@ -600,8 +600,8 @@ html:has([data-page-header]) {
   background: rgba(0, 0, 0, 0.3);
 }
 
-/* Safari on an iPhone zooms the page in on a field whose text is smaller than 16px. Text that large needs a field that shrinks, or it pushes the button beside it out of its box. */
-@media (pointer: coarse) and (max-width: 639px) {
+/* Safari on an iPhone, upright or on its side, zooms the page in on a field whose text is smaller than 16px. Text that large needs a field that shrinks, or it pushes the button beside it out of its box. */
+@media (pointer: coarse) and (max-width: 639px), (pointer: coarse) and (max-height: 500px) {
   input,
   textarea,
   select,
@@ -614,6 +614,11 @@ html:has([data-page-header]) {
 /* A finger on a canvas scrolls the page it is on; React Flow turns that off on its pane. */
 .two-finger-canvas .react-flow__pane {
   touch-action: pan-x pan-y;
+}
+
+/* React Flow never moves a canvas from one of its connections, which nothing is done with here. */
+.two-finger-canvas .react-flow__edge {
+  pointer-events: none;
 }
 
 /* React Flow dark theme overrides */

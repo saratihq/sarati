@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams, useRouter, usePathname } from "next/navigation";
 import type { Viewport } from "@xyflow/react";
 import * as api from "@/api/client";
@@ -10,8 +10,10 @@ import TwoFingerCanvas from "./TwoFingerCanvas";
 import ParamDiffDrawer from "./ParamDiffDrawer";
 import { SaratiLoader } from "./SaratiLogo";
 import { Button } from "@/components/ui/button";
+import { InlineError } from "@/components/ui/inline-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { useDocumentTitle } from "@/lib/useDocumentTitle";
+import { useRetryHandBack } from "@/lib/useRetryHandBack";
 import { DIFF_COLORS } from "@/lib/constants";
 import { isNarrowScreen } from "@/lib/addedStepView";
 import { buildNodeDiffDetail, buildUnifiedGraph, firstChange, summarizeDiff, type NodeDiffDetail } from "@/lib/diffHelpers";
@@ -92,7 +94,9 @@ export default function WorkflowDiffPage() {
   const [branches, setBranches] = useState<BranchSummary[]>([]);
   const [diff, setDiff] = useState<DiffResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ message: string; of: "versions" | "diff" } | null>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const handBack = useRetryHandBack(failure === null, () => content.current);
 
   const [focusedNodeKey, setFocusedNodeKey] = useState<string | null>(null);
   // Bumped by the drawer's "jump to node" — the head canvas recenters on the
@@ -111,78 +115,75 @@ export default function WorkflowDiffPage() {
     api
       .listBranches(workflowId)
       .then((res) => !cancelled && setBranches(res.branches))
-      // Non-fatal: a failure just empties the dropdown, where the page-level
-      // `error` state would replace a perfectly good diff.
+      // Non-fatal: a failure just empties the dropdown, where the page's own
+      // `failure` would replace a perfectly good diff.
       .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [workflowId]);
 
-  // Fetch versions (one or two lists depending on cross-branch).
-  useEffect(() => {
+  // Versions (one or two lists depending on cross-branch).
+  const askedVersions = useRef(0);
+  const loadVersions = async () => {
     if (!workflowId) return;
-    let cancelled = false;
-    // Loading/error reset for a fetch — a side effect, not derivable state.
+    const ask = ++askedVersions.current;
+    try {
+      const base = api.listVersions(workflowId, baseBranch);
+      const [bv, hv] = await Promise.all([base, isCrossBranch ? api.listVersions(workflowId, headBranch) : base]);
+      if (ask !== askedVersions.current) return;
+      setFailure(null);
+      setBaseVersions(bv.versions);
+      setHeadVersions(hv.versions);
+      // `listVersions` also returns the inherited fork point, so auto-pick
+      // prefers the branch's own newest commit and falls back to it only when
+      // the branch has nothing of its own.
+      if (hv.versions.length === 0) return;
+      const nativeHead = hv.versions
+        .filter((v) => !v.is_fork_point)
+        .sort((a, b) => b.version_number - a.version_number);
+      const nativeBase = bv.versions
+        .filter((v) => !v.is_fork_point)
+        .sort((a, b) => b.version_number - a.version_number);
+      const allHead = [...hv.versions].sort((a, b) => b.version_number - a.version_number);
+      const allBase = [...bv.versions].sort((a, b) => b.version_number - a.version_number);
+      // A branch's only save has nothing before it there, so it is compared with the version the branch was cut from.
+      const forkPoint = hv.versions.find((v) => v.is_fork_point);
+      if (!isCrossBranch && baseParam === null && nativeHead.length === 1 && forkPoint?.fork_source_branch) {
+        const next = new URLSearchParams(params);
+        next.set("from_branch", forkPoint.fork_source_branch);
+        next.set("to_branch", headBranch);
+        next.set("base", String(forkPoint.version_number));
+        next.set("head", String(nativeHead[0].version_number));
+        setParams(next);
+        return;
+      }
+      const newestHead = nativeHead[0]?.version_number ?? allHead[0].version_number;
+      const newestBase = nativeBase[0]?.version_number ?? allBase[0]?.version_number ?? newestHead;
+      const previousOnHead = nativeHead[1]?.version_number ?? allHead[1]?.version_number ?? newestHead;
+      const hParam = headParam && hv.versions.find((v) => v.version_number === headParam) ? headParam : newestHead;
+      const defaultBase = isCrossBranch ? newestBase : previousOnHead;
+      const bParam = baseParam && bv.versions.find((v) => v.version_number === baseParam) ? baseParam : defaultBase;
+      if (hParam !== headParam || bParam !== baseParam) {
+        const next = new URLSearchParams(params);
+        next.set("base", String(bParam));
+        next.set("head", String(hParam));
+        setParams(next);
+      }
+    } catch (e) {
+      if (ask !== askedVersions.current) return;
+      setFailure({ message: e instanceof Error ? e.message : "Failed to load", of: "versions" });
+    } finally {
+      if (ask === askedVersions.current) setLoading(false);
+    }
+  };
+  useEffect(() => {
+    // Loading reset for a fetch — a side effect, not derivable state.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true);
-    setError(null);
-
-    const versionFetches = isCrossBranch
-      ? Promise.all([api.listVersions(workflowId, baseBranch), api.listVersions(workflowId, headBranch)])
-      : api.listVersions(workflowId, baseBranch).then((res) => [res, res] as const);
-
-    versionFetches
-      .then(([bv, hv]) => {
-        if (cancelled) return;
-        setBaseVersions(bv.versions);
-        setHeadVersions(hv.versions);
-
-        // `listVersions` also returns the inherited fork point, so auto-pick
-        // prefers the branch's own newest commit and falls back to it only when
-        // the branch has nothing of its own.
-        if (hv.versions.length === 0) return;
-        const nativeHead = hv.versions
-          .filter((v) => !v.is_fork_point)
-          .sort((a, b) => b.version_number - a.version_number);
-        const nativeBase = bv.versions
-          .filter((v) => !v.is_fork_point)
-          .sort((a, b) => b.version_number - a.version_number);
-        const allHead = [...hv.versions].sort((a, b) => b.version_number - a.version_number);
-        const allBase = [...bv.versions].sort((a, b) => b.version_number - a.version_number);
-
-        // A branch's only save has nothing before it there, so it is compared with the version the branch was cut from.
-        const forkPoint = hv.versions.find((v) => v.is_fork_point);
-        if (!isCrossBranch && baseParam === null && nativeHead.length === 1 && forkPoint?.fork_source_branch) {
-          const next = new URLSearchParams(params);
-          next.set("from_branch", forkPoint.fork_source_branch);
-          next.set("to_branch", headBranch);
-          next.set("base", String(forkPoint.version_number));
-          next.set("head", String(nativeHead[0].version_number));
-          setParams(next);
-          return;
-        }
-
-        const newestHead = nativeHead[0]?.version_number ?? allHead[0].version_number;
-        const newestBase = nativeBase[0]?.version_number ?? allBase[0]?.version_number ?? newestHead;
-        const previousOnHead = nativeHead[1]?.version_number ?? allHead[1]?.version_number ?? newestHead;
-
-        const hParam = headParam && hv.versions.find((v) => v.version_number === headParam) ? headParam : newestHead;
-        const defaultBase = isCrossBranch ? newestBase : previousOnHead;
-        const bParam = baseParam && bv.versions.find((v) => v.version_number === baseParam) ? baseParam : defaultBase;
-
-        if (hParam !== headParam || bParam !== baseParam) {
-          const next = new URLSearchParams(params);
-          next.set("base", String(bParam));
-          next.set("head", String(hParam));
-          setParams(next);
-        }
-      })
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Failed to load"))
-      .finally(() => !cancelled && setLoading(false));
-
+    void loadVersions();
     return () => {
-      cancelled = true;
+      askedVersions.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workflowId, baseBranch, headBranch, isCrossBranch]);
@@ -193,31 +194,49 @@ export default function WorkflowDiffPage() {
   const baseId = baseVersion?.id;
   const headId = headVersion?.id;
 
-  // Fetch diff whenever base/head change (version mode only).
-  useEffect(() => {
-    if (!workflowId || baseParam === null || headParam === null || !baseId || !headId) return;
-    if (baseParam === headParam && !isCrossBranch) {
-      // Same-version shortcut: report an empty diff without a network call.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setDiff({ from_version: baseParam, to_version: headParam, entries: [], summary: "No changes" });
-      return;
+  // A phone's canvases open on the first change, so each pair of versions is drawn anew there, once its own diff is known.
+  const pair = `${baseId}|${headId}`;
+  const [lastPair, setLastPair] = useState(pair);
+  if (pair !== lastPair) {
+    setLastPair(pair);
+    if (isNarrowScreen()) {
+      setDiff(null);
+      setSharedViewport(null);
     }
-    let cancelled = false;
-    api
-      .getVersionDiff(workflowId, baseParam, headParam, {
-        branch: isCrossBranch ? undefined : baseBranch,
-        fromBranch: isCrossBranch ? baseBranch : undefined,
-        toBranch: isCrossBranch ? headBranch : undefined,
-        // The version a branch was cut from is listed on it, but its number is another branch's.
-        fromVersionId: baseId,
-        toVersionId: headId,
-      })
-      .then((res) => !cancelled && setDiff(res))
-      .catch((e) => !cancelled && setError(e instanceof Error ? e.message : "Failed to load diff"));
-    return () => {
-      cancelled = true;
-    };
+  }
+
+  // The diff, whenever base/head change (version mode only).
+  const askedDiff = useRef(0);
+  const loadDiff = useCallback(async () => {
+    if (!workflowId || baseParam === null || headParam === null || !baseId || !headId) return;
+    const ask = ++askedDiff.current;
+    try {
+      const isSame = baseParam === headParam && !isCrossBranch;
+      const found = isSame
+        ? { from_version: baseParam, to_version: headParam, entries: [], summary: "No changes" }
+        : await api.getVersionDiff(workflowId, baseParam, headParam, {
+            branch: isCrossBranch ? undefined : baseBranch,
+            fromBranch: isCrossBranch ? baseBranch : undefined,
+            toBranch: isCrossBranch ? headBranch : undefined,
+            // The version a branch was cut from is listed on it, but its number is another branch's.
+            fromVersionId: baseId,
+            toVersionId: headId,
+          });
+      if (ask !== askedDiff.current) return;
+      setDiff(found);
+      setFailure(null);
+    } catch (e) {
+      if (ask !== askedDiff.current) return;
+      setFailure({ message: e instanceof Error ? e.message : "Failed to load diff", of: "diff" });
+    }
   }, [workflowId, baseParam, headParam, baseId, headId, baseBranch, headBranch, isCrossBranch]);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- loadDiff() sets state for what it answers
+    void loadDiff();
+    return () => {
+      askedDiff.current += 1;
+    };
+  }, [loadDiff]);
 
   const baseJson = baseVersion?.workflow_json;
   const headJson = headVersion?.workflow_json;
@@ -227,7 +246,6 @@ export default function WorkflowDiffPage() {
   const unified = useMemo(() => buildUnifiedGraph(baseJson, headJson, diff), [baseJson, headJson, diff]);
   const summary = useMemo(() => (diff ? summarizeDiff(diff) : null), [diff]);
   const opensOn = useMemo(() => firstChange(unified), [unified]);
-  // On a phone the canvases open on the first change, so they wait until it is known.
   const isDrawn = diff !== null || !isNarrowScreen();
 
   const focusedDetail: NodeDiffDetail | null = useMemo(() => {
@@ -276,12 +294,16 @@ export default function WorkflowDiffPage() {
     );
   }
 
-  if (error) {
+  if (failure) {
     return (
-      <div className="min-h-screen flex items-center justify-center" style={{ background: "var(--orchestr-surface)" }}>
-        <div className="text-[13px]" style={{ color: "var(--orchestr-danger)" }}>
-          {error}
-        </div>
+      <div className="min-h-screen" style={{ background: "var(--orchestr-surface)" }}>
+        <PageHeader title="Compare versions" backLabel="Back to workflow" onBack={backToOverview} />
+        <main className="px-6 py-6">
+          <InlineError
+            message={failure.message}
+            retry={{ handBack, load: failure.of === "versions" ? loadVersions : loadDiff }}
+          />
+        </main>
       </div>
     );
   }
@@ -292,6 +314,7 @@ export default function WorkflowDiffPage() {
   if (insufficient) {
     return (
       <div
+        ref={content}
         className="min-h-screen flex flex-col items-center justify-center gap-3"
         style={{ background: "var(--orchestr-surface)" }}
       >
@@ -458,7 +481,7 @@ export default function WorkflowDiffPage() {
       )}
 
       {/* Two-canvas split. At <lg, stacks vertically. */}
-      <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-4 p-4">
+      <div ref={content} className="flex-1 grid grid-cols-1 lg:grid-cols-2 gap-4 p-4">
         <div className="flex flex-col gap-2 min-h-[400px]">
           <div className="text-[10px] uppercase tracking-wider" style={{ color: "var(--orchestr-ink-subtle)" }}>
             Base

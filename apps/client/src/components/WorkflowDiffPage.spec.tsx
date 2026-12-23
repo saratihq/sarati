@@ -1,7 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import WorkflowDiffPage from "@/components/WorkflowDiffPage";
+import { alertsAdded } from "@/lib/alertsAdded.testing";
 import type { UnifiedNode } from "@/lib/diffHelpers";
 
 const nav = vi.hoisted(() => ({ search: "", router: { push: vi.fn(), replace: vi.fn() } }));
@@ -11,10 +13,22 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/workflows/wf-1/compare",
   useRouter: () => nav.router,
 }));
-type CanvasProps = { preparsedNodes: UnifiedNode[]; highlightedNodeId: string | null; onNodeClick: (key: string) => void; opensOn?: UnifiedNode };
+type CanvasProps = {
+  preparsedNodes: UnifiedNode[];
+  highlightedNodeId: string | null;
+  onNodeClick: (key: string) => void;
+  opensOn?: UnifiedNode;
+  syncedViewport: { x: number } | null;
+  onViewportChange: (viewport: { x: number; y: number; zoom: number }) => void;
+};
 vi.mock("@/components/FlowCanvas", () => ({
-  default: ({ preparsedNodes, highlightedNodeId, onNodeClick, opensOn }: CanvasProps) => (
-    <ul aria-label="canvas" data-opens-on={opensOn?.name}>
+  default: ({ preparsedNodes, highlightedNodeId, onNodeClick, opensOn, syncedViewport, onViewportChange }: CanvasProps) => (
+    <ul
+      aria-label="canvas"
+      data-opens-on={opensOn?.name}
+      data-x={syncedViewport?.x}
+      onWheel={() => onViewportChange({ x: 77, y: 0, zoom: 1 })}
+    >
       {preparsedNodes.map((n) => (
         <li key={n.key} aria-current={n.key === highlightedNodeId}>
           <button onClick={() => onNodeClick(n.key)}>{`${n.key} ${n.name} ${n.status}`}</button>
@@ -56,6 +70,117 @@ describe("WorkflowDiffPage", () => {
     expect(within(header).getByRole("heading", { level: 1, name: "Compare versions" })).toBeInTheDocument();
     expect(within(header).getByRole("button", { name: "Back to workflow" })).toBeInTheDocument();
     expect(within(header).getByRole("combobox", { name: "Branch" })).toHaveValue("main");
+  });
+
+  it("keeps the way back when it can't load, for the versions as for the diff", async () => {
+    vi.mocked(api.listVersions).mockRejectedValueOnce(new Error("Couldn't reach the server"));
+    const user = userEvent.setup();
+    const { unmount } = render(<WorkflowDiffPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't reach the server");
+    expect(screen.getByRole("heading", { level: 1, name: "Compare versions" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(nav.router.push).toHaveBeenLastCalledWith("/workflows/wf-1/overview");
+    unmount();
+
+    nav.search = "branch=raise&base=1&head=2";
+    vi.mocked(api.getVersionDiff).mockRejectedValueOnce(new Error("Too big to compare"));
+    render(<WorkflowDiffPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Too big to compare");
+    await user.click(screen.getByRole("button", { name: "Back to workflow" }));
+    expect(nav.router.push).toHaveBeenLastCalledWith("/workflows/wf-1/overview?branch=raise");
+  });
+
+  it("holds its Retry while the versions load again, says so afresh when that fails, and hands focus to the canvases once they load", async () => {
+    type Versions = Awaited<ReturnType<typeof api.listVersions>>;
+    const again = Promise.withResolvers<Versions>();
+    const last = Promise.withResolvers<Versions>();
+    vi.mocked(api.listVersions)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockReturnValueOnce(again.promise)
+      .mockReturnValueOnce(last.promise);
+    const user = userEvent.setup();
+    render(<WorkflowDiffPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    const added = alertsAdded();
+
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Retrying…" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(api.listVersions).toHaveBeenCalledTimes(2);
+    await act(async () => again.reject(new Error("Couldn't reach the server")));
+    expect(added).toEqual(["Couldn't reach the server"]);
+    expect(screen.getByRole("button", { name: "Retry" })).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    await act(async () => last.resolve({ workflow_id: "wf-1", versions: [version(1), version(2)] } as Versions));
+    const canvases = await screen.findAllByRole("list", { name: "canvas" });
+    expect(document.body).not.toHaveFocus();
+    for (const canvas of canvases) expect(document.activeElement).toContainElement(canvas);
+    expect(document.activeElement).not.toContainElement(screen.getByRole("banner"));
+    expect(api.getVersionDiff).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the diff again, and not for the versions, when only the diff failed", async () => {
+    vi.mocked(api.getVersionDiff).mockRejectedValueOnce(new Error("Too big to compare"));
+    const user = userEvent.setup();
+    render(<WorkflowDiffPage />);
+
+    await user.click(await screen.findByRole("button", { name: "Retry" }));
+    expect(await screen.findAllByRole("list", { name: "canvas" })).toHaveLength(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(api.getVersionDiff).toHaveBeenCalledTimes(2);
+    expect(api.listVersions).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands focus to what it says instead when a Retry finds too few versions to compare", async () => {
+    vi.mocked(api.listVersions)
+      .mockRejectedValueOnce(new Error("Couldn't reach the server"))
+      .mockResolvedValueOnce({ workflow_id: "wf-1", versions: [version(1)] } as Awaited<ReturnType<typeof api.listVersions>>);
+    const user = userEvent.setup();
+    render(<WorkflowDiffPage />);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+
+    await user.keyboard("{Enter}");
+    const back = await screen.findByRole("button", { name: "← Back to overview" });
+    await waitFor(() => expect(document.body).not.toHaveFocus());
+    expect(document.activeElement).toContainElement(back);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it.each(["answers", "fails"])("takes only the last comparison asked for when an earlier one %s after it", async (how) => {
+    const first = Promise.withResolvers<api.DiffResponse>();
+    vi.mocked(api.getVersionDiff).mockReturnValueOnce(first.promise);
+    const { rerender } = render(<WorkflowDiffPage />);
+    await waitFor(() => expect(api.getVersionDiff).toHaveBeenCalledTimes(1));
+
+    nav.search = "base=2&head=1";
+    rerender(<WorkflowDiffPage />);
+    expect(await screen.findAllByText("No changes")).not.toHaveLength(0);
+    await act(async () => {
+      if (how === "fails") first.reject(new Error("Too big to compare"));
+      else first.resolve({ from_version: 1, to_version: 2, entries: [{ operation: "add_node", target_id: "n9" }], summary: "1 change" } as unknown as api.DiffResponse);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getAllByText("No changes")).not.toHaveLength(0);
+  });
+
+  it.each(["answers", "fails"])("keeps the branch last picked when an earlier one's versions %s after it", async (how) => {
+    type Versions = Awaited<ReturnType<typeof api.listVersions>>;
+    const first = Promise.withResolvers<Versions>();
+    vi.mocked(api.listVersions).mockReturnValueOnce(first.promise);
+    const { rerender } = render(<WorkflowDiffPage />);
+
+    nav.search = "branch=raise&base=1&head=2";
+    rerender(<WorkflowDiffPage />);
+    expect(await screen.findAllByRole("list", { name: "canvas" })).toHaveLength(2);
+    await act(async () => {
+      if (how === "fails") first.reject(new Error("Couldn't reach the server"));
+      else first.resolve({ workflow_id: "wf-1", versions: [] } as unknown as Versions);
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("list", { name: "canvas" })).toHaveLength(2);
   });
 
   it("gives what is compared a row of its own under the bar while the screen is narrow, where long names wrap", async () => {
@@ -145,6 +270,63 @@ describe("WorkflowDiffPage while the changes load", () => {
   it("shows a wider screen's at once", async () => {
     await open(1024);
     expect(canvases()).toHaveLength(2);
+  });
+
+  const pick = async (width: number) => {
+    vi.stubGlobal("innerWidth", width);
+    nav.search = "base=2&head=3";
+    const holding = (n: number) => ({ ...version(n), workflow_json: { nodes: steps, edges: [] } });
+    vi.mocked(api.listVersions).mockResolvedValue({ workflow_id: "wf-1", versions: [holding(1), holding(2), holding(3)] });
+    const changing = (name?: string): api.DiffResponse => ({
+      from_version: 1,
+      to_version: 2,
+      entries: name ? [{ operation: "modify_node", target_id: name, target_name: name, path: "parameters.code" } as api.DiffEntry] : [],
+      summary: "",
+    });
+    vi.mocked(api.getVersionDiff).mockResolvedValueOnce(changing("Check"));
+    const { rerender } = render(<WorkflowDiffPage />);
+    await waitFor(() => expect(canvases().map((c) => c.dataset.opensOn)).toEqual(["Check", "Check"]));
+    fireEvent.wheel(canvases()[0]);
+    expect(canvases().map((c) => c.dataset.x)).toEqual(["77", "77"]);
+
+    return async (search: string, name?: string) => {
+      const answer = Promise.withResolvers<api.DiffResponse>();
+      vi.mocked(api.getVersionDiff).mockReturnValueOnce(answer.promise);
+      const before = canvases();
+      nav.search = search;
+      rerender(<WorkflowDiffPage />);
+      const whileLoading = canvases();
+      await act(async () => answer.resolve(changing(name)));
+      return { before, whileLoading, after: canvases() };
+    };
+  };
+
+  it("draws a phone's canvases anew on the change of each pair picked, or on the first steps where a pair has none", async () => {
+    const compare = await pick(390);
+
+    const one = await compare("base=1&head=2", "Charge");
+    expect(one.whileLoading).toHaveLength(0);
+    expect(one.after.map((c) => [c.dataset.opensOn, c.dataset.x])).toEqual([["Charge", undefined], ["Charge", undefined]]);
+
+    const none = await compare("base=1&head=3");
+    expect(none.whileLoading).toHaveLength(0);
+    expect(none.after.map((c) => [c.dataset.opensOn, c.dataset.x])).toEqual([[undefined, undefined], [undefined, undefined]]);
+  });
+
+  it("keeps a wider screen's canvases, and where they were moved to, when another pair is picked", async () => {
+    const { before, whileLoading, after } = await (await pick(1024))("base=1&head=2", "Charge");
+    expect(whileLoading).toEqual(before);
+    expect(after).toEqual(before);
+    expect(after.map((c) => c.dataset.x)).toEqual(["77", "77"]);
+  });
+
+  it("still has its canvases on a phone that was wide while the pair was picked", async () => {
+    const compare = await pick(1024);
+    await compare("base=1&head=2", "Charge");
+    vi.stubGlobal("innerWidth", 390);
+    fireEvent.click(within(canvases()[1]).getByRole("button", { name: /Charge/ }));
+    expect(screen.getByRole("dialog", { name: "Diff for Charge" })).toBeInTheDocument();
+    expect(screen.getAllByRole("list", { name: "canvas", hidden: true })).toHaveLength(2);
   });
 });
 

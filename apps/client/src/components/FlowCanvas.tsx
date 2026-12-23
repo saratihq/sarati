@@ -87,8 +87,6 @@ interface FlowCanvasProps {
   onAppendAfter?: (nodeName: string | null) => void;
   /** Clicking empty canvas — used to close the inspector. */
   onCanvasClick?: () => void;
-  /** Bump when the space around the canvas changes, so an editable canvas refits to its new footprint. */
-  refitKey?: number;
   /** Pre-parsed diff mode — unified nodes/edges with ghosts. */
   preparsedNodes?: UnifiedNode[];
   preparsedEdges?: UnifiedEdge[];
@@ -369,7 +367,6 @@ function FlowCanvasInner({
   onInsertBetween,
   onAppendAfter,
   onCanvasClick,
-  refitKey,
   preparsedNodes,
   preparsedEdges,
   highlightedNodeId,
@@ -478,23 +475,6 @@ function FlowCanvasInner({
     editable,
     staticEntrance,
   ]);
-
-  // THE framing every editor re-fit uses.
-  const refit = useCallback(
-    (duration = 300) => fitView({ ...FRAME, duration }),
-    [fitView],
-  );
-
-  // Refit when the workspace resizes, or the graph sits half-clipped under the new panel edge.
-  const refitKeyRef = useRef(refitKey);
-  useEffect(() => {
-    if (refitKey === undefined || refitKey === refitKeyRef.current) return;
-    refitKeyRef.current = refitKey;
-    if (!editable || usePreparsed) return;
-    // Delayed past the flex reflow, so React Flow has measured the new width.
-    const t = window.setTimeout(() => refit(), 80);
-    return () => window.clearTimeout(t);
-  }, [refitKey, editable, usePreparsed, refit]);
 
   // Keep editor adds on camera: a new step lands right of the widest node, often off-viewport or under
   // the catalog. `fitView` can't bring it in: React Flow doesn't hold the step yet.

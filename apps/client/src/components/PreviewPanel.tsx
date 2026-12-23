@@ -327,7 +327,6 @@ export default function PreviewPanel({
         }
       >
         <FlowCanvas
-          refitKey={0}
           workflowJson={workflowJson}
           workflowIr={workflowIr}
           editable={canEditIr}
