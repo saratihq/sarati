@@ -190,6 +190,16 @@ describe("the compose page where the composer covers the canvas", () => {
     expect(openStep.mock.calls).toEqual([[sendReport("").id]]);
     expect(composerIsOpen()).toBe(open);
   });
+
+  it("holds Save for a step's name that is too long, and names the step", async () => {
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    const long = "n".repeat(201);
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, { ...sendReport("Weekly"), name: long }])));
+
+    expect(await screen.findByRole("button", { name: `Fill in to save: ${long}: shorter name` })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Save/ })).toBeDisabled();
+  });
 });
 
 describe("the compose page left while it creates the workflow", () => {

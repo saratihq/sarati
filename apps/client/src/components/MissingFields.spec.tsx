@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import MissingFields from "@/components/MissingFields";
-import type { MissingField } from "@/lib/workflow-validation";
+import { STEP_NAME, type MissingField } from "@/lib/workflow-validation";
 
 const gap = (nodeId: string, nodeName: string, label: string): MissingField => ({ nodeId, nodeName, field: label.toLowerCase(), label });
 const to = gap("mail", "Send mail", "To");
@@ -25,6 +25,15 @@ describe("the header's line on what a save still waits for", () => {
     render(<MissingFields missing={[to, subject, url]} onOpen={() => {}} />);
     expect(line()).toHaveTextContent(/^3 required fields missing$/);
     expect(line().title).toBe("Fill in to save:\nSend mail: To, Subject\nCall it: URL");
+  });
+
+  it("doesn't call a name that is too long a missing field", () => {
+    const name = "Send the report ".repeat(13);
+    const long: MissingField = { nodeId: "mail", nodeName: name, field: STEP_NAME, label: "shorter name" };
+    const { rerender } = render(<MissingFields missing={[long]} onOpen={() => {}} />);
+    expect(line()).toHaveTextContent(/^Send the report Sen…: shorter name$/);
+    rerender(<MissingFields missing={[long, to, url]} onOpen={() => {}} />);
+    expect(line()).toHaveTextContent(/^3 fields to fix$/);
   });
 
   it("cuts a long step name, never the field after it, and still says the whole name", () => {

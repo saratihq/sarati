@@ -22,6 +22,7 @@ import { irCanvasKey } from "@/lib/irCompare";
 import { getIrEdges, getIrNodes, stepsBefore, type IrNode } from "@/lib/irGraph";
 import { REAL_RUN_CONSEQUENCE, REAL_RUN_STEP_NOTE } from "@/lib/realRun";
 import { stepCallability } from "@/lib/stepCallability";
+import { MAX_STEP_NAME, stepNameProblem } from "@/lib/stepName";
 import { lookUp, REFERENCE } from "@/lib/referenceGrammar";
 import { canTestAlone, dataForTest, whereToGet } from "@/lib/testData";
 import { toast } from "@/lib/toast";
@@ -4666,6 +4667,7 @@ export default function IrNodeInspector({
 
   if (!node) return null;
   const params = node.parameters ?? {};
+  const nameProblem = stepNameProblem(node.name);
   // Each of these node types owns its own params through a dedicated editor below, so the generic
   // field form must exclude them (see the filter under `keys`).
   const isSwitch = node.node_type === "orchestr:switch";
@@ -5116,10 +5118,18 @@ export default function IrNodeInspector({
           <input
             value={node.name ?? ""}
             onChange={(e) => updateIrNode(node.id, { name: e.target.value })}
+            maxLength={MAX_STEP_NAME}
             aria-label="Step title"
+            aria-invalid={nameProblem !== null}
+            aria-describedby={nameProblem ? "step-name-problem" : undefined}
             className="w-full bg-transparent border-none outline-none text-[13px] font-semibold"
             style={{ color: "var(--orchestr-ink)" }}
           />
+          {nameProblem && (
+            <p id="step-name-problem" className="text-[10px] m-0 mt-0.5" style={{ color: "var(--orchestr-warning)" }}>
+              {nameProblem}
+            </p>
+          )}
           <div
             className="text-[10px] mt-0.5 flex items-center gap-1.5 min-w-0"
             style={{ color: "var(--orchestr-ink-subtle)" }}

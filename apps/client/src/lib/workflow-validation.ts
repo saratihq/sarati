@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { catalogEntryFor } from "@/components/NodeCatalogPanel";
 import { isNativeOrTriggerType, opDropsRight } from "@/lib/constants";
 import { humanizeKey } from "@/lib/format";
+import { stepNameProblem } from "@/lib/stepName";
 import type { NodeParamSchema } from "@/api/client";
 
 // Pre-deploy required-field validation: walks the IR against each node's catalog schema so the
@@ -175,6 +176,21 @@ export async function collectMissingRequired(
     }
   }
   return missing;
+}
+
+/** The `field` of a step whose name is too long to save. */
+export const STEP_NAME = "node_name";
+
+function namesTooLong(ir: Record<string, unknown> | null): MissingField[] {
+  return irNodes(ir).flatMap(({ id, name = "" }) =>
+    stepNameProblem(name) ? [{ nodeId: id, nodeName: name, field: STEP_NAME, label: "shorter name" }] : [],
+  );
+}
+
+/** What a save waits for. A run waits for the required fields alone: a branch may still hold a longer name, and what it holds runs. */
+export function useMissingToSave(ir: Record<string, unknown> | null): MissingField[] {
+  const required = useMissingRequired(ir);
+  return useMemo(() => [...namesTooLong(ir), ...required], [ir, required]);
 }
 
 /** Live required-field validation for the current document; recomputes on shape/param/name changes, not drags. */

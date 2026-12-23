@@ -6,6 +6,7 @@ import { dropDraftsOf, type DraftBase } from "@/lib/drafts";
 import { draftOnScreen, type OwnDraft } from "@/lib/useDraftAutosave";
 import { localSessionUserId, readLocalSession } from "@/lib/localSession";
 import { firstAndMore, warnSaved } from "@/lib/save-warnings";
+import { nameForNewStep } from "@/lib/stepName";
 import { toast } from "@/lib/toast";
 import * as irGraph from "@/lib/irGraph";
 import { irCanvasKey, irContentKey } from "@/lib/irCompare";
@@ -853,7 +854,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
                   defaultParamsFromSchema(entry.parameters);
     const node = {
       id,
-      name: entry.name,
+      name: nameForNewStep(entry.name),
       node_type: entry.type,
       type_version: 1,
       parameters: defaults,
@@ -1028,6 +1029,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
       const pos = (n.position as { x?: number; y?: number }) ?? {};
       return {
         ...n,
+        ...(typeof n.name === "string" ? { name: nameForNewStep(n.name) } : {}),
         id,
         position: { x: (pos.x ?? 0) + PASTE_OFFSET, y: (pos.y ?? 0) + PASTE_OFFSET },
       };

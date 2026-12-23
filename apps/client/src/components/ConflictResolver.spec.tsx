@@ -116,6 +116,25 @@ describe("ConflictResolver", () => {
     expect(screen.getByRole("textbox", { name: "Custom value (JSON)" })).toHaveValue('"ben"');
   });
 
+  it("refuses a step's name longer than a save takes, and only a name", async () => {
+    const long = "n".repeat(201);
+    const { onResolve } = setup([
+      fieldConflict({ field_path: "name", source_value: long }),
+      fieldConflict({ field_path: "parameters.name", source_value: long }),
+    ]);
+    for (const edit of screen.getAllByRole("radio", { name: /Edit/ })) await userEvent.click(edit);
+    const [name, parameter] = screen.getAllByRole("textbox", { name: "Custom value (JSON)" });
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(parameter).toHaveAttribute("aria-invalid", "false");
+    expect(screen.getByText("A step's name can have at most 200 characters. This one has 201.")).toBeInTheDocument();
+    expect(screen.getByText("1 of 2 resolved")).toBeInTheDocument();
+    expect(completeButton()).toBeDisabled();
+
+    fireEvent.change(name, { target: { value: JSON.stringify(long.slice(1)) } });
+    await userEvent.click(completeButton());
+    expect(onResolve.mock.calls[0][0].map(({ value }: { value: string }) => value.length)).toEqual([200, 201]);
+  });
+
   it("refuses to complete while a custom value is not valid JSON", async () => {
     setup([fieldConflict()]);
     await userEvent.click(screen.getByRole("radio", { name: /Edit/ }));
