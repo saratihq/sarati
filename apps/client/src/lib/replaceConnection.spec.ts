@@ -7,6 +7,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof api>()),
   listConnections: vi.fn(),
   renameConnection: vi.fn(),
+  testConnection: vi.fn(async () => ({ ok: false, status: "expired" })),
 }));
 vi.mock("@/api/environments", async (importOriginal) => ({
   ...(await importOriginal<typeof envApi>()),
@@ -34,5 +35,19 @@ describe("retireReplaced", () => {
     await expect(retireReplaced(OLD, "new", true)).resolves.toBe("No new connection of the same app was found, so it wasn't removed.");
     expect(envApi.deleteConnection).not.toHaveBeenCalled();
     expect(api.renameConnection).not.toHaveBeenCalled();
+  });
+
+  it("keeps an old one that couldn't be tested, as it may work by now", async () => {
+    vi.mocked(api.testConnection).mockRejectedValueOnce(new api.ApiError("Too many tests", 429));
+    await expect(retireReplaced(OLD, "new", true)).resolves.toContain("It couldn't be tested just now");
+    expect(envApi.deleteConnection).not.toHaveBeenCalled();
+    expect(api.renameConnection).not.toHaveBeenCalled();
+  });
+
+  it("gives its name on where it is gone already, which no test of it can say", async () => {
+    vi.mocked(api.testConnection).mockRejectedValueOnce(new api.ApiError("Connection not found", 404));
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [NEW] });
+    await expect(retireReplaced(OLD, "new", true)).resolves.toBeNull();
+    expect(api.renameConnection).toHaveBeenCalledExactlyOnceWith("new", "Sales");
   });
 });

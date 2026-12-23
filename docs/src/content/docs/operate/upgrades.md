@@ -436,6 +436,16 @@ failed, and the connection could end as **Expired** though it still worked. Now 
 
 If a connection says *The provider declined to renew access*, press **Test** once before you reconnect it.
 
+- **The step that finds a sign-in ended** now says that its account isn't active, as every later one does. The
+  app's own words are in the service's log.
+- **An authorization URL with a `?` in it** now works for an OAuth app of your own.
+
+#### An API key is told less of other workspaces
+
+A connection can be assigned to environments in several workspaces. To an API key,
+`GET /api/connections/<id>/references` and a refused `DELETE /api/connections/<id>` now name only those in the
+workspace the key is for. `unlisted` says how many more there are.
+
 #### An `Idempotency-Key` answers only whoever sent it
 
 A key or agent now gets back only its own kept answers. If you change your API key, or reconnect an

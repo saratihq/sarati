@@ -1,6 +1,6 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import * as envApi from "@/api/environments";
 import ConnectionsDialog from "@/components/ConnectionsDialog";
@@ -21,6 +21,7 @@ vi.mock("@/api/client", async (importOriginal) => ({
   createManagedLink: vi.fn(),
   getConnectionStatus: vi.fn(),
   renameConnection: vi.fn(),
+  testConnection: vi.fn(async () => ({ ok: false, status: "expired" })),
   deleteConnection: vi.fn(),
   connectionAccount: vi.fn(async () => ({ account: null })),
 }));
@@ -49,6 +50,7 @@ const own = (id: string, provider: string, display_name: string): api.Connection
 const SALES = own("sales", "asana", "Sales");
 const SUPPORT = own("support", "hubspot", "Support");
 const EMEA = own("emea", "asana", "EMEA");
+const OPS: api.Connection = { id: "ops", provider: "gmail", display_name: "Ops", auth_type: "managed", status: "expired" };
 const SLACK: api.Connection = { id: "slack", provider: "slack", display_name: "Team", auth_type: "managed", status: "expired" };
 
 describe("ConnectionsDialog: several sign-ins at once", () => {
@@ -83,9 +85,9 @@ describe("ConnectionsDialog: several sign-ins at once", () => {
     });
     // Ends the sign-in the test before left waiting.
     await act(async () => void openSignInWindow());
+    vi.mocked(api.deleteConnection).mockClear();
     useToasts.setState({ toasts: [] });
   });
-  afterEach(() => vi.useRealTimers());
 
   async function open(...connections: api.Connection[]) {
     list = connections;
@@ -115,7 +117,7 @@ describe("ConnectionsDialog: several sign-ins at once", () => {
   const stopped = (app: string, name: string) => [
     "info",
     `${app} sign-in stopped`,
-    `Another sign-in took over its window; “${name}” is still there.`,
+    `Another sign-in took over its window; “${name}” is still there. If you had approved it already, the new connection shows under Connected.`,
   ];
 
   it.each([
@@ -144,6 +146,16 @@ describe("ConnectionsDialog: several sign-ins at once", () => {
     await consent("asana", "1");
     expect(names()).toEqual([["sales", "Sales"], ["emea", "EMEA"], ["new", null]]);
     expect(screen.getByRole("button", { name: "Connecting…" })).toBeVisible();
+  });
+
+  it("lists what the earlier one had connected already when it was stopped", async () => {
+    const { signInAgain } = await open(SALES, SUPPORT);
+    await signInAgain("Sales");
+    list = [...list, { id: "approved", provider: "asana", display_name: "Approved", auth_type: "oauth2", status: "active" }];
+    expect(screen.queryByText("Approved")).not.toBeInTheDocument();
+    await signInAgain("Support");
+    expect(await screen.findByText("Approved")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Reconnect Sales" })).toBeVisible();
   });
 
   it("keeps the old one where another app is connected after its Reconnect was opened", async () => {
@@ -206,40 +218,84 @@ describe("ConnectionsDialog: several sign-ins at once", () => {
     });
   });
 
-  describe("beside one-click", () => {
+  describe("with one-click", () => {
+    let statuses: Record<string, api.ConnectionLinkStatus>;
     beforeEach(() => {
-      vi.mocked(api.createManagedLink).mockResolvedValue({ connection_id: "linked", redirect_url: "https://slack.example.com/" } as never);
-      vi.mocked(api.getConnectionStatus).mockResolvedValue({ status: "pending" });
+      statuses = {};
+      vi.mocked(api.createManagedLink).mockImplementation(async (app) => {
+        statuses[`new-${app}`] = "pending";
+        return { connection_id: `new-${app}`, redirect_url: `https://${app}.example.com/` } as never;
+      });
+      vi.mocked(api.getConnectionStatus).mockImplementation(async (id) => ({ status: statuses[id] }));
     });
+    const approve = (app: string) => {
+      statuses[`new-${app}`] = "active";
+      list = [...list, { id: `new-${app}`, provider: app, display_name: null, auth_type: "managed", status: "active" }];
+    };
+    const reconnectButton = (name: string) => screen.getByRole("button", { name: `Reconnect ${name}` });
 
     it("stops the earlier one, and the old one stays", async () => {
       const { user, signInAgain } = await open(SALES, SLACK);
       await signInAgain("Sales");
-      await user.click(screen.getByRole("button", { name: "Reconnect Team" }));
+      await user.click(reconnectButton("Team"));
       await waitFor(() => expect(said()).toEqual(stopped("Asana", "Sales").slice(1)));
       expect(popup.location.href).toBe("https://slack.example.com/");
       expect(names()).toEqual([["sales", "Sales"], ["slack", "Team"]]);
 
-      vi.mocked(api.getConnectionStatus).mockResolvedValue({ status: "active" });
-      list = [...list, { ...SLACK, id: "linked", display_name: null, status: "active" }];
-      await waitFor(() => expect(names()).toEqual([["sales", "Sales"], ["linked", "Team"]]), { timeout: 3_000 });
+      approve("slack");
+      await waitFor(() => expect(names()).toEqual([["sales", "Sales"], ["new-slack", "Team"]]), { timeout: 3_000 });
       expect(popup.closed).toBe(true);
     });
 
     it("is stopped by the later one, takes its unfinished connection back and leaves the window alone", async () => {
       vi.mocked(api.listManagedApps).mockResolvedValue({ apps: [{ slug: "slack", name: "Slack" }] } as never);
-      vi.useFakeTimers({ shouldAdvanceTime: true });
       const { user, signInAgain } = await open(SALES);
       await user.click(await screen.findByTestId("managed-app-slack"));
       await signInAgain("Sales");
       await waitFor(() =>
         expect(toasts()).toEqual([["info", "Slack sign-in stopped", "Another sign-in took over its window. No Slack connection was added."]]),
       );
-      expect(api.deleteConnection).toHaveBeenCalledExactlyOnceWith("linked");
+      expect(api.deleteConnection).toHaveBeenCalledExactlyOnceWith("new-slack");
       expect(popup.closed).toBe(false);
       expect(popup.location.href).toMatch(/^https:\/\/asana/);
       await consent("asana", "1");
       await waitFor(() => expect(names()).toEqual([["new", "Sales"]]));
+    });
+
+    it("gives way to another one-click Reconnect, which then replaces its own old one only", async () => {
+      const { user } = await open(SLACK, OPS);
+      await user.click(await screen.findByRole("button", { name: "Reconnect Team" }));
+      await waitFor(() => expect(popup.location.href).toBe("https://slack.example.com/"));
+      expect(reconnectButton("Team")).toBeDisabled();
+      await user.click(reconnectButton("Ops"));
+      await waitFor(() => expect(toasts().map(([, title]) => title)).toEqual(["Slack sign-in stopped"]));
+      expect(popup.location.href).toBe("https://gmail.example.com/");
+      expect(reconnectButton("Team")).toBeEnabled();
+      expect(reconnectButton("Ops")).toBeDisabled();
+
+      approve("gmail");
+      await waitFor(() => expect(names()).toEqual([["slack", "Team"], ["new-gmail", "Ops"]]), { timeout: 3_000 });
+    });
+
+    it("can be tried again after one that didn't start", async () => {
+      vi.mocked(api.createManagedLink).mockRejectedValueOnce(new Error("offline"));
+      const { user } = await open(SLACK);
+      await user.click(await screen.findByRole("button", { name: "Reconnect Team" }));
+      await waitFor(() => expect(toasts()).toEqual([["error", "Couldn't start connecting Slack", "offline"]]));
+      expect(reconnectButton("Team")).toBeEnabled();
+      await user.click(reconnectButton("Team"));
+      await waitFor(() => expect(popup.location.href).toBe("https://slack.example.com/"));
+    });
+
+    it("replaces its old one though it was stopped, where the account was connected by then", async () => {
+      const { user } = await open(SLACK, OPS);
+      await user.click(await screen.findByRole("button", { name: "Reconnect Team" }));
+      await waitFor(() => expect(popup.location.href).toBe("https://slack.example.com/"));
+      approve("slack");
+      await user.click(reconnectButton("Ops"));
+      await waitFor(() => expect(names()).toEqual([["ops", "Ops"], ["new-slack", "Team"]]));
+      expect(popup.closed).toBe(false);
+      expect(api.deleteConnection).not.toHaveBeenCalled();
     });
   });
 });

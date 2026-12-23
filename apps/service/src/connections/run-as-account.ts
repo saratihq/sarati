@@ -255,6 +255,16 @@ const MEANWHILE: Record<WhileHeld, (label: string) => string> = {
     `a change to it waits, so it starts no run until the account is active again, and then starts afresh, without what happened at ${label} meanwhile`,
 };
 
+/** An account found not to be active when its credential was asked for, and marked so; its message is for where no step runs. */
+export class AccountInactiveError extends DomainError {
+  constructor(app: string) {
+    super(
+      `This ${app} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+      422,
+    );
+  }
+}
+
 /** What a trigger held while its slot's account isn't active says: what it does meanwhile, and what releases it (#11). */
 export function heldTriggerMessage(environment: string, trigger: NamedStep, meanwhile: WhileHeld): string {
   const label = trigger.label ?? trigger.app;

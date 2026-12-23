@@ -9,6 +9,7 @@ import request from 'supertest';
 
 import { AppModule } from '../src/app.module';
 import { sessionFor } from './support/accounts';
+import { insertApiKey } from './support/api-keys';
 import { configureApp } from '../src/bootstrap';
 import { ConnectionsService } from '../src/connections/connections.service';
 import { TriggerReconcilerService } from '../src/triggers/canvas/trigger-reconciler.service';
@@ -693,12 +694,11 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     wfId = dep.body.workflow_id as string;
 
     const refs = await asA(http().get(`/api/connections/${c2}/references`)).expect(200);
-    expect(refs.body).toEqual({
-      references: [
-        { environment_id: prodId, environment: 'production', workflows_affected: 1 },
-        { environment_id: uatId, environment: 'uat', workflows_affected: 0 },
-      ],
-    });
+    const team = [
+      { environment_id: prodId, environment: 'production', workspace: 'Acme Envs', workflows_affected: 1 },
+      { environment_id: uatId, environment: 'uat', workspace: 'Acme Envs', workflows_affected: 0 },
+    ];
+    expect(refs.body).toEqual({ references: team, unlisted: 0 });
     // A foreign caller can't even see the references (indistinguishable 404).
     await asB(http().get(`/api/connections/${c2}/references`)).expect(404);
 
@@ -707,6 +707,39 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     expect(blocked.body.detail).toMatch(/assigned to environment slots/i);
     expect(blocked.body.references).toEqual(refs.body.references);
 
+    // A key is told the names in its own workspace, and of the others only how many there are.
+    const key = await insertApiKey(db, userA, personalA);
+    const byKey = (r: request.Test): request.Test => r.set('Authorization', `Bearer ${key}`);
+    const bothTell = async (told: {
+      references: Array<{ environment: string }>;
+      unlisted: number;
+    }): Promise<void> => {
+      const read = await byKey(http().get(`/api/connections/${c2}/references`)).expect(200);
+      expect(read.body).toEqual(told);
+      const refused = await byKey(http().delete(`/api/connections/${c2}`)).expect(409);
+      expect(refused.body).toMatchObject({ code: 'CONNECTION_IN_USE', ...told });
+    };
+    await bothTell({ references: [], unlisted: 2 });
+    const personalProd = await db.query<{ id: string }>(
+      `SELECT id FROM environments WHERE org_id = $1 AND is_prod`,
+      [personalA],
+    );
+    const own = {
+      environment_id: personalProd.rows[0]!.id,
+      environment: 'production',
+      workspace: 'Personal',
+      workflows_affected: 0,
+    };
+    await db.query(
+      `INSERT INTO environment_connections (environment_id, app, connection_id) VALUES ($1, 'slack', $2)`,
+      [own.environment_id, c2],
+    );
+    await bothTell({ references: [own], unlisted: 2 });
+    const everywhere = await asA(http().get(`/api/connections/${c2}/references`)).expect(200);
+    expect(everywhere.body.unlisted).toBe(0);
+    expect(everywhere.body.references).toHaveLength(3);
+    expect(everywhere.body.references).toEqual(expect.arrayContaining([own, ...team]));
+
     // …and force removes it, cascading its slot rows away.
     const forced = await asA(http().delete(`/api/connections/${c2}?force=true`)).expect(200);
     expect(forced.body).toEqual({ status: 'deleted' });
@@ -714,7 +747,7 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
     expect(envs.find((e) => e.id === prodId)!.slots).toEqual([]);
     expect(envs.find((e) => e.id === uatId)!.slots).toEqual([]);
     const noRefs = await asA(http().get(`/api/connections/${c1}/references`)).expect(200);
-    expect(noRefs.body).toEqual({ references: [] });
+    expect(noRefs.body).toEqual({ references: [], unlisted: 0 });
   });
 
   it('THE CROWN JEWEL: an env-scoped fire resolves the step through the SLOT; Default stays personal; an emptied slot fails honestly', async () => {

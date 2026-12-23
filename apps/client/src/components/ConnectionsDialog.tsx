@@ -12,7 +12,7 @@ import { loadByoApps, type ByoApp } from "@/lib/byoConnect";
 import { accountLabel, appDisplayName, connectionCalled, connectedWhereAlike, connectionHealth, describeAccount } from "@/lib/connections";
 import { timeAgo } from "@/lib/format";
 import { connectAppWithFeedback } from "@/lib/managedConnect";
-import { retireReplaced } from "@/lib/replaceConnection";
+import { environmentNames, retireReplaced } from "@/lib/replaceConnection";
 import { toast } from "@/lib/toast";
 import { useNodeIcons } from "@/store/useNodeIcons";
 import ByoConnectForm from "./ByoConnectForm";
@@ -97,6 +97,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
    * Which account each connection answers as. The list carries every answer the provider has given;
    * a connection never asked yet is asked after the list lands, so a chip without one is honest.
    */
+  const asked = useRef(new Set<string>());
   const fillAccounts = useCallback((rows: Connection[]) => {
     for (const row of rows) {
       const known = row.account;
@@ -104,6 +105,10 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         setAccounts((prev) => ({ ...prev, [row.id]: known }));
         continue;
       }
+      // Once per state it is in: every try of a key reads the list again, and requests are limited by the minute.
+      const question = `${row.id} ${row.status}`;
+      if (asked.current.has(question)) continue;
+      asked.current.add(question);
       void api
         .connectionAccount(row.id)
         .then(({ account }) => {
@@ -111,6 +116,7 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
         })
         .catch(() => {
           /* identity is additive — a connection that cannot answer just stays unlabelled */
+          asked.current.delete(question);
         });
     }
   }, []);
@@ -246,7 +252,6 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
 
   // Reconnect goes the way the connection was made: the form for a pasted key or an OAuth app, else the hosted flow, then retires the row the fresh account takes the place of.
   const reconnect = async (c: Connection) => {
-    if (reconnectingId) return;
     toast.settled(c.id);
     if (!isOneClick(c)) {
       setReplacing((before) => ({ id: c.id, asked: (before?.asked ?? 0) + 1 }));
@@ -261,7 +266,8 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
       if (stays) toast.warning(`The old ${appLabel(c.provider)} connection is still there`, stays);
       refreshConnections();
     } finally {
-      setReconnectingId(null);
+      // Unless a later one took over.
+      setReconnectingId((now) => (now === c.id ? null : now));
     }
   };
 
@@ -562,12 +568,9 @@ function ConnectionsDialogBody({ onClose }: { onClose: () => void }) {
 
 // "prod (2 workflows), staging" — each referencing environment, with its workflow count when known.
 function referencesLabel(references: ConnectionReference[]): string {
+  const names = environmentNames(references);
   return references
-    .map((r) =>
-      r.workflows_affected > 0
-        ? `${r.environment} (${r.workflows_affected} workflow${r.workflows_affected === 1 ? "" : "s"})`
-        : r.environment,
-    )
+    .map(({ workflows_affected: count }, i) => (count > 0 ? `${names[i]} (${count} workflow${count === 1 ? "" : "s"})` : names[i]))
     .join(", ");
 }
 

@@ -679,9 +679,11 @@ step runs as on the step. If it says its account no longer exists or isn't yours
 on the step was removed, or belongs to a teammate — pick one of yours. If it says its account is for
 another app, the account picked on the step connects a different app — pick one for this one. If it
 says its account isn't active, the sign-in picked on the step was never finished or has expired —
-pick another of your accounts for the app on the step. If it says the step runs only on a one-click
-(managed) account, its action runs only through one-click sign-in — connect the app that way, and
-pick that account if the step names another. See [Connections](/build/connections/#using-one-in-a-step).
+pick another of your accounts for the app on the step. A sign-in made without one-click can also end
+when the service or its database goes down in the moment after the app renewed it and before Sarati
+saved that: reconnect it. If it says the step runs only on a one-click (managed) account, its action
+runs only through one-click sign-in — connect the app that way, and pick that account if the step
+names another. See [Connections](/build/connections/#using-one-in-a-step).
 
 Under an environment the message names it instead —
 `production has no gmail account assigned, so "Email me the report" can't run there`,

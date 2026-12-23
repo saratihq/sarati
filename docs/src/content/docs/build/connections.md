@@ -199,11 +199,11 @@ refuses them, choose **Change your OAuth app's details**. The secret is never sh
 
 - **If the app refuses the new key,** Sarati doesn't keep it, and the old connection stays as it was.
 - **Once the new one works,** the old one is removed, and the new one has its name.
-- **Both stay, and Sarati says so,** if the old one works again by then, if an environment still uses it, or if
-  the app gave no clear answer about the new key.
+- **Both stay, and Sarati says so,** if the old one works again by then or can't be tested just then, if an
+  environment still uses it, or if the app gave no clear answer about the new key.
 
 The new connection doesn't take over what pointed at the old one. Pick it on each step and trigger that names
-the old one. An environment holds it only once an owner assigns it there, under **Integrations → Environments**.
+the old one. An environment holds it only once you assign it there, under **Integrations → Environments**.
 
 ## Losing the key
 

@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setActiveOrgId } from "@/api/client";
-import { listEnvironments, RenameMovesUrlsError, renameEnvironment, type UrlChange } from "@/api/environments";
+import {
+  ConnectionInUseError,
+  deleteConnection,
+  listEnvironments,
+  RenameMovesUrlsError,
+  renameEnvironment,
+  type UrlChange,
+} from "@/api/environments";
 
 const moved: UrlChange = {
   workflow_id: "wf1",
@@ -34,6 +41,17 @@ describe("listEnvironments", () => {
 
     const sent = fetchMock.mock.calls.map(([, init]) => (init?.headers as Record<string, string>)["X-Org-Id"]);
     expect(sent).toEqual(["org-b", "org-a", "org-a"]);
+  });
+});
+
+describe("deleteConnection", () => {
+  it("counts a connection that is already gone as deleted, and nothing else", async () => {
+    answer(404, { detail: "Connection not found" });
+    await expect(deleteConnection("c1")).resolves.toBeUndefined();
+    answer(500, { detail: "Internal error" });
+    await expect(deleteConnection("c1")).rejects.toMatchObject({ status: 500 });
+    answer(409, { detail: "In use", references: [] });
+    await expect(deleteConnection("c1")).rejects.toBeInstanceOf(ConnectionInUseError);
   });
 });
 

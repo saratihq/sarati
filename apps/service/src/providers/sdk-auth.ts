@@ -10,6 +10,7 @@ import {
 import { DomainError } from '../common/domain-error';
 import type { ConnectionsService } from '../connections/connections.service';
 import {
+  AccountInactiveError,
   connectionIdOf,
   type LostAccount,
   lostAccountMessage,
@@ -100,7 +101,11 @@ export async function resolveSdkAuthHandle(
     }
 
     // BYO/direct connection: decrypt and shape into an SDK DirectCredential.
-    const credential = await ctx.connections.getCredential(ctx.externalUserId, connectionId);
+    const credential = await ctx.connections
+      .getCredential(ctx.externalUserId, connectionId)
+      .catch(async (err: unknown) => {
+        throw err instanceof AccountInactiveError ? await lostAccount(ctx, 'inactive') : err;
+      });
     const direct = toDirectCredential(scheme, credential);
     if (!direct) throw await lostAccount(ctx, credential === null ? 'removed' : credentialGap(scheme));
     return createDirectAuth(scheme, direct, fetchOptions);

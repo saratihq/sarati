@@ -81,19 +81,20 @@ export class OAuthService {
   }
 
   buildAuthorizeUrl(cfg: OAuthProviderConfig, state: string, codeVerifier: string | null): string {
-    const params = new URLSearchParams({
-      response_type: 'code',
-      client_id: cfg.clientId,
-      redirect_uri: cfg.redirectUri,
-      state,
-    });
+    // Set, not appended: what the URL already has stays, except under a name of ours.
+    const url = new URL(cfg.authUrl);
+    const params = url.searchParams;
+    params.set('response_type', 'code');
+    params.set('client_id', cfg.clientId);
+    params.set('redirect_uri', cfg.redirectUri);
+    params.set('state', state);
     if (cfg.scopes.length > 0) params.set('scope', cfg.scopes.join(' '));
     for (const [key, value] of Object.entries(cfg.authExtraParams)) params.set(key, value);
     if (cfg.usePkce && codeVerifier) {
       params.set('code_challenge', pkceChallenge(codeVerifier));
       params.set('code_challenge_method', 'S256');
     }
-    return `${cfg.authUrl}?${params.toString()}`;
+    return url.toString();
   }
 
   async completeAuthorization(userId: string, code: string, state: string): Promise<ConnectionSummary> {

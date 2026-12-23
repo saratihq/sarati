@@ -1194,6 +1194,45 @@ describe('an app trigger listens only as a slot that serves it (e2e, isolated DB
     },
   );
 
+  it('a poll that finds its account ended says so in its own words, and the trigger is then held', async () => {
+    const tokens = await tokenEndpoint(400);
+    try {
+      const { app: appSlug, name, nodeType, props } = TRIGGERS.polling;
+      const { org, production } = await workspace('ends at a poll');
+      const account = await oauthConnection(appSlug, tokens.url);
+      await assignSlot(org, production, appSlug, account);
+      const { wf } = await deploy(org, triggerDoc(nodeType, name, props));
+      expect(await activation(wf, production)).toMatchObject({ connection_id: account, last_error: null });
+      const lapsed = app.get(EncryptionService).encryptToken(JSON.stringify(oauthToken(-60_000)));
+      await db.query(`UPDATE connections SET credential = $2 WHERE id = $1`, [account, lapsed]);
+
+      const written: Array<string | null | undefined> = [];
+      const update = jest.spyOn(app.get(DataSource).manager, 'update');
+      try {
+        await poll();
+        for (const [entity, , values] of update.mock.calls) {
+          if (entity === RuntimeTriggerActivationEntity) {
+            written.push((values as { lastError?: string | null }).lastError);
+          }
+        }
+      } finally {
+        update.mockRestore();
+      }
+      expect(tokens.grants()).toBe(1);
+      expect(written).toContain(
+        `This ${appSlug} account isn't active — its owner tests it under Integrations once it works again, or reconnects it there`,
+      );
+      await eventually(async () =>
+        expect(await activation(wf, production)).toMatchObject({
+          held: true,
+          last_error: HELD('production', 'polling'),
+        }),
+      );
+    } finally {
+      await tokens.close();
+    }
+  });
+
   it('a held ClickUp webhook, whose trigger reads the task each delivery names, still starts a run for each, reading with no credential while its account is not active', async () => {
     const name = 'On a new task';
     const { org, production } = await workspace('held clickup');

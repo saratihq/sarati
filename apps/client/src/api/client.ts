@@ -178,6 +178,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Whether what was asked for is no longer there. */
+export const isGone = (e: unknown): boolean => e instanceof ApiError && e.status === 404;
+
 /** No {@link ApiError}: this browser left the account a request was made for before its answer came, so nobody here knows whether it was done. */
 export class LeftMeanwhile extends Error {
   readonly title: string;

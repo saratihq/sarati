@@ -322,12 +322,12 @@ function AppCredentialForm({
     if (entered === last.entered) clear();
   }
 
-  /** `named` where nobody was asked for a name: the new connection is named after the one it replaces. */
-  const connected = async (connection: Connection, named?: boolean) => {
-    const stays = old && old.id !== connection.id ? await retireReplaced(old, connection.id, named) : null;
+  /** `before` is the one it takes the place of; `named` where nobody was asked for a name: it gets that one's. */
+  const connected = async (connection: Connection, before?: Connection, named?: boolean) => {
+    const stays = before ? await retireReplaced(before, connection.id, named) : null;
     const title = `Connected ${app.name}`;
     const outcome: Outcome = stays
-      ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: old?.id }
+      ? { kind: "warning", title, text: `The old connection is still there. ${stays}`, about: before?.id }
       : { kind: "success", title };
     remember({ connection, entered, works: true, outcome });
     clear();
@@ -335,10 +335,12 @@ function AppCredentialForm({
   };
 
   // Says a pasted key works only once its app was asked. It is saved whatever the answer, except that one the app refuses never takes another's place.
-  const settle = async (connection: Connection) => {
-    const before = old && old.id !== connection.id ? old : null;
-    const check = await api.testConnection(connection.id).catch(() => null);
-    if (check?.ok) return connected(connection);
+  const settle = async (connection: Connection, before?: Connection) => {
+    const check = await api.testConnection(connection.id).catch((e: unknown) => {
+      if (api.isGone(e)) throw e;
+      return null;
+    });
+    if (check?.ok) return connected(connection, before);
     const saved = { connection, entered, works: false };
     if (check && check.status !== "active") {
       const removed = before && (await deleteConnection(connection.id).then(() => true, () => false));
@@ -353,8 +355,22 @@ function AppCredentialForm({
     onReplaced();
   };
 
-  const saveAgain = async ({ connection }: Saved, name: string) =>
-    name === (connection.display_name ?? "") ? connection : api.renameConnection(connection.id, name || null);
+  const saveNew = async (name: string, before?: Connection) => {
+    const connection = await api.createTokenConnection({ provider: app.slug, credential, display_name: name || undefined });
+    if (!before) onConnected();
+    await settle(connection, before);
+  };
+
+  const checkAgain = async ({ connection }: Saved, name: string) => {
+    try {
+      const named = name === (connection.display_name ?? "") ? connection : await api.renameConnection(connection.id, name || null);
+      await settle(named, replaces);
+    } catch (e) {
+      if (!api.isGone(e)) throw e;
+      // Removed elsewhere since, while its key is still in the form.
+      await saveNew(name, replaces);
+    }
+  };
 
   // Creates a token connection (apiKey / basic / custom / a personal token), then probes it for an immediate verdict.
   const saveToken = async () => {
@@ -363,11 +379,7 @@ function AppCredentialForm({
     setNotice(null);
     const name = displayName.trim();
     try {
-      const connection = checksAgain
-        ? await saveAgain(unsettled, name)
-        : await api.createTokenConnection({ provider: app.slug, credential, display_name: name || undefined });
-      if (!old) onConnected();
-      await settle(connection);
+      await (checksAgain ? checkAgain(unsettled, name) : saveNew(name, old));
       onConnected();
     } catch (e) {
       say({ kind: "error", title: `Couldn't connect ${app.name}`, text: e instanceof Error ? e.message : undefined });
@@ -383,17 +395,17 @@ function AppCredentialForm({
     try {
       const outcome = await connectByoOAuth(app.slug, ownClient);
       if (outcome.ok) {
-        await connected(outcome.connection, true);
+        await connected(outcome.connection, old, true);
         onConnected();
       } else if (outcome.reason === "blocked") {
         say({ kind: "error", title: "Sign-in popup was blocked", text: "Allow popups for this site, then try again." });
       } else if (outcome.reason === "start-failed") {
         say({ kind: "error", title: `Couldn't start connecting ${app.name}`, text: outcome.message });
       } else if (outcome.reason === "superseded") {
-        const text = replaces
-          ? `Another sign-in took over its window; ${pointAt(replaces)} is still there.`
-          : "Another sign-in took over its window. Start it again if you still need it.";
+        const kept = replaces ? `; ${pointAt(replaces)} is still there` : "";
+        const text = `Another sign-in took over its window${kept}. If you had approved it already, the new connection shows under Connected.`;
         say({ kind: "info", title: `${app.name} sign-in stopped`, text });
+        onConnected();
       } else if (outcome.reason === "timeout") {
         say({ kind: "error", title: `${app.name} sign-in timed out`, text: "Try again." });
       } else if (outcome.message && replaces) {

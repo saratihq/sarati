@@ -147,6 +147,26 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   });
 
   it.each([
+    { was: 'failed', says: 200, leaves: { status: 'active', status_reason: null } },
+    { was: 'active', says: 401, leaves: { status: 'failed', status_reason: REFUSED } },
+    { was: 'active', says: 503, leaves: { status: 'active', status_reason: UNCHECKED } },
+  ])(
+    'takes the $says of a check though the last is dated ahead of the clock',
+    async ({ was, says, leaves }) => {
+      const id = await connect('notion', { value: 'key-17' });
+      await app
+        .get(DataSource)
+        .query(
+          `UPDATE connections SET status = $2, last_checked_at = now() + interval '1 day' WHERE id = $1`,
+          [id, was],
+        );
+      answers(says);
+      await test(id);
+      expect(await listed(id)).toMatchObject(leaves);
+    },
+  );
+
+  it.each([
     { provider: 'github', credential: { value: 'key-6' }, why: 'its app has no read for it' },
     { provider: 'jira', credential: { username: 'a', password: 'b' }, why: 'its address is on the step' },
     { provider: 'hubspot', credential: { note: 'no key' }, why: 'no key is in it' },

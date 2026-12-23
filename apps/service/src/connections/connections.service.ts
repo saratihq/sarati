@@ -1,3 +1,5 @@
+import { setTimeout as after } from 'node:timers/promises';
+
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import {
@@ -21,6 +23,7 @@ import { type AccountIdentity, storedAccount } from './account-identity';
 import { ComposioProvider, ComposioUpstreamError } from './composio.provider';
 import { OAuthExchangeError, refreshAccessToken, type OAuthTokenSet } from './oauth-token';
 import {
+  AccountInactiveError,
   type OwnAccount,
   providersServing,
   type RunAsAccounts,
@@ -43,6 +46,10 @@ import {
 
 /** Refresh when the access token expires within this window (or already has). */
 const REFRESH_SKEW_MS = 60_000;
+
+/** How long a renewed credential the database refuses is offered to it again, and how far apart. */
+const STORE_FOR_MS = 2_000;
+const STORE_AGAIN_AFTER_MS = 500;
 
 /** Health reasons stored on the row and shown VERBATIM by the client — product copy, never raw provider errors. */
 const REASON_EXPIRED_NO_REFRESH =
@@ -274,7 +281,7 @@ export class ConnectionsService implements RunAsAccounts {
     };
   }
 
-  /** Persist a health transition; false when nothing was written: the connection is gone, a check that `asked` later than this one has written, or its stored credential is no longer the `credential` this was learned of. */
+  /** Persist a health transition; false when nothing was written: the connection is gone, a check that `asked` later than this one has written (one dated ahead of now doesn't count), or its stored credential is no longer the `credential` this was learned of. */
   async setStatus(
     id: string,
     status: ConnectionHealthStatus,
@@ -287,12 +294,13 @@ export class ConnectionsService implements RunAsAccounts {
       `UPDATE connections c
           SET status = $2, status_reason = $3, last_checked_at = $4
          FROM (SELECT id, status FROM connections
-                WHERE id = $1 AND ($5::timestamptz IS NULL OR last_checked_at IS NULL OR last_checked_at <= $5)
+                WHERE id = $1
+                  AND ($5::timestamptz IS NULL OR last_checked_at IS NULL OR last_checked_at <= $5 OR last_checked_at > $7)
                   AND ($6::text IS NULL OR credential = $6)
                   FOR NO KEY UPDATE) old
         WHERE c.id = old.id
        RETURNING old.status AS before`,
-      [id, status, reason, asked ?? now(), asked, credential],
+      [id, status, reason, asked ?? now(), asked, credential, now()],
     );
     if (written && written.before !== status) {
       const em = this.dataSource.manager;
@@ -473,6 +481,9 @@ export class ConnectionsService implements RunAsAccounts {
       where: { id, userId, provider, orgId: IsNull() },
     });
     if (!row) throw new DomainError('Connection not found', 404);
+    if (row.authType !== 'oauth2') {
+      throw new DomainError("This connection wasn't made by signing in, so it has no app to use again.", 400);
+    }
     const byo = this.ownClient(row);
     if (row.oauthClient && !byo) {
       throw new DomainError(
@@ -759,7 +770,7 @@ export class ConnectionsService implements RunAsAccounts {
         : `provider "${row.provider}" is not configured`;
       if (expired) {
         await this.setStatus(row.id, 'expired', REASON_EXPIRED_NO_REFRESH);
-        throw new Error(`Connection ${row.id} (${row.provider}): access token expired and ${why}`);
+        throw this.ended(row, `access token expired and ${why}`);
       }
       this.logger.warn(`Connection ${row.id} (${row.provider}) expires soon but ${why}`);
       return credential;
@@ -771,8 +782,9 @@ export class ConnectionsService implements RunAsAccounts {
       const message = errorMessage(err);
       if (expired) {
         // Only a refused grant means the refresh token is dead; an outage or a broken connection says nothing about it.
-        if (err instanceof RenewalRefused && !(await this.markDeclined(row.id, err))) {
-          return this.getCredential(row.userId, row.id);
+        if (err instanceof RenewalRefused) {
+          if (!(await this.markDeclined(row.id, err))) return this.getCredential(row.userId, row.id);
+          throw this.ended(row, `token refresh failed: ${message}`);
         }
         throw new Error(`Connection ${row.id} (${row.provider}): token refresh failed: ${message}`);
       }
@@ -781,6 +793,12 @@ export class ConnectionsService implements RunAsAccounts {
       );
       return credential;
     }
+  }
+
+  // Its status already says so; the cause, in the provider's words, is for the operator.
+  private ended({ id, provider }: ConnectionEntity, cause: string): AccountInactiveError {
+    this.logger.warn(`Connection ${id} (${provider}): ${cause}`);
+    return new AccountInactiveError(provider);
   }
 
   /** Renew the stored credential of `id` if it is `due`, null once it is gone: one renewal at a time, whose outcome whoever asks meanwhile shares, since a provider may take each refresh token only once. */
@@ -824,13 +842,24 @@ export class ConnectionsService implements RunAsAccounts {
       // No expiry reported — drop the stale one so we don't refresh on every resolution.
       delete updated.expires_at;
     }
-    await this.dataSource.manager.update(
-      ConnectionEntity,
-      { id },
-      { credential: this.encryption.encryptToken(JSON.stringify(updated)) },
-    );
+    await this.storeRenewed(id, this.encryption.encryptToken(JSON.stringify(updated)));
     await this.setStatus(id, 'active');
     return updated;
+  }
+
+  // The provider may take the old refresh token no more, so a new one the database refuses at first is offered again.
+  private async storeRenewed(id: string, credential: string): Promise<void> {
+    const until = Date.now() + STORE_FOR_MS;
+    for (;;) {
+      try {
+        await this.dataSource.manager.update(ConnectionEntity, { id }, { credential });
+        return;
+      } catch (err) {
+        if (Date.now() + STORE_AGAIN_AFTER_MS > until) throw err;
+        this.logger.warn(`Connection ${id}: its renewed credential isn't stored yet: ${errorMessage(err)}`);
+        await after(STORE_AGAIN_AFTER_MS);
+      }
+    }
   }
 
   /** Records that the provider declined to renew `id`; false when the credential it refused is no longer the stored one. */
@@ -1021,8 +1050,8 @@ export class ConnectionsService implements RunAsAccounts {
       this.dataSource.manager,
       `UPDATE connections SET status_reason = $2
         WHERE id = $1 AND status = 'active' AND status_reason IS NULL
-          AND (last_checked_at IS NULL OR last_checked_at <= $3)`,
-      [id, NOTE_KEY_UNCHECKED, asked],
+          AND (last_checked_at IS NULL OR last_checked_at <= $3 OR last_checked_at > $4)`,
+      [id, NOTE_KEY_UNCHECKED, asked, now()],
     );
   }
 }
