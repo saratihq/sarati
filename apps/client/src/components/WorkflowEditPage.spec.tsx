@@ -7,6 +7,7 @@ import type { CanvasHandle } from "@/components/PreviewPanel";
 import WorkflowEditPage from "@/components/WorkflowEditPage";
 import { draftKeyOf, loadDrafts, saveDraft } from "@/lib/drafts";
 import { toast } from "@/lib/toast";
+import { windowOf } from "@/lib/windowWidth.testing";
 import { useWorkflow } from "@/store/useWorkflow";
 
 let search = "";
@@ -642,6 +643,23 @@ describe("WorkflowEditPage with a required field emptied", () => {
 
     act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "a@example.test" } }));
     await waitFor(() => expect(line).not.toBeInTheDocument());
+  });
+
+  it.each([
+    [390, true],
+    [1440, false],
+  ])("opens the step at %i px where the composer may cover it: closed first is %s", async (width, closed) => {
+    windowOf(width);
+    composer = true;
+    render(<WorkflowEditPage />);
+    await userEvent.click(await screen.findByTestId("composer-panel-toggle"));
+    act(() => useWorkflow.getState().updateIrNode("send_report", { parameters: { to: "" } }));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fill in to save: Email the report: To" }));
+
+    expect(openStep.mock.calls).toEqual([["send_report"]]);
+    expect(screen.getByLabelText("Composer").hasAttribute("inert")).toBe(closed);
+    expect(screen.getByRole("main")).not.toHaveAttribute("inert");
   });
 });
 

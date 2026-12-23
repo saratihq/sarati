@@ -1,5 +1,6 @@
 "use client";
 
+import type { Ref } from "react";
 import { Sparkles } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
@@ -11,7 +12,15 @@ export const BESIDE_OPENER = "pt-14 sm:pt-4";
  * pixel-aligned with ComposerPanelHeader's, so opening crossfades as one continuous title.
  * Its parent is the positioned row the panel opens in, under whatever stands below the bar.
  */
-export default function ComposerOpener({ open, onOpen }: { open: boolean; onOpen: () => void }) {
+export default function ComposerOpener({
+  open,
+  onOpen,
+  ref,
+}: {
+  open: boolean;
+  onOpen: () => void;
+  ref?: Ref<HTMLButtonElement>;
+}) {
   // Faded, not unmounted, while open (200ms matches the panel's slide) and inert: no pointer/focus/AT.
   return (
     <div
@@ -20,6 +29,7 @@ export default function ComposerOpener({ open, onOpen }: { open: boolean; onOpen
       aria-hidden={open}
     >
       <Button
+        ref={ref}
         variant="secondary"
         size="sm"
         aria-label="Show composer panel"

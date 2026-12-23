@@ -9,6 +9,7 @@ import ComposeNewWorkflowPage from "@/app/workflows/compose/page";
 import type { CanvasHandle } from "@/components/PreviewPanel";
 import { alertsAdded } from "@/lib/alertsAdded.testing";
 import { loadDrafts } from "@/lib/drafts";
+import { windowOf } from "@/lib/windowWidth.testing";
 import { useComposer } from "@/store/useComposer";
 import { useWorkflow } from "@/store/useWorkflow";
 
@@ -65,6 +66,15 @@ const trigger = {
   position: { x: 60, y: 300 },
   metadata: {},
 };
+const sendReport = (subject: string) => ({
+  id: "send_report",
+  name: "Email me the report",
+  node_type: "gmail.send_email",
+  type_version: 1,
+  parameters: { to: "{{$account.email}}", subject },
+  position: { x: 600, y: 300 },
+  metadata: {},
+});
 const docOf = (nodes: unknown[]) => ({ version: "1", name: "Digest", nodes, edges: [] });
 const draftKey = "orchestr:draft:user-1:scratch";
 const unsaved = {
@@ -119,6 +129,38 @@ describe("the Composer button on the compose page", () => {
     expect(screen.queryByTestId("composer-panel-toggle")).toBeNull();
     expect(screen.getByRole("main")).toHaveClass("pt-4");
     expect(screen.getByRole("main")).not.toHaveClass("pt-14");
+  });
+});
+
+describe("the compose page where the composer covers the canvas", () => {
+  const composerIsOpen = () => !screen.getByLabelText("Composer").hasAttribute("inert");
+
+  it.each([
+    [390, "", true],
+    [390, "template=daily-digest", false],
+    [1440, "template=daily-digest", true],
+  ])("at %i px and with the address %j, opens with the composer open: %s", (width, address, open) => {
+    windowOf(width);
+    search = address;
+    vi.mocked(templatesApi.getTemplate).mockReturnValue(new Promise(() => {}));
+    render(<ComposeNewWorkflowPage />);
+
+    expect(composerIsOpen()).toBe(open);
+  });
+
+  it.each([
+    [390, false],
+    [1440, true],
+  ])("at %i px, opening the step a field is missing in leaves the composer open: %s", async (width, open) => {
+    windowOf(width);
+    render(<ComposeNewWorkflowPage />);
+    await waitFor(() => expect(ids()).toEqual(["trigger"]));
+    act(() => useWorkflow.getState().resumeDraftIr(docOf([trigger, sendReport("")])));
+
+    await userEvent.click(await screen.findByRole("button", { name: "Fill in to save: Email me the report: Subject" }));
+
+    expect(openStep.mock.calls).toEqual([[sendReport("").id]]);
+    expect(composerIsOpen()).toBe(open);
   });
 });
 
@@ -302,15 +344,6 @@ describe("the compose page with a stored draft", () => {
 });
 
 describe("the composer's offer to save, on the compose page", () => {
-  const sendReport = (subject: string) => ({
-    id: "send_report",
-    name: "Email me the report",
-    node_type: "gmail.send_email",
-    type_version: 1,
-    parameters: { to: "{{$account.email}}", subject },
-    position: { x: 600, y: 300 },
-    metadata: {},
-  });
   const lastNote = () => vi.mocked(agent.composerStream).mock.calls.at(-1)?.[0].message;
 
   it("replayed onto a blank canvas creates nothing, says why, and tells the composer its draft isn't there", async () => {
