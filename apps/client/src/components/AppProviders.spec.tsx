@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/api/client";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
+import { pageLoads } from "@/lib/pageAccount";
 import { renderInApp } from "./AppProviders.testing";
 
 vi.mock("@/api/client", async (importOriginal) => ({
@@ -34,6 +35,7 @@ describe("AppProviders", () => {
     const reload = vi.fn();
     vi.stubGlobal("location", { ...window.location, reload });
     signedIn("u-xenia");
+    pageLoads();
     renderInApp(<main>page</main>);
 
     signedIn("u-yann");

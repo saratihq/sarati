@@ -2,6 +2,7 @@ import { dropRenewal, dueForRefresh, onceNoneActs, refreshSession, type Renew, t
 import { sseFrames } from "@/api/sse";
 import { apiBaseUrl } from "@/lib/config";
 import { clearLocalSession, localSessionMethod, readLocalSession, sameAccount, writeLocalSession } from "@/lib/localSession";
+import { givePageTo, itsPersonLeft, yieldsTo } from "@/lib/pageAccount";
 import { forgetResets } from "@/lib/resetEmail";
 import { sameOriginPath, signInHrefFor } from "@/lib/returnTo";
 import { forgetSecondFactorStep } from "@/lib/secondFactor";
@@ -85,7 +86,16 @@ function asHeldNow(decided: Sender): Sender {
   return held && decided.token && sameAccount(held, decided.token) ? { ...decided, token: held } : decided;
 }
 
-function senderHeaders({ token, orgId }: Sender): Record<string, string> {
+/** Never settles: for what must not go on, or say it failed, on a page about to load again. */
+const forever = () => new Promise<never>(() => undefined);
+
+/** Goes on only while `token` is this page's own person's: once it is another's nothing is sent, and what waits never hears, as the page loads again ({@link yieldsTo}). */
+async function onlyAsThisPage(token: string | null): Promise<void> {
+  if (yieldsTo(token)) await forever();
+}
+
+async function senderHeaders({ token, orgId }: Sender): Promise<Record<string, string>> {
+  await onlyAsThisPage(token);
   return {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(orgId ? { "X-Org-Id": orgId } : {}),
@@ -117,12 +127,15 @@ export async function signOut(): Promise<void> {
   const viaSso = localSessionMethod() === "oidc";
   // As it is once no other tab is giving it a new id and cookie, which alone would end it then.
   const end = async () => {
+    // Their session stays, and this page's person has nothing left here to end.
+    if (yieldsTo(readLocalSession())) return;
     // Before the service is asked, so an act's answer that still lands brings the cookie this ends.
     announceSigningOut();
     const held = readLocalSession();
     if (held) await endThisSession(held);
   };
   await onceNoneActs(end);
+  if (itsPersonLeft()) return;
   forgetThisAccount();
   tellOtherTabs();
   window.location.assign(viaSso ? "/login?signed_out=1" : "/login");
@@ -221,7 +234,7 @@ const UNREACHABLE = "Can't reach the Sarati server. Check your connection, or tr
 async function send(path: string, options: RequestInit | undefined, sender: Sender): Promise<Response> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
-    ...senderHeaders(sender),
+    ...(await senderHeaders(sender)),
     ...(options?.headers as Record<string, string>),
   };
   try {
@@ -233,6 +246,9 @@ async function send(path: string, options: RequestInit | undefined, sender: Send
       throw new Error(UNREACHABLE);
     }
     throw e;
+  } finally {
+    // An answer still on its way as the page loads again would flash an error, or go to sign-in over that load.
+    if (itsPersonLeft()) await forever();
   }
 }
 
@@ -280,7 +296,10 @@ async function tokenToRetryWith(code: string | undefined, sent: string, renew: R
   const renewal = await renew(sent);
   if (renewal.kind === "unavailable") throw renewalFailed(renewal);
   if (renewal.kind === "ended" || renewal.token === sent) return null;
-  if (!sameAccount(renewal.token, sent)) throw new ApiError(ANOTHER_ACCOUNT, 401);
+  if (!sameAccount(renewal.token, sent)) {
+    await onlyAsThisPage(renewal.token);
+    throw new ApiError(ANOTHER_ACCOUNT, 401);
+  }
   if (!atTheDoor) throw new ApiError(RENEWED_ELSEWHERE, 401);
   return renewal.token;
 }
@@ -709,6 +728,7 @@ function inTurn<T>(act: (renew: Renew, held: string | null) => Promise<T>): Prom
     async (renew) => {
       await renewed;
       const now = readLocalSession();
+      await onlyAsThisPage(now);
       if (held && now && !sameAccount(now, held)) throw new ApiError(ANOTHER_ACCOUNT, 401);
       return act(renew, held);
     },
@@ -729,6 +749,7 @@ async function endingOthers<T extends SessionGrant>(path: string, options: Reque
 
 // A session in this tab finishes any sign-in step it was waiting at.
 function persistGrant<G extends SessionGrant>(grant: G): G {
+  givePageTo(grant.token);
   writeLocalSession(grant.token, grant.session_expires_at);
   dropRenewal();
   tellOtherTabs();

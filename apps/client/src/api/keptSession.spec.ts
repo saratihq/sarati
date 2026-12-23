@@ -4,6 +4,7 @@ import { renameEnvironment } from "@/api/environments";
 import { RENEWAL_WAIT_MS, resumeSession } from "@/api/session";
 import { webLocks } from "@/api/webLocks.testing";
 import { LOCAL_SESSION_COOKIE, localSessionId, readLocalSession } from "@/lib/localSession";
+import { pageLoads } from "@/lib/pageAccount";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
 
 type Tab = typeof here;
@@ -89,8 +90,11 @@ function service(live: string) {
 const realLocation = window.location;
 let there: Tab;
 let navigatedTo: string[];
+let reloads: number;
 
 beforeEach(async () => {
+  store(tokenOf("s"));
+  pageLoads();
   vi.resetModules();
   there = await import("@/api/client");
   vi.useFakeTimers();
@@ -101,6 +105,7 @@ beforeEach(async () => {
     return limit.signal;
   });
   navigatedTo = [];
+  reloads = 0;
   Object.defineProperty(globalThis, "location", {
     configurable: true,
     value: {
@@ -108,6 +113,7 @@ beforeEach(async () => {
       protocol: realLocation.protocol,
       href: realLocation.href,
       assign: (url: string) => void navigatedTo.push(url),
+      reload: () => void (reloads += 1),
     },
   });
   store(tokenOf("s"));
@@ -122,6 +128,11 @@ afterEach(() => {
 });
 
 const changePassword = (tab: Tab) => tab.changePassword({ new_password: "a-new-passphrase" });
+/** Nothing came of `work`, not even an error, and its page loads again, once. */
+async function neverHeard(work: Promise<unknown>): Promise<void> {
+  expect(await Promise.race([settled(work), pass(60_000).then(() => "nothing")])).toBe("nothing");
+  expect([reloads, navigatedTo]).toEqual([1, []]);
+}
 const settled = <T>(work: Promise<T>) => work.then((value) => ({ value }), (error: unknown) => ({ error: error as here.ApiError }));
 
 const ACTS: [string, string, (tab: Tab) => Promise<unknown>, unknown][] = [
@@ -222,12 +233,11 @@ describe("a request refused for its access token", () => {
   it("is never sent as another account that signed in here meanwhile, whose session is left alone", async () => {
     const { state } = service("t");
     const other = tokenOf("t", { sub: "u2" });
-    const late = settled(here.request("/workflows/w/commit", { method: "POST" }));
+    const late = here.request("/workflows/w/commit", { method: "POST" });
     store(other);
-    expect(await late).toMatchObject({ error: { status: 401, message: expect.stringContaining("another account") as string } });
+    await neverHeard(late);
     expect(state.ran).toEqual([]);
     expect(readLocalSession()).toBe(other);
-    expect(navigatedTo).toEqual([]);
   });
 });
 
@@ -396,6 +406,7 @@ describe.each(ACTS)("%s in one tab, its answer sixteen seconds late", (_name, pa
     await pass(60_000);
     expect([localSessionId(), state.cookie]).toEqual(["t", "t"]);
     expect(await acting).toMatchObject({ error: { message: expect.stringMatching(/may have gone through/) } });
+    pageLoads();
     for (const tab of [here, there]) expect(await stillPats(tab)).toBe(true);
     expect(state.cookie).toBe("t");
   });
@@ -497,13 +508,12 @@ it("an act still waiting for its turn when somebody else signs in is never sent 
   const letGo = held("/auth/session/refresh");
   void settled(there.request("/workflows"));
   await pass(1_000);
-  const acting = settled(changePassword(here));
+  const acting = changePassword(here);
   await pass(1_000);
   document.cookie = `${LOCAL_SESSION_COOKIE}=; Path=/; Max-Age=0`;
   await patSignsIn(there);
   letGo();
-  await pass(1_000);
-  expect(await acting).toMatchObject({ error: { message: expect.stringContaining("this didn't go through") } });
+  await neverHeard(acting);
   expect(state.asked).not.toContain("/account/password");
   expect(localSessionId()).toBe("t");
 });
@@ -557,9 +567,7 @@ it("a decision sent later goes with its account's token of now, and never with a
   expect(state.asked).toHaveLength(2);
 
   store(tokenOf("t", { sub: "u2" }));
-  const late = await settled(here.sendRunEvent("r", { topic: "approval" }, { as: decided }));
-  expect(late).toMatchObject({ error: { status: 401 } });
+  await neverHeard(here.sendRunEvent("r", { topic: "approval" }, { as: decided }));
   expect(state.ran).toHaveLength(2);
-  expect(readLocalSession()).toBe(tokenOf("t", { sub: "u2" }));
-  expect(navigatedTo).toEqual([]);
+  expect(localSessionId()).toBe("t");
 });

@@ -9,7 +9,8 @@ import LocalAuthGate from "@/components/LocalAuthGate";
 import ProviderCallback from "@/components/ProviderCallback";
 import { signedOutKey } from "@/lib/drafts";
 import { clearLocalSession, writeLocalSession } from "@/lib/localSession";
-import { COOKIE_LATE_MS, itsPersonLeft, keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
+import { COOKIE_LATE_MS, keepToOneAccount, landSignedIn, openWorkspace } from "@/lib/ownPage";
+import { itsPersonLeft, pageLoads } from "@/lib/pageAccount";
 import { writePending } from "@/lib/providerFlow";
 import { announceSessionsChanged } from "@/lib/sessionsChanged";
 import { useAuth, type AuthUser } from "@/store/useAuth";
@@ -253,6 +254,7 @@ describe("keepToOneAccount", () => {
     vi.useFakeTimers();
     at("/");
     hold(XENIA);
+    pageLoads();
     stop = keepToOneAccount();
   });
   afterEach(() => {
@@ -320,6 +322,7 @@ describe("keepToOneAccount", () => {
   it("leaves a sign-in screen be when somebody signs out in another tab", () => {
     stop();
     clearLocalSession();
+    pageLoads();
     stop = keepToOneAccount();
     signsOutElsewhere(XENIA);
     signsOutElsewhere({ id: "null" });
@@ -359,6 +362,7 @@ describe("keepToOneAccount", () => {
   it("leaves a sign-in screen be while another tab signs in, and hears nothing once stopped", () => {
     stop();
     clearLocalSession();
+    pageLoads();
     stop = keepToOneAccount();
     hold(YANN);
     elsewhere();
@@ -368,6 +372,7 @@ describe("keepToOneAccount", () => {
     clearLocalSession();
     hold(XENIA);
     stop();
+    pageLoads();
     stop = keepToOneAccount();
     elsewhere();
     stop();
