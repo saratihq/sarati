@@ -17,9 +17,11 @@ import { WorkflowBranchEntity } from '../database/entities/workflow-branch.entit
 import { WorkflowEntity } from '../database/entities/workflow.entity';
 import { EventsService } from '../events/events.service';
 import type { MergeResolution } from '../ir/merge';
-import { BranchService, type ApprovalStanding, type MergePair } from './../workflows/branch.service';
+import { BranchService, type MergePair, type StaleApproval } from './../workflows/branch.service';
 import { lockWorkflowForWrite } from '../workflows/workflow-row-lock';
 import {
+  REVIEWER_ROLES,
+  changesAskedFor,
   liveReviewsOf,
   reviewStatusOf,
   standingDecisions,
@@ -36,22 +38,25 @@ export const REVIEW_ALREADY_OPEN = 'review_already_open';
 export const NOTHING_TO_REVIEW = 'nothing_to_review';
 
 /** Why a second review of the same branches is refused, and the way on; the code and id ride the message too, for a caller that reads only that. */
-function underWayMessage(review: LiveReview, source: string, target: string): string {
-  return `${wayOn(review, source, `The review of '${source}' into '${target}'`)}, or close it to start over. (${REVIEW_ALREADY_OPEN}: review ${review.id})`;
+function underWayMessage(
+  review: LiveReview,
+  source: string,
+  target: string,
+  stale: StaleApproval | null,
+): string {
+  const named = `The review of '${source}' into '${target}'`;
+  return `${named} ${wayOn(review, source, stale)}, or close it to start over. (${REVIEW_ALREADY_OPEN}: review ${review.id})`;
 }
 
-function wayOn({ status, decisions }: LiveReview, source: string, review: string): string {
-  if (status === 'approved') return `${review} is already approved. Merge that one`;
-  if (status !== 'rejected') return `${review} is already open. Use that one`;
-  const asked = decisions.filter((d) => d.decision === 'rejected');
-  const reviewers = asked.filter((d) => !d.byAuthor);
-  const names = new Intl.ListFormat('en').format(
-    (reviewers.length > 0 ? reviewers : asked).map((d) => d.reviewerName || 'Someone'),
-  );
-  if (reviewers.length === 0)
-    return `${review} is still under way: ${names} asked for changes on their own review. Fix '${source}' and get it approved`;
-  const whom = reviewers.length === 1 ? 'them' : 'each of them';
-  return `${review} is still under way: ${names} asked for changes. Fix '${source}' and have ${whom} approve it`;
+function wayOn({ status, decisions }: LiveReview, source: string, stale: StaleApproval | null): string {
+  if (status === 'rejected') return `is still under way: ${changesAskedFor(decisions, source)}`;
+  if (status !== 'approved') return 'is already open. Use that one';
+  if (stale === null) return 'is already approved. Merge that one';
+  const before =
+    stale === 'moved'
+      ? `for an earlier version of '${source}'`
+      : 'before an approval covered one exact version';
+  return `was approved ${before}. Get it approved again and merge that one`;
 }
 
 /**
@@ -83,9 +88,14 @@ export class ReviewsService {
         targetBranchName,
       );
 
-      const [underWay] = await liveReviewsOf(em, workflowId, source.id, target.id);
+      const live = await liveReviewsOf(em, workflowId, source.id, target.id);
+      const underWay = live.find((r) => r.status === 'rejected') ?? live[0];
       if (underWay) {
-        throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName), 409, {
+        const standing = target.isProtected
+          ? await this.branches.approvalStanding(em, workflowId, source, target)
+          : null;
+        const stale = standing === 'current' ? null : standing;
+        throw new DomainError(underWayMessage(underWay, sourceBranchName, targetBranchName, stale), 409, {
           code: REVIEW_ALREADY_OPEN,
           review_id: underWay.id,
         });
@@ -257,7 +267,9 @@ export class ReviewsService {
         // Only where someone else could actually approve — a solo workspace must not deadlock.
         const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
         const others = wf?.orgId
-          ? await em.count(OrgMemberEntity, { where: { orgId: wf.orgId, userId: Not(reviewerId) } })
+          ? await em.count(OrgMemberEntity, {
+              where: { orgId: wf.orgId, userId: Not(reviewerId), role: In(REVIEWER_ROLES) },
+            })
           : 0;
         if (others > 0) {
           throw new DomainError('Your own review needs someone else to approve it', 409, {
@@ -357,19 +369,7 @@ export class ReviewsService {
             };
           }
 
-          review.status = 'merged';
-          review.mergedVersionId = result.mergedVersionId;
-          review.updatedAt = now();
-          await em.save(WorkflowReviewEntity, review);
-          const wf = await em.findOne(WorkflowEntity, { where: { id: workflowId } });
-          await this.events.emit(em, {
-            orgId: wf?.orgId ?? null,
-            actorUserId: userId,
-            type: 'review.merged',
-            subjectType: 'review',
-            subjectId: review.id,
-            payload: { merged_version_id: result.mergedVersionId },
-          });
+          await this.branches.endReviewsMerged(em, workflowId, result, userId, review.id);
           return { status: 'merged', merged_version_id: result.mergedVersionId, warnings: result.warnings };
         })
         .catch((err: unknown) => {
@@ -470,7 +470,7 @@ export class ReviewsService {
     target: WorkflowBranchEntity | null,
   ): Promise<{
     approval_current: boolean;
-    approval_stale_reason: Exclude<ApprovalStanding, 'current'> | null;
+    approval_stale_reason: StaleApproval | null;
   }> {
     if (reviewStatusOf(review, decisions) !== 'approved' || !source || !target)
       return { approval_current: false, approval_stale_reason: null };

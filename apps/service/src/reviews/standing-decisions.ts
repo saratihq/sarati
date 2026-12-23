@@ -6,6 +6,10 @@ import {
   type ReviewStatus,
 } from '../database/entities/review.entity';
 import { rawQuery } from '../database/raw-query';
+import { rolesThatMay } from '../policy/policy.service';
+
+/** The roles that may decide a review: approving one takes the right to write its workflow. */
+export const REVIEWER_ROLES = rolesThatMay('write');
 
 /** A reviewer's decision that still counts on a review. */
 export interface StandingDecision {
@@ -20,13 +24,15 @@ export interface StandingDecision {
 /** A review nobody has merged or closed, read by the decisions that stand on it. */
 export interface LiveReview {
   id: string;
+  title: string;
   status: ReviewStatus;
   decisions: StandingDecision[];
 }
 
 /**
  * The decisions that stand on each review (constitution #15): each reviewer's latest, while they are in the
- * workflow's workspace. The author's own request for changes stands only until someone else approves after it.
+ * workflow's workspace and may still decide a review there. The author's own request for changes stands only
+ * until someone else approves after it.
  */
 export async function standingDecisions(
   em: EntityManager,
@@ -52,7 +58,8 @@ export async function standingDecisions(
           AND (r.status::text = ANY($2::text[])
                OR (u.deleted_at IS NULL
                    AND (w.org_id IS NULL OR EXISTS (
-                     SELECT 1 FROM org_members m WHERE m.org_id = w.org_id AND m.user_id = a.reviewer_id))))
+                     SELECT 1 FROM org_members m WHERE m.org_id = w.org_id AND m.user_id = a.reviewer_id
+                        AND m.role = ANY($3::text[])))))
         ORDER BY a.review_id, a.reviewer_id, a.created_at DESC NULLS LAST, (a.decision = 'rejected') DESC
      )
      SELECT review_id, decision, source_version_id, reviewer_name, by_author
@@ -62,7 +69,7 @@ export async function standingDecisions(
                WHERE other.review_id = own.review_id AND NOT other.by_author
                  AND other.decision = 'approved' AND other.created_at > own.created_at))
       ORDER BY created_at`,
-    [reviewIds, [...ENDED_REVIEW_STATUSES]],
+    [reviewIds, [...ENDED_REVIEW_STATUSES], REVIEWER_ROLES],
   );
   const standing = new Map<string, StandingDecision[]>(reviewIds.map((id) => [id, []]));
   for (const row of rows) {
@@ -102,6 +109,19 @@ export async function liveReviewsOf(
   );
   return reviews.map((review) => {
     const decisions = standing.get(review.id) ?? [];
-    return { id: review.id, status: reviewStatusOf(review, decisions), decisions };
+    return { id: review.id, title: review.title, status: reviewStatusOf(review, decisions), decisions };
   });
+}
+
+/** Who asked for the changes a rejected review waits for, and what clears it. */
+export function changesAskedFor(decisions: readonly StandingDecision[], source: string): string {
+  const asked = decisions.filter((d) => d.decision === 'rejected');
+  const reviewers = asked.filter((d) => !d.byAuthor);
+  const names = new Intl.ListFormat('en').format(
+    (reviewers.length > 0 ? reviewers : asked).map((d) => d.reviewerName || 'Someone'),
+  );
+  if (reviewers.length === 0)
+    return `${names} asked for changes on their own review. Fix '${source}' and get it approved`;
+  const whom = reviewers.length === 1 ? 'them' : 'each of them';
+  return `${names} asked for changes. Fix '${source}' and have ${whom} approve it`;
 }

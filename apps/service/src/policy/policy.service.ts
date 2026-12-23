@@ -2,8 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import type { DataSource } from 'typeorm';
 
-import type { OrgRole } from '../database/entities/organization.entity';
-import { OrgMemberEntity } from '../database/entities/organization.entity';
+import { ORG_ROLES, OrgMemberEntity, type OrgRole } from '../database/entities/organization.entity';
 import { reachesOrg, type Principal } from '../auth/principal';
 
 export type PolicyAction = 'read' | 'write' | 'deploy' | 'merge' | 'manage';
@@ -22,6 +21,11 @@ const ROLE_ALLOWS: Record<OrgRole, ReadonlySet<PolicyAction>> = {
   editor: new Set(['read', 'write', 'deploy', 'merge']),
   viewer: new Set(['read']),
 };
+
+/** The roles whose members may take `action` in their workspace, for a query that asks it of many at once. */
+export function rolesThatMay(action: PolicyAction): OrgRole[] {
+  return ORG_ROLES.filter((role) => ROLE_ALLOWS[role].has(action));
+}
 
 /** The single authorization point: routes ask `can(...)` — never compare user ids inline. */
 @Injectable()

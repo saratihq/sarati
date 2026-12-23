@@ -201,10 +201,32 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
           .expect(201);
         review = `${wf}/reviews/${(await openAnother().expect(201)).body.id as string}`;
       },
+      /** A second live review of the same branches, which only an earlier release could have opened. */
+      fromEarlierRelease: async (): Promise<string> => {
+        const id = randomUUID();
+        await db.query(
+          `INSERT INTO workflow_reviews
+             (id, workflow_id, source_branch_id, target_branch_id, title, status, author_id, created_at, updated_at)
+           SELECT $1, workflow_id, source_branch_id, target_branch_id, 'Earlier', 'open', author_id, now(), now()
+             FROM workflow_reviews WHERE id = $2`,
+          [id, opened.body.id],
+        );
+        return id;
+      },
+      close: async (reviewId: string): Promise<void> => {
+        await as(author, http().post(`${wf}/reviews/${reviewId}/close`))
+          .send({})
+          .expect(201);
+      },
+      protectMain: async (isProtected: boolean): Promise<void> => {
+        await as(owner, http().patch(`${wf}/branches/main/protection`))
+          .send({ is_protected: isProtected })
+          .expect(200);
+      },
       /** Records a decision and answers what it leaves the review as. */
-      decide: async (who: Person, decision: Decision): Promise<string> =>
+      decide: async (who: Person, decision: Decision, reviewId?: string): Promise<string> =>
         (
-          await as(who, http().post(`${review}/approve`))
+          await as(who, http().post(`${reviewId ? `${wf}/reviews/${reviewId}` : review}/approve`))
             .send({ decision })
             .expect(201)
         ).body.review_status,
@@ -213,6 +235,13 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
       listed: async (status?: string): Promise<Array<Record<string, unknown>>> =>
         (await as(owner, http().get(`${wf}/reviews${status ? `?status=${status}` : ''}`)).expect(200)).body
           .reviews,
+      /** Gives a member the read-only seat, which no route here hands out. */
+      becomesViewer: async (who: Person): Promise<void> => {
+        await db.query(`UPDATE org_members SET role = 'viewer' WHERE org_id = $1 AND user_id = $2`, [
+          orgId,
+          who.id,
+        ]);
+      },
       leaves: async (who: Person): Promise<void> => {
         await as(owner, http().delete(`/api/orgs/${orgId}/members/${who.id}`)).expect(200);
       },
@@ -484,6 +513,117 @@ describe('the decisions that stand on a review (e2e, isolated DB, a workspace of
     await r.commit('the next change');
     await r.openAnother().expect(201);
     expect((await r.listed()).map((review) => review.status).sort()).toEqual(['merged', 'open']);
+  });
+
+  it.each(DOORS)(
+    'of two reviews an earlier release left under way, one asking for changes refuses the approved other at %s, and clearing it lands both',
+    async (door) => {
+      const r = await underReview();
+      const earlier = await r.fromEarlierRelease();
+      await r.decide(r.ben, 'approved');
+      expect(await r.decide(r.maya, 'rejected', earlier)).toBe('rejected');
+      const main = await r.headOf('main');
+
+      for (const refusing of DOORS) {
+        expect((await r.merge(refusing).expect(409)).body).toMatchObject({
+          code: 'changes_requested',
+          review_id: earlier,
+          detail:
+            "Branch 'main' is protected — another review of these branches, \"Earlier\", is still under way: Maya asked for changes. Fix 'lane' and have them approve it, or close that review.",
+        });
+      }
+      expect(await r.headOf('main')).toBe(main);
+      expect((await r.listed()).map((review) => review.status).sort()).toEqual(['approved', 'rejected']);
+
+      expect(await r.decide(r.maya, 'approved', earlier)).toBe('approved');
+      await r.lands(door);
+      expect((await r.listed()).map((review) => review.status)).toEqual(['merged', 'merged']);
+      const { rows } = await db.query<{ subject_id: string; via: string | null }>(
+        `SELECT subject_id, payload->>'via' AS via FROM domain_events
+          WHERE type = 'review.merged' AND subject_id = ANY($1::text[])`,
+        [[r.reviewId, earlier]],
+      );
+      const via = new Map(rows.map((e) => [e.subject_id, e.via]));
+      expect(rows).toHaveLength(2);
+      expect([via.get(r.reviewId), via.get(earlier)]).toEqual(
+        door === 'the review' ? [null, 'other_review'] : ['branch_merge', 'branch_merge'],
+      );
+    },
+  );
+
+  it('closing the review that asks for changes lets the approved other merge', async () => {
+    const r = await underReview();
+    const earlier = await r.fromEarlierRelease();
+    await r.decide(r.ben, 'approved');
+    await r.decide(r.maya, 'rejected', earlier);
+    await r.close(earlier);
+    await r.lands('the review');
+    expect((await r.listed()).map((review) => review.status).sort()).toEqual(['closed', 'merged']);
+  });
+
+  it('of two reviews under way, the one asking for changes is the one a third is refused for', async () => {
+    const r = await underReview();
+    const earlier = await r.fromEarlierRelease();
+    await r.decide(r.ben, 'approved');
+    await r.decide(r.maya, 'rejected', earlier);
+    expect((await r.openAnother().expect(409)).body).toMatchObject({
+      review_id: earlier,
+      detail: expect.stringContaining(HELD_BY_MAYA),
+    });
+    await r.decide(r.maya, 'approved', earlier);
+    await r.decide(r.ben, 'rejected');
+    expect((await r.openAnother().expect(409)).body).toMatchObject({ review_id: r.reviewId });
+  });
+
+  it('a second review is refused for one whose approval no longer covers the branch, saying it needs a new one', async () => {
+    const r = await underReview();
+    await r.decide(r.ben, 'approved');
+    await r.commit('one more change');
+    const refusal = async (): Promise<string> => (await r.openAnother().expect(409)).body.detail;
+    expect(await refusal()).toContain(
+      "The review of 'lane' into 'main' was approved for an earlier version of 'lane'. Get it approved again and merge that one, or close it to start over.",
+    );
+    await r.protectMain(false);
+    expect(await refusal()).toContain('is already approved. Merge that one, or close it');
+
+    await r.protectMain(true);
+    await db.query('UPDATE review_approvals SET source_version_id = NULL WHERE review_id = $1', [r.reviewId]);
+    expect(await refusal()).toContain(
+      'was approved before an approval covered one exact version. Get it approved again and merge that one, or close it',
+    );
+    await r.decide(r.ben, 'approved');
+    expect(await refusal()).toContain('is already approved. Merge that one, or close it');
+  });
+
+  it.each(DOORS)(
+    "a request for changes stops standing once its reviewer may no longer decide a review, as they couldn't clear it, at %s",
+    async (door) => {
+      const r = await underReview();
+      await r.decide(r.maya, 'rejected');
+      await r.becomesViewer(r.maya);
+      expect(await r.detail()).toMatchObject({ status: 'open', changes_requested_by: [] });
+      await r.refusedAtBothDoors();
+      expect(await r.decide(r.ben, 'approved')).toBe('approved');
+      await r.lands(door);
+    },
+  );
+
+  it('an approval stops standing once its reviewer may no longer decide a review, at both doors', async () => {
+    const r = await underReview();
+    await r.decide(r.maya, 'approved');
+    await r.becomesViewer(r.maya);
+    expect(await r.detail()).toMatchObject({ status: 'open', approval_current: false, approval_count: 0 });
+    await r.refusedAtBothDoors();
+  });
+
+  it('the author may approve their own review once nobody else in the workspace could', async () => {
+    const r = await underReview();
+    for (const teammate of [r.maya, r.ben]) await r.becomesViewer(teammate);
+    const own = (): Promise<string> => r.decide(r.author, 'approved');
+    await expect(own()).rejects.toThrow('409');
+    await r.becomesViewer(r.owner);
+    expect(await own()).toBe('approved');
+    await r.lands('the review');
   });
 
   it("a failing test run from the review of a second branch at lane's head refuses lane at both doors", async () => {
