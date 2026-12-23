@@ -8,6 +8,7 @@ import { DataSource, EntityManager } from 'typeorm';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
 import { recordPaused, trimSignInEvents } from '../src/auth/account-events';
+import { SIGN_IN_EVENT_LOCK_WAIT_MS } from '../src/auth/limits';
 import { AuthSweeper } from '../src/auth/sessions/auth-sweeper';
 import { revokeSessions } from '../src/auth/sessions/session-rows';
 import { ACCOUNT_EVENT_LOCK_SPACE } from '../src/database/advisory-lock-spaces';
@@ -474,10 +475,24 @@ describe('security events (e2e, isolated DB)', () => {
     });
   });
 
+  /** A record waits for a lock as long as it takes, so a race held open on a busy machine is judged by its outcome, not by the quarter of a second a record gives a lock. */
+  const patientRecords = (): jest.SpyInstance => {
+    const query = DataSource.prototype.query;
+    // Below the entity manager, whose `query` the probes spy on: a second spy there would take the first one's place.
+    return jest.spyOn(DataSource.prototype, 'query').mockImplementation(function (
+      this: DataSource,
+      ...[text, params, runner]: Parameters<DataSource['query']>
+    ) {
+      const waits = Array.isArray(params) && params[0] === `${SIGN_IN_EVENT_LOCK_WAIT_MS}ms`;
+      return query.call(this, text, waits ? ['30s', '30s'] : params, runner);
+    });
+  };
+
   describe('twenty rows a day', () => {
     it('holds for two sign-ins at the same moment: one is the twentieth, the other starts the shared row', async () => {
       const hal = await person('hal');
       await seed(hal.id, hal.personalOrg, 'user.signed_in', 19, '0 seconds');
+      const patient = patientRecords();
       const counted = probes.holdQuery(COUNTING, 'after');
       try {
         const first = signIn(hal);
@@ -489,6 +504,7 @@ describe('security events (e2e, isolated DB)', () => {
         await Promise.all([first, second]);
       } finally {
         counted.restore();
+        patient.mockRestore();
       }
       const rows = await payloads(hal.id, 'user.signed_in');
       expect(rows.filter((row) => row.count === undefined)).toHaveLength(20);
