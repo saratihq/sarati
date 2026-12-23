@@ -534,11 +534,12 @@ describe('vault: one definition site per load-bearing question', () => {
     expect(callersOf(/\baccountRefs\??\.fill\s*\(/, '')).toEqual(['providers/action-router.provider.ts']);
   });
 
-  /** Constitution #17: a text is read for references once. Beside the resolver, a save's warnings read the document, and an AI step's warning what its model wrote. */
+  /** Constitution #17: a text is read for references once. Beside the resolver, a save's warnings read the document, the compiler which variables a workflow names, and an AI step's warning what its model wrote. */
   it('nothing else looks for references in a text', () => {
     const reads = /\b(?:findReferences|referencesIn|replaceReferences)\s*\(/;
     expect(callersOf(reads, 'runtime/reference-scan.ts').sort()).toEqual([
       'compiler/ref-lint.ts',
+      'compiler/vars-ref.ts',
       'runtime/account-ref.ts',
       'runtime/agent.ts',
       'runtime/reference-resolver.ts',
