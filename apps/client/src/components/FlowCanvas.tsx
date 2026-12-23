@@ -76,7 +76,7 @@ interface FlowCanvasProps {
   ) => void;
   /** Reports the current node selection (real nodes only) — powers copy/paste. */
   onSelectionChange?: (nodeIds: string[]) => void;
-  /** Programmatic selection: each `selectNonce` bump selects exactly `selectNodeIds`. */
+  /** Programmatic selection: each `selectNonce` bump selects exactly `selectNodeIds`, and moves a focus on the canvas or the page to the first. */
   selectNodeIds?: string[];
   selectNonce?: number;
   /** Splice "+" on a source→target edge (editor only, and only on a settled canvas). */
@@ -551,11 +551,19 @@ function FlowCanvasInner({
   const draggingRef = useRef(false);
   // Select-after-paste rides the same re-seed (not a second effect, to avoid an extra setState pass).
   const pasteNonceRef = useRef(selectNonce);
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const focusOnceShown = useRef<string | null>(null);
   useEffect(() => {
     if (draggingRef.current) return;
     const applyPaste =
       selectNonce !== undefined && selectNonce !== pasteNonceRef.current;
     if (applyPaste) pasteNonceRef.current = selectNonce;
+    const held = document.activeElement as HTMLElement | null;
+    if (applyPaste && (held === document.body || surfaceRef.current?.contains(held))) {
+      // Delete and the arrow keys act on the step in focus, so the one before lets go at once; a new one can't take it until it is shown.
+      held?.blur();
+      focusOnceShown.current = selectNodeIds?.[0] ?? null;
+    }
     const pasted = applyPaste ? new Set(selectNodeIds ?? []) : null;
     setRfNodes((prev) => {
       const before = new Map(prev.map((n) => [n.id, n]));
@@ -567,6 +575,12 @@ function FlowCanvasInner({
       });
     });
   }, [allNodes, selectNonce, selectNodeIds]);
+  useEffect(() => {
+    const id = focusOnceShown.current;
+    if (!id || !rfNodes.find((n) => n.id === id)?.measured) return;
+    focusOnceShown.current = null;
+    surfaceRef.current?.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.focus({ preventScroll: true });
+  }, [rfNodes]);
   const onNodesChange = useCallback(
     (changes: NodeChange[]) => {
       setRfNodes((nds) => applyNodeChanges(changes, nds));
@@ -870,6 +884,7 @@ function FlowCanvasInner({
 
   return (
     <div
+      ref={surfaceRef}
       // The canvas surface is themed in globals.css: its SVG data-URI texture can't read a custom
       // property, so light/dark need separate declarations there rather than an inline background.
       className={`${fill && transparent ? "" : "rounded-2xl"} ${transparent ? "canvas-surface" : "canvas-inset"} relative overflow-hidden ${editable ? "flow-editable" : ""}`}

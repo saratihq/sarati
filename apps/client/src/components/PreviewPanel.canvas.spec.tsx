@@ -216,6 +216,100 @@ describe("a step the keyboard reaches", () => {
   });
 });
 
+describe("steps just pasted", () => {
+  const ids = () => steps().map((n) => n.id);
+  const keys = (text: string) => userEvent.keyboard(text);
+  const copy = async (id: string, alsoSelected?: "two") => {
+    if (alsoSelected) selectTwo();
+    else fireEvent.click(step(id));
+    act(() => step(id).focus());
+    await keys("{Control>}c{/Control}");
+  };
+  const paste = "{Control>}v{/Control}";
+
+  it.each(["Delete", "Backspace"])("go with %s, and what was copied stays", async (key) => {
+    await openEditor([["fetch", "shape"]]);
+    await copy("shape");
+    await keys(paste);
+    expect(ids()).toEqual(["fetch", "shape", "file", "shape_2"]);
+    await waitFor(() => expect(step("shape_2")).toHaveFocus());
+    await keys(`{${key}}`);
+    expect(ids()).toEqual(["fetch", "shape", "file"]);
+    expect(wires()).toEqual(["fetch-shape"]);
+  });
+
+  it("go with a Delete that comes before they are measured, when they can't have the focus yet", async () => {
+    let measuring = true;
+    vi.stubGlobal("ResizeObserver", class extends Sized {
+      observe(target: Element): void {
+        if (measuring) super.observe(target);
+      }
+    });
+    await openEditor();
+    await copy("shape");
+    measuring = false;
+    await keys(paste);
+    expect(selected()).toEqual(["shape_2"]);
+    expect(step("shape_2")).not.toHaveFocus();
+    await keys("{Delete}");
+    expect(ids()).toEqual(["fetch", "shape", "file"]);
+  });
+
+  it("go one paste at a time: Delete after two takes the second", async () => {
+    await openEditor();
+    await copy("shape");
+    await keys(paste + paste);
+    await waitFor(() => expect(step("shape_3")).toHaveFocus());
+    await keys("{Delete}");
+    expect(ids()).toEqual(["fetch", "shape", "file", "shape_2"]);
+  });
+
+  it("take the focus from the page too, so the arrow keys reach them", async () => {
+    await openEditor();
+    await copy("shape");
+    act(() => step("shape").blur());
+    await keys(paste);
+    await waitFor(() => expect(step("shape_2")).toHaveFocus());
+  });
+
+  it("move and go together, wire included, where two were copied", async () => {
+    await openEditor([["fetch", "shape"]]);
+    await copy("shape", "two");
+    await keys(paste);
+    await waitFor(() => expect(step("fetch_2")).toHaveFocus());
+    const [fetchAt, shapeAt] = [at("fetch_2"), at("shape_2")];
+    await keys("{ArrowDown}");
+    expect([at("fetch"), at("shape")]).toEqual([[0, 0], [300, 0]]);
+    expect([at("fetch_2"), at("shape_2")]).toEqual([[fetchAt[0], fetchAt[1] + 5], [shapeAt[0], shapeAt[1] + 5]]);
+
+    await keys("{Delete}");
+    expect(ids()).toEqual(["fetch", "shape", "file"]);
+    expect(wires()).toEqual(["fetch-shape"]);
+  });
+
+  it("leave nothing for Delete to take once they are undone", async () => {
+    useWorkflow.getState().startFromTemplate(useWorkflow.getState().workflowJson!, "any");
+    await openEditor();
+    await copy("shape");
+    await keys(paste);
+    await waitFor(() => expect(useWorkflow.getState().history.past).not.toHaveLength(0));
+    await keys("{Control>}z{/Control}");
+    expect(ids()).toEqual(["fetch", "shape", "file"]);
+    await keys("{Delete}");
+    expect(ids()).toEqual(["fetch", "shape", "file"]);
+  });
+
+  it("leave the focus where it is in the settings", async () => {
+    await openEditor();
+    await copy("shape");
+    const close = await screen.findByRole("button", { name: /^Close/ });
+    act(() => close.focus());
+    await keys(paste);
+    await waitFor(() => expect(selected()).toEqual(["shape_2"]));
+    expect(close).toHaveFocus();
+  });
+});
+
 describe("a wire the keyboard reaches", () => {
   const onto = async (id: string) => {
     for (let i = 0; i < 20 && document.activeElement !== wire(id); i++) await userEvent.tab({ shift: true });
