@@ -53,6 +53,7 @@ const CONTROL_ICONS: Record<string, LucideIcon> = {
   "orchestr:webhook": Webhook,
   "orchestr:schedule": Clock,
   "orchestr:chat": MessageCircle,
+  "orchestr:tool_trigger": Workflow,
 };
 // Utility apps (first-party helper actions, keyed by the `<slug>` of `<slug>.<action>`).
 const UTILITY_ICONS: Record<string, LucideIcon> = {

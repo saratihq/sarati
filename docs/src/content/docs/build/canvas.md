@@ -64,7 +64,7 @@ What a step offers depends on what it does:
 |---|---|---|---|
 | App step, **Code**, **AI Agent** | yes | yes | yes |
 | **Call workflow** | yes | no | yes |
-| **If**, **Switch**, **Loop**, **Wait for event**, **Wait for duration** | no | no | no |
+| **If**, **Switch**, **Loop**, **Wait**, **Wait for event** | no | no | no |
 | Any step used as an agent's tool | no | no | no |
 
 The first two are in the step's inspector.

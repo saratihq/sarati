@@ -15,3 +15,8 @@ describe("the icons of the steps that have to do with time", () => {
     expect(new Set(TIMED.map(drawn)).size).toBe(TIMED.length);
   });
 });
+
+it("a trigger called by another workflow has the icon of the step that calls it", () => {
+  expect(nodeIconKind("orchestr:tool_trigger")).toBe("glyph");
+  expect(drawn("orchestr:tool_trigger")).toBe(drawn("orchestr:call_workflow"));
+});
