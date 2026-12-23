@@ -178,7 +178,7 @@ function ConflictCard({
           </div>
         ) : (
           <div className="text-[11px]" style={{ color: "var(--orchestr-ink-muted)" }}>
-            edited on one branch, deleted on the other
+            edited or connected on one branch, deleted on the other
           </div>
         )}
       </div>
@@ -196,14 +196,15 @@ function ConflictCard({
           <span className="font-semibold" style={{ color: "var(--orchestr-ink)" }}>
             {conflict.node_name}
           </span>{" "}
-          was edited on <span style={{ color: "var(--orchestr-ink)" }}>{editedOn}</span> and deleted on{" "}
+          was edited or connected to something on{" "}
+          <span style={{ color: "var(--orchestr-ink)" }}>{editedOn}</span> and deleted on{" "}
           <span style={{ color: "var(--orchestr-ink)" }}>{deletedOn}</span>. Keep the edited node, or accept the
           deletion?
         </p>
         <div role="radiogroup" aria-label={`Resolve ${conflict.node_name}`} className="space-y-1.5">
           <OptionRow selected={decision.choice === "keep"} onSelect={() => set("keep")} label="Keep the edited node">
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Pencil size={11} /> The node stays, with its edits.
+              <Pencil size={11} className="shrink-0" /> The node stays, with its edits and connections.
             </span>
           </OptionRow>
           <OptionRow
@@ -212,7 +213,8 @@ function ConflictCard({
             label="Accept the deletion"
           >
             <span className="flex items-center gap-1.5 mt-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
-              <Trash2 size={11} /> The node is removed from the merge.
+              <Trash2 size={11} className="shrink-0" /> The node goes, with its connections. A step only it led to then
+              runs on every start.
             </span>
           </OptionRow>
         </div>
