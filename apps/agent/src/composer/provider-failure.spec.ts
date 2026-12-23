@@ -1,4 +1,4 @@
-import { providerFailureMessage } from './provider-failure';
+import { callFailure, providerFailureMessage } from './provider-failure';
 
 const MODEL = 'claude-opus-4-8';
 const GENERIC = providerFailureMessage(null, MODEL);
@@ -28,5 +28,21 @@ describe('providerFailureMessage', () => {
     for (const error of ['authentication_failed', 'billing_error', 'model_not_found'] as const) {
       expect(providerFailureMessage(error, MODEL)).not.toMatch(/try again|send the message again/i);
     }
+  });
+});
+
+describe('callFailure', () => {
+  it.each([
+    ['refusal', undefined, 'refusal'],
+    ['max_tokens', undefined, 'max_output_tokens'],
+    ['end_turn', undefined, null],
+    [null, 401, 'authentication_failed'],
+    [null, 429, 'rate_limit'],
+    [null, 529, 'overloaded'],
+    [null, 503, 'server_error'],
+    [null, 400, null],
+    [null, undefined, null],
+  ] as const)('calls one that stopped with %s and status %s %s', (stop, status, failure) => {
+    expect(callFailure(stop, status)).toBe(failure);
   });
 });

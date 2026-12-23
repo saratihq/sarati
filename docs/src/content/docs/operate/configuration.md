@@ -839,12 +839,15 @@ programs also turns this on** once the variable reaches Sarati's container. Sara
 
 - **What is sent of a request:** its method, its route as our code names it
   (`/api/workflows/:workflowId/invoke`, never the address that was asked for), its status, how long it
-  took, and how many database queries it made, with the time they took and how many failed.
+  took, and how many database queries it made, with the time they took and how many failed. A request
+  its caller broke off before the answer says so instead of a status.
 - **What is sent of a query:** its SQL with every value taken out, its time and its error code. Only
   a request's two slowest queries from 5 ms and its first three failed ones are sent; the rest are
-  counted. SQL that Sarati can't read to its end is left out.
+  counted. Up to three more that end after the request are sent too, outside that count. SQL that
+  Sarati can't read to its end is left out.
 - **What is sent of an answer of the AI composer:** which model gave it, how long it took, how many
-  tokens it read and wrote, and whether it failed.
+  tokens it read and wrote, and whether it failed, with a fixed word for the reason such as
+  `overloaded`, `rate_limit` or `refusal`. Its request leaves without the number of queries.
 - **What is never sent:** what you write to the composer and what it answers, names, emails, visitors'
   addresses, web addresses, headers, keys, what a request or its answer held, the text of an error,
   and anything about the machine.

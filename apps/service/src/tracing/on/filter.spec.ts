@@ -11,7 +11,7 @@ import { ProtobufTraceSerializer } from '@opentelemetry/otlp-transformer';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from '@opentelemetry/sdk-trace';
 
-import { filtered } from './filter';
+import { FIELDS, filtered } from './filter';
 
 /** Every place of an entry that takes a text, each with a secret of its own. */
 const PLACES = [
@@ -20,6 +20,7 @@ const PLACES = [
   'http.request.method',
   'http.route',
   'http.response.status_code',
+  'sarati.broken_off',
   'db.system.name',
   'db.query.text',
   'db.response.status_code',
@@ -32,7 +33,7 @@ const PLACES = [
   'gen_ai.request.model',
   'gen_ai.usage.input_tokens',
   'gen_ai.usage.cache_read.input_tokens',
-  'gen_ai.usage.cache_write.input_tokens',
+  'gen_ai.usage.cache_creation.input_tokens',
   'gen_ai.usage.output_tokens',
   'gen_ai.input.messages',
   'gen_ai.output.messages',
@@ -59,7 +60,10 @@ const ids = (place: (typeof PLACES)[number]): SpanContext => ({
   traceState: createTraceState(`other=${secret(place)}`),
 });
 
-function entry(fields: Record<string, string | number>, fill?: (span: ReturnType<typeof start>) => void) {
+function entry(
+  fields: Record<string, string | number | boolean>,
+  fill?: (span: ReturnType<typeof start>) => void,
+) {
   const span = start(fields);
   fill?.(span);
   span.end();
@@ -70,7 +74,7 @@ const provider = new TracerProvider({
   resource: resourceFromAttributes({ 'service.name': 'sarati-service' }),
   spanProcessors: [new SimpleSpanProcessor({ exporter: made })],
 });
-const start = (attributes: Record<string, string | number>) =>
+const start = (attributes: Record<string, string | number | boolean>) =>
   provider
     .getTracer(secret('scope name'), secret('scope version'))
     .startSpan(
@@ -81,6 +85,8 @@ const start = (attributes: Record<string, string | number>) =>
 
 const sentBytes = (span: Parameters<typeof filtered>[0]): string =>
   Buffer.from(ProtobufTraceSerializer.serializeRequest([span])!).toString('utf8');
+
+const SUMS = { 'sarati.queries.count': 41, 'sarati.queries.ms': 9.5, 'sarati.queries.failed': 40 };
 
 describe('the filter, the only way out of the process', () => {
   it('lets no secret out, wherever in an entry it stands', () => {
@@ -143,6 +149,20 @@ describe('the filter, the only way out of the process', () => {
     expect(filtered(span).resource.attributes).toEqual({ 'service.name': 'sarati-service' });
   });
 
+  it("lists fields under OpenTelemetry's own names or ours, each with its place in the search for secrets", () => {
+    const names = jest.requireActual<object>('@opentelemetry/semantic-conventions/incubating');
+    const official = new Set<unknown>(Object.values(names));
+    const fields = Object.keys(FIELDS);
+    expect(fields.filter((field) => !official.has(field) && !field.startsWith('sarati.'))).toEqual([]);
+    expect(PLACES).toEqual(expect.arrayContaining(fields));
+  });
+
+  it('sends of a request broken off before its answer that it was, and no status', () => {
+    const fields = { 'http.request.method': 'POST', 'http.route': '/api/deploy', 'sarati.broken_off': true };
+    const span = entry({ ...fields, 'http.response.status_code': 'none' });
+    expect(filtered(span).attributes).toEqual(fields);
+  });
+
   it('sends an AI call as its model, tokens and failure', () => {
     const fields = {
       'gen_ai.operation.name': 'invoke_agent',
@@ -150,7 +170,7 @@ describe('the filter, the only way out of the process', () => {
       'gen_ai.request.model': 'claude-opus-4-8',
       'gen_ai.usage.input_tokens': 3210,
       'gen_ai.usage.cache_read.input_tokens': 200,
-      'gen_ai.usage.cache_write.input_tokens': 3000,
+      'gen_ai.usage.cache_creation.input_tokens': 3000,
       'gen_ai.usage.output_tokens': 40,
       'error.type': 'error',
     };
@@ -159,6 +179,27 @@ describe('the filter, the only way out of the process', () => {
     );
     expect(sent.name).toBe('invoke_agent claude-opus-4-8');
     expect(sent.attributes).toEqual(fields);
+  });
+
+  it.each([
+    [{ 'http.request.method': 'POST', 'http.route': '/api/composer/stream' }, {}],
+    [{ 'http.request.method': 'POST', 'http.route': `/${secret('http.route')}` }, {}],
+    [{ 'http.request.method': 'POST' }, {}],
+    [{ 'http.request.method': 'POST', 'http.route': '/api/composer/attach' }, SUMS],
+    [{}, SUMS],
+  ])('of an entry with %j, sends of the sums of its queries %j', (fields, sums) => {
+    const { attributes } = filtered(entry({ ...fields, ...SUMS }));
+    expect(Object.fromEntries(Object.entries(attributes).filter(([field]) => field in SUMS))).toEqual(sums);
+  });
+
+  it.each([
+    ['refusal', 'refusal'],
+    ['overloaded', 'overloaded'],
+    ['interrupted', 'interrupted'],
+    ['refusal of our customer', 'error'],
+    ['overloaded_key', 'error'],
+  ])('sends the reason %j as %j', (reason, sent) => {
+    expect(filtered(entry({ 'error.type': reason })).attributes).toEqual({ 'error.type': sent });
   });
 
   it.each([

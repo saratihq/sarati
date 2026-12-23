@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { Client } from 'pg';
 
 import { Collector, type SentEntry } from './support/collector';
@@ -146,6 +148,51 @@ describe('what tracing sends of the requests a service answers (e2e, spawned ser
     })) {
       expect([name, sent.includes(secret)]).toEqual([name, false]);
     }
+  }, 120_000);
+
+  it('one broken off before its answer as that, without the status nobody got, and one left in the middle of it with its status', async () => {
+    await boot();
+    const account = { email: EMAIL, password: PASSWORD, name: 'Owner' };
+    const token = String((await ask(201, 'POST', '/api/auth/local/register', undefined, account)).token);
+    const db = new Client({ connectionString: databaseUrl });
+    await db.connect();
+    try {
+      // Read by everybody, written by nobody: the request gets as far as its handler and waits there.
+      await db.query('BEGIN');
+      await db.query('LOCK TABLE organizations IN SHARE MODE');
+      const caller = new AbortController();
+      const reply = fetch(`${service!.base}/api/orgs`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Ours' }),
+        signal: caller.signal,
+      });
+      const waiting = `SELECT 1 FROM pg_locks WHERE NOT granted AND relation = 'organizations'::regclass`;
+      while ((await db.query(waiting)).rowCount === 0) await new Promise((r) => setTimeout(r, 20));
+      caller.abort();
+      await expect(reply).rejects.toThrow('aborted');
+      // Its entry ends as the connection does, while the query it waits for still runs.
+      await new Promise((r) => setTimeout(r, 300));
+      await db.query('ROLLBACK');
+    } finally {
+      await db.end();
+    }
+    const reader = new AbortController();
+    const events = `/api/chat/${randomUUID()}/production/events?session_id=${MARK}`;
+    const stream = await fetch(`${service!.base}${events}`, { signal: reader.signal });
+    expect(stream.status).toBe(200);
+    reader.abort();
+    await new Promise((r) => setTimeout(r, 300));
+    await service!.terminate();
+
+    const of = (name: string) =>
+      collector
+        .entries()
+        .filter((entry) => entry.name === name)
+        .map(({ attributes }) => [attributes['http.response.status_code'], attributes['sarati.broken_off']]);
+    expect(of('POST /api/orgs')).toEqual([[undefined, true]]);
+    expect(of('GET /api/chat/:workflowId/:env/events')).toEqual([[200, undefined]]);
+    expect(of('POST /api/auth/local/register')).toEqual([[201, undefined]]);
   }, 120_000);
 
   it('only the share of them asked for', async () => {

@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 import { aiCallBegins } from '../tracing/load';
+import { callFailure } from './provider-failure';
 import type { CatalogEntry } from './workflow-client';
 
 /**
@@ -28,10 +29,11 @@ export function anthropicParamCompleter(apiKey: string, model: string): ParamCom
         messages: [{ role: 'user', content: user }],
       })
       .catch((err: unknown) => {
-        over({ failed: true });
+        const status = err instanceof Anthropic.APIError ? (err.status as number | undefined) : undefined;
+        over({ failure: callFailure(null, status) ?? 'error' });
         throw err;
       });
-    over({ failed: false, usage: response.usage });
+    over({ failure: callFailure(response.stop_reason), usage: response.usage });
     const block = response.content.find((b) => b.type === 'text');
     return block && block.type === 'text' ? block.text : '';
   };

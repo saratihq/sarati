@@ -11,7 +11,7 @@ import { DISABLED_MESSAGE, noKeyReason } from './composer-availability.service';
 import { EventChannel } from './event-channel';
 import { anthropicParamCompleter, type ParamCompleteFn } from './param-filler';
 import { PendingAnswers } from './pending-answers';
-import { providerFailureMessage } from './provider-failure';
+import { answerFailure, providerFailureMessage } from './provider-failure';
 import { isolatedSdk, SDK_HOME } from './sdk-home';
 import type { AttachEvent, CanvasStep, ComposerEvent, SequencedComposerEvent, WorkflowIr } from './protocol';
 import {
@@ -432,7 +432,7 @@ export class ComposerService implements BeforeApplicationShutdown {
     let sawResult = false;
     let sawText = false;
     let callOver: ((end: AiCallEnd) => void) | null = null;
-    let callEnd: AiCallEnd = { failed: true };
+    let callEnd: AiCallEnd | null = null;
     let providerError: SDKAssistantMessageError | null = null;
     const failure = (): string => {
       if (!abort.aborted) return providerFailureMessage(providerError, this.env.composerModel);
@@ -474,7 +474,7 @@ export class ComposerService implements BeforeApplicationShutdown {
           providerError = msg.error;
         } else if (msg.type === 'result') {
           sawResult = true;
-          callEnd = { failed: msg.subtype !== 'success' || msg.is_error, usage: msg.usage };
+          callEnd = { failure: answerFailure(msg, providerError), usage: msg.usage };
           if (msg.subtype !== 'success') {
             this.logger.error(`turn ended with ${msg.subtype} (session ${session.id})`);
             emit({
@@ -511,7 +511,7 @@ export class ComposerService implements BeforeApplicationShutdown {
       // The SDK throws after an error result it has already delivered; that turn is closed.
       if (!sawResult) endWithError(failure());
     } finally {
-      callOver?.(callEnd);
+      callOver?.(callEnd ?? { failure: abort.aborted ? 'interrupted' : 'error' });
       abort.removeEventListener('abort', onAbort);
       session.turnAbort = null;
       if (session.orphanTimer) {

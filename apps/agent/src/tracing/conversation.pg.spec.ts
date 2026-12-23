@@ -18,10 +18,16 @@ const SECRET = `${MARK}-secret-the-service-shares`;
 const COMPOSER = 'claude-sonnet-5-5';
 const FILLER = 'claude-haiku-5-5';
 
-/** Anthropic's API on this machine: an answer has the composer fill step n1 and then speaks, and a message that ends in REFUSE is refused. */
+/** What the stand-in counts for a text. */
+const tokensOf = (text: string): number => Math.ceil(text.length / 4);
+
+/** Anthropic's API on this machine, which counts tokens by the words it is given and says: an answer has the composer fill step n1 and then speaks. */
 class Model {
   /** What it says and fills in. */
   words = MARK;
+  /** `refuses`: the key that fills in is wrong, and the answer stops against its rules. `hangs`: the answer never ends. */
+  mood: 'answers' | 'refuses' | 'hangs' = 'answers';
+  private answered = 0;
   private readonly server = createServer((req, res) => {
     let body = '';
     req.on('data', (chunk: Buffer) => (body += chunk.toString()));
@@ -37,6 +43,11 @@ class Model {
     return `http://127.0.0.1:${(this.server.address() as AddressInfo).port}`;
   }
 
+  /** Resolves once an answer hangs. */
+  async hanging(): Promise<void> {
+    await once(this.server, 'hanging');
+  }
+
   close(): void {
     this.server.close();
     this.server.closeAllConnections();
@@ -44,36 +55,58 @@ class Model {
 
   private answer({ stream, messages }: { stream?: boolean; messages: unknown[] }, res: ServerResponse): void {
     const asked = JSON.stringify(messages.at(-1));
-    const message = { id: `msg_${MARK}`, type: 'message', role: 'assistant', stop_sequence: null };
-    if (asked.includes('REFUSE')) {
-      const error = { type: 'invalid_request_error', message: `${this.words} is not a prompt` };
+    const message = {
+      id: `msg_${MARK}_${++this.answered}`,
+      type: 'message',
+      role: 'assistant',
+      stop_sequence: null,
+    };
+    if (!stream && this.mood === 'refuses') {
+      const error = { type: 'authentication_error', message: `${this.words} is no key` };
       res
-        .writeHead(400, { 'content-type': 'application/json' })
+        .writeHead(401, { 'content-type': 'application/json' })
         .end(JSON.stringify({ type: 'error', error }));
       return;
     }
     if (!stream) {
       const content = [{ type: 'text', text: JSON.stringify({ text: this.words }) }];
-      const usage = { input_tokens: 70, output_tokens: 8 };
+      const usage = { input_tokens: tokensOf(this.words), output_tokens: tokensOf(this.words) };
       res
         .writeHead(200, { 'content-type': 'application/json' })
         .end(JSON.stringify({ ...message, model: FILLER, content, stop_reason: 'end_turn', usage }));
       return;
     }
     const filled = asked.includes('tool_result');
-    const [content_block, delta] = filled
-      ? [
-          { type: 'text', text: '' },
-          { type: 'text_delta', text: this.words },
-        ]
+    const [content_block, deltas] = filled
+      ? [{ type: 'text', text: '' }, this.pieces().map((text) => ({ type: 'text_delta', text }))]
       : [
-          { type: 'tool_use', id: `toolu_${MARK}`, name: 'mcp__composer__fill_params', input: {} },
           {
-            type: 'input_json_delta',
-            partial_json: JSON.stringify({ node_id: 'n1', intent: this.words.slice(0, 200) }),
+            type: 'tool_use',
+            id: `toolu_${MARK}_${this.answered}`,
+            name: 'mcp__composer__fill_params',
+            input: {},
           },
+          [
+            {
+              type: 'input_json_delta',
+              partial_json: JSON.stringify({ node_id: 'n1', intent: this.words.slice(0, 200) }),
+            },
+          ],
         ];
-    const usage = { input_tokens: 10, cache_read_input_tokens: 200, cache_creation_input_tokens: 3_000 };
+    const usage = {
+      input_tokens: tokensOf(this.words),
+      cache_read_input_tokens: 200,
+      cache_creation_input_tokens: 3_000,
+    };
+    const ending = [
+      { type: 'content_block_stop', index: 0 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: filled ? (this.mood === 'refuses' ? 'refusal' : 'end_turn') : 'tool_use' },
+        usage: { output_tokens: tokensOf(this.words) },
+      },
+      { type: 'message_stop' },
+    ];
     const events = [
       {
         type: 'message_start',
@@ -86,18 +119,18 @@ class Model {
         },
       },
       { type: 'content_block_start', index: 0, content_block },
-      { type: 'content_block_delta', index: 0, delta },
-      { type: 'content_block_stop', index: 0 },
-      {
-        type: 'message_delta',
-        delta: { stop_reason: filled ? 'end_turn' : 'tool_use' },
-        usage: { output_tokens: 40 },
-      },
-      { type: 'message_stop' },
+      ...deltas.map((delta) => ({ type: 'content_block_delta', index: 0, delta })),
+      ...(filled && this.mood === 'hangs' ? [] : ending),
     ];
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const event of events) res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    res.end();
+    if (events.at(-1) === ending.at(-1)) res.end();
+    else this.server.emit('hanging');
+  }
+
+  /** What it says, a thousand letters at a time. */
+  private pieces(): string[] {
+    return this.words.match(/.{1,1000}/gs) ?? [];
   }
 }
 
@@ -130,6 +163,7 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
   });
 
   beforeEach(async () => {
+    model.mood = 'answers';
     collector = new Collector(200);
     const slowClock = join(__dirname, '../../../service/test/support/slow-clock.ts');
     agent = await AgentProcess.start(
@@ -224,7 +258,9 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
       expect.arrayContaining(['op_applied', 'assistant_text', 'done']),
     );
     expect(JSON.stringify(first)).toContain(NAME);
-    const second = await say(token, words, `${words} REFUSE`, session_id);
+    model.mood = 'refuses';
+    const second = await say(token, words, words, session_id);
+    model.mood = 'answers';
     expect(second.map(({ event }) => event)).toContain('error');
 
     const question_id = 'a3c1f1de-6d0e-4c0f-9a55-0c8f6f1f7a11';
@@ -261,10 +297,10 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
         // Both calls of the answer, the cached tokens within the input.
         attributes: {
           ...of('invoke_agent', COMPOSER),
-          'gen_ai.usage.input_tokens': 6_420,
+          'gen_ai.usage.input_tokens': 6_400 + 2 * tokensOf(words),
           'gen_ai.usage.cache_read.input_tokens': 400,
-          'gen_ai.usage.cache_write.input_tokens': 6_000,
-          'gen_ai.usage.output_tokens': 80,
+          'gen_ai.usage.cache_creation.input_tokens': 6_000,
+          'gen_ai.usage.output_tokens': 2 * tokensOf(words),
         },
       }),
       expect.objectContaining({
@@ -273,14 +309,23 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
         failed: false,
         attributes: {
           ...of('chat', FILLER),
-          'gen_ai.usage.input_tokens': 70,
-          'gen_ai.usage.output_tokens': 8,
+          'gen_ai.usage.input_tokens': tokensOf(words),
+          'gen_ai.usage.output_tokens': tokensOf(words),
         },
       }),
       expect.objectContaining({ name: `invoke_agent ${COMPOSER}`, parent: refused.id, failed: true }),
+      expect.objectContaining({ name: `chat ${FILLER}`, parent: refused.id, failed: true }),
     ]);
-    expect(calls[2]!.attributes).toMatchObject({ ...of('invoke_agent', COMPOSER), 'error.type': 'error' });
+    expect(calls.slice(2).map(({ attributes }) => attributes['error.type'])).toEqual([
+      'refusal',
+      'authentication_failed',
+    ]);
     expect(bytes).toContain('composer_thread_events');
+    const counted = requests.filter(({ attributes }) => 'sarati.queries.count' in attributes);
+    expect(counted.map(({ name }) => name)).toEqual([
+      'POST /api/composer/attach',
+      'POST /api/composer/clear',
+    ]);
 
     for (const [what, secret] of Object.entries({
       MARK,
@@ -294,7 +339,7 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
     }
   }, 120_000);
 
-  it('and nothing that tells how long a message or an answer was', async () => {
+  it('the same of a short and a long one, all but the tokens as the vendor counts them: no number of characters or pieces', async () => {
     for (const [person, words] of [
       ['short', 'a'],
       ['long', 'a'.repeat(15_000)],
@@ -304,10 +349,40 @@ describe('what tracing sends of a conversation with the composer (e2e, the real 
       expect(JSON.stringify(events)).toContain(words);
     }
     const { requests, calls } = await sent();
-    const told = (entry: SentEntry) => [entry.name, entry.attributes];
+    const told = ({ name, attributes }: SentEntry) => [
+      name,
+      Object.fromEntries(Object.entries(attributes).filter(([field]) => !field.startsWith('gen_ai.usage.'))),
+    ];
     expect(calls).toHaveLength(4);
     expect(calls.slice(2).map(told)).toEqual(calls.slice(0, 2).map(told));
-    const [short, long] = requests.map(({ attributes }) => Object.keys(attributes).sort());
-    expect(long).toEqual(short);
+    expect(calls.map(({ attributes }) => attributes['gen_ai.usage.output_tokens'])).toEqual([
+      2, 1, 7_500, 3_750,
+    ]);
+    expect(requests.map(told)).toEqual(
+      Array(2).fill([
+        'POST /api/composer/stream',
+        {
+          'http.request.method': 'POST',
+          'http.route': '/api/composer/stream',
+          'http.response.status_code': 200,
+        },
+      ]),
+    );
   }, 120_000);
+
+  it('of an answer a stop cuts off, that it was interrupted', async () => {
+    model.mood = 'hangs';
+    const token = await mintLocalSession(SECRET, 'cut-off');
+    const hangs = model.hanging();
+    const said = say(token, MARK, MARK);
+    await hangs;
+    const { requests, calls, bytes } = await sent();
+    await said;
+    expect(calls.map(({ name, failed, attributes }) => [name, failed, attributes['error.type']])).toEqual([
+      [`invoke_agent ${COMPOSER}`, true, 'interrupted'],
+      [`chat ${FILLER}`, false, undefined],
+    ]);
+    expect(requests).toHaveLength(1);
+    expect(bytes).not.toContain(MARK);
+  }, 60_000);
 });

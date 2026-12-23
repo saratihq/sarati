@@ -85,6 +85,7 @@
     "@nestjs/cli": "^11.0.0",
     "@nestjs/testing": "^11.0.0",
     "@opentelemetry/otlp-transformer": "0.303.0",
+    "@opentelemetry/semantic-conventions": "1.45.0",
     "@types/express": "^5.0.0",
     "@types/jest": "^29.5.14",
     "@types/node": "^22.10.0",

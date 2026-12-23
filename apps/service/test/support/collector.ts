@@ -12,7 +12,7 @@ export interface SentEntry {
   kind: number;
   failed: boolean;
   startNs: bigint;
-  attributes: Record<string, string | number>;
+  attributes: Record<string, string | number | boolean>;
 }
 
 type Field = bigint | Buffer;
@@ -44,7 +44,8 @@ const messages = (within: Map<number, Field[]>, field: number) =>
 const bytes = (within: Map<number, Field[]>, field: number) =>
   (within.get(field)?.[0] as Buffer | undefined) ?? Buffer.alloc(0);
 
-function valueOf(value: Map<number, Field[]>): string | number {
+function valueOf(value: Map<number, Field[]>): string | number | boolean {
+  if (value.has(2)) return value.get(2)![0] === 1n;
   if (value.has(3)) return Number(value.get(3)![0]);
   return value.has(4) ? bytes(value, 4).readDoubleLE() : bytes(value, 1).toString();
 }

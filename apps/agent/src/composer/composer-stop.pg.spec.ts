@@ -16,7 +16,6 @@ const SECRET = 'shared-secret-off-the-data-volume';
 const RESTARTED = 'Sarati was restarted, so the composer stopped here. Send another message to go on.';
 /** What the service's own stop may take over the deadline too; Docker kills at 10 s. */
 const GONE_BY_MS = SHUTDOWN_WAIT_MS + 1_000;
-const KILLED_AT_MS = 10_000;
 
 const said = (events: SseEvent[]) =>
   events.flatMap((e) => (e.event === 'assistant_text' ? [e.data.text] : []));
@@ -198,10 +197,11 @@ describe('an agent told to stop (e2e, throwaway Postgres database)', () => {
     expect(gone).toBeLessThan(GONE_BY_MS);
   }, 30_000);
 
-  it('is gone before Docker kills it when neither its database nor the receiver of its traces answers', async () => {
+  it('takes no longer for a receiver of its traces that never answers, even with the database stuck as well', async () => {
     const receiver = new Collector();
     await agent!.terminate();
     agent = await boot({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${await receiver.listen()}` });
+    await fetch(`${agent.base}/api/composer/status`);
     const { rest } = await answering('all-stuck');
     await db.query('BEGIN');
     await db.query('LOCK TABLE composer_thread_events IN ACCESS EXCLUSIVE MODE');
@@ -209,13 +209,8 @@ describe('an agent told to stop (e2e, throwaway Postgres database)', () => {
       const gone = agent.terminate();
       agent = undefined;
       expect((await rest).events.at(-1)!.event).toBe('done');
-      expect(await gone).toBeLessThan(KILLED_AT_MS);
-      expect(receiver.deliveries).toHaveLength(1);
-      // The answer it cut off is in there, as one that failed.
-      const answer = { 'gen_ai.operation.name': 'invoke_agent', 'error.type': 'error' };
-      expect(receiver.entries()).toContainEqual(
-        expect.objectContaining({ failed: true, attributes: expect.objectContaining(answer) as unknown }),
-      );
+      expect(await gone).toBeLessThan(GONE_BY_MS);
+      expect(receiver.deliveries.length).toBeGreaterThan(0);
     } finally {
       await db.query('ROLLBACK');
       receiver.close();

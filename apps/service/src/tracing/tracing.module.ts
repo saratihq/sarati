@@ -5,7 +5,9 @@ import {
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
 } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
 
+import { ShutdownDeadline } from '../common/shutdown-deadline';
 import { tracing, tracingProblem } from './load';
 
 const REPORT_EVERY_MS = 60_000;
@@ -17,6 +19,8 @@ export class TracingModule implements OnApplicationBootstrap, OnApplicationShutd
   private readonly logger = new Logger('Tracing');
   private reports: NodeJS.Timeout | undefined;
 
+  constructor(private readonly modules: ModuleRef) {}
+
   onApplicationBootstrap(): void {
     if (tracingProblem) this.logger.error(tracingProblem);
     if (!tracing) return;
@@ -26,7 +30,8 @@ export class TracingModule implements OnApplicationBootstrap, OnApplicationShutd
 
   async onApplicationShutdown(): Promise<void> {
     clearInterval(this.reports);
-    await tracing?.shutdown();
+    if (!tracing) return;
+    await tracing.shutdown(this.modules.get(ShutdownDeadline, { strict: false }).remainingMs());
     this.report();
   }
 

@@ -110,12 +110,18 @@ describe('the sender', () => {
     );
   });
 
-  it('waits at a stop only so long, and counts what was not delivered by then', async () => {
+  it.each([
+    ['not at all with no time left', 0, 0],
+    ['no longer than there is time', 50, 50],
+    ['a second at most', 60_000, 1_000],
+  ])('waits at a stop %s, and counts what was not delivered by then', async (_, left, waits) => {
     const { sender, make } = setUp();
     make(700);
-    const asked = Date.now();
-    await sender.shutdown(50);
-    expect(Date.now() - asked).toBeLessThan(500);
+    const asked = performance.now();
+    await sender.shutdown(left);
+    const waited = performance.now() - asked;
+    expect(waited).toBeGreaterThan(waits - 5);
+    expect(waited).toBeLessThan(waits + 450);
     expect(sender.lost()).toBe(
       'Tracing entries lost: 700, made in the same time: 700. Queue full: 0, not delivered: 700.',
     );

@@ -12,7 +12,7 @@ import { filtered } from './filter';
 /** How many entries wait at most to be sent; 40 requests at once and a receiver that takes a second need about 2,000. */
 const QUEUE = 8_192;
 
-/** How long a stop waits for the last entries. */
+/** How long a stop waits for the last entries at most, within the time it has left. */
 const LAST_SEND_MS = 1_000;
 
 const NONE = { made: 0, queueFull: 0, undelivered: 0, reason: '' };
@@ -74,9 +74,9 @@ export class Sender implements SpanProcessor {
     return this.batch.forceFlush();
   }
 
-  /** Sends what still waits, for `ms` at most; what is not delivered by then counts as lost. */
-  async shutdown(ms = LAST_SEND_MS): Promise<void> {
-    await settlesWithin(this.batch.shutdown(), ms);
+  /** Sends what still waits, within the `leftMs` a stop has left; what is not delivered by then counts as lost. */
+  async shutdown(leftMs = LAST_SEND_MS): Promise<void> {
+    await settlesWithin(this.batch.shutdown(), Math.min(leftMs, LAST_SEND_MS));
     this.counts.undelivered += this.waiting + this.underWay;
     this.waiting = this.underWay = 0;
   }

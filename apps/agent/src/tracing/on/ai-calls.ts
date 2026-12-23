@@ -1,5 +1,7 @@
 import { SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 
+import type { AiFailure } from './filter';
+
 /** Tokens as Anthropic counts them: those read from and written to its cache come beside the input, not within it. */
 export interface AnthropicUsage {
   input_tokens?: number | null;
@@ -15,14 +17,14 @@ function tokensOf(usage: AnthropicUsage): Record<string, number> {
   return {
     'gen_ai.usage.input_tokens': (usage.input_tokens ?? 0) + read + written,
     ...(read > 0 && { 'gen_ai.usage.cache_read.input_tokens': read }),
-    ...(written > 0 && { 'gen_ai.usage.cache_write.input_tokens': written }),
+    ...(written > 0 && { 'gen_ai.usage.cache_creation.input_tokens': written }),
     'gen_ai.usage.output_tokens': usage.output_tokens ?? 0,
   };
 }
 
 /** How a call went; what was asked and answered has no place here. */
 export interface AiCallEnd {
-  failed: boolean;
+  failure: AiFailure | null;
   usage?: AnthropicUsage;
 }
 
@@ -36,10 +38,10 @@ export function aiCallBegins(operation: 'chat' | 'invoke_agent', model: string):
       'gen_ai.request.model': model,
     },
   });
-  return ({ failed, usage }) => {
+  return ({ failure, usage }) => {
     if (usage) span.setAttributes(tokensOf(usage));
-    if (failed) {
-      span.setAttribute('error.type', 'error');
+    if (failure) {
+      span.setAttribute('error.type', failure);
       span.setStatus({ code: SpanStatusCode.ERROR });
     }
     span.end();
