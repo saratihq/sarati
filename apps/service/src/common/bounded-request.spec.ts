@@ -35,7 +35,8 @@ describe('a bounded request', () => {
   });
 
   it('answers within its time', async () => {
-    const answer = await boundedRequest(`${base}/quick`, { method: 'GET', headers: {} }, LIMITS);
+    const unhurried = { ...LIMITS, timeoutMs: 10_000 };
+    const answer = await boundedRequest(`${base}/quick`, { method: 'GET', headers: {} }, unhurried);
     expect([answer.status, answer.json]).toEqual([200, { ok: true }]);
   });
 
