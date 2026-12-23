@@ -290,7 +290,8 @@ export class JobsLifecycle implements OnModuleInit, OnApplicationShutdown {
       provide: PG_BOSS,
       inject: [JOBS_DATABASE],
       useFactory: (db: JobsDatabase | null): PgBoss | null =>
-        db ? new PgBoss({ db, schema: 'pgboss' }) : null,
+        // It skips a look at its schedules now and then: at its default of 30 seconds a whole minute could go without one.
+        db ? new PgBoss({ db, schema: 'pgboss', cronMonitorIntervalSeconds: 15 }) : null,
     },
     JobsLifecycle,
     JobRegistry,
