@@ -61,7 +61,7 @@ describe("TemplateDetailPage", () => {
 
     const heading = await screen.findByRole("heading", { name: "Daily digest" });
     await waitFor(() => expect(heading).toHaveFocus());
-    expect(screen.getByTestId("canvas")).toBeInTheDocument();
+    expect(screen.getByTestId("two-finger-canvas")).toContainElement(screen.getByTestId("canvas"));
     expect(screen.getByText("Claude")).toBeInTheDocument();
     expect(screen.getByText("Slack")).toBeInTheDocument();
     expect(screen.getByText("Post to Slack")).toBeInTheDocument();

@@ -308,3 +308,16 @@ describe("Layout: the header's links", () => {
     expect(connect).toHaveFocus();
   });
 });
+
+describe("Layout: the page inside it", () => {
+  it("scrolls in the frame's own box, so no page has to bring one", () => {
+    render(
+      <Layout>
+        <p>A long page</p>
+      </Layout>,
+    );
+    const page = screen.getByRole("main");
+    expect(page).toHaveClass("flex-1", "overflow-y-auto");
+    expect(page).toContainElement(screen.getByText("A long page"));
+  });
+});

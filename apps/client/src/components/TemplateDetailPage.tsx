@@ -7,6 +7,7 @@ import { AlertTriangle, ArrowLeft } from "lucide-react";
 import { ApiError } from "@/api/client";
 import { BLOCKER_COPY, getTemplate, type TemplateAccountKind, type TemplateDetail } from "@/api/templates";
 import FlowCanvas from "@/components/FlowCanvas";
+import TwoFingerCanvas from "@/components/TwoFingerCanvas";
 import NodeIcon from "@/components/NodeIcon";
 import { Button } from "@/components/ui/button";
 import { InlineError } from "@/components/ui/inline-error";
@@ -200,7 +201,9 @@ export default function TemplateDetailPage() {
         style={{ background: "var(--orchestr-surface-card)", border: "1px solid var(--orchestr-line)" }}
         aria-label="A preview of the template's steps"
       >
-        <FlowCanvas workflowIr={template.workflow} fill transparent />
+        <TwoFingerCanvas>
+          <FlowCanvas workflowIr={template.workflow} fill transparent />
+        </TwoFingerCanvas>
       </div>
 
       <Section title="What it shows">

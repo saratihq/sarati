@@ -228,7 +228,7 @@ export default function ApprovalsInboxPage() {
   const visible = (waiting ?? []).filter((r) => (scope === "mine" ? isMine(r) : true));
 
   return (
-    <main className="flex-1 overflow-y-auto py-6 px-8">
+    <div className="py-6 px-8">
       <div className="max-w-[760px] mx-auto">
         <div className="flex items-center gap-2.5 mb-6">
           <Inbox size={18} style={{ color: "var(--orchestr-ink-muted)" }} />
@@ -301,6 +301,6 @@ export default function ApprovalsInboxPage() {
           )}
         </RetryRegion>
       </div>
-    </main>
+    </div>
   );
 }
