@@ -4,7 +4,8 @@ import type { AddressInfo } from 'node:net';
 
 import { DBOS } from '@dbos-inc/dbos-sdk';
 import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { Logger, type INestApplication } from '@nestjs/common';
+import { Logger, type INestApplication, type OnApplicationShutdown } from '@nestjs/common';
+import { ModulesContainer } from '@nestjs/core';
 import { Test } from '@nestjs/testing';
 import { Client } from 'pg';
 import PgBoss from 'pg-boss';
@@ -1751,5 +1752,38 @@ describe('a stop drains its jobs before DBOS stops (e2e, isolated DB, pg-boss an
       blocked: null,
       lastTest: null,
     });
+  }, 60_000);
+
+  // A signal ends the process there: what one of these must do by then, DBOS's stop calls itself, as it does pg-boss's stop, `endTracing` and the log's end.
+  it('closes nothing after DBOS but what is named here, since a stop by signal never reaches it', async () => {
+    app = await boot();
+    const closed: string[] = [];
+    const hooked = new Set<OnApplicationShutdown>();
+    for (const module of app.get(ModulesContainer).values()) {
+      for (const { instance } of [...module.providers.values(), ...module.controllers.values()]) {
+        const hook = instance as OnApplicationShutdown | null | undefined;
+        if (typeof hook?.onApplicationShutdown === 'function') hooked.add(hook);
+      }
+    }
+    for (const hook of hooked) {
+      const close = hook.onApplicationShutdown.bind(hook);
+      jest.spyOn(hook, 'onApplicationShutdown').mockImplementation((signal) => {
+        closed.push(hook.constructor.name);
+        return close(signal) as Promise<void>;
+      });
+    }
+
+    await app.close();
+    app = undefined;
+
+    expect(closed).toContain('RunsService');
+    expect(closed.slice(closed.indexOf('DbosLifecycle') + 1).sort()).toEqual([
+      'DatabaseShutdown',
+      'JobsLifecycle',
+      'LogOutputModule',
+      'ThrottlerStorageService',
+      'TracingModule',
+      'TypeOrmCoreModule',
+    ]);
   }, 60_000);
 });

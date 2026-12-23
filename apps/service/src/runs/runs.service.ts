@@ -35,6 +35,7 @@ import {
 } from '../entitlements/run-limits';
 import { isDurableCancellation, isUnknownDurableRun } from '../dbos/dbos-durable-step';
 import { DbosRuntime, type DurableRun } from '../dbos/dbos-runtime';
+import { callInStep } from '../dbos/runs-under-way';
 import { computeDiff } from '../ir/diff';
 import type { WorkflowIR } from '../ir/models';
 import { PassThroughDurableStep, RunCancelledError } from '../providers/durable-step';
@@ -341,7 +342,8 @@ const SHUTDOWN_POLL_MS = 25;
 /** A run recorded and started on its rail; `outcome` settles as it ends, answered as a synchronous caller is. */
 export interface AdmittedRun {
   runId: string;
-  outcome: () => Promise<RunResult>;
+  /** Asked `forHandle` by a caller who takes a handle instead once the service stops. */
+  outcome: (forHandle?: boolean) => Promise<RunResult>;
 }
 
 type PlanAdmission = RunAdmission & { plan: DagPlan };
@@ -561,7 +563,7 @@ export class RunsService implements OnApplicationShutdown {
           limits,
         });
       const durable = await this.startDurable(scoped, recorded ? null : admission, start);
-      return { runId, outcome: () => this.settle(durable.result(), scoped, runId) };
+      return { runId, outcome: (forHandle) => this.settle(durable.result(forHandle), scoped, runId) };
     }
     const running = this.inProcess.get(scoped);
     if (running) return { runId, outcome: () => running.outcome };
@@ -909,7 +911,7 @@ export class RunsService implements OnApplicationShutdown {
       }
     };
     // Part of its caller's step: an in-process caller's cancel reaches it here, and a durable caller's as `endRun` ends it.
-    return caller ? caller.nest(run) : run(new PassThroughDurableStep());
+    return caller ? caller.nest(run) : callInStep(run);
   }
 
   // Read under the root's lock once the called run is registered: an end that commits first is seen here, and one after it reaches the run as `endRun` ends the tree.
@@ -936,7 +938,7 @@ export class RunsService implements OnApplicationShutdown {
   /** Run a WorkflowIR with a BOUNDED wait: its result when it settles inside `awaitMs`, else a handle, at once if the service starts to stop; the run goes on. */
   async runFromIrBounded(ir: WorkflowIR, opts: IrRunOptions & { awaitMs: number }): Promise<RunOutcome> {
     const { runId, outcome } = await this.startIr(ir, opts);
-    return this.settleWithin(outcome(), runId, opts.awaitMs);
+    return this.settleWithin(outcome(true), runId, opts.awaitMs);
   }
 
   /** Guard, compile and admit a WorkflowIR; the caller decides how long to wait on the run. */

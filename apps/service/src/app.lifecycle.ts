@@ -1,6 +1,7 @@
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 
 import {
+  type BeforeApplicationShutdown,
   Injectable,
   type OnApplicationBootstrap,
   type OnApplicationShutdown,
@@ -9,17 +10,21 @@ import {
 import { HttpAdapterHost } from '@nestjs/core';
 
 import { ShutdownDeadline } from './common/shutdown-deadline';
+import { DbosRuntime } from './dbos/dbos-runtime';
 import { JobRegistry } from './jobs/jobs.module';
 
 /** The root module's hooks, which Nest runs after every other module's at a boot and before them at a stop. */
 @Injectable()
-export class AppLifecycle implements OnApplicationBootstrap, OnModuleDestroy, OnApplicationShutdown {
+export class AppLifecycle
+  implements OnApplicationBootstrap, OnModuleDestroy, BeforeApplicationShutdown, OnApplicationShutdown
+{
   private closeHttp: NodeJS.Timeout | undefined;
 
   constructor(
     private readonly jobs: JobRegistry,
     private readonly deadline: ShutdownDeadline,
     private readonly http: HttpAdapterHost,
+    private readonly dbos: DbosRuntime,
   ) {}
 
   /** Attaches the job workers only once the rest of the boot, DBOS's launch included, has succeeded. */
@@ -45,6 +50,11 @@ export class AppLifecycle implements OnApplicationBootstrap, OnModuleDestroy, On
       server.closeAllConnections();
     }, ms);
     this.closeHttp.unref();
+  }
+
+  /** With no signal the service closes and its process lives on: its durable runs are seen through, not left to a next start. */
+  beforeApplicationShutdown(signal?: string): void {
+    if (!signal) this.dbos.underWay.goOn();
   }
 
   onApplicationShutdown(): void {

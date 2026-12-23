@@ -80,6 +80,10 @@ as the step that failed. Run the workflow again. A run that stopped before any o
 usual; [Upgrades](/operate/upgrades/#upgrade) says how to list the runs v0.2.24 or earlier started
 that would end this way.
 
+When the service stops, for a restart or an upgrade, it finishes the steps it is working on, for up to
+8 seconds, and begins no others. A step that takes longer runs again at the next start. So does a step
+that waits for its next retry, with all its tries anew.
+
 Killing the service outright during a ten-second HTTP step:
 
 ```

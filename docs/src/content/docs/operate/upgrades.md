@@ -366,6 +366,21 @@ The composer and connected agents now hear, with each edit, what saving would ne
 Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
 wrong, and to tell you the rest and leave it alone.
 
+#### Runs that wait no longer hold up a stop
+
+A stop, a restart or an upgrade now ends within about 8 seconds, however many runs wait for an approval
+or on a **Wait** step. Until now one of them was enough to hold the service until Docker killed it. While
+it stops, the service finishes the steps it is working on and begins no others, and every run goes on
+where it was at the next start, except for what the stop cuts off:
+
+- **A step that needs more than the 8 seconds** runs again at the next start, as before. The log names it.
+- **A step that waits for its next retry** isn't waited for. It runs again at the next start and gets all its
+  tries anew, so it can make more calls than you set.
+- **A workflow that a run was calling** starts over from its first step, if the call takes longer than the stop
+  waits.
+
+This upgrade still stops the version you have now, so it can take longer one last time.
+
 ### v0.2.39
 
 #### Before you upgrade: a trigger that had stopped goes on from where it stood

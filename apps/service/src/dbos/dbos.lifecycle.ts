@@ -4,15 +4,18 @@ import { ConfigService } from '@nestjs/config';
 import { DBOS } from '@dbos-inc/dbos-sdk';
 
 import { errorMessage } from '../common/error-message';
-import { ShuttingDown } from '../common/shutdown-deadline';
+import { endProcess } from '../common/log-output';
+import { SHUTDOWN_WAIT_MS, ShutdownDeadline, ShuttingDown } from '../common/shutdown-deadline';
 import type { EnvConfig } from '../config/env.config';
 import { JobsLifecycle } from '../jobs/jobs.module';
 import { CodeRunner } from '../runtime/code-runner';
+import { endTracing } from '../tracing/tracing.module';
 import { launchDbos } from './dbos-config';
 import { DbosRuntime } from './dbos-runtime';
 import { LaunchGuard } from './launch-guard';
 import { RecoveryGuard } from './recovery-guard';
 import { recoveryIdentityOf } from './recovery-identity';
+import type { StepAtWork } from './runs-under-way';
 import { systemDatabaseUrlOf } from './system-db-url';
 
 /** Launches/stops the DBOS runtime on bootstrap, so module-load workflow registration precedes it, and tells the runtime's callers whether it launched. */
@@ -26,6 +29,7 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
     private readonly runtime: DbosRuntime,
     private readonly jobs: JobsLifecycle,
     private readonly code: CodeRunner,
+    private readonly deadline: ShutdownDeadline,
     @Optional() private readonly guard?: RecoveryGuard,
     @Optional() private readonly launchGuard?: LaunchGuard,
   ) {}
@@ -87,11 +91,18 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
     }
   }
 
-  // pg-boss stops first: DBOS's own stop waits, with no limit, for every workflow still running or parked.
-  async onApplicationShutdown(): Promise<void> {
+  // pg-boss stops first: a job may still admit a run.
+  async onApplicationShutdown(signal?: string): Promise<void> {
     try {
       await this.jobs.stop();
+      if (signal) {
+        await this.leaveRuns();
+        await endTracing(this.deadline.remainingMs());
+        // Closing nothing: a step cut off whose connection closed under it would record that as its failure.
+        await endProcess(signal);
+      }
       if (this.launched) {
+        // The process lives on: this waits, with no limit, for every workflow still running or parked.
         await DBOS.shutdown();
         this.launched = false;
       }
@@ -99,5 +110,24 @@ export class DbosLifecycle implements OnApplicationBootstrap, OnModuleDestroy, O
       // Last: DBOS's stop waits for every workflow, whose Code steps need the sandboxes.
       await this.code.stop();
     }
+  }
+
+  // DBOS holds every run left, so the next start takes each up where its last recorded step ended.
+  private async leaveRuns(): Promise<void> {
+    const runs = this.runtime.underWay;
+    const named = (steps: StepAtWork[]): string =>
+      steps.map(({ runId, step }) => `${step} of run ${runId}`).join(', ');
+    const atWork = runs.atWork();
+    const ms = this.deadline.remainingMs();
+    if (atWork.length > 0 && ms > 0) {
+      this.logger.log(`Shutting down: waiting up to ${ms} ms for step(s) at work: ${named(atWork)}`);
+    }
+    const cutOff = await runs.quiet(ms);
+    if (cutOff.length > 0) {
+      this.logger.warn(
+        `Shutting down: cut off step(s) still at work ${SHUTDOWN_WAIT_MS} ms into the stop, which the next start runs again: ${named(cutOff)}`,
+      );
+    }
+    if (runs.size > 0) this.logger.log(`Shutting down: ${runs.size} run(s) go on at the next start`);
   }
 }
