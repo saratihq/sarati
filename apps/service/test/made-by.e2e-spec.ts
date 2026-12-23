@@ -418,7 +418,7 @@ describe('history says which key or agent acted for a person (e2e, real MCP clie
     ['made_by_name', 'review_comments', 'author_id', `'late-5521'`],
     ['made_by_client_id', 'review_comments', 'author_id', `'late-5521'`],
     ['started_by_id', 'runtime_runs', 'user_id', `'10000000-0000-4000-8000-000000005521'`],
-    ['payload', 'domain_events', 'actor_user_id', `'{"credential_id":"late-5521"}'`],
+    ['payload', 'domain_events', `actor_type = 'agent' AND actor_user_id`, `'{"credential_id":"late-5521"}'`],
   ])(
     'what a late request leaves in the %s of %s reopens the finished deletion, which takes it off',
     async (column, table, whose, left) => {
