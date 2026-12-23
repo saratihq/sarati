@@ -463,6 +463,10 @@ class FuzzModel implements AgentModelPort {
       })),
     };
   }
+
+  askAgainIn(): null {
+    return null;
+  }
 }
 
 class FuzzRunner implements SubWorkflowRunner {

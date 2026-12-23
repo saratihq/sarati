@@ -8,7 +8,7 @@ import { ScriptedAgentModel } from './agent.testkit';
 import type { DagAgentNode } from './dag-plan';
 import { DagInterpreter } from './dag-interpreter';
 import type { RunResult } from './run-plan';
-import { DeterminismError } from '../providers/durable-step';
+import { DeterminismError, PassThroughDurableStep } from '../providers/durable-step';
 import type { ManagedIntegrationProvider, RunActionInput } from '../providers/managed-integration-provider';
 import { FatalStepDurable } from './fatal-step.testkit';
 
@@ -475,12 +475,6 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       await expect(runs(chatAgentIr({ onError: 'stop' }), failing())).rejects.toThrow('model is down');
     });
 
-    it('is not tried again, whatever its saved document says about retries', async () => {
-      const model = failing();
-      await runs(chatAgentIr({ onError: 'continue', retry: { maxAttempts: 3, backoffMs: 0 } }), model);
-      expect(model.callCount).toBe(1);
-    });
-
     it('leaves the failure to its error output where one is wired', async () => {
       const doc = chatAgentIr({ onError: 'continue' });
       doc.nodes.push(node('handler', 'text.concat'));
@@ -501,6 +495,94 @@ describe('orchestr:agent — durable loop (scripted model)', () => {
       const result = await runs(chatAgentIr({ onError: 'continue', max_steps: 2 }), looping);
       expect(result.outputs.agent).toMatchObject({ text: 'so far', truncated: true });
       expect(result.outputs.agent).not.toHaveProperty('error');
+    });
+  });
+
+  describe('an agent set to retry on failure', () => {
+    const retry = { maxAttempts: 3, backoffMs: 0 };
+    const toolThen = (text: string): ModelTurn[] => [
+      modelTurn({
+        toolCalls: [{ id: 'c', name: 'slack_send_message', input: {} }],
+        usage: { totalTokens: 1 },
+      }),
+      modelTurn({ text, usage: { totalTokens: 2 } }),
+    ];
+    /** Runs the agent on a model that fails each call numbered in `busy`, asking to be left alone for `asked` ms. */
+    const runs = async (params: Record<string, unknown>, busy: number[], asked: number | null = 0) => {
+      const model = new ScriptedAgentModel(toolThen('done'));
+      model.waitAsked = asked;
+      const call = model.call.bind(model);
+      const tools: ActionCall[] = [];
+      const [attempts, waits]: [number[], number[]] = [[], []];
+      let made = 0;
+      model.call = (req, auth) =>
+        busy.includes(++made) ? Promise.reject(new Error(`busy ${made}`)) : call(req, auth);
+      const none = (): Promise<void> => Promise.resolve();
+      const recorder = {
+        ...{ runStarted: none, runFinished: none, stepStarted: none, stepFinished: none, stepWarnings: none },
+        isStopped: () => Promise.resolve(false),
+        stepAttempts: (_run: string, _step: string, n: number) => Promise.resolve(void attempts.push(n)),
+      } as unknown as Parameters<DagInterpreter['run']>[1]['recorder'];
+      class Waits extends PassThroughDurableStep {
+        override waitInStep(ms: number): Promise<void> {
+          waits.push(ms);
+          return Promise.resolve();
+        }
+      }
+      const ended = await new DagInterpreter(recordingProvider(tools), undefined, undefined, undefined, model)
+        .run(compileWorkflowIrDag(chatAgentIr(params)), {
+          externalUserId: 'u',
+          initialScope: { trigger: { chatInput: 'x' } },
+          durable: new Waits(),
+          runId: 'run-1',
+          recorder,
+        })
+        .then(
+          (result) => result.outputs.agent as AgentResult,
+          (err: Error) => err.message,
+        );
+      const sent = tools.filter((tool) => tool.actionId === 'slack.send_message').length;
+      return { ended, made, sent, attempts, waited: waits.reduce((sum, ms) => sum + ms, 0) };
+    };
+
+    it('makes only the model call that failed again: the tool it had used is not run a second time', async () => {
+      const { ended, made, sent } = await runs({ retry }, [2, 3]);
+      expect(ended).toMatchObject({ text: 'done', usage: { totalTokens: 3 } });
+      expect({ made, sent }).toEqual({ made: 4, sent: 1 });
+    });
+
+    it('gives each call its own tries, and counts on the step every call made again', async () => {
+      const { ended, made, attempts } = await runs({ retry }, [1, 2, 4, 5]);
+      expect(ended).toMatchObject({ text: 'done' });
+      expect(made).toBe(6);
+      expect(attempts.at(-1)).toBe(5);
+    });
+
+    it('fails with the last error once a call is out of tries', async () => {
+      expect(await runs({ retry }, [2, 3, 4])).toMatchObject({ ended: 'busy 4', made: 4, sent: 1 });
+    });
+
+    it('fails at once on a failure that asking again can not help', async () => {
+      expect(await runs({ retry }, [1], null)).toMatchObject({ ended: 'busy 1', made: 1, waited: 0 });
+    });
+
+    it('fails at once when it is not set to retry', async () => {
+      expect(await runs({}, [1])).toMatchObject({ ended: 'busy 1', made: 1 });
+    });
+
+    it.each([
+      ['its own wait, when the vendor names none', 5_000, 0, 5_000],
+      ['as long as the vendor asks', 1_000, 25_000, 25_000],
+      ['its own wait, when that is longer', 5_000, 2_000, 5_000],
+      ['a minute at most', 1_000, 3_600_000, 60_000],
+    ])('waits before the next try %s', async (_, backoffMs, asked, waited) => {
+      expect(await runs({ retry: { maxAttempts: 2, backoffMs } }, [1], asked)).toMatchObject({ waited });
+    });
+
+    it('makes the last call without tools again too', async () => {
+      const { ended, made } = await runs({ retry, max_steps: 1 }, [2]);
+      expect(ended).toMatchObject({ truncated: true });
+      expect(made).toBe(3);
     });
   });
 

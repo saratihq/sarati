@@ -23,6 +23,7 @@ import {
   isTriggerNode,
   makeTranslator,
   mapNode,
+  retryPolicyOf,
 } from './compile-ir';
 
 /**
@@ -775,6 +776,7 @@ function buildAgentNode(node: IRNode, translate: (value: unknown) => unknown, gu
     ...(typeof connectionId === 'string' && connectionId ? { auth: { connectionId } } : {}),
     tools: [], // filled by buildScopedDag from the port_type:'tool' edges (invariant #14)
     ...(p.onError === 'continue' ? { onError: 'continue' as const } : {}),
+    ...retryPolicyOf(p.retry),
     guards,
   };
 }

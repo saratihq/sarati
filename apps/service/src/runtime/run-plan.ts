@@ -7,6 +7,9 @@ import type { Condition } from './conditions';
  * runs. Nodes at one level run in order and may reference an earlier node's output via `{{nodeId.path}}`.
  */
 
+/** The longest wait between two tries of a step. */
+export const RETRY_WAIT_MAX_MS = 60_000;
+
 /** Run a provider action — the executable leaf (a "step"). */
 export interface ActionNode {
   kind: 'action';

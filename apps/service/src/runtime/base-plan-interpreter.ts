@@ -31,6 +31,7 @@ import {
   type AgentWorkflowCatalog,
   type DagAgentTool,
   type JsonSchema,
+  type ModelTurn,
   type ToolSchema,
   type Usage,
 } from './agent';
@@ -50,7 +51,7 @@ import type { RuntimeStepKind } from '../database/entities/runtime-run.entity';
 import { OutputCappedDurableStep } from './output-capped-durable-step';
 import { headWhenLarge, type RunRecorder } from './run-recorder.service';
 import { DurableRunMeter, InMemoryRunMeter, MeteredDurableStep, type RunMeter } from './run-meter';
-import type { RunResult, TraceEntry } from './run-plan';
+import { RETRY_WAIT_MAX_MS, type RunResult, type TraceEntry } from './run-plan';
 import { isStepInputTooLarge, StepInputBudget } from './step-input-budget';
 import { DEFAULT_STEP_OUTPUT_MAX_BYTES } from './step-output-cap';
 import { StepWarnings } from './step-warnings';
@@ -217,6 +218,7 @@ export interface ExecutableAgent {
   inputLiteral?: boolean;
   auth?: unknown;
   onError?: 'continue';
+  retry?: { maxAttempts: number; backoffMs: number };
   tools: DagAgentTool[];
 }
 
@@ -921,7 +923,7 @@ export abstract class BasePlanInterpreter {
     // keeps one checkpoint per node and never memoises a mid-retry throw.
     const result = await ctx.durable.run(`${ctx.planId}:${stepKey}`, async () => {
       const filled = input();
-      return this.runWithRetry(node.retry, stepKey, ctx, () =>
+      return this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
         this.provider.runAction({
           externalUserId: ctx.externalUserId,
           actionId: node.actionId,
@@ -957,7 +959,9 @@ export abstract class BasePlanInterpreter {
   ): Promise<unknown> {
     const input: CodeInput = { steps: scope, trigger: scope.trigger };
     const recorded = await ctx.durable.run(`${ctx.planId}:${stepKey}`, () =>
-      this.runWithRetry(node.retry, stepKey, ctx, () => this.codeRunner.run({ code: node.code, input })),
+      this.runWithRetry(node.retry, ctx, this.attemptsOf(stepKey, ctx), () =>
+        this.codeRunner.run({ code: node.code, input }),
+      ),
     );
     return leafScopeValue('code', recorded);
   }
@@ -1003,20 +1007,35 @@ export abstract class BasePlanInterpreter {
     let returned = 0;
     let noted = false;
 
-    // `max_steps` caps the model calls, so an always-tool-calling model provably terminates.
-    for (let round = 0; round < node.maxSteps; round++) {
-      const turn = await ctx.durable.run(`${ctx.planId}:${stepKey}#${round}:model`, () =>
-        model.call(
-          {
-            provider: node.model.provider,
-            model: node.model.model,
-            system: node.systemPrompt,
-            messages: buffer,
-            tools,
-          },
-          this.agentModelAuth(node, ctx),
+    // The step's attempts: one, and one more for each time any of its model calls was made again.
+    let attempts = 1;
+    const ask = (call: string, offered: ToolSchema[]): Promise<ModelTurn> => {
+      const before = attempts - 1;
+      const count = (tries: number): Promise<void> => {
+        attempts = before + tries;
+        return this.recordAttempts(ctx, stepKey, attempts);
+      };
+      const request = {
+        provider: node.model.provider,
+        model: node.model.model,
+        system: node.systemPrompt,
+        messages: buffer,
+        tools: offered,
+      };
+      return ctx.durable.run(`${ctx.planId}:${stepKey}#${call}:model`, () =>
+        this.runWithRetry(
+          node.retry,
+          ctx,
+          count,
+          () => model.call(request, this.agentModelAuth(node, ctx)),
+          (err) => model.askAgainIn(err),
         ),
       );
+    };
+
+    // `max_steps` caps the rounds, so an always-tool-calling model provably terminates.
+    for (let round = 0; round < node.maxSteps; round++) {
+      const turn = await ask(String(round), tools);
       addUsage(usage, turn.usage);
       this.emitAgentStep(steps, ctx, { kind: 'model', text: turn.text });
 
@@ -1061,18 +1080,7 @@ export abstract class BasePlanInterpreter {
 
     // §7 — `max_steps` hit without a final answer: one last model call with NO tools forces a
     // natural-language close-out from the running buffer rather than discarding the partial.
-    const synth = await ctx.durable.run(`${ctx.planId}:${stepKey}#final:model`, () =>
-      model.call(
-        {
-          provider: node.model.provider,
-          model: node.model.model,
-          system: node.systemPrompt,
-          messages: buffer,
-          tools: [], // force a natural-language close-out, not another tool round
-        },
-        this.agentModelAuth(node, ctx),
-      ),
-    );
+    const synth = await ask('final', []);
     addUsage(usage, synth.usage);
     const text = synth.text ?? '';
     this.emitAgentStep(steps, ctx, { kind: 'final', text });
@@ -1225,31 +1233,34 @@ export abstract class BasePlanInterpreter {
   }
 
   /**
-   * Run `attempt` under the retry policy: up to `maxAttempts` tries with in-process
-   * back-off. A crash re-runs the whole step body from attempt 1 (back-off is not crash-durable).
+   * Run `attempt` under the retry policy: up to `maxAttempts` tries with in-process back-off, or the longer
+   * wait `askAgainIn` answers for a failure; null ends the tries. `count` hears how many went out.
+   * A crash re-runs the whole step body from attempt 1 (back-off is not crash-durable).
    */
   private async runWithRetry<T>(
     retry: { maxAttempts: number; backoffMs: number } | undefined,
-    stepKey: string,
     ctx: RunContext,
+    count: (tries: number) => Promise<void>,
     attempt: () => Promise<T>,
+    askAgainIn: (err: unknown) => number | null = () => 0,
   ): Promise<T> {
     const maxAttempts = retry?.maxAttempts ?? 1;
     const backoffMs = retry?.backoffMs ?? 0;
     for (let tries = 1; ; tries++) {
       try {
         const result = await attempt();
-        if (tries > 1) await this.recordAttempts(ctx, stepKey, tries);
+        if (tries > 1) await count(tries);
         return result;
       } catch (err) {
+        const asked = tries < maxAttempts ? askAgainIn(err) : null;
         // An input too large is as large on the next try.
-        if (tries >= maxAttempts || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
-          if (maxAttempts > 1) await this.recordAttempts(ctx, stepKey, tries);
+        if (asked === null || ctx.durable.isFatal(err) || isTooLargeToRead(err)) {
+          if (maxAttempts > 1) await count(tries);
           throw err;
         }
         // Counted before the wait, so a cancel that ends the retries still leaves how many went out.
-        await this.recordAttempts(ctx, stepKey, tries);
-        await this.waitForNextTry(backoffMs, ctx);
+        await count(tries);
+        await this.waitForNextTry(Math.max(backoffMs, Math.min(asked, RETRY_WAIT_MAX_MS)), ctx);
       }
     }
   }
@@ -1278,6 +1289,10 @@ export abstract class BasePlanInterpreter {
     if (ctx.record && (await ctx.record.recorder.isStopped(ctx.record.runId))) {
       throw ctx.durable.cancelSeenOnRow();
     }
+  }
+
+  private attemptsOf(stepKey: string, ctx: RunContext): (tries: number) => Promise<void> {
+    return (tries) => this.recordAttempts(ctx, stepKey, tries);
   }
 
   private async recordAttempts(ctx: RunContext, stepKey: string, attempts: number): Promise<void> {

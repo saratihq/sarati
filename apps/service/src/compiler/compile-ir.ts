@@ -1,7 +1,7 @@
 import type { IRNode } from '../ir/models';
 import { APP_SLUG } from '../runtime/app-slug';
 import type { Condition, CompareOp } from '../runtime/conditions';
-import type { CodeNode, RunNode } from '../runtime/run-plan';
+import { type CodeNode, RETRY_WAIT_MAX_MS, type RunNode } from '../runtime/run-plan';
 import { assertAnswerableTopic } from '../runtime/timer-wait';
 
 /**
@@ -62,10 +62,9 @@ export const INTERNAL_ACTION_TYPE = /^@[\w.-]+\/[\w.-]+:[\w.-]+$/;
 // Retry caps — `parameters.retry` comes from the version doc, so clamp it here: a typo
 // or hostile config must not loop forever or sleep for hours inside a step.
 const RETRY_MAX_ATTEMPTS_CAP = 10;
-const RETRY_BACKOFF_CAP_MS = 60_000;
 
-/** Parse + clamp `parameters.retry` into an ActionNode retry policy; absent or ≤1 attempt ⇒ none. */
-function retryPolicyOf(
+/** Parse + clamp `parameters.retry` into a step's retry policy; absent or ≤1 attempt ⇒ none. */
+export function retryPolicyOf(
   raw: unknown,
 ): { retry: { maxAttempts: number; backoffMs: number } } | Record<string, never> {
   if (!raw || typeof raw !== 'object') return {};
@@ -77,7 +76,7 @@ function retryPolicyOf(
   return {
     retry: {
       maxAttempts: Math.min(attempts, RETRY_MAX_ATTEMPTS_CAP),
-      backoffMs: Math.max(0, Math.min(backoff, RETRY_BACKOFF_CAP_MS)),
+      backoffMs: Math.max(0, Math.min(backoff, RETRY_WAIT_MAX_MS)),
     },
   };
 }

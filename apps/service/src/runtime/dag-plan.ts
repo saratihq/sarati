@@ -120,6 +120,8 @@ export interface DagAgentNode {
   /** The bound tools — peeled from `port_type:'tool'` edges (invariant #14), attached after flatten. */
   tools: DagAgentTool[];
   onError?: 'continue';
+  /** Retry policy of each model call, never of the loop: a tool the agent has used doesn't run again. */
+  retry?: { maxAttempts: number; backoffMs: number };
   /** Error lane — run when the loop exhausts `max_steps` (§7); a nested sub-plan. */
   onErrorBranch?: DagPlan;
   guards: Guard[];

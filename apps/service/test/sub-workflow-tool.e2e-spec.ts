@@ -70,6 +70,7 @@ const model: AgentModelPort = {
     modelCalls += 1;
     return Promise.resolve(strategy(req));
   },
+  askAgainIn: () => null,
 };
 
 /** Every SDK-action HTTP hop (SDK_ACTIONS_FETCH) — url + the injected credential header. */
