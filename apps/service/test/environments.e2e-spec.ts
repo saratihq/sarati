@@ -702,7 +702,9 @@ describe('environments (e2e, isolated DB, org owner + member signed in, stubbed 
 
     // Delete refuses with the references payload TOP-LEVEL next to detail…
     const blocked = await asA(http().delete(`/api/connections/${c2}`)).expect(409);
-    expect(blocked.body.detail).toMatch(/assigned to environment slots/i);
+    expect(blocked.body.detail).toBe(
+      'At least one environment uses this account, so what runs there would fail without it',
+    );
     expect(blocked.body.references).toEqual(refs.body.references);
 
     // A key is told the names in its own workspace, and of the others only how many there are.
