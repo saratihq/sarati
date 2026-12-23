@@ -3,6 +3,7 @@ import { Client } from 'pg';
 import type request from 'supertest';
 
 import { AccountDeletionService } from '../src/accounts/account-deletion.service';
+import { MAIL_RETRY_DELAYS_MS, MAIL_RETRY_JITTER } from '../src/mail/mail-dispatcher';
 import { insertAccount, sessionFor, type Account } from './support/accounts';
 import { pause } from './support/lock-probes';
 import { startMailCatcher, type MailCatcher } from './support/mail-catcher';
@@ -47,12 +48,19 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
   const google = new GoogleFake();
   const github = new GithubFake();
   let restoreEnv: () => void;
+  /** Addresses the mail server refuses, and those whose message it keeps and then hangs up on. */
+  const refused = new Set<string>();
+  const unanswered = new Set<string>();
   /** The rate limits' minute has passed: ten requests from one sign-in are let through again. */
   let aMinuteLater: () => void;
 
   beforeAll(async () => {
     restoreEnv = snapshotEnv();
-    catcher = await startMailCatcher();
+    catcher = await startMailCatcher({
+      refuseRecipient: (address) =>
+        refused.has(address) ? { code: 550, message: '5.1.1 Unknown recipient' } : null,
+      losesAnswer: (address) => unanswered.has(address),
+    });
     await Promise.all([google.start(), github.start()]);
     idp = await startRealIdp({ redirectUri: REDIRECT_URI, accounts: {} });
     const databaseUrl = await createE2eDatabase(ADMIN_URL);
@@ -338,6 +346,42 @@ describe('wrong tries from a signed-in session (e2e, isolated DB)', () => {
     await wrongPasswords(third, 10);
     await catcher.to(kim.email, PASSWORDS_SUBJECT);
     expect(mailsTo(kim)).toHaveLength(2);
+  });
+
+  it('are emailed at the next pause where the day’s email certainly was not sent, and then no more that day', async () => {
+    const lia = await person('lia');
+    const [first, second, third] = [
+      await sessionOf(lia),
+      await sessionOf(lia, AGED_MORE),
+      await sessionOf(lia, AGED_MOST),
+    ];
+    refused.add(lia.email);
+    expect((await wrongPasswords(first, 10)).at(-1)).toEqual(PAUSED);
+    await pause(500);
+    refused.delete(lia.email);
+    expect(mailsTo(lia)).toEqual([]);
+
+    await wrongPasswords(second, 10);
+    await catcher.to(lia.email, PASSWORDS_SUBJECT);
+    await wrongPasswords(third, 10);
+    await pause(500);
+    expect(mailsTo(lia)).toHaveLength(1);
+  });
+
+  it('are emailed no second time that day where the mail server took the email and only its answer was lost, though it refused the next try', async () => {
+    const moe = await person('moe');
+    const [first, second] = [await sessionOf(moe), await sessionOf(moe, AGED_MORE)];
+    unanswered.add(moe.email);
+    await wrongPasswords(first, 10);
+    await catcher.to(moe.email, PASSWORDS_SUBJECT);
+    refused.add(moe.email);
+    await pause(MAIL_RETRY_DELAYS_MS[0]! * (1 + MAIL_RETRY_JITTER) + 500);
+    refused.delete(moe.email);
+    unanswered.delete(moe.email);
+
+    expect((await wrongPasswords(second, 10)).at(-1)).toEqual(PAUSED);
+    await pause(500);
+    expect(mailsTo(moe)).toHaveLength(1);
   });
 
   it('are emailed as codes where codes were given, never in words the device sent, and not at all at an address that is not the account’s own', async () => {

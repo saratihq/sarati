@@ -62,7 +62,9 @@ export class ResendTransport implements MailTransport {
         }),
       });
     } catch (err) {
-      if (err instanceof BoundedRequestError) throw new MailUnavailable(cleanProviderText(err.message));
+      if (err instanceof BoundedRequestError) {
+        throw new MailUnavailable(cleanProviderText(err.message), err.neverSent);
+      }
       throw err;
     }
     const id = isRecord(answer.json) ? answer.json.id : undefined;
@@ -90,5 +92,6 @@ function failureOf(status: number, name: string | null): MailError {
     return new MailThrottled(answered);
   }
   if (MESSAGE_REFUSALS.has(status)) return new MailRecipientRefused(answered);
-  return new MailUnavailable(answered);
+  // A 4xx refused it; a 5xx, a gateway's among them, or an acceptance naming no message leaves that open.
+  return new MailUnavailable(answered, status >= 400 && status < 500);
 }

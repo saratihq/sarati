@@ -11,11 +11,17 @@ export function cleanProviderText(text: string): string {
 }
 
 /** A message that was not sent; its text names status codes and cleaned provider text, never the recipient. */
-export abstract class MailError extends DomainError {}
+export abstract class MailError extends DomainError {
+  /** Whether this try certainly sent nothing; false where the provider may have taken the message and only its answer was lost. */
+  readonly surelyUnsent: boolean = true;
+}
 
 /** The provider could not be reached, refused this instance's credentials or sender, failed on its side, or broke off: every message fails alike. */
 export class MailUnavailable extends MailError {
-  constructor(reason: string) {
+  constructor(
+    reason: string,
+    override readonly surelyUnsent = false,
+  ) {
     super(`Email could not be sent: ${reason}`, 503, { code: 'mail_unavailable' });
     this.name = 'MailUnavailable';
   }

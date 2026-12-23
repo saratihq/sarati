@@ -278,7 +278,7 @@ export class SignInFailures implements OnModuleDestroy {
     return to ? { to, pausedUntil } : null;
   }
 
-  // At most once a day an account, however many of its sessions pause, so a stolen one can't spend the instance's mail.
+  // At most once a day an account, however many of its sessions pause, so a stolen one can't spend the instance's mail: the day is claimed before the email is sent, and given back only once it certainly wasn't.
   private async mailConfirmPaused(
     userId: string,
     session: OpenedSession,
@@ -290,13 +290,14 @@ export class SignInFailures implements OnModuleDestroy {
       issuer === null ? null : (signInProviders.find((p) => p.issuerKey === issuer)?.id ?? 'oidc');
     const to = await noticeAddressOf(sqlOver(this.dataSource.manager), userId, openSignup);
     if (!to) return;
-    const [owed] = await rawQuery<{ at: Date }>(
+    const key = sessionFailuresKeyOf(secretKey, `notice.${userId}`);
+    const [owed] = await rawQuery<{ at: Date; claim: string }>(
       this.dataSource.manager,
       `INSERT INTO sign_in_failures AS f (key_hash, failures, window_started_at) VALUES ($1, 1, now())
        ON CONFLICT (key_hash) DO UPDATE SET window_started_at = now(), updated_at = now()
         WHERE f.window_started_at <= now() - make_interval(secs => $2)
-       RETURNING f.window_started_at AS at`,
-      [sessionFailuresKeyOf(secretKey, `notice.${userId}`), seconds(CONFIRM_NOTICE_EVERY_MS)],
+       RETURNING f.window_started_at AS at, f.window_started_at::text AS claim`,
+      [key, seconds(CONFIRM_NOTICE_EVERY_MS)],
     );
     if (!owed) return;
     this.dispatcher.dispatch(
@@ -318,6 +319,11 @@ export class SignInFailures implements OnModuleDestroy {
             quietForS: seconds(CONFIRM_NOTICE_EVERY_MS),
             frontendUrl,
           }),
+        ),
+      () =>
+        this.dataSource.query(
+          `DELETE FROM sign_in_failures WHERE key_hash = $1 AND window_started_at = $2::timestamptz`,
+          [key, owed.claim],
         ),
     );
   }

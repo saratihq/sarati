@@ -27,9 +27,15 @@ export class MailDispatcher implements OnModuleDestroy {
     private readonly deadline: ShutdownDeadline,
   ) {}
 
-  /** Send what `compose` writes to `envelope.to`, trying again after each of {@link MAIL_RETRY_DELAYS_MS} while the provider is unavailable or throttles it; once the last try finds it unavailable, mail pauses for {@link UNAVAILABLE_PAUSE_MS}. */
-  dispatch(envelope: MailEnvelope, compose: () => Promise<MailContent>): void {
-    const sent: Promise<void> = this.deliver(envelope, compose).finally(() => this.sending.delete(sent));
+  /** Send what `compose` writes to `envelope.to`, trying again after each of {@link MAIL_RETRY_DELAYS_MS} while the provider is unavailable or throttles it; once the last try finds it unavailable, mail pauses for {@link UNAVAILABLE_PAUSE_MS}. `unsent` runs once it is given up and no try can have sent it; a try whose answer was lost may have. */
+  dispatch(
+    envelope: MailEnvelope,
+    compose: () => Promise<MailContent>,
+    unsent?: () => Promise<unknown>,
+  ): void {
+    const sent: Promise<void> = this.deliver(envelope, compose, unsent).finally(() =>
+      this.sending.delete(sent),
+    );
     this.sending.add(sent);
   }
 
@@ -38,20 +44,37 @@ export class MailDispatcher implements OnModuleDestroy {
     await settlesWithin(Promise.all(this.sending), this.deadline.remainingMs());
   }
 
-  private async deliver(envelope: MailEnvelope, compose: () => Promise<MailContent>): Promise<void> {
+  private async deliver(
+    envelope: MailEnvelope,
+    compose: () => Promise<MailContent>,
+    unsent?: () => Promise<unknown>,
+  ): Promise<void> {
+    if ((await this.maySend(envelope, compose)) || !unsent) return;
+    try {
+      await unsent();
+    } catch (err) {
+      this.logger.error(
+        `Could not note that ${envelope.purpose} ${envelope.ref} was not emailed: ${cleanProviderText(errorMessage(err))}`,
+      );
+    }
+  }
+
+  // Every try of one message; whether it may have been sent.
+  private async maySend(envelope: MailEnvelope, compose: () => Promise<MailContent>): Promise<boolean> {
     const named = `${envelope.purpose} ${envelope.ref}`;
+    let mayBeOut = false;
     try {
       const content = await compose();
       let last: unknown;
       for (const delay of [0, ...MAIL_RETRY_DELAYS_MS]) {
         if (delay > 0 && !(await this.waited(jittered(delay)))) {
           this.logger.warn(`The service is stopping, so ${named} was not emailed`);
-          return;
+          return mayBeOut;
         }
         try {
-          await this.mailer.send(envelope, () => content);
-          return;
+          return (await this.mailer.send(envelope, () => content)).sent || mayBeOut;
         } catch (err) {
+          mayBeOut ||= !(err instanceof MailError && err.surelyUnsent);
           if (!retryable(err)) throw err;
           last = err;
         }
@@ -66,6 +89,7 @@ export class MailDispatcher implements OnModuleDestroy {
         this.logger.error(`Could not email ${named}: ${cleanProviderText(errorMessage(err))}`);
       }
     }
+    return mayBeOut;
   }
 
   // False once the service starts stopping, so a retry never holds up a stop.

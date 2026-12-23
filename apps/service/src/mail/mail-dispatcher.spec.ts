@@ -155,6 +155,82 @@ describe('MailDispatcher', () => {
     );
   });
 
+  describe('says a message was not sent, once it is given up,', () => {
+    const refusedOutright = new MailUnavailable('connect ECONNREFUSED', true);
+    const answerLost = new MailUnavailable('Connection closed unexpectedly');
+    const later = new Date(Date.now() + 3_600_000);
+    const unsent = jest.fn();
+    const giveUp = async (compose = () => Promise.resolve(CONTENT)): Promise<void> => {
+      dispatcher.dispatch(ENVELOPE, compose, unsent);
+      await jest.advanceTimersByTimeAsync(60_000);
+    };
+    beforeEach(() => unsent.mockReset().mockResolvedValue(undefined));
+
+    it.each<[string, Error[]]>([
+      ['three tries that reached no provider', [refusedOutright, refusedOutright, refusedOutright]],
+      ['three it asked to be tried later', Array<Error>(3).fill(new MailThrottled('451'))],
+      ['a refused recipient', [new MailRecipientRefused('550 5.1.1')]],
+      ['a spent limit', [new MailLimitReached('429 daily_quota_exceeded', 'daily', later)]],
+      ['paused mail', [new MailPaused({ reason: 'daily_limit', until: later })]],
+    ])('after %s', async (_, failures) => {
+      for (const failure of failures) send.mockRejectedValueOnce(failure);
+      await giveUp();
+      expect(send).toHaveBeenCalledTimes(failures.length);
+      expect(unsent).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[string, Error[]]>([
+      ['the first of its tries lost its answer', [answerLost, refusedOutright, refusedOutright]],
+      ['it was refused only after a try that lost its answer', [answerLost, new MailRecipientRefused('550')]],
+      ['its last try lost its answer', [refusedOutright, refusedOutright, answerLost]],
+      ['it failed in a way no provider names', [new Error('socket hang up')]],
+    ])('but never where %s, since it may be out', async (_, failures) => {
+      for (const failure of failures) send.mockRejectedValueOnce(failure);
+      await giveUp();
+      expect(send).toHaveBeenCalledTimes(failures.length);
+      expect(unsent).not.toHaveBeenCalled();
+    });
+
+    it('nor once it was sent, on whichever try', async () => {
+      send.mockRejectedValueOnce(refusedOutright).mockResolvedValueOnce({ sent: true, trace: 'id-1' });
+      await giveUp();
+      expect(unsent).not.toHaveBeenCalled();
+    });
+
+    it('where no transport is configured, or it could not be written', async () => {
+      send.mockResolvedValueOnce({ sent: false });
+      await giveUp();
+      expect(unsent).toHaveBeenCalledTimes(1);
+      await giveUp(() => Promise.reject(new Error('lookup failed')));
+      expect(unsent).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['having reached no provider', refusedOutright, 1],
+      ['after a try that lost its answer', answerLost, 0],
+    ])('when the service stops between its tries %s, which its stop waits for', async (_, failure, times) => {
+      let noted = 0;
+      unsent.mockImplementation(async () => {
+        await Promise.resolve();
+        noted += 1;
+      });
+      send.mockRejectedValueOnce(failure);
+      dispatcher.dispatch(ENVELOPE, () => Promise.resolve(CONTENT), unsent);
+      await settle();
+      await dispatcher.onModuleDestroy();
+      expect(noted).toBe(times);
+    });
+
+    it('logging by purpose and id that it could not be noted, its addresses taken out', async () => {
+      unsent.mockRejectedValue(new Error('no connection for pat@acme.example'));
+      send.mockRejectedValueOnce(new MailRecipientRefused('550'));
+      await giveUp();
+      expect(error).toHaveBeenCalledWith(
+        'Could not note that sign_up_code challenge-1 was not emailed: no connection for [address]',
+      );
+    });
+  });
+
   it('drops a try still waiting once the service stops, and its stop waits for nothing more', async () => {
     send.mockRejectedValueOnce(new MailUnavailable('503'));
     dispatcher.dispatch(ENVELOPE, () => Promise.resolve(CONTENT));

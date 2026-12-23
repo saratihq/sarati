@@ -22,7 +22,7 @@ export interface Refusal {
   message: string;
 }
 
-/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, the queue id its acceptance names. */
+/** How the catcher behaves: TLS from the first byte or offered by STARTTLS (with `tls`), a login it requires, a sender, a recipient or a message it refuses, the recipients whose message it keeps and then hangs up on unanswered, the queue id its acceptance names. */
 export interface MailCatcherOptions {
   port?: number;
   tls?: { key: string | Buffer; cert: string | Buffer; implicit: boolean };
@@ -30,6 +30,7 @@ export interface MailCatcherOptions {
   refuseSender?: Refusal;
   refuseRecipient?: (address: string) => Refusal | null;
   refuseMessage?: Refusal;
+  losesAnswer?: (address: string) => boolean;
   queuedAs?: string;
 }
 
@@ -127,7 +128,7 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
   const waiting: Array<(mail: CaughtMail) => void> = [];
   const handed = new Set<CaughtMail>();
   let taken = 0;
-  const { tls, login, refuseSender, refuseRecipient, refuseMessage, queuedAs } = options;
+  const { tls, login, refuseSender, refuseRecipient, refuseMessage, losesAnswer, queuedAs } = options;
   const server = new SMTPServer({
     secure: tls?.implicit ?? false,
     ...(tls ? { key: tls.key, cert: tls.cert } : {}),
@@ -171,6 +172,10 @@ export async function startMailCatcher(options: MailCatcherOptions = {}): Promis
         };
         messages.push(mail);
         waiting.shift()?.(mail);
+        if (losesAnswer && mail.to.some(losesAnswer)) {
+          for (const open of server.connections) if (open.id === session.id) open._socket.destroy();
+          return;
+        }
         callback(null, queuedAs ? `2.0.0 Ok: queued as ${queuedAs}` : undefined);
       });
     },

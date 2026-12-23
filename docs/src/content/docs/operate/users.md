@@ -665,7 +665,7 @@ signing in with the password takes the password itself.
 
 The account is emailed the first time in a day that this happens, at an address it holds confirmed,
 or through an invite while no other account holds it confirmed, with a link to **Where you're signed
-in**. Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email
+in**. If that email can't be sent, the next pause is emailed instead. Forgotten the password? **Forgot password?** beside it emails a code where Sarati sends email
 and your address is confirmed, Google, GitHub or single sign-on confirms it's you where one is
 connected, and otherwise whoever runs this Sarati can set a new one with `sarati-set-password`.
 
