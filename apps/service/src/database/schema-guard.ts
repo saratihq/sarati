@@ -380,6 +380,11 @@ export const CANARIES: Array<{ migration: string; probe: string }> = [
     probe:
       "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='runtime_runs' AND column_name='started_by_name' AND (SELECT count(*) FROM pg_constraint WHERE conname IN ('workflow_versions_made_by_check', 'workflow_reviews_made_by_check', 'review_comments_made_by_check')) = 3",
   },
+  {
+    migration: '082_approved_as_nobody_else_could.sql',
+    probe:
+      "SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='review_approvals' AND column_name='nobody_else_could'",
+  },
 ];
 
 /**

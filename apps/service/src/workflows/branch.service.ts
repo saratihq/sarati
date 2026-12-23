@@ -29,6 +29,7 @@ import { rawQuery } from '../database/raw-query';
 import { eventPayloadOf } from './example-workflow';
 import { withSharedNames } from './conflict-names';
 import { withStepsLeftAlone } from './steps-left-alone';
+import { historyOf } from './version-history';
 import { lockWorkflowForWrite } from './workflow-row-lock';
 /** The branch heads a merge or a test was asked for, as whoever asked was shown them; one left out is not checked. */
 export interface ShownHeads {
@@ -553,15 +554,7 @@ export class BranchService {
   async historyContains(em: EntityManager, headId: string, versionId: string): Promise<boolean> {
     const rows = await rawQuery<{ found: number }>(
       em,
-      `WITH RECURSIVE history(id) AS (
-         SELECT $1::uuid
-         UNION
-         SELECT parent.id
-           FROM history h
-           JOIN workflow_versions v ON v.id = h.id
-           CROSS JOIN LATERAL (VALUES (v.parent_id), (v.merge_parent_id)) AS parent(id)
-          WHERE parent.id IS NOT NULL
-       )
+      `WITH RECURSIVE ${historyOf('history', '$1')}
        SELECT 1 AS found FROM history WHERE id = $2::uuid LIMIT 1`,
       [headId, versionId],
     );

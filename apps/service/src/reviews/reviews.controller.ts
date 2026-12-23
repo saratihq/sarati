@@ -197,6 +197,7 @@ export class ReviewsController {
       id: approval.id,
       reviewer_name: principal.user.name,
       decision: approval.decision,
+      nobody_else_could: approval.nobodyElseCould,
       comment: approval.comment,
       created_at: approval.createdAt?.toISOString() ?? null,
       review_status: reviewStatus,

@@ -97,16 +97,17 @@ function cardLinkProps(href: string, label: string, navigate: (to: string) => vo
 /** Who still holds a review by asking for changes, first the person reading it, and what clears it; null when nobody does. */
 function changesRequestedText(requests: ChangesRequest[]): string | null {
   if (requests.length === 0) return null;
-  const reviewers = requests.filter((r) => !r.is_author).sort((a, b) => Number(b.is_you) - Number(a.is_you));
+  const reviewers = requests.filter((r) => !r.is_author && !r.is_own_agents_work).sort((a, b) => Number(b.is_you) - Number(a.is_you));
   const names = reviewers.map((r) => (r.is_you ? "You" : r.reviewer_name || "Someone"));
   if (names.length > 1) {
     return `${names.slice(0, -1).join(", ")} and ${names.at(-1)} asked for changes — each clears theirs by approving.`;
   }
-  const [{ is_you: isYou, reviewer_name: name }] = reviewers.length === 1 ? reviewers : requests;
+  const [{ is_you: isYou, is_author: isAuthor, reviewer_name: name }] = reviewers.length === 1 ? reviewers : requests;
   if (reviewers.length === 1) return `${names[0]} asked for changes — ${isYou ? "your" : "their"} approval clears it.`;
+  const own = isAuthor ? "review" : "work";
   return isYou
-    ? "You asked for changes on your own review — the next approval clears it."
-    : `${name || "The author"} asked for changes on their own review — the next approval clears it.`;
+    ? `You asked for changes on your own ${own} — the next approval clears it.`
+    : `${name || (isAuthor ? "The author" : "Someone")} asked for changes on their own ${own} — the next approval clears it.`;
 }
 
 function itemTime(iso: string | null | undefined): number {
@@ -167,6 +168,7 @@ function ApprovalRow({ approval }: { approval: ReviewApproval }) {
         <span style={{ color }}>{label}</span>
         <span className="ml-1.5 text-[11px]" style={{ color: "var(--orchestr-ink-subtle)" }}>
           {timeAgo(approval.created_at)}
+          {approval.nobody_else_could && " · nobody else could approve"}
           {approval.lapsed && ` · no longer counts: ${LAPSED_BECAUSE[approval.lapsed]}`}
         </span>
         {approval.comment && (

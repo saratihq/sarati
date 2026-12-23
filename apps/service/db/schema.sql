@@ -340,7 +340,8 @@ CREATE TABLE public.review_approvals (
     decision public.approvaldecision NOT NULL,
     comment text,
     created_at timestamp with time zone DEFAULT now(),
-    source_version_id uuid
+    source_version_id uuid,
+    nobody_else_could boolean DEFAULT false NOT NULL
 );
 
 

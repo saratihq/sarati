@@ -103,4 +103,8 @@ export class ReviewApprovalEntity {
   /** The source branch head this decision was made on — an approval covers that version and no later one. */
   @Column({ name: 'source_version_id', type: 'uuid', nullable: true })
   sourceVersionId!: string | null;
+
+  /** Given by somebody a rule stops, because it stopped everybody else who may approve as well (migration 082). */
+  @Column({ name: 'nobody_else_could', type: 'boolean', default: false })
+  nobodyElseCould!: boolean;
 }

@@ -119,6 +119,7 @@ describe(`what a key made, on going back to ${BEFORE_081.tag} (e2e)`, () => {
       comments: [{ body: 'Ready', author_name: priya.name }],
     });
     expect(await ok('GET', `/api/runs/${run}`, priya.session)).toMatchObject({ status: 'completed' });
+    await ok('POST', `${review}/approve`, owner.session, { decision: 'approved' });
 
     const finished = async ({ id: gone }: Account): Promise<boolean> =>
       (
@@ -147,6 +148,7 @@ describe(`what a key made, on going back to ${BEFORE_081.tag} (e2e)`, () => {
       author_name: 'Deleted user',
       made_by: { kind: 'api_key', name: null },
       comments: [{ made_by: { kind: 'api_key', name: null } }],
+      approvals: [{ reviewer_name: owner.name, decision: 'approved', nobody_else_could: false }],
     });
   }, 300_000);
 });
