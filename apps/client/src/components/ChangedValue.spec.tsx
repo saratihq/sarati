@@ -20,4 +20,21 @@ describe("ChangedValue", () => {
     await userEvent.click(screen.getByRole("button", { name: "show less" }));
     expect(container).not.toHaveTextContent(start.trim());
   });
+
+  it("says that a long text changes again past what it shows, until all of it shows", async () => {
+    const middle = "lorem ipsum ".repeat(40);
+    render(<ChangedValue before={`one ${middle}ten`} after={`two ${middle}six`} side="after" />);
+    expect(screen.getByText("more changes further on")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "show full" }));
+    expect(screen.queryByText("more changes further on")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["its only change shows", `one ${"lorem ipsum ".repeat(40)}`, `two ${"lorem ipsum ".repeat(40)}`],
+    ["it is new", null, "lorem ipsum ".repeat(40)],
+  ])("says nothing of further changes in a long text when %s", (_, before, after) => {
+    render(<ChangedValue before={before} after={after} side="after" />);
+    expect(screen.getByRole("button", { name: "show full" })).toBeInTheDocument();
+    expect(screen.queryByText("more changes further on")).not.toBeInTheDocument();
+  });
 });

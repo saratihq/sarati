@@ -21,6 +21,8 @@ export interface ShownValue {
   to: number;
   /** The differing parts would look alike, so every character of them outside ASCII is named. */
   spellOut: boolean;
+  /** The other side is plain ASCII, so a letter that only looks Latin is named. */
+  nameAlike: boolean;
   /** A list or an object, whose line breaks are layout; one inside its text reads `\n`. */
   isStructure: boolean;
 }
@@ -48,6 +50,7 @@ const INVISIBLE =
   /(?![\u200c\u200d])[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u2800\u3164\uffa0]|(?! )\p{Zs}|(?<!(?!\p{Script=Latin})[\p{L}\p{M}\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f])[\u200c\u200d\ufe0e\ufe0f]/gu;
 const BREAKS = /[\n\r\t]/gu;
 const NOT_PLAIN_ASCII = /[^\x20-\x7e]/gu;
+const NOT_PLAIN_TEXT = /[^\x20-\x7e\s]/;
 const ONLY_SPACES = /^ +$/;
 const JOINED_TO_PREVIOUS = /^[\p{M}\p{Emoji_Modifier}\p{Regional_Indicator}\u200c\u200d\ufe0e\ufe0f]/u;
 
@@ -107,7 +110,24 @@ function sharedEnd(a: string, b: string, start: number): number {
   return shared;
 }
 
-const lookOf = (text: string): string => text.replace(JOINERS, "").normalize("NFC");
+// Cyrillic and Greek letters, each before the Latin one it looks like.
+const ALIKE = new Map(
+  ("аa еe оo рp сc уy хx іi јj ѕs һh ԁd ԛq ԝw АA ВB ЕE КK МM НH ОO РP СC ТT УY ХX ІI ЈJ ЅS ԌG ԚQ ԜW " +
+    "οo αa νv ρp ιi υu ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX")
+    .split(" ")
+    .map((pair) => [...pair] as [string, string]),
+);
+const asLatin = (text: string): string => text.replace(/\p{L}/gu, (letter) => ALIKE.get(letter) ?? letter);
+const lookOf = (text: string): string => asLatin(text.replace(JOINERS, "").normalize("NFC"));
+
+/** The letters of another script in every word that reads as a Latin one: `а` in `pаypal`, none in `да`. */
+function alikeLetters(text: string): RegExpExecArray[] {
+  return [...text.matchAll(/[\p{L}\p{M}]+/gu)]
+    .filter(([word]) => /^[\p{Script=Latin}\p{M}]+$/u.test(asLatin(word)))
+    .flatMap(({ 0: word, index }) =>
+      [...word.matchAll(/(?!\p{Script=Latin})\p{L}/gu)].map((letter) => Object.assign(letter, { index: index + letter.index })),
+    );
+}
 
 /** Both sides of a change as they read on screen, a list or an object on one line unless `isLaidOut`: two values that differ never read the same. */
 export function showChange(
@@ -122,14 +142,15 @@ export function showChange(
   const start = bothSet ? sharedStart(old, now) : 0;
   const end = bothSet ? sharedEnd(old, now, start) : 0;
   const spellOut = lookOf(old.slice(start, old.length - end)) === lookOf(now.slice(start, now.length - end));
-  const side = (text: string, value: unknown): ShownValue => ({
+  const side = (text: string, value: unknown, other: string): ShownValue => ({
     text,
     from: start,
     to: text.length - end,
     spellOut,
+    nameAlike: bothSet && !NOT_PLAIN_TEXT.test(other),
     isStructure: isStructure(value),
   });
-  return { before: side(old, before), after: side(now, after) };
+  return { before: side(old, before, now), after: side(now, after, old) };
 }
 
 /** The part of a long value to show first: its start, or the surroundings of what changed when that lies further in. */
@@ -152,10 +173,14 @@ function markOf(character: string): { mark: string; name: string } {
 export function markInvisible(shown: ShownValue, start: number, end: number, isChange: boolean): TextPart[] {
   const text = shown.text.slice(start, end);
   if (isChange && ONLY_SPACES.test(text)) return [...text].map(markOf);
-  const changeMarks = shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE;
+  const marked = [...text.matchAll(isChange ? (shown.spellOut ? NOT_PLAIN_ASCII : INVISIBLE) : BREAKS)];
+  if (isChange && shown.nameAlike && !shown.spellOut) {
+    marked.push(...alikeLetters(text));
+    marked.sort((a, b) => a.index - b.index);
+  }
   const parts: TextPart[] = [];
   let at = 0;
-  for (const match of text.matchAll(isChange ? changeMarks : BREAKS)) {
+  for (const match of marked) {
     if (shown.isStructure && match[0] === "\n") continue;
     if (match.index > at) parts.push(text.slice(at, match.index));
     parts.push(markOf(match[0]));

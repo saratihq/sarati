@@ -49,6 +49,7 @@ export default function ChangedValue({
       <Part key={i} part={part} breakLines={expanded} />
     ));
   const change = parts(from, to, true);
+  const hasMore = !expanded && before != null && after != null && to > end;
   const isPartly = change.length > 0 && (from > 0 || to < text.length);
 
   return (
@@ -76,6 +77,11 @@ export default function ChangedValue({
         {parts(to, text.length, false)}
         {end < text.length && "…"}
       </span>
+      {hasMore && (
+        <span className="ml-1.5" style={QUIET}>
+          more changes further on
+        </span>
+      )}
       {isLong && (
         <button type="button" className="ml-1.5 underline" style={QUIET} onClick={() => setExpanded((v) => !v)}>
           {expanded ? "show less" : "show full"}

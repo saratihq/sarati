@@ -59,6 +59,14 @@ describe("showChange", () => {
     ["an accent stored two ways", "é", "e\u0301", "<character U+00E9>", "e<character U+0301>"],
     ["an emoji kept whole", "👍", "👍🏽", "👍", "👍🏽"],
     ["a family emoji, its joiners unmarked", "x", "👨‍👩‍👧", "x", "👨‍👩‍👧"],
+    ["a Cyrillic letter for the Latin one it looks like", "paypal", "p\u0430ypal", "p⟦a⟧ypal", "p⟦<character U+0430>⟧ypal"],
+    ["a Greek capital in a longer change", "to: id", "to: \u0391nna", "to: ⟦id⟧", "to: ⟦<character U+0391>nna⟧"],
+    ["a look-alike beside another change", "pay x", "p\u0430y y1", "p⟦ay x⟧", "p⟦<character U+0430>y y1⟧"],
+    ["a look-alike in a text with accents", "é a", "é \u0430", "é ⟦a⟧", "é ⟦<character U+0430>⟧"],
+    ["a look-alike before a character that does not show", "pay", "p\u0430\u200by", "p⟦a⟧y", "p⟦<character U+0430><zero-width space>⟧y"],
+    ["a word of another script, left as it is", "yes", "\u0434\u0430", "yes", "\u0434\u0430"],
+    ["a letter changed inside a word of another script", "\u0434\u0430", "\u0434\u043e", "\u0434⟦\u0430⟧", "\u0434⟦\u043e⟧"],
+    ["an accented letter, which shows", "cafe", "café", "caf⟦e⟧", "caf⟦é⟧"],
   ])("%s", (_, before, after, old, now) => {
     expect(pair(before, after)).toEqual([old, now]);
   });
