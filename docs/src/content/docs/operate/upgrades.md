@@ -342,6 +342,12 @@ describes, and the installer warns when it starts such a version.
 
 ## Notes for specific versions
 
+### v0.2.39
+
+**A public chat that ends in a loop used to answer with nothing.** It now answers with what the last
+step of each round returned, so visitors can read that, also where nobody has saved the workflow since.
+If they shouldn't, put a step after the loop that says what they may read.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

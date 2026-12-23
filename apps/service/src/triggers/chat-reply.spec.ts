@@ -340,6 +340,35 @@ describe('lastStepsRunTogether', () => {
     expect(found([...inLoop, node('reply')], [...wires, on('chat', 'reply')])).toEqual(['loop', 'reply']);
   });
 
+  it('names none beside a Wait, or a loop of nothing else, which end last and still never answer', async () => {
+    const wait = {
+      ...node('wait', 'orchestr:wait_for_duration'),
+      parameters: { amount: 0.001, unit: 'minutes' },
+    };
+    const loop = { ...node('loop', 'orchestr:loop'), parameters: { items: '["a"]' } };
+    const reply = { ...node('reply'), parameters: { says: 'hello' } };
+    const beside = [on('chat', 'reply'), on('chat', 'wait')];
+    expect(found([reply, wait], beside)).toBeNull();
+    expect(await answerOf(ir([chat, reply, wait], beside), {})).toBe('hello');
+    expect(
+      await answerOf(ir([chat, reply, wait], [on('chat', 'reply'), on('reply', 'wait')]), {}),
+    ).toBeUndefined();
+    const inLoop = [on('chat', 'reply'), on('chat', 'loop'), on('loop', 'wait')];
+    expect(found([reply, loop, wait], inLoop)).toBeNull();
+    expect(await answerOf(ir([chat, reply, loop, wait], inLoop), {})).toBe('hello');
+  });
+
+  it('names one after a Wait, and one that waits for a decision, which do answer', () => {
+    const wait = { ...node('wait', 'orchestr:wait_for_duration'), parameters: { amount: 1, unit: 'days' } };
+    const later = [on('chat', 'reply'), on('chat', 'wait'), on('wait', 'chase')];
+    expect(found([node('reply'), wait, node('chase')], later)).toEqual(['reply', 'chase']);
+    const approval = { ...node('approve', 'orchestr:wait_for_event'), parameters: { topic: 'approval' } };
+    expect(found([node('reply'), approval], [on('chat', 'reply'), on('chat', 'approve')])).toEqual([
+      'reply',
+      'approve',
+    ]);
+  });
+
   it('names none where only one of them can run', () => {
     const twoWays = [on('chat', 'if'), on('if', 'a', 0), on('if', 'b', 1)];
     expect(found([router('if'), node('a'), node('b')], twoWays)).toBeNull();

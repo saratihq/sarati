@@ -51,7 +51,8 @@ return JSON.parse(steps.ask.text);
 ## What a workflow answers with
 
 A chat's reply, and what a **Call workflow** step, an agent or an API call gets back, is what the
-workflow's last step returned. With several endings, it is the one that finished last.
+workflow's last step returned. With several endings, it is the one that finished last. A **Wait**
+returns nothing: beside another ending it never answers, and as the only one it leaves the answer empty.
 
 A **Loop** with nothing after it answers with a list of what each round's last step returned, and an
 empty list when it had no rounds. To answer with something else, such as one message, add a step after

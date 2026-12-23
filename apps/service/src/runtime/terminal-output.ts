@@ -61,7 +61,7 @@ const MOST_WAYS = 32;
  */
 export function lastStepsRunTogether({ nodes }: DagPlan): [string, string] | null {
   const goesOn = new Set(nodes.flatMap((node) => node.guards.map((guard) => guard.source)));
-  const last = nodes.filter((node) => !goesOn.has(node.id) && !isRouter(node));
+  const last = nodes.filter((node) => !goesOn.has(node.id) && canAnswer(node));
   if (last.length < 2 || last.length > MOST_WAYS) return null;
   const ways = waysToEach(nodes);
   for (const [i, { id }] of last.entries()) {
@@ -69,6 +69,12 @@ export function lastStepsRunTogether({ nodes }: DagPlan): [string, string] | nul
     if (other) return [id, other.id];
   }
   return null;
+}
+
+/** Whether a step ever returns something: an If, a Switch and a Wait don't, nor does a loop of nothing else. */
+function canAnswer(node: DagNode): boolean {
+  if (node.kind === 'forEach' || node.kind === 'while') return node.body.nodes.some(canAnswer);
+  return !isRouter(node) && node.kind !== 'delay';
 }
 
 const isRouter = (node: DagNode | undefined): boolean => node?.kind === 'if' || node?.kind === 'switch';

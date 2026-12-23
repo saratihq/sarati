@@ -178,7 +178,8 @@ the address to anyone:
 **With more than one last step, the one that ends last answers.** When two ways run side by side,
 that can be another one for each message, and the visitor may read what a step that saves a record
 returned. To have one step always answer, make it the only last one: draw the other steps before it,
-or lead every way into it. The two ways of an If are no problem, since only one of them runs. Saving
+or lead every way into it. The two ways of an If are no problem, since only one of them runs, nor is a
+**Wait** with nothing after it, which returns nothing and never answers beside another step. Saving
 warns you when two last steps are sure to run together.
 
 ### The session id must be random and secret
