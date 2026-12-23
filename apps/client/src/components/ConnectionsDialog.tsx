@@ -581,21 +581,23 @@ function ConnectionChip({
   const accountTitle = account ? ` — authorized against ${describeAccount(account)}` : "";
   return (
     <span
-      className="group inline-flex items-center gap-1.5 h-7 pl-2 pr-1.5 rounded-lg"
+      className="group inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-7 max-w-full py-0.5 pl-2 pr-1.5 rounded-lg"
       style={{
         background: meta ? meta.tint : "var(--orchestr-accent-tint)",
         border: `1px solid ${meta ? meta.color : "var(--orchestr-line)"}`,
       }}
     >
-      <span
-        aria-hidden
-        title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
-        className="w-1.5 h-1.5 rounded-full shrink-0"
-        style={{ background: meta ? meta.color : "var(--orchestr-success)" }}
-      />
-      <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
-      <span className="text-[11.5px]" style={{ color: "var(--orchestr-ink)" }}>
-        {label}
+      <span className="inline-flex items-center gap-1.5 min-w-0">
+        <span
+          aria-hidden
+          title={`${reason ?? "Connected and active"}${checked}${accountTitle}`}
+          className="w-1.5 h-1.5 rounded-full shrink-0"
+          style={{ background: meta ? meta.color : "var(--orchestr-success)" }}
+        />
+        <NodeIcon nodeType={`${connection.provider}.connection`} size={14} />
+        <span className="text-[11.5px] min-w-0 wrap-anywhere" style={{ color: "var(--orchestr-ink)" }}>
+          {label}
+        </span>
       </span>
       {accountName && (
         <span
@@ -608,7 +610,7 @@ function ConnectionChip({
         </span>
       )}
       {meta && (
-        <>
+        <span className="inline-flex items-center gap-1.5">
           <span className="text-[10px] font-medium" style={{ color: meta.color }} title={`${reason}${checked}`}>
             {meta.label}
           </span>
@@ -622,52 +624,54 @@ function ConnectionChip({
             {reconnecting ? <SaratiLoader size={11} /> : <RefreshCw size={11} />}
             Reconnect
           </button>
-        </>
+        </span>
       )}
-      {renaming ? (
-        <input
-          autoFocus
-          defaultValue={connection.display_name ?? ""}
-          aria-label={`Name for ${label}`}
-          placeholder="e.g. Work Slack"
-          className="text-[10.5px] px-1 py-0.5 rounded outline-none w-[110px]"
-          style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void onRename((e.target as HTMLInputElement).value).then(() => setRenaming(false));
-            if (e.key === "Escape") setRenaming(false);
-          }}
-          onBlur={(e) => void onRename(e.target.value).then(() => setRenaming(false))}
-        />
-      ) : (
+      <span className="inline-flex items-center gap-1.5">
+        {renaming ? (
+          <input
+            autoFocus
+            defaultValue={connection.display_name ?? ""}
+            aria-label={`Name for ${label}`}
+            placeholder="e.g. Work Slack"
+            className="text-[10.5px] px-1 py-0.5 rounded outline-none w-[110px]"
+            style={{ background: "var(--orchestr-field)", border: "1px solid var(--orchestr-line)", color: "var(--orchestr-ink)" }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void onRename((e.target as HTMLInputElement).value).then(() => setRenaming(false));
+              if (e.key === "Escape") setRenaming(false);
+            }}
+            onBlur={(e) => void onRename(e.target.value).then(() => setRenaming(false))}
+          />
+        ) : (
+          <button
+            onClick={() => setRenaming(true)}
+            aria-label={`Rename ${label}`}
+            title="Name this account (e.g. Work Slack vs Personal)"
+            className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
+            style={{ color: "var(--orchestr-ink-muted)" }}
+          >
+            <Pencil size={11} />
+          </button>
+        )}
         <button
-          onClick={() => setRenaming(true)}
-          aria-label={`Rename ${label}`}
-          title="Name this account (e.g. Work Slack vs Personal)"
+          onClick={onTest}
+          disabled={testing}
+          aria-label={`Test ${label}`}
+          title={`Check this connection now${checked}`}
+          className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity disabled:cursor-default disabled:opacity-60"
+          style={{ color: "var(--orchestr-ink-muted)" }}
+        >
+          {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
+          Test
+        </button>
+        <button
+          onClick={onRemove}
+          aria-label={`${meta ? "Remove" : "Disconnect"} ${label}`}
           className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
           style={{ color: "var(--orchestr-ink-muted)" }}
         >
-          <Pencil size={11} />
+          <X size={12} />
         </button>
-      )}
-      <button
-        onClick={onTest}
-        disabled={testing}
-        aria-label={`Test ${label}`}
-        title={`Check this connection now${checked}`}
-        className="inline-flex items-center gap-1 text-[10.5px] font-medium bg-transparent border-none cursor-pointer px-1 rounded opacity-60 hover:opacity-100 transition-opacity disabled:cursor-default disabled:opacity-60"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        {testing ? <SaratiLoader size={11} /> : <Activity size={11} />}
-        Test
-      </button>
-      <button
-        onClick={onRemove}
-        aria-label={`${meta ? "Remove" : "Disconnect"} ${label}`}
-        className="bg-transparent border-none cursor-pointer p-0.5 rounded opacity-50 hover:opacity-100 transition-opacity"
-        style={{ color: "var(--orchestr-ink-muted)" }}
-      >
-        <X size={12} />
-      </button>
+      </span>
     </span>
   );
 }

@@ -81,3 +81,23 @@ describe("ConnectionsDialog: apps that failed to load", () => {
     expect(screen.getByLabelText("Search BYO apps")).toHaveFocus();
   });
 });
+
+describe("ConnectionsDialog: a connected account that has expired", () => {
+  it("wraps where it has no room, a long name too, with what belongs together on one line", async () => {
+    vi.mocked(api.getConnectionCapabilities).mockResolvedValue({ managed_available: true } as never);
+    loadByoApps.mockResolvedValue([]);
+    listManagedApps.mockResolvedValue({ apps: [] });
+    const expired = { id: "c1", provider: "google_sheets", display_name: "Sheets for operations", auth_type: "oauth2", status: "expired", created_at: "2026-12-01T00:00:00Z" };
+    vi.mocked(api.listConnections).mockResolvedValue({ connections: [expired] } as never);
+    render(<ConnectionsDialog open onClose={vi.fn()} />);
+
+    const name = await screen.findByText("Sheets for operations");
+    expect(name).toHaveClass("min-w-0", "wrap-anywhere");
+    const [test, reconnect] = ["Test", "Reconnect"].map((does) => screen.getByRole("button", { name: `${does} Sheets for operations` }));
+    expect(name.closest(".flex-wrap")).toHaveClass("max-w-full", "min-h-7");
+    expect(name.closest(".flex-wrap")).toContainElement(test!);
+    expect(test!.parentElement!.children).toHaveLength(3);
+    expect(test!.parentElement).toContainElement(screen.getByRole("button", { name: "Remove Sheets for operations" }));
+    expect(reconnect!.parentElement).toHaveTextContent("ExpiredReconnect");
+  });
+});
