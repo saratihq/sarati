@@ -13,7 +13,7 @@ cd sarati && docker compose up -d
 Running it by hand without the installer, they are `-e` flags instead:
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data -e LOG_LEVEL=debug sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data -e LOG_LEVEL=debug sarati/sarati
 ```
 
 Four values are owned by the install and should not be set by hand: `SECRET_KEY`, `FERNET_KEY`,

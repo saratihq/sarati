@@ -28,7 +28,7 @@ docker pull sarati/sarati && docker stop -t 30 sarati && docker rm sarati
 ```
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data sarati/sarati
 ```
 
 Pin a version instead of tracking `latest` by setting `SARATI_VERSION` in `.env`. Pin 0.2.26 or
@@ -365,6 +365,12 @@ draw one.
 The composer and connected agents now hear, with each edit, what saving would newly warn of, such as a
 Wait longer than a chat waits for its reply. The composer is told to put right what its own change got
 wrong, and to tell you the rest and leave it alone.
+
+**In one container, a part that ends right after its start is now tried again for 75 days.** Until now the
+database could stay down after it was killed, until you restarted the container. A stop also no longer
+waits for a query left behind. If you run it by hand, the `docker run` line now gives the container 30
+seconds to stop (`--stop-timeout 30`). The one you have keeps Docker's 10 until you make it anew, so stop
+it with `docker stop -t 30 sarati` this once, as [the upgrade commands](#upgrade) do.
 
 #### Runs that wait no longer hold up a stop
 
@@ -2531,7 +2537,7 @@ docker run --rm -v sarati-restored:/data -v "$PWD":/backup alpine tar xzf /backu
 ```
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati-restored:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati-restored:/data sarati/sarati
 ```
 
 **Without downtime**, dump the database and copy the keys out instead. This covers workflows,

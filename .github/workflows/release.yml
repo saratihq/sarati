@@ -159,7 +159,7 @@ jobs:
             'Part of [Sarati](https://hub.docker.com/r/${{ vars.DOCKERHUB_USERNAME }}/sarati) — run the whole product with one command:' \
             '' \
             '```bash' \
-            'docker run -p 8080:8080 -v sarati:/data ${{ vars.DOCKERHUB_USERNAME }}/sarati' \
+            'docker run --stop-timeout 30 -p 8080:8080 -v sarati:/data ${{ vars.DOCKERHUB_USERNAME }}/sarati' \
             '```' \
             '' \
             'This image is one service of that stack, for anyone running the [compose file](https://github.com/${{ github.repository }}/blob/main/docker-compose.yaml) instead.' \

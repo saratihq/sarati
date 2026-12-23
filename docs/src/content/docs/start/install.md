@@ -25,7 +25,7 @@ Prefer to read it first? It only fetches
 The same product, one container, no script to trust:
 
 ```bash
-docker run -d --name sarati -p 8080:8080 -v sarati:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 8080:8080 -v sarati:/data sarati/sarati
 ```
 
 `-v sarati:/data` is not optional here. That volume holds the database **and** the keys that decrypt
@@ -42,7 +42,7 @@ Or, running it by hand, map the port and tell it the URL it is reached on — we
 are minted from that:
 
 ```bash
-docker run -d --name sarati -p 9090:8080 -e SARATI_URL=http://localhost:9090 -v sarati:/data sarati/sarati
+docker run -d --name sarati --stop-timeout 30 -p 9090:8080 -e SARATI_URL=http://localhost:9090 -v sarati:/data sarati/sarati
 ```
 
 ## Your own Postgres
