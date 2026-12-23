@@ -57,7 +57,7 @@ describe('dataRefusal', () => {
     ]);
   });
 
-  it('counts the path of every marked value one by one', () => {
+  it('counts the path of every value superjson marks one by one', () => {
     const under = (value: unknown, count: number): unknown => ({
       ['k'.repeat(100_000)]: new Array(count).fill(value),
     });
@@ -126,7 +126,7 @@ describe('triggerRefusal', () => {
     }
   });
 
-  it("counts a webhook's marked values in both places", () => {
+  it("counts a webhook's marked values in both places, since superjson writes a path for each", () => {
     const list = (count: number) => ({ ['k'.repeat(100_000)]: new Array(count).fill(-0) as number[] });
     expect(refused(list(390))).toBeNull();
     expect(refused(coerceWebhookBody(list(190)))).toBeNull();
