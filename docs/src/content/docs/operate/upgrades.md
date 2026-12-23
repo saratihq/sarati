@@ -141,8 +141,8 @@ create. Every start there makes one for each name a
 have, one you deleted or renamed here included, and puts the connection in that environment's slot
 for its app when the slot is empty. Listing a workspace's environments there makes `staging` again
 where you deleted or renamed it, and a promote to a name the workspace doesn't have creates it.
-Coming back keeps what they made: delete those environments, or empty those slots, under
-**Integrations → Environments**.
+Coming back keeps what they made: delete those environments, or remove those accounts from them,
+under **Integrations → Environments**.
 
 **Sign-in, going back to v0.2.26 or earlier.** Those versions have no single sign-on in the browser,
 and they turn email and password on unless `CLERK_ISSUER` is set or `LOCAL_AUTH_ENABLED=false`.
@@ -2253,7 +2253,7 @@ What changes:
   `GET /api/orgs/<id>/clusters`, still run from any environment slot that holds them, and can still
   be deleted with
   `DELETE /api/orgs/<id>/clusters/connections/<connection-id>`. To give an environment an account,
-  connect it under **Integrations** and assign it to the environment's slot under
+  connect it under **Integrations** and assign it to the environment under
   **Integrations → Environments**.
 - **A restart no longer brings back an environment a cluster connection still names, nor refills a
   slot an owner emptied.** Earlier versions read the environment name on each cluster connection at
@@ -2265,12 +2265,12 @@ After upgrading:
 
 - **What an earlier version made by mistake stays:** a deleted `staging` that a list, a restart or a
   promote brought back, a `default` or a typo that a promote or a restart made, and a slot a restart
-  filled again after an owner emptied it. Delete the environment, or empty the slot, under
-  Integrations → Environments.
+  filled again after an owner emptied it. Delete the environment, or remove the account from it,
+  under Integrations → Environments.
 - **A cluster connection made since the instance last started on an earlier version is not put in
   its environment's slot** by this upgrade, as the next restart there would have done, and no
   environment is made for a name it gives that the workspace doesn't have. Add the environment if
-  the workspace lacks it, then assign its slot an account under Integrations → Environments.
+  the workspace lacks it, then assign it an account under Integrations → Environments.
 
 #### A branch test acts in its workflow's workspace
 
