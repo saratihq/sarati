@@ -441,6 +441,13 @@ that is months ago. If the workflow sends emails, those go out too.
   and Outlook now look at what is there when their trigger goes live and start nothing for it. Before,
   something created in the two minutes before could start a run.
 
+#### New task in Asana starts for new tasks only
+
+- **Editing an old task starts nothing.** Before, a task that was already in the project started a run
+  when somebody edited it for the first time. A workflow that relied on that no longer runs for edits.
+- **A task moved in from another project still starts a run.** In a project of more than 5,000 tasks only
+  one created there does.
+
 ### v0.2.38
 
 **In a team workspace, everyone now sees every run of its workflows** in the **Runs** list, a

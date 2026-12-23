@@ -214,6 +214,10 @@ their own run, and those runs go on side by side.
 One check starts at most 100 runs, for the oldest items first. The rest start at the next checks, a
 minute apart, and none is left out: 1,000 rows pasted into a sheet take about ten minutes.
 
+*New task* in Asana starts a run for each task that is new to the project, whether it was created there
+or moved in from another one. A task taken out and put back starts nothing. In a project that holds more
+than 5,000 tasks when the trigger goes live, only tasks created from then on start a run.
+
 A schedule starts its next run on time, even while its last one is still going. If two at once would
 do harm, give it more time between runs. An interval counts from the minute the last run started in:
 after a run at 9:00:36, *every 15 minutes* runs again at 9:15.

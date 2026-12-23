@@ -26,8 +26,8 @@ interface Contact {
 
 /** HubSpot's contact search over `contacts`: oldest first, 100 a page. */
 let contacts: Contact[] = [];
-const hubspot: FetchLike = (_input, init) => {
-  const { filterGroups, limit, after } = JSON.parse(String(init?.body)) as {
+const hubspot = (body: unknown): unknown => {
+  const { filterGroups, limit, after } = JSON.parse(String(body)) as {
     filterGroups: Array<{ filters: Array<{ value: string }> }>;
     limit: number;
     after?: string;
@@ -36,13 +36,39 @@ const hubspot: FetchLike = (_input, init) => {
   const hits = contacts.filter((c) => c.createdAt >= since).sort((a, b) => a.createdAt - b.createdAt);
   const from = Number(after ?? 0);
   const next = from + limit;
-  const body = JSON.stringify({
+  return {
     results: hits.slice(from, next).map((c) => {
       const createdate = new Date(c.createdAt).toISOString();
       return { id: c.id, createdAt: createdate, properties: { createdate } };
     }),
     paging: next < hits.length ? { next: { after: String(next) } } : {},
-  });
+  };
+};
+
+interface Task {
+  gid: string;
+  createdAt: number;
+  changedAt: number;
+}
+
+/** An Asana project over `tasks`, in the order they stand in it; it tells which ones changed, not which are new. */
+let tasks: Task[] = [];
+const asana = (query: URLSearchParams): unknown => {
+  const since = Date.parse(query.get('modified_since') ?? '') || 0;
+  const hits = tasks.filter((task) => task.changedAt >= since);
+  const from = Number(query.get('offset'));
+  const next = from + Number(query.get('limit'));
+  return {
+    data: hits
+      .slice(from, next)
+      .map(({ gid, createdAt }) => ({ gid, created_at: new Date(createdAt).toISOString() })),
+    next_page: next < hits.length ? { offset: String(next) } : null,
+  };
+};
+
+const apps: FetchLike = (input, init) => {
+  const url = new URL(String(input));
+  const body = JSON.stringify(url.host === 'app.asana.com' ? asana(url.searchParams) : hubspot(init?.body));
   return Promise.resolve({
     status: 200,
     headers: {
@@ -53,7 +79,7 @@ const hubspot: FetchLike = (_input, init) => {
   });
 };
 
-const docOf = (name: string, triggerType: string, item: string) => ({
+const docOf = (name: string, triggerType: string, item: string, parameters: Record<string, string>) => ({
   version: '1.0',
   name,
   description: '',
@@ -63,7 +89,7 @@ const docOf = (name: string, triggerType: string, item: string) => ({
       name: 'When something is new',
       node_type: triggerType,
       type_version: 1,
-      parameters: {},
+      parameters,
       position: { x: 0, y: 0 },
       metadata: { trigger: true },
     },
@@ -91,7 +117,7 @@ const docOf = (name: string, triggerType: string, item: string) => ({
   metadata: {},
 });
 
-describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => {
+describe('a trigger after an import (e2e, stubbed HubSpot, Asana and Composio)', () => {
   let app: INestApplication;
   let db: Client;
   let composio: ComposioFixture;
@@ -127,7 +153,7 @@ describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => 
 
     const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(SDK_POLLING_FETCH)
-      .useValue(hubspot)
+      .useValue(apps)
       .compile();
     app = moduleRef.createNestApplication({ bodyParser: false, bufferLogs: true });
     configureApp(app);
@@ -149,6 +175,7 @@ describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => 
     connectionId: string,
     triggerType: string,
     item: string,
+    parameters: Record<string, string> = {},
   ): Promise<string> {
     const env = await db.query<{ id: string }>(
       `SELECT id FROM environments WHERE org_id = $1 AND lower(name) = 'production'`,
@@ -162,7 +189,7 @@ describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => 
     const deployed = await call(
       http()
         .post('/api/deploy')
-        .send({ workflow_json: docOf(`greet from ${appSlug}`, triggerType, item) }),
+        .send({ workflow_json: docOf(`greet from ${appSlug}`, triggerType, item, parameters) }),
     ).expect(201);
     const id = deployed.body.workflow_id as string;
     await app.get(TriggerReconcilerService).reconcile(id);
@@ -237,6 +264,35 @@ describe('a trigger after an import (e2e, stubbed HubSpot and Composio)', () => 
     for (let i = 0; i < 3; i += 1) await poll();
     const now = (await greeted()).filter((id) => !already.has(id));
     expect(now.sort()).toEqual(['late', ...list.map((c) => c.id)]);
+  }, 120_000);
+
+  it('starts a run for a task new to an Asana project, created or moved in, and none for an old one that is edited', async () => {
+    const connection = await call(
+      http()
+        .post('/api/connections')
+        .send({ provider: 'asana', credential: { value: 'token-e2e' } }),
+    ).expect(201);
+    const day = 24 * 60 * 60 * 1000;
+    tasks = Array.from({ length: 250 }, (_, i) => ({
+      gid: `old${i}`,
+      createdAt: Date.now() - (300 - i) * day,
+      changedAt: Date.now() - (300 - i) * day,
+    }));
+    const taskFlow = await goLive('asana', connection.body.id as string, 'asana.new_task', 'gid', {
+      project: 'p1',
+    });
+    tasks[0]!.changedAt = Date.now();
+    tasks[249]!.changedAt = Date.now();
+    await poll();
+    expect(await greeted(taskFlow)).toEqual([]);
+
+    tasks.unshift({ gid: 'moved', createdAt: Date.now() - 400 * day, changedAt: Date.now() });
+    tasks.push({ gid: 'new', createdAt: Date.now(), changedAt: Date.now() });
+    await poll();
+    for (const task of tasks) task.changedAt = Date.now();
+    await poll();
+    expect(await lastError(taskFlow)).toBeNull();
+    expect((await greeted(taskFlow)).sort()).toEqual(['moved', 'new']);
   }, 120_000);
 
   it('starts one run for each mail of a managed Gmail connection too, also where an answer is too large', async () => {
