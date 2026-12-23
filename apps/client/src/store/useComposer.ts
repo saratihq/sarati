@@ -7,6 +7,7 @@ import { activeConnections, matchingConnections } from "@/lib/connections";
 import { irCanvasKey } from "@/lib/irCompare";
 import { collectMissingRequired, hasStepBeyondTrigger } from "@/lib/workflow-validation";
 import { onSessionsChanged } from "@/lib/sessionsChanged";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import { mergeOntoCanvas, UNTITLED_WORKFLOW, useWorkflow, type SaveOutcome } from "@/store/useWorkflow";
 
 /**
@@ -774,10 +775,10 @@ export function pendingQuestionFor(
   return null;
 }
 
-// What the composer is told after its offer created the workflow: live, a template's draft, or a member's save.
+// What the composer is told after its offer created the workflow: live, a draft, or a member's save.
 function createdNote(createdLive: boolean | null, templateSlug: string | null): string {
-  if (templateSlug) return "Saved it as a draft. It runs on its own once it's published.";
-  return createdLive === false
-    ? "Saved it. It isn't on yet — an owner or admin of this organization turns it on."
-    : "Created it.";
+  if (createdLive !== false && !templateSlug) return "Created it.";
+  return templateSlug || actsAsOwner(useOrgs.getState()) !== false
+    ? "Saved it as a draft. It runs on its own once it's published."
+    : "Saved it. It isn't on yet — an owner or admin of this organization turns it on.";
 }

@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as agent from "@/api/agent";
 import * as api from "@/api/client";
 import { irContentKey } from "@/lib/irCompare";
 import { toast } from "@/lib/toast";
 import { useComposer } from "@/store/useComposer";
+import { useOrgs } from "@/store/useOrgs";
 import { useWorkflow } from "@/store/useWorkflow";
 
 vi.mock("@/api/agent", async (importOriginal) => ({
@@ -895,5 +896,22 @@ describe("the composer's save of a new workflow started from a template", () => 
 
     expect(deployWorkflow.mock.calls[0]![1]).toEqual({ live: false });
     expect(lastSent()).toMatchObject({ message: "Saved it as a draft. It runs on its own once it's published." });
+  });
+});
+
+describe("the composer's save of a new workflow that stays off", () => {
+  it.each([
+    ["owner", "Saved it as a draft. It runs on its own once it's published."],
+    ["member", "Saved it. It isn't on yet — an owner or admin of this organization turns it on."],
+  ])("tells the composer who turns it on: %s", async (role, message) => {
+    useOrgs.setState({ activeOrgId: "acme", orgs: [{ id: "acme", name: "Acme", role, is_personal: false }] as api.OrgSummary[] });
+    onTestFinished(() => useOrgs.setState({ activeOrgId: null, orgs: [] }));
+    composerStream.mockImplementationOnce(buildTurn());
+    await useComposer.getState().send("Email me a daily digest");
+    useWorkflow.getState().deleteWorkflowNode("send_report");
+    deployWorkflow.mockResolvedValue({ workflow_id: "wf-1", workflow_url: "", name: "Daily digest", is_live: false });
+    await useComposer.getState().acceptOffer("live");
+
+    expect(lastSent()).toMatchObject({ message, workflowId: "wf-1" });
   });
 });

@@ -13,6 +13,7 @@ import { newestVersion } from "@/lib/branchChanges";
 import { namesLeftBehind, referToCopies } from "@/lib/copiedReferences";
 import { freeStepId } from "@/lib/stepIds";
 import { defaultParamsFromSchema } from "@/lib/constants";
+import { actsAsOwner, useOrgs } from "@/store/useOrgs";
 import type {
   ExtractionResult,
   DiscoveredNode,
@@ -598,6 +599,12 @@ export async function mergeOntoCanvas(
   }
 }
 
+/** What is left to do for a first save that put nothing live; `owner` is null while your role isn't known. */
+function whoTurnsItOn(owner: boolean | null): string {
+  if (owner === null) return "it isn't on yet";
+  return owner ? "publish it to turn it on" : "an owner or admin turns it on";
+}
+
 export const useWorkflow = create<WorkflowState>((set, get) => ({
   view: "dashboard",
   step: "chat",
@@ -647,6 +654,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
     const session = editSession;
     const left = () => session !== editSession;
     const own = draftOnScreen();
+    const owner = actsAsOwner(useOrgs.getState());
 
     set({ isLoading: true, error: null, warning: null, stripReady: false });
     try {
@@ -676,7 +684,7 @@ export const useWorkflow = create<WorkflowState>((set, get) => ({
           templateSlug ? "Saved as a draft" : "Saved on Sarati",
           templateSlug
             ? `"${deployResult.name}" is saved and off — set it up, then publish it`
-            : `"${deployResult.name}" v1 is saved on main — an owner or admin turns it on`,
+            : `"${deployResult.name}" v1 is saved on main — ${whoTurnsItOn(owner)}`,
         );
         return { left: left() };
       }
