@@ -66,6 +66,14 @@ describe("what a test takes along", () => {
     expect(data(sum, { fetch: 1, after: 3, trigger: 4 }, doc)).toEqual({ scope: { fetch: 1, trigger: 4 }, missing: [] });
   });
 
+  it("asks for nothing an agent's instructions name, since a run sends them as they are written", () => {
+    for (const system_prompt of ["Sign off as {{first_name}}.", "Answer from {{fetch.rows}}."]) {
+      expect(data(step("agent", { system_prompt, input: "Hi" }, "orchestr:agent"), {})).toEqual({ scope: {}, missing: [] });
+      expect(data(step("agent", { system_prompt, input: "{{late.a}}" }, "orchestr:agent"), {}).missing).toEqual(["late"]);
+    }
+    expect(data(step("ask", { system_prompt: "Answer from {{fetch.rows}}." }), {}).missing).toEqual(["fetch"]);
+  });
+
   it("counts an agent's tools, and gives the agent the trigger's data without asking for it", () => {
     const agent = step("agent", { input: "{{fetch.a}}" }, "orchestr:agent");
     const doc = chain([start(), step("fetch"), agent]);
