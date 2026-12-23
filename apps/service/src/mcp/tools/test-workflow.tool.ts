@@ -63,7 +63,7 @@ const Output = z.object({
   credentials_used: z
     .enum(['personal_pool', 'none'])
     .describe(
-      "A test resolves connections from the caller's own pool, never an environment's slots, so a passing test does not prove the workflow will run in production. `none`: this credential may not use accounts, so every step that needs one was left out.",
+      "A test uses accounts from the caller's own pool, never an environment's, so a passing test does not prove the workflow will run in production. `none`: this credential may not use accounts, so every step that needs one was left out.",
     ),
   steps: z
     .array(Step)
