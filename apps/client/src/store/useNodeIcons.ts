@@ -4,7 +4,8 @@ import { create } from "zustand";
 import * as api from "@/api/client";
 
 interface NodeIconsState {
-  icons: Record<string, string>;
+  /** By step type; null for one the service has no icon for, which is asked for only once. */
+  icons: Record<string, string | null>;
   pending: Set<string>;
   fetchIcons: (nodeTypes: string[]) => Promise<void>;
 }
@@ -28,10 +29,8 @@ export const useNodeIcons = create<NodeIconsState>((set, get) => ({
       set((s) => {
         const updated = { ...s.icons };
         const clearedPending = new Set(s.pending);
-        for (const [nodeType, svg] of Object.entries(result)) {
-          if (svg) {
-            updated[nodeType] = svg;
-          }
+        for (const nodeType of needed) {
+          updated[nodeType] = result[nodeType] ?? null;
           clearedPending.delete(nodeType);
         }
         return { icons: updated, pending: clearedPending };
