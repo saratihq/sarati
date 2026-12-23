@@ -8,8 +8,10 @@ import { DomainError } from '../common/domain-error';
 import type { EnvConfig } from '../config/env.config';
 import { ComposioProvider } from './composio.provider';
 import { ComposioExecutionProvider } from './composio-execution.provider';
+import { fieldLabel } from './composio-tool-mapping';
 import type { ComposioUsageService } from '../platform/composio-usage.service';
 import { PlatformKeysService } from '../platform/platform-keys.service';
+import { composioToolFor } from '../providers/sdk-actions.registry';
 
 const noCharge = { charge: () => Promise.resolve() } as unknown as ComposioUsageService;
 
@@ -291,9 +293,27 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     ).rejects.toMatchObject({
       constructor: DomainError,
       status: 400,
-      message: expect.stringContaining('missing required input(s): recipient_email, body'),
+      message: expect.stringContaining('missing required input(s): To, Body'),
     });
     expect(executeCalls).toHaveLength(0); // never burned a Composio call
+  });
+
+  it('checks what an ordinary tool requires, and names it', async () => {
+    const run = (props: Record<string, unknown>) =>
+      provider.execute({
+        scope: SCOPE,
+        appSlug: 'github',
+        actionName: 'update_a_milestone',
+        props,
+        connectedAccountId: 'ca_1',
+        userId: 'u1',
+        tool: composioToolFor('github.update_a_milestone'),
+      });
+    await expect(run({ owner: 'acme', repo: 'web', milestone_number: '' })).rejects.toMatchObject({
+      status: 400,
+      message: expect.stringMatching(/missing required input\(s\): Milestone Number$/),
+    });
+    expect(executeCalls).toHaveLength(0);
   });
 
   it('refuses to leave a frozen-clock argument to the tool — a clean 400 naming them, before any call', async () => {
@@ -316,6 +336,17 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
       status: 400,
       message: expect.stringContaining('set timeMax — left empty, the provider fills in a fixed past date'),
     });
+    await expect(
+      provider.execute({
+        scope: SCOPE,
+        appSlug: 'googlesuper',
+        actionName: 'events_list',
+        props: { calendarId: 'primary', timeMin: '2026-09-01T00:00:00Z', timeMax: '' },
+        connectedAccountId: 'ca_1',
+        userId: 'u1',
+        tool: eventsList,
+      }),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('set timeMax') });
     expect(executeCalls).toHaveLength(0);
 
     await provider.execute({
@@ -357,7 +388,85 @@ describe('ComposioExecutionProvider (stubbed Composio)', () => {
     // A value the user set always wins over the declared default, and an explicit null is an unset prop.
     expect((await run('gmail.list_messages', { limit: 7 })).max_results).toBe(7);
     expect((await run('gmail.list_messages', { limit: null })).max_results).toBe(100);
+    // So is an emptied number, date, choice or JSON field; emptied text is a value.
+    expect((await run('gmail.list_messages', { limit: '' })).max_results).toBe(100);
+    expect(
+      await run('calendar.update_event', { calendarId: 'c1', eventId: 'e1', start: '', description: '' }),
+    ).toEqual({ calendar_id: 'c1', event_id: 'e1', description: '' });
+    expect(await run('docs.create_document', { title: 'Notes' })).toEqual({ title: 'Notes', text: '' });
   });
+
+  it.each([
+    ['gmail.gmail_get_mail', 'messageId'],
+    ['gmail.create_draft', 'body, subject, to'],
+    ['sheets.create_spreadsheet', 'title'],
+    ['sheets.read_range', 'spreadsheetId'],
+    ['sheets.insert_row', 'range, values, spreadsheetId'],
+    ['sheets.update_row', 'values, range, spreadsheetId'],
+    ['sheets.list_sheets', 'spreadsheetId'],
+    ['sheets.clear_sheet', 'range, spreadsheetId'],
+    ['docs.read_document', 'documentId'],
+    ['calendar.create_google_calendar_event', 'start'],
+    ['calendar.google_calendar_get_events', 'calendarId'],
+    ['calendar.update_event', 'eventId, calendarId'],
+    ['drive.get_file', 'fileId'],
+  ])(
+    '%s without what its tool requires is a 400 naming our own fields (%s) as the editor does, before any call',
+    async (type, fields) => {
+      const [appSlug, actionName] = type.split('.') as [string, string];
+      const run = (props: Record<string, unknown>) =>
+        provider.execute({
+          scope: SCOPE,
+          appSlug,
+          actionName,
+          props,
+          connectedAccountId: 'ca_1',
+          userId: 'u1',
+        });
+      const refusal = await run({}).catch((err: DomainError) => err);
+      expect(refusal).toMatchObject({ status: 400 });
+      const named = /missing required input\(s\): ([^;]*)/
+        .exec((refusal as DomainError).message)![1]!
+        .split(', ');
+      expect(named.sort()).toEqual(fields.split(', ').map(fieldLabel).sort());
+      expect(executeCalls).toHaveLength(0);
+
+      const nulls = Object.fromEntries(fields.split(', ').map((name) => [name, null]));
+      await expect(run(nulls)).rejects.toMatchObject({ message: (refusal as DomainError).message });
+
+      // With only those filled in, the step runs: nothing else is demanded of one that works today.
+      const filled = Object.fromEntries(
+        fields.split(', ').map((name) => [name, name === 'values' ? [['1']] : 'A1']),
+      );
+      await run(filled);
+      expect(executeCalls).toHaveLength(1);
+    },
+  );
+
+  const notRows = 'Values must be a list of rows, such as [["Ann", 3], ["Ben", 5]]';
+  it.each([
+    ['insert_row', { spreadsheetId: '', values: '  ' }, 'missing required input(s): Spreadsheet ID, Values'],
+    ['update_row', { range: '' }, 'missing required input(s): Range'],
+    ['update_row', { range: '', values: [] }, 'missing required input(s): Values, Range'],
+    ['insert_row', { values: 'a,b' }, notRows],
+    ['update_row', { values: '{"a":1}' }, notRows],
+    ['insert_row', { values: { a: 1 } }, notRows],
+  ])(
+    'sheets.%s with %j is a 400 naming the field, whatever the tool would fill in',
+    async (actionName, props, message) => {
+      await expect(
+        provider.execute({
+          scope: SCOPE,
+          appSlug: 'sheets',
+          actionName,
+          props: { spreadsheetId: 's1', range: 'Sheet1!A1', values: [['a']], ...props },
+          connectedAccountId: 'ca_1',
+          userId: 'u1',
+        }),
+      ).rejects.toMatchObject({ status: 400, message: expect.stringContaining(message) });
+      expect(executeCalls).toHaveLength(0);
+    },
+  );
 
   it('calendar.google_calendar_get_events with no bounds still sends both, so the tool fills in neither', async () => {
     await provider.execute({

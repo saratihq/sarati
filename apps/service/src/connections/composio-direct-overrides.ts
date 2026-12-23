@@ -1,5 +1,7 @@
 import { actions } from '@sarati/actions-sdk';
 
+import { DomainError } from '../common/domain-error';
+
 /**
  * Curated action → Composio tool overrides for the COMPOSIO-DIRECT apps, where the generic name-matcher
  * misroutes or drops load-bearing props. A correction layer, not a parallel catalog: actions the matcher
@@ -10,7 +12,7 @@ import { actions } from '@sarati/actions-sdk';
 export interface DirectToolOverride {
   /** Exact Composio tool slug (as in the live v3 catalog / the prebuilt file). */
   toolSlug: string;
-  /** OUR props → the tool's arguments. Pure; nullish props are omitted. */
+  /** OUR props → the tool's arguments. Pure; nullish props are omitted, and one it can't read is refused with a 400. */
   toArguments(props: Record<string, unknown>): Record<string, unknown>;
 }
 
@@ -63,17 +65,21 @@ function emailList(value: unknown): string[] | undefined {
     .filter(Boolean);
 }
 
-/** `values` as rows: a flat row (array of cells) becomes one-row 2D; 2D passes through. */
+/** `values` as rows: a flat row (array of cells) becomes one-row 2D; 2D passes through; anything else is refused. */
 function rows2d(value: unknown): unknown[][] | undefined {
-  let parsed = value;
+  if (value === undefined || value === null) return undefined;
+  let parsed: unknown = value;
   if (typeof parsed === 'string') {
     try {
       parsed = JSON.parse(parsed) as unknown;
     } catch {
-      return undefined; // not JSON — let the tool reject it honestly
+      parsed = undefined;
     }
   }
-  if (!Array.isArray(parsed) || parsed.length === 0) return undefined;
+  if (!Array.isArray(parsed)) {
+    throw new DomainError('Values must be a list of rows, such as [["Ann", 3], ["Ben", 5]]', 400);
+  }
+  if (parsed.length === 0) return undefined;
   return Array.isArray(parsed[0]) ? (parsed as unknown[][]) : [parsed];
 }
 

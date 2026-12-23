@@ -102,7 +102,7 @@ describe('ComposioProvider — trigger instances (v3, fetch mocked)', () => {
       slug: 'GMAIL_NEW_GMAIL_MESSAGE',
       connectedAccountId: 'ca_abc',
       userId: 'user-1',
-      triggerConfig: { labelIds: 'INBOX', interval: 2 },
+      triggerConfig: { labelIds: 'INBOX', interval: 2, userId: null },
     });
 
     expect(id).toBe('ti_Q58v');

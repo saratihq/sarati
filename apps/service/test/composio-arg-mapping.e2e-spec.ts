@@ -19,6 +19,8 @@ const TEST_FERNET_KEY = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=';
 
 const CA_GMAIL = 'ca_argmap_gmail';
 const CA_ASANA = 'ca_argmap_asana';
+const CA_GITHUB = 'ca_argmap_github';
+const CA_CALENDAR = 'ca_argmap_calendar';
 
 /**
  * Composio arg-mapping through the REAL stack against a stubbed Composio, asserting on the
@@ -40,6 +42,8 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
 
   let gmailConnId = '';
   let asanaConnId = '';
+  let githubConnId = '';
+  let calendarConnId = '';
 
   beforeAll(async () => {
     const e2eUrl = await createE2eDatabase(ADMIN_URL);
@@ -109,6 +113,10 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     await connections.setStatus(gmailConnId, 'active');
     asanaConnId = (await connections.createManaged(userA, 'asana', CA_ASANA)).id;
     await connections.setStatus(asanaConnId, 'active');
+    githubConnId = (await connections.createManaged(userA, 'github', CA_GITHUB)).id;
+    await connections.setStatus(githubConnId, 'active');
+    calendarConnId = (await connections.createManaged(userA, 'calendar', CA_CALENDAR)).id;
+    await connections.setStatus(calendarConnId, 'active');
   }, 30_000);
 
   afterAll(async () => {
@@ -190,6 +198,19 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
     expect(toolCalls).toHaveLength(0);
   });
 
+  it('(ii-c) names the field as the step has it where our own mapping renames it', async () => {
+    const event = { connectionId: calendarConnId, title: 'Review' };
+    const res = await testStep('calendar.create_google_calendar_event', event).expect(400);
+    expect(res.body.detail).toContain('missing required input(s): Start');
+    expect(toolCalls).toHaveLength(0);
+    // The calendar is one the tool does not require, so a step without it runs as before.
+    await testStep('calendar.create_google_calendar_event', {
+      ...event,
+      start: '2027-01-04T10:00:00Z',
+    }).expect(201);
+    expect(toolCalls).toHaveLength(1);
+  });
+
   it('(iii) an array param supplied as a JSON string is healed to an array', async () => {
     await testStep('asana.get_team_memberships', {
       connectionId: asanaConnId,
@@ -214,5 +235,68 @@ describe('composio arg-mapping (e2e, isolated DB, stubbed Composio, api-key auth
       t.nodeId.endsWith('step'),
     );
     expect(entry?.warnings?.some((w) => w.includes('totally_unknown_field'))).toBe(true);
+  });
+
+  describe('an emptied field', () => {
+    const milestone = { owner: 'acme', repo: 'web', title: 'v2' };
+
+    it('is not sent where the tool takes a number or a fixed choice, and is sent as free text, which clears the field there', async () => {
+      const res = await testStep('github.update_a_milestone', {
+        connectionId: githubConnId,
+        ...milestone,
+        milestone_number: 7,
+        state: '',
+        due_on: '',
+      }).expect(201);
+      expect(toolCalls).toEqual([
+        { tool: 'GITHUB_UPDATE_A_MILESTONE', args: { ...milestone, milestone_number: 7, due_on: '' } },
+      ]);
+      const entry = (res.body.trace as Array<{ nodeId: string; warnings?: string[] }>).find((t) =>
+        t.nodeId.endsWith('step'),
+      );
+      expect(entry?.warnings ?? []).toEqual([]);
+    });
+
+    it.each(['', '  '])('that is required (%j) is a 400 naming it, and no call is made', async (blank) => {
+      const res = await testStep('github.update_a_milestone', {
+        connectionId: githubConnId,
+        ...milestone,
+        milestone_number: blank,
+      }).expect(400);
+      expect(res.body.detail).toContain('missing required input(s): Milestone Number');
+      expect(toolCalls).toEqual([]);
+    });
+
+    it('is not one of the ids a tool needs at least one of', async () => {
+      const res = await testStep('asana.get_team_memberships', {
+        connectionId: asanaConnId,
+        team: '',
+        workspace: '',
+      }).expect(400);
+      expect(res.body.detail).toContain('provide at least one of: team, workspace, or user');
+      expect(toolCalls).toEqual([]);
+    });
+
+    it("takes our action's own default, never the tool's", async () => {
+      await testStep('gmail.list_messages', { connectionId: gmailConnId, limit: '' }).expect(201);
+      expect(toolCalls[0]!.args).toMatchObject({ max_results: 100 });
+    });
+
+    it('that is required never becomes a default of the tool, such as the main calendar', async () => {
+      const event = { connectionId: calendarConnId, title: 'Review', start: '2027-01-04T10:00:00Z' };
+      const res = await testStep('calendar.create_google_calendar_event', {
+        ...event,
+        calendarId: '',
+      }).expect(400);
+      expect(res.body.detail).toContain('missing required input(s): Calendar ID');
+      expect(toolCalls).toEqual([]);
+
+      await testStep('calendar.create_google_calendar_event', {
+        ...event,
+        calendarId: 'team',
+        end: '',
+      }).expect(201);
+      expect(toolCalls[0]!.args).toMatchObject({ calendar_id: 'team', summary: 'Review' });
+    });
   });
 });

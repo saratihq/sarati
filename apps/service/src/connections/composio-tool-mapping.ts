@@ -3,6 +3,8 @@
  * Pure and deterministic; returns `null` when nothing matches cleanly rather than ever picking a silent wrong tool.
  */
 
+import type { DeclaredProp } from '../providers/sdk-actions.registry';
+
 /** The Composio tool fields the matcher/translator need (from `listTools`). */
 export interface ComposioToolShape {
   /** UPPERCASE_UNDERSCORE tool slug, e.g. `SLACK_LIST_ALL_USERS`. */
@@ -24,6 +26,8 @@ export interface ToolMatch {
   inputTypes?: Record<string, string>;
   /** Required argument names (see {@link ComposioToolShape.required}). */
   required?: string[];
+  /** Arguments that take one of a fixed set of choices, none of them empty; carried only by the prebuilt-catalog path. */
+  choiceInputs?: string[];
 }
 
 export interface PropTranslation {
@@ -192,8 +196,57 @@ function coerceToDeclaredType(value: unknown, declaredType: string | undefined):
   return value;
 }
 
+/** Whether `value` is text with nothing in it. */
+export function isBlank(value: unknown): boolean {
+  return typeof value === 'string' && value.trim() === '';
+}
+
+const LABEL_CASING: Readonly<Record<string, string>> = {
+  id: 'ID',
+  ids: 'IDs',
+  url: 'URL',
+  urls: 'URLs',
+  uri: 'URI',
+  api: 'API',
+  json: 'JSON',
+  html: 'HTML',
+  csv: 'CSV',
+  sql: 'SQL',
+  ip: 'IP',
+  ms: 'ms',
+  rss: 'RSS',
+};
+
+/** A field's key as the editor shows it, `spreadsheetId` as `Spreadsheet ID`: mirrors the client's `humanizeKey`. */
+export function fieldLabel(key: string): string {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .split(/[_\-\s.]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+  return (
+    words.map((word) => LABEL_CASING[word] ?? word.charAt(0).toUpperCase() + word.slice(1)).join(' ') || key
+  );
+}
+
+/** `props` as the SDK rail would run them: an emptied field is unset, and an unset one takes its declared default. `emptied` names the required ones left with nothing. */
+export function fillDeclared(
+  props: Record<string, unknown>,
+  declared: ReadonlyMap<string, DeclaredProp>,
+): { props: Record<string, unknown>; emptied: string[] } {
+  const filled = { ...props };
+  const emptied: string[] = [];
+  for (const [name, prop] of declared) {
+    const cleared = !prop.freeText && isBlank(filled[name]);
+    if (cleared) delete filled[name];
+    if (prop.default !== undefined) filled[name] ??= prop.default;
+    else if (cleared && prop.required) emptied.push(name);
+  }
+  return { props: filled, emptied };
+}
+
 /**
- * Re-key our node props to the tool's argument names; a prop with no counterpart is DROPPED and reported.
+ * Re-key our node props to the tool's argument names; a prop with no counterpart is DROPPED and reported, an emptied one is left out.
  * EXACT-name-match-first is load-bearing: two args collapsing to the same normalized key would otherwise re-key a
  * supplied value onto the wrong arg, invisibly. The normalized fallback map is first-write-wins for the same reason.
  */
@@ -201,6 +254,7 @@ export function translateProps(
   props: Record<string, unknown>,
   toolInputProperties: string[],
   declaredTypes?: Record<string, string>,
+  choiceInputs?: string[],
 ): PropTranslation {
   const exact = new Set(toolInputProperties);
   const byNormalized = new Map<string, string>();
@@ -220,11 +274,12 @@ export function translateProps(
       continue;
     }
     const declared = declaredTypes?.[target];
+    const takesNoText = declared !== undefined && COERCIBLE_TYPES.has(declared);
+    // Blank free text is sent: tools read it, as "clear this field" or "the root folder".
+    if (isBlank(value) && (takesNoText || choiceInputs?.includes(target))) continue;
     const coerced = coerceToDeclaredType(value, declared);
     args[target] = coerced;
-    if (typeof coerced === 'string' && declared !== undefined && COERCIBLE_TYPES.has(declared)) {
-      coercionSkipped.push(target);
-    }
+    if (typeof coerced === 'string' && takesNoText) coercionSkipped.push(target);
   }
   return { arguments: args, dropped, coercionSkipped };
 }

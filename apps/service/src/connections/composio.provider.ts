@@ -478,7 +478,10 @@ export class ComposioProvider {
       {
         connected_account_id: params.connectedAccountId,
         user_id: params.userId,
-        trigger_config: params.triggerConfig,
+        // A merge records an emptied setting as null, which a tool call leaves out too.
+        trigger_config: Object.fromEntries(
+          Object.entries(params.triggerConfig).filter(([, value]) => value !== null),
+        ),
       },
     );
     if (!isRecord(body) || typeof body.trigger_id !== 'string' || !body.trigger_id) {
