@@ -134,6 +134,41 @@ describe('step output cap (e2e, DBOS on)', () => {
     expect(op?.error_length).toBeLessThan(8_000);
   }, 60_000);
 
+  it("a real run's trace names its steps and their warnings without their outputs, which DBOS records once in its result; a dry run's keeps them", async () => {
+    const nodes = [
+      code('words', "return { text: 'said-by-words' };"),
+      irNode('unread', 'text.concat', { texts: ['{{words.missing}}'], separator: '' }),
+      code('fails', "throw new Error('said-by-fails');", { onError: 'continue' }),
+    ];
+    const edges = chain(['words', 'unread', 'fails']);
+    const real = await run('trace-real', nodes, edges).expect(201);
+    const warnings = [expect.stringContaining('{{words.missing}}')];
+    expect(real.body.trace).toEqual([
+      { nodeId: 'words', node: 'words' },
+      { nodeId: 'unread', node: 'unread', warnings },
+      { nodeId: 'fails', node: 'fails' },
+    ]);
+    expect(real.body.outputs).toMatchObject({
+      words: { text: 'said-by-words' },
+      fails: { error: { message: expect.stringContaining('said-by-fails') } },
+    });
+    const recorded = await dbos.query<{ output: string }>(
+      `SELECT output FROM dbos.workflow_status WHERE workflow_uuid = $1`,
+      [scoped('trace-real')],
+    );
+    for (const said of ['said-by-words', 'said-by-fails']) {
+      expect(recorded.rows[0]!.output.split(said)).toHaveLength(2);
+    }
+
+    const dry = await http()
+      .post('/api/runs/from-ir')
+      .send({ run_id: 'trace-dry', workflow_ir: ir(nodes, edges), dry_run: true })
+      .expect(201);
+    expect(
+      (dry.body.trace as Array<{ node: string; output: unknown }>).map((t) => [t.node, t.output]),
+    ).toEqual(['words', 'unread', 'fails'].map((id) => [id, dry.body.outputs[id]]));
+  }, 60_000);
+
   it('an error lane catches an oversized output and the run completes; continue-on-fail carries on', async () => {
     const laned = await run(
       'cap-laned',

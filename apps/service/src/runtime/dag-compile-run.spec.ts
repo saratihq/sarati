@@ -427,6 +427,8 @@ describe('compileWorkflowIrDag → DagInterpreter: Loop while-mode', () => {
   it('an error output inside a while body fires the error lane (recursive peel runs)', async () => {
     // loop --body--> boom (throws) ; boom --error--> recover. The error lane runs inside the
     // round; halt ends the run cleanly (the run resolves, recover is traced).
+    const provider = echoProvider((id) => id === 'test.boom');
+    const ran = jest.spyOn(provider, 'runAction');
     const res = await run(
       ir(
         [
@@ -440,11 +442,13 @@ describe('compileWorkflowIrDag → DagInterpreter: Loop while-mode', () => {
         [edge('loop', 'boom', 0), edge('boom', 'recover', 0, 'error')],
       ),
       {},
-      echoProvider((id) => id === 'test.boom'),
+      provider,
     );
-    const recovered = res.trace.find((t) => t.nodeId.includes('recover'));
-    expect(recovered).toBeDefined();
-    expect((recovered!.output as { props: { m: string } }).props.m).toContain('boom:test.boom');
+    expect(res.trace.some((t) => t.node === 'recover')).toBe(true);
+    expect(ran.mock.lastCall![0]).toMatchObject({
+      actionId: 'test.recover',
+      props: { m: expect.stringContaining('boom:test.boom') },
+    });
   });
 });
 
