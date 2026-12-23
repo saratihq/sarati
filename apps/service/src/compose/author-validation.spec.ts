@@ -803,10 +803,10 @@ describe('a chat that waits longer than it is waited for', () => {
       node_type: 'orchestr:wait_for_duration',
       parameters: { amount: typeof seconds === 'number' ? seconds / 60 : seconds, unit: 'minutes' },
     });
-  const decision = (parameters: object = {}) =>
+  const decision = (parameters: object = {}, id = 'approve') =>
     node({
-      id: 'approve',
-      name: 'approve',
+      id,
+      name: id,
       node_type: 'orchestr:wait_for_event',
       parameters: { topic: 'approval', ...parameters },
     });
@@ -884,6 +884,14 @@ describe('a chat that waits longer than it is waited for', () => {
     expect(warned([...two, loop], 'start>one one>loop loop>two loop>reply:1')).toEqual(['two']);
   });
 
+  it('counts the longest of the ways a step always waits for', () => {
+    const met = [wait('one', 20), reply, wait('two', 20)];
+    expect(warned(met, 'start>one start>reply one>two reply>two')).toEqual(['two']);
+    const chosen = [router, wait('one', 20), reply, wait('two', 20)];
+    expect(warned(chosen, 'start>if if>one if>reply:1 one>two reply>two')).toEqual([]);
+    expect(warned(chosen, 'start>if start>one if>reply:1 one>two reply>two')).toEqual(['two']);
+  });
+
   it('is quiet where a shorter way can still reply in time, and does not add up the rounds of a loop', () => {
     const ways = [router, wait('one', 20), wait('two', 20), reply];
     expect(warned(ways, 'start>if if>one if>two:1 one>two two>reply')).toEqual([]);
@@ -906,6 +914,31 @@ describe('a chat that waits longer than it is waited for', () => {
     expect(warned([wait('wait', 20), short, reply], 'start>wait wait>approve approve>reply')).toEqual([
       'approve',
     ]);
+  });
+
+  it('counts the longest each decision can take, and says when only a decision makes it late', () => {
+    const twenty = { timeout_ms: 20_000 };
+    const row = [decision(twenty, 'one'), decision(twenty, 'two'), reply];
+    const asked = saved(row, 'start>one one>two two>reply').warnings;
+    expect(asked.map((w) => [w.node_id, w.message])).toEqual([
+      [
+        'two',
+        'When this chat reaches "two", visitors get a reply only if its decision comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The Waits and decisions before it count too. The run goes on.',
+      ],
+    ]);
+    const after = saved([decision(twenty), wait('wait', 20), reply], 'start>approve approve>wait wait>reply');
+    expect(after.warnings.map((w) => [w.node_id, w.message])).toEqual([
+      [
+        'wait',
+        'When this chat reaches "wait", visitors get a reply only if the decision before it comes in time: a chat replies when its whole run is over, and stops waiting after 30 seconds. The run goes on.',
+      ],
+    ]);
+  });
+
+  it('names a Wait that is always too long, not a decision before it', () => {
+    const asked = saved([decision(), wait('wait', 60), reply], 'start>approve approve>wait wait>reply');
+    expect(asked.warnings.map((w) => w.node_id)).toEqual(['wait']);
+    expect(asked.warnings[0]!.message).toContain('visitors get no reply:');
   });
 
   it('needs no judging for a time that is a reference: such a Wait is refused', () => {

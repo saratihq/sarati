@@ -8,11 +8,11 @@ import { edgePortType, type WorkflowIR } from '../ir/models';
 import { composioTriggerSpec, pollNotServedMessage } from '../providers/composio-trigger.registry';
 import { isAppTriggerType, isRoutableActionType } from '../providers/sdk-actions.registry';
 import { accountRefFields, accountRefText } from '../runtime/account-ref';
-import type { DagDelayNode, DagPlan, DagWaitForEventNode } from '../runtime/dag-plan';
+import type { DagDelayNode, DagPlan, DagWaitForEventNode, Guard } from '../runtime/dag-plan';
 import { childPlans } from '../runtime/event-wait';
 import { planRefusal } from '../runtime/plan-size';
 import { wholeReference } from '../runtime/reference-scan';
-import { lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
+import { isRouter, lastStepsRunTogether, loopsThatAnswer } from '../runtime/terminal-output';
 import { contractOfDocument } from '../runtime/workflow-tool-contract';
 import {
   CHAT_RUN_TIMEOUT_MS,
@@ -364,37 +364,54 @@ function racingAnswers(ir: Record<string, unknown>, plan: DagPlan, nodes: DocNod
 /** The Wait or decision a chat's visitor gets no reply after: the intake stops waiting for a run that takes this long. */
 function repliesTooLate(plan: DagPlan, nodes: DocNode[]): ValidationError[] {
   if (!nodes.some((node) => node.node_type === INCOMING_CHAT_PUBLIC)) return [];
-  const wait = waitPast(CHAT_RUN_TIMEOUT_MS, plan);
-  const seconds = CHAT_RUN_TIMEOUT_MS / 1000;
-  const gets = wait?.kind === 'delay' ? 'no reply' : 'a reply only if its decision comes in time';
-  const addsUp = wait?.kind === 'delay' && wait.ms < CHAT_RUN_TIMEOUT_MS;
+  const surely = waitPast(CHAT_RUN_TIMEOUT_MS, plan, false);
+  const wait = surely ?? waitPast(CHAT_RUN_TIMEOUT_MS, plan, true);
+  if (!wait) return [];
+  const decides = wait.kind === 'waitForEvent';
+  const gets = surely
+    ? 'no reply'
+    : `a reply only if ${decides ? 'its decision' : 'the decision before it'} comes in time`;
+  const before = decides ? 'Waits and decisions' : 'Waits';
+  const addsUp = (surely || decides) && longestWait(wait) < CHAT_RUN_TIMEOUT_MS;
   return warnAt(
-    nodes.filter((node) => node.id === wait?.id),
+    nodes.filter((node) => node.id === wait.id),
     'chat_waits_too_long',
     (name) =>
-      `When this chat reaches "${name}", visitors get ${gets}: a chat replies when its whole run is over, and stops waiting after ${seconds} seconds.${addsUp ? ' The Waits before it count too.' : ''} The run goes on.`,
+      `When this chat reaches "${name}", visitors get ${gets}: a chat replies when its whole run is over, and stops waiting after ${CHAT_RUN_TIMEOUT_MS / 1000} seconds.${addsUp ? ` The ${before} before it count too.` : ''} The run goes on.`,
   );
 }
 
 /**
- * The first Wait a run can only leave `limitMs` or later, or decision it may wait that long for; null for none.
- * Where ways meet, the shortest counts, and a loop's rounds aren't added up: only a run shows which and how many.
+ * The first Wait or decision a run leaves `limitMs` or later, where each decision takes its longest or, unless
+ * `decisions`, no time; null for none. Where ways meet, the longest after steps that always run counts, or else the
+ * shortest, and a loop's rounds aren't added up: only a run shows which and how many.
  */
-function waitPast(limitMs: number, plan: DagPlan, start = 0): DagDelayNode | DagWaitForEventNode | null {
+function waitPast(limitMs: number, plan: DagPlan, decisions: boolean, start = 0): WaitNode | null {
   const leaves = new Map<string, number>();
+  const always = new Set<string>();
+  const routers = new Set(plan.nodes.filter(isRouter).map(({ id }) => id));
   for (const node of plan.nodes) {
-    const reached = node.guards.length ? Math.min(...node.guards.map((g) => leaves.get(g.source)!)) : start;
-    const left = reached + (node.kind === 'delay' ? node.ms : 0);
-    if (node.kind === 'delay' && left >= limitMs) return node;
-    if (node.kind === 'waitForEvent' && reached + node.timeoutMs >= limitMs) return node;
+    const times = (guards: Guard[]): number[] => guards.map(({ source }) => leaves.get(source)!);
+    const certain = node.guards.filter(({ source }) => always.has(source));
+    const root = node.guards.length === 0;
+    if (root || certain.some(({ source }) => !routers.has(source))) always.add(node.id);
+    const shortest = root ? start : Math.min(...times(node.guards));
+    const reached = Math.max(shortest, ...times(certain));
+    const waits = node.kind === 'delay' || (decisions && node.kind === 'waitForEvent');
+    const left = reached + (waits ? longestWait(node) : 0);
+    if (waits && left >= limitMs) return node;
     for (const child of childPlans(node)) {
-      const inside = waitPast(limitMs, child, reached);
+      const inside = waitPast(limitMs, child, decisions, reached);
       if (inside) return inside;
     }
     leaves.set(node.id, left);
   }
   return null;
 }
+
+type WaitNode = DagDelayNode | DagWaitForEventNode;
+
+const longestWait = (node: WaitNode): number => (node.kind === 'delay' ? node.ms : node.timeoutMs);
 
 /** Each loop whose Items can never be a list: it is neither one written out nor exactly one reference, and any other text stays text. */
 function loopsWithoutList(plan: DagPlan, nodes: DocNode[]): ValidationError[] {

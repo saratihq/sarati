@@ -77,7 +77,9 @@ function canAnswer(node: DagNode): boolean {
   return !isRouter(node) && node.kind !== 'delay';
 }
 
-const isRouter = (node: DagNode | undefined): boolean => node?.kind === 'if' || node?.kind === 'switch';
+/** Whether a step only chooses which way a run goes on. */
+export const isRouter = (node: DagNode | undefined): boolean =>
+  node?.kind === 'if' || node?.kind === 'switch';
 
 const oneBringsTheOther = (a: readonly Way[], b: readonly Way[]): boolean =>
   a.some((x) => b.some((y) => isWithin(x, y) || isWithin(y, x)));

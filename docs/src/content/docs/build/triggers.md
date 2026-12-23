@@ -163,8 +163,8 @@ Other answers:
 
 A chat replies when its whole run is over, so a **Wait** beside the reply holds it back too. Saving warns
 you when Waits of 30 seconds or more, or a **Wait for event** that can take that long, leave a visitor
-without a reply. It adds up Waits that follow one another, but not the rounds of a loop, and it doesn't
-look into workflows the chat calls.
+without a reply. It adds up those that follow one another, an event at the longest it can take, but not the
+rounds of a loop, and it doesn't look into workflows the chat calls.
 
 ### What a visitor reads
 
