@@ -354,7 +354,7 @@ A step can have a wire from where things start, which is the trigger, a **Loop**
 a second one from behind an **If** or a **Switch**. Until now only the second counted: when the If went
 the other way, the step was skipped. Now it runs every time, in live workflows too, once what is before
 it is done. What it reads from a step that was skipped is empty. If it should run on that side only,
-remove its first wire and publish again.
+remove its first wire and publish again. A run already waiting when you upgrade still ends the old way.
 
 To list these steps in your live workflows, before you upgrade (on one container,
 `exec sarati psql -h 127.0.0.1` in place of `exec db psql`; running it by hand,
