@@ -589,13 +589,25 @@ describe("IrNodeInspector: what a step does when it fails", () => {
     expect(screen.queryByLabelText("retry")).toBeNull();
   });
 
-  it("an agent's retry says that it asks the model again and that its tools don't run again", async () => {
-    seed("orchestr:agent");
+  it.each([
+    [
+      "slack.send_channel_message",
+      "Runs once — set attempts above 1 to retry on failure.",
+      "Up to 3 tries in all, then the “On failure” policy applies.",
+    ],
+    [
+      "orchestr:agent",
+      "Runs once — set attempts above 1 to ask the model again when a call to it fails. Tools the agent already used don't run again.",
+      "Asks the model again: up to 3 tries in all for each call, then the “On failure” policy applies. Tools the agent already used don't run again.",
+    ],
+  ])("%s: the hint counts every try, the first included", async (type, once, thrice) => {
+    seed(type);
     render(<IrNodeInspector nodeId="alert" onClose={() => {}} />);
     await settled();
-    expect(screen.getByText(/^Asks the model once — .* Tools the agent already used don't run again\.$/)).toBeInTheDocument();
+    expect(screen.getByText(once)).toBeInTheDocument();
 
-    fireEvent.change(attempts()!, { target: { value: "2" } });
-    expect(screen.getByText("Asks the model again. Tools the agent already used don't run again.")).toBeInTheDocument();
+    fireEvent.change(attempts()!, { target: { value: "3" } });
+    expect(storedParams().retry).toMatchObject({ maxAttempts: 3 });
+    expect(screen.getByText(thrice)).toBeInTheDocument();
   });
 });

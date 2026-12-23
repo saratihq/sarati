@@ -76,9 +76,10 @@ The first two are in the step's inspector.
 | Stop the run | The run stops at this step. The default. |
 | Continue — skip this step's error | The run carries on to the next step. |
 
-**Retry on failure** — number of attempts. `1` means run once and do not retry. An **AI Agent** asks the
-model again; tools it already used don't run again. A called workflow isn't run again as a whole, because
-it may already have sent something: set the retry on its own steps.
+**Retry on failure** — how many tries the step gets in all. `1` means run once and do not retry; `3` means
+up to two more after the first one fails. An **AI Agent** gets as many for each call to the model, and
+tools it already used don't run again. A called workflow isn't run again as a whole, because it may
+already have sent something: set the retry on its own steps.
 
 For anything more than skip-or-stop, give the step an **error output**: drag from its error port to
 the steps that should handle the failure. The error lane runs *instead of* the normal path, never

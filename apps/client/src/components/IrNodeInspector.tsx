@@ -575,14 +575,18 @@ function isTriggerNodeType(nodeType?: string): boolean {
   );
 }
 
+// `attempts` counts every try, the first included; an agent's are counted for each call to the model.
 function retryHint(isAgent: boolean, attempts: number): string {
+  const then = "then the “On failure” policy applies.";
   if (isAgent) {
     const asks =
-      attempts > 1 ? "Asks the model again." : "Asks the model once — set attempts above 1 to ask again when that fails.";
+      attempts > 1
+        ? `Asks the model again: up to ${attempts} tries in all for each call, ${then}`
+        : "Runs once — set attempts above 1 to ask the model again when a call to it fails.";
     return `${asks} Tools the agent already used don't run again.`;
   }
   return attempts > 1
-    ? `On failure, retry up to ${attempts} times before the “On failure” policy applies.`
+    ? `Up to ${attempts} tries in all, ${then}`
     : "Runs once — set attempts above 1 to retry on failure.";
 }
 
