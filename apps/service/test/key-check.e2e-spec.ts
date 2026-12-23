@@ -1,7 +1,7 @@
 import { type INestApplication, Logger } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { ThrottlerStorage } from '@nestjs/throttler';
-import type { FetchLike } from '@sarati/actions-sdk';
+import { guardedFetch, type FetchLike } from '@sarati/actions-sdk';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 
@@ -22,11 +22,14 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   let app: INestApplication;
   let asked: { url: string; authorization: string | null }[] = [];
   let answer: () => Promise<Response> = () => Promise.reject(new Error('no answer set'));
+  /** In the app's place, the request as it is really sent. */
+  let sentFor: FetchLike | null = null;
 
   const answers = (status: number, data: unknown = {}): void => {
     answer = () => Promise.resolve(Response.json(data, { status }));
   };
   const appAsked: FetchLike = (url, init) => {
+    if (sentFor) return sentFor(url, init);
     asked.push({
       url: String(url),
       authorization: new Headers(init?.headers).get('authorization'),
@@ -70,6 +73,7 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
 
   beforeEach(() => {
     asked = [];
+    sentFor = null;
   });
 
   it('saves the key without asking, and asks its app once at a check', async () => {
@@ -177,15 +181,41 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
     expect(asked).toEqual([]);
   });
 
-  it('reads a key stored as bare text, as older releases may have', async () => {
-    const id = await connect('hubspot', { value: 'key-8' });
+  /** Puts `credential` in the place of the one kept for `id`, as an earlier release wrote it. */
+  const keptAs = async (id: string, credential: string): Promise<void> => {
     const { EncryptionService } = await import('../src/common/crypto/encryption.service');
     await app
       .get(DataSource)
       .query(`UPDATE connections SET credential = $2 WHERE id = $1`, [
         id,
-        app.get(EncryptionService).encryptToken('bare-key'),
+        app.get(EncryptionService).encryptToken(credential),
       ]);
+  };
+
+  it('asks for a new key instead of one with half a character in it, which no request can carry', async () => {
+    const id = await connect('hubspot', { value: 'key-\ud83d' });
+    // Were it sent, it would meet the suite's block on other hosts, which reads as not checked.
+    sentFor = guardedFetch;
+    expect(await test(id)).toEqual({ ok: false, status: 'failed', detail: REFUSED });
+    expect(await listed(id)).toMatchObject({ status: 'failed', status_reason: REFUSED });
+  });
+
+  it('says the key is not checked for one an earlier release kept with half a character, instead of failing', async () => {
+    const id = await connect('hubspot', { value: 'key-15' });
+    await keptAs(id, JSON.stringify({ value: 'key-\ud83d' }));
+    answers(200);
+    const warned = jest.spyOn(Logger.prototype, 'warn').mockClear();
+    expect(await test(id)).toEqual({ ok: false, status: 'active', detail: UNCHECKED });
+    expect(warned.mock.calls.map(([line]: unknown[]) => line)).toEqual([
+      `Connection ${id} (hubspot): the check of its key broke off with URIError`,
+    ]);
+    expect(asked).toEqual([]);
+    expect(await listed(id)).toMatchObject({ status: 'active', status_reason: UNCHECKED });
+  });
+
+  it('reads a key stored as bare text, as older releases may have', async () => {
+    const id = await connect('hubspot', { value: 'key-8' });
+    await keptAs(id, 'bare-key');
     answers(200);
     expect(await test(id)).toMatchObject({ ok: true, status: 'active' });
     expect(asked[0]?.authorization).toBe('Bearer bare-key');
@@ -292,13 +322,6 @@ describe('the check of a pasted key (e2e, apps faked at their one request)', () 
   });
 
   it.each([
-    {
-      what: 'a key with half a character in it',
-      provider: 'hubspot',
-      key: 'key-\ud83d',
-      errors: [],
-      broke: 'URIError',
-    },
     {
       what: 'an odd list of errors from Intercom',
       provider: 'intercom',

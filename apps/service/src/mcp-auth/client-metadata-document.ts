@@ -5,6 +5,7 @@ import {
   type FetchLikeResponse,
 } from '@sarati/actions-sdk';
 
+import { cleanName } from '../auth/local/account-name';
 import { cappedText } from '../common/capped-text';
 import { errorMessage } from '../common/error-message';
 import { isRecord } from '../common/json-util';
@@ -35,10 +36,10 @@ export class ClientRefused extends Error {
   }
 }
 
-/** A client's name as shown: control and format characters (bidi overrides included) dropped, trimmed, capped; null when nothing is left. */
+/** A client's name as shown: cleaned as a person's is, capped; null when nothing is left. */
 export function displayName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
-  const clean = raw.replace(/[\p{Cc}\p{Cf}]/gu, '').trim();
+  const clean = cleanName(raw);
   return clean ? cutText(clean, MAX_CLIENT_NAME_LENGTH) : null;
 }
 

@@ -15,13 +15,15 @@ import { INBOUND_PATHS, inboundBody } from './triggers/inbound-body';
 
 // A delivery's route knows whether an app sent it, whose refused event becomes a failed run; MCP answers in JSON-RPC.
 const JUDGE_THEIR_OWN: readonly string[] = [`/${HOOKS_PREFIX}/`, `/${MCP_PREFIX}/`];
+// Agent sign-in sends the browser back with its refusal, in OAuth's terms.
+const JUDGE_THEIR_QUERY: readonly string[] = [...JUDGE_THEIR_OWN, `/${OAUTH_PREFIX}/authorize/`];
 
 /** Sign-in and agent sign-in, open to callers without an account: none of their bodies is longer than a few KB. */
 export const SMALL_BODY_PATHS: readonly string[] = ['/api/auth', `/${OAUTH_PREFIX}`];
 
 // In any case, as Express routes a path.
-const judgesItsOwn = (req: Request): boolean =>
-  JUDGE_THEIR_OWN.some((prefix) => `${req.path.toLowerCase()}/`.startsWith(prefix));
+const under = (prefixes: readonly string[], req: Request): boolean =>
+  prefixes.some((prefix) => `${req.path.toLowerCase()}/`.startsWith(prefix));
 
 /**
  * Shared app wiring for main.ts and the e2e harness — identical middleware
@@ -57,7 +59,7 @@ export function configureApp(app: INestApplication): EnvConfig {
 
   // Postgres takes a NUL in no text. A webhook's query is its app's, and nothing reads it.
   app.use((req: Request, _res: Response, next: NextFunction) => {
-    const read = judgesItsOwn(req) ? req.path : req.originalUrl;
+    const read = under(JUDGE_THEIR_QUERY, req) ? req.path : req.originalUrl;
     next(
       read.includes('%00') ? new DomainError("The address can't hold a NUL character (%00)", 400) : undefined,
     );
@@ -74,7 +76,7 @@ export function configureApp(app: INestApplication): EnvConfig {
   app.use(json({ limit: env.maxRequestBodyBytes }));
   // Before validation, which walks a body with recursion.
   app.use((req: Request, _res: Response, next: NextFunction) => {
-    const judged = judgesItsOwn(req);
+    const judged = under(JUDGE_THEIR_OWN, req);
     const refusal = judged ? null : dataRefusal(req.body, env.maxRequestBodyBytes, 400);
     // An app's delivery is handed on as it came, and MCP's body is made whole at its own door (#36).
     if (!judged && !refusal) req.body = whole<unknown>(req.body);

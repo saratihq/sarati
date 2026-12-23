@@ -270,7 +270,6 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
       [{ name: 'limit', type: 'number', default_value: '5' }, 'The value for Default must be a number.'],
       ['{"name":"limit","type":"number","default_value":1e999}', 'The value for Default must be a number.'],
       [{ name: 'channel', type: 'text', values }, 'The value for staging can have at most 1000 characters'],
-      [{ name: 'channel', type: 'text', default_value: 'a\0' }, "has a character that can't be saved"],
     ];
     for (const [body, why] of refusals) {
       const refused = await as(owner.session, org, http().post('/api/variables'))
@@ -292,6 +291,15 @@ describe("a workspace's variables (e2e, isolated DB)", () => {
     );
     expect((await read(owner.session, org)).body.variables[0].default_value).toBe('x');
     expect(await recorded('channel', org)).toHaveLength(1);
+  });
+
+  it('keeps a value with a character the database refuses, with \ufffd in its place', async () => {
+    const { org, env } = await team();
+    const broken = { default_value: 'a\0b', values: { [env.production!]: 'half \ud83d' } };
+    await add(owner.session, org, { name: 'channel', type: 'text', ...broken }).expect(201);
+    expect((await read(owner.session, org)).body.variables).toEqual([
+      { name: 'channel', type: 'text', default_value: 'a�b', values: { [env.production!]: 'half �' } },
+    ]);
   });
 
   it('two people adding the hundredth variable at once: one gets it, the other hears the limit', async () => {

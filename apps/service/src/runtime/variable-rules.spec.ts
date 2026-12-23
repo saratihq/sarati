@@ -37,8 +37,6 @@ describe('what a variable may be called and hold', () => {
     ['boolean', 'true', 'must be true or false'],
     ['boolean', 0, 'must be true or false'],
     ['text', 'x'.repeat(1_001), 'can have at most 1000 characters, and this one has 1001'],
-    ['text', 'a\0b', "has a character that can't be saved"],
-    ['text', 'half \ud83d', "has a character that can't be saved"],
   ] as const)('refuses a %s of %j', (type, value, refusal) => {
     expect(valueRefusal(type, value)).toBe(refusal);
   });
